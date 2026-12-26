@@ -1,1166 +1,181 @@
 ---
-title: "Сравнение Agent Frameworks: Полное руководство 2025"
-type: concept
+title: "Choosing an Agent Framework: Control, State, Tools, and Operational Contracts"
+created: 2026-07-25
+created_basis: first_git_commit
+modified: 2026-10-27
+sources_checked: 2026-10-27
+type: guide
 status: published
+lang: en
 tags:
   - topic/ai-ml
-  - type/concept
+  - type/guide
   - level/intermediate
-modified: 2026-02-13
-reading_time: 38
-difficulty: 5
+prerequisites:
+  - "../03-advanced/ai-agents-advanced.md"
+  - "../03-advanced/structured-outputs-tools.md"
 related:
-  - "[[ai-agents-advanced]]"
-  - "[[mcp-model-context-protocol]]"
-  - "[[agent-production-deployment]]"
+  - "agent-production-deployment.md"
+  - "../03-advanced/mcp-model-context-protocol.md"
+  - "../../100-foundations/programming/02-design-patterns/design-patterns-overview.md"
+  - "coding-agent-harnesses.md"
 ---
 
-# Сравнение Agent Frameworks: Полное руководство 2025
+# Choosing an Agent Framework: Control, State, Tools, and Operational Contracts
 
-> Глубокий анализ фреймворков для построения AI-агентов: архитектура, философия, практическое применение
+A framework can save you from writing a tool loop, but it can also hide the point at which a tool runs again after a crash. Another framework may make state transitions explicit while asking you to implement more of the application yourself. The useful comparison is therefore about responsibilities and guarantees, not which logo appears at the top of a popularity table.
 
----
+Start with the mechanisms in [AI Agents](../03-advanced/ai-agents-advanced.md) and [Structured Outputs and Tool Use](../03-advanced/structured-outputs-tools.md). A framework should make those mechanisms easier to implement and inspect. It does not replace the task contract, permission system, evaluation, or operation ledger. This chapter compares architectural choices and a dated selection of current projects, then gives a small executable example that separates runtime schema validation from factual correctness.
 
-## Prerequisites
+## Identify which layer you are selecting
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Базовое понимание AI Agents** | Что такое агенты, зачем нужны | [[ai-agents-advanced]] |
-| **Tool Use / Function Calling** | Основа всех фреймворков | [[structured-outputs-tools]] |
-| **Python** | Все фреймворки на Python | Любой курс Python |
-| **Async программирование** | Агенты работают асинхронно | Python asyncio |
+A model client sends requests to a provider and parses responses. An agent runtime manages repeated model and tool interactions. A workflow engine coordinates state, dependencies, retries, and resumption. A harness supplies a broader working environment, such as file tools, command execution, context management, and permissions. A hosting platform operates some of these components for you.
 
-### Для кого этот материал
+One product can span several layers, but the layers remain useful questions. Does the library persist conversation history or a durable workflow state? Does the service execute tools or merely return proposed calls? Does the runtime survive process failure, or must your application provide a checkpointer and worker? Does a built-in approval feature bind approval to the exact action and arguments that will execute?
 
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок в AI** | ⚠️ Сложно | Сначала [[ai-agents-advanced]] |
-| **AI Engineer** | ✅ Да | Выбор фреймворка под задачу |
-| **Tech Lead** | ✅ Да | Архитектурные решения |
-| **Backend Developer** | ✅ Да | Интеграция агентов |
-
-### Терминология для новичков
-
-> 💡 **Agent Framework** = библиотека/SDK для создания AI-агентов (не писать с нуля)
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **LangGraph** | Graph-based orchestration от LangChain | **Диаграмма состояний** — агент как граф переходов |
-| **CrewAI** | Multi-agent с ролями | **Команда специалистов** — каждый агент со своей ролью |
-| **OpenAI Agents SDK** | Production-ready от OpenAI | **Официальный набор** — от создателей GPT |
-| **Pydantic AI** | Type-safe agents | **Строгая типизация** — ошибки на этапе компиляции |
-| **Handoff** | Передача между агентами | **Эстафета** — один агент передаёт другому |
-| **State Machine** | Управление состоянием | **Диаграмма переходов** — что после чего |
-| **Orchestration** | Координация агентов | **Дирижёр** — кто когда играет |
-| **MCP** | Model Context Protocol | **USB для агентов** — стандарт подключения к сервисам |
-
----
-
-## Теоретические основы
-
-> **Агентный фреймворк (Agent Framework)** — программная среда, предоставляющая абстракции для построения автономных AI-систем: управление состоянием, оркестрация tool calls, паттерны координации между агентами. Фреймворк инкапсулирует архитектурные паттерны, описанные в теории мультиагентных систем.
-
-Выбор архитектуры агентного фреймворка опирается на фундаментальные паттерны из теории распределённых систем и software engineering:
-
-| Архитектурный паттерн | Теоретическая база | Фреймворки |
-|----------------------|-------------------|------------|
-| **State Machine / Graph** | Теория автоматов (Hopcroft & Ullman, 1979) | LangGraph, Google ADK |
-| **Role-Based Multi-Agent** | Organizational theory (Zambonelli et al., 2003) | CrewAI, AutoGen |
-| **Pipeline / Chain** | Pipe-and-filter (Garlan & Shaw, 1993) | LlamaIndex, DSPy |
-| **Handoff** | Actor model (Hewitt, 1973) | OpenAI Agents SDK |
-| **Declarative / Compiled** | Program synthesis (Gulwani et al., 2017) | DSPy |
-
-> **Теория оркестрации агентов** различает два фундаментальных подхода: **orchestration** (центральный координатор управляет агентами) и **choreography** (агенты взаимодействуют peer-to-peer без центра). В терминологии Wooldridge (2009): orchestration → centralized control, choreography → emergent cooperation.
-
-**Критерии оценки фреймворков** формализованы в software engineering:
-
-| Критерий | Метрика | Почему важно |
-|----------|---------|--------------|
-| **Coupling** | Afferent/Efferent coupling (Martin, 1994) | Vendor lock-in, гибкость замены LLM |
-| **Abstraction Level** | Lines of code для типовой задачи | Developer experience, time-to-market |
-| **Composability** | Возможность комбинирования компонентов | Масштабирование сложности |
-| **Observability** | Встроенные средства трассировки | Debugging, production readiness |
-
-Тренд 2024-2025: конвергенция фреймворков к поддержке **MCP** ([[mcp-model-context-protocol|Model Context Protocol]]) и **A2A** (Agent-to-Agent Protocol) как стандартов взаимодействия, что снижает vendor lock-in и позволяет использовать компоненты разных фреймворков вместе.
-
-См. также: [[ai-agents-advanced|AI Agents]] — теория агентов (BDI, ReAct), [[agent-production-deployment|Production Deployment]] — деплой агентов.
-
----
-
-## Оглавление
-
-1. [Введение и контекст 2025](#введение-и-контекст-2025)
-2. [Эволюция Agent Frameworks](#эволюция-agent-frameworks)
-3. [LangGraph](#langgraph)
-4. [CrewAI](#crewai)
-5. [OpenAI Agents SDK](#openai-agents-sdk)
-6. [Pydantic AI](#pydantic-ai)
-7. [AutoGen / Microsoft Agent Framework](#autogen--microsoft-agent-framework)
-8. [LlamaIndex Agents](#llamaindex-agents)
-9. [SmolAgents (HuggingFace)](#smolagents-huggingface)
-10. [DSPy (Stanford)](#dspy-stanford)
-11. [Agno (ex-Phidata)](#agno-ex-phidata)
-12. [Google ADK](#google-adk)
-13. [Amazon Bedrock AgentCore](#amazon-bedrock-agentcore)
-14. [BeeAI (IBM)](#beeai-ibm)
-15. [Atomic Agents](#atomic-agents)
-16. [Сравнительная таблица](#сравнительная-таблица)
-17. [Критерии выбора](#критерии-выбора)
-18. [Emerging Standards: MCP и A2A](#emerging-standards-mcp-и-a2a)
-19. [Заключение](#заключение)
-
----
-
-## Введение и контекст 2025
-
-2025 год стал переломным для AI-агентов. По данным Gartner, к 2028 году около **33% enterprise-приложений** будут включать agentic AI capabilities (по сравнению с менее чем 1% в 2024). Рынок AI-агентов достиг **$7.6 млрд** в 2025 году с прогнозируемым ежегодным ростом **49.6%**.
-
-### Что такое AI Agent?
-
-**AI Agent** - это автономная система на базе LLM, способная:
-- Понимать инструкции на естественном языке
-- Планировать последовательность действий
-- Использовать инструменты (tools) для взаимодействия с внешним миром
-- Принимать решения на основе контекста
-- Итеративно улучшать результаты
-
-### Ключевые термины
-
-| Термин | Описание |
-|--------|----------|
-| **Agentic AI** | AI-системы с автономией: планируют, используют tools, оценивают результаты |
-| **Multi-agent systems** | Системы из нескольких специализированных агентов |
-| **Orchestration** | Координация между агентами |
-| **State Machine** | Граф состояний для управления потоком |
-| **Tool Calling** | Способность агента вызывать внешние функции |
-| **Human-in-the-Loop (HITL)** | Участие человека в процессе принятия решений |
-| **Handoff** | Передача управления между агентами |
-| **Checkpointing** | Сохранение состояния для recovery |
-
----
-
-## Эволюция Agent Frameworks
-
-### Timeline ключевых релизов
-
-```
-2022 Февраль   - Начало исследований DSPy в Stanford NLP
-2022 Октябрь   - Релиз LangChain
-2023 Сентябрь  - Microsoft выпускает AutoGen
-2023 Ноябрь    - OpenAI анонсирует Assistants API
-2024 Январь    - Официальный запуск CrewAI
-2024 Октябрь   - IBM выпускает Bee Agent Framework
-2024 Ноябрь    - Релиз Pydantic AI
-2024 Декабрь   - HuggingFace представляет SmolAgents
-2025 Январь    - AutoGen 0.4 с новой архитектурой
-2025 Март      - OpenAI Agents SDK (замена Swarm)
-2025 Апрель    - Google ADK на Cloud NEXT 2025
-2025 Октябрь   - Microsoft Agent Framework (слияние AutoGen + Semantic Kernel)
-2025 Декабрь   - LangGraph 1.0 и LangChain 1.0, Pydantic AI v1.39
+```mermaid
+flowchart TD
+    P[Product task and acceptance criteria] --> C[Controller or workflow]
+    C --> M[Model adapter]
+    C --> T[Tool contracts and authorization]
+    C --> S[State and operation ledger]
+    M --> V[Provider API]
+    T --> X[External services or sandbox]
+    C --> E[Traces and evaluation evidence]
 ```
 
-### Три поколения фреймворков
+A framework may implement several boxes. The application still owns the arrows between them and must verify the contracts at those boundaries. [Design Patterns](../../100-foundations/programming/02-design-patterns/design-patterns-overview.md) provides the software-design background for keeping these responsibilities explicit.
 
-**Поколение 1 (2022-2023)**: Линейные chains
-- LangChain как пионер
-- Последовательная обработка
-- Ограниченный state management
+## Compare control-flow styles
 
-**Поколение 2 (2023-2024)**: Multi-agent systems
-- AutoGen, CrewAI
-- Ролевые агенты
-- Коллаборативное решение задач
+A direct loop repeatedly sends context to a model, validates requested tools, executes allowed calls, and stops under a completion or budget rule. This is a useful baseline when the workflow is small. You can understand every transition, but you also own streaming, retries, tool-result correlation, persistence, and error handling.
 
-**Поколение 3 (2024-2025)**: Production-ready frameworks
-- LangGraph 1.0, OpenAI Agents SDK
-- Stateful execution
-- Human-in-the-loop
-- Enterprise observability
-- Cloud provider solutions (Bedrock, ADK)
+A graph or state-machine runtime makes nodes and transitions explicit. It is useful when some paths are deterministic and others depend on model output, external events, or approval. The graph itself does not guarantee correctness: a node can perform an unsafe action, and a checkpoint can precede a tool that later runs twice. Inspect persistence and replay semantics, not only the visual diagram.
 
----
+A role-based multi-agent runtime organizes work around specialists, tasks, and delegation. It can help express distinct responsibilities, but role descriptions are not access controls or evidence that parallel work is independent. The coordinator needs a way to validate results, resolve conflicts, and bound duplicated effort. More agents can increase cost and failure opportunities as well as coverage.
 
-## LangGraph
+Typed interfaces make input, dependencies, and output shapes easier to specify. Static type checking can catch certain mistakes in application code, while runtime validation checks actual values. Neither establishes that a model-generated fact is true or an action is authorized. Python annotations do not make every agent failure a compile-time error.
 
-### История и философия
+Optimization frameworks address another problem: improving prompts or language-model programs against a metric and dataset. They can tune a candidate program, but the metric, dataset split, budget, and deployment constraints remain part of the experiment. A framework that optimizes a score is not automatically a durable production runtime.
 
-LangGraph создан командой LangChain как ответ на ограничения линейных chains. **LangGraph 1.0** достиг production-ready статуса в декабре 2025.
+## A current map of major options
 
-> "State machines для AI-агентов" - превращение хаотичного поведения агентов в контролируемые, наблюдаемые системы.
+The following descriptions were checked against official documentation on **2026-10-27**. They identify the projects' documented abstractions; they are not a benchmark or a promise that every feature exists in every language, version, or deployment edition.
 
-Философия: **явное лучше неявного**. Агент моделируется как конечный автомат с узлами (nodes), ребрами (edges) и состоянием (state).
+| Project | Main abstraction to investigate | A decisive question for a prototype |
+|---|---|---|
+| [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/) | Agents, tools, delegation/handoffs, guardrails, sessions, and tracing | Which state survives a failed run, and how do your tools enforce authorization and idempotency? |
+| [LangGraph](https://docs.langchain.com/oss/python/langgraph/overview) | Stateful graphs combining deterministic and model-driven steps | What does the configured checkpointer persist, and which nodes re-execute after recovery? |
+| [Pydantic AI](https://ai.pydantic.dev/agents/) | Typed dependencies, tools, outputs, run control, and testing support | Which errors are caught by types, runtime validation, domain checks, and external policy? |
+| [CrewAI](https://docs.crewai.com/en/concepts/flows) | Crews for agent collaboration and Flows for explicit execution and state | Should this decision belong to a model-driven crew or to deterministic flow control? |
+| [Google ADK](https://google.github.io/adk-docs/agents/) | Agent composition and workflow-oriented orchestration | Can the workflow remain deterministic where required while selectively using model decisions? |
+| [Microsoft Agent Framework](https://learn.microsoft.com/en-us/agent-framework/overview/) | Agents, sessions, middleware, integrations, and explicit workflows | How will existing AutoGen or Semantic Kernel behavior map to the new runtime contracts? |
+| [LlamaIndex agents and workflows](https://developers.llamaindex.ai/python/framework/understanding/agent/) | Function-calling agents and workflows connected to data tooling | Does the data integration simplify the evidence path while preserving provenance and permissions? |
+| [Claude Agent SDK](https://platform.claude.com/docs/en/agent-sdk/overview) | Claude Code's agent capabilities embedded in an application-operated process | Which filesystem, command, session, and permission boundaries will the host enforce? |
 
-### Архитектура
+OpenAI's SDK is a general application-agent toolkit; using it does not require expressing every control decision in a framework-specific graph. Sessions can retain interaction history, but history retention should not be mistaken for atomic business-state persistence. Inspect the runner and tool behavior under interruption, retries, and approvals.
 
-LangGraph построен на концепции **StateGraph**:
+LangGraph's current documentation distinguishes the low-level orchestration layer from LangChain's model/tool abstractions and the Deep Agents harness built above it. Choose the level that matches the responsibilities you want to own. Its [persistence documentation](https://docs.langchain.com/oss/python/langgraph/persistence) distinguishes thread-level checkpoints from longer-lived stores. In-memory persistence examples demonstrate API behavior, not survival across process loss.
+
+Pydantic AI's current documentation includes usage limits and integrations for durable execution in addition to typed interfaces. The presence of a `UsageLimits` object does not establish a provider-enforced spending cap or a transaction across concurrent application workers. Check when limits are evaluated, what usage is available, and how failed runs expose recoverable messages. [Controlling Agent Cost](agent-cost-optimization.md) develops the surrounding accounting problem.
+
+CrewAI Flows expose event-driven execution, routing, and state rather than relying only on conversational role assignment. Google ADK also supports moving from single agents to composed workflows as requirements demand. These projects should be evaluated on the actual workflow you need; a role-oriented example is not evidence that deterministic control is unavailable.
+
+Microsoft's current overview describes Agent Framework as the successor combining ideas from AutoGen and Semantic Kernel. The [AutoGen documentation](https://microsoft.github.io/autogen/stable/index.html) remains relevant for existing systems and research patterns. Do not treat an older AutoGen code example as current Agent Framework syntax or assume migration is a package-name substitution. Session state, tool interfaces, middleware, and execution semantics need explicit comparison.
+
+LlamaIndex can be useful when retrieval and document workflows are central. Its current introduction uses `FunctionAgent` and describes `AgentWorkflow` for multi-agent composition. The useful question is how well those abstractions fit the data lifecycle and evaluation you already designed, not whether installing a retrieval framework automatically makes answers grounded.
+
+## Coding harnesses are a distinct application choice
+
+The Claude Agent SDK exposes the tools, loop, and context management associated with Claude Code in Python and TypeScript applications. Its current overview describes running the Claude Code binary in a process operated by the application. That gives a different starting point from a minimal model client: file access, commands, sessions, and permissions become central parts of the integration.
+
+The [Codex TypeScript SDK](https://github.com/openai/codex/blob/main/sdk/typescript/README.md) similarly provides a programmatic interface to Codex threads, turns, and streamed events. Its documented `run` and `runStreamed` operations support continuing work in a thread and observing structured progress. An SDK thread is not a substitute for your product's own authorization, artifact review, and deployment controls.
+
+Choose such a harness when the task genuinely needs a working environment: inspecting a repository, running tests, editing files, or interacting with command-line tools. For a small read-only support lookup, those capabilities may add unnecessary authority and operational complexity. [Coding Agent Harnesses](coding-agent-harnesses.md) explains how requirements, sandboxing, reviewable changes, and verification connect.
+
+A hosted managed-agent service moves additional lifecycle responsibilities to a provider. Compare its state model, retention, networking, identity, and tool-execution contract separately from the SDK that creates an agent. “Managed” identifies an operating arrangement, not a guarantee that every business effect can be recovered safely.
+
+## Specialized tools and adjacent platforms
+
+[smolagents](https://huggingface.co/docs/smolagents/en/index) distinguishes code-based actions from conventional tool calling. A `CodeAgent` can express composition through generated code rather than a sequence of JSON calls. That can be convenient, but executing generated code creates a strong environment boundary: filesystem, network, installed packages, and secrets must be controlled by the execution environment. A prompt telling the model to behave safely is insufficient.
+
+[DSPy](https://github.com/stanfordnlp/dspy) structures language-model programs and provides optimization mechanisms driven by examples and metrics. It is useful to investigate when the problem is systematically improving a pipeline rather than hand-editing one prompt. Keep development and held-out data separate, count optimization calls, and inspect what the chosen metric rewards. A higher development score may be overfitting rather than a better deployed system.
+
+[Agno](https://docs.agno.com/introduction) combines an agent SDK with runtime and operating-platform concepts. [BeeAI Framework](https://framework.beeai.dev/introduction/welcome) documents agents, tools, memory, workflows, and requirement-oriented control. [Atomic Agents](https://github.com/BrainBlend-AI/atomic-agents) emphasizes modular components and schema-defined interfaces. These are additional architectural candidates, not interchangeable names for one implementation. Test the specific features your task depends on rather than importing performance rankings from project marketing.
+
+[Amazon Bedrock AgentCore](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/what-is-bedrock-agentcore.html) is a set of operating services, including a runtime and supporting capabilities, rather than merely another Python tool-loop library. Compare the infrastructure contract, identity integration, deployment model, and service costs. It can coexist with an application framework; treating the two as mutually exclusive alternatives obscures their roles.
+
+This wider map preserves the distinction between a library, an optimization system, a harness, and a platform. Before adopting any candidate, inspect the current license, supported runtimes, release history, dependency footprint, and maintenance practices for the exact package and edition. A library's supported model list also does not establish equal semantics across providers.
+
+## Test the guarantee, not the type annotation
+
+The [framework contract lab](../examples/framework_contract_lab.py) runs a real Pydantic AI agent using its procedural `TestModel`. It was tested with Python 3.12.10, `pydantic-ai-slim==2.62.0`, and Pydantic 2.14.1. Provider model requests are disabled, so this is an SDK integration exercise without a paid model call.
+
+```sh
+python3 -m venv /tmp/tech-framework-lab
+/tmp/tech-framework-lab/bin/python -m pip install 'pydantic-ai-slim==2.62.0'
+/tmp/tech-framework-lab/bin/python 400-ai-ml/examples/framework_contract_lab.py
+```
+
+The output schema requires an integer `opened_days` between 0 and 365. The fixture's correct policy is seven days. Three cases distinguish the guarantees: 7 is accepted and correct; 99 is accepted but factually wrong; −1 is rejected by runtime validation. The central setup is:
 
 ```python
-from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import InMemorySaver
-from typing import Annotated
-from typing_extensions import TypedDict
-from operator import add
-
-class State(TypedDict):
-    messages: Annotated[list[str], add]
-    current_step: str
-
-def research_node(state: State):
-    return {"messages": ["Research completed"], "current_step": "analyze"}
-
-def analyze_node(state: State):
-    return {"messages": ["Analysis done"], "current_step": "report"}
-
-# Создание графа
-workflow = StateGraph(State)
-workflow.add_node("research", research_node)
-workflow.add_node("analyze", analyze_node)
-workflow.add_edge(START, "research")
-workflow.add_edge("research", "analyze")
-workflow.add_edge("analyze", END)
-
-# Компиляция с checkpointer для persistence
-checkpointer = InMemorySaver()
-graph = workflow.compile(checkpointer=checkpointer)
-
-# Запуск с thread_id для сохранения состояния
-config = {"configurable": {"thread_id": "session_1"}}
-result = graph.invoke({"messages": [], "current_step": "start"}, config)
-```
-
-### Ключевые возможности
-
-#### 1. Persistence и Checkpointing
-
-```python
-from langgraph.checkpoint.postgres import PostgresSaver
-
-# Production-ready persistence
-checkpointer = PostgresSaver.from_conn_string(
-    "postgresql://user:pass@localhost/db"
-)
-graph = workflow.compile(checkpointer=checkpointer)
-
-# Time-travel: откат к предыдущему состоянию
-previous_state = graph.get_state(
-    {"configurable": {"thread_id": "1", "checkpoint_id": "checkpoint_123"}}
-)
-```
-
-Возможности:
-- **Human-in-the-loop**: Прерывание для подтверждения
-- **Memory**: Сохранение контекста между сессиями
-- **Time-travel**: Откат и воспроизведение
-- **Fault-tolerance**: Восстановление после сбоев
-
-#### 2. Conditional Edges
-
-```python
-def should_continue(state: State) -> str:
-    if state["confidence"] > 0.8:
-        return "execute"
-    elif state["retries"] < 3:
-        return "retry"
-    return "fallback"
-
-workflow.add_conditional_edges(
-    "analyze",
-    should_continue,
-    {"execute": "execute_node", "retry": "research", "fallback": "human_review"}
-)
-```
-
-#### 3. Cross-Thread Memory (Store)
-
-```python
-from langgraph.store.redis import RedisStore
-
-# Долгосрочная память между сессиями
-store = RedisStore(redis_url="redis://localhost:6379")
-graph = workflow.compile(checkpointer=checkpointer, store=store)
-```
-
-### Enterprise Case Studies
-
-| Компания | Use Case | Результат |
-|----------|----------|-----------|
-| **LinkedIn** | AI Recruiter, SQL Bot | Hierarchical agent system для hiring |
-| **Uber** | Code migrations | Автоматизация unit test generation |
-| **Klarna** | Customer support | 80% сокращение времени resolution |
-| **Elastic** | Threat detection | Real-time security agent network |
-| **AppFolio** | Realm-X copilot | 2x accuracy, 10+ часов/неделю экономии |
-
-### Плюсы и минусы
-
-| Преимущества | Недостатки |
-|--------------|------------|
-| Полный контроль над потоком | Крутая кривая обучения |
-| Встроенный checkpointing | State должен быть определен заранее |
-| Самый быстрый по latency | Больше boilerplate кода |
-| Интеграция с LangSmith | Документация отстает от развития |
-| API stability (1.0) | |
-
----
-
-## CrewAI
-
-### История и философия
-
-CrewAI создан Joao Moura в январе 2024 года. Философия:
-
-> "Become a Multi-Agent Expert in Hours" - multi-agent разработка через role-based подход.
-
-CrewAI **независим от LangChain** - standalone Python framework с **100,000+ certified developers**.
-
-**Статистика:**
-- 1.4 миллиарда agentic automations
-- 60%+ Fortune 500 компаний
-- 150 enterprise customers за первые 6 месяцев
-
-### Ключевые концепции
-
-| Компонент | Описание |
-|-----------|----------|
-| **Agents** | Специалисты с role, goal, backstory |
-| **Tasks** | Конкретные задания с expected_output |
-| **Crews** | Команды агентов |
-| **Flows** | Event-driven оркестрация |
-
-### Crews vs Flows
-
-| Crews | Flows |
-|-------|-------|
-| Автономное сотрудничество | Event-driven workflows |
-| Параллельное выполнение | Линейный/ветвящийся процесс |
-| Inter-agent communication | Precise execution control |
-| Role-based delegation | State management |
-
-### Пример: Crew
-
-```python
-from crewai import Agent, Crew, Process, Task
-
-analyst = Agent(
-    role="Senior Market Analyst",
-    goal="Conduct deep market analysis with expert insight",
-    backstory="You're a veteran analyst known for identifying subtle market patterns",
-    verbose=True
-)
-
-researcher = Agent(
-    role="Data Researcher",
-    goal="Gather and validate supporting market data",
-    backstory="You excel at finding and correlating multiple data sources"
-)
-
-analysis_task = Task(
-    description="Analyze {sector} sector data for the past {timeframe}",
-    expected_output="Detailed market analysis with confidence score",
-    agent=analyst
-)
-
-research_task = Task(
-    description="Find supporting data to validate the analysis",
-    expected_output="Corroborating evidence and potential contradictions",
-    agent=researcher
-)
-
-crew = Crew(
-    agents=[analyst, researcher],
-    tasks=[analysis_task, research_task],
-    process=Process.sequential,
-    verbose=True,
-    memory=True
-)
-
-result = crew.kickoff(inputs={"sector": "tech", "timeframe": "1W"})
-```
-
-### Пример: Flow с интеграцией Crew
-
-```python
-from crewai.flow.flow import Flow, listen, start, router
-from pydantic import BaseModel
-
-class MarketState(BaseModel):
-    sentiment: str = "neutral"
-    confidence: float = 0.0
-    recommendations: list = []
-
-class MarketAnalysisFlow(Flow[MarketState]):
-
-    @start()
-    def fetch_market_data(self):
-        self.state.sentiment = "analyzing"
-        return {"sector": "tech", "timeframe": "1W"}
-
-    @listen(fetch_market_data)
-    def analyze_with_crew(self, market_data):
-        result = crew.kickoff(inputs=market_data)
-        self.state.confidence = 0.85
-        return result
-
-    @router(analyze_with_crew)
-    def determine_next_steps(self):
-        if self.state.confidence > 0.8:
-            return "high_confidence"
-        return "low_confidence"
-
-    @listen("high_confidence")
-    def execute_strategy(self):
-        return strategy_crew.kickoff()
-```
-
-### CrewAI AOP (Agent Operations Platform)
-
-Первая платформа для agents в production - "the OS for agents in production".
-
-### Плюсы и минусы
-
-| Преимущества | Недостатки |
-|--------------|------------|
-| Быстрый старт (POC за часы) | Logging сложен для debugging |
-| Интуитивная role-based модель | Не для real-time interaction |
-| 5.76x быстрее LangGraph (в некоторых cases) | Routing иногда к неправильному агенту |
-| Встроенная memory система | Менее гибкий для complex logic |
-
----
-
-## OpenAI Agents SDK
-
-### История и философия
-
-OpenAI Agents SDK выпущен в марте 2025 как **production-ready замена Swarm**.
-
-> Минимализм и ergonomics - всего 4 core primitives.
-
-### Core Primitives
-
-1. **Agents** - LLMs с instructions и tools
-2. **Handoffs** - делегирование между агентами
-3. **Guardrails** - валидация input/output
-4. **Sessions** - автоматическое сохранение history
-
-### Пример
-
-```python
-from openai.agents import Agent, Runner
-
-@function_tool
-def get_weather(city: str) -> str:
-    """Get current weather for a city."""
-    return f"Weather in {city}: 22C, sunny"
-
-@function_tool
-def book_flight(origin: str, destination: str, date: str) -> str:
-    """Book a flight."""
-    return f"Flight booked: {origin} -> {destination}"
-
-weather_agent = Agent(
-    name="weather_assistant",
-    instructions="Answer weather questions.",
-    tools=[get_weather]
-)
-
-travel_agent = Agent(
-    name="travel_assistant",
-    instructions="Help with travel bookings.",
-    tools=[book_flight]
-)
-
-triage_agent = Agent(
-    name="triage",
-    instructions="Route to appropriate specialist.",
-    handoffs=[weather_agent, travel_agent]
-)
-
-runner = Runner()
-result = runner.run(
-    agent=triage_agent,
-    messages=[{"role": "user", "content": "What's the weather in Tokyo?"}]
-)
-```
-
-### Ключевые особенности
-
-- **Function tools**: Любая Python функция = tool
-- **Built-in tracing**: Визуализация и debugging
-- **Provider-agnostic**: 100+ LLMs через LiteLLM
-- **TypeScript support**: Полноценный SDK
-
-### Плюсы и минусы
-
-| Преимущества | Недостатки |
-|--------------|------------|
-| Минимальный порог входа | Нет state management |
-| Встроенный tracing | Нет memory |
-| Отличная производительность | Ограниченный orchestration |
-| Provider-agnostic | Молодая экосистема |
-
----
-
-## Pydantic AI
-
-### История и философия
-
-Pydantic AI создан командой Pydantic (Samuel Colvin). Версия **v1.39.0** достигла Production/Stable в декабре 2025.
-
-> "Bring that FastAPI feeling to GenAI app development"
-
-### Ключевые возможности
-
-- **Model Agnostic**: OpenAI, Anthropic, Gemini, Ollama, 100+ providers
-- **Type Safety**: Полная типизация с IDE support
-- **Observability**: Pydantic Logfire (OpenTelemetry)
-- **Structured Outputs**: Гарантированная валидация
-- **MCP, A2A Integration**: Model Context Protocol, Agent2Agent
-- **Durable Execution**: Persistence across failures
-
-### Пример
-
-```python
-from pydantic import BaseModel
-from pydantic_ai import Agent, RunContext
-
-class CityLocation(BaseModel):
-    city: str
-    country: str
+class PolicyAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    opened_days: int = Field(ge=0, le=365)
 
 agent = Agent(
-    'openai:gpt-4o',
-    output_type=CityLocation,
-    system_prompt='Extract location information.'
-)
-
-result = agent.run_sync('Where were the olympics held in 2012?')
-print(result.output)  # city='London' country='United Kingdom'
-```
-
-### Structured Output с валидацией
-
-```python
-from pydantic_ai import Agent, ToolOutput, NativeOutput
-
-class ProductRecommendation(BaseModel):
-    product_name: str
-    price: float
-    reasoning: str
-
-# ToolOutput: модель вызывает tool
-tool_agent = Agent('openai:gpt-4o', output_type=ToolOutput(ProductRecommendation))
-
-# NativeOutput: native structured output (быстрее)
-native_agent = Agent('openai:gpt-4o', output_type=NativeOutput(ProductRecommendation))
-```
-
-### Плюсы и минусы
-
-| Преимущества | Недостатки |
-|--------------|------------|
-| Самый быстрый execution | Не для free-form text |
-| A+ state management | Overhead на схемы |
-| Type safety из коробки | Требует понимания Pydantic |
-| Отличная документация | |
-
----
-
-## AutoGen / Microsoft Agent Framework
-
-### Эволюция
-
-- **2023 Сентябрь**: AutoGen v0.1
-- **2025 Январь**: AutoGen v0.4 - полный редизайн
-- **2025 Октябрь**: Microsoft Agent Framework (слияние с Semantic Kernel)
-
-### AutoGen 0.4 Архитектура
-
-Ключевые изменения:
-- **Actor Model**: Event-driven, distributed agents
-- **Asynchronous Messaging**: Event-driven и request/response
-- **Modular Design**: Pluggable components
-- **Cross-Language**: Python и .NET
-
-```python
-from autogen_agentchat.agents import AssistantAgent
-from autogen_agentchat.conditions import TextMentionTermination
-from autogen_agentchat.teams import RoundRobinGroupChat
-from autogen_ext.models.openai import OpenAIChatCompletionClient
-
-planner = AssistantAgent(
-    "planner",
-    model_client=OpenAIChatCompletionClient(model="gpt-4"),
-    description="Plans travel itineraries",
-    system_message="You suggest travel plans."
-)
-
-researcher = AssistantAgent(
-    "researcher",
-    model_client=OpenAIChatCompletionClient(model="gpt-4"),
-    description="Researches local activities"
-)
-
-termination = TextMentionTermination("TERMINATE")
-team = RoundRobinGroupChat(
-    participants=[planner, researcher],
-    termination_condition=termination
-)
-
-result = await team.run(task="Plan a 3-day trip to Tokyo")
-```
-
-### Microsoft Agent Framework (Октябрь 2025)
-
-> "Agent Framework is the next generation of both Semantic Kernel and AutoGen"
-
-Объединение:
-- Simple abstractions от AutoGen
-- Enterprise-grade features от Semantic Kernel
-- Thread-based state management
-- Type safety, filters, telemetry
-
-**Backwards compatibility**: Существующие workloads safe.
-
-### Плюсы и минусы
-
-| Преимущества | Недостатки |
-|--------------|------------|
-| 45,000+ GitHub stars | Сложность абстракций |
-| Distributed architecture | Transition к Agent Framework |
-| Microsoft backing | Documentation fragmentation |
-| Cross-language support | |
-
----
-
-## LlamaIndex Agents
-
-### Философия
-
-> "The leading framework for building LLM-powered agents over your data"
-
-LlamaIndex начинался как data framework для RAG, эволюционировал в agent платформу.
-
-### Workflows 1.0 (Июнь 2025)
-
-```python
-from llama_index.core.agent import FunctionAgent
-from llama_index.core.tools import FunctionTool
-
-def search_web(query: str) -> str:
-    return "Search results..."
-
-def calculate(expression: str) -> float:
-    return eval(expression)
-
-agent = FunctionAgent.from_tools(
-    tools=[
-        FunctionTool.from_defaults(fn=search_web),
-        FunctionTool.from_defaults(fn=calculate)
-    ],
-    llm=llm,
-    verbose=True
-)
-
-response = agent.chat("What is 15% of Tokyo's population?")
-```
-
-### Multi-Agent Systems (llama-agents)
-
-```python
-from llama_agents import AgentService, ControlPlaneServer
-
-research_service = AgentService(
-    agent=research_agent,
-    message_queue=message_queue,
-    service_name="research"
-)
-
-control_plane = ControlPlaneServer(
-    message_queue=message_queue,
-    orchestrator=orchestrator
+    model=TestModel(custom_output_args={"opened_days": 99}),
+    output_type=PolicyAnswer,
+    retries=0,
 )
 ```
 
-### Плюсы и минусы
+The complete file supplies imports, disables external model requests, and checks the cases. The [Pydantic AI testing guide](https://ai.pydantic.dev/testing/) explicitly explains that `TestModel` is procedural test machinery, not an intelligent model. It helps exercise application and schema handling; it does not measure a provider's ability to follow instructions or select tools.
 
-| Преимущества | Недостатки |
-|--------------|------------|
-| Лучший для data-heavy workflows | Менее intuitive для простых agents |
-| Native RAG интеграция | Фокус на data избыточен для simple cases |
-| Day-zero support новых моделей | |
+This example also clarifies the meaning of “type-safe.” Static analysis can catch some mismatched Python types, runtime validation can reject some values, and an evaluator can assess factual correctness. Authorization must still be enforced at the action boundary. A framework can assist with several layers without collapsing them into one guarantee.
 
----
+## Build a comparative prototype around failure cases
 
-## SmolAgents (HuggingFace)
+Use the same task contract and tool interfaces for each candidate. A useful prototype includes a successful read, a malformed result, an unauthorized action, a dependency timeout, a repeated operation, a process restart, and a cancellation. Include a model response that is schema-valid but factually wrong. Record which failures the library handles and which your application handles.
 
-### Философия
+Inspect the actual execution. Are tool results paired by call ID? Can two independent calls run concurrently without sharing mutable state incorrectly? What happens when a tool requests approval? Does the runtime persist before or after the effect? Which exception reaches the caller when a budget is exhausted? Can you export traces and reconstruct a failed run without uploading sensitive content?
 
-> "Agents that think in code" - minimalist library (~1000 строк кода)
+Compare implementation complexity alongside behavior. Count the custom code needed for your required invariants, the number of framework concepts the team must understand, and the difficulty of testing or upgrading them. A short happy-path example can conceal substantial operational work. Conversely, a more explicit graph may require more lines while making recovery easier to reason about.
 
-Successor transformers.agents, CodeAgent как primary paradigm.
+Keep provider adapters behind a narrow application interface where useful, but do not force every provider into a fictitious lowest-common-denominator contract. Structured-output support, streaming events, tool semantics, usage fields, and conversation state can differ. A migration test must check those behaviors, not merely whether the new adapter returns a string.
 
-### Ключевые особенности
+## Protocols connect components; they do not choose the architecture
 
-- **Code Agents**: 30% меньше шагов vs standard tool-calling
-- **Multi-modal**: Text, vision, audio
-- **Security**: Sandboxed execution (E2B, Modal, Docker)
-- **Model Agnostic**: Любой LLM через LiteLLM
+MCP connects model-facing applications with tools and resources under a protocol contract. [Model Context Protocol (MCP)](../03-advanced/mcp-model-context-protocol.md) covers its current revision and compatibility details. A framework advertising MCP support still needs to match the server's protocol version, transport, authentication, and capability behavior. It does not inherit the server's trustworthiness merely by connecting successfully.
 
-```python
-from smolagents import CodeAgent, tool, LiteLLMModel
+[A2A](https://a2a-protocol.org/latest/topics/what-is-a2a/) addresses communication between agent systems and is complementary to tool/resource integration. A protocol can standardize discovery and exchange while leaving task semantics, authorization, and completion evidence to the application. Neither MCP nor A2A guarantees that a delegated answer is correct or that a remote operation is idempotent.
 
-@tool
-def get_weather(city: str) -> str:
-    """Get current weather for a city."""
-    return f"Weather in {city}: 22C, sunny"
+## Make the decision explicit
 
-model = LiteLLMModel(model_id="gpt-4o")
-agent = CodeAgent(tools=[get_weather], model=model)
+For a small bounded tool loop, begin by comparing a direct implementation with a lightweight SDK. For a workflow with approvals, checkpoints, and several deterministic branches, examine graph and durable-execution capabilities. For repository work, inspect a coding harness and its execution boundaries. For data-heavy applications, include retrieval integration and corpus lifecycle in the prototype. These are starting hypotheses, not universal winners.
 
-result = agent.run("What's the weather in Paris?")
-```
+Record why the selected option fits the current requirements and what would cause reconsideration. Examples include a need for longer-lived workflows, a new language runtime, a different deployment environment, or insufficient control over replay. Keep domain logic and tool contracts reviewable so changing an orchestration library does not require rediscovering the business rules.
 
-### Плюсы и минусы
+<details>
+<summary>A framework stores conversation history in a database. Does that make a payment workflow durable?</summary>
 
-| Преимущества | Недостатки |
-|--------------|------------|
-| Минималистичный | Менее enterprise features |
-| Hub integration | Молодая экосистема |
-| CLI tools | |
+Not by itself. Determine whether intent, ownership, operation keys, results, and replay behavior survive failure consistently. Conversation history and business-state recovery are different contracts.
 
----
+</details>
 
-## DSPy (Stanford)
+<details>
+<summary>Two frameworks support the same provider. Will a model migration preserve behavior?</summary>
 
-### Философия
+Not necessarily. Compare tools, structured outputs, streaming, usage accounting, retries, and state handling under the exact adapters and versions.
 
-> "Programming—not prompting—language models"
+</details>
 
-DSPy начался в Stanford NLP в феврале 2022. Вместо brittle prompts - compositional Python code.
+<details>
+<summary>A typed output contains a valid but incorrect deadline. Which layer should catch it?</summary>
 
-### Core Concepts
+The schema has fulfilled its shape constraint. Evidence-based evaluation or domain validation must assess correctness; types alone cannot establish the policy's truth.
 
-```python
-import dspy
+</details>
 
-class GenerateAnswer(dspy.Signature):
-    """Answer questions with short factoid answers."""
-    context = dspy.InputField(desc="may contain relevant facts")
-    question = dspy.InputField()
-    answer = dspy.OutputField(desc="often between 1 and 5 words")
-
-class RAG(dspy.Module):
-    def __init__(self, num_passages=3):
-        super().__init__()
-        self.retrieve = dspy.Retrieve(k=num_passages)
-        self.generate = dspy.ChainOfThought(GenerateAnswer)
-
-    def forward(self, question):
-        context = self.retrieve(question).passages
-        return self.generate(context=context, question=question)
-```
-
-### Optimizers
-
-```python
-from dspy.teleprompt import BootstrapFewShot
-
-optimizer = BootstrapFewShot(metric=answer_exact_match)
-compiled_rag = optimizer.compile(RAG(), trainset=trainset)
-```
-
-**Результаты:**
-- Outperforms few-shot prompting за минуты
-- 770M T5 конкурирует с GPT-3.5
-- 250+ contributors
-
-### Плюсы и минусы
-
-| Преимущества | Недостатки |
-|--------------|------------|
-| Programmatic approach | Другая парадигма |
-| Automatic optimization | Требует training data |
-| Academic backing | |
-
----
-
-## Agno (ex-Phidata)
-
-### Философия
-
-> "Simple, fast, and truly model-agnostic"
-
-Phidata переименован в Agno - lightweight framework с 18.5k+ GitHub stars.
-
-### Ключевые особенности
-
-- **Privacy First**: AgentOS в вашем cloud
-- **Multi-Modal**: Любой model, любой provider
-- **Performance**: Optimized для скорости
-
-```python
-from agno.agent import Agent
-from agno.tools.duckduckgo import DuckDuckGo
-
-agent = Agent(
-    name="Web Agent",
-    model="openai:gpt-4o",
-    tools=[DuckDuckGo()],
-    instructions="Search the web for information."
-)
-
-response = agent.run("What's happening in AI today?")
-```
-
----
-
-## Google ADK
-
-### Agent Development Kit
-
-Анонсирован на **Cloud NEXT 2025** - open-source framework для multi-agent development.
-
-### Ключевые особенности
-
-- **Multi-agent design**: Hierarchical agent composition
-- **Rich tool ecosystem**: MCP support, 3rd-party integrations
-- **LiteLLM integration**: 100+ models
-- **Workflow Agents**: SequentialAgent, ParallelAgent, LoopAgent
-- **Bidirectional streaming**: Audio/video
-
-```python
-from google.adk import Agent, SequentialAgent
-
-research_agent = Agent(
-    name="researcher",
-    model="gemini-2.0-flash",
-    tools=[search_tool]
-)
-
-workflow = SequentialAgent(
-    agents=[research_agent, analysis_agent, report_agent]
-)
-```
-
-### Deployment
-
-Google рекомендует **Vertex AI Agent Engine Runtime** для production.
-
----
-
-## Amazon Bedrock AgentCore
-
-### Production Platform для Enterprise
-
-Bedrock AgentCore - agentic platform для building, deploying, operating agents.
-
-### 2025 Features
-
-- **Policy**: Natural language boundaries для agent actions
-- **Evaluations**: 13 built-in evaluators
-- **Memory**: Episodic learning
-- **Multi-agent collaboration**: GA в марте 2025
-
-### Enterprise Adoption
-
-Компании: Amazon, PwC, NTT Data, MongoDB, Thomson Reuters, Workday, S&P Global.
-
-### Strands Agents SDK
-
-Open-source Python SDK с native MCP integration.
-
----
-
-## BeeAI (IBM)
-
-### Overview
-
-BeeAI Framework - open-source под Linux Foundation для production-grade multi-agent systems.
-
-### Agent Communication Protocol (ACP)
-
-Построен на Anthropic's MCP, добавляет:
-- Agent discovery
-- Cross-framework communication
-- Run agents from any framework
-
-```python
-from beeai import Agent
-
-agent = Agent(
-    model="granite-3.1-8b",
-    tools=[aider, gpt_researcher]
-)
-```
-
-### Поддерживаемые providers
-
-- Anthropic Claude, OpenAI GPT, DeepSeek
-- IBM watsonx, Meta Llama (via Ollama)
-- Agents from LangChain и других frameworks
-
----
-
-## Atomic Agents
-
-### Философия
-
-> "Atomicity - маленькие, reusable components"
-
-Lightweight framework от BrainBlend AI на базе Instructor и Pydantic.
-
-### Core Concepts
-
-```python
-from atomic_agents import Agent
-
-agent = Agent(
-    system_prompt="You are a helpful assistant.",
-    input_schema=InputSchema,
-    output_schema=OutputSchema
-)
-```
-
-### Ключевые особенности
-
-- **Modularity**: Single-purpose components
-- **Predictability**: Clear input/output schemas
-- **Control**: Fine-tune каждой части
-- **Multiple providers**: OpenAI, Anthropic, Groq, Ollama
-
-Версия: 2.5.0
-
----
-
-## Сравнительная таблица
-
-### Overview
-
-| Framework | Компания | Focus | Learning Curve | Production | Multi-Agent | Stars |
-|-----------|----------|-------|----------------|------------|-------------|-------|
-| **LangGraph** | LangChain | Stateful workflows | High | Yes (1.0) | Yes | 8k+ |
-| **CrewAI** | CrewAI Inc | Role-based teams | Low | Yes | Yes | 25k+ |
-| **OpenAI SDK** | OpenAI | Minimalist agents | Low | Yes | Limited | 11k+ |
-| **Pydantic AI** | Pydantic | Type-safe agents | Low | Yes (1.39) | Limited | 7k+ |
-| **AutoGen** | Microsoft | Conversational | Medium | Transitioning | Yes | 45k+ |
-| **LlamaIndex** | LlamaIndex | Data-centric | Medium | Yes | Yes | 40k+ |
-| **SmolAgents** | HuggingFace | Code agents | Low | Yes | Yes | 15k+ |
-| **DSPy** | Stanford | Programming LMs | High | Research | Limited | 20k+ |
-| **Agno** | Agno AGI | Multi-modal | Low | Yes | Yes | 18k+ |
-| **Google ADK** | Google | Multi-agent | Medium | Yes | Yes | New |
-| **Bedrock** | AWS | Enterprise | Medium | Yes | Yes | N/A |
-| **BeeAI** | IBM | ACP Protocol | Medium | Yes | Yes | New |
-
-### Performance
-
-| Framework | Latency | Token Efficiency | Complex Tasks |
-|-----------|---------|------------------|---------------|
-| LangGraph | Fastest | High | Excellent |
-| CrewAI | Fast | Medium | Good |
-| Pydantic AI | Fastest | High | Good |
-| Agno | Fastest | High | Good |
-| AutoGen | Medium | Medium | Excellent |
-| LangChain | Slowest | Low | Medium |
-
----
-
-## Критерии выбора
-
-### Decision Tree
-
-```
-Какой ваш primary use case?
-│
-├─ Rapid prototyping / POC
-│   └─ CrewAI или Pydantic AI
-│
-├─ Complex stateful workflows
-│   └─ LangGraph
-│
-├─ Multi-agent collaboration
-│   ├─ Role-based teams → CrewAI
-│   ├─ Conversational → AutoGen
-│   └─ Data-heavy → LlamaIndex
-│
-├─ Type-safe, maintainable code
-│   └─ Pydantic AI
-│
-├─ Enterprise production
-│   ├─ AWS ecosystem → Bedrock AgentCore
-│   ├─ Google ecosystem → ADK
-│   ├─ Microsoft ecosystem → Agent Framework
-│   └─ Vendor-agnostic → LangGraph
-│
-├─ Research / Optimization
-│   └─ DSPy
-│
-└─ Minimalist approach
-    └─ OpenAI SDK или SmolAgents
-```
-
-### По Use Cases
-
-| Use Case | Рекомендация | Альтернатива |
-|----------|--------------|--------------|
-| Customer support | CrewAI | LangGraph |
-| Code generation | SmolAgents | Pydantic AI |
-| Research automation | LlamaIndex | DSPy |
-| Enterprise workflows | LangGraph | Bedrock AgentCore |
-| Quick prototypes | Pydantic AI | CrewAI |
-| Multi-modal apps | Agno | Google ADK |
-| Conversational AI | AutoGen | OpenAI SDK |
-
----
-
-## Emerging Standards: MCP и A2A
-
-### Model Context Protocol (MCP)
-
-Universal standard для tool definitions от Anthropic:
-
-```python
-@mcp.tool()
-def search_database(query: str) -> list:
-    """Search the company database."""
-    return db.search(query)
-```
-
-**Поддержка:** Pydantic AI, Google ADK, BeeAI, LangGraph, Bedrock
-
-### Agent-to-Agent Protocol (A2A)
-
-Communication standard для inter-agent collaboration:
-- Агенты на разных frameworks могут общаться
-- Delegation задач между системами
-- Emerging standard в 2025
-
----
-
-## Заключение
-
-### Текущее состояние (декабрь 2025)
-
-1. **LangGraph 1.0** - production standard для complex workflows
-2. **CrewAI** - лидер для role-based multi-agent teams
-3. **Pydantic AI v1.39** - выбор для type-safe development
-4. **AutoGen → Agent Framework** - Microsoft's unified approach
-5. **Cloud providers** - Bedrock, ADK активно развивают solutions
-
-### Тренды 2026
-
-- **Interoperability**: MCP и A2A станут must-have
-- **Specialization**: Frameworks фокусируются на нишах
-- **Enterprise adoption**: 33% apps с agentic AI к 2028
-- **Local execution**: SmolAgents, Ollama - privacy-first
-
-### Рекомендации
-
-> **Для старта**: Pydantic AI или CrewAI
->
-> **Для production**: LangGraph с LangSmith
->
-> **Для enterprise**: Cloud provider solutions + LangGraph
->
-> **Для research**: DSPy
-
----
-
-## Связь с другими темами
-
-### [[ai-agents-advanced]]
-
-Понимание фундаментальной архитектуры AI-агентов — ReAct loop, tool use, memory systems — является необходимым для осознанного выбора фреймворка. Каждый фреймворк реализует эти архитектурные паттерны по-своему: LangGraph через state machines, CrewAI через role-based delegation, OpenAI SDK через минималистичные primitives. Без понимания базовых концепций агентов сравнение фреймворков превращается в поверхностное сопоставление API, а не в архитектурный анализ trade-offs.
-
-### [[mcp-model-context-protocol]]
-
-Model Context Protocol (MCP) становится универсальным стандартом подключения tools к агентам, и его поддержка — важный критерий выбора фреймворка. MCP позволяет создавать tool-серверы, которые работают с любым фреймворком, снижая vendor lock-in. Фреймворки с native MCP поддержкой (Pydantic AI, Google ADK, BeeAI, LangGraph) получают доступ к растущей экосистеме готовых MCP серверов, что значительно ускоряет разработку.
-
-### [[agent-production-deployment]]
-
-Выбор фреймворка напрямую определяет deployment стратегию и production capabilities. LangGraph предлагает managed LangGraph Cloud, CrewAI — Agent Operations Platform, а cloud provider solutions (Bedrock, ADK) интегрируются с соответствующими облачными платформами. Фреймворки отличаются по поддержке checkpointing, horizontal scaling, graceful degradation и observability — всё это критично для production deployment.
-
----
-
-## Источники
-
-### Теоретические основы
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| 1 | Wooldridge M. (2009). *An Introduction to MultiAgent Systems*. 2nd ed. Wiley | Теория мультиагентных систем, оркестрация vs choreography |
-| 2 | Hewitt C. et al. (1973). *A Universal Modular ACTOR Formalism for Artificial Intelligence*. IJCAI | Actor model — основа Handoff-паттерна |
-| 3 | Hopcroft J., Ullman J. (1979). *Introduction to Automata Theory, Languages, and Computation*. Addison-Wesley | Теория автоматов — основа state machine фреймворков |
-| 4 | Garlan D., Shaw M. (1993). *An Introduction to Software Architecture*. CMU-CS-94-166 | Pipe-and-filter архитектура — основа pipeline фреймворков |
-| 5 | Zambonelli F. et al. (2003). *Developing Multiagent Systems: The Gaia Methodology*. ACM TOSEM | Role-based design для мультиагентных систем |
-| 6 | Martin R. (1994). *OO Design Quality Metrics*. objectmentor.com | Coupling metrics для оценки фреймворков |
-| 7 | Khattab O. et al. (2023). *DSPy: Compiling Declarative Language Model Calls*. arXiv:2310.03714 | Декларативная компиляция промптов |
-
-### Практические руководства
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| 1 | [LangGraph Documentation](https://langchain-ai.github.io/langgraph/) | Graph-based orchestration |
-| 2 | [CrewAI Documentation](https://docs.crewai.com/) | Multi-agent с ролями |
-| 3 | [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/) | Production-ready framework |
-| 4 | [Pydantic AI](https://ai.pydantic.dev/) | Type-safe agents |
-| 5 | [AutoGen](https://microsoft.github.io/autogen/) | Microsoft multi-agent |
-| 6 | [LlamaIndex Agents](https://docs.llamaindex.ai/) | Data-centric agents |
-| 7 | [SmolAgents — HuggingFace](https://huggingface.co/docs/smolagents/) | Lightweight agents |
-| 8 | [DSPy](https://dspy.ai/) | Stanford declarative framework |
-| 9 | [Google ADK](https://google.github.io/adk-docs/) | Google agent development kit |
-| 10 | [LangChain Academy](https://academy.langchain.com/) | Образовательные ресурсы |
-- [DeepLearning.AI - Multi AI Agent Systems](https://learn.deeplearning.ai/courses/multi-ai-agent-systems-with-crewai/)
-- [HuggingFace Agents Course](https://huggingface.co/learn/agents-course/)
-
----
-
-*Последнее обновление: декабрь 2025*
-
----
-
-## Проверь себя
-
-> [!question]- Какие критерии определяют выбор агентного фреймворка для проекта?
-> Масштаб проекта (прототип vs production), нужный уровень контроля над execution flow, требования к observability, поддержка нужных LLM-провайдеров, наличие human-in-the-loop, и экосистема (количество интеграций). Для простых агентов подойдёт OpenAI SDK, для сложных графов --- LangGraph.
-
-> [!question]- В чём принципиальное архитектурное отличие LangGraph от CrewAI?
-> LangGraph строится на графах состояний (state machines) --- разработчик явно определяет узлы и переходы. CrewAI использует ролевую модель --- определяются агенты с ролями, которые взаимодействуют автономно. LangGraph даёт больше контроля, CrewAI проще для multi-agent сценариев.
-
-> [!question]- Когда стоит использовать фреймворк, а когда писать агента с нуля?
-> Фреймворк оправдан при сложной логике (multi-step, branching, human-in-the-loop), потребности в tracing и observability, и когда экосистема интеграций экономит время. С нуля --- когда нужен простой агент (1-3 tool calls), максимальный контроль, минимум зависимостей, или специфические требования к runtime.
-
----
-
-## Ключевые карточки
-
-Какие основные агентные фреймворки существуют в 2025 году?
-?
-LangGraph (граф-ориентированный), CrewAI (ролевой multi-agent), AutoGen (Microsoft, conversational agents), OpenAI Agents SDK (нативный для OpenAI), и Anthropic Claude с tool use. Каждый оптимизирован под разные use cases.
-
-Что такое state graph в LangGraph?
-?
-Граф, где узлы --- это функции обработки, а рёбра --- условия перехода. Состояние (state) передаётся между узлами и изменяется на каждом шаге. Позволяет строить сложные циклические и ветвящиеся агентные workflow.
-
-Чем отличается orchestration от autonomous агентных паттернов?
-?
-Orchestration: центральный координатор управляет вызовами агентов/инструментов по заданной логике. Autonomous: агент сам решает какие инструменты вызывать и когда. Orchestration предсказуемее, autonomous гибче.
-
-В чём преимущества OpenAI Agents SDK перед LangChain?
-?
-Меньше абстракций, нативная интеграция с OpenAI API, встроенная поддержка tool use и structured outputs, проще для начала. Недостаток --- привязка к OpenAI, меньше гибкости для multi-provider сценариев.
-
-Какие паттерны multi-agent взаимодействия существуют?
-?
-Sequential (цепочка агентов), parallel (параллельное выполнение), hierarchical (менеджер + исполнители), debate (агенты спорят и находят консенсус), и mixture-of-experts (специализированные агенты по областям).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[ai-agents-advanced]] | Глубокое понимание архитектуры агентов |
-| Углубиться | [[agent-production-deployment]] | Деплой фреймворков в production |
-| Смежная тема | [[design-patterns-overview]] | Паттерны проектирования в классическом ПО |
-| Обзор | [[ai-engineering-moc]] | Вернуться к карте AI Engineering |
-
-*Проверено: 2026-01-09*
+Continue with [Deploying Agents](agent-production-deployment.md) to test recovery beyond the framework's happy path. The broader route in [AI Engineering](../ai-engineering-moc.md) connects framework selection with data, evaluation, cost, and the underlying software-engineering concepts.

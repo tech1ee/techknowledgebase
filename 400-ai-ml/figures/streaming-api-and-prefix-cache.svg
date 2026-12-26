@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="678" viewBox="0 0 1140 678">
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#16202A"/></marker>
+  <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+  <marker id="arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/></marker>
+  <marker id="arrow-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/></marker>
+  <marker id="arrow-ctx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/></marker>
+  <marker id="arrow-api" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/></marker>
+  <marker id="arrow-obs" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/></marker>
+</defs>
+<rect x="0" y="0" width="1140" height="678" rx="12" fill="#FCFBF8" stroke="#E2E8F0" stroke-width="1"/>
+<text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="700" fill="#16202A">Model API Lifecycle: Streaming SSE Events, Retries &amp; Prompt-Cache Prefix Layout</text>
+<text x="32" y="61" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#475569">Top: resilient streaming &amp; tool-argument buffering. Bottom: why static-first prompt ordering unlocks KV prefix caching.</text>
+<rect x="32" y="84" width="1076" height="252" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="48" y="109" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">A. Streaming API Request, Partial Tool Buffering &amp; Failure Classification</text>
+<rect x="48" y="126" width="222" height="148" rx="10" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
+<text x="62" y="149" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">1. App Client &amp; Budget</text>
+<text x="62.0" y="169.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Assigns request_id +</text>
+<text x="75.0" y="186.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">total deadline</text>
+<text x="62.0" y="203.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Bounds retries (jitter)</text>
+<text x="62.0" y="220.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Only retries 429 / 5xx</text>
+<text x="75.0" y="237.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">or connection reset</text>
+<text x="62.0" y="254.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Separate idempotency key</text>
+<rect x="304" y="126" width="250" height="148" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+<text x="318" y="149" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">2. Provider SSE Stream</text>
+<text x="318.0" y="169.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">OpenAI Responses · Anthropic</text>
+<text x="331.0" y="186.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Messages · Gemini API</text>
+<text x="318.0" y="203.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Emits incremental events:</text>
+<text x="331.0" y="220.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">text_delta (UI preview)</text>
+<text x="331.0" y="237.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">input_json_delta (buffer!)</text>
+<text x="331.0" y="254.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">usage + finish/stop reason</text>
+<rect x="588" y="126" width="240" height="148" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+<text x="602" y="149" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">3. Terminal State Gate</text>
+<text x="602.0" y="169.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">HTTP 200 != success!</text>
+<text x="602.0" y="186.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Check terminal status:</text>
+<text x="615.0" y="203.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">completed → validate JSON</text>
+<text x="615.0" y="220.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">incomplete → truncated</text>
+<text x="615.0" y="237.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">refusal → explicit policy</text>
+<text x="615.0" y="254.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">stream drop → reconcile</text>
+<rect x="860" y="126" width="232" height="148" rx="10" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1.8"/>
+<text x="874" y="149" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">4. Side-Effect Boundary</text>
+<text x="874.0" y="169.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Never execute partial</text>
+<text x="887.0" y="186.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">streamed tool JSON!</text>
+<text x="874.0" y="203.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Wait for complete call_id</text>
+<text x="874.0" y="220.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Validate schema + AuthZ</text>
+<text x="874.0" y="237.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Reconcile before retrying</text>
+<text x="887.0" y="254.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">any write operation</text>
+<line x1="270" y1="200" x2="304" y2="200" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="554" y1="200" x2="588" y2="200" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="828" y1="200" x2="860" y2="200" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<rect x="48" y="290" width="1044" height="32" rx="6" fill="#F8FAFC" stroke="#E2E8F0"/>
+<text x="62" y="310" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#16202A">Rule: stream text_delta to the UI for low TTFT, but buffer tool-call JSON until stream completion and verify schema + server-side AuthZ before dispatch.</text>
+<rect x="32" y="354" width="1076" height="214" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="48" y="379" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">B. Context Engineering for Prompt Caching (Exact Prefix Matching Across Turns)</text>
+<text x="48" y="408" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#047857">Good layout (high cache hit rate):</text>
+<rect x="48" y="418" width="186" height="38" rx="7" fill="#ECFDF5" stroke="#047857" stroke-width="1.7"/>
+<text x="141.0" y="441" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#16202A">1. Tool Schemas</text>
+<rect x="240" y="418" width="206" height="38" rx="7" fill="#ECFDF5" stroke="#047857" stroke-width="1.7"/>
+<text x="343.0" y="441" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#16202A">2. System / Developer</text>
+<rect x="452" y="418" width="356" height="38" rx="7" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.7"/>
+<text x="630.0" y="441" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#16202A">3. Shared Docs + Append-Only History</text>
+<rect x="814" y="418" width="278" height="38" rx="7" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.7"/>
+<text x="953.0" y="441" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#16202A">4. Timestamp + New Query</text>
+<line x1="48" y1="464" x2="808" y2="464" stroke="#047857" stroke-width="2.4"/>
+<text x="428" y="479" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#047857">Cache-eligible identical prefix (subject to provider min token length, ordering &amp; TTL)</text>
+<text x="48" y="505" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#B91C1C">Anti-pattern (cache busting on every turn):</text>
+<rect x="48" y="514" width="224" height="38" rx="7" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1.7"/>
+<text x="160.0" y="537" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#16202A">NOW = 18:04:12 (changes!)</text>
+<rect x="278" y="514" width="210" height="38" rx="7" fill="#F8FAFC" stroke="#334155" stroke-width="1.7"/>
+<text x="383.0" y="537" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#16202A">Tool Schemas (missed)</text>
+<rect x="494" y="514" width="216" height="38" rx="7" fill="#F8FAFC" stroke="#334155" stroke-width="1.7"/>
+<text x="602.0" y="537" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#16202A">System Rules (missed)</text>
+<rect x="716" y="514" width="376" height="38" rx="7" fill="#F8FAFC" stroke="#334155" stroke-width="1.7"/>
+<text x="904.0" y="537" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#16202A">Docs + History + Query (entire prefix re-prefilled!)</text>
+<rect x="32" y="584" width="1076" height="76" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="46" y="607" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#16202A">How to Read This Diagram</text>
+<text x="46.0" y="627.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">• Top: solid arrows trace one streamed API call through status validation and side-effect checks.</text>
+<text x="46.0" y="644.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">• Bottom: green blocks form a stable byte-identical prefix; placing a volatile timestamp or random ID first invalidates the downstream KV prefix cache.</text>
+</svg>

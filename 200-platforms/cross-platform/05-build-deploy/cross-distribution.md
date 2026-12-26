@@ -20,8 +20,8 @@ related:
   - "[[ios-app-distribution]]"
   - "[[android-apk-aab]]"
   - "[[cross-code-signing]]"
+modified: 2026-12-26
 ---
-
 # Cross-Platform Distribution: App Store vs Play Store
 
 ## TL;DR — Ключевые различия

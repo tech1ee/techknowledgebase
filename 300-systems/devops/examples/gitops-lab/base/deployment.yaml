@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lesson
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: lesson
+  template:
+    metadata:
+      labels:
+        app: lesson
+    spec:
+      containers:
+        - name: app
+          image: example.invalid/lesson@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          envFrom:
+            - configMapRef:
+                name: lesson-settings

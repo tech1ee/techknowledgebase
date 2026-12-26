@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [director, vpe, cto]
 teaches:
   - executive summaries
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 6
 difficulty: 7
 ---
-
 # Коммуникация с руководством
 
 > **TL;DR:** Executives have 10 minutes, not 60. Lead with conclusion (Pyramid Principle). No jargon. Business impact, not technical details. BLUF (Bottom Line Up Front). "So what?" for every slide. Prepare for questions, not to present more.

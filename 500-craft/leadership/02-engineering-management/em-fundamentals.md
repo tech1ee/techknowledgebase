@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 30
-difficulty: 5
 status: published
 difficulty: intermediate
 target-role: [tech-lead, em, director]
@@ -26,7 +25,6 @@ related:
 prerequisites:
   - "[[ic-vs-management]]"
 ---
-
 # Engineering Management: Фундаментальные принципы
 
 > **TL;DR:** Engineering Manager — это не "старший программист, который ещё и руководит". Это отдельная профессия с собственными навыками. Главная метрика успеха: не твой код, а output команды × их рост × retention. 70% времени — работа с людьми.

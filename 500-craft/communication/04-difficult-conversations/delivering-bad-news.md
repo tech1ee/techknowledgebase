@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: advanced
 teaches:
   - bad-news-delivery
   - layoff-communication
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 12
 difficulty: 7
 ---
-
 # Delivering Bad News: как сообщать о сложном профессионально
 
 > **TL;DR:** Bad news delivery = direct opening + clear facts + empathy + support + next steps. Не делегируй pain — будь лично. Ключевая идея: люди помнят КАК им сообщили, а не только ЧТО. Применяется в: layoffs, project cancellation, denied promotion, team restructuring, deadline misses.

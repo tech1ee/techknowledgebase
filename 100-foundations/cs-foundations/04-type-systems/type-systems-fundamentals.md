@@ -1,9 +1,11 @@
 ---
-title: "Type Systems: фундамент типизации"
+title: "Type systems: guarantees, inference and runtime boundaries"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: concept
-reading_time: 16
+area: cs-foundations
+confidence: high
+reading_time: 34
 difficulty: 5
 status: published
 tags:
@@ -16,558 +18,214 @@ related:
   - "[[type-erasure-reification]]"
 prerequisites:
   - "[[compilation-pipeline]]"
+  - "[[memory-model-fundamentals]]"
 ---
 
-# Type Systems: фундамент типизации
+# Type systems: guarantees, inference and runtime boundaries
 
-> **TL;DR:** Type system — правила присвоения типов конструкциям языка. Static typing проверяет типы при компиляции (Kotlin, Java), dynamic — при выполнении (Python, JS). Strong/weak — про неявные преобразования. Kotlin: static + strong + nominal + null safety + smart casts. Понимание типов — основа для работы с generics и expect/actual в KMP.
+A type system assigns types to expressions and declarations, then uses rules to decide which combinations are permitted. A parameter of type `CustomerId` can prevent an order identifier from being passed accidentally. A nullable return type requires a caller to account for absence. A function type can constrain how a callback may be called. These guarantees are useful because they make particular mistakes visible before an affected operation runs.
 
----
+The guarantee depends on the language, the rules being checked and the boundaries that introduce values. A well-typed division can still divide by zero. A Java platform method can return null to Kotlin. A string accepted as a customer identifier can refer to the wrong tenant. Types describe some constraints; validation, authorization, lifetime management and effects supply others.
 
-## Теоретические основы
+Read [[compilation-pipeline]] for where checking fits into a compiler and [[memory-model-fundamentals]] for why a semantic type is not a universal object-layout diagram. This chapter builds the vocabulary needed for [[generics-parametric-polymorphism]], [[variance-covariance]] and [[type-erasure-reification]]. Its [Kotlin/Java contracts](examples/check_type_contracts.py), [Python exercise](examples/type_runtime.py) and [JavaScript coercion exercise](examples/type_coercions.cjs) distinguish compiler refusals from defined runtime behavior.
 
-### Формальное определение
+## A type classifies permitted uses of a value
 
-> **Система типов (Type System)** — tractable syntactic method for proving the absence of certain program behaviors by classifying phrases according to the kinds of values they compute (Pierce, 2002).
+A type can describe a set of possible values, supported operations, relationships with other types or a more specific domain role. `Boolean` supports logical operations; a function type describes arguments and results; `String?` permits a string or null in Kotlin. A user-defined customer identifier can distinguish two values that share the same underlying string representation.
 
-Проще: набор правил, которые присваивают **типы** конструкциям языка и проверяют **совместимость** типов, предотвращая определённые классы ошибок.
+A useful formal notation is `Γ ⊢ e : T`: under the assumptions in context Γ, expression e has type T. If Γ states that x is an integer and the literal 1 is an integer, an integer-addition rule can conclude that x + 1 is an integer. The conclusion follows from rules and assumptions; it does not mean the checker executes every possible addition in the program.
 
-### Историческая атрибуция
+```mermaid
+flowchart LR
+    A[Context says x has type Int] --> R[Apply integer addition typing rule]
+    B[Literal 1 has type Int] --> R
+    R --> C[Conclude x plus 1 has type Int]
+    U[Untrusted input text] --> V[Parse and validate before establishing an Int value]
+    V --> B2[Value enters typed program boundary]
+```
 
-| Концепция | Автор | Год | Вклад |
-|-----------|-------|-----|-------|
-| **Typed λ-calculus** | Church, A. | 1940 | Simply Typed Lambda Calculus — первая формальная система типов |
-| **Hindley-Milner** | Hindley / Milner | 1969/1978 | Type inference: автоматическое выведение типов (Algorithm W) |
-| **System F** | Girard / Reynolds | 1972 | Параметрический полиморфизм (generics) — формальная основа |
-| **Таксономия типизации** | Cardelli & Wegner | 1985 | "On Understanding Types..." — классификация полиморфизма |
-| **TAPL** | Pierce, B. | 2002 | "Types and Programming Languages" — каноническая книга |
-| **Gradual Typing** | Siek & Taha | 2006 | Смесь static и dynamic typing в одном языке |
+A source type also does not determine one physical size in every context. Kotlin `Int` has specified numeric semantics, but boxing, nullable representation, arrays, fields, optimization and platform ABI affect storage. The [Kotlin numeric documentation](https://kotlinlang.org/docs/numbers.html) explains numeric types and conversions, while the [JVM specification](https://docs.oracle.com/javase/specs/jvms/se27/html/jvms-2.html) distinguishes computational types and representation choices. “Every Boolean occupies exactly one byte on the JVM” is not a sound general layout rule.
 
-### Формальная классификация систем типов
+Types help documentation, tool-assisted navigation, error detection and optimization because they constrain possible interpretations. They do not make a signature complete documentation of business meaning, prove a refactor preserves all behavior, or impose one universal productivity advantage over another language. Those outcomes require the actual codebase, workload and evidence.
 
-**По времени проверки:**
+## Static checking and dynamic checks can coexist
 
-| Свойство | Static (Kotlin, Java) | Dynamic (Python, JS) |
-|----------|----------------------|---------------------|
-| **Когда проверка** | Compile-time | Runtime |
-| **Что проверяется** | Все пути исполнения | Только исполняемый путь |
-| **Ошибки** | До запуска | При исполнении (TypeError) |
-| **Формально** | `Γ ⊢ e : T` (judgment) | `eval(e) : T` (tag check) |
+Static checking reasons about a program without executing that program's ordinary operations. A checker can reject an incompatible argument even on a branch not taken in the current run. Dynamic checks examine actual values or operations during execution. A runtime might reject a missing method, an invalid array store or a cast even though other parts of the program were checked statically.
 
-**По строгости:**
+This is not equivalent to compiled versus interpreted execution. A dynamically typed language can be compiled and optimized, while a statically checked language can execute bytecode through an interpreter. Nor does static checking simulate every path or prove arbitrary assertions. It applies a tractable rule system that intentionally leaves many properties outside its scope.
 
-| Свойство | Strong (Kotlin, Python) | Weak (C, JS) |
-|----------|------------------------|--------------|
-| **Implicit coercion** | Минимальная | Агрессивная (`"5" - 3 = 2` в JS) |
-| **Type safety** | Высокая | Низкая |
+The [Python typing documentation](https://docs.python.org/3.14/library/typing.html) explicitly states that runtime Python does not enforce function and variable annotations. A separate checker can use them, but its analysis is a different action from running the function. This complete Python example exposes that boundary:
 
-### Soundness и Completeness
+```python
+def add(left: int, right: int) -> int:
+    return left + right
 
-> **Type Soundness (корректность):** Если программа прошла type checking (`Γ ⊢ e : T`), то при выполнении `e` вычислит значение типа `T` или не завершится. "Well-typed programs cannot go wrong" (Milner, 1978).
+assert add(2, 3) == 5
+assert add("a", "b") == "ab"  # Deliberately violates the annotation.
+try:
+    add("5", 3)
+except TypeError:
+    print("executed addition rejects this operand combination")
+else:
+    raise AssertionError("expected unsupported operand combination")
+```
 
-**На практике:** Абсолютная soundness редка. Java не sound (raw types, array covariance). Kotlin ближе к soundness (null safety, declaration-site variance), но unchecked casts нарушают гарантии.
+The second call executes string concatenation despite the integer annotations. The third fails because the executed operation lacks that string/integer combination. These are actual Python 3.14.4 observations; no mypy or pyright result is implied. The [Python data model](https://docs.python.org/3.14/reference/datamodel.html) defines how operations are dispatched and unsupported operands handled.
 
-### Curry-Howard Correspondence
+Gradual typing studies systems that combine static and dynamic regions with explicit rules for their interaction. Jeremy Siek's [author introduction](https://jsiek.github.io/home/WhatIsGradualTyping.html) explains the motivation and his work with Walid Taha. Adding optional annotations alone does not automatically provide every guarantee of a formal gradual type system. The behavior of casts, unknown values and unchecked escape hatches matters at the boundary.
 
-> **Изоморфизм Карри-Говарда:** типы соответствуют логическим утверждениям (propositions), программы — доказательствам (proofs), type checking — проверке доказательства.
+## Explain conversions instead of ranking “strong” and “weak” languages
 
-| Программирование | Логика |
-|-----------------|--------|
-| Тип `A → B` | Импликация A ⟹ B |
-| Функция `f: A → B` | Доказательство A ⟹ B |
-| `Pair<A, B>` | Конъюнкция A ∧ B |
-| `Either<A, B>` | Дизъюнкция A ∨ B |
-| `Nothing` (⊥) | Ложь (absurdity) |
+“Strong typing” and “weak typing” have no single definition that supplies a universal ordering of languages. Different discussions use them for implicit coercion, unchecked casts, representation reinterpretation or memory safety. Those properties deserve their own names. A table that ranks Python, Kotlin, C and JavaScript along one line hides the precise operation a learner needs to understand.
 
----
+JavaScript defines `"5" + 3` as string concatenation, while `"5" - 3` uses numeric conversion. Those results are specified rather than unpredictable. Mixed BigInt/Number addition can still throw. The [ECMAScript expression specification](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-addition-operator-plus) defines the conversion and operator rules; the Node 25.4.0 fixture executes these cases, including explicit conversion and object-to-primitive behavior in a declared expression context.
 
-## Prerequisites
+Kotlin also permits `"5" + 3`, producing `"53"`, through its [string concatenation operation](https://kotlinlang.org/docs/strings.html). This does not make Kotlin dynamically typed. The expression is accepted according to a statically known operation. Python rejects that particular operand combination, but it accepts other combinations according to its own operation protocols.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Compilation Pipeline** | Когда происходит type checking | [[compilation-pipeline]] |
+Integer literals need another distinction. Kotlin accepts `val wide: Long = 42` because an integer literal can be interpreted using its expected type. It does not follow that an already typed Int variable can be assigned to Long without conversion. The lab accepts the contextual literal, rejects `val wide: Long = integer` when integer is Int, and accepts `integer.toLong()`.
 
----
+| Question | Precise property to examine |
+|---|---|
+| Will an incompatible argument be diagnosed before this code executes? | The static checker's rules and configured escape hatches. |
+| Does this operation convert a string to a number? | The particular operator's coercion/overload semantics. |
+| Can a pointer be reinterpreted without validation? | The language's unsafe operations and memory model. |
+| Can an unexpected runtime value cross this interface? | Interop, deserialization, casts, annotations and runtime guards. |
+| Does accepted code preserve the intended business rule? | Which rule is encoded in types, and which still needs validation. |
 
-## Терминология
+## Compatibility can follow declarations or structure
 
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **Type System** | Правила присвоения типов | Система категоризации товаров в магазине |
-| **Static Typing** | Типы проверяются при компиляции | Проверка документов на входе в здание |
-| **Dynamic Typing** | Типы проверяются при выполнении | Проверка билета при посадке в самолёт |
-| **Type Inference** | Автоматическое определение типов | Продавец угадывает размер по взгляду |
-| **Type Soundness** | Гарантия отсутствия type errors | Сертификат качества: "ни один бракованный товар не пройдёт" |
-| **Nominal Typing** | Совместимость по имени типа | Два человека с одинаковой фамилией не родственники |
-| **Structural Typing** | Совместимость по структуре | Если ходит как утка и крякает — это утка |
+Nominal compatibility follows declared type identity and relationships such as implementing an interface. In Kotlin, a class with a `name: String` property does not implement a `Named` interface merely because its shape looks suitable. The declaration must establish that relationship. Identity means the relevant declaration, not just two types having the same short spelling in different modules or loaders.
 
----
+Structural compatibility follows the required members and their compatible types under the language's rules. A source object can have additional members; “the structures must be identical” is too restrictive. The [TypeScript compatibility handbook](https://www.typescriptlang.org/docs/handbook/type-compatibility.html) uses this model and documents deliberately permitted unsound operations. It also describes exceptions and special rules, so structural typing should not be reduced to a check that property names happen to match.
 
-## ЧТО такое тип: формально и интуитивно
+```mermaid
+flowchart LR
+    A[Object has a name member] --> N{Nominal Named parameter}
+    N -->|declared implementation| Y[Compatible under declaration rules]
+    N -->|shape alone| X[Not sufficient in Kotlin]
+    A --> S{Structural name requirement}
+    S -->|member type is compatible| Z[May satisfy structural contract]
+    S -->|name exists but type differs| W[Shape spelling alone is insufficient]
+```
 
-### Интуитивное понимание
+Duck-typed code attempts the operation on the value it receives and relies on the runtime protocol succeeding. The Python fixture passes two unrelated objects with `speak()` methods, then observes AttributeError for an object without that operation. That is a useful programming style, but the presence of one member does not establish every semantic expectation of the caller.
 
-Тип — это **категория значений**, определяющая, какие операции с этими значениями допустимы. Число 42 — тип Int: его можно складывать, вычитать, сравнивать. Строка "hello" — тип String: её можно конкатенировать, искать в ней подстроки, узнать длину. Функция `{x -> x + 1}` — тип `(Int) -> Int`: её можно вызвать с аргументом Int.
+Python [Protocols](https://typing.python.org/en/latest/spec/protocol.html) can describe structural requirements for static tools. A runtime-checkable Protocol performs limited runtime membership checks; it does not fully validate annotated member types or call signatures. The fixture accepts an object whose `name` exists but contains an integer, then shows that a string operation on that member fails. Runtime membership and static compatibility are separate evidence.
 
-Аналогия из реальной жизни: в аптеке каждое лекарство имеет **категорию** (таблетки, растворы, мази). Категория определяет, что можно с ним делать: таблетки — проглотить, раствор — ввести инъекцией, мазь — нанести на кожу. Если кто-то попытается "проглотить" мазь — это ошибка типа. Система типов аптеки (категоризация + правила) предотвращает такие ошибки.
+Nominal and structural choices offer different ways to express intent and reuse, rather than one universal winner. Nominal wrappers can distinguish customer and order identifiers even when both contain strings. Structural interfaces can let an existing implementation satisfy a consumer without modifying the original declaration. Language interoperability and the desired abstraction boundary influence which design is useful.
 
-### Формальное определение
+## Inference solves constraints under the language's rules
 
-Benjamin Pierce в "Types and Programming Languages" (TAPL) — библии систем типов — даёт такое определение:
+Type inference finds types that satisfy constraints generated from expressions and their expected contexts. In Kotlin, `listOf(1, 2, 3)` can infer a statically usable integer list. An expected function type `(String) -> Int` provides the parameter type for `{ it.length }`. Neither case turns the variable into a dynamically typed value.
 
-> "A type system is a tractable syntactic method for proving the absence of certain program behaviors by classifying phrases according to the kinds of values they compute."
+A simple equality-based inference example begins with a function's unknown argument type α. Applying integer addition to its argument constrains α to Int, and the result is Int. More expressive languages add subtyping, overload resolution, variance, nullability and constraints from lambda bodies. Solving those constraints is not always just replacing equal variables with one concrete type.
 
-Переведём по частям:
-- **Tractable syntactic method** — метод, который работает автоматически, анализируя текст программы (не запуская её)
-- **Proving the absence of certain program behaviors** — доказывает, что определённые плохие вещи **не произойдут**
-- **Classifying phrases according to the kinds of values** — классифицирует выражения по типам значений, которые они вычисляют
+The [Kotlin inference specification](https://kotlinlang.org/spec/type-inference.html) describes local inference, expected information, constraint solving and builder-style inference. Hindley–Milner inference provides an important theoretical route, including principal types for its language fragment. Kotlin's full type system is not simply Algorithm W with different syntax, and a checker for one language fragment should not be assumed to infer every feature of another language.
 
-Другими словами: система типов — это **автоматическое доказательство** того, что программа не совершит определённые ошибки. Не все ошибки — но определённый класс (type errors).
+Mixed-value expressions can infer a type broader or more intricate than the programmer intended. An explicit public signature documents the intended abstraction and can keep inference changes from silently changing an API. An annotation should constrain a useful contract; it should not merely repeat every local type when the expression is already clear.
 
-### Что именно тип "говорит" о значении
+This complete Kotlin example combines expected-type information, explicit conversion, nominal domain roles and nullable handling. It runs under the same Kotlin/JVM compiler as the main lab.
 
-Тип отвечает на три вопроса:
-
-**1. Какие значения допустимы?** Тип `Int` допускает -2147483648 ... 2147483647 (для 32-bit). Тип `Boolean` — только `true` и `false`. Тип `String?` — любая строка или `null`.
-
-**2. Какие операции допустимы?** Для `Int`: сложение, вычитание, сравнение. Для `String`: конкатенация, substring, length. Для `Boolean`: AND, OR, NOT.
-
-**3. Какое представление в памяти?** `Int` — 4 байта. `Long` — 8 байт. `Boolean` — 1 байт (на JVM). Компилятор использует эту информацию для выделения памяти и оптимизации.
-
-> **Ключевая идея:** Тип — это не "тег" на значении. Это **контракт**: "значение будет в этих пределах, и с ним можно делать эти операции". Нарушение контракта — type error.
-
----
-
-## ПОЧЕМУ типы важны
-
-### Проблема: хаос без типов
-
-Представь код без типов. Следующий пример на JavaScript показывает, что происходит, когда язык не контролирует типы операндов.
-
-```javascript
-// JavaScript: слабая динамическая типизация
-function add(a, b) {
-    return a + b;   // Оператор + работает по-разному для разных типов
+```kotlin
+@JvmInline
+value class CustomerId(val text: String) {
+    init { require(text.isNotBlank()) }
 }
 
-add(5, 3)        // 8 — ожидаемо
-add("5", 3)      // "53" — неожиданно! Число конвертировано в строку
-add({}, [])      // "[object Object]" — ???
-```
-
-Без системы типов каждая из этих строк "работает" — но результат непредсказуем. В production это означает: тихие ошибки, данные повреждены, и ты узнаёшь об этом через неделю от пользователя.
-
-### Четыре функции системы типов
-
-**1. Безопасность (Safety).** Ловить ошибки до выполнения. Kotlin не позволит сложить String и Int — ошибка при компиляции, не в production. Это дешевле: баг, пойманный при компиляции, стоит минуты. Баг в production — часы и деньги.
-
-**2. Документация (Documentation).** Типы описывают намерения программиста. `fun findUser(id: Long): User?` сообщает: "принимает Long, возвращает User или null". Это лучше любого комментария — комментарий может устареть, тип проверяется компилятором.
-
-**3. Оптимизация (Optimization).** Компилятор знает размер и layout данных. `Int` — 4 байта, можно использовать регистр процессора. Без типов (как в Python) каждое значение — объект с метаданными, и каждая операция требует dynamic dispatch.
-
-**4. Инструментальная поддержка (Tooling).** IDE autocomplete, рефакторинг, навигация — всё основано на типах. Когда ты пишешь `user.` и IDE показывает список методов — она смотрит на тип `user`. Без типов IDE не может предложить ничего осмысленного.
-
-### История: от Russell до Kotlin
-
-**1908 — Bertrand Russell.** Математик Russell обнаружил парадокс в наивной теории множеств: "Множество всех множеств, не содержащих себя — содержит ли оно себя?" (Если да — то нет, если нет — то да.) Этот парадокс разрушал основы математики. Решение Russell — **теория типов**: каждый объект имеет тип (уровень), и объект не может ссылаться на объекты своего же уровня. Это предотвращает самоссылающиеся определения.
-
-**1940 — Alonzo Church.** Church создал **simply typed lambda calculus** — формальную систему с типами. Это математическая основа для всех типизированных языков: каждая функция имеет тип "вход → выход", и типы проверяются до вычисления.
-
-**1958-1978 — Curry, Hindley, Milner.** Haskell Curry (1958), Roger Hindley (1969) и Robin Milner (1978) разработали алгоритм **type inference** — Algorithm W. Компилятор **сам** выводит типы без explicit аннотаций. Программист пишет `let x = 42`, компилятор знает: `x: Int`. Это легло в основу ML (1973) и Haskell (1990).
-
-**1985 — Cardelli & Wegner.** Лука Карделли и Питер Вегнер опубликовали фундаментальную статью "On Understanding Types, Data Abstraction, and Polymorphism" — систематизацию видов полиморфизма и типизации. Эта работа до сих пор цитируется как базовый фреймворк для понимания систем типов.
-
-**2011 — Kotlin.** JetBrains создали Kotlin с современной системой типов: null safety (тип `T?` vs `T`), smart casts, type inference, declaration-site variance. Взяли лучшее из академических исследований (Milner inference, Scala variance) и применили к практике JVM-разработки.
-
----
-
-## Static vs Dynamic Typing: развёрнутое сравнение
-
-### Когда проверяются типы
-
-Фундаментальный вопрос: **когда** система типов проверяет, что операции над значениями допустимы?
-
-**Static typing** отвечает: **до запуска** (compile-time). Компилятор анализирует исходный код, проверяет совместимость типов, и если находит ошибку — отказывается компилировать. Программа с type error **не может быть запущена**.
-
-Аналогия: проверка документов **на входе** в здание. Охранник смотрит паспорт. Если паспорт не тот — ты не войдёшь. Всё проверяется до того, как ты окажешься внутри.
-
-**Dynamic typing** отвечает: **при выполнении** (runtime). Интерпретатор выполняет код строку за строкой. Когда встречает операцию — проверяет, допустима ли она для данного значения. Если нет — crash в runtime.
-
-Аналогия: проверка билета **при посадке** в самолёт. Ты прошёл регистрацию, прошёл безопасность, дошёл до гейта — и только тут выясняется, что у тебя билет на другой рейс. Поздно. С точки зрения программирования: ты уже в production, и ошибка типа всплывает у пользователя.
-
-### Что это значит на практике: paragraph per aspect
-
-**Обнаружение ошибок.** В static typing ошибка типа обнаруживается **мгновенно** — при написании кода (IDE подчёркивает красным) или при компиляции. В dynamic typing ошибка обнаруживается, когда выполнение дойдёт до проблемной строки. Если строка в редко вызываемом обработчике ошибок — баг может жить в production месяцами.
-
-**Скорость разработки.** Dynamic typing позволяет быстрее начать: не нужно объявлять типы, не нужно "уговаривать" компилятор. Это преимущество в прототипировании и скриптах. Но на дистанции static typing выигрывает: меньше багов, лучше рефакторинг, безопаснее изменения. Исследование Hanenberg et al. (2014) показало, что static typing сокращает время отладки на 15-20%.
-
-**Рефакторинг.** В static typing переименование метода — безопасная операция. IDE находит все вызовы и обновляет их. Компилятор гарантирует: если проект собирается — все вызовы корректны. В dynamic typing переименование — рискованная операция. IDE не знает точно, какие вызовы связаны (duck typing), и может пропустить. Баг всплывёт в runtime.
-
-**Производительность.** Static typing позволяет **значительно** более агрессивную оптимизацию. Компилятор знает: `x: Int` — это 4 байта, можно положить в регистр, операция сложения — одна инструкция CPU. В dynamic typing `x` может быть чем угодно, и каждая операция требует проверки типа, boxing/unboxing, dynamic dispatch. Python в 10-100x медленнее C++ на вычислительных задачах — система типов — одна из главных причин.
-
-**Выразительность.** Dynamic typing проще для metaprogramming и duck typing. Python decorator, который принимает любую функцию и возвращает обёрнутую — легко. В static typing аналог требует generics, higher-order functions, иногда reflection. Kotlin решает это smart casts и reified generics, но не полностью.
-
-### Визуализация разницы
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│              STATIC vs DYNAMIC TYPING                       │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   STATIC (Kotlin):                                          │
-│                                                             │
-│   Source → [Compiler + Type Check] → Binary                │
-│                    ↓                                        │
-│               Error? STOP!                                  │
-│                                                             │
-│   Ошибка типа = программа не скомпилируется                │
-│   Ошибка найдена ДО production                             │
-│                                                             │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   DYNAMIC (Python):                                         │
-│                                                             │
-│   Source → [Interpreter] → Execute line by line            │
-│                                ↓                            │
-│                           Error? CRASH!                     │
-│                                                             │
-│   Ошибка типа = программа падает В production              │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Strong vs Weak Typing: ПОЧЕМУ это спектр
-
-### Определение
-
-**Strong typing:** Язык **не** делает неявных преобразований между несовместимыми типами. Если ты хочешь сложить строку и число — скажи **явно**, что хочешь: `int("5") + 2` или `"5" + str(2)`.
-
-**Weak typing:** Язык **автоматически** конвертирует типы для выполнения операций. `"5" + 2` в JavaScript даёт `"52"` — JS сам решил, что число нужно конвертировать в строку.
-
-### ПОЧЕМУ это спектр, а не бинарный выбор
-
-Ни один язык не является "абсолютно strong" или "абсолютно weak". Даже в строго типизированном Kotlin есть неявное расширение числовых типов: `val x: Long = 42` работает, хотя 42 — это `Int`, а `x` — `Long`. Kotlin неявно конвертирует `Int → Long`, потому что это **безопасное** расширение (не теряется информация).
-
-С другой стороны, даже JavaScript (канонически weak) не позволяет **всё**: `null.property` — TypeError. JavaScript слабо типизирован, но не анархически.
-
-Cardelli & Wegner (1985) показали, что strength/weakness — это континуум, определяемый количеством и "прощаемостью" неявных преобразований:
-
-```
-STRONG ←──────────────────────────────────→ WEAK
-
-Haskell  Python  Kotlin  Java  C#    C     JavaScript
-  │        │       │      │     │     │        │
-  │        │       │      │     │     │        └ "5"+2="52", true+true=2
-  │        │       │      │     │     └ void* cast, integer overflow
-  │        │       │      │     └ implicit numeric conversions
-  │        │       │      └ widening primitives, autoboxing
-  │        │       └ smart casts (controlled), numeric widening
-  │        └ TypeError on "5"+2
-  └ No implicit conversions at all
-```
-
-### Это НЕ то же самое, что static/dynamic!
-
-Static/dynamic — про **когда** проверяются типы (compile vs runtime). Strong/weak — про **сколько** неявных преобразований допускается. Это ортогональные оси:
-
-| Язык | Static/Dynamic | Strong/Weak |
-|------|----------------|-------------|
-| **Haskell** | Static | Very Strong |
-| **Python** | Dynamic | Strong |
-| **Kotlin** | Static | Strong |
-| **Java** | Static | Mostly Strong |
-| **C** | Static | Weak (pointer casts) |
-| **JavaScript** | Dynamic | Weak |
-
-Python — динамический, но строгий: не позволит `"5" + 2`, выбросит TypeError. C — статический, но слабый: позволяет `void*` cast к любому типу, целочисленное переполнение — undefined behavior. Эти два измерения **не связаны**.
-
----
-
-## Nominal vs Structural vs Duck Typing
-
-### Три способа определить: "совместимы ли типы?"
-
-Когда компилятор встречает `fun greet(x: Named)` и вызов `greet(dog)` — он должен решить: "подходит ли `dog` для параметра `Named`?" Есть три подхода к этому вопросу.
-
-**Nominal typing (по имени):** Типы совместимы, если **названы** одинаково или связаны наследованием. `Dog` и `Cat` могут иметь одинаковую структуру (`name: String`), но если `Dog` не наследует `Cat` — они несовместимы.
-
-Аналогия: два человека с одинаковой фамилией Иванов — не родственники. Совпадение фамилии (структуры) не означает родство (совместимость). Родственники — только те, кто в семейном дереве (наследовании).
-
-**Structural typing (по структуре):** Типы совместимы, если имеют одинаковую **структуру** — набор полей и методов. Неважно, как они называются — важно, что у них есть.
-
-Аналогия: если у объекта есть поле `name: String` — он подходит туда, где ожидается `{ name: String }`. Неважно, это Dog, Cat или Robot.
-
-**Duck typing (по поведению):** Проверка в **момент вызова**: есть ли нужный метод? "If it walks like a duck and quacks like a duck, then it must be a duck."
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│        КАК ОПРЕДЕЛЯЕТСЯ СОВМЕСТИМОСТЬ ТИПОВ                 │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   NOMINAL (Java, Kotlin):                                   │
-│   "Типы совместимы, если НАЗВАНЫ одинаково или связаны     │
-│    наследованием"                                           │
-│                                                             │
-│   STRUCTURAL (TypeScript, Go interfaces):                   │
-│   "Типы совместимы, если СТРУКТУРА одинакова"              │
-│                                                             │
-│   DUCK (Python, JavaScript):                                │
-│   "Типы совместимы, если нужные МЕТОДЫ существуют          │
-│    в момент вызова"                                         │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### ПОЧЕМУ Kotlin выбрал nominal typing
-
-JetBrains выбрали nominal typing для Kotlin по нескольким причинам:
-
-**1. JVM совместимость.** JVM — nominal platform. Java использует nominal typing, и Kotlin должен seamlessly interop с Java-кодом. Structural typing потребовал бы дополнительного слоя трансляции.
-
-**2. Ясность намерений.** Nominal typing заставляет программиста **явно** выразить отношение: `class Dog : Animal()`. Это документирует дизайн. Structural typing может привести к "случайной совместимости" — два типа совпали по структуре, но семантически они разные.
-
-**3. Лучшие ошибки.** Если `Dog` не наследует `Animal`, ошибка ясна: "Dog is not a subtype of Animal". При structural typing ошибка может быть: "Missing method quack()" — менее информативна.
-
----
-
-## Type Inference: КАК компилятор выводит типы
-
-### Что это
-
-Type inference — способность компилятора **автоматически определить** тип выражения без explicit аннотации от программиста. Ты пишешь `val x = 42`, компилятор знает: `x: Int`.
-
-### КАК это работает: идея алгоритма
-
-Алгоритм Hindley-Milner (Algorithm W, 1978) — основа type inference в большинстве языков. Упрощённо, он работает в три шага:
-
-**Шаг 1: Генерация ограничений (constraints).** Для каждого выражения компилятор создаёт уравнение: "тип этого выражения = ?". Из `val x = 42` получаем: `type(x) = type(42)`. Из `42` знаем: `type(42) = Int`. Значит: `type(x) = Int`.
-
-**Шаг 2: Распространение (propagation).** Ограничения распространяются по графу выражений. Если `fun add(a: Int, b: Int): Int` и `val result = add(x, 3)`, то из `add` знаем: result — Int. Если `x` передаётся как первый аргумент `add` — значит `x` тоже Int.
-
-**Шаг 3: Унификация (unification).** Компилятор решает систему уравнений, объединяя (унифицируя) типы. Если `type(x) = T` и `T = Int`, то `type(x) = Int`. Если система уравнений не имеет решения — type error.
-
-Аналогия: детектив собирает улики. "Подозреваемый ехал на красной машине" (ограничение 1). "Машина была седаном" (ограничение 2). "Седан был Toyota" (ограничение 3). Каждая улика сужает множество: красная → красный седан → красный Toyota седан. Если улики противоречат ("красная машина" и "синяя машина") — ошибка (type error).
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                   TYPE INFERENCE                            │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   val x = 42                                                │
-│       ↓                                                     │
-│   42 — это Int literal (ограничение: type(42) = Int)       │
-│       ↓                                                     │
-│   x = 42, значит type(x) = type(42) = Int                  │
-│       ↓                                                     │
-│   val x: Int = 42   ← компилятор вывел тип                 │
-│                                                             │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   val list = listOf("a", "b")                               │
-│       ↓                                                     │
-│   "a", "b" — String literals                                │
-│       ↓                                                     │
-│   listOf<T> с String → T = String → List<String>            │
-│       ↓                                                     │
-│   val list: List<String>   ← выведено                      │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Bidirectional Inference в Kotlin
-
-Kotlin умеет выводить типы **в обе стороны** — не только от выражения к переменной, но и от контекста использования к выражению. Следующий пример демонстрирует forward и backward inference.
-
-```kotlin
-// Forward: из выражения → в переменную
-val numbers = listOf(1, 2, 3)  // List<Int>, тип выведен из аргументов
-
-// Backward: из контекста → в лямбду
-val transform: (String) -> Int = { it.length }
-// Kotlin знает: it — это String, потому что тип transform уже объявлен
-```
-
-Forward inference — "стандартный" вывод: видим `listOf(1, 2, 3)` → выводим `List<Int>`. Backward inference — мощнее: Kotlin смотрит на ожидаемый тип `(String) -> Int` и **выводит**, что `it` в лямбде — `String`. Это позволяет писать компактный код без аннотаций.
-
----
-
-## ПОЧЕМУ Kotlin выбрал свою систему типов
-
-### Решения JetBrains и их мотивация
-
-JetBrains создавали Kotlin как **прагматичный** язык для JVM. Каждое решение о системе типов — это trade-off:
-
-**Null safety (T vs T?).** Проблема: NullPointerException — самый частый crash на Android и JVM. Тони Хоар назвал `null` "billion-dollar mistake" (1965). Решение Kotlin: **разделить nullable и non-nullable типы**. `String` — гарантированно не null. `String?` — может быть null. Компилятор проверяет при компиляции, что ты обработал null. Это убирает целый класс runtime ошибок.
-
-**Smart casts.** Проблема: в Java после `if (obj instanceof String)` нужно явно кастить: `(String) obj`. Это дублирование — ты уже проверил, компилятор тоже знает, но заставляет писать cast. Решение Kotlin: после `if (obj is String)` компилятор автоматически "видит" `obj` как `String`. Информация из проверки используется для сужения типа.
-
-**Declaration-site variance.** Проблема: в Java `List<Dog>` NOT IS-A `List<Animal>`, и каждый раз нужно писать `List<? extends Animal>`. Решение Kotlin: `interface List<out E>` — variance объявлена один раз, работает везде. Меньше boilerplate, меньше ошибок.
-
-**Type inference.** Проблема: в Java `HashMap<String, List<Integer>> map = new HashMap<String, List<Integer>>()` — типы написаны дважды. Решение Kotlin: `val map = HashMap<String, List<Int>>()` — тип выводится из правой части. Или ещё короче: `val map = hashMapOf<String, List<Int>>()`.
-
----
-
-## Kotlin Type System: практика
-
-### Null Safety
-
-Kotlin разделяет типы на **nullable** и **non-nullable**. Это не просто синтаксический сахар — это **два разных типа** в системе типов.
-
-```kotlin
-var name: String = "Alice"   // Non-nullable: null здесь НЕВОЗМОЖЕН
-name = null  // Compile error! Null can not be a value of a non-null type
-
-var nickname: String? = "Ali" // Nullable: null допустим
-nickname = null  // OK
-```
-
-Компилятор отслеживает nullable/non-nullable статически. NPE ловится при компиляции, не в production.
-
-### Smart Casts
-
-Kotlin автоматически приводит типы после проверки. Следующий пример показывает, как smart cast автоматически сужает тип после `is`-проверки и null-проверки.
-
-```kotlin
-fun process(obj: Any) {
-    if (obj is String) {
-        println(obj.length)  // Smart cast: obj уже String, не Any
-    }
+fun customerLabel(id: CustomerId): String = id.text
+
+fun main() {
+    val integer: Int = 42
+    val literal: Long = 42
+    check(literal == integer.toLong())
+    val length: (String) -> Int = { it.length }
+    check(length("hello") == 5)
+    val nickname: String? = null
+    check((nickname?.length ?: 0) == 0)
+    check("5" + 3 == "53")
+    check(customerLabel(CustomerId("C-7")) == "C-7")
+    println("typed operations and boundary checks passed")
 }
+```
 
-fun handleNullable(name: String?) {
-    if (name != null) {
-        println(name.length)  // Smart cast: name уже String, не String?
+The constructor checks a value-level condition before creating the wrapper through this ordinary API. Its type then preserves the distinction between customer and order identifiers in typed calls. It does not establish that the customer exists, belongs to the caller or is authorized for an operation; [[authentication-authorization]] and [[auth-authorization-models]] develop those separate checks. [[generics-parametric-polymorphism]] extends these abstractions across types, while [[variance-covariance]] examines compatibility when a type appears inside another type.
+
+## Flow-sensitive narrowing depends on stable evidence
+
+Kotlin smart casts use facts learned from control and data flow. Inside `if (value is String)`, a stable parameter can be used as a string. After excluding null, a stable nullable reference can be treated as non-null in the relevant path. The [smart-cast documentation](https://kotlinlang.org/docs/typecasts.html) and inference specification state when those facts remain usable.
+
+A mutable property or custom getter can change between the check and the access. The compiler therefore rejects some apparent narrowing opportunities. The lab includes a property checked as String and immediately accessed as though it were stably narrowed; Kotlin refuses it with a specific smart-cast diagnostic. Reading a suitable value into a local snapshot can establish a different, stable fact, though it does not synchronize a multi-field concurrent invariant.
+
+Kotlin distinguishes nullable types from non-nullable types, but its [null-safety documentation](https://kotlinlang.org/docs/null-safety.html) still lists possible causes of runtime null failures, including explicit assertions and interoperation. The [Java interop guide](https://kotlinlang.org/docs/java-interop.html) explains platform types and their flexibility. A non-null Kotlin expectation at a platform boundary can require a runtime check.
+
+The Java fixture returns either a string or null without nullability annotations. Kotlin accepts assignment of that platform result to String; the non-null case succeeds and the null case throws at the boundary. This illustrates why an external declaration's apparent static convenience is not evidence that foreign code cannot return an invalid value.
+
+## Soundness names a theorem and its permitted outcomes
+
+Type soundness is relative to a specified language, typing rules and operational semantics. A common proof divides the argument into **progress**, meaning a closed well-typed term is already a value or can take an allowed step, and **preservation**, meaning an evaluation step preserves the appropriate typing judgment. The [Software Foundations types chapter](https://softwarefoundations.cis.upenn.edu/plf-current/Types.html) develops such arguments for a small language.
+
+“Cannot go wrong” therefore needs a definition of going wrong. A language can permit a typed arithmetic operation to throw a specified exception, rather than permit it to interpret arbitrary storage as an incompatible object. A well-typed computation can also fail a business assertion, run out of resources or fail to terminate. A theorem about a small calculus should not be silently extended to unsafe code, FFI, reflection or a different runtime.
+
+Java array covariance is a useful counterexample to an oversimplified soundness claim. Assigning a String array to an Object-array variable is permitted, but the runtime checks stores against the array's actual component type. An incompatible store throws ArrayStoreException before inserting that value. The [Java array specification](https://docs.oracle.com/javase/specs/jls/se27/html/jls-10.html) makes this runtime obligation explicit.
+
+```java
+public final class ArrayStoreBoundary {
+    public static void main(String[] args) {
+        String[] names = {"safe"};
+        Object[] objects = names;
+        try {
+            objects[0] = Integer.valueOf(7);
+            throw new AssertionError("expected checked store rejection");
+        } catch (ArrayStoreException expected) {
+            if (!names[0].equals("safe")) {
+                throw new AssertionError("invalid value reached array");
+            }
+            System.out.println("runtime guard preserved array constraint");
+        }
     }
 }
 ```
 
-Smart cast работает, потому что компилятор **анализирует поток управления** (control flow analysis). После ветки `if (obj is String)` компилятор знает: в этой ветке `obj` — точно `String`. Это type narrowing — сужение типа на основе условия.
+This complete Java 17 example demonstrates a dynamic check in a statically checked language. It does not show that arbitrary integers can successfully inhabit String-array elements. Raw types and unchecked casts introduce other boundaries, but their consequences also need precise analysis rather than a blanket “Java is unsound” label. The TypeScript handbook, by comparison, explicitly documents unsound allowances in its own static model.
 
----
-
-## Подводные камни
-
-### Когда type inference мешает
-
-Следующий пример показывает ситуацию, где type inference выводит неочевидный тип. Явная аннотация делает намерение программиста яснее.
-
-```kotlin
-// Неочевидный выведенный тип
-val items = listOf(1, 2.0, "three")
-// Тип: List<Any> — вероятно, не то что ты хотел
-
-// Лучше explicit:
-val items: List<Number> = listOf(1, 2.0, 3)
-// Явно: только числа
+```mermaid
+flowchart LR
+    A[Statically accepted reference conversion] --> B[Runtime array retains String component type]
+    B --> C[Attempt to store Integer]
+    C --> D[Runtime component check rejects store]
+    D --> E[ArrayStoreException and original String remains]
 ```
 
-Компилятор вывел `List<Any>`, потому что `Any` — ближайший общий предок `Int`, `Double` и `String`. Это технически правильно, но семантически бессмысленно. Правило: в public API всегда пиши типы явно.
+A sound checker can be conservative. Under a simple rule requiring both branches of an if-expression to share a type, it rejects `if true then 0 else false`, even though a human can see which branch runs. Completeness would require stating exactly which semantic property the checker is expected to recognize. Decidable checking for a practical language does not amount to a complete decision procedure for every property of arbitrary programs.
 
-### Распространённые ошибки
+## Types as propositions need a suitable logical setting
 
-| Ошибка | Последствие | Решение |
-|--------|-------------|---------|
-| Путать static и strong | Неверные ожидания | Python — dynamic, но strong |
-| Игнорировать nullable | `!!` везде → NPE | Используй safe calls `?.` |
-| Over-reliance на inference | Непонятный код | Explicit типы в public API |
-| Unsafe cast без проверки | ClassCastException | Используй `as?` или `is` |
+The Curry–Howard correspondence relates types to propositions and well-typed terms to proofs in an appropriate calculus. A function type A → B corresponds to implication, a product to conjunction, and a tagged alternative to disjunction. Philip Wadler's [Propositions as Types](https://homepages.inf.ed.ac.uk/wadler/papers/propositions-as-types/propositions-as-types.pdf) develops the relationship and its historical roots.
 
-### Распространённые заблуждения
+A total function constructing B from A can represent an implication proof in the corresponding setting. A general-purpose function that can loop forever, throw or invoke an unchecked escape hatch does not establish that a usable B will be produced. The Kotlin fixture calls a Nothing-returning function that throws; accepting its type does not turn the exception into a constructive proof of every proposition.
 
-**Миф:** "Static typing замедляет разработку"
-**Реальность:** Начальная скорость ниже, но меньше багов и проще рефакторинг. На дистанции static typing выигрывает. Исследования показывают: проекты на static languages имеют на 15% меньше дефектов (Ray et al., 2014).
+Kotlin `Nothing` has no ordinary returning values and is useful for expressions that do not complete normally, while Unit supplies an ordinary result value for operations without an interesting result. The [Kotlin type-system specification](https://kotlinlang.org/spec/type-system.html) explains top, bottom, nullable, function and flexible types. Keep these language meanings separate from a claim that every Kotlin program is a total proof term.
 
-**Миф:** "Type inference = dynamic typing"
-**Реальность:** Type inference — compile-time. Типы известны компилятору, просто не написаны явно. `val x = 42` — это `Int`, определённый при компиляции, не в runtime.
+## Historical sources and a practical learning route
 
-**Миф:** "Strong typing = больше кода"
-**Реальность:** С type inference (Kotlin, Rust, Haskell) код **компактнее**, чем в слабо типизированном JS. `val x = 42` vs `var x = 42` — одинаково. Но Kotlin даёт гарантии, которых JS не даёт.
+Benjamin Pierce's [Types and Programming Languages author page](https://www.cis.upenn.edu/~bcpierce/tapl/main.html) gives a route through operational semantics, simple types, reconstruction, subtyping and polymorphism. Its contents and dependencies help organize study; this review does not claim to have read the complete textbook. The linked Software Foundations chapter offers an executable proof-oriented next step, though its proof assistant was not run in this chapter's native checks.
 
----
+Cardelli and Wegner's [On Understanding Types, Data Abstraction, and Polymorphism](https://lucacardelli.name/Papers/OnUnderstanding.A4.pdf) develops distinctions needed to discuss abstraction and polymorphism more carefully than a strong/weak language ranking. Selected classification sections were checked here. Wadler supplies a route into Church, Curry, Howard and the connections with logic; Siek's author article introduces the gradual-typing problem. Use their definitions in context rather than assigning every modern feature one unqualified inventor or date.
 
-## Связь с другими темами
+The local exercises pass **15 Kotlin assertions, four Java conditions, eight Python conditions and six Node conditions**, plus **seven specific Kotlin compiler refusals**. They distinguish contextual literals, defined concatenation, inferred/static contracts, domain identity, smart-cast stability, nullable access, exhaustive alternatives, checked platform nulls and array stores, annotation boundaries and runtime protocol limits. The Java fixture also compiles and executes a Java 17 pattern variable; the old claim that Java always requires a repeated explicit cast is obsolete. Current [Java statement rules](https://docs.oracle.com/javase/specs/jls/se27/html/jls-14.html) provide the language context.
 
-**[[generics-parametric-polymorphism]]** — generics расширяют систему типов, позволяя абстрагироваться от конкретного типа. `List<T>` — это применение parametric polymorphism к системе типов Kotlin. Без понимания основ типов (текущая статья) generics будут казаться "магией". Читай после текущей.
+The three complete examples above are compiled or executed independently, repeating overlapping contracts rather than adding unique cases. The [verification record](../../../900-system/_audits/type-systems-checks-2026-10-30.json) retains compiler diagnostics, versions, exact artifacts and source scope. Actual execution uses Kotlin 2.4.21/JVM 17, Python 3.14.4 and Node 25.4.0; TypeScript compatibility is documented from its handbook, with no TypeScript checker execution claim.
 
-**[[variance-covariance]]** — variance определяет, как наследование типов "передаётся" через generics. Ковариантность и контравариантность — прямое следствие системы типов и subtyping. Requires: текущая статья + generics.
+> [!question]- Why is an accepted integer division not proof that the function returns normally?
+> Its operand and result types constrain the operation, while division by zero has a separate specified failure behavior. Normal termination is a stronger property.
 
-**[[type-erasure-reification]]** — что происходит с типами в runtime на JVM. Type erasure — trade-off backward compatibility, reification — Kotlin-специфичное решение. Requires: generics.
+> [!question]- Why does Kotlin accept a Long-context literal but reject assigning an Int variable to Long?
+> The literal receives type information from its expected context. The variable already has an Int type and requires an explicit conversion for that assignment.
 
-**[[compilation-pipeline]]** — type checking — одна из фаз компиляции. Понимание pipeline помогает осознать, **когда** и **как** применяются правила типов. Prerequisite для текущей статьи.
+> [!question]- Why does a runtime-checkable Python Protocol not prove the member has its annotated type?
+> Its membership check is limited. The fixture's integer-valued name passes the attribute check while a later string operation still fails.
 
----
+> [!question]- What should you ask before treating a typed identifier as authorized input?
+> Determine what construction validated, what authority supplied the value, which tenant/resource it identifies and which permission check the operation requires.
 
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Church, A. (1940). "A Formulation of the Simple Theory of Types" — JSL; simply typed λ-calculus
-- Milner, R. (1978). "A Theory of Type Polymorphism in Programming" — JCSS; Algorithm W, type inference
-- Cardelli, L. & Wegner, P. (1985). "On Understanding Types, Data Abstraction, and Polymorphism" — Computing Surveys; таксономия типизации
-- Pierce, B. (2002). *Types and Programming Languages (TAPL)* — каноническая книга по теории типов
-- Siek, J. & Taha, W. (2006). "Gradual Typing for Functional Languages" — Scheme Workshop; gradual typing
-
-### Практические руководства
-- Kotlin Language Specification: Type System — формальная спецификация
-- Hanenberg, S. et al. (2014). "An Empirical Study of the Impact of Static Typing on Software Maintainability"
-
----
-
-## Проверь себя
-
-> [!question]- Kotlin — статически типизированный язык с type inference. Чем это отличается от динамической типизации Python, если в обоих языках можно не писать типы?
-> В Kotlin type inference работает compile-time: компилятор выводит типы из контекста (val x = 42 -> x: Int) и проверяет все типы до запуска. После вывода тип фиксирован — x = "hello" вызовет ошибку компиляции. В Python типы определяются runtime: x = 42 присваивает тип объекту, а x = "hello" следующей строкой — валидно, тип меняется. Ошибка типа в Python обнаружится только при выполнении.
-
-> [!question]- Почему Kotlin имеет null-safe систему типов и как это связано с концепцией soundness?
-> Sound type system гарантирует: если программа прошла type checking, определённые ошибки невозможны в runtime. NullPointerException в Java нарушает soundness: компилятор разрешает код, который падает в runtime. Kotlin разделяет String (non-null) и String? (nullable) — компилятор гарантирует, что non-null переменная никогда не будет null. Это делает систему типов более sound (хотя абсолютная soundness недостижима на практике).
-
-> [!question]- В KMP один Kotlin-код работает на JVM (type erasure) и Native (сохранение типов). Какие практические проблемы это создаёт?
-> На JVM generics подвергаются type erasure: List<Int> и List<String> в runtime одинаковы — нельзя сделать `is List<Int>` проверку. На Native типы сохраняются. Это значит: (1) Код с `is T` check работает на Native, но не на JVM (без reified). (2) Reflection ведёт себя по-разному. (3) Оптимизации на основе типов различаются. Решение: использовать inline reified для кросс-платформенных type checks.
-
----
-
-## Ключевые карточки
-
-Чем static typing отличается от dynamic typing?
-?
-Static typing — типы проверяются compile-time, ошибки обнаруживаются до запуска (Kotlin, Java, Swift). Dynamic typing — типы проверяются runtime, ошибки обнаруживаются при выполнении (Python, JavaScript, Ruby). Static даёт безопасность и IDE-поддержку, dynamic — гибкость и скорость прототипирования.
-
----
-
-Что такое type inference и как он работает в Kotlin?
-?
-Type inference — автоматический вывод типов компилятором из контекста. В Kotlin: val x = 42 (компилятор выводит Int), val list = listOf("a", "b") (выводит List<String>). K2 frontend использует FIR для более мощного inference. Типы выводятся compile-time — безопасность static typing + лаконичность dynamic.
-
----
-
-Что такое soundness системы типов?
-?
-Soundness — гарантия: если программа прошла type checking, определённые категории ошибок невозможны в runtime. Sound система: "well-typed programs don't go wrong". На практике абсолютная soundness жертвуется ради удобства (Java array covariance unsound, Kotlin @UnsafeVariance). Более sound = больше ошибок пойманных compile-time.
-
----
-
-Какие виды полиморфизма поддерживает Kotlin?
-?
-1) Subtype (наследование): open class, interface — переменная базового типа хранит подтип. 2) Parametric (generics): List<T> — один код для разных типов. 3) Ad-hoc (перегрузка): fun process(x: Int), fun process(x: String) — разный код для разных типов. Kotlin также поддерживает extension functions как форму ad-hoc полиморфизма.
-
----
-
-Что такое duck typing и чем оно отличается от structural typing?
-?
-Duck typing (Python) — runtime: "если объект имеет метод quack(), вызываем его" — ошибка при отсутствии обнаружится в runtime. Structural typing (TypeScript, Go) — compile-time: компилятор проверяет, что тип имеет нужные поля/методы, без explicit implements. Оба не требуют explicit наследования, но structural typing безопаснее.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[generics-parametric-polymorphism]] | Глубокое погружение в generics — основу типобезопасных коллекций |
-| Углубиться | [[variance-covariance]] | Понять ковариантность и контравариантность в Kotlin |
-| Смежная тема | [[compilation-pipeline]] | Как система типов используется на этапе семантического анализа |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Continue to [[generics-parametric-polymorphism]] for abstraction across types, then [[variance-covariance]] for substitutability and [[type-erasure-reification]] for runtime evidence. Connect [[memory-safety-ownership]] when a type must also constrain lifetime or access, and [[cs-foundations-overview]] when crossing into an ABI or foreign-language boundary.

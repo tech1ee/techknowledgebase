@@ -1,1314 +1,271 @@
 ---
-title: "Разделяй и властвуй (Divide and Conquer)"
+title: Divide and Conquer from Partition to Proof
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
+difficulty: intermediate
+prerequisites:
+  - "[[recursion-fundamentals]]"
+  - "[[big-o-complexity]]"
+teaches:
+  - decomposition-and-combination-invariants
+  - stable-merge-and-cross-inversion-counting
+  - three-way-partition-and-stack-bounds
+  - recurrence-cost-models
+  - exact-karatsuba-and-closest-pair
+  - static-merge-sort-trees
+related:
+  - "[[sorting-algorithms]]"
+  - "[[binary-search-pattern]]"
+  - "[[dp-optimization]]"
 tags:
   - topic/cs-fundamentals
   - type/deep-dive
   - level/intermediate
-  - interview
-related:
-  - "[[sorting-algorithms]]"
-  - "[[recursion-fundamentals]]"
-  - "[[binary-search-pattern]]"
-prerequisites:
-  - "[[recursion-fundamentals]]"
-  - "[[big-o-complexity]]"
-
-reading_time: 41
-difficulty: 6
+reading_time: 42
 ---
 
-# Divide and Conquer
+# Divide and Conquer from Partition to Proof
 
-## TL;DR
+Divide and conquer solves a problem by decomposing it into smaller problems of a related form, solving those parts, and combining their answers. The useful question is not merely whether a function calls itself. It is **what each smaller result guarantees, and how the combination establishes the original contract**.
 
-Divide and Conquer — парадигма: **разбить** задачу на подзадачи, **решить** рекурсивно, **объединить** результаты. Master Theorem: T(n) = aT(n/b) + f(n) определяет сложность. Примеры: Merge Sort O(n log n), Quick Sort O(n log n) avg, Binary Search O(log n), Karatsuba multiplication O(n^1.58). Ключ — уменьшение работы на каждом уровне.
+Merge sort asks each half to return a sorted sequence, then merges the sequences. Quicksort first partitions values into ordered regions, then sorts the unresolved regions. Closest-pair geometry needs more than the two answers from its halves: a better pair can cross the split. The combine step must account for that possibility without checking every pair again.
 
----
+Begin with [[recursion-fundamentals]] and [[big-o-complexity]]. The [Kotlin module](../examples/DivideAlgorithms.kt) and [Python models](../examples/divide_models.py) provide complete implementations. Public interval APIs use zero-based half-open ranges `[left,right)`, with validated endpoints. Algorithms that require sorted input or a consistent comparator state that precondition explicitly.
 
-## Теоретические основы: формальный базис Divide and Conquer
+## What must a decomposition preserve?
 
-### Формальная структура D&C
+For an interval of length at least two, choose `middle=left+(right-left)//2`. The children `[left,middle)` and `[middle,right)` cover it exactly, do not overlap, and are both shorter. Empty and singleton intervals stop immediately. A safe midpoint expression only helps after the endpoints and their difference are valid in the chosen index domain.
 
-> **Определение:** Divide and Conquer — парадигма алгоритмов, состоящая из трёх шагов:
-> 1. **Divide:** Разбить задачу размера n на a подзадач размера n/b
-> 2. **Conquer:** Решить подзадачи рекурсивно (или напрямую при базовом случае)
-> 3. **Combine:** Объединить решения подзадач за f(n)
+A different inclusive convention can also work. The error is not the presence of `middle` in an expression; it is a gap, duplicated work, or a child that fails to shrink under that convention. For example, `[left,middle]` and `[middle,right]` overlap, and one child may equal the original two-element interval.
 
-### Master Theorem: анализ сложности D&C
+The [MIT divide-and-conquer notes](https://ocw.mit.edu/courses/6-046j-design-and-analysis-of-algorithms-spring-2015/7463c413c944ed72b46a3c3d02b49448_MIT6_046JS15_lec02.pdf) illustrate both decomposition and the importance of the merge operation. Their convex-hull example contrasts a quadratic merge with a linear merge: divide and conquer can still produce a useful algorithm when combination is expensive, but the actual combination cost determines the recurrence.
 
-> **Теорема (Bentley, Haken, Saxe, 1980):** Для рекурренции T(n) = a·T(n/b) + Θ(nᵈ):
+### A tournament is not an improvement over every baseline
 
-| Случай | Условие | Результат | Пример |
-|--------|---------|-----------|--------|
-| **1** | d < log_b(a) | T(n) = Θ(n^(log_b a)) | Karatsuba: a=3, b=2, d=1 → O(n^1.58) |
-| **2** | d = log_b(a) | T(n) = Θ(nᵈ · log n) | MergeSort: a=2, b=2, d=1 → O(n log n) |
-| **3** | d > log_b(a) | T(n) = Θ(nᵈ) | Binary Search: a=1, b=2, d=0 → O(log n) |
+A knockout tournament among `n` candidates uses `n-1` comparisons to find a maximum, assuming comparisons define a consistent ordering. Every nonwinner must lose at least once. A sequential maximum scan also uses `n-1` comparisons. Comparing the tournament only with an unnecessary all-pairs round robin exaggerates the benefit.
 
-**Интуиция:** Сравниваем "работу на корневом уровне" (nᵈ) с "числом листьев" (n^(log_b a)). Кто доминирует — тот определяет сложность.
+The balanced tournament changes dependency depth and supports related selection tasks; it does not reduce comparison work below the linear scan. Similarly, logarithmic work per path is not the same as logarithmic work over an entire branching recursion tree. Always name the baseline and the resource being improved.
 
-### Каноническое трио D&C алгоритмов
+## Stable merge sort makes the combine invariant visible
 
-| Алгоритм | a | b | f(n) | Сложность |
-|----------|---|---|------|-----------|
-| **Binary Search** | 1 | 2 | O(1) | O(log n) |
-| **MergeSort** | 2 | 2 | O(n) | O(n log n) |
-| **Karatsuba Multiply** | 3 | 2 | O(n) | O(n^1.585) |
-| **Strassen Matrix Mult.** | 7 | 2 | O(n²) | O(n^2.807) |
+Suppose the two halves are already sorted. Keep a pointer to the next unused value in each half. The smaller candidate is the smallest value not yet emitted, because every later value in either half is at least its current candidate. After emitting the smaller candidate, advance its pointer to expose the next candidate. When one half ends, append the other half’s remaining suffix.
 
-### D&C vs DP: формальное различие
+Take the left candidate when keys compare equal. That tie rule preserves the original relative order of equal-key elements across the split; combined with stable child results, it makes the sort stable. The comparator must define a consistent ordering. A changing or contradictory callback invalidates the invariant.
 
-| Критерий | Divide & Conquer | Dynamic Programming |
-|----------|-----------------|---------------------|
-| **Подзадачи** | Независимые, не пересекаются | Перекрывающиеся |
-| **Решение** | Рекурсия без кэширования | Рекурсия + мемоизация или таблица |
-| **Примеры** | MergeSort, QuickSort, Binary Search | Fibonacci, Knapsack, LCS |
-| **Структура** | Дерево рекурсии — каждый лист уникален | DAG подзадач — подзадачи повторяются |
-
-### Связи
-
-- [[sorting-algorithms]] — MergeSort, QuickSort как D&C
-- [[recursion-fundamentals]] — рекурсия как механизм D&C
-- [[dynamic-programming]] — DP = D&C + мемоизация при overlapping subproblems
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: Турнир на выбывание
-
-Представь турнир по шахматам с 128 участниками. Нужно найти чемпиона.
-
-**Наивный способ:** Каждый играет с каждым → 128 × 127 / 2 = 8128 партий.
-
-**Турнирная система (Divide & Conquer):**
-
-```
-Раунд 1: 64 пары → 64 победителя
-Раунд 2: 32 пары → 32 победителя
-Раунд 3: 16 пар  → 16 победителей
-Раунд 4: 8 пар   → 8 победителей
-Раунд 5: 4 пары  → 4 победителя
-Раунд 6: 2 пары  → 2 победителя
-Раунд 7: 1 пара  → ЧЕМПИОН!
-
-Всего: 64 + 32 + 16 + 8 + 4 + 2 + 1 = 127 партий
+```mermaid
+block-beta
+    columns 4
+    Input["[4,2,3,1]"]:4
+    Left["[4,2]"]:2 Right["[3,1]"]:2
+    A["[4]"] B["[2]"] C["[3]"] D["[1]"]
+    SortedLeft["Merge to [2,4]"]:2 SortedRight["Merge to [1,3]"]:2
+    Output["Merge to [1,2,3,4]"]:4
 ```
 
-**Ускорение:** 8128 → 127 = **в 64 раза быстрее!**
-
----
-
-### Аналогия 2: Телефонный справочник
-
-Нужно найти "Петрова" в справочнике из 1000 страниц.
-
-**Наивно:** Листать с первой страницы → до 1000 страниц.
-
-**Divide & Conquer (Binary Search):**
-
-```
-Открываем середину (страница 500):
-  - Там "Николаев" → Петров ПОСЛЕ → ищем в [501-1000]
-
-Открываем страницу 750:
-  - Там "Сидоров" → Петров ДО → ищем в [501-749]
-
-Открываем страницу 625:
-  - Там "Павлов" → Петров ПОСЛЕ → ищем в [626-749]
-
-... и так далее
-
-Максимум: log₂(1000) ≈ 10 страниц вместо 1000!
-```
-
----
-
-### Аналогия 3: Сортировка карточек
-
-У тебя 100 карточек с числами. Как отсортировать?
-
-**Merge Sort — стратегия "разделяй и властвуй":**
-
-```
-1. РАЗДЕЛИ стопку пополам (50 и 50)
-2. ПОВТОРИ для каждой половины (рекурсия)
-3. Когда остались стопки по 1 карточке — они "отсортированы"
-4. СЛЕЙ две отсортированные стопки в одну:
-   - Сравни верхние карточки обеих стопок
-   - Меньшую положи в результат
-   - Повторяй пока не закончатся обе стопки
-```
-
-**Визуализация:**
-
-```
-      [38, 27, 43, 3, 9, 82, 10]
-              ↓ DIVIDE
-    [38, 27, 43]      [3, 9, 82, 10]
-       ↓                   ↓
-  [38, 27] [43]     [3, 9] [82, 10]
-     ↓       ↓         ↓       ↓
-  [38][27] [43]     [3][9]  [82][10]
-     ↓       ↓         ↓       ↓
-   [27,38] [43]      [3,9]  [10,82]
-       ↓                   ↓
-    [27,38,43]        [3,9,10,82]
-              ↓ COMBINE
-      [3, 9, 10, 27, 38, 43, 82]
-```
-
----
-
-### Аналогия 4: Quick Sort — выбор лидера
-
-Представь класс из 30 учеников. Нужно выстроить по росту.
-
-**Quick Sort:**
-
-```
-1. Выбери одного ученика — "пивот" (например, Петя ростом 165 см)
-2. Все ниже Пети → идут СЛЕВА
-   Все выше Пети → идут СПРАВА
-3. Петя теперь ТОЧНО на своём месте!
-4. Повтори для левой и правой групп
-
-Петя (165 см) — пивот:
-  [Маша 150] [Вова 160] ← ПЕТЯ → [Саша 170] [Лена 175]
-
-Петя уже отсортирован! Рекурсивно сортируем группы слева и справа.
-```
-
-**Отличие от Merge Sort:**
-
-| | Merge Sort | Quick Sort |
-|---|------------|------------|
-| Работа | При COMBINE (слияние) | При DIVIDE (partition) |
-| Баланс | Всегда ровно пополам | Зависит от пивота |
-| Worst case | O(n log n) всегда | O(n²) при плохом пивоте |
-| In-place | Нет (нужен доп. массив) | Да |
-
----
-
-### Числовой пример: Master Theorem
-
-**Задача:** Определить сложность T(n) = 2T(n/2) + n (Merge Sort).
-
-```
-T(n) = aT(n/b) + f(n)
-       ↓    ↓     ↓
-       a=2  b=2   f(n)=n
-
-Критическая точка: n^(log_b(a)) = n^(log₂2) = n¹ = n
-
-Сравниваем f(n) = n с n^(log_b(a)) = n:
-  f(n) = Θ(n) = Θ(n^(log_b(a))) → Case 2!
-
-Case 2: T(n) = Θ(n^(log_b(a)) × log n) = Θ(n log n)
-```
-
-**Визуально — дерево рекурсии:**
-
-```
-Level 0:        n                    работа: n
-               / \
-Level 1:     n/2  n/2                работа: n
-             /\    /\
-Level 2:  n/4 n/4 n/4 n/4            работа: n
-          ...  ...  ...  ...
-Level k:  1  1  1  ...  1  1         работа: n
-
-Высота дерева: log n
-Работа на уровне: n (всегда одинакова)
-Итого: n × log n = O(n log n)
-```
-
----
-
-## Часть 2: Почему Divide & Conquer сложный
-
-### Типичные ошибки студентов
-
-#### Ошибка 1: Забыть base case
-
-**Симптом:** StackOverflowError / бесконечная рекурсия
-
-```
-// ❌ ОШИБКА: нет base case
-fun mergeSort(arr: IntArray, l: Int, r: Int) {
-    val mid = (l + r) / 2
-    mergeSort(arr, l, mid)      // Бесконечно делим!
-    mergeSort(arr, mid + 1, r)
-    merge(arr, l, mid, r)
-}
-
-// ✅ ПРАВИЛЬНО:
-fun mergeSort(arr: IntArray, l: Int, r: Int) {
-    if (l >= r) return  // ← BASE CASE: массив из 0-1 элементов
-    val mid = (l + r) / 2
-    mergeSort(arr, l, mid)
-    mergeSort(arr, mid + 1, r)
-    merge(arr, l, mid, r)
-}
-```
-
----
-
-#### Ошибка 2: Неправильное вычисление mid
-
-**Симптом:** ArrayIndexOutOfBoundsException или бесконечный цикл
-
-```
-// ❌ ОШИБКА: переполнение при больших индексах
-val mid = (l + r) / 2  // l + r может переполниться!
-
-// ✅ ПРАВИЛЬНО:
-val mid = l + (r - l) / 2  // Безопасное вычисление
-```
-
----
-
-#### Ошибка 3: Забыть COMBINE шаг
-
-**Симптом:** Алгоритм ничего не делает
-
-```
-// ❌ ОШИБКА: подзадачи решены, но не объединены
-fun countInversions(arr: IntArray, l: Int, r: Int): Long {
-    if (l >= r) return 0
-    val mid = (l + r) / 2
-    countInversions(arr, l, mid)      // Посчитали инверсии слева
-    countInversions(arr, mid + 1, r)  // Посчитали инверсии справа
-    // ← ГДЕ ПОДСЧЁТ ИНВЕРСИЙ МЕЖДУ ПОЛОВИНАМИ?!
-    return 0  // Всегда 0!
-}
-
-// ✅ ПРАВИЛЬНО:
-fun countInversions(arr: IntArray, l: Int, r: Int): Long {
-    if (l >= r) return 0
-    val mid = (l + r) / 2
-    var count = countInversions(arr, l, mid)
-    count += countInversions(arr, mid + 1, r)
-    count += mergeAndCount(arr, l, mid, r)  // ← COMBINE!
-    return count
-}
-```
-
----
-
-#### Ошибка 4: Путаница с границами [l, mid] vs [mid+1, r]
-
-**Симптом:** Пропущенные или дублированные элементы
-
-```
-// ❌ ОШИБКА: mid обрабатывается дважды
-mergeSort(arr, l, mid)
-mergeSort(arr, mid, r)  // mid включён в обе части!
-
-// ✅ ПРАВИЛЬНО:
-mergeSort(arr, l, mid)      // [l, mid]
-mergeSort(arr, mid + 1, r)  // [mid+1, r]
-```
-
----
-
-#### Ошибка 5: Неправильный pivot в Quick Sort
-
-**Симптом:** O(n²) на отсортированных массивах
-
-```
-// ❌ ОШИБКА: всегда берём первый элемент
-val pivot = arr[l]
-// На отсортированном массиве: pivot = min, всё справа
-// Partition: 0 элементов слева, n-1 справа → O(n²)
-
-// ✅ ПРАВИЛЬНО: случайный pivot
-val randomIndex = l + Random().nextInt(r - l + 1)
-swap(arr, randomIndex, r)  // Перемещаем в конец
-val pivot = arr[r]
-```
-
----
-
-#### Ошибка 6: Мутация исходного массива при merge
-
-**Симптом:** Данные перезаписываются до использования
-
-```
-// ❌ ОШИБКА: пишем в arr, пока читаем из arr
-while (i <= mid && j <= r) {
-    if (arr[i] <= arr[j]) arr[k++] = arr[i++]  // Перезатёрли!
-    else arr[k++] = arr[j++]
-}
-
-// ✅ ПРАВИЛЬНО: копируем в временные массивы
-val left = arr.sliceArray(l..mid)
-val right = arr.sliceArray(mid + 1..r)
-// Теперь безопасно читаем из left/right, пишем в arr
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Три шага D&C
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                    DIVIDE & CONQUER                     │
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│  1. DIVIDE: Разбей на подзадачи                        │
-│     - Binary Search: left/right half                    │
-│     - Merge Sort: two halves                            │
-│     - Quick Sort: partition around pivot                │
-│                                                         │
-│  2. CONQUER: Реши подзадачи рекурсивно                 │
-│     - Base case: тривиальная подзадача                 │
-│     - Recursive case: вызови себя                       │
-│                                                         │
-│  3. COMBINE: Объедини результаты                       │
-│     - Binary Search: выбери нужную половину            │
-│     - Merge Sort: merge отсортированных половин        │
-│     - Quick Sort: ничего (partition уже сделал!)       │
-│                                                         │
-└─────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 2: Merge Sort vs Quick Sort
-
-```
-MERGE SORT:                          QUICK SORT:
-
-Лёгкий DIVIDE,                       Тяжёлый DIVIDE,
-Тяжёлый COMBINE                      COMBINE не нужен
-
-    [4,2,3,1]                           [4,2,3,1]
-       ↓ split                             ↓ partition (pivot=2)
-  [4,2] [3,1]                         [1] [2] [4,3]
-     ↓                                      ↓
- ... рекурсия ...                     ... рекурсия ...
-     ↓                                      ↓
-  [2,4] [1,3]                         [1] [2] [3,4]
-       ↓ MERGE (работа!)                   ↓ ничего!
-    [1,2,3,4]                           [1,2,3,4]
-```
-
-**Мнемоника:**
-- Merge Sort: "Сначала разбей, потом собери" (работа при combine)
-- Quick Sort: "Сначала расставь, потом разбей" (работа при divide)
-
----
-
-### Модель 3: Дерево рекурсии для анализа
-
-**Для T(n) = aT(n/b) + f(n):**
-
-```
-                    f(n)                    Level 0: 1 × f(n)
-           /    /    |    \    \
-         f(n/b) ... a раз ... f(n/b)        Level 1: a × f(n/b)
-         /   \               /   \
-       ...   ...           ...   ...        Level 2: a² × f(n/b²)
-       ...   ...           ...   ...
-
-       O(1) O(1) O(1) ... O(1) O(1)         Level log_b(n): n^(log_b(a)) × O(1)
-```
-
-**Три случая:**
-1. **Листья доминируют:** f(n) маленькая → T(n) = Θ(n^(log_b(a)))
-2. **Все уровни равны:** f(n) = Θ(n^(log_b(a))) → T(n) = Θ(f(n) × log n)
-3. **Корень доминирует:** f(n) большая → T(n) = Θ(f(n))
-
----
-
-### Модель 4: Когда использовать D&C
-
-```
-Используй D&C, когда:
-
-1. Задача РАЗБИВАЕТСЯ на похожие подзадачи
-   ✓ Сортировка → сортировка половин
-   ✓ Поиск максимума → максимум в половинах
-
-2. Подзадачи НЕЗАВИСИМЫ
-   ✓ Левая половина не зависит от правой
-   ✗ Если подзадачи перекрываются → используй DP!
-
-3. Решения КОМБИНИРУЮТСЯ эффективно
-   ✓ Merge двух отсортированных массивов — O(n)
-   ✗ Если combine стоит O(n²) — D&C не поможет
-
-НЕ используй D&C, когда:
-- Подзадачи перекрываются → Dynamic Programming
-- Нет естественного разбиения
-- Combine слишком дорогой
-```
-
----
-
-### Модель 5: Шаблон кода D&C
-
-```
-fun divideAndConquer(problem, params):
-    // 1. BASE CASE
-    if (problem достаточно мал):
-        return тривиальное_решение
-
-    // 2. DIVIDE
-    subproblems = разбить(problem)
-
-    // 3. CONQUER
-    results = []
-    for sub in subproblems:
-        results.add(divideAndConquer(sub, params))
-
-    // 4. COMBINE
-    return объединить(results)
-```
-
-**Пример — Merge Sort:**
+The implementations copy the outer input once and reuse one scratch buffer. They read from the current array and write a merge into scratch before copying it back, so an early output cannot overwrite an unread input candidate. This ordinary array merge sort uses linear auxiliary element storage and logarithmic recursive control depth; specialized in-place merge algorithms have different tradeoffs.
 
 ```kotlin
-fun mergeSort(arr, l, r):
-    // BASE CASE
-    if (l >= r) return
+import divides.mergeSort
 
-    // DIVIDE
-    mid = l + (r - l) / 2
-
-    // CONQUER
-    mergeSort(arr, l, mid)
-    mergeSort(arr, mid + 1, r)
-
-    // COMBINE
-    merge(arr, l, mid, r)
+fun main() {
+    val records = listOf(2 to "a", 1 to "b", 2 to "c", 1 to "d")
+    val result = mergeSort(records, compareBy { it.first })
+    check(result.values == listOf(1 to "b", 1 to "d", 2 to "a", 2 to "c"))
+    check(records.first() == 2 to "a")
+    check(mergeSort(listOf(3, 1, 2, 1), naturalOrder()).inversions == 4L)
+}
 ```
 
----
+An inversion is a pair of positions `i<j` whose keys are strictly decreasing. When the right candidate is smaller than the left candidate, it is also smaller than **every remaining left value**; add the number of remaining left candidates. Equal keys add no inversions. Child counts cover pairs contained in a half, and this merge count covers cross-half pairs exactly once.
 
-## Зачем это нужно?
+For `[3,4,1,2]`, both halves individually have zero inversions, yet four pairs cross the split. Returning only child counts misses all four. A descending sequence of 100,000 values has `4,999,950,000` inversions, so the native counter uses `Long`. [Princeton’s merge-sort treatment](https://algs4.cs.princeton.edu/22mergesort/) develops the sorted-half merge and its comparison bounds.
 
-**Проблема:**
+```python
+from divide_models import merge_sort
 
-```
-Сортировка массива из 10^6 элементов.
-
-Наивно (Bubble Sort): O(n²) = 10^12 операций → 1000 секунд
-D&C (Merge Sort): O(n log n) = 20 × 10^6 операций → 0.02 секунды
-
-50,000x быстрее!
-```
-
-**Где используется:**
-
-| Область | Алгоритм | Ускорение |
-|---------|----------|-----------|
-| Сортировка | Merge Sort, Quick Sort | O(n²) → O(n log n) |
-| Поиск | Binary Search | O(n) → O(log n) |
-| Умножение | Karatsuba, Strassen | O(n²) → O(n^1.58) |
-| FFT | Cooley-Tukey | O(n²) → O(n log n) |
-| Closest pair | 2D closest pair | O(n²) → O(n log n) |
-
----
-
-## Что это такое?
-
-### Для 5-летнего
-
-```
-Представь, что нужно найти самого высокого в очереди из 100 детей.
-
-Наивно: сравнить всех со всеми — очень долго!
-
-Divide and Conquer:
-1. Раздели очередь пополам (50 и 50)
-2. Найди самого высокого в каждой половине
-3. Сравни двух победителей
-
-Каждый раз работы ВДВОЕ меньше!
+values = [3, 4, 1, 2]
+sorted_values, inversions = merge_sort(values)
+assert sorted_values == [1, 2, 3, 4]
+assert inversions == 4
+assert values == [3, 4, 1, 2]
 ```
 
-### Формально
+## Quicksort establishes order before recursing
 
-**Divide and Conquer** — алгоритмическая парадигма:
+Partition around a pivot into three regions: values smaller than it, values equal to it, and values larger than it. Only the first and third regions still need sorting. The equal region is already complete, so repeated keys do not keep returning as a nearly unchanged subproblem.
 
-1. **Divide**: Разбить задачу размера n на a подзадач размера n/b
-2. **Conquer**: Решить подзадачи рекурсивно
-3. **Combine**: Объединить решения подзадач
+During the three-way partition, maintain four regions: `[left,low)` is smaller, `[low,scan)` is equal, `[scan,high)` is unclassified, and `[high,right)` is larger. A larger encountered value swaps with the final unclassified position; inspect the swapped-in value before advancing `scan`. Advancing immediately would skip an unknown value.
 
-```
-        Problem(n)
-        /    |    \
-       /     |     \
-   P(n/b)  P(n/b)  P(n/b)    ← a подзадач
-     |       |       |
-   solve   solve   solve      ← рекурсия
-     \       |      /
-      \      |     /
-       combine(...)           ← объединение
-           |
-        Solution
+```mermaid
+block-beta
+    columns 4
+    Header["Partition loop invariant"]:4
+    Less["[left,low): less"] Equal["[low,scan): equal"] Unknown["[scan,high): unknown"] Greater["[high,right): greater"]
+    Progress["Each step shrinks the unknown interval"]:4
+    Finish["At completion, recurse only outside the equal block"]:4
 ```
 
----
+Choosing a random pivot supports an expected-time analysis under an explicit randomness model. It does not remove every bad execution. A two-way partition that sends all equal keys to the same side can still take quadratic work on equal data, regardless of which equal occurrence is selected. [Princeton’s quicksort discussion](https://algs4.cs.princeton.edu/23quicksort/) treats randomization, partition variants and equal-key behavior separately.
 
-## Master Theorem
+The supplied sort recursively processes the smaller unresolved side and iterates over the larger side. Thus each nested recursive call has at most half as many unresolved elements as its parent, bounding control depth logarithmically even if partition work becomes quadratic. The public wrapper copies its input; the partition itself rearranges that copy in place. The sort is not stable.
 
-### Формула
+```python
+from divide_models import quick_sort, lower_bound
 
-Для рекуррентности T(n) = aT(n/b) + f(n):
-
-```
-Сравниваем f(n) с n^(log_b(a)):
-
-Case 1: f(n) = O(n^(log_b(a) - ε))    → T(n) = Θ(n^(log_b(a)))
-        (рекурсия доминирует)
-
-Case 2: f(n) = Θ(n^(log_b(a)) log^k n) → T(n) = Θ(n^(log_b(a)) log^(k+1) n)
-        (одинаковая работа на каждом уровне)
-
-Case 3: f(n) = Ω(n^(log_b(a) + ε))    → T(n) = Θ(f(n))
-        (combine доминирует)
-        + условие регулярности: af(n/b) ≤ cf(n) для c < 1
+assert quick_sort([3, 1, 2, 1])[0] == [1, 1, 2, 3]
+result, stats = quick_sort([7] * 1000)
+assert result == [7] * 1000 and stats["partitions"] == 1
+assert lower_bound([1, 2, 2, 2, 4], 2) == 1
 ```
 
-### Примеры
+Hoare and Lomuto partitions have different postconditions. Some schemes place one pivot occurrence at a final position, while others return a boundary without fixing that occurrence. Do not copy recursion endpoints from one scheme into another. An introspective fallback can add worst-case time protection; random pivot choice alone is not such a fallback.
 
-```
-Binary Search: T(n) = T(n/2) + O(1)
-a=1, b=2, f(n)=O(1), n^(log_2(1))=n^0=1
-f(n) = Θ(1) = Θ(n^0) → Case 2, k=0
-T(n) = Θ(log n) ✓
+## Binary search solves only one smaller problem
 
-Merge Sort: T(n) = 2T(n/2) + O(n)
-a=2, b=2, f(n)=O(n), n^(log_2(2))=n^1=n
-f(n) = Θ(n) = Θ(n^1) → Case 2, k=0
-T(n) = Θ(n log n) ✓
+On a sorted random-access sequence, a lower-bound search finds the first position whose value is at least the target, or the end position if none exists. Its loop keeps the answer boundary inside a shrinking half-open interval. If the midpoint value is smaller, discard it and everything before it; otherwise retain that midpoint as a possible answer by moving the right endpoint to it.
 
-Karatsuba: T(n) = 3T(n/2) + O(n)
-a=3, b=2, f(n)=O(n), n^(log_2(3))≈n^1.58
-f(n) = O(n) = O(n^(1.58-0.58)) → Case 1
-T(n) = Θ(n^1.58) ✓
+This is often called decrease and conquer because only one smaller region remains. It needs no merge of two solved halves. Its logarithmic comparison bound assumes random-access indexing; the same source-level idea on a linked list has different traversal costs.
 
-Strassen: T(n) = 7T(n/2) + O(n²)
-a=7, b=2, f(n)=O(n²), n^(log_2(7))≈n^2.81
-f(n) = O(n²) = O(n^(2.81-0.81)) → Case 1
-T(n) = Θ(n^2.81) ✓
-```
+A search that returns any equal occurrence is not a lower bound. Kotlin’s [`binarySearch` contract](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/binary-search.html) explicitly makes no promise about which duplicate occurrence is found. Converting a negative miss result to an insertion point works only for misses; a successful arbitrary duplicate index cannot be used to count all values strictly below a target.
 
-### Визуализация дерева рекурсии
+## Build the recurrence from executed work
 
-```
-T(n) = 2T(n/2) + cn (Merge Sort)
+For equally sized recursive children, a common model is
 
-Level 0:           cn                    → cn
-                  /  \
-Level 1:     cn/2    cn/2               → cn
-             /  \    /  \
-Level 2:  cn/4 cn/4 cn/4 cn/4           → cn
-           ...  ...  ...  ...
-Level k:  c  c  c  c  c  c  c  c  ...   → cn
+$$
+T(n)=aT(n/b)+f(n),\qquad a\ge1,\ b>1.
+$$
 
-Height = log n levels
-Work per level = cn
-Total = cn × log n = O(n log n)
-```
+Here `f(n)` includes splitting, copying, partitioning and combination outside the recursive calls. The children need not cover every element independently; what matters is the actual algorithm. The Master Theorem is a tool for this recurrence family, not the definition of divide and conquer.
 
----
+Let `p=log_b(a)` and assume a positive constant-size base cost and the theorem’s ordinary nonnegative-cost and rounding conditions. The [MIT *Mathematics for Computer Science* text, Theorem 22.4.2](https://courses.csail.mit.edu/6.042/spring18/mcs.pdf), states these useful cases:
 
-## Классические алгоритмы
+| Condition on nonrecursive work | Result |
+|---|---|
+| `f(n)=O(n^(p-epsilon))` for some fixed positive epsilon | `Theta(n^p)` |
+| `f(n)=Theta(n^p log^k n)` for a fixed `k>=0` | `Theta(n^p log^(k+1) n)` |
+| `f(n)=Omega(n^(p+epsilon))`, with `a*f(n/b)<=c*f(n)` eventually for some `c<1` | `Theta(f(n))` |
 
-### 1. Merge Sort
+The polynomial gap in the first and third cases matters. Merely being smaller or larger than `n^p` is not enough. The third case also needs the regularity condition. A logarithmic boundary such as `n/log n` may fall outside this stated version, so use a recursion tree, substitution or another applicable theorem rather than force a classification.
+
+For merge sort, each of logarithmically many levels processes a linear total of elements. Binary search has `a=1` and `b=2` while nonrecursive work is constant. This makes `p=0`, so it belongs to the balanced second case with `k=0`, giving logarithmic time. Classifying it as root-dominated would be incorrect.
+
+| Algorithmic model | Recurrence | Bound under its cost model |
+|---|---|---|
+| Balanced binary search | `T(n)=T(n/2)+Theta(1)` | `Theta(log n)` comparisons |
+| Buffered merge sort | `T(n)=2T(n/2)+Theta(n)` | `Theta(n log n)` element work |
+| Three-product integer multiplication | `T(n)=3T(n/2)+Theta(n)` | `Theta(n^log2(3))` bit work in the classical model |
+| Seven-product block matrix multiplication | `T(n)=7T(n/2)+Theta(n²)` | `Theta(n^log2(7))` scalar operations |
+
+General quicksort has children of sizes determined by the pivot and data; it does not automatically satisfy `2T(n/2)`. A worst-case chain obeys `T(n)=T(n-1)+Theta(n)`, giving quadratic work. Randomized expectations require their own argument. Unequal fixed fractions can sometimes fit Akra–Bazzi, whose assumptions also need checking.
+
+Bentley, Haken and Saxe’s 1980 recurrence paper is identified by the [retrieved bibliographic record](https://api.crossref.org/works?query.title=A%20general%20method%20for%20solving%20divide-and-conquer%20recurrences&rows=1). That establishes the reference’s identity; the theorem statement above is checked against the accessible textbook rather than an unexamined full paper. No asymptotic class here is converted into invented milliseconds or speedup ratios.
+
+## Karatsuba reduces recursive multiplications through algebra
+
+Split nonnegative integers at a power of two `B`: `x=aB+b` and `y=cB+d`. Their product is `acB²+(ad+bc)B+bd`. Instead of separately multiplying `ad` and `bc`, compute
+
+$$
+ad+bc=(a+b)(c+d)-ac-bd.
+$$
+
+Only three recursive products remain: `ac`, `bd`, and `(a+b)(c+d)`. Save and reuse them. The sums can gain a bit, so the implementation must still guarantee progress and choose an appropriate small-input base case. The companion functions split exact integer magnitudes by bits, use a small direct-multiplication cutoff, and restore the result sign afterward.
 
 ```kotlin
-/**
- * Сортировка слиянием — классический пример Divide & Conquer
- *
- * ТРИ ЭТАПА D&C:
- * 1. DIVIDE: Делим массив пополам (mid)
- * 2. CONQUER: Рекурсивно сортируем каждую половину
- * 3. COMBINE: Сливаем отсортированные половины в один массив
- *
- * ПОШАГОВЫЙ ПРИМЕР (arr = [38, 27, 43, 3]):
- *
- *                [38, 27, 43, 3]
- *                  /          \
- *            [38, 27]        [43, 3]
- *             /    \          /    \
- *          [38]   [27]     [43]   [3]     ← База
- *             \    /          \    /
- *            [27, 38]        [3, 43]      ← Merge
- *                  \          /
- *              [3, 27, 38, 43]            ← Финальный Merge
- *
- * СЛОЖНОСТЬ: T(n) = 2T(n/2) + O(n) = O(n log n)
- */
-fun mergeSort(arr: IntArray, l: Int = 0, r: Int = arr.size - 1) {
-    if (l >= r) return
+import divides.karatsuba
+import java.math.BigInteger
 
-    val mid = l + (r - l) / 2
-
-    // DIVIDE: разбиваем массив на две половины
-    // Левая часть: [l, mid], Правая часть: [mid+1, r]
-    mergeSort(arr, l, mid)
-    mergeSort(arr, mid + 1, r)
-
-    // CONQUER + COMBINE: сливаем отсортированные половины
-    // На этом этапе обе половины уже отсортированы рекурсией
-    merge(arr, l, mid, r)
-}
-
-/**
- * Слияние двух отсортированных подмассивов
- *
- * МЕХАНИЗМ TWO-POINTER:
- * - i указывает на текущий элемент в left[]
- * - j указывает на текущий элемент в right[]
- * - На каждом шаге берём меньший элемент
- *
- * ПОШАГОВЫЙ ПРИМЕР (left = [27, 38], right = [3, 43]):
- *
- * Шаг 1: left[0]=27 vs right[0]=3 → берём 3, j++
- * Шаг 2: left[0]=27 vs right[1]=43 → берём 27, i++
- * Шаг 3: left[1]=38 vs right[1]=43 → берём 38, i++
- * Шаг 4: left закончился → берём остаток right: 43
- *
- * Результат: [3, 27, 38, 43]
- */
-fun merge(arr: IntArray, l: Int, mid: Int, r: Int) {
-    val left = arr.sliceArray(l..mid)
-    val right = arr.sliceArray(mid + 1..r)
-
-    var i = 0
-    var j = 0
-    var k = l
-
-    // Two-pointer слияние: берём меньший из двух указателей
-    while (i < left.size && j < right.size) {
-        if (left[i] <= right[j]) {
-            arr[k++] = left[i++]
-        } else {
-            arr[k++] = right[j++]
-        }
-    }
-
-    // Добавляем остатки (только один из циклов выполнится)
-    while (i < left.size) arr[k++] = left[i++]
-    while (j < right.size) arr[k++] = right[j++]
+fun main() {
+    val x = BigInteger.ONE.shiftLeft(150) + BigInteger.valueOf(7)
+    val y = BigInteger.ONE.shiftLeft(130) + BigInteger.valueOf(3)
+    check(karatsuba(-x, y) == -x * y)
+    check(karatsuba(BigInteger.ZERO, y) == BigInteger.ZERO)
 }
 ```
 
-**Сложность**: T(n) = 2T(n/2) + O(n) = **O(n log n)**
+Using fixed `Long` arithmetic would defeat the purpose for arbitrary large inputs: intermediate products and shifts can overflow. [BigInteger’s arithmetic contract](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/math/BigInteger.html) supplies the native exact domain. The Python model uses exact integers and compares against the language’s multiplication.
 
-### 2. Quick Sort
+The [GMP Karatsuba documentation](https://gmplib.org/manual/Karatsuba-Multiplication) explains three-product multiplication and practical thresholds. A teaching implementation is not expected to beat a tuned large-integer library; base-case choice, allocation and operand imbalance affect practical performance. The exponent improvement is a change in recursive structure, not merely a constant-factor trick.
+
+```python
+from divide_models import karatsuba
+
+x, y = 2**150 + 7, 2**130 + 3
+assert karatsuba(-x, y) == -x * y
+assert karatsuba(1234, 5678) == 7006652
+```
+
+Strassen’s matrix method uses a related strategy to reduce eight block multiplications to seven, with quadratic block additions. Its [1969 paper record](https://api.crossref.org/works/10.1007/BF02165411) identifies *Gaussian Elimination Is Not Optimal*. The recurrence table explains the resulting exponent conditionally on that seven-product decomposition; the companion does not implement or benchmark a Strassen matrix engine. Floating-point stability, rectangular shapes and crossover thresholds need further treatment before using one in numerical software.
+
+## Closest pair requires a linear combine step
+
+For planar points, first sort by x-coordinate and split by position into balanced halves. Recursively find the best squared distance in each half. If their minimum is `delta²`, a better crossing pair must lie in the strip whose horizontal distance from the split is less than `delta`.
+
+The crucial invariant is that **each recursive call also returns its points sorted by y**. Merge the two y-sorted child results in linear work. Re-sorting a strip or whole child set at every level instead adds `O(n log n)` combination work per call, leading to `O(n log² n)` overall in the worst case. The original advertised linear combine cannot justify that re-sorting implementation.
+
+```mermaid
+flowchart LR
+    X["Sort once by x and stable identity"] --> L["Recurse on positional left half"]
+    X --> R["Recurse on positional right half"]
+    L --> M["Merge returned y orders in linear work"]
+    R --> M
+    M --> S["Build strip; compare at most seven following candidates"]
+    S --> O["Return best squared distance and merged y order"]
+```
+
+Why can the strip scan use only a constant number of nearby candidates? Within either recursive half, no two points are closer than the known minimum. The usual packing argument bounds how many points from the two halves fit into the relevant strip-height rectangle; only the next seven in y-order need consideration. This is not an assumption that every cross-half pair is already separated by `delta`—those are precisely the pairs still being checked.
+
+Partition tied x-coordinates by sorted position and stable identity, not by the test `x<splitX`, which could place all equal-x points in one child. Distinct observations can have identical coordinates; their answer is zero. Fewer than two observations have no pair, represented as `None` in Python and nullable `BigInteger` in Kotlin.
 
 ```kotlin
-/**
- * Быстрая сортировка — D&C с partition вместо merge
- *
- * ОТЛИЧИЕ ОТ MERGE SORT:
- * - Merge Sort: лёгкий divide, тяжёлый combine
- * - Quick Sort: тяжёлый divide (partition), combine НЕ НУЖЕН!
- *
- * ТРИ ЭТАПА:
- * 1. DIVIDE: partition — все элементы < pivot слева, >= pivot справа
- * 2. CONQUER: рекурсивно сортируем левую и правую части
- * 3. COMBINE: не нужен! Partition уже расставил элементы in-place
- *
- * ПОШАГОВЫЙ ПРИМЕР (arr = [3, 6, 8, 10, 1, 2, 1], pivot = 1 в конце):
- *
- * После partition с pivot=1:
- * [1, 1, 3, 6, 8, 10, 2]  ← неправильно, pivot должен быть в позиции
- *       ^
- * Правильно: [элементы < pivot] [pivot] [элементы >= pivot]
- *
- * СЛОЖНОСТЬ:
- * - Average: O(n log n) — при хорошем pivot делим примерно пополам
- * - Worst: O(n²) — при плохом pivot (уже отсортированный массив)
- * - Random pivot защищает от worst case
- */
-fun quickSort(arr: IntArray, l: Int = 0, r: Int = arr.size - 1) {
-    if (l >= r) return
+import divides.Point
+import divides.closestSquared
+import divides.MergeSortTree
+import java.math.BigInteger
 
-    // DIVIDE: partition разделяет массив вокруг pivot
-    // После partition: arr[l..pivotIndex-1] < pivot <= arr[pivotIndex+1..r]
-    val pivotIndex = partition(arr, l, r)
-
-    // CONQUER: рекурсивно сортируем обе части
-    quickSort(arr, l, pivotIndex - 1)
-    quickSort(arr, pivotIndex + 1, r)
-    // COMBINE: не нужен! Partition уже расставил элементы правильно
-}
-
-/**
- * Partition (схема Lomuto)
- *
- * ИДЕЯ:
- * - Выбираем pivot (случайный для защиты от worst case)
- * - Переставляем элементы: < pivot слева, >= pivot справа
- * - Pivot встаёт на своё финальное место
- *
- * МЕХАНИЗМ:
- * - i — граница между "меньшими" и "большими/равными"
- * - j — текущий элемент для проверки
- *
- * ПОШАГОВЫЙ ПРИМЕР (arr = [3, 6, 2, 8, 1], pivot = arr[4] = 1):
- * Swap pivot в конец: [3, 6, 2, 8, 1], pivot = 1
- *
- * j=0: arr[0]=3 >= 1, skip
- * j=1: arr[1]=6 >= 1, skip
- * j=2: arr[2]=2 >= 1, skip
- * j=3: arr[3]=8 >= 1, skip
- * Финал: swap arr[0] и arr[4]: [1, 6, 2, 8, 3]
- *
- * Результат: pivot=1 на позиции 0, все справа >= 1
- */
-fun partition(arr: IntArray, l: Int, r: Int): Int {
-    // Random pivot для O(n log n) average
-    // Без рандома отсортированный массив даёт O(n²)
-    val pivotIdx = (l..r).random()
-    arr[pivotIdx] = arr[r].also { arr[r] = arr[pivotIdx] }
-
-    val pivot = arr[r]
-    var i = l  // Граница "меньших" элементов
-
-    for (j in l until r) {
-        if (arr[j] < pivot) {
-            arr[i] = arr[j].also { arr[j] = arr[i] }
-            i++
-        }
-    }
-
-    // Ставим pivot на своё место
-    arr[i] = arr[r].also { arr[r] = arr[i] }
-    return i
+fun main() {
+    check(closestSquared(listOf(Point(0, 0), Point(3, 4), Point(1, 0))) == BigInteger.ONE)
+    check(closestSquared(listOf(Point(2, 2), Point(2, 2))) == BigInteger.ZERO)
+    val counts = MergeSortTree(listOf(3, 1, 2, 1))
+    check(counts.countLess(0, 4, 2) == 2)
 }
 ```
 
-**Сложность**:
-- Average: O(n log n)
-- Worst (bad pivot): O(n²)
+The companion returns squared distance over exact integer coordinates. It avoids square-root rounding and floating-point NaN/infinity policies. Even two `Int` coordinates can differ by `2^32-1`, and two squared differences can exceed signed `Long`; native subtraction and squaring therefore use `BigInteger` before narrowing could occur. The [authored closest-pair explanation](https://cp-algorithms.com/geometry/nearest_points.html) supplies the y-merge and packing argument; its example numeric expressions should not be copied into a broader arithmetic domain without review.
 
-### 3. Binary Search
+The geometric operation-count bound is `O(n log n)` with linear peak auxiliary point storage and logarithmic control depth. Exact arithmetic on unbounded coordinates adds bit costs. The tests compare all small grid subsets and random samples against an independent all-pairs squared-distance reference, including duplicates, tied axes and extreme coordinates.
 
-```kotlin
-/**
- * Бинарный поиск — D&C с ОДНОЙ подзадачей (Decrease & Conquer)
- *
- * ОТЛИЧИЕ ОТ КЛАССИЧЕСКОГО D&C:
- * - Классический D&C: решаем ОБЕ подзадачи (left и right)
- * - Decrease & Conquer: решаем ОДНУ подзадачу (left ИЛИ right)
- *
- * ИДЕЯ:
- * - Сравниваем target с серединой
- * - Если нашли — возвращаем
- * - Если target больше — ищем в правой половине
- * - Если target меньше — ищем в левой половине
- *
- * ПОШАГОВЫЙ ПРИМЕР (arr = [1, 3, 5, 7, 9], target = 7):
- *
- * Шаг 1: l=0, r=4, mid=2, arr[2]=5 < 7 → l=3
- * Шаг 2: l=3, r=4, mid=3, arr[3]=7 == 7 → return 3 ✓
- *
- * СЛОЖНОСТЬ: T(n) = T(n/2) + O(1) = O(log n)
- */
-fun binarySearch(arr: IntArray, target: Int): Int {
-    var l = 0
-    var r = arr.size - 1
+## Merge-sort trees retain sorted summaries for future queries
 
-    while (l <= r) {
-        // Безопасный mid: l + (r - l) / 2 вместо (l + r) / 2
-        // (l + r) может overflow при больших l и r
-        val mid = l + (r - l) / 2
+A static merge-sort tree stores a sorted list at every segment-tree node. Construction merges child lists, so each array level contributes linear many stored values. This gives `O(n log n)` construction and storage. A range query decomposes into logarithmically many canonical intervals, then uses a genuine lower bound in each sorted node list to count values strictly below a threshold. The resulting query bound is `O(log² n)` under random-access scalar comparisons.
 
-        when {
-            arr[mid] == target -> return mid
-            // target больше mid → искомое в правой половине
-            // Отбрасываем [l, mid], ищем в [mid+1, r]
-            arr[mid] < target -> l = mid + 1
-            // target меньше mid → искомое в левой половине
-            // Отбрасываем [mid, r], ищем в [l, mid-1]
-            else -> r = mid - 1
-        }
-    }
+The [segment-tree guide’s sorted-subsegment variant](https://cp-algorithms.com/data_structures/segment_tree.html) develops this construction. The companion is a static snapshot with validated bounds. Empty query ranges return zero. Duplicate-heavy references are essential: for `[2,2,2,1]`, the number below two is one, not an arbitrary equal element’s index in a sorted list.
 
-    return -1  // Не найдено
-}
+```python
+from divide_models import closest_squared, MergeSortTree
+
+assert closest_squared([(0, 0), (3, 4), (1, 0)])[0] == 1
+assert MergeSortTree([2, 2, 2, 1]).count_less(0, 4, 2) == 1
 ```
 
-**Сложность**: T(n) = T(n/2) + O(1) = **O(log n)**
+This connects decomposition to [[segment-tree]], [[persistent-structures]] and range order statistics. A persistent prefix-frequency tree can answer kth queries differently, while a merge-sort tree stores sorted summaries for threshold queries. Their preprocessing, version/update capabilities and query contracts should be compared rather than treated as interchangeable.
 
-### 4. Karatsuba Multiplication
+## Independence, dynamic programming and parallel work
 
-```kotlin
-/**
- * Умножение Карацубы — умножение больших чисел за O(n^1.58) вместо O(n²)
- *
- * КЛАССИЧЕСКОЕ УМНОЖЕНИЕ:
- * x × y требует 4 умножения: ac, ad, bc, bd → T(n) = 4T(n/2) + O(n) = O(n²)
- *
- * ТРЮК КАРАЦУБЫ:
- * Вместо 4 умножений делаем 3, используя алгебру:
- *
- * МАТЕМАТИКА:
- * Пусть x = a × 10^(n/2) + b, y = c × 10^(n/2) + d
- *
- * Тогда: x × y = ac × 10^n + (ad + bc) × 10^(n/2) + bd
- *
- * Как найти (ad + bc) без вычисления ad и bc отдельно?
- * (a + b)(c + d) = ac + ad + bc + bd
- * → ad + bc = (a + b)(c + d) - ac - bd
- *
- * Итого 3 умножения: ac, bd, (a+b)(c+d)
- *
- * ПОШАГОВЫЙ ПРИМЕР (x = 1234, y = 5678):
- *
- * n = 4, half = 2, power = 100
- * x = 12 × 100 + 34 → a=12, b=34
- * y = 56 × 100 + 78 → c=56, d=78
- *
- * 1. ac = karatsuba(12, 56) = 672
- * 2. bd = karatsuba(34, 78) = 2652
- * 3. (a+b)(c+d) = karatsuba(46, 134) = 6164
- *
- * ad + bc = 6164 - 672 - 2652 = 2840
- *
- * x × y = 672 × 10000 + 2840 × 100 + 2652
- *       = 6720000 + 284000 + 2652
- *       = 7006652 ✓
- *
- * СЛОЖНОСТЬ: T(n) = 3T(n/2) + O(n) = O(n^log₂3) ≈ O(n^1.58)
- */
-fun karatsuba(x: Long, y: Long): Long {
-    if (x < 10 || y < 10) return x * y
+Disjoint array halves are independent in merge sort, but “divide and conquer means no overlapping data” is too strong. Karatsuba’s subproducts use related derived operands; what matters is the result dependency graph and recomputation. Dynamic programming schedules or caches reusable states, and a divide-and-conquer optimization can appear inside a DP algorithm.
 
-    val n = maxOf(x.toString().length, y.toString().length)
-    val half = n / 2
-    val power = 10L.pow(half)
+The [divide-and-conquer DP guide](https://cp-algorithms.com/dynamic_programming/divide-and-conquer-dp.html) requires a property such as monotonicity of optimal split positions; recursive partitioning alone does not establish it. FFT similarly combines even- and odd-index transforms with structured arithmetic rather than arbitrary independent halves. These are extensions to study after the decomposition and cost invariants are clear.
 
-    // Разбиваем: x = a × 10^(n/2) + b, y = c × 10^(n/2) + d
-    val a = x / power  // Старшие цифры x
-    val b = x % power  // Младшие цифры x
-    val c = y / power  // Старшие цифры y
-    val d = y % power  // Младшие цифры y
+Independent child work may permit parallel execution, but total work and critical-path length differ. Sequential linear merging can still dominate a parallel merge-sort path, and copying, synchronization and task size affect actual speedups. A single maximum scan remains an excellent sequential baseline. No parallel execution or wall-clock benchmark is claimed by the examples here.
 
-    // 3 рекурсивных умножения вместо 4 — в этом весь трюк!
-    val ac = karatsuba(a, c)
-    val bd = karatsuba(b, d)
-    val abcd = karatsuba(a + b, c + d)
+## Verify the divide, the children and the combination
 
-    // Алгебраический трюк: (a+b)(c+d) - ac - bd = ad + bc
-    val adPlusBc = abcd - ac - bd
+Run `python3 check_divide.py` from the [examples directory](../examples/check_divide.py). The [verification receipt](../../../900-system/_audits/divide-checks-2026-10-31.json) separates Python cases, native Kotlin conditions, complete snippets and inspected diagrams.
 
-    // Собираем результат: x×y = ac × 10^n + (ad+bc) × 10^(n/2) + bd
-    return ac * 10L.pow(2 * half) + adPlusBc * power + bd
-}
+Check partitions for complete coverage, strict progress and the unchanged multiset. Verify equal-key stability where promised, and compare inversion counts with all index pairs. Test lower bounds against direct counts over duplicate-heavy sorted slices. For Karatsuba, include signed, zero, unequal-length and carry-boundary operands and compare with exact multiplication.
 
-fun Long.pow(n: Int): Long {
-    var result = 1L
-    repeat(n) { result *= 10 }
-    return result
-}
-```
+For geometry, ensure tied coordinates still produce balanced positional children and that the returned y order is merged rather than repeatedly sorted. Compare with all pairs on small inputs. For range-counting structures, compare every small interval and threshold with a direct scan. These references complement the invariants and recurrence analysis, which explain why bounded successful examples extend to the stated problem domain.
 
-**Сложность**: T(n) = 3T(n/2) + O(n) = **O(n^log₂3) ≈ O(n^1.58)**
-
-### 5. Closest Pair of Points
-
-```kotlin
-/**
- * Ближайшая пара точек — классическая задача D&C на плоскости
- *
- * НАИВНЫЙ ПОДХОД: O(n²) — проверить все пары
- *
- * D&C ПОДХОД: O(n log n)
- * 1. DIVIDE: делим точки вертикальной линией пополам
- * 2. CONQUER: рекурсивно находим min расстояние в каждой половине
- * 3. COMBINE: проверяем пары, где одна точка слева, другая справа
- *
- * КЛЮЧЕВАЯ ОПТИМИЗАЦИЯ COMBINE:
- * - Не нужно проверять ВСЕ пары через границу!
- * - Если минимум в половинах = d, то проверяем только точки
- *   в "полосе" шириной 2d вокруг разделительной линии
- * - Для каждой точки в полосе проверяем максимум 7 соседей
- *   (доказано геометрически — в прямоугольник d×2d
- *   помещается не более 8 точек с попарным расстоянием ≥ d)
- *
- * ВИЗУАЛИЗАЦИЯ:
- *
- *     LEFT  |  RIGHT
- *           |
- *      •    |    •
- *        •  |  •
- *      •    |      •
- *           |
- *     ←  d  →←  d  →
- *       strip (2d)
- *
- * СЛОЖНОСТЬ: T(n) = 2T(n/2) + O(n) = O(n log n)
- */
-data class Point(val x: Double, val y: Double)
-
-fun closestPair(points: List<Point>): Double {
-    val sortedByX = points.sortedBy { it.x }
-    return closestPairRec(sortedByX)
-}
-
-fun closestPairRec(points: List<Point>): Double {
-    // База: для ≤3 точек используем brute force
-    if (points.size <= 3) {
-        return bruteForce(points)
-    }
-
-    val mid = points.size / 2
-    val midPoint = points[mid]
-
-    // DIVIDE: разбиваем точки на левую и правую половины
-    val left = points.subList(0, mid)
-    val right = points.subList(mid, points.size)
-
-    // CONQUER: рекурсивно находим минимум в каждой половине
-    val dLeft = closestPairRec(left)
-    val dRight = closestPairRec(right)
-    var d = minOf(dLeft, dRight)
-
-    // COMBINE: проверяем точки в полосе шириной 2d
-    // Только точки с |x - midX| < d могут образовать более близкую пару
-    val strip = points.filter { abs(it.x - midPoint.x) < d }
-        .sortedBy { it.y }
-
-    // Для каждой точки проверяем только 7 следующих по Y
-    // Доказано: в прямоугольнике d×2d максимум 8 точек с расстоянием ≥ d
-    for (i in strip.indices) {
-        var j = i + 1
-        while (j < strip.size && (strip[j].y - strip[i].y) < d) {
-            d = minOf(d, distance(strip[i], strip[j]))
-            j++
-        }
-    }
-
-    return d
-}
-```
-
-**Сложность**: T(n) = 2T(n/2) + O(n) = **O(n log n)**
-
----
-
-## Паттерны применения
-
-### 1. Decrease and Conquer (одна подзадача)
-
-```
-Binary Search, Ternary Search, Exponentiation
-
-T(n) = T(n/2) + O(1) = O(log n)
-```
-
-### 2. Classic D&C (две+ подзадачи)
-
-```
-Merge Sort, Quick Sort, Closest Pair
-
-T(n) = 2T(n/2) + O(n) = O(n log n)
-```
-
-### 3. Reduce Constants (оптимизация)
-
-```
-Karatsuba: 4 умножения → 3 умножения
-Strassen: 8 умножений → 7 умножений
-
-Уменьшение a в T(n) = aT(n/b) + f(n) критично!
-```
-
-### 4. D&C на структурах данных
-
-```
-Segment Tree: query/update = O(log n)
-Merge Sort Tree: range queries with D&C merge
-```
-
----
-
-## Merge Sort Tree (продвинутый пример)
-
-```kotlin
-/**
- * Merge Sort Tree — дерево отрезков + merge sort
- *
- * ЗАДАЧА:
- * Отвечать на запросы "сколько элементов < x на отрезке [l, r]"
- *
- * ИДЕЯ:
- * - Каждый узел дерева хранит отсортированный список элементов своего отрезка
- * - При build сливаем списки детей (как в merge sort)
- * - При query используем binary search в нужных узлах
- *
- * СТРУКТУРА ДЕРЕВА (arr = [3, 1, 4, 1, 5, 9]):
- *
- *              [1,1,3,4,5,9]        ← корень: весь массив отсортирован
- *             /             \
- *       [1,3,4]            [1,5,9]
- *       /     \            /     \
- *    [1,3]   [4]       [1,5]    [9]
- *    /   \             /   \
- *  [3]  [1]          [1]  [5]
- *
- * ЗАПРОС countLess(0, 5, 4):
- * "Сколько элементов < 4 в arr[0..5]?"
- *
- * В корне [1,1,3,4,5,9]: binary_search(4) = 3 → 3 элемента < 4
- *
- * СЛОЖНОСТЬ:
- * - Build: O(n log n)
- * - Query: O(log² n) — log n узлов × binary search O(log n)
- * - Память: O(n log n)
- */
-class MergeSortTree(private val arr: IntArray) {
-    private val n = arr.size
-    private val tree = Array<MutableList<Int>>(4 * n) { mutableListOf() }
-
-    init {
-        build(1, 0, n - 1)
-    }
-
-    private fun build(v: Int, tl: Int, tr: Int) {
-        if (tl == tr) {
-            tree[v].add(arr[tl])
-        } else {
-            val mid = (tl + tr) / 2
-            build(2 * v, tl, mid)
-            build(2 * v + 1, mid + 1, tr)
-
-            // Merge отсортированных списков детей — как в merge sort
-            // Результат: tree[v] содержит все элементы [tl, tr] отсортированными
-            tree[v] = merge(tree[2 * v], tree[2 * v + 1])
-        }
-    }
-
-    private fun merge(a: List<Int>, b: List<Int>): MutableList<Int> {
-        val result = mutableListOf<Int>()
-        var i = 0
-        var j = 0
-        while (i < a.size && j < b.size) {
-            if (a[i] <= b[j]) result.add(a[i++])
-            else result.add(b[j++])
-        }
-        while (i < a.size) result.add(a[i++])
-        while (j < b.size) result.add(b[j++])
-        return result
-    }
-
-    /**
-     * Количество элементов < x на отрезке [l, r]
-     */
-    fun countLess(l: Int, r: Int, x: Int): Int {
-        return query(1, 0, n - 1, l, r, x)
-    }
-
-    private fun query(v: Int, tl: Int, tr: Int, l: Int, r: Int, x: Int): Int {
-        if (l > tr || r < tl) return 0
-        if (l <= tl && tr <= r) {
-            // Binary search в отсортированном списке tree[v]
-            // binarySearch возвращает позицию или -(insertionPoint + 1)
-            // Нам нужна позиция первого элемента >= x
-            return tree[v].binarySearch(x).let { if (it < 0) -(it + 1) else it }
-        }
-        val mid = (tl + tr) / 2
-        return query(2 * v, tl, mid, l, r, x) +
-               query(2 * v + 1, mid + 1, tr, l, r, x)
-    }
-}
-```
-
----
-
-## Распространённые ошибки
-
-### 1. Неправильный base case
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: бесконечная рекурсия
-fun mergeSort(arr: IntArray, l: Int, r: Int) {
-    val mid = (l + r) / 2
-    mergeSort(arr, l, mid)  // Когда l == r, mid == l → бесконечный цикл!
-    mergeSort(arr, mid + 1, r)
-    merge(arr, l, mid, r)
-}
-
-// ✅ ПРАВИЛЬНО: base case
-fun mergeSort(arr: IntArray, l: Int, r: Int) {
-    if (l >= r) return  // База: отрезок из ≤1 элемента уже отсортирован
-    val mid = (l + r) / 2
-    mergeSort(arr, l, mid)
-    mergeSort(arr, mid + 1, r)
-    merge(arr, l, mid, r)
-}
-```
-
-### 2. Overflow при вычислении mid
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: (l + r) может overflow
-val mid = (l + r) / 2
-
-// ✅ ПРАВИЛЬНО: безопасный mid
-val mid = l + (r - l) / 2
-```
-
-### 3. Неправильные границы при разбиении
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: пропускаем элемент
-mergeSort(arr, l, mid - 1)  // Если mid = l, то l-1 < l!
-mergeSort(arr, mid, r)
-
-// ✅ ПРАВИЛЬНО:
-mergeSort(arr, l, mid)
-mergeSort(arr, mid + 1, r)
-```
-
-### 4. Забыть про combine
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: результаты подзадач не объединены
-fun countInversions(arr: IntArray, l: Int, r: Int): Long {
-    if (l >= r) return 0
-    val mid = (l + r) / 2
-    countInversions(arr, l, mid)
-    countInversions(arr, mid + 1, r)
-    // Забыли посчитать инверсии между половинами!
-}
-
-// ✅ ПРАВИЛЬНО:
-fun countInversions(arr: IntArray, l: Int, r: Int): Long {
-    if (l >= r) return 0
-    val mid = (l + r) / 2
-    var count = countInversions(arr, l, mid)
-    count += countInversions(arr, mid + 1, r)
-    // COMBINE: считаем инверсии между половинами при merge
-    count += mergeAndCount(arr, l, mid, r)
-    return count
-}
-```
-
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **Когда D&C лучше DP?**
-
-   D&C когда подзадачи независимы и не перекрываются. DP когда есть overlapping subproblems и можно кэшировать.
-
-2. **Почему Karatsuba быстрее?**
-
-   Обычное умножение: 4 подзадачи (ac, ad, bc, bd). Karatsuba: 3 подзадачи ((a+b)(c+d), ac, bd). Меньше a в Master Theorem → лучшая асимптотика.
-
-3. **Что если подзадачи разного размера?**
-
-   Master Theorem не применим напрямую. Используй Akra-Bazzi theorem или метод подстановки.
-
-### LeetCode задачи
-
-| # | Название | Сложность | Паттерн |
-|---|----------|-----------|---------|
-| 912 | Sort an Array | Medium | Merge/Quick Sort |
-| 23 | Merge k Sorted Lists | Hard | D&C merge |
-| 315 | Count of Smaller Numbers After Self | Hard | Merge Sort + count |
-| 493 | Reverse Pairs | Hard | Merge Sort variant |
-| 4 | Median of Two Sorted Arrays | Hard | Binary Search D&C |
-| 973 | K Closest Points to Origin | Medium | Quick Select |
-
----
-
-## Связанные темы
-
-### Prerequisites
-- Recursion basics
-- Complexity analysis
-
-### Unlocks
-- [Sorting Algorithms](./sorting-algorithms.md)
-- [Binary Search Pattern](../patterns/binary-search-pattern.md)
-- FFT (Fast Fourier Transform)
-- Segment Tree
-
----
-
-## Источники
-
-### Теоретические основы
-
-- **Bentley, J.L., Haken, D., Saxe, J.B. (1980). "A General Method for Solving Divide-and-Conquer Recurrences." ACM SIGACT News.** — Master Theorem: формальный инструмент анализа D&C рекуррений
-- **Karatsuba, A. & Ofman, Y. (1962). "Multiplication of Multidigit Numbers on Automata." Soviet Physics Doklady.** — Первый subquadratic алгоритм умножения O(n^1.585), опровергший гипотезу Колмогорова об Ω(n²)
-- **Strassen, V. (1969). "Gaussian Elimination is not Optimal." Numerische Mathematik.** — Первый subcubic алгоритм умножения матриц O(n^2.807)
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | **Cormen et al. (2009). CLRS, Chapter 4.** | Book | Master Theorem, D&C paradigm |
-| 2 | [MIT OCW 6.006](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/) | Course | Master Theorem |
-| 3 | [CP-Algorithms: D&C](https://cp-algorithms.com/dynamic_programming/divide-and-conquer-dp.html) | Reference | D&C DP |
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Как Master Theorem помогает определить сложность Divide and Conquer?
-> Master Theorem решает T(n) = aT(n/b) + f(n): a подзадач размера n/b с f(n) на разделение/слияние. Три случая определяют, доминирует ли работа на рекурсии (case 1), сбалансирована (case 2), или на merge (case 3). Позволяет быстро определить O() без раскрытия рекурсии.
-
-> [!question]- Почему Merge Sort всегда O(n log n), а Quick Sort может деградировать до O(n^2)?
-> Merge Sort всегда делит массив ровно пополам -- гарантированно log n уровней. Quick Sort делит по pivot, который может быть неудачным (крайний элемент) -- одна часть n-1, другая 0, что даёт n уровней. Randomized pivot решает это в среднем.
-
-> [!question]- Как Karatsuba ускоряет умножение длинных чисел?
-> Наивное умножение n-значных чисел: 4 подумножения размера n/2 -> O(n^2). Karatsuba: 3 подумножения за счёт алгебраического трюка (ac, bd, (a+b)(c+d)-ac-bd). T(n) = 3T(n/2) + O(n) -> O(n^1.585).
-
----
-
-## Ключевые карточки
-
-Что такое Divide and Conquer?
-?
-Парадигма: 1) Divide -- разбить задачу на подзадачи. 2) Conquer -- решить подзадачи рекурсивно. 3) Combine -- объединить решения. Примеры: Merge Sort, Quick Sort, Binary Search, Karatsuba multiplication.
-
-Что такое Master Theorem?
-?
-Формула для T(n) = aT(n/b) + f(n). Case 1: f(n) = O(n^(log_b(a)-e)) -> T = O(n^log_b(a)). Case 2: f(n) = Theta(n^log_b(a)) -> T = O(n^log_b(a) * log n). Case 3: f(n) = Omega(...) -> T = O(f(n)).
-
-Какие алгоритмы используют Divide and Conquer?
-?
-Merge Sort (T=2T(n/2)+O(n) -> O(n log n)), Binary Search (T=T(n/2)+O(1) -> O(log n)), Quick Sort (avg O(n log n)), Karatsuba (O(n^1.585)), Strassen matrix mult (O(n^2.807)), Closest pair of points (O(n log n)).
-
-Чем D&C отличается от DP?
-?
-D&C: подзадачи не перекрываются, каждая решается один раз. DP: подзадачи перекрываются, результаты кэшируются. Merge Sort -- D&C (части массива не пересекаются). Fibonacci -- DP (fib(3) вычисляется многократно).
-
-Что такое рекурсивная декомпозиция?
-?
-Разбиение задачи на подзадачи того же типа, но меньшего размера. Ключевое свойство D&C: подзадачи независимы. Это позволяет параллелизацию (Fork-Join framework, MapReduce).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[algorithms/graph-algorithms]] | Графовые алгоритмы |
-| Углубиться | [[algorithms/dp-optimization]] | Divide and Conquer оптимизация DP |
-| Смежная тема | [[algorithms/sorting-algorithms]] | Merge Sort и Quick Sort как D&C |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-01-08 — добавлены педагогические секции (интуиция D&C, 6 типичных ошибок, 5 ментальных моделей)*
+Continue with [[sorting-algorithms]] for a broader comparison of sorting contracts, then [[searching-algorithms]] and [[binary-search-pattern]] for ordered search boundaries. Use [[dp-optimization]] after establishing the relevant dynamic-programming recurrence and split-position assumptions.

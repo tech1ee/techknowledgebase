@@ -1,7 +1,9 @@
 ---
-title: "Сетевые основы для разработчиков"
+title: "Networking for Developers: From a URL to an Application Outcome"
 created: 2025-12-26
-modified: 2026-02-13
+modified: 2026-10-29
+technical_review: 2026-10-29
+lang: en
 type: concept
 status: published
 tags:
@@ -9,1646 +11,213 @@ tags:
   - networking/fundamentals
   - networking/beginner
   - skills/developer
+  - skills/backend
   - type/concept
   - level/beginner
 related:
-  - "[[networking-overview]]"
-  - "[[network-dns-tls]]"
-  - "[[network-transport-layer]]"
-  - "[[network-http-evolution]]"
-  - "[[network-debugging-basics]]"
-reading_time: 102
-difficulty: 3
+  - "networking-overview.md"
+  - "network-ip-routing.md"
+  - "network-transport-layer.md"
+  - "../02-protocols/network-dns-tls.md"
+  - "../02-protocols/network-http-evolution.md"
+prerequisites:
+  - "networking-overview.md"
 ---
 
-# Сетевые основы для разработчиков
+# Networking for Developers: From a URL to an Application Outcome
 
-**Ты набираешь `google.com` в браузере и нажимаешь Enter. Через 200 миллисекунд видишь страницу. За эти 200ms происходит десятки операций, задействуются тысячи километров кабелей и десятки серверов.**
+An application sends a request and receives a timeout. Did the server never see it, receive only part of it, finish the operation without returning a response, or return through a path the client could not use? The word “network error” does not distinguish those outcomes. Learning networking means identifying the boundaries that can provide evidence about each one.
 
-Большинство разработчиков воспринимают сеть как чёрный ящик: "отправил запрос — получил ответ". Но когда что-то ломается, этот чёрный ящик становится непроницаемой стеной.
+This chapter starts with a URL, follows names, addresses, transport and application messages, and then examines browser policy and diagnosis. It includes actual private loopback experiments rather than requiring a cloud account. You need basic familiarity with running a Python program and reading a small JSON object; the [networking map](networking-overview.md) provides routes into the deeper protocol, infrastructure and wireless chapters.
 
----
+## Begin with the operation and the client you are using
 
-## Теоретические основы
+A client and server are roles in an interaction. The browser is a client of a web service; that service can become a client of a database or another API. A process can perform both roles. A server's address and a successful connection are not the same as permission to perform an application operation.
 
-### Формальное определение компьютерной сети
+A restaurant analogy helps introduce request and response: a customer specifies an order and receives an outcome. Its limits matter. The kitchen might prepare the order after the customer stops waiting, several order attempts might refer to one intention, and an accepted order need not be complete. In software, the response protocol, timeout policy and effect/retry contract must resolve those questions explicitly.
 
-> **Компьютерная сеть** — множество вычислительных устройств (nodes), соединённых каналами связи (links), которые обмениваются данными по определённым протоколам.
+Start an investigation by naming the actual client, target scheme/host/port, operation, deadline and expected result. A browser Fetch call, command-line curl, a server-side HTTP library and a database driver can have different proxy, redirect, certificate, DNS and timeout behavior. A request that succeeds in one client does not prove that another is misconfigured or that the application permission model is correct.
 
-> **Протокол** — формальное описание формата сообщений и правил обмена между двумя или более коммуникационными сущностями (RFC 791, Postel 1981).
+## A URL selects more than an IP address
 
-### Историческая атрибуция
+Consider the synthetic URL `https://example.invalid:8443/a%2Fb?x=1#local`. Its scheme is HTTPS, host is `example.invalid`, explicit port is 8443, path is `/a%2Fb`, query is `x=1` and fragment is `local`. The name is deliberately non-routable example material. The fragment is a client-side identifier and is not sent as part of an HTTP request target. Path decoding and routing semantics depend on the defined protocol and application; blindly decoding twice can change meaning.
 
-| Событие | Год | Автор/Организация | Значение |
-|---------|-----|-------------------|----------|
-| **Packet switching** | 1961-64 | Kleinrock (теория), Baran (RAND), Davies (NPL) | Основа всех современных сетей |
-| **ARPANET** | 1969 | DARPA (BBN) | Первая packet-switching сеть, 4 узла |
-| **TCP/IP** | 1974-83 | Cerf & Kahn | "A Protocol for Packet Network Intercommunication" — основа Internet |
-| **Ethernet** | 1973-76 | Metcalfe & Boggs (Xerox PARC) | Доминирующая LAN-технология |
-| **OSI Model** | 1984 | ISO 7498 | 7-уровневая эталонная модель |
-| **DNS** | 1983 | Mockapetris (RFC 882/883) | Иерархическая система имён |
-| **WWW** | 1989-91 | Tim Berners-Lee (CERN) | HTTP + HTML + URL |
+The [URI specification](https://www.rfc-editor.org/rfc/rfc3986.html) and browser [URL Standard](https://url.spec.whatwg.org/) describe related parsing models with different scope. A parser separates components; it is not automatically a validator for an application's allowed destinations. Python's [URL parsing documentation](https://docs.python.org/3/library/urllib.parse.html) explicitly cautions about validation. An SSRF defense or signed-request canonicalization needs a stronger, clearly defined policy than “the string parsed.”
 
-### Модели сетевого стека: OSI vs TCP/IP
+An origin used by browser security policy depends on scheme, host and effective port under the applicable origin rules. Paths do not create separate web origins. Changing `http://localhost:8000` to `http://localhost:8001` changes the origin even when both services run on one machine. A hostname and a numeric address can also identify different origins despite reaching the same listener.
 
-**OSI** (Open Systems Interconnection, ISO 1984) — эталонная 7-уровневая модель. **TCP/IP** — практическая 4-уровневая модель, на которой работает Internet.
+For HTTP and HTTPS, default ports are conventions associated with the scheme. An explicit alternative port is possible. A process listening on port 80 does not prove that it speaks HTTP, and an HTTP server can run elsewhere. The [IANA port registry](https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml) and [port-allocation specification](https://www.rfc-editor.org/rfc/rfc6335.html) classify service/system, user and dynamic/private ranges. They do not prescribe every operating system's ephemeral range or universal privilege policy for binding a low port.
 
-```
-     OSI Model              TCP/IP Model          Примеры
-┌─────────────────┐    ┌─────────────────┐
-│  7. Application │    │                 │    HTTP, DNS, SMTP
-│  6. Presentation│    │   Application   │    TLS/SSL, JPEG, JSON
-│  5. Session     │    │                 │    Sockets, RPC
-├─────────────────┤    ├─────────────────┤
-│  4. Transport   │    │   Transport     │    TCP, UDP, QUIC
-├─────────────────┤    ├─────────────────┤
-│  3. Network     │    │   Internet      │    IP, ICMP, ARP
-├─────────────────┤    ├─────────────────┤
-│  2. Data Link   │    │   Network       │    Ethernet, Wi-Fi
-│  1. Physical    │    │   Access        │    Кабель, радио
-└─────────────────┘    └─────────────────┘
-```
-
-### End-to-End Principle (Saltzer, Reed & Clark, 1984)
-
-> **End-to-End Argument:** функции могут быть корректно и полностью реализованы только с участием конечных точек коммуникации. Промежуточные узлы (сеть) не должны брать на себя ответственность за надёжность — это задача приложения.
-
-Этот принцип — архитектурный фундамент Internet:
-- **Сеть** = простой best-effort пересылщик пакетов (IP)
-- **Надёжность** = ответственность конечных точек (TCP)
-- **Следствие:** сеть остаётся простой и масштабируемой
-
-### Packet Switching vs Circuit Switching
-
-| Свойство | Circuit Switching | Packet Switching |
-|----------|------------------|-----------------|
-| **Модель** | Выделенный канал на время соединения | Пакеты маршрутизируются независимо |
-| **Пример** | Телефонная сеть (PSTN) | Internet (IP) |
-| **Гарантии** | Фиксированная пропускная способность | Best effort (нет гарантий) |
-| **Эффективность** | Низкая при паузах (ресурс простаивает) | Высокая (statistical multiplexing) |
-| **Формально** | Резервирование: `capacity = allocated` | Мультиплексирование: `capacity = Σ(actual_usage)` |
-
-**Теорема Клейнрока (1964):** packet switching оптимален для bursty трафика (каким является компьютерный), так как обеспечивает лучшее utilization через statistical multiplexing.
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Браузер DevTools** | Вкладка Network для отладки | F12 в любом браузере |
-| **Командная строка** | ping, curl, dig — базовые утилиты | Bash basics |
-
-### Для кого этот материал
-
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок** | ✅ Да | Отличная точка входа в сети |
-| **Intermediate** | ✅ Да | Освежить знания |
-| **Advanced** | ⏭️ Пропустить | Переходи к [[network-transport-layer]] |
-
-### Терминология для новичков
-
-> 💡 **Сетевой стек** = набор протоколов, работающих на разных уровнях. Как почтовая система: упаковка → адресация → маршрутизация → доставка.
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **URL** | Uniform Resource Locator — адрес ресурса в интернете | **Визитная карточка** — куда идти и что просить |
-| **DNS** | Система доменных имён — переводит google.com в IP | **Контакт в телефоне** — имя → номер |
-| **TCP Handshake** | Три сообщения для установки соединения | **Рукопожатие** — "Привет!" "Привет!" "Поговорим?" |
-| **TLS** | Шифрование соединения | **Секретный код** — никто не подслушает разговор |
-| **TTFB** | Time To First Byte — время до первого байта | **Время ожидания в ресторане** — когда принесут первое блюдо |
-| **RTT** | Round-Trip Time — время туда и обратно | **Пинг-понг** — мяч долетел и вернулся |
-| **HTTP Request** | Запрос от клиента к серверу | **Заказ в кафе** — "хочу это" |
-| **HTTP Response** | Ответ сервера клиенту | **Ответ официанта** — "вот ваш заказ" |
-| **Status Code** | Код ответа (200, 404, 500) | **Статус заказа** — готово, не нашли, кухня сломалась |
-| **Header** | Метаданные запроса/ответа | **Этикетка на посылке** — информация о содержимом |
-
----
-
-## Часть 1: Интуиция без кода
-
-### 5 аналогий для глубокого понимания
-
----
-
-### Аналогия 1: HTTP-запрос как заказ в ресторане
-
-Представь, что ты пришёл в ресторан. Весь процесс общения с рестораном — это HTTP-коммуникация:
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        РЕСТОРАН = ВЕБ-СЕРВЕР                                │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   ТЫ (клиент)                              ОФИЦИАНТ (сервер)                │
-│   ═══════════                              ══════════════════                │
-│                                                                             │
-│   1. Заходишь в ресторан           →       TCP Handshake                    │
-│      "Можно войти?"                         (установка соединения)          │
-│                                                                             │
-│   2. Садишься за столик №7         →       Сессия с session_id              │
-│      (тебя запомнили)                                                       │
-│                                                                             │
-│   3. "Принесите меню"              →       GET /menu HTTP/1.1               │
-│                                            Host: restaurant.com             │
-│                                                                             │
-│   4. Официант приносит меню        →       HTTP/1.1 200 OK                  │
-│                                            Content-Type: text/html          │
-│                                            [список блюд]                    │
-│                                                                             │
-│   5. "Хочу пиццу Маргарита"        →       POST /order HTTP/1.1             │
-│                                            {"dish": "margherita"}           │
-│                                                                             │
-│   6. "Заказ принят, готовим"       →       HTTP/1.1 201 Created             │
-│                                            Location: /orders/42             │
-│                                                                             │
-│   7. "Как там мой заказ?"          →       GET /orders/42 HTTP/1.1          │
-│                                                                             │
-│   8. "В процессе готовки"          →       HTTP/1.1 200 OK                  │
-│                                            {"status": "cooking"}            │
-│                                                                             │
-│   9. Приносят пиццу                →       GET /orders/42                   │
-│                                            {"status": "delivered",          │
-│                                             "dish": {...}}                  │
-│                                                                             │
-│   10. "Счёт, пожалуйста"           →       GET /bill HTTP/1.1               │
-│                                                                             │
-│   11. Уходишь                      →       Connection: close                │
-│                                            (соединение закрыто)             │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
-**HTTP статус-коды в ресторанной терминологии:**
-
-| Код | Ответ официанта | Значение |
-|-----|-----------------|----------|
-| 200 | "Вот ваш заказ" | OK — запрос выполнен |
-| 201 | "Заказ оформлен, номер 42" | Created — ресурс создан |
-| 301 | "Мы переехали на новый адрес" | Moved Permanently |
-| 400 | "Не понимаю, что вы хотите" | Bad Request |
-| 401 | "Покажите членскую карту" | Unauthorized |
-| 403 | "Это блюдо только для VIP" | Forbidden |
-| 404 | "Такого блюда нет в меню" | Not Found |
-| 429 | "Вы слишком часто заказываете!" | Too Many Requests |
-| 500 | "Кухня сломалась" | Internal Server Error |
-| 503 | "Все повара заняты, подождите" | Service Unavailable |
-
----
-
-### Аналогия 2: DNS как контакты в телефоне
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                          ТЕЛЕФОННАЯ КНИГА = DNS                             │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   КАК ТЫ ЗВОНИШЬ ДРУГУ:                                                     │
-│                                                                             │
-│   1. Открываешь контакты                                                    │
-│   2. Ищешь "Мама"                    →    Человекочитаемое имя (домен)      │
-│   3. Телефон показывает номер        →    IP-адрес                          │
-│   4. Нажимаешь "Позвонить"           →    TCP соединение                    │
-│                                                                             │
-│   ┌─────────────────────────────────────────────────────────────────┐       │
-│   │  КОНТАКТ         НОМЕР              │  ДОМЕН         IP         │       │
-│   ├─────────────────────────────────────┼───────────────────────────┤       │
-│   │  Мама            +7-999-111-22-33   │  google.com    142.250.x  │       │
-│   │  Работа          +7-495-123-45-67   │  github.com    140.82.x   │       │
-│   │  Доктор          +7-800-555-35-35   │  amazon.com    54.239.x   │       │
-│   └─────────────────────────────────────┴───────────────────────────┘       │
-│                                                                             │
-│   ИЕРАРХИЯ "КОНТАКТОВ" В DNS:                                               │
-│                                                                             │
-│   Твой телефон (кэш браузера)                                               │
-│        │                                                                    │
-│        ▼ не нашёл?                                                          │
-│   Записная книжка дома (кэш ОС)                                             │
-│        │                                                                    │
-│        ▼ не нашёл?                                                          │
-│   Справочная района (DNS провайдера)                                        │
-│        │                                                                    │
-│        ▼ не нашёл?                                                          │
-│   Городская справочная (Root DNS)                                           │
-│        │                                                                    │
-│        ▼ "Спроси в справочной по фамилиям на 'G'"                           │
-│   Справочная по букве G (TLD .com)                                          │
-│        │                                                                    │
-│        ▼ "Вот телефон семьи Google"                                         │
-│   Домашний телефон Google (Authoritative DNS)                               │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
-**TTL = как долго помнить номер:**
-- TTL 300 секунд = "Запиши номер, но через 5 минут перезвони уточнить — вдруг сменился"
-- TTL 86400 = "Этот номер точно не изменится сутки"
-
----
-
-### Аналогия 3: TCP vs UDP как разговор по телефону vs рация
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                      TCP = ТЕЛЕФОННЫЙ РАЗГОВОР                              │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   ┌─────────┐                                    ┌─────────┐                │
-│   │ Клиент  │                                    │ Сервер  │                │
-│   └────┬────┘                                    └────┬────┘                │
-│        │                                              │                     │
-│        │─────────── "Алло, можно поговорить?" ───────►│  SYN                │
-│        │                                              │                     │
-│        │◄────────── "Да, слушаю, говори" ────────────│  SYN-ACK            │
-│        │                                              │                     │
-│        │─────────── "Отлично, начинаю" ─────────────►│  ACK                │
-│        │                                              │                     │
-│        │═══════════ СОЕДИНЕНИЕ УСТАНОВЛЕНО ══════════│                     │
-│        │                                              │                     │
-│        │─────────── "Запиши: А, Б, В" ──────────────►│  Данные             │
-│        │◄────────── "Понял: А, Б, В" ────────────────│  ACK                │
-│        │                                              │                     │
-│        │─────────── "Теперь: Г, Д, Е" ──────────────►│  Данные             │
-│        │◄────────── "Понял: Г, Д, Е" ────────────────│  ACK                │
-│        │                                              │                     │
-│        │─────────── "Всё, пока!" ───────────────────►│  FIN                │
-│        │◄────────── "Пока!" ─────────────────────────│  FIN-ACK            │
-│        │                                              │                     │
-│                                                                             │
-│   ГАРАНТИИ:                                                                 │
-│   ✓ Собеседник точно услышал                                                │
-│   ✓ Порядок слов сохранён                                                   │
-│   ✓ Если связь оборвалась — узнаешь                                         │
-│   ✗ Нужно время на "Алло? — Да? — Говори"                                   │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                          UDP = РАЦИЯ (WALKIE-TALKIE)                        │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   ┌─────────┐                                    ┌─────────┐                │
-│   │ Клиент  │                                    │ Сервер  │                │
-│   └────┬────┘                                    └────┬────┘                │
-│        │                                              │                     │
-│        │─────────── "Кадр 1" ───────────────────────►│                     │
-│        │─────────── "Кадр 2" ──────────── ✗ ПОТЕРЯН  │  (помехи)           │
-│        │─────────── "Кадр 3" ───────────────────────►│                     │
-│        │─────────── "Кадр 4" ───────────────────────►│                     │
-│        │                                              │                     │
-│   РЕЗУЛЬТАТ: Сервер получил кадры 1, 3, 4 (без 2)                           │
-│                                                                             │
-│   ХАРАКТЕРИСТИКИ:                                                           │
-│   ✓ Мгновенная отправка (нет handshake)                                     │
-│   ✓ Низкий overhead                                                         │
-│   ✗ Не знаешь, дошло ли                                                     │
-│   ✗ Порядок может нарушиться                                                │
-│                                                                             │
-│   ИДЕАЛЬНО ДЛЯ:                                                             │
-│   • Видеозвонки (лучше пропустить кадр, чем задержать)                       │
-│   • Онлайн-игры (старая позиция игрока бесполезна)                          │
-│   • DNS (быстрый запрос-ответ)                                              │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Аналогия 4: Порт как номер квартиры в доме
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           IP = АДРЕС ДОМА                                   │
-│                          ПОРТ = НОМЕР КВАРТИРЫ                              │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│          ┌─────────────────────────────────────────────┐                    │
-│          │           СЕРВЕР (192.168.1.100)            │                    │
-│          │            "Многоквартирный дом"            │                    │
-│          │                                             │                    │
-│          │  ┌─────────┐  ┌─────────┐  ┌─────────┐     │                    │
-│          │  │  :22    │  │  :80    │  │  :443   │     │                    │
-│          │  │  SSH    │  │  HTTP   │  │  HTTPS  │     │                    │
-│          │  │(сисадм.)│  │ (веб)   │  │ (веб🔒)│     │                    │
-│          │  └─────────┘  └─────────┘  └─────────┘     │                    │
-│          │                                             │                    │
-│          │  ┌─────────┐  ┌─────────┐  ┌─────────┐     │                    │
-│          │  │ :3306   │  │ :5432   │  │ :6379   │     │                    │
-│          │  │  MySQL  │  │PostgreSQL│ │  Redis  │     │                    │
-│          │  │  (БД)   │  │  (БД)   │  │ (кэш)   │     │                    │
-│          │  └─────────┘  └─────────┘  └─────────┘     │                    │
-│          │                                             │                    │
-│          │  ┌─────────┐  ┌─────────┐  ┌─────────┐     │                    │
-│          │  │ :8080   │  │ :3000   │  │ :9000   │     │                    │
-│          │  │Alt HTTP │  │  Node   │  │ Custom  │     │                    │
-│          │  │ (dev)   │  │  (dev)  │  │  App    │     │                    │
-│          │  └─────────┘  └─────────┘  └─────────┘     │                    │
-│          │                                             │                    │
-│          └─────────────────────────────────────────────┘                    │
-│                                                                             │
-│   ЗАПРОС К 192.168.1.100:443 = "Иду в дом 192.168.1.100, квартира 443"      │
-│                                                                             │
-│   ДИАПАЗОНЫ "КВАРТИР":                                                      │
-│   ┌────────────────┬──────────────────────────────────────────────┐         │
-│   │ 0-1023         │ Пентхаусы (системные) — нужен root           │         │
-│   │ 1024-49151     │ Обычные квартиры (registered)                │         │
-│   │ 49152-65535    │ Временное жильё (ephemeral)                  │         │
-│   └────────────────┴──────────────────────────────────────────────┘         │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Аналогия 5: HTTPS как разговор через зашифрованную трубку
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    HTTP = РАЗГОВОР В ПУБЛИЧНОМ МЕСТЕ                        │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   ТЫ ──────────────────────────────────────────────────────► СЕРВЕР        │
-│          "Мой пароль: qwerty123"                                            │
-│                    │                                                        │
-│               ┌────┴────┐                                                   │
-│               │  ХАКЕР  │  👂 "Ага, пароль qwerty123!"                      │
-│               │ (в кафе)│                                                   │
-│               └─────────┘                                                   │
-│                                                                             │
-│   Любой в той же сети может ПОДСЛУШАТЬ и ПОДМЕНИТЬ данные                   │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    HTTPS = ЗВУКОНЕПРОНИЦАЕМАЯ ТРУБКА                        │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   УСТАНОВКА "ТРУБКИ" (TLS Handshake):                                       │
-│                                                                             │
-│   1. Клиент: "Хочу секретный канал. Вот мои возможности шифрования"         │
-│              ─────────────────────────────────────────────────────►         │
-│                                                                             │
-│   2. Сервер: "Ок. Вот мой сертификат (паспорт), выбираю AES-256"            │
-│              ◄─────────────────────────────────────────────────────         │
-│                                                                             │
-│   3. Клиент: [проверяет сертификат у "нотариуса" (CA)]                       │
-│              "Сертификат настоящий. Вот секретный ключ для нас двоих"       │
-│              ─────────────────────────────────────────────────────►         │
-│                                                                             │
-│   4. ══════════════ ШИФРОВАННЫЙ КАНАЛ УСТАНОВЛЕН ═══════════════            │
-│                                                                             │
-│   ТЫ ═══════════════[🔒 зашифровано 🔒]════════════════════► СЕРВЕР        │
-│                    │                                                        │
-│               ┌────┴────┐                                                   │
-│               │  ХАКЕР  │  😕 "Вижу только #@$%^&*!!!"                      │
-│               │ (в кафе)│                                                   │
-│               └─────────┘                                                   │
-│                                                                             │
-│   ЧТО ШИФРУЕТСЯ:                    ЧТО НЕ СКРЫВАЕТСЯ:                      │
-│   ✓ URL path (/secret/data)         ✗ IP-адреса клиента и сервера          │
-│   ✓ Заголовки (Cookie, Auth)        ✗ Размер данных                         │
-│   ✓ Тело запроса/ответа             ✗ Время запросов                        │
-│   ✓ Query parameters                ✗ Домен (SNI до TLS 1.3 ECH)           │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 2: Почему это сложно
-
-### 6 типичных ошибок разработчиков
-
----
-
-### Ошибка 1: Не понимаю, на каком уровне проблема
-
-**СИМПТОМ:**
-```
-Пользователь: "Сайт не работает"
-Разработчик: *хаотично проверяет всё подряд*
-              *2 часа гуглит "site not working"*
-              *случайно находит решение (или нет)*
-```
-
-**РЕШЕНИЕ:**
-```
-СИСТЕМНЫЙ ПОДХОД — СНИЗУ ВВЕРХ:
-
-□ Уровень 1: Физическая связность
-  └─ ping google.com
-     • Работает? → Интернет есть, идём выше
-     • Не работает? → Проблема сети/DNS
-
-□ Уровень 2: DNS резолвинг
-  └─ dig api.example.com
-     • Есть IP? → DNS работает
-     • Нет IP? → Проблема DNS (домен? резолвер?)
-
-□ Уровень 3: TCP соединение
-  └─ curl -v https://api.example.com (смотри на connection)
-     • Connected? → TCP работает
-     • Connection refused? → Порт закрыт
-     • Timeout? → Firewall или сервер мёртв
-
-□ Уровень 4: TLS/SSL
-  └─ curl показывает TLS handshake
-     • Успех? → Сертификат валидный
-     • Ошибка? → Проверь сертификат, дату, CA
-
-□ Уровень 5: HTTP
-  └─ Смотри статус-код ответа
-     • 2xx → Всё ок на уровне протокола
-     • 4xx → Проблема с запросом (твоя вина)
-     • 5xx → Проблема сервера (их вина)
-
-□ Уровень 6: Приложение
-  └─ Смотри тело ответа, логи
-     • Бизнес-логика, валидация, авторизация
-```
-
----
-
-### Ошибка 2: "Локально работает, в проде — нет"
-
-**СИМПТОМ:**
-```javascript
-// Локально:
-fetch('http://localhost:3000/api/users')  // ✅ Работает!
-
-// В проде:
-fetch('http://localhost:3000/api/users')  // ❌ Не работает!
-// Причина: localhost в браузере пользователя ≠ твой сервер
-```
-
-**РЕШЕНИЕ:**
-```javascript
-// Правильно: относительный путь или переменная окружения
-fetch('/api/users')  // Относительный — всегда работает
-// или
-fetch(`${process.env.API_URL}/api/users`)  // Явный URL из конфига
-```
-
-**Чеклист локально vs прод:**
-```
-□ URL абсолютные или относительные?
-□ HTTPS в проде, HTTP локально — учёл?
-□ CORS настроен для прод-домена?
-□ Переменные окружения разные?
-□ Порты совпадают?
-□ Firewall/Security Groups открыты?
-```
-
----
-
-### Ошибка 3: Игнорирование CORS
-
-**СИМПТОМ:**
-```
-Console: Access to fetch at 'https://api.example.com' from origin
-'https://mysite.com' has been blocked by CORS policy
-```
-
-**РЕШЕНИЕ:**
-```
-CORS — это ЗАЩИТА БРАУЗЕРА, не сервера!
-
-Когда возникает:
-• Твой сайт (mysite.com) делает запрос к другому домену (api.example.com)
-• Браузер спрашивает api.example.com: "Можно ли mysite.com к тебе ходить?"
-• Сервер должен ответить: "Да, можно" (через заголовки)
-
-Сервер должен добавить заголовки:
-Access-Control-Allow-Origin: https://mysite.com
-Access-Control-Allow-Methods: GET, POST, PUT, DELETE
-Access-Control-Allow-Headers: Content-Type, Authorization
-
-⚠️ Access-Control-Allow-Origin: * — только для публичных API!
-   Для приватных API — указывай конкретные домены.
-
-⚠️ CORS НЕ защищает API от curl/Postman!
-   Это только браузерная защита.
-```
-
----
-
-### Ошибка 4: Путаница между 401 и 403
-
-**СИМПТОМ:**
-```
-"Пользователь видит 403, но он точно залогинен!"
-"Возвращаю 401, но пользователь уже отправил токен"
-```
-
-**РЕШЕНИЕ:**
-```
-401 Unauthorized = "КТО ТЫ?"
-├─ Нет токена/credentials вообще
-├─ Токен невалидный/истёк
-└─ Действие: покажи форму логина
-
-403 Forbidden = "ЗНАЮ КТО ТЫ, НО НЕЛЬЗЯ"
-├─ Пользователь аутентифицирован
-├─ Но нет прав на этот ресурс
-└─ Действие: покажи "Нет доступа" (не форму логина!)
-
-ПРИМЕРЫ:
-
-Запрос без токена к /admin       → 401 (кто ты?)
-Обычный юзер с токеном к /admin  → 403 (ты не админ)
-Админ с токеном к /admin         → 200 (добро пожаловать)
-
-Истёкший токен                   → 401 (перелогинься)
-Токен другого пользователя       → 401 (это не твой токен)
-Свой токен, но нет прав          → 403 (прав нет)
-```
-
----
-
-### Ошибка 5: Не обрабатываю сетевые ошибки
-
-**СИМПТОМ:**
-```javascript
-// Код, который "работает" только при идеальной сети:
-const data = await fetch('/api/users').then(r => r.json());
-// Что если:
-// • Нет интернета?
-// • Сервер не отвечает?
-// • Timeout?
-// • Ответ не JSON?
-```
+## Names, addresses, and routes solve different problems
 
-**РЕШЕНИЕ:**
-```javascript
-async function fetchWithRetry(url, options = {}, retries = 3) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000); // 10s timeout
-
-  try {
-    const response = await fetch(url, {
-      ...options,
-      signal: controller.signal
-    });
-
-    clearTimeout(timeout);
-
-    // Проверяем HTTP статус
-    if (!response.ok) {
-      if (response.status === 401) {
-        // Редирект на логин или обновление токена
-        throw new AuthError('Требуется авторизация');
-      }
-      if (response.status >= 500 && retries > 0) {
-        // Retry при 5xx ошибках
-        await sleep(1000);
-        return fetchWithRetry(url, options, retries - 1);
-      }
-      throw new HttpError(response.status, await response.text());
-    }
-
-    // Проверяем Content-Type перед парсингом
-    const contentType = response.headers.get('content-type');
-    if (contentType?.includes('application/json')) {
-      return response.json();
-    }
-    return response.text();
-
-  } catch (error) {
-    clearTimeout(timeout);
-
-    if (error.name === 'AbortError') {
-      throw new TimeoutError('Запрос превысил timeout');
-    }
-    if (!navigator.onLine) {
-      throw new NetworkError('Нет подключения к интернету');
-    }
-    throw error;
-  }
-}
-```
-
----
-
-### Ошибка 6: Доверяю размеру timeout по умолчанию
-
-**СИМПТОМ:**
-```
-Запрос "висит" 2 минуты, потом падает
-Пользователь давно ушёл, а запрос всё ещё ждёт
-В мобильном приложении — ANR (Application Not Responding)
-```
-
-**РЕШЕНИЕ:**
-```
-ПРАВИЛО: Всегда устанавливай явные timeouts
-
-┌─────────────────────────────────────────────────────────────────┐
-│                    РЕКОМЕНДУЕМЫЕ TIMEOUTS                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Connection timeout:  5-10 секунд                              │
-│   └─ Сколько ждать установки соединения                         │
-│                                                                 │
-│   Read timeout:  30 секунд (обычный API)                        │
-│                  60-120 секунд (загрузка файлов)                │
-│   └─ Сколько ждать ответа после соединения                      │
-│                                                                 │
-│   Total timeout: connection + read + buffer                     │
-│   └─ Общее время на весь запрос                                 │
-│                                                                 │
-│   МОБИЛЬНЫЕ ПРИЛОЖЕНИЯ:                                         │
-│   • 3G/медленная сеть: увеличь timeouts                         │
-│   • Критичные запросы: показывай прогресс                       │
-│   • Фоновые запросы: можно больше timeouts                      │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-
-// OkHttp (Android/JVM)
-val client = OkHttpClient.Builder()
-    .connectTimeout(10, TimeUnit.SECONDS)
-    .readTimeout(30, TimeUnit.SECONDS)
-    .writeTimeout(30, TimeUnit.SECONDS)
-    .build()
-
-// URLSession (iOS)
-let config = URLSessionConfiguration.default
-config.timeoutIntervalForRequest = 30
-config.timeoutIntervalForResource = 60
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### 5 способов думать о сетях
-
----
-
-### Модель 1: Сеть как конвейер с этапами
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    ЗАПРОС = ТОВАР НА КОНВЕЙЕРЕ                              │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   Твой код                                                                  │
-│      │                                                                      │
-│      ▼                                                                      │
-│   ┌──────────┐    ┌──────────┐    ┌──────────┐    ┌──────────┐             │
-│   │   DNS    │───►│   TCP    │───►│   TLS    │───►│   HTTP   │──► Сервер   │
-│   │ Резолвер │    │ Сокет    │    │ Шифрован.│    │ Запрос   │             │
-│   └──────────┘    └──────────┘    └──────────┘    └──────────┘             │
-│       20ms           50ms            30ms            10ms                   │
-│                                                                             │
-│   TOTAL: ~110ms минимум до отправки запроса!                                │
-│                                                                             │
-│   КАК ОПТИМИЗИРОВАТЬ:                                                       │
-│   • DNS prefetch (браузер заранее резолвит домены)                          │
-│   • Connection pooling (переиспользуем TCP соединения)                      │
-│   • HTTP/2 (одно соединение, много запросов)                                │
-│   • TLS session resumption (пропускаем часть handshake)                     │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 2: Матрёшка инкапсуляции
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                      ДАННЫЕ = МАТРЁШКА                                      │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   При ОТПРАВКЕ — заворачиваем:                                              │
-│                                                                             │
-│   Твои данные: {"user": "John"}                                             │
-│                    │                                                        │
-│                    ▼                                                        │
-│   ┌─────────────────────────────────────────────────────────────────┐       │
-│   │ HTTP: POST /api Host:... │ {"user": "John"}                     │       │
-│   └─────────────────────────────────────────────────────────────────┘       │
-│                    │                                                        │
-│                    ▼                                                        │
-│   ┌─────────────────────────────────────────────────────────────────┐       │
-│   │ TLS: [зашифровано] │ HTTP + данные                              │       │
-│   └─────────────────────────────────────────────────────────────────┘       │
-│                    │                                                        │
-│                    ▼                                                        │
-│   ┌─────────────────────────────────────────────────────────────────┐       │
-│   │ TCP: src:52431 dst:443 seq:1 │ TLS + HTTP + данные              │       │
-│   └─────────────────────────────────────────────────────────────────┘       │
-│                    │                                                        │
-│                    ▼                                                        │
-│   ┌─────────────────────────────────────────────────────────────────┐       │
-│   │ IP: src:192.168.1.5 dst:93.184.216.34 │ TCP + TLS + HTTP + данные│      │
-│   └─────────────────────────────────────────────────────────────────┘       │
-│                    │                                                        │
-│                    ▼                                                        │
-│   ┌─────────────────────────────────────────────────────────────────┐       │
-│   │ Ethernet: MAC src → MAC dst │ IP + TCP + TLS + HTTP + данные    │       │
-│   └─────────────────────────────────────────────────────────────────┘       │
-│                                                                             │
-│   При ПОЛУЧЕНИИ — разворачиваем в обратном порядке!                         │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 3: Bandwidth vs Latency — труба и расстояние
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│               BANDWIDTH = ТОЛЩИНА ТРУБЫ (сколько за раз)                    │
-│               LATENCY = ДЛИНА ТРУБЫ (как быстро дойдёт)                     │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   ВЫСОКИЙ BANDWIDTH, ВЫСОКАЯ LATENCY:                                       │
-│   ═══════════════════════════════════════════════════════════              │
-│                                                                             │
-│   Грузовик с жёсткими дисками Москва → Владивосток                          │
-│   • Bandwidth: 100 TB / рейс                                                │
-│   • Latency: 7 дней                                                         │
-│   • Хорошо для: бэкапы огромных данных                                      │
-│   • Плохо для: видеозвонок                                                  │
-│                                                                             │
-│   ─────────────────────────────────────────────────────────────────────     │
-│                                                                             │
-│   НИЗКИЙ BANDWIDTH, НИЗКАЯ LATENCY:                                         │
-│   ───────────────────────────────────────────────────────────               │
-│                                                                             │
-│   SMS-сообщение                                                             │
-│   • Bandwidth: 160 байт / сообщение                                         │
-│   • Latency: 1-2 секунды                                                    │
-│   • Хорошо для: уведомления, алерты                                         │
-│   • Плохо для: передача видео                                               │
-│                                                                             │
-│   ═════════════════════════════════════════════════════════════════════     │
-│                                                                             │
-│   ОПТИМАЛЬНЫЙ БАЛАНС:                                                       │
-│   ═════════════════════════════════════════════════════════════════════     │
-│                                                                             │
-│   Оптоволокно                                                               │
-│   • Bandwidth: 1 Gbps+                                                      │
-│   • Latency: ~10-50ms (зависит от расстояния)                               │
-│   • Хорошо для: почти всего                                                 │
-│                                                                             │
-│   ─────────────────────────────────────────────────────────────────────     │
-│                                                                             │
-│   ПРАВИЛО ДЛЯ РАЗРАБОТЧИКА:                                                 │
-│   • Много мелких запросов → важна LATENCY (уменьшай RTT)                    │
-│   • Большие файлы → важен BANDWIDTH (сжимай, chunked transfer)              │
-│   • Интерактивные приложения → минимизируй LATENCY                          │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 4: Запрос как путешествие с документами
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                  HTTP ЗАПРОС = ТУРИСТ В АЭРОПОРТУ                           │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   ДОКУМЕНТЫ ТУРИСТА (HTTP Request):                                         │
-│                                                                             │
-│   ┌─────────────────────────────────────────────────────────────────┐       │
-│   │  ПАСПОРТ (обязательно):                                         │       │
-│   │  • Host: api.example.com  ← куда летишь                         │       │
-│   │  • Method: GET            ← зачем (туризм/бизнес)               │       │
-│   │  • Path: /users           ← точный адрес                        │       │
-│   ├─────────────────────────────────────────────────────────────────┤       │
-│   │  ВИЗА (если нужна):                                             │       │
-│   │  • Authorization: Bearer token  ← разрешение на въезд           │       │
-│   │  • Cookie: session=abc          ← "я уже был тут раньше"        │       │
-│   ├─────────────────────────────────────────────────────────────────┤       │
-│   │  ДЕКЛАРАЦИЯ (что везёшь):                                       │       │
-│   │  • Content-Type: application/json  ← тип багажа                 │       │
-│   │  • Content-Length: 1234            ← вес багажа                 │       │
-│   │  • Body: {...}                     ← сам багаж                  │       │
-│   ├─────────────────────────────────────────────────────────────────┤       │
-│   │  ПОЖЕЛАНИЯ:                                                     │       │
-│   │  • Accept: application/json        ← "хочу ответ в JSON"        │       │
-│   │  • Accept-Language: ru             ← "говорю по-русски"         │       │
-│   │  • Accept-Encoding: gzip           ← "можно сжать"              │       │
-│   └─────────────────────────────────────────────────────────────────┘       │
-│                                                                             │
-│   ОТВЕТ ПОГРАНИЧНИКА (HTTP Response):                                       │
-│                                                                             │
-│   200 OK          → "Добро пожаловать!"                                     │
-│   301 Redirect    → "Страна переехала, лети туда"                           │
-│   400 Bad Request → "Документы заполнены неправильно"                       │
-│   401 Unauthorized→ "Где виза?"                                             │
-│   403 Forbidden   → "Виза есть, но тебе сюда нельзя"                        │
-│   404 Not Found   → "Такой страны не существует"                            │
-│   429 Rate Limit  → "Слишком часто летаешь, подожди"                        │
-│   500 Server Error→ "У нас пожар в аэропорту"                               │
-│   503 Unavailable → "Аэропорт закрыт на ремонт"                             │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 5: Соединение как разговор с правилами
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│              СЕТЕВОЕ СОЕДИНЕНИЕ = ДЕЛОВОЙ РАЗГОВОР                          │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   ЭТАП 1: ЗНАКОМСТВО (DNS + TCP Handshake)                                  │
-│   ─────────────────────────────────────────                                 │
-│   Ты: "Мне нужен телефон компании Google"           → DNS lookup            │
-│   Справочная: "Вот номер: 142.250.74.46"                                    │
-│                                                                             │
-│   Ты: "Алло, это Google?"                           → SYN                   │
-│   Google: "Да, слушаю"                              → SYN-ACK               │
-│   Ты: "Отлично, хочу поговорить"                    → ACK                   │
-│                                                                             │
-│   ЭТАП 2: ПРОВЕРКА БЕЗОПАСНОСТИ (TLS Handshake)                             │
-│   ─────────────────────────────────────────────                             │
-│   Ты: "Давай говорить по секретному каналу"         → ClientHello           │
-│   Google: "Ок, вот мой паспорт (сертификат)"        → ServerHello+Cert      │
-│   Ты: "Паспорт настоящий, вот наш секретный код"    → Key Exchange          │
-│   [Канал зашифрован]                                                        │
-│                                                                             │
-│   ЭТАП 3: ДЕЛОВОЙ РАЗГОВОР (HTTP Request/Response)                          │
-│   ─────────────────────────────────────────────────                         │
-│   Ты: "Покажи главную страницу" (GET /)              → Request              │
-│   Google: "Вот она: <!DOCTYPE html>..."              → Response             │
-│                                                                             │
-│   Ты: "А ещё покажи картинку" (GET /logo.png)        → Request              │
-│   Google: "Держи картинку"                           → Response             │
-│                                                                             │
-│   ЭТАП 4: ПРОЩАНИЕ (Connection close)                                       │
-│   ─────────────────────────────────────                                     │
-│   Ты: "Спасибо, пока"                               → FIN                   │
-│   Google: "Пока"                                    → FIN-ACK               │
-│                                                                             │
-│   KEEP-ALIVE = "Не клади трубку, я ещё позвоню"                             │
-│   └─ Экономит время на повторное "знакомство"                               │
-│                                                                             │
-│   HTTP/2 = "Один звонок, много вопросов параллельно"                        │
-│   └─ Мультиплексирование запросов                                           │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Зачем разработчику понимать сети?
-
-```
-Сценарий: "API тормозит"
-
-Без знания сетей:
-├─ "Наверное, бэкенд медленный"
-├─ Гуглим "API slow fix" 2 часа
-└─ Случайно решаем (или нет)
-
-С пониманием сетей:
-├─ Открываем DevTools → Network tab
-├─ Видим: TTFB (Time To First Byte) = 2 секунды
-├─ Копаем: DNS resolution занимает 500ms
-└─ Решение: DNS prefetch или смена резолвера
-   Время: 15 минут
-```
-
-По данным Stack Overflow Survey 2024, способность диагностировать сетевые проблемы — один из ключевых навыков, отличающих senior-разработчиков.
-
----
+DNS maps names to typed records under a distributed namespace. It is closer to a hierarchy of delegated directories than one global phone book. A lookup can return several address candidates, aliases or other record types; negative answers and caches also matter. The current [DNS terminology RFC](https://www.rfc-editor.org/rfc/rfc9499.html) helps distinguish a stub resolver, recursive resolver and authoritative service. [Network Dns Tls](../02-protocols/network-dns-tls.md) develops resolution, caching and encrypted transport further.
 
-## Что происходит когда ты набираешь URL
+A client may use cached answers, operating-system resolution, a proxy or a browser-configured resolver. A successful `dig` query therefore establishes the answer obtained through that command's selected path, not necessarily the answer the browser used. A cached working connection can also let requests proceed without a new lookup. Diagnose the client and resolver involved before clearing caches indiscriminately.
 
-### Анатомия URL
+[IPv4](https://www.rfc-editor.org/rfc/rfc791.html) uses 32-bit addresses; [IPv6](https://www.rfc-editor.org/rfc/rfc8200.html) uses 128-bit addresses. An address belongs to a network context and interface configuration, not permanently to a person or one application. Multiple names can share an address; multiple devices can appear behind translated addressing; one device can have several addresses. [Network Ip Routing](network-ip-routing.md) explains prefixes, route selection, gateways and translation.
 
-```
-https://www.example.com:443/products/phone?color=black#specs
-│       │               │   │                │         │
-Схема   Домен           Порт Путь            Query     Фрагмент
-(протокол)              (опц.)               String    (клиент)
-```
-
-| Часть | Пример | Назначение |
-|-------|--------|------------|
-| **Схема** | `https://` | Протокол: HTTP, HTTPS, FTP |
-| **Домен** | `www.example.com` | Человекочитаемый адрес сервера |
-| **Порт** | `:443` | Какому приложению на сервере (по умолчанию: 80/443) |
-| **Путь** | `/products/phone` | Какой ресурс на сервере |
-| **Query** | `?color=black` | Параметры запроса |
-| **Фрагмент** | `#specs` | Позиция на странице (не отправляется на сервер!) |
-
-### 7 шагов от URL до страницы
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│  ТЫ: набираешь google.com и жмёшь Enter                             │
-└─────────────────────────────────────────────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  1. ПАРСИНГ URL                                                     │
-│  Браузер разбирает URL на компоненты                                │
-│  Определяет протокол (HTTPS), домен (google.com), путь (/)          │
-└─────────────────────────────────────────────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  2. DNS LOOKUP (20-120ms обычно)                                    │
-│  "google.com" → "142.250.74.46"                                     │
-│                                                                     │
-│  Кэш браузера → Кэш ОС → Router → ISP DNS → Рекурсивный резолвер    │
-│  → Root Server → TLD Server (.com) → Authoritative Server           │
-└─────────────────────────────────────────────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  3. TCP HANDSHAKE (1 RTT = ~10-50ms)                                │
-│                                                                     │
-│  Клиент ──── SYN ────────►  Сервер                                  │
-│  Клиент ◄─── SYN-ACK ─────  Сервер                                  │
-│  Клиент ──── ACK ────────►  Сервер                                  │
-│                                                                     │
-│  "Установим надёжное соединение"                                    │
-└─────────────────────────────────────────────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  4. TLS HANDSHAKE (1-2 RTT для TLS 1.3)                             │
-│                                                                     │
-│  Клиент ──── ClientHello ────────►  Сервер                          │
-│  Клиент ◄─── ServerHello + Cert ──  Сервер                          │
-│  Клиент ──── Finished ───────────►  Сервер                          │
-│                                                                     │
-│  "Договоримся о шифровании"                                         │
-└─────────────────────────────────────────────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  5. HTTP REQUEST                                                    │
-│                                                                     │
-│  GET / HTTP/1.1                                                     │
-│  Host: google.com                                                   │
-│  User-Agent: Mozilla/5.0...                                         │
-│  Accept: text/html                                                  │
-│  Cookie: session=abc123                                             │
-└─────────────────────────────────────────────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  6. SERVER RESPONSE                                                 │
-│                                                                     │
-│  HTTP/1.1 200 OK                                                    │
-│  Content-Type: text/html; charset=utf-8                             │
-│  Content-Length: 15234                                              │
-│  Set-Cookie: tracking=xyz789                                        │
-│                                                                     │
-│  <!DOCTYPE html>...                                                 │
-└─────────────────────────────────────────────────────────────────────┘
-         │
-         ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  7. RENDERING                                                       │
-│  Браузер парсит HTML → строит DOM → применяет CSS → рендерит        │
-│  Подгружает JS, изображения, шрифты (параллельно)                   │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-**Источники:** [ByteByteGo](https://bytebytego.com/guides/what-happens-when-you-type-a-url-into-your-browser/), [AWS Blog](https://aws.amazon.com/blogs/mobile/what-happens-when-you-type-a-url-into-your-browser/)
-
----
-
-## IP-адреса и порты
-
-### IP-адрес: адрес дома
-
-IP-адрес — это уникальный идентификатор устройства в сети. Как почтовый адрес для писем.
-
-```
-IPv4:  192.168.1.100     (32 бита, ~4.3 миллиарда адресов)
-IPv6:  2001:0db8:85a3:0000:0000:8a2e:0370:7334  (128 бит)
-```
-
-**Специальные адреса:**
-| Адрес | Значение |
-|-------|----------|
-| `127.0.0.1` | localhost — твой компьютер |
-| `0.0.0.0` | Все интерфейсы (для сервера: слушать везде) |
-| `192.168.x.x` | Локальная сеть (private) |
-| `10.x.x.x` | Локальная сеть (private) |
-
-### Порт: номер квартиры
-
-IP-адрес определяет машину, порт — конкретное приложение на ней.
-
-```
-Аналогия:
-IP-адрес = адрес здания
-Порт = номер квартиры
-
-192.168.1.100:80   → Веб-сервер в "квартире 80"
-192.168.1.100:22   → SSH в "квартире 22"
-192.168.1.100:5432 → PostgreSQL в "квартире 5432"
-```
-
-**Порт — 16-битное число (0-65535):**
+The [special-purpose IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml) and [IPv6 registries](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml) distinguish loopback, private/local and other uses. `127.0.0.1` is an IPv4 loopback address and `::1` is IPv6 loopback. `localhost` is a name resolved through the environment; it should not be treated as the literal string `127.0.0.1`. A service bound only to one address family may not accept a connection to the other.
 
-| Диапазон | Название | Использование |
-|----------|----------|---------------|
-| 0-1023 | Well-known | Системные (HTTP: 80, HTTPS: 443, SSH: 22) |
-| 1024-49151 | Registered | Приложения (PostgreSQL: 5432, Redis: 6379) |
-| 49152-65535 | Dynamic | Временные (твой браузер получает случайный) |
+Routing forwards traffic toward a destination using applicable routes and policy. The destination may remain a remote IP while a link-layer frame targets the next hop on the current link. A MAC address is not a globally authenticated user identity; local administration, randomization and other link technologies complicate simple “permanent hardware address” analogies. Learn Ethernet/Wi-Fi and physical transmission in [Network Physical Layer](network-physical-layer.md).
 
-**Важно:** TCP и UDP используют порты **независимо**. Можно иметь TCP:53 и UDP:53 одновременно (DNS так и работает).
+## Follow a connection without assuming every request starts from zero
 
----
+A simplified fresh HTTPS/HTTP-over-TCP interaction includes name resolution, address selection, a TCP connection, TLS authentication/key establishment and application request/response. Existing caches, proxies and pooled connections can skip or relocate stages. HTTP/3 uses QUIC with integrated TLS behavior rather than first opening a TCP connection. The already reviewed [Network Http Evolution](../02-protocols/network-http-evolution.md) explains those protocol differences.
 
-## Сокеты: точка подключения
-
-**Сокет = IP + Port + Protocol**
-
-Это программный endpoint для сетевой коммуникации. Комбинация IP-адреса, порта и протокола создаёт уникальный идентификатор.
-
+```mermaid
+flowchart LR
+    U[Parsed target and intended operation] --> N[Name resolution or cached candidates]
+    N --> C[Address selection and transport path]
+    C --> T[Applicable TLS peer authentication]
+    T --> H[HTTP or another application protocol]
+    H --> A[Authorization and application effect]
+    A --> R[Response and client interpretation]
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│  ТВОЙ БРАУЗЕР               │              ВЕБ-СЕРВЕР               │
-│                             │                                       │
-│  Сокет:                     │              Сокет:                   │
-│  192.168.1.100:52431 ────────────────────► 93.184.216.34:443       │
-│  (твой IP : случайный порт) │              (сервер : HTTPS)        │
-│                             │                                       │
-│  Протокол: TCP              │              Протокол: TCP            │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-**5-tuple** — уникальный идентификатор соединения:
-1. Source IP
-2. Source Port
-3. Destination IP
-4. Destination Port
-5. Protocol (TCP/UDP)
 
-**Источник:** [Baeldung: Port vs Socket](https://www.baeldung.com/cs/port-vs-socket)
+Connection establishment can fail before application bytes are sent. A request can also fail after a connection succeeds, and an application can refuse an operation over a healthy authenticated channel. Clients that try IPv6 and IPv4 candidates need a suitable address-selection/fallback policy; [Happy Eyeballs](https://www.rfc-editor.org/rfc/rfc8305.html) describes an approach to reducing delay when available paths differ. The local exercise does not simulate those Internet path conditions.
 
----
+The operating system's socket API exposes endpoints and communication behavior. A listening TCP socket accepts connected sockets; the listener and accepted connection are different objects. A useful connection description includes protocol, local address/port and remote address/port. A “socket equals IP:port” shortcut omits that context and does not cover Unix-domain sockets or every API family.
 
-## DNS: телефонная книга интернета
+## TCP is a reliable byte stream, not an application-message service
 
-Люди запоминают имена (`google.com`), компьютеры работают с числами (`142.250.74.46`). DNS переводит одно в другое.
+[TCP](https://www.rfc-editor.org/rfc/rfc9293.html) provides an ordered reliable byte-stream service, with mechanisms for loss recovery, flow control and congestion control. Reliability is not an assurance that a failed connection will eventually deliver all intended data or that the peer application committed an effect. TCP itself supplies no general cryptographic confidentiality or application authorization.
 
-### Иерархия DNS (дерево)
+A send operation contributes bytes to a stream. Receive calls can return fewer bytes than requested; send and receive call boundaries do not define message boundaries. The native lab sends `ABCDEF` once and deliberately receives at most three bytes before reading the remainder. This shows a receive-buffer boundary, not a claim that the network emitted two particular packets.
 
+```mermaid
+flowchart LR
+    S[Application sends ABCDEF] --> B[Ordered TCP byte stream]
+    B --> R1[recv cap three returns ABC]
+    B --> R2[Following read returns DEF]
+    F[Length prefix plus message bytes] --> P[Application framing parser]
+    P --> M[One complete logical message]
 ```
-                         . (root)
-                         │
-         ┌───────────────┼───────────────┐
-         │               │               │
-       .com            .org            .ru
-         │               │               │
-    ┌────┼────┐     ┌────┴────┐         │
-    │    │    │     │         │         │
- google amazon     wiki     apache    yandex
-```
-
-### Процесс резолвинга
-
-```
-Твой компьютер: "Какой IP у google.com?"
-
-1. Проверь кэш браузера         → Нет
-2. Проверь кэш ОС               → Нет
-3. Спроси роутер                → Нет
-4. Спроси DNS провайдера (ISP)  → Нет, но я узнаю!
-
-   ISP DNS → Root Server: "Где .com?"
-   Root: "Спроси TLD сервер 192.5.6.30"
 
-   ISP DNS → TLD (.com): "Где google.com?"
-   TLD: "Спроси Authoritative 216.239.34.10"
+Applications need framing: a fixed-size structure, a delimiter with defined escaping, a length prefix or an existing protocol such as HTTP. The [complete native runner](../examples/network_boundary_contract.py) uses a four-byte length prefix for its controlled fixture messages. Its exact-read helper is:
 
-   ISP DNS → Authoritative: "IP google.com?"
-   Auth: "142.250.74.46, TTL=300 секунд"
-
-5. Вернуть ответ и закэшировать
+```python
+def read_exact(connection, count):
+    chunks = []
+    while count:
+        data = connection.recv(count)
+        if not data:
+            raise EOFError("stream ended before frame completed")
+        chunks.append(data)
+        count -= len(data)
+    return b"".join(chunks)
 ```
-
-**TTL (Time To Live)** — сколько секунд можно хранить в кэше. После истечения — запрос заново.
-
-**Типичное время DNS lookup:** 20-120ms (без кэша), <1ms (с кэшем).
-
-**Источник:** [FreeCodeCamp: How DNS Works](https://www.freecodecamp.org/news/how-dns-works-the-internets-address-book/)
-
----
 
-## TCP vs UDP: два способа доставки
+This helper handles partial reads and refuses an incomplete frame when the stream ends. A production protocol must additionally bound declared lengths, total memory and operation deadlines before trusting input. `sendall` is useful for submitting all supplied bytes or reporting an error, but a later error can leave the sender uncertain how much the peer received. Successful submission is not a business receipt.
 
-### TCP: заказное письмо с уведомлением
+In the fixture, two length-prefixed messages are placed into one send and decoded separately. A final frame declares five bytes but contains only two before the client's write side shuts down; the parser refuses it. For a stream receive with a nonzero buffer request, empty bytes indicate orderly peer shutdown after queued bytes are consumed. A zero-length UDP datagram has a different meaning.
 
-**TCP (Transmission Control Protocol)** — надёжный, упорядоченный, с подтверждением.
+## UDP preserves datagrams while leaving other work to the protocol
 
-```
-Гарантии TCP:
-✓ Данные дойдут (или узнаешь об ошибке)
-✓ Данные придут в правильном порядке
-✓ Дубликаты будут отброшены
-✓ Получатель не захлебнётся (flow control)
-
-Цена:
-✗ Дополнительная задержка (handshake)
-✗ Overhead на заголовки и подтверждения
-✗ Head-of-line blocking
-```
+[UDP](https://www.rfc-editor.org/rfc/rfc768.html) provides datagram communication without TCP's ordered stream or its built-in delivery/retransmission guarantees. It still has headers and processing overhead; it is not automatically faster for a complete user operation. Protocols built on UDP can add authentication, congestion control, reliability or streams. QUIC is an important example, so “UDP means unreliable application” is too broad.
 
-**Three-way handshake:**
-```
-Client ──── SYN ────────► Server    "Хочу подключиться"
-Client ◄─── SYN-ACK ───── Server    "Ок, я тоже готов"
-Client ──── ACK ────────► Server    "Отлично, начинаем"
-```
+The native runner sends an empty UDP datagram and then another datagram. Receiving empty bytes for the first does not mean the sender has closed a connection. It also receives a deliberately long datagram into a short buffer: on this tested OS, the excess bytes are discarded rather than becoming a second stream read. The next datagram remains its own message. Buffer/error reporting details belong to the platform's socket API; this exercise does not measure packet loss, ordering or congestion.
 
-### UDP: открытка без уведомления
+Choose a protocol using the actual requirements: timeliness, framing, recovery, authentication, deployment path and existing implementation support. A real-time media protocol may prefer useful timely data over retransmitting every old unit, but that policy belongs to the media system rather than a magic property of the UDP header. [Network Realtime Protocols](../02-protocols/network-realtime-protocols.md) and [Network Transport Layer](network-transport-layer.md) develop those choices.
 
-**UDP (User Datagram Protocol)** — быстрый, без гарантий, "fire and forget".
+## TLS authenticates and protects a channel within its boundary
 
-```
-Характеристики UDP:
-✓ Минимальная задержка (нет handshake)
-✓ Маленький overhead (8 байт заголовок vs 20+ у TCP)
-✓ Поддержка broadcast/multicast
-
-Нет гарантий:
-✗ Пакет может потеряться
-✗ Пакеты могут прийти в другом порядке
-✗ Пакеты могут дублироваться
-```
+[TLS1.3](https://www.rfc-editor.org/rfc/rfc8446.html) establishes protected communication using the negotiated cryptographic mechanisms and authentication policy. The common web certificate case requires both a trusted certificate path and the intended service identity. It is not accurately explained as sending a shared secret key to a server after asking an online notary whether its certificate looks genuine. Consult the protocol and [service-identity RFC](https://www.rfc-editor.org/rfc/rfc9525.html) for the actual checks and name rules.
 
-### Когда что использовать
+The lab creates an owned temporary CA and a server certificate for `localhost` and `127.0.0.1`. HTTPS succeeds when the client explicitly trusts that CA and matches the IP identity. A trusted certificate used for `wrong.invalid` is refused, and the same server is refused when the client does not trust the private CA. Verification stays enabled throughout; no external DNS lookup is needed for the name-mismatch test.
 
-| Сценарий | Протокол | Почему |
-|----------|----------|--------|
-| Веб-страницы (HTTP) | TCP | Нужна целостность данных |
-| API запросы | TCP | Надёжность критична |
-| DNS запросы | UDP* | Быстрые запрос-ответ |
-| Видеозвонки | UDP | Лучше пропустить кадр, чем задержать |
-| Онлайн-игры | UDP | Устаревшие данные бесполезны |
-| Стриминг | UDP | Потеря кадра некритична |
+HTTPS protects the HTTP path, headers, query and body between the relevant TLS peers under its security assumptions. It does not hide all endpoint addresses, sizes, timing or other observable metadata. Name exposure depends on DNS, TLS extensions, deployment and other mechanisms; TLS1.3 alone is not a claim that every domain name is hidden. Proxies and gateways that terminate TLS can inspect decrypted application data and create another connection onward.
 
-*DNS использует UDP для обычных запросов, TCP для больших ответов (>512 байт).
+A valid secure channel does not establish that the service is benevolent, that a user is authorized or that a payload is safe to render. A URL query can still be exposed in application logs or history. Keep TLS peer authentication, user/workload authentication and resource authorization distinct; [Authentication Authorization](../../security/authentication-authorization.md) and [Auth Api Service Patterns](../../security/auth-api-service-patterns.md) connect those responsibilities.
 
-**Источник:** [DEV.to: Beginner's Guide to Networking Protocols](https://dev.to/dev_ojay/a-beginners-guide-to-networking-protocols-tcp-udp-http-and-http3-3pp6)
+## HTTP has message semantics beyond status-code families
 
----
+[HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html) define methods, status codes, representation metadata, caching and other behavior. [HTTP/1.1 messaging](https://www.rfc-editor.org/rfc/rfc9112.html) defines its wire framing. HTTP/2 and HTTP/3 retain shared semantics through different mappings. A raw JSON body is an application representation, not by itself the full request protocol.
 
-## HTTP: язык общения браузера и сервера
+| Element | Meaning to inspect | Counterexample to a common shortcut |
+|---|---|---|
+| Method | Requested operation semantics | POST is not simply “create,” and PUT is not always “edit one field” |
+| Status | Server's protocol-level response | A received404 is different from DNS or TCP failure |
+| Headers | Representation, routing, cache, authentication and other metadata | A JSON-looking body does not establish its declared type or validity |
+| Body | Content allowed by the method/status/framing | HEAD and204 responses do not behave like ordinary JSON responses |
+| Redirect | Another target under the client/protocol rules | Not every client follows it, and method handling matters |
 
-### Структура HTTP запроса
+For a concrete HTTP/1.1 request, the native runner sends the following start line and headers over its owned TCP connection:
 
 ```http
-GET /api/users?limit=10 HTTP/1.1
-Host: api.example.com
-User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)
-Accept: application/json
-Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
-Cookie: session=abc123
-Content-Type: application/json
-
-{"name": "John"}   ← тело запроса (для POST/PUT)
-```
-
-**Части запроса:**
-1. **Request line:** Метод + Путь + Версия протокола
-2. **Headers:** Метаданные (Host, Accept, Cookie, Authorization)
-3. **Body:** Данные (для POST, PUT, PATCH)
-
-### HTTP методы
-
-| Метод | Назначение | Идемпотентный? | Тело? |
-|-------|------------|----------------|-------|
-| **GET** | Получить ресурс | Да | Нет |
-| **POST** | Создать ресурс | Нет | Да |
-| **PUT** | Заменить ресурс | Да | Да |
-| **PATCH** | Частично обновить | Нет | Да |
-| **DELETE** | Удалить ресурс | Да | Нет |
-| **HEAD** | GET без тела | Да | Нет |
-| **OPTIONS** | Узнать возможности | Да | Нет |
-
-### HTTP Status Codes
+GET /ok HTTP/1.1
+Host: lesson.invalid
+Connection: close
 
 ```
-1xx — Информационные (редко видишь)
-2xx — Успех
-3xx — Редирект
-4xx — Ошибка клиента (твоя вина)
-5xx — Ошибка сервера (их вина)
+
+The actual bytes use CRLF line endings and a final empty line to terminate the header section. The synthetic Host value supplies application-protocol authority metadata; it does not cause another DNS lookup or change the already selected loopback connection. The fixture accepts this value for the lesson, which is not a production Host-validation policy. A real virtual host or reverse proxy can use that authority to select a different application.
+
+`Content-Type` describes the supplied representation, while `Accept` expresses response-media preferences. `Content-Length`, where applicable, counts octets rather than language-level characters; a Unicode character can occupy several UTF-8 bytes. HTTP/1.1 also defines other framing cases, so the parser must apply method/status and transfer rules rather than read until a convenient string boundary. The standard-library client in the lab handles these protocol rules.
+
+The native HTTP/1.1 fixture returns a200 JSON representation, a404 response, a204 with no body, a HEAD response with representation length but no body, and a302 redirect. Python's `http.client` exposes the302 without automatically following it. Higher-level libraries or browsers can behave differently, so inspect their redirect policy and avoid forwarding credentials blindly to a new destination.
+
+GET and HEAD are defined as safe methods, while idempotent method semantics concern repeated intended effects. Safe does not mean a server emits no logs or performs no incidental work. Idempotent does not mean every repeated response has identical bytes. POST can support an application-level idempotency contract, but the method name alone does not provide it. See [Api Rest Deep Dive](../../architecture/api-rest-deep-dive.md) for conditional changes and durable request handling.
+
+A401 response concerns the request's authentication context and applicable challenge;403 indicates refusal under the server's semantics. A404 can also be used when a server does not wish to disclose a resource. A4xx or5xx family does not allocate moral blame, prove that a human can repair the problem, or establish whether a partial application effect occurred. Read the endpoint contract and evidence.
+
+## Timeout means the client's wait ended, not that the effect vanished
+
+The fixture applies an in-memory counter change, then deliberately withholds its response until an event is released. The client times out after that effect. Retrying the unprotected operation applies it again. This is actual loopback HTTP behavior with fake data, not a durable payment protocol or proof about arbitrary failures on the Internet.
+
+Separate connect timeout, per-read inactivity timeout and an overall operation deadline. A single library timeout value may not cover DNS, queued work, all retry attempts and a streamed body as one budget. Python's [HTTP client documentation](https://docs.python.org/3/library/http.client.html) and the chosen framework define what the option controls. Cancellation can end local waiting while remote work continues.
+
+For retryable application operations, combine stable intent identity with the system's actual duplicate-detection/effect contract. Bound retry count and total deadline, and account for load amplification. [Distributed Transactions 2Pc Saga](../../architecture/distributed-transactions-2pc-saga.md) explains unknown outcomes and recovery; [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md) explains deadlines and admission. TCP retransmission and application retries act at different layers and cannot substitute for each other.
+
+## Browser CORS governs access through Fetch, not universal network authority
+
+A browser applies same-origin and [Fetch/CORS rules](https://fetch.spec.whatwg.org/) in addition to ordinary network protocols. CORS can determine whether browser JavaScript may read a cross-origin response, and some requests require a successful preflight before their actual method is sent. It is not a general authentication or resource-authorization mechanism enforced by every HTTP client.
+
+```mermaid
+flowchart LR
+    J[Browser cross-origin Fetch] --> S[Safelisted plain-text POST]
+    S --> E[Server applies fake effect]
+    E --> B[Missing allow-origin blocks script response access]
+    J --> P[JSON POST needs preflight]
+    P --> D[Refused preflight prevents actual POST]
+    J --> A[Explicit allowed origin]
+    A --> R[Script can read response]
 ```
 
-**Самые важные:**
+The [two-origin fixture](../examples/cors_boundary_fixture.py) proves three distinct outcomes in a real browser. A plain-text POST reaches the server and increments a fake counter, but the browser refuses script access to the response. A JSON POST triggers an OPTIONS preflight; the refused preflight prevents the actual POST and its counter remains zero. An explicitly permitted origin can read the allowed response. Neither result authenticates a user or establishes a complete CSRF defense.
 
-| Код | Название | Когда |
-|-----|----------|-------|
-| **200** | OK | Всё хорошо |
-| **201** | Created | Ресурс создан (POST) |
-| **204** | No Content | Успех, но тела нет |
-| **301** | Moved Permanently | Ресурс переехал навсегда |
-| **302** | Found | Временный редирект |
-| **400** | Bad Request | Неправильный запрос |
-| **401** | Unauthorized | Нет аутентификации |
-| **403** | Forbidden | Нет прав |
-| **404** | Not Found | Ресурс не найден |
-| **429** | Too Many Requests | Rate limit |
-| **500** | Internal Server Error | Сервер сломался |
-| **502** | Bad Gateway | Прокси не получил ответ от upstream |
-| **503** | Service Unavailable | Сервис перегружен |
-| **504** | Gateway Timeout | Upstream не ответил вовремя |
+`mode: "no-cors"` is not a general way to grant JavaScript readable access to an API. Changing a server's authorization merely to make a browser error disappear can expose the operation to other clients. Review the intended origins, methods, credentials and server-side authorization together. Curl and server-side Python do not turn into browser Fetch merely by sending an Origin header.
 
-**Источник:** [BrowserStack: HTTP Request Lifecycle](https://www.browserstack.com/guide/http-request)
+For a reproducible browser run, supply a compatible local Playwright CLI wrapper to the [checker](../examples/check_network_browser.py). It creates fresh owned loopback origins and a unique named browser session, performs only fake in-memory mutations and closes its resources. The fixture can also be started directly for manual DevTools work. No personal browser tabs or authenticated services are involved.
 
----
+## Diagnose an observed stage rather than guess from one command
 
-## Важные HTTP заголовки
+In browser DevTools, inspect the target, request method, status, headers, redirect chain, timing and relevant console error. Waiting time can include connection reuse, proxying, service-worker behavior, server work and other stages under the tool's definitions. A request absent from the server log might have been blocked before sending, routed elsewhere or lost from telemetry. An exported HAR may contain credentials or private content, so use an intentionally sanitized learning trace.
 
-### Заголовки запроса
+| Observation/tool | What it can establish | What it does not establish alone |
+|---|---|---|
+| `ping` response | That an ICMP echo exchange succeeded on that path | HTTP, TLS, authorization or all Internet connectivity |
+| `dig` answer | A DNS response through the selected resolver/query path | The exact answer used by another client or a reachable service |
+| Connection refused | An active refusal observed by the client | A universal diagnosis of which process, firewall or intermediary refused |
+| Timeout | The chosen wait expired | That the target is dead or the operation had no effect |
+| `traceroute` probes | Responses to a particular probe strategy | A complete stable forward/reverse path or every application packet's route |
+| curl HTTP result | Behavior through curl's configured connection/proxy/TLS policy | Browser CORS, every user's path or business correctness |
 
-| Заголовок | Пример | Зачем |
-|-----------|--------|-------|
-| `Host` | `api.example.com` | Какой сайт (для virtual hosting) |
-| `User-Agent` | `Mozilla/5.0...` | Кто ты (браузер/версия) |
-| `Accept` | `application/json` | Какой формат хочешь |
-| `Authorization` | `Bearer token123` | Аутентификация |
-| `Cookie` | `session=abc` | Сессия |
-| `Content-Type` | `application/json` | Формат тела запроса |
-| `Accept-Encoding` | `gzip, deflate` | Какое сжатие понимаешь |
+The [curl checker](../examples/curl_boundary_contract.py) uses an owned HTTP listener, explicit no-proxy selection, connect/total limits and `--fail-with-body`. A successful response returns zero. A received404 returns exit22 while preserving its response body. A nonzero tool exit is therefore not synonymous with failure to receive HTTP. The [curl manual](https://curl.se/docs/manpage.html) defines the options and version requirements.
 
-### Заголовки ответа
+Compare local and deployed environments by the relevant differences: resolver answers, address family, proxy, route, firewall, listener binding, certificate trust, origin, payload limits, permissions and application dependencies. Do not start by disabling certificate verification or changing broad network policy. [Network Debugging Basics](../04-operations/network-debugging-basics.md) and [Network Tools Reference](../04-operations/network-tools-reference.md) provide the next diagnostic route, with their own review status recorded in the vault.
 
-| Заголовок | Пример | Зачем |
-|-----------|--------|-------|
-| `Content-Type` | `text/html; charset=utf-8` | Тип контента |
-| `Content-Length` | `15234` | Размер тела |
-| `Set-Cookie` | `session=xyz; HttpOnly` | Установить cookie |
-| `Cache-Control` | `max-age=3600` | Правила кэширования |
-| `Location` | `https://new.url/` | Куда редиректить (3xx) |
-| `Access-Control-*` | `...` | CORS настройки |
+## Run the local lesson and state what it proves
 
----
-
-## Browser DevTools: Network Tab
-
-DevTools — твой лучший друг для отладки сети.
-
-### Как открыть
-
-- **Chrome/Edge:** `F12` или `Cmd+Option+I` → Network
-- **Firefox:** `F12` → Network
-- **Safari:** `Cmd+Option+I` → Network
-
-### Что смотреть
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│ Name        Status   Type    Initiator   Size    Time   Waterfall  │
-├─────────────────────────────────────────────────────────────────────┤
-│ api/users   200      fetch   app.js:45   2.3KB   234ms  ████       │
-│ styles.css  200      css     index.html  15KB    45ms   ██         │
-│ logo.png    304      image   styles.css  0B      12ms   █          │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-**Ключевые метрики при клике на запрос → Timing:**
-
-| Метрика | Что означает |
-|---------|--------------|
-| **Queueing** | Ожидание в очереди браузера |
-| **DNS Lookup** | Резолвинг домена |
-| **Initial Connection** | TCP handshake |
-| **SSL** | TLS handshake |
-| **TTFB** | Time To First Byte — время до первого байта ответа |
-| **Content Download** | Скачивание тела ответа |
-
-**Красные флаги:**
-- TTFB > 500ms → проблема на сервере или сети
-- DNS Lookup > 100ms → проблема DNS
-- SSL > 100ms → возможна проблема с сертификатами
-
-**Источник:** [Chrome DevTools Documentation](https://developer.chrome.com/docs/devtools/network)
-
----
-
-## Базовые команды для диагностики
-
-### ping — "сервер жив?"
+From the vault root, with Python3 and the local OpenSSL CLI available:
 
 ```bash
-$ ping google.com
-PING google.com (142.250.74.46): 56 data bytes
-64 bytes from 142.250.74.46: icmp_seq=0 ttl=117 time=14.2 ms
-64 bytes from 142.250.74.46: icmp_seq=1 ttl=117 time=13.8 ms
+python3 300-systems/networking/examples/network_boundary_contract.py
+python3 300-systems/networking/examples/curl_boundary_contract.py
+python3 300-systems/networking/examples/check_network_browser.py --playwright-cli "$PLAYWRIGHT_CLI"
 ```
 
-**Что показывает:** Время round-trip (туда-обратно) в миллисекундах.
+Set `PLAYWRIGHT_CLI` to the supported local wrapper executable for the browser exercise. The socket/HTTP/TLS runner uses only the Python standard library plus OpenSSL for generating disposable certificates. The curl checker requires curl with the documented options. Each binds only owned loopback listeners and creates no cloud resources or global trust changes.
 
-### dig — "какой IP у домена?"
+The reviewed runs pass **21 native socket/HTTP/TLS checks**, **two curl checks** and **three real-browser CORS checks**. The [execution record](../../../900-system/_audits/network-foundations-checks-2026-10-29.json) records the actual Python, TLS library, certificate tool, curl and browser versions. Private certificates, listeners, threads and browser sessions are removed or closed. The exercises do not test an external DNS service,Internet routing,packet capture,production authorization or HTTP/2/3 performance.
 
-```bash
-$ dig google.com
-;; ANSWER SECTION:
-google.com.     233     IN      A       142.250.74.46
-```
-
-**Альтернатива:** `nslookup google.com`
-
-### curl — "что отвечает сервер?"
-
-```bash
-$ curl -v https://api.example.com/health
-*   Trying 93.184.216.34:443...
-* Connected to api.example.com
-* TLS handshake...
-> GET /health HTTP/1.1
-> Host: api.example.com
-< HTTP/1.1 200 OK
-< Content-Type: application/json
-{"status": "ok"}
-```
-
-**Полезные флаги:**
-- `-v` — verbose (показать всё)
-- `-I` — только заголовки
-- `-X POST` — метод POST
-- `-d '{"key":"value"}'` — тело запроса
-- `-H "Authorization: Bearer token"` — заголовок
-
-### traceroute — "каким путём идут пакеты?"
-
-```bash
-$ traceroute google.com
- 1  router.local (192.168.1.1)  1.234 ms
- 2  isp-gw.net (10.0.0.1)  5.678 ms
- 3  core-router.net (72.14.194.1)  12.345 ms
-...
-```
-
-**Источник:** [Medium: Mastering Network Diagnostics](https://medium.com/@samiashafique/mastering-network-diagnostics-a-simple-guide-to-curl-traceroute-and-ping-8c8f315ebf67)
-
----
-
-## Частые ошибки и что они значат
-
-### Connection Refused
-
-```
-curl: (7) Failed to connect: Connection refused
-```
-
-**Что это:** Сервер достижим, но **ничего не слушает на порту**.
-
-**Причины:**
-- Приложение не запущено
-- Приложение слушает другой порт
-- Firewall с правилом REJECT
-
-**Как проверить:**
-```bash
-# На сервере: что слушает порт 8080?
-ss -tuln | grep 8080
-# или
-netstat -tuln | grep 8080
-```
-
-### Connection Timeout
-
-```
-curl: (28) Connection timed out after 30000 ms
-```
-
-**Что это:** Сервер **не отвечает вообще** — пакеты уходят в никуда.
-
-**Причины:**
-- Сервер выключен
-- Firewall с правилом DROP (не REJECT)
-- Неправильный IP
-- Сетевая проблема на пути
-
-**Как отличить от refused:** Timeout занимает много времени (30+ сек), refused — мгновенно.
-
-### No Route to Host
-
-```
-curl: (7) Failed to connect: No route to host
-```
-
-**Что это:** **Сетевой уровень** — нет пути до хоста.
-
-**Причины:**
-- Неправильная маршрутизация
-- Хост в другой подсети
-- Firewall отвечает ICMP "host unreachable"
-
-### DNS Resolution Failed
-
-```
-curl: (6) Could not resolve host: api.example.com
-```
-
-**Что это:** DNS не смог найти IP для домена.
-
-**Причины:**
-- Домен не существует
-- DNS сервер недоступен
-- Опечатка в домене
-
-**Источник:** [Netgate Forum: Connection refused vs timeout](https://forum.netgate.com/topic/90710/connection-refused-vs-timeout)
-
----
-
-## Частые заблуждения
-
-### "TCP гарантирует доставку"
-
-**Неточно.** TCP гарантирует, что **если** данные доставлены, они будут в правильном порядке и целые. Но TCP **не гарантирует** доставку при обрыве соединения. Приложение должно обрабатывать connection errors.
-
-### "HTTPS шифрует всё"
-
-**Частично.** HTTPS шифрует **содержимое** запроса (тело, заголовки, путь).
-
-**Но НЕ скрывает:**
-- IP-адреса клиента и сервера
-- Размер передаваемых данных
-- Домен (в SNI до TLS 1.3 с ECH)
-- Тайминги
-
-### "localhost и 127.0.0.1 — одно и то же"
-
-**Почти.** `localhost` резолвится в `127.0.0.1` (IPv4) или `::1` (IPv6). Но некоторые приложения проверяют строку "localhost" отдельно.
-
-### "Порт 80 только для HTTP"
-
-**Конвенция, не правило.** Технически на порту 80 можно запустить что угодно. Но firewalls и proxies ожидают HTTP и могут блокировать другое.
-
----
-
-## Чеклист: первые шаги при проблемах
-
-```
-□ 1. Проверь URL — нет ли опечатки?
-
-□ 2. ping <hostname>
-   ├─ Работает? → Сервер достижим
-   └─ Не работает? → Проблема сети или DNS
-
-□ 3. dig <hostname>
-   ├─ Есть IP? → DNS работает
-   └─ Нет IP? → Проблема DNS
-
-□ 4. curl -v <url>
-   ├─ Connection refused → Порт закрыт/сервис не запущен
-   ├─ Timeout → Firewall DROP или сервер мёртв
-   └─ HTTP error → Смотри код ошибки
-
-□ 5. Проверь DevTools → Network Tab
-   ├─ Какой статус?
-   ├─ Какой TTFB?
-   └─ Есть ли CORS ошибки?
-```
-
----
-
-## Куда дальше
-
-### Углубить понимание
-
-**Если только начинаешь:**
-→ [[network-debugging-basics]] — систематический подход к диагностике
-→ [[network-tools-reference]] — все инструменты в одном месте
-
-**Если хочешь понять глубже:**
-→ [[network-transport-layer]] — TCP, UDP, QUIC под капотом
-→ [[network-dns-tls]] — DNS и TLS детально
-→ [[network-http-evolution]] — HTTP/1.1 → HTTP/2 → HTTP/3
-
-**Если хочешь практические навыки:**
-→ [[network-tcpdump-wireshark]] — анализ пакетов
-→ [[network-troubleshooting-advanced]] — сложные кейсы
-
----
-
-## Связь с другими темами
-
-**[[networking-overview]]** --- обзорная карта всей сетевой области, которая систематизирует связи между темами и помогает выстроить последовательность изучения. Данный материал по основам --- отправная точка для всех остальных сетевых тем. После усвоения фундамента (IP, порты, DNS, TCP/UDP, HTTP) можно углубляться в любое направление: транспортный уровень, безопасность, оптимизацию производительности, контейнерные сети.
-
-**[[network-dns-tls]]** --- DNS и TLS, кратко затронутые здесь, подробно раскрываются в отдельном материале. DNS --- не просто "телефонная книга", а сложная иерархическая система с кэшированием на каждом уровне, TTL-политиками, DNSSEC для защиты от подмены и специфичными атаками (DNS spoofing, cache poisoning). TLS 1.3 сократил handshake до одного RTT и добавил 0-RTT resumption, что критично для производительности мобильных приложений.
-
-**[[network-transport-layer]]** --- TCP и UDP, представленные здесь на уровне аналогий, имеют глубокую внутреннюю механику. TCP включает congestion control (slow start, congestion avoidance), flow control через sliding window, механизмы retransmission и SACK. QUIC (основа HTTP/3) работает поверх UDP и решает проблему head-of-line blocking, присущую TCP. Понимание транспортного уровня критично для диагностики проблем с производительностью.
-
-**[[network-http-evolution]]** --- HTTP прошёл путь от простого текстового протокола (HTTP/1.0) через persistent connections и pipelining (HTTP/1.1), binary framing и multiplexing (HTTP/2) до работы поверх QUIC (HTTP/3). Каждая версия решала конкретные проблемы предыдущей: head-of-line blocking, overhead создания соединений, неэффективность текстового формата. Для мобильных разработчиков разница между HTTP/1.1 и HTTP/2 может означать 30-50% ускорения загрузки.
-
-**[[network-debugging-basics]]** --- если данный материал объясняет "что такое сеть", то debugging basics отвечает на вопрос "что делать, когда сеть не работает". Систематический подход к диагностике (снизу вверх по уровням OSI) превращает хаотичный поиск проблемы в методичный процесс: проверка физического уровня, IP-связности, DNS-резолвинга, TLS-handshake, HTTP-ответа.
-
----
-
-## Источники
-
-### Теоретические основы
-- Cerf, V. & Kahn, R. (1974). "A Protocol for Packet Network Intercommunication" — IEEE Trans. Comm.; TCP/IP
-- Kleinrock, L. (1964). *Communication Nets: Stochastic Message Flow and Delay* — MIT Press; packet switching теория
-- Metcalfe, R. & Boggs, D. (1976). "Ethernet: Distributed Packet Switching for Local Computer Networks" — CACM
-- Saltzer, J.H., Reed, D.P. & Clark, D.D. (1984). "End-to-End Arguments in System Design" — ACM TOCS
-- ISO 7498 (1984). "OSI Reference Model" — 7-уровневая эталонная модель
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [ByteByteGo: What happens when you type a URL](https://bytebytego.com/guides/what-happens-when-you-type-a-url-into-your-browser/) | Guide | Основная структура |
-| 2 | [AWS Blog: URL lifecycle](https://aws.amazon.com/blogs/mobile/what-happens-when-you-type-a-url-into-your-browser/) | Official | Детали DNS, TCP |
-| 3 | [Chrome DevTools: Network](https://developer.chrome.com/docs/devtools/network) | Official | DevTools reference |
-| 4 | [FreeCodeCamp: How DNS Works](https://www.freecodecamp.org/news/how-dns-works-the-internets-address-book/) | Tutorial | DNS объяснение |
-| 5 | [DEV.to: Networking Protocols](https://dev.to/dev_ojay/a-beginners-guide-to-networking-protocols-tcp-udp-http-and-http3-3pp6) | Tutorial | TCP vs UDP |
-| 6 | [BrowserStack: HTTP Request](https://www.browserstack.com/guide/http-request) | Reference | HTTP lifecycle |
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему DNS-запрос часто является узким местом при первом обращении к сайту?
-> Потому что DNS-резолвинг происходит до установки TCP-соединения и может потребовать обращения к нескольким серверам (Root, TLD, Authoritative). Без кэша это добавляет 20-120ms к каждому первому запросу. Именно поэтому используют DNS prefetch и локальный кэш.
-
-> [!question]- Пользователь жалуется, что API "не работает". В консоли браузера видно CORS-ошибку. На какой стороне проблема и почему Postman работает нормально?
-> Проблема на стороне сервера --- он не отправляет CORS-заголовки (Access-Control-Allow-Origin). Postman работает, потому что CORS --- это исключительно браузерная защита. Браузер перед кросс-доменным запросом отправляет preflight OPTIONS-запрос и проверяет ответные заголовки. Curl и Postman этого не делают.
-
-> [!question]- В чём разница между Connection Refused и Connection Timeout, и как это помогает в диагностике?
-> Connection Refused (мгновенный ответ) означает, что сервер доступен, но ничто не слушает на указанном порту --- приложение не запущено или порт неверный. Connection Timeout (долгое ожидание) означает, что пакеты уходят в "никуда" --- firewall с DROP-правилом, сервер выключен или неверный IP. Это сразу определяет направление диагностики.
-
-> [!question]- Разработчик поставил fetch без обработки ошибок и timeout. Какие конкретные проблемы возникнут в production?
-> Запрос может "висеть" минутами при проблемах с сервером, вызывая ANR на мобильных. При отсутствии интернета пользователь не получит понятного сообщения. При 5xx-ошибках не будет retry. При невалидном Content-Type попытка вызвать .json() бросит исключение. Нужны явные timeout, проверка response.ok, обработка сетевых ошибок.
-
-> [!question]- Почему при переходе с localhost на production приложение часто ломается, и какой чеклист поможет это предотвратить?
-> Локально все порты открыты, DNS разрешается в 127.0.0.1, HTTPS не требуется, CORS не актуален. В production другие Security Groups, DNS-записи, обязательный HTTPS, CORS для кросс-доменных запросов. Чеклист: URL (относительные или с переменной окружения), HTTPS настроен, CORS для прод-домена, переменные окружения актуальны, порты и firewall открыты.
-
----
-
-## Ключевые карточки
-
-Что такое DNS и зачем он нужен?
-?
-DNS (Domain Name System) переводит человекочитаемые доменные имена (google.com) в IP-адреса (142.250.74.46). Без DNS пришлось бы запоминать числовые адреса всех сайтов.
-
-Какие этапы проходит запрос от ввода URL до получения страницы?
-?
-7 этапов: парсинг URL, DNS lookup (20-120ms), TCP handshake (1 RTT), TLS handshake (1-2 RTT для TLS 1.3), HTTP request, server response, rendering (DOM, CSS, JS).
-
-В чём разница между TCP и UDP?
-?
-TCP --- надёжная доставка с подтверждением (handshake, ACK, порядок, retransmission). UDP --- быстрая доставка без гарантий (нет handshake, пакеты могут потеряться). TCP для веб/API, UDP для видеозвонков и игр.
-
-Что означают HTTP-статусы 401 и 403?
-?
-401 Unauthorized --- "кто ты?", нет или невалидный токен, нужна аутентификация. 403 Forbidden --- "знаю кто ты, но нельзя", пользователь аутентифицирован, но нет прав. 401 показываем форму логина, 403 --- сообщение "нет доступа".
-
-Что такое CORS и почему он работает только в браузере?
-?
-CORS (Cross-Origin Resource Sharing) --- браузерная защита от кросс-доменных запросов. Браузер проверяет заголовки Access-Control-Allow-Origin от сервера. Curl и Postman не проверяют CORS, поэтому запросы проходят.
-
-Что такое TTFB и о чём он говорит?
-?
-TTFB (Time To First Byte) --- время от отправки запроса до получения первого байта ответа. Включает DNS, TCP, TLS, серверную обработку. TTFB > 500ms --- сигнал о проблеме на сервере или в сети.
-
-Чем отличается bandwidth от latency?
-?
-Bandwidth --- толщина трубы (сколько данных проходит за раз). Latency --- длина трубы (как быстро дойдёт первый байт). Для API-запросов важнее latency, для загрузки файлов --- bandwidth.
-
-Что такое сокет и 5-tuple?
-?
-Сокет = IP + Port + Protocol --- программный endpoint для сетевой коммуникации. 5-tuple --- уникальный идентификатор соединения: Source IP, Source Port, Destination IP, Destination Port, Protocol.
-
-Зачем нужен Three-Way Handshake в TCP?
-?
-Три шага (SYN, SYN-ACK, ACK) гарантируют, что оба узла готовы к обмену и канал работает в обе стороны. Два шага недостаточно --- отправитель не узнает, получил ли получатель его первое сообщение.
-
-Какие timeout-ы нужно устанавливать для сетевых запросов?
-?
-Connection timeout (5-10 сек) --- ожидание установки соединения. Read timeout (30 сек для API, 60-120 для файлов) --- ожидание ответа. Никогда не полагаться на дефолтные значения --- они могут быть слишком большими.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[network-debugging-basics]] | Научиться систематически диагностировать сетевые проблемы |
-| Углубиться | [[network-transport-layer]] | Понять TCP, UDP, QUIC на уровне механик |
-| Углубиться | [[network-dns-tls]] | Детально разобрать DNS-резолвинг и TLS handshake |
-| Смежная тема | [[network-http-evolution]] | Эволюция HTTP/1.1 -> HTTP/2 -> HTTP/3 |
-| Обзор | [[networking-overview]] | Вернуться к карте раздела |
-
----
-
-*Последнее обновление: 2026-01-09 --- Добавлены педагогические секции: 5 аналогий (HTTP-ресторан, DNS-контакты, TCP/UDP, порты-квартиры, HTTPS-шифрование), 6 типичных ошибок разработчиков с решениями, 5 ментальных моделей*
-*Источников использовано: 20+*
+As practice, predict whether each observation establishes delivery, response access, peer identity or application outcome. Explain why a TCP frame parser can need several reads, why an empty UDP datagram is valid, why a trusted certificate can still fail a service-name check, and why a browser can refuse a response after an effect happened. Continue to [Network Ip Routing](network-ip-routing.md), [Network Transport Layer](network-transport-layer.md), [Network Dns Tls](../02-protocols/network-dns-tls.md) and [Network Http Evolution](../02-protocols/network-http-evolution.md) for the mechanisms behind those boundaries.

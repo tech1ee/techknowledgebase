@@ -27,8 +27,8 @@ cs-foundations:
 status: published
 reading_time: 30
 difficulty: 6
+type: concept
 ---
-
 # KMP Case Studies
 
 > **TL;DR:** Major companies в production: Netflix (~50% shared, 40% faster dev), McDonald's (80%+ shared, 6.5M покупок/мес, меньше crashes), Cash App (7+ лет production), Quizlet (миграция с JS, speed improvements), Philips (healthcare SDK). Типичный результат: 60-80% shared code, 40-60% ускорение разработки, существенное снижение багов.

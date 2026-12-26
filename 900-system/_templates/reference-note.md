@@ -1,7 +1,7 @@
 ---
 title: "{{title}}: справочник"
-created: {{date}}
-modified: {{date}}
+created: "{{date}}"
+modified: "{{date}}"
 type: reference
 status: draft
 tags:

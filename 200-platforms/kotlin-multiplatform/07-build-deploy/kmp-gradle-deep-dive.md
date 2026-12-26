@@ -16,9 +16,9 @@ prerequisites:
   - "[[kmp-source-sets]]"
   - "[[kmp-expect-actual]]"
 related:
-  - [kmp-project-structure]]
+  - "[[kmp-project-structure]]"
   - "[[kmp-ci-cd]]"
-  - "[[kmp-publishing]"
+  - "[[kmp-publishing]]"
 cs-foundations:
   - build-systems
   - caching
@@ -27,8 +27,8 @@ cs-foundations:
 status: published
 reading_time: 27
 difficulty: 7
+type: concept
 ---
-
 # KMP Gradle Deep Dive
 
 > **TL;DR:** KMP Gradle оптимизация: включи `org.gradle.caching=true`, `org.gradle.parallel=true`, `org.gradle.configuration-cache=true` в gradle.properties. Используй Version Catalog (libs.versions.toml) и Convention Plugins для multi-module. Kotlin/Native: используй `linkDebug*` вместо `build`, сохраняй ~/.konan между билдами. Новый `com.android.kotlin.multiplatform.library` plugin заменит `com.android.library` в AGP 10.0 (2026). KSP вместо KAPT для скорости.

@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 22
-difficulty: 3
 status: published
 difficulty: beginner
 target-role: [em, director, tech-lead]
@@ -22,7 +21,6 @@ related:
   - "[[team-culture]]"
   - "[[onboarding]]"
 ---
-
 # Manager README: Как работать со мной
 
 > **TL;DR:** Manager README — документ, объясняющий твой стиль работы, values, и expectations. Ускоряет onboarding, снижает friction, строит trust через прозрачность. Это не самореклама и не замена relationship building — это starting point для conversations.

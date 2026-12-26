@@ -1,9 +1,9 @@
 ---
-title: "FFI: как языки общаются друг с другом"
+title: "FFI: Calls, Ownership and Errors Across Language Boundaries"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 25
+reading_time: 28
 difficulty: 7
 status: published
 tags:
@@ -14,790 +14,177 @@ related:
   - "[[abi-calling-conventions]]"
   - "[[memory-model-fundamentals]]"
   - "[[bridges-bindings-overview]]"
+  - "[[memory-layout-marshalling]]"
 prerequisites:
+  - "[[abi-calling-conventions]]"
   - "[[memory-model-fundamentals]]"
+  - "[[memory-safety-ownership]]"
   - "[[compilation-pipeline]]"
 ---
 
-# FFI: как языки общаются друг с другом
+# FFI: Calls, Ownership and Errors Across Language Boundaries
 
-> **TL;DR:** FFI (Foreign Function Interface) — механизм вызова кода одного языка из другого. JNI связывает Java/Kotlin с C/C++ через JNIEnv и native методы (~20-100ns overhead). P/Invoke в .NET использует DllImport и marshalling. Kotlin/Native cinterop генерирует Kotlin bindings из .def файлов. Objective-C использует динамический dispatch через objc_msgSend. Главные проблемы: marshalling типов, управление памятью между GC и manual allocation, overhead вызовов.
+A C library can return the right address and still leave its caller with the wrong lifetime. A callback can have the right machine signature while pointing to a function object that its language runtime has already collected. An exception can be meaningful in one language but have no defined route through the other language's stack frames. These failures occur after the basic calling convention has been understood.
 
----
+A **foreign function interface**, or FFI, lets code invoke functions and exchange data across a language boundary. Its binding must connect the machine contract from [[abi-calling-conventions]] with the runtimes' rules for representation, lifetime, threads and failure. A binding generator can derive declarations from headers; it usually cannot derive whether a function retains a pointer or which event proves that callbacks have finished. Those obligations belong in the API contract and the wrapper design.
 
-## Prerequisites
+Start with [[memory-safety-ownership]] and the ABI chapter. Here we follow one concrete boundary from loading a library to releasing its last resource, then compare JNI, Java FFM, .NET, Kotlin/Native and Apple interoperability. [[memory-layout-marshalling]] supplies the next level of detail about strings, arrays and records.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **ABI и Calling Conventions** | Как работают вызовы на бинарном уровне | [[abi-calling-conventions]] |
-| **Memory Model** | Stack/heap, указатели | [[memory-model-fundamentals]] |
-| **Garbage Collection** | Автоматическое управление памятью | [[garbage-collection-explained]] |
+## Separate the mechanisms before choosing one
 
----
+A **binding** exposes an API in the caller's language. A **marshaller** adapts representations, sometimes by copying or allocating storage. A foreign-call engine arranges the actual call according to a target signature. These responsibilities can be generated, handwritten or combined, and symbol resolution can happen at link time or runtime. JNI itself supports both named native entry points and explicit method registration; calling it simply “static FFI” hides that distinction.
 
-## Терминология
+| Mechanism | Main boundary | What still requires an explicit contract |
+|---|---|---|
+| Python `ctypes`, or an engine using `libffi` | Runtime-described calls to native functions | Correct signatures, ownership, callback lifetime and threading |
+| JNI | JVM objects and native code through the JNI function table | Reference scopes, thread attachment, exception state and data borrows |
+| Java Foreign Function and Memory API | Java downcalls, upcalls and memory segments | Accurate layouts, native pointer validity and callback/arena lifetime |
+| .NET P/Invoke | Managed declarations mapped to native entry points | Marshalling settings, resource release and callback retention |
+| Kotlin/Native `cinterop` | Generated Kotlin declarations for supported C/Objective-C APIs | Platform library linkage, scoped storage, retained contexts and errors |
+| Swift C/Objective-C imports | Compiler-generated imports and runtime bridging | Supported types, ownership annotations and the target's ABI |
 
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **FFI** | Механизм вызова кода между языками | Переводчик между людьми разных стран |
-| **Marshalling** | Преобразование данных между форматами | Конвертация валюты при переводе денег |
-| **Native code** | Машинный код для конкретной платформы | Местный язык страны |
-| **Binding** | Обёртка для вызова native кода | Словарь с переводом терминов |
-| **JNI** | Java Native Interface | "Переводчик" между Java и C |
-| **cinterop** | Kotlin/Native C interop tool | Генератор словарей для Kotlin |
+The [libffi project](https://sourceware.org/libffi/) implements low-level calling-convention machinery; it does not supply the meaning of a library's returned pointer. Conversely, an interface description can document ownership while relying on another tool for machine-level invocation. RPC systems such as gRPC serialize messages across a service boundary, potentially into another process. They connect languages too, but have different addressing, failure and deployment models from an in-process FFI. See [[architecture-distributed-systems]] for the service boundary.
 
----
+A native library inside a process normally shares its address space and privileges. A bounds-checked managed wrapper can prevent some invalid operations through that wrapper; it cannot turn arbitrary native code into a sandbox. A separate worker process can provide a stronger fault boundary, with communication and deployment costs of its own.
 
-## Теоретические основы
+## Design the ownership contract before the wrapper
 
-### Формальное определение
-
-> **FFI (Foreign Function Interface)** — механизм, позволяющий программе на одном языке вызывать функции, написанные на другом языке, с корректной передачей данных через boundary между runtime-средами.
-
-### Историческая атрибуция
-
-| Событие | Автор/Система | Год | Вклад |
-|---------|--------------|-----|-------|
-| **FORTRAN calling C** | IBM | 1960s | Первый practical interop (общий ABI) |
-| **JNI** | Sun Microsystems | 1997 | Java Native Interface — мост JVM ↔ native |
-| **P/Invoke** | Microsoft | 2002 | .NET → native DLL через DllImport |
-| **ctypes** | Python | 2003 | Dynamic FFI: вызов C без компиляции |
-| **cinterop** | JetBrains | 2017 | Kotlin/Native → C/Objective-C через .def файлы |
-| **Project Panama** | Oracle (JEP 454) | 2023 | Java FFM API — замена JNI (Java 22) |
-
-### Теоретические проблемы FFI
-
-FFI решает 3 фундаментальные проблемы пересечения языковых границ:
-
-| Проблема | Суть | Пример |
-|----------|------|--------|
-| **Type mapping** | Разные представления типов | Kotlin `String` (UTF-16, GC-managed) ↔ C `char*` (UTF-8, manual alloc) |
-| **Memory management** | Разные модели владения памятью | GC (JVM) vs manual (C) vs ARC (Swift) |
-| **Call overhead** | Стоимость пересечения boundary | JNI call: ~20-100ns (vs 1-3ns для обычного вызова) |
-
-### Taxonomy of FFI mechanisms
-
-```
-FFI Mechanisms
-├── Static (compile-time binding)
-│   ├── JNI         — Java ↔ C/C++ через native methods
-│   ├── cinterop    — Kotlin/Native ↔ C через .def
-│   └── Swift/ObjC  — автоматический bridging header
-├── Dynamic (runtime binding)
-│   ├── ctypes      — Python → C (без компиляции)
-│   ├── libffi      — универсальная runtime FFI библиотека
-│   └── JNA         — Java → C (без JNI boilerplate)
-└── IDL-based (contract-first)
-    ├── SWIG        — C/C++ → Python/Java/Ruby/...
-    └── Protocol Buffers + gRPC — language-neutral RPC
-```
-
----
-
-## Зачем это знать
-
-Каждый мобильный разработчик рано или поздно сталкивается с FFI. На Android ты вызываешь C/C++ через JNI для работы с OpenGL, аудиокодеками, криптографией. На iOS ты взаимодействуешь со Swift/Objective-C фреймворками. В Kotlin Multiplatform ты используешь cinterop для доступа к платформенным API. Даже если ты не пишешь FFI-код напрямую, библиотеки, которые ты используешь (SQLite, Realm, OpenSSL), работают через FFI.
-
-Без понимания FFI ты не сможешь объяснить, почему JNI-вызовы в tight loop замедляют приложение в 20 раз. Почему Kotlin/Native не может напрямую вызвать Swift struct. Почему память "утекает" при неправильном использовании JNI references. Всё это — вопросы FFI.
-
-> **Ключевая идея:** FFI — это "переводчик" между языками программирования. Как переводчик-синхронист на международной конференции, он обеспечивает общение, но добавляет задержку и может исказить тонкости значения.
-
----
-
-## Историческая справка
-
-Проблема межъязыкового взаимодействия стара как сами языки программирования. В 1970-80-х годах большинство системного ПО писалось на C, и когда появились новые языки (Fortran для научных вычислений, Lisp для AI), возникла потребность вызывать C-библиотеки из этих языков.
-
-Fortran был одним из первых языков с формальным FFI — механизмом `EXTERNAL`, позволявшим вызывать C-функции. Но каждый язык изобретал свой подход, и это создавало хаос.
-
-В 1996 году Sun Microsystems выпустила **JNI** (Java Native Interface) как часть JDK 1.1. Это был один из первых стандартизированных FFI-механизмов, разработанный с учётом безопасности и переносимости. JNI должен был решить конкретную проблему: Java работает на виртуальной машине (JVM) с garbage collector, а C/C++ код работает напрямую с аппаратным обеспечением. Мост между этими двумя мирами оказался сложнее, чем казалось. Sheng Liang, один из авторов JNI, написал книгу "The Java Native Interface" (1999), ставшую каноническим справочником.
-
-В 2010-х годах с появлением Kotlin/Native JetBrains создала **cinterop** — инструмент, который автоматически генерирует Kotlin bindings из C/Objective-C header-файлов. Подход принципиально отличается от JNI: вместо ручного написания glue code (склеивающего кода), cinterop анализирует заголовочные файлы и генерирует типизированные Kotlin-обёртки. Это стало возможным благодаря использованию LLVM — той же инфраструктуры компиляции, которую используют Clang и Swift.
-
-В 2021 году Java представила **Foreign Function & Memory API** (Project Panama, JEP 412), который должен заменить JNI. Причина — JNI слишком verbose, небезопасен и медленен. FFM API использует modern Java features (records, sealed classes) и предоставляет более безопасный доступ к native памяти.
-
----
-
-## ПОЧЕМУ нужен FFI
-
-### Проблема: разные языки, одна система
-
-Представь команду архитекторов, где каждый говорит на своём языке. Один рисует чертёж в метрической системе, другой — в имперской. Один использует ISO-стандарты, другой — национальные. Чтобы они могли работать вместе, нужен "переводчик" — человек (или система), который переводит чертежи из одного формата в другой.
-
-FFI — именно такой переводчик, но для языков программирования. Проблема в том, что каждый язык создаёт свой изолированный мир со своими правилами: своё представление строк, свой способ управления памятью, свой формат вызова функций.
-
-### Проблема: языки живут в изоляции
-
-Каждый язык программирования создаёт свою "вселенную":
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 ИЗОЛИРОВАННЫЕ МИРЫ                          │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   ┌─────────────┐    ┌─────────────┐    ┌─────────────┐    │
-│   │   KOTLIN    │    │     C       │    │   SWIFT     │    │
-│   │ ───────────│    │ ───────────│    │ ───────────│    │
-│   │ val x = 42 │    │ int x = 42 │    │ let x = 42 │    │
-│   │ String     │    │ char*      │    │ String     │    │
-│   │ GC managed │    │ manual mem │    │ ARC        │    │
-│   │ JVM/Native │    │ native     │    │ native     │    │
-│   └─────────────┘    └─────────────┘    └─────────────┘    │
-│          ↑                  ↑                  ↑           │
-│          └──────────────────┴──────────────────┘           │
-│                  КАК ИМ ОБЩАТЬСЯ?                          │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Зачем языкам общаться?
-
-| Сценарий | Пример |
-|----------|--------|
-| **Legacy код** | Миллионы строк C библиотек (OpenSSL, SQLite) |
-| **Системные API** | Windows API, POSIX, iOS frameworks |
-| **Performance** | Критичные вычисления на C/C++/Rust |
-| **Hardware** | Драйверы, embedded системы |
-| **Экосистема** | Использование библиотек другого языка |
-
-### Аналогия: международная торговля
-
-FFI похож на международную торговлю:
-
-- **Товары** = данные (строки, числа, структуры)
-- **Валюта** = представление типов (UTF-8 vs UTF-16, int vs Long)
-- **Таможня** = marshalling (проверка и конвертация)
-- **Договоры** = ABI (стандарты взаимодействия)
-
-Без торговых соглашений (FFI) каждая страна (язык) была бы изолирована.
-
----
-
-## ЧТО такое FFI
-
-### Определение
-
-**FFI (Foreign Function Interface)** — механизм, позволяющий программе вызывать функции, написанные на другом языке.
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    FFI: ОБЩАЯ СХЕМА                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   HOST LANGUAGE              GUEST LANGUAGE                │
-│   (вызывающий)               (вызываемый)                  │
-│                                                             │
-│   ┌───────────────┐          ┌───────────────┐             │
-│   │ Kotlin код    │          │ C библиотека  │             │
-│   │ ─────────────│          │ ─────────────│             │
-│   │ nativeFunc() │──────────▶│ native_func() │             │
-│   └───────────────┘          └───────────────┘             │
-│          │                          │                       │
-│          │                          │                       │
-│          ▼                          ▼                       │
-│   ┌─────────────────────────────────────────┐              │
-│   │              FFI LAYER                   │              │
-│   │ ─────────────────────────────────────── │              │
-│   │ 1. Marshalling параметров               │              │
-│   │ 2. Вызов через ABI                      │              │
-│   │ 3. Marshalling результата               │              │
-│   │ 4. Управление памятью                   │              │
-│   └─────────────────────────────────────────┘              │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Основные FFI механизмы
-
-| Платформа | FFI механизм | Особенности |
-|-----------|--------------|-------------|
-| **JVM** | JNI, JNA, FFM API | JNI verbose, FFM API (Java 21+) современный |
-| **.NET** | P/Invoke, COM | DllImport, автоматический marshalling |
-| **Kotlin/Native** | cinterop | Генерирует Kotlin bindings из .def |
-| **Python** | ctypes, cffi | Динамическая загрузка |
-| **Rust** | extern "C" | Zero-cost abstractions |
-
----
-
-## JNI: мост между Java и C
-
-### ПОЧЕМУ JNI — это именно мост
-
-Чтобы понять JNI, нужно представить два разных города, разделённых рекой. На одном берегу — город JVM: аккуратные дома с автоматической уборкой мусора (GC), строгой регистрацией жителей (type safety), системой безопасности (SecurityManager). На другом берегу — город Native: свободный, быстрый, но без централизованной уборки мусора, без регистрации — каждый сам за себя.
-
-JNI — это мост между этими городами. На мосту стоит таможня (JNIEnv), которая проверяет каждого "путешественника" (объект/данные), конвертирует "документы" (marshalling типов) и следит, чтобы ничего не потерялось.
-
-Почему нужен именно мост, а не простой переход? Потому что эти два мира работают по принципиально разным правилам:
-
-- **JVM управляет памятью автоматически** — GC может переместить объект в любой момент. Native-код, хранящий указатель на объект, внезапно получит мусор.
-- **JVM использует UTF-16 для строк** — C использует char* с нуль-терминатором в UTF-8 или ASCII. Прямая передача невозможна.
-- **JVM проверяет типы** — в C можно привести любой pointer к любому типу. JNI должен обеспечить type safety на границе.
-
-Именно поэтому JNI не просто "вызывает функцию" — он выполняет целый протокол перехода между мирами.
-
-### Как работает JNI
-
-JNI — мост между JVM и native кодом:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    JNI ARCHITECTURE                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   JAVA/KOTLIN                JNI LAYER              C/C++  │
-│   ──────────                 ─────────              ─────  │
-│                                                             │
-│   class Native {        ┌─────────────────┐    #include   │
-│     external fun        │                 │    <jni.h>    │
-│       greet(): String   │    JNIEnv*      │               │
-│   }                     │    ┌─────────┐  │    JNIEXPORT  │
-│         │               │    │ function│  │    jstring    │
-│         │               │    │ table   │  │    Java_...   │
-│         ▼               │    └─────────┘  │    _greet()   │
-│   Native.greet()───────▶│                 │──────▶{...}   │
-│         │               │    JavaVM*      │       │       │
-│         │               │    ┌─────────┐  │       │       │
-│         │               │    │ JVM     │  │       │       │
-│         │               │    │ control │  │       │       │
-│         │               │    └─────────┘  │       │       │
-│         ◀───────────────│                 │◀──────┘       │
-│   "Hello!"              └─────────────────┘  "Hello!"     │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Ключевые структуры JNI
-
-**JNIEnv** — указатель на таблицу функций JNI:
-- Работа с объектами (NewObject, GetField)
-- Работа со строками (NewStringUTF, GetStringChars)
-- Работа с массивами (NewIntArray, GetArrayElements)
-- Вызов Java методов (CallVoidMethod)
-
-**JavaVM** — контроль над JVM:
-- Получение JNIEnv для текущего потока
-- Attach/Detach потоков
-
-### Пример JNI
-
-```kotlin
-// Kotlin: объявление native метода
-class Greeter {
-    external fun greet(name: String): String
-
-    companion object {
-        init {
-            System.loadLibrary("greeter")
-        }
-    }
-}
-```
+Consider [the lab's opaque byte owner](examples/ffi_lifetime.h). Creation copies an explicit number of bytes into library-owned storage. The data accessor borrows a view until destruction, and only the matching library destroy function releases that allocation. No Python object layout or C allocator structure crosses the public API.
 
 ```c
-// C: реализация
-#include <jni.h>
-
-JNIEXPORT jstring JNICALL
-Java_Greeter_greet(JNIEnv *env, jobject thiz, jstring name) {
-    // 1. Получить C-строку из Java String
-    const char *nameChars = (*env)->GetStringUTFChars(env, name, NULL);
-
-    // 2. Сформировать результат
-    char result[256];
-    snprintf(result, sizeof(result), "Hello, %s!", nameChars);
-
-    // 3. Освободить ресурсы
-    (*env)->ReleaseStringUTFChars(env, name, nameChars);
-
-    // 4. Вернуть Java String
-    return (*env)->NewStringUTF(env, result);
-}
+struct FfiBytes;
+struct FfiBytes *ffi_bytes_create(const uint8_t *data, size_t n);
+const uint8_t *ffi_bytes_data(const struct FfiBytes *owner);
+size_t ffi_bytes_size(const struct FfiBytes *owner);
+void ffi_bytes_destroy(struct FfiBytes *owner);
 ```
 
-### JNI Performance
+This declaration excerpt needs `<stdint.h>` and `<stddef.h>`; the linked header is complete. The accompanying contract says that null input is accepted only when `n == 0`, a successful creation owns a copy, and the accessor never transfers ownership. The empty owner is a valid object with length zero and a null data view. This distinguishes an empty result from failure to create an owner.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 JNI CALL OVERHEAD                           │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Тип вызова                    Время (ns)                 │
-│   ──────────────────────────────────────────                │
-│   Pure Java method call         ~1-5 ns                    │
-│   JNI empty call                ~22 ns                     │
-│   Normal JNI call               ~115 ns                    │
-│   @FastNative (Android)         ~35 ns                     │
-│   @CriticalNative (Android)     ~25 ns                     │
-│                                                             │
-│   Почему JNI медленнее:                                    │
-│   - Переход между managed и native stack                   │
-│   - Thread state transition                                │
-│   - Marshalling параметров                                 │
-│   - JIT не может инлайнить native методы                   │
-│                                                             │
-│   Правило: JNI выгоден когда computation >> call overhead  │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+  M["Managed input bytes"] -->|"create copies n bytes"| O["Library-owned allocation"]
+  O -->|"data accessor borrows"| V["View valid before destroy"]
+  V -->|"copy explicit length"| S["Independent managed snapshot"]
+  O --> D["Matching destroy function"]
+  D --> I["Owner and borrowed view invalid"]
+  S --> R["Snapshot remains valid"]
 ```
 
-### JNI References
+The wrapper uses `try/finally` to destroy the owner even if conversion fails. If it needs data after destruction, it creates its own copy first. Returning a borrowed pointer and freeing its owner immediately afterwards would violate the contract even if a small test still printed the expected bytes. The lab verifies copying by changing the original input while the owner remains alive; it then reads only the independent managed snapshot after release.
 
-JNI использует систему references для защиты объектов от GC:
+“Who allocated it?” is a useful question, but the actionable rule is **use the release operation specified by this API**. A library may require its own destructor, reference decrement, arena close or thread-bound release; calling the host's `free` on an arbitrary returned pointer is unjustified. Likewise, a managed collector reclaiming a wrapper does not necessarily release the external resource promptly. [[reference-counting-arc]] and [[garbage-collection-explained]] explain why memory reachability and timely resource cleanup are separate concerns.
 
-| Тип Reference | Scope | Когда использовать |
-|---------------|-------|-------------------|
-| **Local** | Один native вызов | По умолчанию |
-| **Global** | До явного удаления | Кэширование объектов |
-| **Weak Global** | До GC объекта | Необязательное кэширование |
+A JNI global reference illustrates the distinction. It keeps a Java object reachable through a JNI handle until that reference is deleted. It does **not** pin the object's physical address. A borrowed array buffer or a critical access operation has a different contract. Code must use the appropriate access function and paired release, obeying restrictions on critical regions rather than treating an object handle as a raw data pointer. [JNI reference design](https://docs.oracle.com/en/java/javase/27/docs/specs/jni/design.html) and [JNI access functions](https://docs.oracle.com/en/java/javase/27/docs/specs/jni/functions.html) define those obligations.
 
-```c
-// Создание global reference
-jclass clsCache;
+## Bytes and strings need an encoding as well as a pointer
 
-JNIEXPORT void JNICALL
-Java_Cache_init(JNIEnv *env, jobject thiz) {
-    // Без Global reference: clsCache станет invalid после возврата!
-    jclass localRef = (*env)->FindClass(env, "java/lang/String");
-    clsCache = (*env)->NewGlobalRef(env, localRef);
-    (*env)->DeleteLocalRef(env, localRef);
-}
+A `char *` declaration does not tell you whether the bytes encode UTF-8, a platform code page, arbitrary binary data or a sentinel-terminated protocol. Nor does it supply a trustworthy length. Passing a pointer and a length can preserve embedded zero bytes, but only if both sides interpret that length in the same units and respect the allocation's bounds.
 
-// Освобождение
-JNIEXPORT void JNICALL
-Java_Cache_cleanup(JNIEnv *env, jobject thiz) {
-    (*env)->DeleteGlobalRef(env, clsCache);
-}
+The lab uses `A`, an embedded zero and the emoji U+1F600. Its standard UTF-8 encoding occupies six bytes: one for `A`, one for zero and four for the emoji. A zero-terminated string operation would stop after `A`. `ctypes.string_at(pointer, length)` copies all six because it uses the declared byte length; setting a binary-returning function's result to `c_char_p` would instead invite zero-terminated conversion. The [Python `ctypes` guide](https://docs.python.org/3/library/ctypes.html) describes these pointer and conversion distinctions.
+
+JNI adds a particularly useful counterexample: `GetStringUTFChars` uses **modified UTF-8**, not standard UTF-8. It encodes zero with two bytes and represents supplementary characters through the Java string's surrogate code units. The same test string has four UTF-16 code units, six standard UTF-8 bytes and nine modified UTF-8 bytes. Its emoji alone occupies six modified UTF-8 bytes. These are three different measurements of one string, not conflicting results.
+
+The JNI fixture copies that modified encoding into a Java byte array and checks its actual bytes. It uses Java 17's `GetStringUTFLength` only after enforcing a small input bound. Current JNI documentation deprecates that length function because its `jsize` result cannot represent every possible modified UTF-8 length; `GetStringUTFLengthAsLong` is available since JDK 24. Choosing an encoding does not remove integer-capacity checks. [JNI type encoding](https://docs.oracle.com/en/java/javase/27/docs/specs/jni/types.html) and [current string functions](https://docs.oracle.com/en/java/javase/27/docs/specs/jni/functions.html) explain the representations and version boundary.
+
+## A callback reverses the lifetime problem
+
+A foreign callback is a callable entry point that native code can invoke. The runtime may need a trampoline and a managed function object behind that entry point. Keeping only its numeric address is insufficient if native code can call it after the managed object becomes unreachable.
+
+Our C visitor is synchronous: it calls a callback for values from zero up to `count - 1`, stops at its first nonzero status, and retains neither callback nor context after returning. The Python wrapper keeps the `CFUNCTYPE` object strongly referenced throughout that call. Its opaque context points to owned, correctly typed storage. A different API that registers a callback for future use would require a longer-lived owner. Python explicitly warns that it does not automatically retain these callback objects for native code. [The callback section](https://docs.python.org/3/library/ctypes.html) also describes callbacks from foreign-created threads.
+
+On conventional GIL-enabled CPython, `CDLL` calls release the GIL while native code runs. The GIL therefore does not automatically serialize a library's internal mutable state. Its documented thread-safety and synchronization rules still apply; the fixture's native allocation counter is explicitly single-threaded. Python callbacks from foreign-created threads can also receive temporary Python thread state, so `threading.local` persistence cannot be assumed across deliveries. The [ctypes threading guidance](https://docs.python.org/3/library/ctypes.html) states these boundaries.
+
+An application exception should be translated according to the boundary protocol. In the fixture, a Python callback catches its `ValueError`, stores the exception and returns status 17. C stops immediately; Python raises the retained exception after the foreign call has returned. This gives each side a valid return path and makes the stop condition testable. It avoids relying on an exception to unwind through a stack whose foreign frames have no such contract.
+
+This complete Python client exercises that pattern against the fixture library. The runner builds its own temporary library; to use this client separately, build `ffi_lifetime.c` as a native shared library and pass its absolute path as the argument.
+
+```python
+import ctypes as C
+import sys
+lib = C.CDLL(sys.argv[1])
+Visit = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_uint32)
+lib.ffi_visit.argtypes = [C.c_uint32, Visit, C.c_void_p]
+lib.ffi_visit.restype = C.c_int
+seen, errors = [], []
+@Visit
+def callback(_context, value):
+    try:
+        seen.append(value)
+        if value == 2:
+            raise ValueError("refused value 2")
+        return 0
+    except Exception as error:
+        errors.append(error)
+        return 17
+status = lib.ffi_visit(5, callback, None)
+assert status == 17 and seen == [0, 1, 2]
+assert len(errors) == 1 and isinstance(errors[0], ValueError)
+try:
+    raise errors[0]
+except ValueError as error:
+    assert str(error) == "refused value 2"
+print("Callback failure crossed as a status, then became a Python exception")
 ```
 
----
+Some language combinations explicitly support cross-boundary unwinding. Rust, for example, distinguishes `extern "C"` from `extern "C-unwind"`; the permitted unwind path must match the foreign side, while `panic=abort` still terminates rather than unwinding. These are additional ABI and runtime guarantees, not consequences of using a C-shaped declaration. The [Rust Nomicon FFI chapter](https://doc.rust-lang.org/nomicon/ffi.html) states the supported distinctions. The Python and JNI fixtures use explicit error translation instead of testing foreign unwinding.
 
-## Objective-C Runtime и objc_msgSend
+For an asynchronous registration, design shutdown as its own protocol. First stop new callback delivery, then establish that every in-flight callback has finished, and only then release the callback, context and library. An `unregister` function proves this only if its documented semantics include the required quiescence. Cancellation requested by the caller does not by itself establish that native code has stopped using a pointer.
 
-### Динамический dispatch
-
-Objective-C использует message passing вместо прямых вызовов:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│              OBJECTIVE-C MESSAGE DISPATCH                   │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   [object doSomething:arg]                                 │
-│           ↓                                                 │
-│   objc_msgSend(object, @selector(doSomething:), arg)       │
-│           ↓                                                 │
-│   ┌─────────────────────────────────────────┐              │
-│   │ 1. Проверить cache класса               │              │
-│   │    ├── Hit → вызвать IMP напрямую      │              │
-│   │    └── Miss → продолжить поиск          │              │
-│   │                                         │              │
-│   │ 2. Поиск в dispatch table класса        │              │
-│   │    selector → IMP (implementation)      │              │
-│   │                                         │              │
-│   │ 3. Поиск в superclass hierarchy         │              │
-│   │    NSObject → ... → class               │              │
-│   │                                         │              │
-│   │ 4. Message forwarding (если не найдено) │              │
-│   │    - forwardingTargetForSelector:       │              │
-│   │    - methodSignatureForSelector:        │              │
-│   │    - forwardInvocation:                 │              │
-│   └─────────────────────────────────────────┘              │
-│           ↓                                                 │
-│   Вызов IMP (function pointer)                             │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+sequenceDiagram
+  participant M as Managed owner
+  participant N as Native registration
+  participant C as In-flight callback
+  M->>N: Request delivery stop
+  N-->>M: No new delivery under contract
+  M->>N: Wait for in-flight callbacks
+  C-->>N: Last callback returns
+  N-->>M: Quiescence established
+  M->>M: Release callback and context
+  M->>M: Release library or owner
 ```
 
-### Почему Kotlin/Native использует Objective-C
-
-Kotlin/Native не может напрямую вызывать Swift код:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│          KOTLIN/NATIVE ↔ SWIFT INTEROP                     │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Kotlin/Native ←──╳──→ Swift (напрямую нельзя)           │
-│        │                                                    │
-│        │                                                    │
-│        ▼                                                    │
-│   Kotlin/Native ←────→ Objective-C ←────→ Swift            │
-│        │                    │                  │            │
-│        │                    │                  │            │
-│        │               @objc class             │            │
-│        │               @objc func              │            │
-│        │                    │                  │            │
-│        └────────────────────┴──────────────────┘            │
-│                                                             │
-│   Swift код должен быть доступен через Obj-C header:       │
-│   - Класс наследует NSObject                               │
-│   - Методы помечены @objc                                  │
-│   - Типы совместимы с Obj-C                                │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Kotlin/Native cinterop: подход через LLVM
-
-### ПОЧЕМУ cinterop работает иначе, чем JNI
-
-JNI требует ручного написания "склеивающего кода" на C — boilerplate, в котором легко допустить ошибку. Kotlin/Native выбрал принципиально другой подход: **генерация bindings из заголовочных файлов**.
-
-Аналогия: JNI — это как нанимать переводчика-человека для каждого разговора. Ты объясняешь ему, что сказать, он переводит, приносит ответ. Cinterop — это как машинный перевод: ты даёшь ему текст (header файл), и он автоматически генерирует перевод (Kotlin bindings).
-
-Ключевая особенность — cinterop использует **ту же инфраструктуру LLVM**, что и Clang (компилятор C/C++/Objective-C). Это означает, что cinterop *понимает* C-типы, структуры, макросы и даже некоторые Objective-C конструкции так же точно, как их понимает сам C-компилятор. Это не текстовый парсинг — это полноценный семантический анализ.
-
-Второе принципиальное отличие: Kotlin/Native компилируется в native-код (через LLVM), а не работает на виртуальной машине. Поэтому вызов C-функции из Kotlin/Native — это прямой вызов native-функции по тому же ABI, без перехода между managed и native средами. Нет JVM, нет mode switch, нет marshalling в том объёме, как в JNI. Единственное, что нужно — конвертация Kotlin-типов в C-типы на уровне компилятора.
-
-Однако это не означает, что проблем нет. Kotlin/Native использует свой garbage collector, а C-код управляет памятью вручную. Передача объектов между этими двумя мирами по-прежнему требует аккуратности — кто владеет памятью, кто её освобождает, когда GC может "забрать" объект.
-
-### Как работает cinterop
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 CINTEROP WORKFLOW                           │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   1. СОЗДАНИЕ .def ФАЙЛА                                   │
-│      ┌─────────────────────────────┐                       │
-│      │ language = Objective-C      │                       │
-│      │ modules = MyFramework       │                       │
-│      │ package = com.example       │                       │
-│      │ headers = MyHeader.h        │                       │
-│      └─────────────────────────────┘                       │
-│                    │                                        │
-│                    ▼                                        │
-│   2. ГЕНЕРАЦИЯ BINDINGS (cinterop tool)                    │
-│      ┌─────────────────────────────┐                       │
-│      │ Парсинг C/Obj-C headers     │                       │
-│      │ Генерация Kotlin stubs      │                       │
-│      │ Создание .klib              │                       │
-│      └─────────────────────────────┘                       │
-│                    │                                        │
-│                    ▼                                        │
-│   3. ИСПОЛЬЗОВАНИЕ В KOTLIN                                │
-│      ┌─────────────────────────────┐                       │
-│      │ import com.example.*        │                       │
-│      │ val result = myNativeFunc() │                       │
-│      └─────────────────────────────┘                       │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Пример: вызов C функции
-
-```
-// native/nativeInterop/cinterop/mylib.def
-headers = mylib.h
-package = com.example.mylib
-```
-
-```c
-// mylib.h
-int add(int a, int b);
-char* greet(const char* name);
-```
-
-```kotlin
-// Kotlin использование (автоматически сгенерировано)
-import com.example.mylib.*
-
-fun main() {
-    val sum = add(10, 20)  // Вызов C функции
-    println("Sum: $sum")
-
-    val greeting = greet("World")?.toKString()
-    println(greeting)
-}
-```
-
-### Маппинг типов
-
-| C тип | Kotlin/Native тип |
-|-------|-------------------|
-| `int` | `Int` |
-| `long` | `Long` |
-| `float` | `Float` |
-| `char*` | `CPointer<ByteVar>` |
-| `void*` | `COpaquePointer` |
-| `struct X` | `CValue<X>` |
-| `enum` | Kotlin enum или Int |
-
----
-
-## КАКИЕ проблемы создаёт пересечение границы памяти
-
-### Два мира управления памятью
-
-Самая глубокая проблема FFI — столкновение двух несовместимых философий управления памятью. Это не просто техническая деталь — это фундаментальный конфликт дизайна, который невозможно полностью устранить, можно лишь аккуратно обойти.
-
-**Мир GC (Garbage Collection):** Java, Kotlin/JVM, C#, Go. Программист создаёт объекты и забывает о них. GC периодически сканирует память, находит "мёртвые" объекты (на которые никто не ссылается) и освобождает их. Главное — GC может **перемещать** объекты в памяти (compacting GC), то есть адрес объекта не фиксирован.
-
-**Мир ручного управления:** C, C++, Rust. Программист явно выделяет память (`malloc`) и освобождает её (`free`). Адрес объекта фиксирован на всё время его жизни. Забыл освободить — утечка. Освободил дважды — crash. Это цена полного контроля.
-
-Когда эти два мира встречаются на границе FFI, возникают три фундаментальных проблемы.
-
-**Проблема 1: Перемещение объектов.** Ты передал указатель на Java-объект в C-код. GC решил сделать compaction и переместил объект. C-код по-прежнему хранит старый адрес — теперь это мусор, и следующее обращение по этому адресу — crash (или, хуже, тихое повреждение данных). Решение — "закрепление" (pinning): JNI использует GlobalRef, который говорит GC "не трогай этот объект". Но pinning снижает эффективность GC, потому что создаёт "острова" в памяти, вокруг которых GC не может сделать compaction.
-
-**Проблема 2: Время жизни.** C-функция вернула указатель на строку `char*`. Кто отвечает за освобождение этой памяти? Если C-код аллоцировал через `malloc` — Kotlin/Native не может просто отдать этот указатель GC. Нужно явно вызвать `free()`. Если Kotlin-код передал строку в C — C не может управлять её жизнью, потому что строка принадлежит Kotlin GC.
-
-**Проблема 3: Разные heap.** JVM heap и native heap — разные области памяти. Нельзя вызвать `free()` на память из JVM heap. Нельзя передать указатель на native heap в GC. Это как две банковские системы в разных странах — перевод возможен, но требует конвертации и комиссии.
-
-> **Ключевая идея:** На границе FFI всегда должно быть чёткое правило ownership: кто аллоцировал память — тот и освобождает. Нарушение этого правила — самый частый источник багов в FFI-коде.
-
-Мы разобрали фундаментальную проблему памяти. Но есть и другие проблемы, менее драматичные, но не менее важные.
-
----
-
-## Проблемы FFI
-
-### 1. Type Marshalling
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 MARSHALLING CHALLENGES                      │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   ПРОБЛЕМА: Разное представление типов                     │
-│                                                             │
-│   Strings:                                                  │
-│   Java/Kotlin: UTF-16, length-prefixed, объект             │
-│   C:           char*, null-terminated, UTF-8 или ASCII     │
-│   Swift:       String, bridged to NSString                 │
-│                                                             │
-│   Integers:                                                 │
-│   C int:       платформо-зависимый (16/32/64 bit)          │
-│   Java int:    всегда 32 bit                               │
-│   Kotlin Int:  32 bit на всех платформах                   │
-│                                                             │
-│   Structs:                                                  │
-│   C:           padding, alignment                          │
-│   Kotlin:      data class (другой layout)                  │
-│                                                             │
-│   РЕШЕНИЕ: Явный marshalling                               │
-│   - JNI: GetStringUTFChars / NewStringUTF                  │
-│   - P/Invoke: MarshalAs attribute                          │
-│   - cinterop: toKString() / cstr                           │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### 2. Memory Management
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│               MEMORY MANAGEMENT CONFLICT                    │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   MANAGED (GC)              │        NATIVE (Manual)       │
-│   ────────────────────────  │  ──────────────────────────  │
-│   Kotlin/JVM: GC управляет  │  C: malloc/free вручную      │
-│   Kotlin/Native: GC + ARC   │  C++: new/delete             │
-│                             │  Rust: ownership             │
-│                             │                              │
-│   ПРОБЛЕМЫ:                                                 │
-│                                                             │
-│   1. GC может переместить объект                           │
-│      Native код держит старый pointer → crash              │
-│      Решение: pinning (GCHandle, GlobalRef)                │
-│                                                             │
-│   2. Кто владеет памятью?                                  │
-│      Native аллоцировал → native должен освободить        │
-│      Managed аллоцировал → GC освободит когда-то          │
-│                                                             │
-│   3. Разные heap'ы                                         │
-│      JVM heap ≠ Native heap                                │
-│      Нельзя free() на память из JVM                        │
-│                                                             │
-│   ПРАВИЛО: Чётко определить ownership на границе          │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### 3. Call Overhead
-
-Каждый FFI вызов имеет overhead:
-
-| Операция | Примерное время |
-|----------|-----------------|
-| Java method call | 1-5 ns |
-| JNI transition | 20-100 ns |
-| Parameter marshalling | 10-1000 ns (зависит от типа) |
-| Return marshalling | 10-1000 ns |
-
-**Вывод:** FFI выгоден для "толстых" операций, где computation >> overhead.
-
----
-
-## Практические паттерны
+This diagram describes a required contract for a retained asynchronous callback; the runnable visitor implements the simpler synchronous case. [[async-models-overview]] supplies the cancellation and completion concepts, while [[processes-threads-fundamentals]] explains why a callback's execution context cannot be inferred from the registering thread.
 
-### Паттерн: Batch Operations
-
-```kotlin
-// ❌ Плохо: много мелких вызовов
-for (i in 0 until 1000) {
-    nativeProcess(data[i])  // 1000 × JNI overhead
-}
-
-// ✅ Хорошо: один вызов с batch данными
-nativeProcessBatch(data, 1000)  // 1 × JNI overhead
-```
+## JNI: references, threads and pending exceptions
 
-### Паттерн: Cache IDs
+JNI native entry points receive a `JNIEnv *` and either the receiver or the declaring class. The environment supplies the JNI function table and is valid for the current thread. A `JavaVM *` can be used to obtain an environment for another attached thread; a caller's `JNIEnv *` must not be passed to an arbitrary worker. Native-created threads attach before using JNI and detach when their work is finished. [JNI interface-pointer design](https://docs.oracle.com/en/java/javase/27/docs/specs/jni/design.html) defines the thread restriction.
 
-```c
-// ❌ Плохо: поиск каждый раз
-JNIEXPORT void JNICALL Java_Example_method(JNIEnv *env, jobject thiz) {
-    jclass cls = (*env)->FindClass(env, "java/lang/String");  // Slow!
-    jmethodID mid = (*env)->GetMethodID(env, cls, "length", "()I");  // Slow!
-    // ...
-}
+Local references are normally scoped to a native invocation and its thread. An attached native worker needs deliberate local-reference management as it continues running; do not assume every loop iteration creates a fresh managed-to-native frame. Global references last until explicit deletion. Weak global references do not keep the referent alive; promote one to a usable strong/local reference and check the result before accessing the object. These are runtime handles, not stable heap addresses.
 
-// ✅ Хорошо: кэширование при инициализации
-static jclass stringClass;
-static jmethodID lengthMethod;
+The [complete JNI fixture](examples/ffi_jni.c) demonstrates both directions. `javac -h` generates its native declarations. A synchronous native visitor calls Java's `onValue` and checks `ExceptionCheck` after each invocation. If Java throws, the visitor returns with that exception pending, and the Java caller receives it. It performs no unrelated JNI work while leaving the pending exception active. Every successful string acquisition has a paired release, including allocation-failure paths.
 
-JNIEXPORT void JNICALL Java_Example_init(JNIEnv *env, jclass cls) {
-    jclass localRef = (*env)->FindClass(env, "java/lang/String");
-    stringClass = (*env)->NewGlobalRef(env, localRef);
-    lengthMethod = (*env)->GetMethodID(env, stringClass, "length", "()I");
-}
-```
+A second entry point creates an owned native worker. It creates a global reference to the callback before starting the thread, attaches the worker, calls Java with the worker's environment, and detaches before exit. The caller joins the worker and deletes the global reference. If Java throws on the worker, the fixture captures and clears that thread's exception, promotes the throwable to a global reference, and delivers it on the caller after joining. It then deletes the throwable reference. Exception state belongs to a thread; it does not automatically jump from one environment to another.
 
-### Паттерн: Wrapper для Swift
+The Java client verifies the callback's thread identity, success result, invocation count, exception delivery and recovery on a later call. Volatile fields make the fixture's shared Java state explicit. The runner enables `-Xcheck:jni` and rejects diagnostic output, but these tests do not prove every possible JNI misuse is detectable. [Android's JNI guidance](https://developer.android.com/training/articles/perf-jni) provides further reference, thread and exception patterns; Android-specific annotations and execution behavior are not inferred from a desktop JVM test.
 
-```swift
-// Swift код, недоступный напрямую из Kotlin
-class SwiftOnlyClass {
-    func doSomething() -> String { "Hello" }
-}
+Caching method IDs can avoid repeated lookup, but it creates a lifetime design problem rather than merely a performance shortcut. Keep the required declaring class reachable, account for class loaders, and release any owned global references at a defined shutdown point. A global `jclass` cache without cleanup or synchronization is incomplete. The lab resolves an ID for each operation and retains the callback during its worker call; it does not demonstrate a process-wide cache.
 
-// Objective-C wrapper для Kotlin
-@objc class SwiftBridge: NSObject {
-    private let impl = SwiftOnlyClass()
+## Current API choices and their different guarantees
 
-    @objc func doSomething() -> String {
-        return impl.doSomething()
-    }
-}
-```
+Java's FFM API finalized in **JDK 22** under [JEP 454](https://openjdk.org/jeps/454). Downcalls invoke native functions, upcalls expose Java code as function pointers, and memory segments/arenas describe access and lifetime. A confined arena restricts access to its owner thread; a shared arena supports multiple threads. Closing a closeable arena invalidates its segments. None of this makes a misdeclared foreign signature or a native function's out-of-bounds write safe. Retained native pointers and upcall stubs must remain within their actual arena lifetime. [Arenas](https://docs.oracle.com/en/java/javase/27/core/memory-segments-and-arenas.html) and [upcalls](https://docs.oracle.com/en/java/javase/27/core/upcalls-passing-java-code-function-pointer-foreign-function.html) describe the current model.
 
-```kotlin
-// Kotlin через cinterop
-val bridge = SwiftBridge()
-val result = bridge.doSomething()
-```
+FFM offers another route to foreign functions; JNI remains relevant for existing libraries and JVM-object operations. The current native-access policy is a deployment concern for both. [JEP 472](https://openjdk.org/jeps/472) introduced JNI warnings in JDK 24, and the [JDK 27 launcher manual](https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html) still documents `warn` as the default and `deny` as a future default. Configure native access for the intended modules and test restrictive settings; do not mistake the fixture's installed Java 17 behavior for that policy.
 
----
+For .NET 7 and later, Microsoft's [interop guidance](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/best-practices) recommends `LibraryImport` where supported, while retaining `DllImport` for appropriate cases. [Source-generated P/Invoke](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/pinvoke-source-generation) generates marshalling code at build time and has defined supported shapes and limitations. Specify entry points, string encoding, boolean representation and error handling deliberately. A C `bool`, Windows `BOOL` and managed `bool` cannot be treated as one universal representation.
 
-## Подводные камни
+A [SafeHandle](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.safehandle) wrapper can centralize an unmanaged handle's release and protect its use during managed interop. Its release implementation must still call the library's correct operation, and callers should dispose resources at the appropriate time. A native callback retained beyond a call needs a separately retained delegate or other supported callback mechanism and an explicit stop/drain protocol. These .NET contracts are source-checked here; no .NET engine is installed or executed in this lab.
 
-### Распространённые ошибки
+Kotlin/Native's [`cinterop`](https://kotlinlang.org/docs/native-c-interop.html) generates supported declarations from headers under a target-specific [definition file](https://kotlinlang.org/docs/native-definition-file.html). `memScoped` allocates scope-bound native storage; returning one of its raw pointers does not extend that storage's lifetime. `usePinned` provides a bounded pinning interval for supported managed buffers. `staticCFunction` requires a non-capturing function, so APIs with a `void *` user-data slot commonly pair it with a `StableRef`. Dispose that reference only after native code has stopped using the context. The collector cannot infer the lifetime of an untracked retained C pointer.
 
-| Ошибка | Последствие | Решение |
-|--------|-------------|---------|
-| Забыли ReleaseStringUTFChars | Memory leak | Всегда парные операции |
-| Local ref после native return | Invalid reference | Global ref для хранения |
-| Marshalling в hot loop | Performance degradation | Batch operations |
-| Не проверили исключения | Silent failures | Check ExceptionCheck() |
+Objective-C introduces another runtime protocol: a selector identifies a message, and runtime lookup selects an implementation. The compiler arranges the call with the correct signature; the simplified `objc_msgSend(receiver, selector, ...)` notation is not permission to cast every message to one generic function type. Apple's [archived messaging explanation](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/ObjCRuntimeGuide/Articles/ocrtHowMessagingWorks.html) describes lookup conceptually, not every modern cache optimization. Kotlin's [Objective-C interoperability](https://kotlinlang.org/docs/native-objc-interop.html) supports a defined export/import surface, and [Swift export remains Alpha](https://kotlinlang.org/docs/native-swift-export.html). Neither route promises arbitrary bidirectional access to every Swift-only type.
 
-### Мифы и заблуждения
+## Measure the boundary without inventing a nanosecond constant
 
-**Миф:** "JNI всегда быстрее Java"
-**Реальность:** JNI имеет overhead ~100ns на вызов. Для простых операций (сложение чисел) чистый Kotlin быстрее. JNI выгоден для тяжёлых вычислений.
+Foreign calls can involve dispatch, runtime transitions, argument conversion, copying, allocation and synchronization. Which costs occur depends on the API, runtime, compiler, target and data. A trivial arithmetic call is a poor reason to introduce a native library unless another requirement justifies it. A large batch can amortize repeated transitions, but may increase latency, memory pressure or the interval before cancellation is observed.
 
-**Миф:** "Kotlin/Native может вызывать любой Swift код"
-**Реальность:** Только через Objective-C. Swift-only типы (struct, enum с associated values) недоступны напрямую.
+Model the work first: how many calls occur, how many bytes cross or are copied, which allocations remain live, and which thread waits for completion? Then benchmark the actual wrapper and useful end-to-end operation, including warmup and failures where relevant. Do not assume that two calls with the same native function name have the same marshalling path. [[interpretation-jit]] explains runtime warmup; [[cpu-architecture-basics]] separates an instruction-level model from measured system performance. The lab checks contracts and reports no speedup.
 
-**Миф:** "FFI — это просто"
-**Реальность:** FFI требует понимания обоих языков, ABI, управления памятью и marshalling. Это одна из самых сложных областей в программировании.
+## Reproduce the lifetime and JNI examples
 
----
+From this chapter's `examples` directory, run `python3 check_ffi_contracts.py`. It requires macOS ARM64, Xcode tools, Python and the installed Java 17 JDK. It compiles owned libraries and generated JNI headers in a temporary directory, runs both clients in child processes, waits for their completion and removes the artifacts. No shared VM, service or downloaded package is used.
 
-## Связь с другими темами
+The [Python client](examples/ffi_ctypes.py) checks explicit byte length, embedded zero, a native input copy, a managed output snapshot, empty versus failed creation, paired destruction, context round trips, ordered callbacks and exception-to-status conversion. The [Java client](examples/FfiJniLab.java) checks actual modified UTF-8 bytes, JNI callback threading, global-reference lifetime, pending exceptions and safe input refusals. The complete Python example above runs independently as a repeat of the callback contract. The [retained evidence](../../../900-system/_audits/ffi-checks-2026-10-30.json) distinguishes native checks, documentation-only APIs, source hashes and visual inspection.
 
-Понимание FFI стоит на стыке нескольких фундаментальных областей, и чтение связанных материалов создаёт целостную картину.
-
-**[[abi-calling-conventions]]** — ABI определяет "протокол", по которому FFI вызывает native-функции. Без понимания calling conventions невозможно понять, как передаются аргументы через FFI-границу. Рекомендуется прочитать ABI перед этой статьёй.
-
-**[[memory-model-fundamentals]]** — FFI тесно связан с пониманием памяти: stack vs heap, указатели, время жизни объектов. Проблемы ownership на границе FFI невозможно понять без знания того, как работают heap и GC. Рекомендуется как prerequisite.
-
-**[[memory-layout-marshalling]]** — marshalling данных между языками требует знания, как данные раскладываются в памяти: padding, alignment, endianness. Эта статья объясняет ЗАЧЕМ нужен marshalling, memory-layout-marshalling объясняет КАК он работает на уровне байтов.
-
-**[[garbage-collection-explained]]** — конфликт GC vs manual memory management — центральная проблема FFI. Понимание того, как GC перемещает объекты, делает compaction, определяет "живые" объекты, объясняет, ПОЧЕМУ FFI-код требует pinning и explicit lifetime management.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Liang, S. (1999). *The Java Native Interface: Programmer's Guide and Specification* — каноническая книга, design decisions JNI
-- [JEP 454: Foreign Function & Memory API](https://openjdk.org/jeps/454) — замена JNI (Java 22, Project Panama)
-
-### Практические руководства
-- Bryant, R. & O'Hallaron, D. (2015). *CSAPP* — гл.7: dynamic linking
-- [Android Developer: JNI Tips](https://developer.android.com/training/articles/perf-jni) — JNI на Android
-- [Kotlin Docs: C Interop](https://kotlinlang.org/docs/native-c-interop.html) — cinterop документация
-- [Apple: ObjC Runtime Guide](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/ObjCRuntimeGuide/) — objc_msgSend
-
----
-
-## Проверь себя
-
-> [!question]- Почему JNI считается сложным и error-prone, и какие проблемы решает Java Foreign Function & Memory API (Project Panama)?
-> JNI требует: написать C/C++ boilerplate, вручную управлять JNI references (Global/Local), конвертировать типы через JNIEnv, обрабатывать исключения через CheckException. Ошибка в любом месте — crash без stack trace. Panama (JEP 454) решает: вызов C-функций напрямую из Java (без C-кода), автоматический marshalling типов, безопасное управление off-heap памятью через Arena, type-safe API вместо void* указателей.
-
-> [!question]- Как Kotlin/Native взаимодействует с iOS frameworks через Objective-C interop? Какой механизм используется?
-> Kotlin/Native использует cinterop: (1) Читает Objective-C headers (.h файлы) из framework. (2) Генерирует Kotlin-обёртки для ObjC-классов/протоколов. (3) В runtime вызовы идут через objc_msgSend (dynamic dispatch Objective-C). Kotlin-классы наследующие NSObject регистрируются в ObjC runtime и доступны из Swift/ObjC. Маппинг: ObjC protocols -> Kotlin interfaces, ObjC blocks -> Kotlin lambdas, NSString <-> kotlin.String.
-
-> [!question]- Почему передача строки из Kotlin/JVM в C через JNI требует копирования, а из Kotlin/Native — может не требовать?
-> На JVM строки хранятся в managed heap как UTF-16 char arrays. GC может перемещать объекты — нативный код не может безопасно держать указатель на JVM-строку. Поэтому GetStringUTFChars копирует строку в native-память (UTF-8). На Kotlin/Native строки уже в native-памяти, memory layout фиксирован (нет компacting GC) — можно передать указатель напрямую через cinterop без копирования. Это фундаментальное различие managed vs native heap.
-
----
-
-## Ключевые карточки
-
-Что такое FFI (Foreign Function Interface)?
-?
-FFI — механизм вызова функций, написанных на одном языке, из другого языка. Решает проблему: разные языки имеют разные calling conventions, типы данных, memory management. FFI обеспечивает маппинг типов, маршаллинг данных и управление жизненным циклом. Примеры: JNI (Java->C), cinterop (Kotlin/Native->C/ObjC), ctypes (Python->C).
-
----
-
-Как работает JNI (Java Native Interface)?
-?
-1) Объявить native метод в Java/Kotlin: `external fun nativeMethod(): Int`. 2) Компилятор генерирует JNI header. 3) Написать C/C++ реализацию с JNIEnv* для доступа к JVM. 4) Скомпилировать в .so/.dylib. 5) Загрузить через System.loadLibrary(). JNIEnv предоставляет функции: FindClass, GetMethodID, CallVoidMethod, NewStringUTF и т.д.
-
----
-
-Как работает cinterop в Kotlin/Native?
-?
-1) Создать .def файл с описанием заголовков C/ObjC. 2) cinterop tool генерирует Kotlin bindings (.klib). 3) В Kotlin-коде импортировать и вызывать как обычные функции. Для Objective-C: автоматический маппинг классов, протоколов, блоков. Поддержка pointer arithmetic через CPointer<T>, автоматическое управление памятью через memScoped {}.
-
----
-
-Чем Objective-C interop отличается от C interop в Kotlin/Native?
-?
-C interop: вызов C-функций, маппинг примитивных типов, работа с указателями (CPointer). ObjC interop: полный маппинг объектной модели — классы, протоколы, наследование, blocks, categories. Kotlin-класс может наследовать NSObject и быть доступным из Swift/ObjC. ObjC interop значительно богаче и сложнее, но критичен для iOS-разработки.
-
----
-
-Что такое pinning в контексте FFI?
-?
-Pinning — фиксация объекта в памяти, запрет GC на перемещение. Нужен когда native-код держит указатель на managed-объект: если GC переместит объект, указатель станет dangling. В JNI: GetPrimitiveArrayCritical пинит массив. В .NET: fixed statement. В Kotlin/Native: объекты уже не перемещаются (нет compacting GC), поэтому pinning не нужен.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[bridges-bindings-overview]] | Автоматическая генерация bindings: SWIG, cinterop, SKIE |
-| Углубиться | [[abi-calling-conventions]] | Низкоуровневые детали: как бинарный код вызывает функции |
-| Смежная тема | [[memory-layout-marshalling]] | Как данные конвертируются между форматами при FFI-вызовах |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Before adapting a binding, answer four connected questions: what exactly crosses, who owns it, where can the call run, and how does failure return? For a retained callback, add the event that proves its last invocation has finished. If that event is absent from the API, a wrapper cannot safely invent it. Continue with [[memory-layout-marshalling]] to examine field layout, bounds and encoding, then [[bridges-bindings-overview]] to compare generated interfaces and adapter design.

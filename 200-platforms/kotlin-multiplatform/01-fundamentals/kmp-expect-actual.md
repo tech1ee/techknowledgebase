@@ -19,8 +19,8 @@ cs-foundations:
 status: published
 reading_time: 53
 difficulty: 3
+type: concept
 ---
-
 # expect/actual: мост между платформами
 
 > **TL;DR:** expect объявляет "контракт" в common коде, actual предоставляет реализацию для каждой платформы. Правила: одинаковое имя + один package + expect без реализации. Работает для functions, properties, objects, classes (Beta), enums, annotations. typealias маппит на существующие platform types. Best practice: предпочитать interfaces + DI когда возможно, expect/actual только для low-level platform access.

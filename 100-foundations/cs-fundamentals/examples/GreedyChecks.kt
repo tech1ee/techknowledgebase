@@ -1,0 +1,42 @@
+package greedystudy
+
+import java.math.BigInteger
+private fun b(x: Long)=BigInteger.valueOf(x)
+private fun interval(a: Long,z: Long)=Interval(b(a),b(z))
+fun main() {
+    val names=mutableListOf<String>()
+    fun verify(name: String,condition: Boolean) { check(condition) { name };names.add(name) }
+    fun rejects(action: () -> Unit): Boolean=try { action();false }catch(_: IllegalArgumentException) { true }
+    verify("negative activity times",activities(listOf(interval(-5,-3),interval(-3,-1)))==listOf(0,1))
+    verify("activity exchange witness",activities(listOf(interval(0,3),interval(0,1),interval(1,3)))==listOf(1,2))
+    verify("positive duration contract",rejects { activities(listOf(interval(0,0))) })
+    verify("empty activity input",activities(emptyList()).isEmpty())
+    verify("minimum removals objective",minimumRemovals(listOf(interval(0,3),interval(0,1),interval(1,3)))==1)
+    val source=mutableListOf(interval(2,3),interval(1,2));val before=source.toList()
+    verify("closed union touches",mergeClosed(source)==listOf(interval(1,3)))
+    verify("input ownership",source==before)
+    verify("closed point stabbing",stabClosed(listOf(interval(1,2),interval(2,3))).points==listOf(b(2)))
+    verify("stabbing certificate",stabClosed(listOf(interval(1,2),interval(3,4))).witnesses==listOf(0,1))
+    val pack=fractionalKnapsack(listOf(Item(b(10),b(60)),Item(b(20),b(100)),Item(b(30),b(120))),b(50))
+    verify("fractional optimum",pack.value==Rational.of(b(240)))
+    verify("fractional indexed allocation",pack.fractions==listOf(Rational.of(b(1)),Rational.of(b(1)),Rational.of(b(2),b(3))))
+    verify("fractional domain",rejects { Item(b(0),b(1)) })
+    verify("jump layer count",minimumJumps(listOf(2L,3L,1L,1L,4L).map(::b))==2)
+    verify("unreachable jump",minimumJumps(listOf(b(0),b(1)))==null)
+    verify("empty reachability",!canJump(emptyList()) && minimumJumps(emptyList())==null)
+    verify("singleton zero jumps",minimumJumps(listOf(b(0)))==0)
+    verify("overflow safe reach",minimumJumps(listOf(BigInteger.TEN.pow(100),b(0)))==1)
+    verify("nonnegative jump domain",rejects { canJump(listOf(b(-1))) })
+    verify("gas reset witness",gasStart(listOf(1L,2L,3L,4L,5L).map(::b),listOf(3L,4L,5L,1L,2L).map(::b))==3)
+    verify("gas impossibility",gasStart(listOf(b(1)),listOf(b(2)))==null)
+    verify("gas empty and size contract",gasStart(emptyList(),emptyList())==null && rejects { gasStart(listOf(b(1)),emptyList()) })
+    verify("code point partition",partitionLabels("😀a😀b")==listOf("😀a😀","b"))
+    verify("empty label partition",partitionLabels("").isEmpty())
+    verify("cooldown lower bound",cooldownLength(listOf("A","A","A","B","B","B"),b(2))==b(8))
+    verify("cooldown empty and exact",cooldownLength(emptyList(),b(2))==b(0) && cooldownLength(listOf("A","A"),BigInteger.TEN.pow(50))==BigInteger.TEN.pow(50)+b(2))
+    val code=huffman(mapOf("A" to b(5),"B" to b(9),"C" to b(12),"D" to b(13),"E" to b(16),"F" to b(45)))
+    verify("Huffman optimal merge cost",code.weightedBits==b(224) && code.mergeCost==b(224))
+    verify("Huffman prefix certificate",code.codes.all { (a,bits) -> code.codes.all { (z,other) -> a==z || !other.startsWith(bits) } })
+    verify("Huffman edge alphabets",huffman(emptyMap()).weightedBits==b(0) && huffman(mapOf("x" to b(7))).codes==mapOf("x" to "0") && rejects { huffman(mapOf("x" to b(0))) })
+    println("{\"named_Kotlin_conditions\":${names.size},\"names\":[${names.joinToString(",") { "\"$it\"" }}]}")
+}

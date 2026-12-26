@@ -27,8 +27,8 @@ cs-foundations:
 status: published
 reading_time: 39
 difficulty: 7
+type: concept
 ---
-
 # KMP Performance Optimization
 
 > **TL;DR:** Три области оптимизации: build time (K2 даёт до 94% ускорения, linkDebug* вместо build), binary size (embedBitcode=DISABLE, limit exposed interface, dead_strip), runtime (value classes, sequences, tailrec, platform-specific hot paths). Google Docs iOS на KMP показывает "on par or better" производительность vs native Swift. Профилируй перед оптимизацией.

@@ -1,7 +1,7 @@
 ---
 title: "{{A}} vs {{B}}"
-created: {{date}}
-modified: {{date}}
+created: "{{date}}"
+modified: "{{date}}"
 type: comparison
 status: draft
 confidence: medium

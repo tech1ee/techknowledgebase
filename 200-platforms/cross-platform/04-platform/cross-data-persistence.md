@@ -19,8 +19,8 @@ related:
   - "[[android-data-persistence]]"
   - "[[ios-data-persistence]]"
   - "[[mobile-databases-complete]]"
+modified: 2026-12-26
 ---
-
 # Data Persistence: iOS vs Android
 
 ## TL;DR

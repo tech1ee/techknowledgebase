@@ -1,403 +1,130 @@
 ---
-title: "Authentication & Authorization: навигационный хаб"
+title: "Authentication and Authorization: A Learning Map"
 created: 2025-11-24
-modified: 2026-02-11
+modified: 2026-10-28
 type: overview
 status: published
 confidence: high
+lang: en
 tags:
   - topic/security
   - type/overview
   - level/intermediate
 related:
-  - "[[auth-sessions-jwt-tokens]]"
-  - "[[auth-oauth2-oidc]]"
-  - "[[auth-authorization-models]]"
-  - "[[auth-passwordless-mfa]]"
-  - "[[auth-enterprise-sso]]"
-  - "[[auth-api-service-patterns]]"
-  - "[[web-security-owasp]]"
-  - "[[security-fundamentals]]"
-  - "[[api-design]]"
+  - "auth-sessions-jwt-tokens.md"
+  - "auth-oauth2-oidc.md"
+  - "auth-authorization-models.md"
+  - "auth-passwordless-mfa.md"
+  - "auth-enterprise-sso.md"
+  - "auth-api-service-patterns.md"
+  - "web-security-owasp.md"
+  - "security-fundamentals.md"
+  - "../architecture/api-design.md"
 prerequisites:
-  - "[[security-fundamentals]]"
-reading_time: 7
+  - "security-fundamentals.md"
+reading_time: 12
 difficulty: 4
 ---
 
-# Authentication & Authorization: навигационный хаб
+# Authentication and Authorization: A Learning Map
 
-> AuthN = "Кто ты?" AuthZ = "Что тебе можно?" Два разных вопроса, два разных слоя, часто два разных сервиса. Проверка AuthN без AuthZ = Broken Access Control (#1 OWASP).
+Alice signs in to a document service and changes the document ID in a request. The service verifies her session correctly, then returns Bob's private document. Authentication succeeded; object authorization failed. Adding a stronger login method would not repair that resource check.
 
-Это навигационный хаб по теме аутентификации и авторизации. Каждый аспект раскрыт в отдельном deep-dive файле.
+Authentication establishes evidence about a claimed identity, such as control of an authenticator associated with an account. It does not necessarily establish a person's legal name or prove that the current device is uncompromised. Authorization decides whether a principal may perform an action on a resource under the applicable policy and context. Public anonymous reads can also be authorized; a policy need not require every reader to sign in.
 
----
+Read [Security Fundamentals](security-fundamentals.md) for trust boundaries and least privilege, and [Api Design](../architecture/api-design.md) for how a request reaches a service. Then use this map to connect identity proof, session continuity, delegation, and object access. They interact, but each has a different job and a different failure case.
 
-## Теоретические основы
+## Follow one request through its trust boundaries
 
-### Формальные определения
+A login method might verify a password, a passkey assertion, or a trusted identity-provider response. The application maps that result to its own account. Later requests present a session credential or access token. The receiving service validates the artifact for its intended use, constructs a principal, loads the relevant resource and current policy data, then enforces a decision at the operation that reads or changes protected state.
 
-> **Аутентификация (Authentication, AuthN)** — процесс верификации заявленной идентичности сущности. Формально: функция `authenticate: Credentials → Identity | ⊥`, где `⊥` означает отказ.
-
-> **Авторизация (Authorization, AuthZ)** — процесс определения прав доступа аутентифицированной сущности к ресурсу. Формально: функция `authorize: (Identity, Resource, Action) → {permit, deny}`.
-
-Это разделение восходит к **Lampson** (1971), который формализовал **Access Control Matrix** — матрицу `M[s,o]`, где строки — субъекты (subjects), столбцы — объекты (objects), ячейки — множества разрешений.
-
-### Теоретические корни
-
-| Концепция | Автор | Год | Вклад |
-|-----------|-------|-----|-------|
-| **Access Control Matrix** | Lampson, B. | 1971 | Формальная модель: subjects × objects → permissions |
-| **Bell-LaPadula Model** | Bell & LaPadula | 1973 | Mandatory Access Control (MAC): "no read up, no write down" |
-| **RBAC** | Ferraiolo & Kuhn | 1992 | Role-Based Access Control: users → roles → permissions |
-| **ABAC** | NIST SP 800-162 | 2014 | Attribute-Based: политики на основе атрибутов субъекта, объекта, среды |
-| **PBAC/Policy-as-Code** | Zanzibar (Google) | 2019 | Relationship-based: `user:alice` is `viewer` of `doc:readme` |
-
-### Модели контроля доступа: формальная иерархия
-
-```
-DAC (Discretionary)     — владелец решает кто имеет доступ (Unix файлы)
- └── ACL               — список (subject, permission) для каждого объекта
- └── Capabilities      — токен, дающий право на конкретный объект
-
-MAC (Mandatory)         — система решает на основе уровней допуска
- └── Bell-LaPadula     — конфиденциальность: no read up, no write down
- └── Biba              — целостность: no read down, no write up
-
-RBAC                    — доступ через роли
- └── RBAC₀             — базовый: users → roles → permissions
- └── RBAC₁             — + иерархия ролей
- └── RBAC₂             — + constraints (separation of duties)
- └── RBAC₃             — RBAC₁ + RBAC₂
-
-ABAC                    — доступ через атрибуты и политики
- └── ReBAC             — доступ через отношения (Google Zanzibar)
+```mermaid
+flowchart LR
+    A[Authenticator or trusted identity-provider response] --> V[Validate proof and account binding]
+    V --> S[Establish session or delegated access]
+    S --> T[Validate subsequent request credential]
+    T --> P[Principal and trusted context]
+    P --> Z[Authorize action on this resource]
+    Z -->|Permit| D[Read or mutate protected state]
+    Z -->|Deny| R[Refuse without protected effect]
 ```
 
-### Принцип наименьших привилегий (Saltzer & Schroeder, 1975)
-
-> **Principle of Least Privilege:** каждый субъект должен обладать минимальным набором прав, необходимым для выполнения своей задачи.
-
-Saltzer & Schroeder (1975) сформулировали 8 принципов защиты, из которых 3 напрямую относятся к AuthN/AuthZ:
-1. **Least Privilege** — минимальные права
-2. **Complete Mediation** — проверять каждый доступ (не кэшировать решения)
-3. **Fail-Safe Defaults** — по умолчанию запрещено
-
-### Формальная модель токенов
-
-| Тип токена | Модель | Верификация | Свойство |
-|------------|--------|-------------|----------|
-| **Opaque (session)** | Reference token: `token → server_lookup → state` | Требует обращения к хранилищу | Отзываемость (revocable) |
-| **JWT** | Value token: `{header}.{payload}.{signature}` | Локальная проверка подписи | Самодостаточность (self-contained) |
-| **Macaroon** | Chained HMAC: каждый caveat добавляет ограничение | Цепочка HMAC-верификаций | Атtenuation (делегирование с ограничением) |
-
-> **Компромисс:** Opaque tokens отзываемы мгновенно, но требуют централизованного хранилища. JWT верифицируемы локально, но не отзываемы до истечения `exp`. Это фундаментальный trade-off между **consistency** и **availability** в контексте аутентификации.
-
----
-
-## Краткая история web-аутентификации
-
-```
-1961  CTSS (MIT)              — первые компьютерные пароли
-1976  Unix crypt()            — первое хеширование паролей
-1994  Cookies (Netscape)      — фундамент для sessions
-1996  HTTP Basic Auth         — пароль в каждом запросе (Base64, не шифрование!)
-2005  SAML 2.0               — enterprise SSO через XML assertions
-2007  OAuth 1.0              — делегирование с криптографической подписью
-2012  OAuth 2.0              — упрощение: bearer tokens по HTTPS
-2014  OpenID Connect         — identity layer поверх OAuth 2.0
-2015  JWT (RFC 7519)         — self-contained tokens
-2019  WebAuthn (W3C)         — public-key аутентификация в браузере
-2022  Passkeys announced     — Apple, Google, Microsoft
-2024  GNAP (RFC 9635)        — "OAuth с нуля", next-gen протокол
-2025  OAuth 2.1 (draft v14)  — консолидация best practices
-2025  NIST SP 800-63-4       — обновлённые стандарты digital identity
-```
-
----
-
-## AuthN vs AuthZ: ключевое различие
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│  AUTHENTICATION (AuthN)          AUTHORIZATION (AuthZ)         │
-│  ─────────────────────          ──────────────────────         │
-│                                                                 │
-│  "КТО ты?"                      "ЧТО тебе можно?"              │
-│                                                                 │
-│  • Sessions / JWT              • RBAC (роли)                   │
-│  • OAuth / OIDC                • ABAC (атрибуты)               │
-│  • Passkeys / WebAuthn         • ReBAC (отношения)             │
-│  • MFA / Biometrics            • Policy engines (OPA, Cedar)   │
-│                                                                 │
-│  Результат: Identity            Результат: Allow / Deny        │
-│  "Это точно Иван Петров"       "Петров может удалять посты"    │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Аналогия:** Паспортный контроль в аэропорту (AuthN) и посадочный талон (AuthZ). Паспорт подтверждает, что вы -- это вы. Талон определяет, в какой самолёт и на какое место вы можете сесть. Одно без другого бесполезно.
-
----
-
-## Навигация по deep-dive файлам
-
-| Файл | Что покрывает | Ключевые темы |
-|------|--------------|---------------|
-| [[auth-sessions-jwt-tokens]] | Механизмы идентификации | Sessions, JWT (JWS/JWE), opaque tokens, refresh patterns, token storage (browser + mobile) |
-| [[auth-oauth2-oidc]] | Делегированная авторизация | OAuth 2.0/2.1, OIDC, PKCE, Authorization Code Flow, DPoP, GNAP, social login |
-| [[auth-authorization-models]] | Модели контроля доступа | ACL, RBAC, ABAC, ReBAC (Zanzibar), PBAC, policy engines (OPA, Cedar, OpenFGA) |
-| [[auth-passwordless-mfa]] | Современная аутентификация | Passkeys/WebAuthn/FIDO2, MFA, TOTP, password hashing (Argon2, bcrypt), NIST SP 800-63-4 |
-| [[auth-enterprise-sso]] | Корпоративная аутентификация | SAML 2.0, Kerberos, LDAP, federation, IdP сравнение (Okta, Keycloak, Azure AD) |
-| [[auth-api-service-patterns]] | Аутентификация сервисов и API | API keys, mTLS, HMAC signatures, AWS Sig v4, Zero Trust, service mesh auth |
-
----
-
-## Дерево решений: какой метод аутентификации выбрать
-
-```
-Какой механизм аутентификации?
-
-                    Тип приложения?
-                    │
-         ┌──────────┼──────────────────┐
-         ▼          ▼                  ▼
-     Web-app    Mobile app       Service/API
-         │          │                  │
-         ▼          ▼                  ▼
-    Server-side? Есть backend?   Machine-to-machine?
-    │         │    │        │         │         │
-   Да        Нет  Да      Нет       Да        Нет
-    │         │    │        │         │         │
-    ▼         ▼    ▼        ▼         ▼         ▼
- Sessions  OAuth  OAuth   OAuth   mTLS /      OAuth
- + Cookie  +PKCE  +PKCE   +PKCE   Client     Bearer
-                                   Creds      Tokens
-
-Нужна интеграция с Google/Apple?
-  → OAuth 2.0 + OIDC (social login)
+The principal's identifier must retain its namespace. In a federation, the same `sub` string from two issuers can identify different accounts; use the validated issuer/subject pair or a safely provisioned internal identity. Tenant membership, account suspension, and role assignment come from an authoritative source. A JSON field saying `"role":"admin"` does not become trusted because it arrived beside a valid session cookie.
 
-Корпоративная среда, 50+ сервисов?
-  → SAML 2.0 или OIDC SSO
+The resource has a namespace too. Checking “may edit documents” does not establish “may edit this document in this tenant.” A gateway check can provide one boundary, while the service that owns the document still enforces object and action scope. See [Auth Authorization Models](auth-authorization-models.md) for tested examples of cross-tenant denial and a database mutation that includes the current permission condition.
 
-Высокие требования к безопасности?
-  → Passkeys (WebAuthn) + MFA
+## Keep four design axes separate
 
-API для разработчиков?
-  → API keys + OAuth 2.0 Bearer tokens
-```
+Many comparisons put sessions, JWT, OAuth, and passkeys in one table as if they were substitutes. They answer different questions.
 
----
+| Axis | Examples | What the choice determines |
+|---|---|---|
+| Identity proof | Password, WebAuthn/passkey, trusted OIDC sign-in | How an account claim is authenticated |
+| Continuity or delegation protocol | Application session, OAuth authorization grant | How later access is established and renewed |
+| Credential representation | Opaque reference, signed JWT, encrypted JWT | What a recipient must validate or look up |
+| Transport and storage | Cookie, Authorization header, platform-protected storage | How the artifact travels and which exposure paths apply |
 
-## Сравнение подходов
+A session identifier is often an opaque token carried in a cookie. An opaque access token can travel in an Authorization header. A JWT can also travel in a cookie. Cookie attachment and browser JavaScript access therefore determine CSRF and theft behavior more directly than the token's text format. [Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md) develops these combinations with actual browser and token-library exercises.
 
-| Критерий | Sessions | JWT | OAuth 2.0 | Passkeys | SAML |
-|----------|----------|-----|-----------|----------|------|
-| **Сценарий** | Веб-приложения | API, микросервисы | Делегирование доступа | Замена паролей | Enterprise SSO |
-| **Statefulness** | Stateful (сервер) | Stateless (клиент) | Зависит от токена | Stateless (crypto) | Stateful (assertion) |
-| **Мгновенный отзыв** | Да (удалить сессию) | Нет (до истечения) | Через revocation endpoint | Нет (delete credential) | Да (через IdP) |
-| **Масштабируемость** | Redis Cluster | Любой сервер | Authorization Server | Любой сервер | IdP bottleneck |
-| **Мобильные клиенты** | Неудобно | Удобно (header) | Стандарт (PKCE) | Нативная поддержка | Плохо (XML) |
-| **Phishing resistance** | Нет | Нет | Нет | Да (origin binding) | Нет |
-| **Подробнее** | [[auth-sessions-jwt-tokens]] | [[auth-sessions-jwt-tokens]] | [[auth-oauth2-oidc]] | [[auth-passwordless-mfa]] | [[auth-enterprise-sso]] |
+OAuth defines delegated access, while OpenID Connect defines an identity layer over OAuth. An OIDC ID token is intended for the client under its validation rules; it is not automatically an API access token. OAuth access tokens need not use JWT. A passkey can authenticate a user before the application creates an ordinary session. None of these mechanisms independently grants access to every resource in the application.
 
----
+## A route from first principles to system design
 
-## Мобильная аутентификация
+| Stage | Read | What you should be able to explain afterward |
+|---|---|---|
+| Request continuity | [Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md) | Session state, cookie boundaries, signed/encrypted artifacts, validation, renewal, logout, and freshness |
+| Resource access | [Auth Authorization Models](auth-authorization-models.md) | Tenant-scoped roles, attributes, sharing relationships, explicit policy combination, and enforcement |
+| Account authenticators | [Auth Passwordless Mfa](auth-passwordless-mfa.md) | Password verification, MFA, passkeys, enrollment, and recovery risks |
+| Delegation and sign-in federation | [Auth Oauth2 Oidc](auth-oauth2-oidc.md) | Authorization Code with PKCE, redirect/callback binding, client versus API tokens, and proof of possession |
+| Organization federation | [Auth Enterprise Sso](auth-enterprise-sso.md) | Identity-provider integration, SAML/OIDC lifecycle, provisioning, and separate application sessions |
+| Service identity | [Auth Api Service Patterns](auth-api-service-patterns.md) | API credentials, mTLS, workload identity, signatures, and constrained service authority |
 
-Мобильные платформы имеют свои особенности хранения токенов и биометрической аутентификации:
-
-**iOS:** Keychain Services (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`), Face ID / Touch ID через Secure Enclave, App Attest для верификации приложения.
+This order is not a claim that stronger systems require successively newer models. A small server-rendered application can use a well-managed session and explicit resource checks. A collaborative application may benefit from relationship-based sharing early. A service integrating enterprise identity needs federation regardless of its user count. Select the route by the operation and threat model, rather than a number of services or a seniority label.
 
-**Android:** Android Keystore (аппаратный StrongBox на Android 9+), BiometricPrompt (Class 3 hardware-backed), Play Integrity для верификации устройства.
+For a browser application with a backend, start with the backend's session and CSRF boundary before deciding whether browser JavaScript needs provider tokens at all. For a native client, study the authorization redirect and credential-storage lifecycle alongside the backend's validation. For machine access, distinguish authenticating the workload from the workload's permitted actions and any user authority it carries. For collaboration, model sharing and revocation before adding an organization-wide “admin” shortcut.
 
-Подробнее о платформенных механизмах: [[android-permissions-security]], [[ios-permissions-security]]. Об App Attestation и Play Integrity: [[auth-api-service-patterns]].
+## Models describe policy, not a ladder of maturity
 
----
+An access matrix relates subjects, objects, and permissions. An ACL commonly stores permissions with an object; capabilities carry protected authority to an object or operation. DAC and MAC concern who controls or constrains policy changes, while RBAC organizes permissions through roles. Attribute-based policies evaluate subject, resource, action, and environment facts; relationship-based policies express defined connections such as membership, ownership, and sharing.
 
-## Рекомендуемый порядок чтения
+These categories overlap, so a tenant-scoped editor role can combine with a document-sharing relationship and a suspension condition. ReBAC is not simply a subclass of ABAC that every product must adopt, and a capability is more than an ordinary editable list of permissions. [Auth Authorization Models](auth-authorization-models.md) explains the mechanisms and their counterexamples instead of ranking them by unsupported speed or scalability scores.
 
-### По уровню
+The historical foundations remain useful when read for their scope. Lampson's protection work provides the matrix vocabulary. Ferraiolo and Kuhn's RBAC work and the later RBAC family describe role assignment, activation, hierarchy, and constraints. [NIST SP 800-162](https://csrc.nist.gov/pubs/sp/800/162/upd2/final) gives an ABAC definition and considerations. The 2019 [Zanzibar paper](https://www.usenix.org/conference/atc19/presentation/pang) describes a particular global relationship-authorization system and consistency design; it did not invent all relationship-based access control.
 
-```
-НАЧИНАЮЩИЙ
-──────────────────────────────────
-1. authentication-authorization     ← вы здесь
-2. auth-sessions-jwt-tokens         → механизмы, trade-offs
-3. auth-passwordless-mfa            → пароли, MFA, passkeys
+Saltzer and Schroeder's [protection principles](https://web.mit.edu/Saltzer/www/publications/protection/Basic.html) connect these choices. Least privilege limits authority to the task. Fail-safe defaults require a positive reason to permit. Complete mediation requires protected accesses to be checked under the applicable authority; it does not mean every cache is forbidden. A cache needs a key, freshness, invalidation, and revocation contract that preserves the intended check.
 
-MIDDLE
-──────────────────────────────────
-4. auth-oauth2-oidc                 → OAuth, OIDC, social login
-5. auth-authorization-models        → RBAC, ABAC, ReBAC
+## Revocation is an end-to-end freshness question
 
-SENIOR / ARCHITECT
-──────────────────────────────────
-6. auth-enterprise-sso              → SAML, Kerberos, SSO
-7. auth-api-service-patterns        → API auth, mTLS, Zero Trust
-```
+Deleting an authoritative session record prevents later lookups from accepting it, but a replica, cached decision, already admitted operation, or long-lived connection can retain older authority. A locally verified JWT can remain acceptable until expiration unless the recipient also checks current state. A deny-list, account epoch, introspection, or session binding can add such a check, at the cost of state and its availability/freshness rules.
 
-### По задаче
+The useful question is therefore: after a revocation is acknowledged, which protected operations can still succeed, for how long, and under what assumptions? State that separately for an application session, a refresh-token family, an access token, and a policy cache. Revoking refresh credentials does not automatically retract an already issued access token. A sender-constrained token limits use by a thief lacking the bound key; it does not revoke the credential merely by being sender-constrained.
 
-| Задача | Маршрут |
-|--------|---------|
-| Реализовать login для веб-приложения | auth-sessions-jwt-tokens → auth-passwordless-mfa |
-| Добавить "Login with Google" | auth-oauth2-oidc (Authorization Code + PKCE) |
-| Настроить RBAC для SaaS | auth-authorization-models (RBAC → ABAC по мере роста) |
-| Интегрировать SSO для enterprise-клиентов | auth-enterprise-sso (SAML 2.0) → auth-oauth2-oidc (OIDC альтернатива) |
-| Защитить API для мобильного приложения | auth-api-service-patterns → auth-sessions-jwt-tokens (JWT + refresh) |
-| Перейти на passwordless | auth-passwordless-mfa (passkeys, WebAuthn) |
+Separate account recovery from routine renewal. A stolen session may require reauthentication and session invalidation. A lost passkey may require another enrolled authenticator or a recovery procedure. A compromised signing key affects every token accepted under it. These events need different containment and audit paths; one “logout” button cannot be assumed to solve them all.
 
----
+## Browser and mobile claims need their own evidence
 
-## Ключевые концепции
+`HttpOnly` prevents ordinary page JavaScript from reading that cookie value. It does not stop same-origin script from making authenticated requests or reading page data. SameSite concerns **sites**, not identical origins; a different port or sibling host can matter differently to cookie attachment, origin checks, and CORS. The browser exercise in [Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md) demonstrates those distinctions.
 
-| Концепция | Суть | Подробнее |
-|-----------|------|-----------|
-| **JWT** | Self-contained подписанный токен | [[auth-sessions-jwt-tokens]] |
-| **OAuth 2.0** | Делегирование доступа без передачи пароля | [[auth-oauth2-oidc]] |
-| **OIDC** | Identity layer поверх OAuth 2.0 | [[auth-oauth2-oidc]] |
-| **PKCE** | Защита Authorization Code от перехвата | [[auth-oauth2-oidc]] |
-| **RBAC / ABAC** | Роли vs атрибуты для контроля доступа | [[auth-authorization-models]] |
-| **ReBAC (Zanzibar)** | Авторизация через граф отношений | [[auth-authorization-models]] |
-| **Passkeys** | WebAuthn + cloud sync = замена паролей | [[auth-passwordless-mfa]] |
-| **Argon2id** | Рекомендованный NIST алгоритм хеширования паролей | [[auth-passwordless-mfa]] |
-| **SAML 2.0** | XML-based enterprise SSO протокол | [[auth-enterprise-sso]] |
-| **mTLS** | Взаимная аутентификация через сертификаты | [[auth-api-service-patterns]] |
-| **Zero Trust** | "Never trust, always verify" | [[auth-api-service-patterns]] |
-| **DPoP** | Proof of Possession для bearer tokens | [[auth-oauth2-oidc]] |
+On native platforms, Android Keystore protects cryptographic keys and can restrict their use; it is not a container for arbitrary bearer-token strings. Hardware backing and StrongBox availability depend on the device and key configuration. A protected key may still be usable by a compromised application under its permissions. Apple's Keychain protects credential items with defined accessibility and synchronization classes; describing every token as simply “inside the Secure Enclave” hides that architecture.
 
----
+Choose storage to fit foreground/background access, backup and restore, device migration, user authentication, and recovery requirements. [Android's Keystore documentation](https://developer.android.com/privacy-and-security/keystore) and [Apple's Keychain protection guide](https://support.apple.com/guide/security/keychain-data-protection-secb0694df1a/web) establish those boundaries. The old unconditional recommendation for `EncryptedSharedPreferences` is also dated: its [current reference](https://developer.android.com/reference/androidx/security/crypto/EncryptedSharedPreferences) marks it deprecated in security-crypto 1.1.0. That deprecation does not make plaintext bearer storage appropriate.
 
-## Чеклист безопасности
+Biometric unlocking on a device and remote account authentication are separate steps. A biometric gate can authorize use of a key, while a server verifies a fresh bound proof. App or device attestation is another signal, not a substitute for user authentication or resource authorization. Passkey phishing resistance comes from the protocol's relying-party and origin binding under correct validation; it does not make session theft or recovery abuse impossible.
 
-```
-Authentication:
-□ Пароли хешируются Argon2id или bcrypt (cost ≥ 12)
-□ MFA для критичных операций (passkeys предпочтительно)
-□ Rate limiting на login/register/reset endpoints
-□ Нет секретов в коде или логах
+## Use current standards at the boundary they define
 
-Token Management:
-□ Access token: короткий срок (5-15 мин)
-□ Refresh token: httpOnly cookie, rotation
-□ JWT: проверка signature + exp + aud + iss
-□ HTTPS everywhere (no exceptions)
+[NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) addresses authentication and authenticator management, including assurance and phishing resistance. Password-storage implementation guidance and a protocol's token-validation rules are separate sources. Do not attribute a particular password-hashing recommendation to NIST without checking that actual requirement.
 
-Authorization:
-□ Проверка прав на КАЖДОМ endpoint (не только на клиенте)
-□ Principle of Least Privilege
-□ Periodic access review
+[OAuth Security BCP, RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html), supplies current OAuth security guidance. The [OAuth 2.1 work](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/) was still draft `draft-ietf-oauth-v2-1-16` when checked on October 28, 2026. Treat draft status and deployed provider capabilities as dated facts. [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html) supplies the identity-token rules, while [JWT BCP, RFC 8725](https://www.rfc-editor.org/rfc/rfc8725.html), addresses validation hazards across JWT uses.
 
-OAuth:
-□ PKCE для всех клиентов (обязателен в OAuth 2.1)
-□ State параметр: cryptographically random, проверяется
-□ Exact redirect_uri match
-```
+For longer explanations, Justin Richer and Antonio Sanso's [*OAuth 2 in Action*](https://www.manning.com/books/oauth-2-in-action) develops protocol roles and flows; pair it with the later security BCP. Neil Madden's [*API Security in Action*](https://www.manning.com/books/api-security-in-action) connects credentials, authorization, and API design. Neither book establishes the latest SDK or draft version. Use primary specifications and the actual implementation's documentation for those details.
 
----
+## Check your understanding
 
-## Связанные области
+1. A valid token contains `scope=documents:read`. Which checks still stand between it and a private document? Include token purpose, tenant, object, current membership, and the resource's sharing rules.
+2. A signed token is copied from a browser variable. Explain why its signature prevents alteration but does not prevent a bearer thief from using the original.
+3. An employee's role is removed. Trace the remaining authority through a session cache, access token, policy cache, and an operation already in progress. State a revocation objective for each.
+4. A product uses passkeys and then stores a session credential in an insecure location. Explain which threat the passkey addressed and which threat remains.
+5. Compare account role, document ownership, and approval history. Explain why knowing the current role alone cannot prove that a person did not create the payment they are approving.
 
-- [[web-security-owasp]] -- Broken Access Control (#1 OWASP), Authentication Failures (#7)
-- [[security-fundamentals]] -- CIA Triad, Defense in Depth, Principle of Least Privilege
-- [[security-cryptography-fundamentals]] -- алгоритмы подписи (HMAC, RSA, ECDSA) для JWT и WebAuthn
-- [[security-https-tls]] -- TLS -- prerequisite для всех auth-протоколов
-- [[security-api-protection]] -- rate limiting, input validation для auth endpoints
-- [[api-design]] -- OAuth в контексте API design, security секция
-- [[microservices-vs-monolith]] -- auth patterns в distributed systems
-
----
-
-## Источники
-
-### Теоретические основы
-- Lampson, B. (1971). "Protection" — 5th Princeton Symposium on Information Sciences; Access Control Matrix
-- Bell, D.E. & LaPadula, L. (1973). "Secure Computer Systems: Mathematical Foundations" — MITRE; MAC model
-- Saltzer, J.H. & Schroeder, M.D. (1975). "The Protection of Information in Computer Systems" — Proceedings of the IEEE; 8 принципов защиты
-- Ferraiolo, D. & Kuhn, R. (1992). "Role-Based Access Controls" — 15th NIST-NSA Conference; RBAC формализация
-- Zanzibar (Google, 2019). "Zanzibar: Google's Consistent, Global Authorization System" — USENIX ATC; ReBAC
-
-### Практические руководства
-- Richer, J. & Sanso, A. (2017). *OAuth 2 in Action* (Manning) — практическое руководство по OAuth 2.0
-- Madden, N. (2020). *API Security in Action* (Manning) — безопасность API от аутентификации до Zero Trust
-- OWASP Authentication Cheat Sheet — проверенные рекомендации
-- NIST SP 800-63-4 (2025) — стандарт digital identity и authentication
-- RFC 6749 (OAuth 2.0), RFC 7519 (JWT), RFC 7636 (PKCE) — ключевые спецификации
-
----
-
-## Статистика раздела
-
-| Метрика | Значение |
-|---------|----------|
-| Всего файлов | 7 (1 hub + 6 deep-dives) |
-| Общий объём | ~38,000 слов |
-| Последнее обновление | 2026-02-11 |
-
----
-
-*Создано: 2025-11-24 | Переписано: 2026-02-11*
-
----
-
-## Проверь себя
-
-> [!question]- Почему OAuth 2.0 сам по себе НЕ является протоколом аутентификации, и что потребовалось добавить поверх него?
-> OAuth 2.0 — это фреймворк делегированной **авторизации**: он выдаёт access token для доступа к ресурсам, но не определяет, кто именно пользователь. Чтобы получить identity, поверх OAuth добавили OpenID Connect (OIDC), который вводит ID Token (JWT с claims о пользователе) и стандартный `/userinfo` endpoint. Без OIDC приложение, использующее "Login with Google" через голый OAuth, уязвимо к token substitution и не имеет стандартного способа получить профиль пользователя.
-
-> [!question]- У вас SaaS-продукт с 5 ролями. Через год приходит enterprise-клиент и требует: "менеджер отдела продаж видит только сделки своего отдела". Какую модель авторизации вы выберете и почему текущая может не справиться?
-> Классический RBAC оперирует ролями глобально ("менеджер может видеть сделки"), но не учитывает **контекст** — отдел, регион, владельца ресурса. Для требования "только сделки своего отдела" нужно перейти к ABAC (атрибуты пользователя + ресурса: `user.department == deal.department`) или ReBAC (граф отношений: пользователь → отдел → сделки). RBAC пришлось бы расширять ролями вида "менеджер-продажи-отдел-1", что приводит к role explosion.
-
-> [!question]- Мобильное приложение хранит JWT access token. Сравните хранение в Android Keystore (аппаратный StrongBox) и в SharedPreferences — какие атаки предотвращает каждый подход и как это связано с моделью угроз OWASP Mobile?
-> SharedPreferences хранит данные в XML-файле, доступном на рутированном устройстве или через backup. Android Keystore с аппаратным StrongBox хранит ключи в выделенном security-чипе — токен нельзя извлечь даже с root-доступом. По OWASP Mobile Top 10 это защита от M9 (Insecure Data Storage). Однако Keystore защищает хранение, но не спасает от перехвата токена в сети (нужен HTTPS + certificate pinning) и не заменяет short-lived access tokens + refresh rotation.
-
-> [!question]- Компания переходит с сессий на JWT для микросервисной архитектуры. Какую ключевую возможность они теряют "из коробки" и как её можно компенсировать?
-> Теряется **мгновенный отзыв** (instant revocation). При сессиях достаточно удалить запись из Redis — и доступ закрыт. JWT валиден до истечения `exp`, поэтому скомпрометированный токен продолжает работать. Компенсация: короткий TTL access token (5-15 мин) + refresh token rotation, либо blocklist на gateway (проверка `jti` в Redis), либо DPoP (Demonstration of Proof-of-Possession), привязывающий токен к конкретному клиенту.
-
----
-
-## Ключевые карточки
-
-AuthN vs AuthZ — в чём разница?
-?
-AuthN (аутентификация) отвечает на вопрос "Кто ты?" и устанавливает identity. AuthZ (авторизация) отвечает на вопрос "Что тебе можно?" и определяет права доступа. Это два разных слоя: проверка AuthN без AuthZ — это Broken Access Control (#1 OWASP).
-
-Когда использовать sessions, а когда JWT?
-?
-Sessions (stateful) — для веб-приложений с одним бэкендом, где нужен мгновенный отзыв. JWT (stateless) — для микросервисов и API, где важна масштабируемость без централизованного хранилища сессий. JWT нельзя мгновенно отозвать без дополнительной инфраструктуры.
-
-Что такое PKCE и зачем он нужен в OAuth 2.1?
-?
-PKCE (Proof Key for Code Exchange) защищает Authorization Code Flow от перехвата кода. Клиент генерирует `code_verifier`, отправляет его хеш (`code_challenge`) при запросе кода, а затем предъявляет оригинал при обмене кода на токен. В OAuth 2.1 PKCE обязателен для всех клиентов.
-
-Чем RBAC, ABAC и ReBAC отличаются по масштабируемости?
-?
-RBAC прост, но при росте требований ведёт к role explosion. ABAC масштабируется через атрибуты (user.department, resource.owner) и политики, но сложнее аудит. ReBAC (модель Zanzibar/Google) масштабируется через граф отношений и решает задачи вроде "доступ к документу, потому что ты в команде владельца".
-
-Почему Passkeys считаются phishing-resistant?
-?
-Passkeys используют WebAuthn с origin binding: криптографический challenge привязан к домену сайта. Фишинговый сайт с другим доменом не сможет запросить валидную подпись от аутентификатора. Это единственный из массовых подходов с встроенной защитой от фишинга.
-
-Что такое Zero Trust и как он меняет подход к аутентификации сервисов?
-?
-Zero Trust — принцип "never trust, always verify": каждый запрос аутентифицируется и авторизуется, даже внутри периметра сети. Вместо доверия к IP/VPN используются mTLS между сервисами, проверка identity на каждом хопе и минимальные привилегии на каждом уровне.
-
-Зачем нужен DPoP и какую проблему bearer tokens он решает?
-?
-Bearer token может быть использован любым, кто его получил (token theft). DPoP (Demonstration of Proof-of-Possession) привязывает токен к конкретной паре ключей клиента — при каждом запросе клиент доказывает владение приватным ключом. Это снижает ущерб от утечки токена.
-
----
-
-## Куда дальше
-
-| Направление | Файл | Зачем |
-|-------------|------|-------|
-| Механизмы токенов | [[auth-sessions-jwt-tokens]] | Разобраться в sessions vs JWT, хранение токенов, refresh patterns |
-| OAuth и социальный логин | [[auth-oauth2-oidc]] | Понять Authorization Code + PKCE, OIDC, DPoP, social login |
-| Модели авторизации | [[auth-authorization-models]] | Выбрать между RBAC, ABAC и ReBAC для своего проекта |
-| Passwordless и MFA | [[auth-passwordless-mfa]] | Внедрить Passkeys/WebAuthn, настроить MFA, выбрать хеширование паролей |
-| Корпоративный SSO | [[auth-enterprise-sso]] | Интегрировать SAML 2.0, Kerberos, сравнить IdP-решения |
-| Защита API и сервисов | [[auth-api-service-patterns]] | Настроить mTLS, API keys, Zero Trust для микросервисов |
-| OWASP и веб-безопасность | [[web-security-owasp]] | Связать auth с Broken Access Control (#1) и Authentication Failures (#7) |
+This map and all six linked identity deep dives—[Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md), [Auth Authorization Models](auth-authorization-models.md), [Auth Oauth2 Oidc](auth-oauth2-oidc.md), [Auth Api Service Patterns](auth-api-service-patterns.md), [Auth Passwordless Mfa](auth-passwordless-mfa.md), and [Auth Enterprise Sso](auth-enterprise-sso.md)—were substantively reviewed on October 28, 2026. Their examples distinguish model, library, browser, and protocol evidence; follow the individual verification boundaries and dated primary sources.

@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="646" viewBox="0 0 1140 646">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#16202A"/>
+</marker>
+<marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#3F4E5C"/>
+</marker>
+<marker id="arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B91C1C"/>
+</marker>
+<marker id="arrow-obs" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B45309"/>
+</marker>
+<marker id="arrow-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#047857"/>
+</marker>
+<marker id="arrow-ctx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#1D4ED8"/>
+</marker>
+</defs>
+<rect width="1140" height="646" rx="12" fill="#FCFBF8" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="32" y="40" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#16202A">Anatomy of a ChatGPT Request: Illustrative Contract-Level Architecture</text>
+<text x="32" y="62" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" fill="#3F4E5C">From user message to context assembly, model routing, tool dispatcher, and streamed SSE tokens.</text>
+<rect x="52" y="92" width="198" height="122" rx="10" fill="#FFF4ED" stroke="#C2410C" stroke-width="1.8"/>
+<text x="66" y="116" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">1. Client Surface</text>
+<text x="66.0" y="137.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Web / Desktop / Mobile</text>
+<text x="66.0" y="155.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Chat, Projects, Canvas</text>
+<text x="66.0" y="173.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Voice / Image uploads</text>
+<text x="66.0" y="191.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Renders live SSE stream</text>
+<rect x="280" y="92" width="228" height="122" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+<text x="294" y="116" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">2. Edge &amp; Session Plane</text>
+<text x="294.0" y="137.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Auth, plan &amp; rate limits</text>
+<text x="294.0" y="155.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Loads conversation tree</text>
+<text x="294.0" y="173.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Selects Project scope</text>
+<text x="294.0" y="191.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Enforces privacy settings</text>
+<rect x="538" y="92" width="276" height="122" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+<text x="552" y="116" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">3. Context Assembler</text>
+<text x="552.0" y="137.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Static prefix (KV-cacheable):</text>
+<text x="563.0" y="155.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">System + tool definitions</text>
+<text x="552.0" y="173.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Dynamic suffix:</text>
+<text x="563.0" y="191.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Memory + Project files + history</text>
+<rect x="844" y="92" width="260" height="122" rx="10" fill="#EEF2FF" stroke="#3730A3" stroke-width="1.8"/>
+<text x="858" y="116" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">4. Router &amp; Reasoning LLM</text>
+<text x="858.0" y="137.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Routes tier / reasoning effort</text>
+<text x="858.0" y="155.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Prefill + autoregressive decode</text>
+<text x="858.0" y="173.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Emits either text tokens OR</text>
+<text x="858.0" y="191.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">structured tool call proposals</text>
+<line x1="250" y1="153" x2="280" y2="153" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="508" y1="153" x2="538" y2="153" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="814" y1="153" x2="844" y2="153" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<rect x="52" y="256" width="1052" height="202" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.6" stroke-dasharray="6,4"/>
+<text x="68" y="280" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">5. Application Tool Dispatcher &amp; Agentic Modes (triggered by model tool calls or user mode selection)</text>
+<rect x="70" y="298" width="236" height="140" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+<text x="84" y="322" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">Web Search &amp; Fetch</text>
+<text x="84.0" y="343.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Queries live search index</text>
+<text x="84.0" y="361.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Fetches pages / PDFs</text>
+<text x="84.0" y="379.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Returns cited snippets</text>
+<text x="84.0" y="397.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Untrusted external text!</text>
+<rect x="328" y="298" width="240" height="140" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+<text x="342" y="322" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">Code Interpreter VM</text>
+<text x="342.0" y="343.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Sandboxed Linux container</text>
+<text x="342.0" y="361.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Mounts uploaded CSV/files</text>
+<text x="342.0" y="379.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Runs Python, inspects errors</text>
+<text x="342.0" y="397.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Restricted/proxied network</text>
+<rect x="590" y="298" width="236" height="140" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+<text x="604" y="322" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">File Search &amp; MCP</text>
+<text x="604.0" y="343.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Searches Project uploads</text>
+<text x="604.0" y="361.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Queries connected MCP</text>
+<text x="604.0" y="379.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Enforces user permissions</text>
+<text x="604.0" y="397.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Returns chunk excerpts</text>
+<rect x="848" y="298" width="238" height="140" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+<text x="862" y="322" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">Deep Research Mode</text>
+<text x="862.0" y="343.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">User-selected multi-step mode</text>
+<text x="862.0" y="361.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Decomposes sub-questions</text>
+<text x="862.0" y="379.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Combines Web + Python VM</text>
+<text x="862.0" y="397.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Synthesizes cited report</text>
+<path d="M 974 214 L 974 238 L 740 238 L 740 256" fill="none" stroke="#6D28D9" stroke-width="1.9" marker-end="url(#arrow)"/>
+<path d="M 640 256 L 640 232 L 676 232 L 676 214" fill="none" stroke="#047857" stroke-width="1.9" marker-end="url(#arrow-ok)"/>
+<text x="752" y="234" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#6D28D9">tool call proposal → dispatcher</text>
+<text x="410" y="229" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#047857">tool observation fed back into context</text>
+<rect x="52" y="486" width="634" height="132" rx="10" fill="#FFF4ED" stroke="#C2410C" stroke-width="1.8"/>
+<text x="66" y="510" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">6. Safety Checks, Citation Binding &amp; SSE Stream</text>
+<text x="66.0" y="531.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Output classifiers &amp; policy filters inspect generated content</text>
+<text x="66.0" y="549.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Citations bind inline links to fetched sources; Canvas applies side-by-side diffs</text>
+<text x="66.0" y="567.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Incremental text/events stream back to the client over Server-Sent Events (SSE)</text>
+<text x="66.0" y="585.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Closed-product internals are proprietary; this models the public contract.</text>
+<rect x="706" y="486" width="398" height="132" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="720" y="510" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">How to Read This Diagram</text>
+<text x="720.0" y="531.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Top row = single fast chat turn (left → right)</text>
+<text x="720.0" y="549.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Dashed middle box = optional multi-turn tool loop</text>
+<text x="720.0" y="567.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• The LLM never runs Python or browses directly;</text>
+<text x="731.0" y="585.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">platform services execute tools and return text.</text>
+<path d="M 1086 214 L 1086 244 L 1120 244 L 1120 472 L 660 472 L 660 486" fill="none" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<path d="M 52 550 L 24 550 L 24 153 L 52 153" fill="none" stroke="#C2410C" stroke-width="1.9" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+<text x="17" y="352" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#C2410C" transform="rotate(-90 17 352)">SSE token stream back to client</text>
+</svg>

@@ -23,8 +23,8 @@ related:
   - "[[kotlin-functional]]"
   - "[[kotlin-best-practices]]"
 status: published
+type: concept
 ---
-
 # Kotlin Type System: Generics и Variance
 
 > **TL;DR:** Kotlin решает type erasure через `reified` типы в inline функциях. Variance определяет подстановку: `out T` (covariance) — читаем, `List<Dog>` → `List<Animal>`. `in T` (contravariance) — пишем, `Comparator<Animal>` → `Comparator<Dog>`. Contracts (`@OptIn(ExperimentalContracts::class)`) информируют компилятор о гарантиях для smart casts.

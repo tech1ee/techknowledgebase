@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, vpe]
 teaches:
   - spotify model
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 6
 difficulty: 6
 ---
-
 # Структуры команд
 
 > **TL;DR:** Нет универсальной structure. Spotify model часто misunderstood (сами Spotify от него отошли). Team Topologies: stream-aligned, platform, enabling, complicated-subsystem. Главное: minimize cognitive load, clear ownership, fast flow.

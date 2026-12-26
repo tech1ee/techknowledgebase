@@ -19,8 +19,8 @@ related:
   - "[[cross-interop]]"
   - "[[jvm-jni-deep-dive]]"
   - "[[kotlin-type-system]]"
+type: concept
 ---
-
 # Kotlin-Java Interop: бесшовная интеграция
 
 > **TL;DR:** Kotlin на 100% совместим с Java — вызывай любую Java библиотеку напрямую. Java getters/setters автоматически становятся properties. Для обратного направления используй аннотации: `@JvmStatic` для static методов, `@JvmOverloads` для default параметров, `@JvmField` для прямого доступа к полям. Главная опасность — platform types (`String!`): всегда явно указывай nullability для Java API.

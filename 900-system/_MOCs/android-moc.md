@@ -148,8 +148,8 @@ tags:
 - [[android-threading]] — Main Thread, Kotlin Coroutines, Dispatchers
 - [[android-handler-looper]] — Handler, Looper, MessageQueue: фундамент async в Android
 - [[android-async-evolution]] — эволюция async: от Thread/Handler до Coroutines (2008-2025)
-- [[android-asynctask-deprecated]] — AsyncTask: история, проблемы и уроки
-- [[android-executors]] — Executors и ThreadPoolExecutor в Android
+- [[android-asynctask-deprecated]] — AsyncTask history, failure modes, and migration
+- [[android-executors]] — Java executors, bounded queues, rejection, and ownership on Android
 - [[android-coroutines-guide]] — практический гайд по корутинам: scopes, dispatchers, patterns
 - [[android-flow-guide]] — Flow на каждом слое Android-архитектуры: data → domain → UI
 - [[android-rxjava]] — RxJava и RxAndroid: реактивный подход

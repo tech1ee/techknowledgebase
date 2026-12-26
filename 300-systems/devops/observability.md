@@ -1,11 +1,11 @@
 ---
-title: "Observability: видеть, что происходит в системе"
+title: "Observability: From Telemetry to Explanations and Service Objectives"
 created: 2025-11-24
-modified: 2026-02-13
+modified: 2026-10-29
+technical_review: 2026-10-29
+lang: en
 type: concept
 status: published
-confidence: high
-sources_verified: true
 tags:
   - topic/devops
   - devops/monitoring
@@ -14,599 +14,146 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[microservices-vs-monolith]]"
-  - "[[kubernetes-basics]]"
-  - "[[ci-cd-pipelines]]"
-  - "[[network-cloud-modern]]"
+  - "../architecture/microservices-vs-monolith.md"
+  - "kubernetes-basics.md"
+  - "ci-cd-pipelines.md"
+  - "../networking/03-infrastructure/network-cloud-modern.md"
 prerequisites:
-  - "[[docker-for-developers]]"
-  - "[[ci-cd-pipelines]]"
-reading_time: 11
-difficulty: 5
+  - "docker-for-developers.md"
+  - "ci-cd-pipelines.md"
 ---
 
-# Observability: видеть, что происходит в системе
+# Observability: From Telemetry to Explanations and Service Objectives
 
-Logs — "что случилось?". Metrics — "сколько?". Traces — "где тормозит?". OpenTelemetry — vendor-neutral стандарт для сбора всех трёх. Данные без анализа — просто шум.
+A release finishes successfully, yet customers report slow checkout. CPU looks ordinary, the error log is quiet and the dashboard still shows green. Those observations can coexist: the dashboard may measure successful server responses while clients abandon requests, or a dependency queue may delay work before the instrumented operation begins. Useful observability begins by deciding which user outcome needs explanation and where evidence about it can be lost.
 
----
+Observability combines instrumentation, telemetry delivery and an ability to investigate system behavior. Monitoring supplies recurring checks and alerts within that work. Neither belongs exclusively to monoliths or distributed systems, and neither guarantees that every future question can be answered without new instrumentation. The [OpenTelemetry primer](https://opentelemetry.io/docs/concepts/observability-primer/) provides an introduction; [Performance Optimization](../architecture/performance-optimization.md) and [Devops Incident Management](devops-incident-management.md) connect observations to controlled diagnosis and response.
 
-## Теоретические основы
+## Choose signals for the question and population
 
-> **Observability** — свойство системы, позволяющее понять её внутреннее состояние по внешним выходам (логи, метрики, трейсы). Термин из **теории управления** (Kalman, 1960): система наблюдаема, если по выходным данным можно восстановить внутреннее состояние.
+OpenTelemetry's [signal model](https://opentelemetry.io/docs/concepts/signals/) covers more than a fixed slogan about three pillars. Logs, metrics and traces remain useful starting points, complemented by profiling and other evidence where supported. Their value depends on what they represent, which events are excluded and whether the delivery pipeline preserves them.
 
-### Три столпа наблюдаемости
+| Evidence | Useful question | Important boundary |
+|---|---|---|
+| Structured event/log | What did this component record about an operation? | Missing or dropped events are not proof that nothing happened |
+| Metric | How did an aggregate population change over an interval? | Labels, aggregation and missing samples determine the population |
+| Trace/span | How were instrumented units of work related? | Uninstrumented work, sampling and propagation gaps can hide part of the path |
+| Profile | Where was sampled execution or allocation activity concentrated? | Sampling method and runtime affect the interpretation |
 
-| Столп | Что даёт | Модель данных | Инструменты |
-|-------|---------|---------------|-------------|
-| **Logs** | «Что произошло» (дискретные события) | Текст/JSON с timestamp | ELK, Loki, CloudWatch |
-| **Metrics** | «Сколько» (агрегированные числа) | Time series: name + labels + value | Prometheus, Datadog, CloudWatch |
-| **Traces** | «Где тормозит» (путь запроса) | DAG of spans с timing | Jaeger, Zipkin, Tempo |
+For a request-serving service, RED organizes rate, errors and duration. The original practitioner's [RED explanation](https://grafana.com/blog/2018/08/02/the-red-method-how-to-instrument-your-services/) is a useful vocabulary for dashboards. Brendan Gregg's [USE method](https://www.brendangregg.com/usemethod.html) asks about resource utilization, saturation and errors. A nearly full CPU and a growing queue describe different constraints; a low CPU percentage does not exclude a lock, connection pool or remote dependency bottleneck.
 
-### SLI → SLO → SLA (Google SRE, 2016)
+Begin with a concrete boundary such as eligible checkout attempts observed at the gateway. State what counts as success, how timeouts and cancellations are classified, and whether the attempt can disappear before measurement. A server-only latency histogram can omit time spent in a client queue or an unavailable network. A retry can create several server attempts for one user operation, so request-level success and operation-level success need separate denominators.
 
-| Концепция | Определение | Пример |
-|-----------|------------|--------|
-| **SLI** (Service Level Indicator) | Количественная метрика качества | Latency p99 < 200ms |
-| **SLO** (Service Level Objective) | Целевое значение SLI | 99.9% запросов < 200ms за 30 дней |
-| **SLA** (Service Level Agreement) | Юридическое обязательство с последствиями | 99.9% uptime, иначе компенсация |
-| **Error Budget** | 100% − SLO = допустимый % ошибок | 0.1% = ~43 мин downtime/месяц |
+## Logs need structure, semantics, and restrained content
 
-### OpenTelemetry (CNCF, 2019)
-
-> Vendor-neutral стандарт для сбора всех трёх сигналов (logs, metrics, traces) через единый SDK и протокол (OTLP). Результат слияния OpenTracing и OpenCensus.
-
-> **См. также**: [[devops-overview]] — карта DevOps, [[databases-monitoring-security]] — мониторинг БД
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **Logs (Логи)** | Дискретные события с текстом |
-| **Metrics (Метрики)** | Агрегированные числа (latency, RPS) |
-| **Traces (Трейсы)** | Путь запроса через систему |
-| **Span** | Единица работы в трейсе |
-| **Trace ID** | Уникальный ID запроса через все сервисы |
-| **OpenTelemetry** | Стандарт сбора телеметрии |
-| **SLI/SLO/SLA** | Метрики качества сервиса |
-| **Alerting** | Оповещения при проблемах |
-
----
-
-## Monitoring vs Observability
-
-```
-Monitoring (старый подход):
-"Сервер упал?" → Да/Нет
-"CPU > 80%?"   → Алерт
-
-Знаем ЗАРАНЕЕ что искать
-Проверяем известные проблемы
-
-─────────────────────────────────────────
-
-Observability (современный подход):
-"Почему запрос занял 5 секунд вместо 50ms?"
-"Что изменилось между вчера и сегодня?"
-
-Можем исследовать НЕИЗВЕСТНЫЕ проблемы
-Система позволяет задавать новые вопросы
-```
-
----
-
-## Три столпа Observability
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     OBSERVABILITY                               │
-│                                                                 │
-│  ┌─────────────┐   ┌─────────────┐   ┌─────────────┐           │
-│  │    LOGS     │   │   METRICS   │   │   TRACES    │           │
-│  │             │   │             │   │             │           │
-│  │ Что случи-  │   │ Сколько?    │   │ Путь        │           │
-│  │ лось?       │   │ Как часто?  │   │ запроса     │           │
-│  │             │   │             │   │             │           │
-│  │ Дискретные  │   │ Агрегиро-   │   │ Распреде-   │           │
-│  │ события     │   │ ванные      │   │ лённый      │           │
-│  │             │   │ числа       │   │ контекст    │           │
-│  └─────────────┘   └─────────────┘   └─────────────┘           │
-│                                                                 │
-│  "ERROR: DB        "99th percentile   "Request spent           │
-│   connection        latency: 250ms"   45ms in DB,              │
-│   timeout"                             120ms in                 │
-│                                        external API"            │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Logs: что случилось
+A structured log makes fields independently searchable. It does not make its contents true or make free text unsearchable. This synthetic event has a valid-shaped trace identifier and bounded operational attributes; it contains no payment credential or customer payload:
 
 ```json
-// Структурированный лог (JSON) — правильно
 {
-  "timestamp": "2025-11-24T10:30:00Z",
-  "level": "ERROR",
-  "service": "payment-service",
-  "trace_id": "abc123",
-  "user_id": "user_456",
-  "message": "Payment failed",
-  "error": "Card declined",
-  "amount": 99.99,
-  "currency": "USD"
-}
-
-// Неструктурированный — плохо для поиска
-"2025-11-24 10:30:00 ERROR Payment failed for user 456: Card declined"
-```
-
-```
-Уровни логирования:
-
-DEBUG   → Детали для разработки (выключено в prod)
-INFO    → Нормальные события (запрос обработан)
-WARN    → Подозрительное, но не ошибка (retry сработал)
-ERROR   → Ошибка, требует внимания
-FATAL   → Критическая ошибка, сервис падает
-```
-
-### Metrics: сколько и как часто
-
-```
-Типы метрик:
-
-Counter (только растёт):
-  http_requests_total{method="GET", path="/api/users"} 15234
-
-Gauge (текущее значение):
-  active_connections 42
-  memory_usage_bytes 1073741824
-
-Histogram (распределение):
-  http_request_duration_seconds_bucket{le="0.1"} 8000
-  http_request_duration_seconds_bucket{le="0.5"} 9500
-  http_request_duration_seconds_bucket{le="1.0"} 9900
-```
-
-```
-RED метод (для сервисов):
-
-R — Rate:     Запросов в секунду
-E — Errors:   Процент ошибок
-D — Duration: Latency (p50, p95, p99)
-
-USE метод (для ресурсов):
-
-U — Utilization: % использования (CPU 75%)
-S — Saturation:  Очередь/перегрузка
-E — Errors:      Ошибки ресурса
-```
-
-### Traces: путь запроса
-
-```
-Запрос пользователя проходит через несколько сервисов:
-
-User → API Gateway → Auth Service → User Service → Database
-                  ↓
-              Cache → Payment Service → External API
-
-Без трейсов:
-"Запрос занял 2 секунды. Где проблема?" → ¯\_(ツ)_/¯
-
-С трейсами:
-┌─────────────────────────────────────────────────────────────┐
-│ Trace ID: abc-123                           Total: 2000ms   │
-├─────────────────────────────────────────────────────────────┤
-│ ├─ API Gateway                              │ 5ms           │
-│ │  └─ Auth Service                          │ 50ms          │
-│ │     └─ User Service                       │ 100ms         │
-│ │        └─ Database Query                  │ 45ms          │
-│ │        └─ Cache Miss                      │ 2ms           │
-│ └─ Payment Service                          │ 1800ms ← !!!  │
-│    └─ External Payment API                  │ 1750ms ← !!!  │
-└─────────────────────────────────────────────────────────────┘
-
-Проблема: External Payment API отвечает медленно
-```
-
----
-
-## OpenTelemetry: стандарт индустрии
-
-```
-Почему OpenTelemetry:
-
-До OTel:                        С OTel:
-─────────────────               ─────────────────
-Datadog SDK                     OpenTelemetry SDK
-+ New Relic SDK                      │
-+ Jaeger SDK                         ▼
-+ Prometheus SDK               ┌───────────────┐
-= 4 разных интеграции          │ OTel Collector│
-= vendor lock-in               └───────┬───────┘
-                                       │
-                               ┌───────┴───────┐
-                               ▼       ▼       ▼
-                            Datadog  Jaeger  Prometheus
-
-Один SDK → любой backend
-```
-
-### Базовая интеграция (Node.js)
-
-```javascript
-// tracing.js — подключить ДО остального кода
-const { NodeSDK } = require('@opentelemetry/sdk-node');
-const { getNodeAutoInstrumentations } = require('@opentelemetry/auto-instrumentations-node');
-const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-http');
-
-const sdk = new NodeSDK({
-  traceExporter: new OTLPTraceExporter({
-    url: 'http://otel-collector:4318/v1/traces',
-  }),
-  instrumentations: [
-    getNodeAutoInstrumentations({
-      // Автоматически инструментирует:
-      // - HTTP запросы
-      // - Express/Fastify
-      // - Database клиенты
-      // - и многое другое
-    }),
-  ],
-});
-
-sdk.start();
-```
-
-```javascript
-// Ручное создание span (для важной бизнес-логики)
-const { trace } = require('@opentelemetry/api');
-
-const tracer = trace.getTracer('payment-service');
-
-async function processPayment(order) {
-  return tracer.startActiveSpan('process-payment', async (span) => {
-    try {
-      span.setAttribute('order.id', order.id);
-      span.setAttribute('order.amount', order.amount);
-
-      const result = await paymentGateway.charge(order);
-
-      span.setAttribute('payment.status', result.status);
-      return result;
-    } catch (error) {
-      span.recordException(error);
-      span.setStatus({ code: SpanStatusCode.ERROR });
-      throw error;
-    } finally {
-      span.end();  // ВАЖНО: всегда закрывать span
-    }
-  });
+  "event": "checkout.dependency_timeout",
+  "severity": "ERROR",
+  "service": "checkout",
+  "release": "candidate-42",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "dependency": "inventory",
+  "timeout_ms": 500
 }
 ```
 
-### OpenTelemetry Collector
+Decide the meaning of each event before routing it into an alert. A valid card decline can be an expected business outcome, while an inability to contact the payment service can be a service failure. Both may matter, but collapsing them into one “ERROR” count produces a confusing availability indicator. Severity names and their effects also vary by logger; writing FATAL is not a portable instruction to terminate a process.
 
-```yaml
-# otel-collector-config.yaml
-receivers:
-  otlp:
-    protocols:
-      grpc:
-        endpoint: 0.0.0.0:4317
-      http:
-        endpoint: 0.0.0.0:4318
+Include trustworthy service identity, release and relevant correlation when available. Event time, ingestion time and clock uncertainty should remain distinguishable. A trace ID can help find related records, but it is not an authorization credential or proof that every record belongs to a complete trustworthy request. Prefer bounded operation names to raw URLs, and review [sensitive-data handling](https://opentelemetry.io/docs/security/handling-sensitive-data/) before recording headers, exception messages, queries or AI prompts.
 
-processors:
-  batch:
-    timeout: 1s
-    send_batch_size: 1024
+## Metrics describe types and aggregations, not universal truth
 
-  # Сэмплирование — не отправлять 100% трейсов
-  probabilistic_sampler:
-    sampling_percentage: 10
+Prometheus [metric types](https://prometheus.io/docs/concepts/metric_types/) include counters, gauges, histograms and summaries. A counter represents cumulative events but can reset when its process restarts. Use an appropriate counter-aware rate function before aggregating across instances; a decrease is not necessarily negative business activity. Gauges represent current values that can rise or fall. A histogram records a distribution under its representation, while a summary can expose client-calculated quantiles with different aggregation properties.
 
-exporters:
-  # Можно отправлять в несколько мест одновременно
-  otlp/jaeger:
-    endpoint: jaeger:4317
-  prometheus:
-    endpoint: 0.0.0.0:8889
-  logging:
-    loglevel: debug
+Names and labels are part of the measurement contract. Following the [naming guidance](https://prometheus.io/docs/practices/naming/), choose consistent units and bounded label dimensions. A route template such as `/orders/{id}` usually makes a better metric label than a raw URL containing every order ID. Trace IDs, user IDs and arbitrary exception text can multiply time-series cardinality without bound. They belong in appropriately protected correlated evidence when needed, rather than every metric label.
 
-service:
-  pipelines:
-    traces:
-      receivers: [otlp]
-      processors: [batch, probabilistic_sampler]
-      exporters: [otlp/jaeger, logging]
-    metrics:
-      receivers: [otlp]
-      processors: [batch]
-      exporters: [prometheus]
+For a rough cardinality bound, suppose a classic histogram has two methods, twenty route templates, five status classes and ten instances. Seven bucket series, including `+Inf`, plus `_sum` and `_count` yield up to `2 * 20 * 5 * 10 * 9 = 18,000` series if every label combination is populated. Adding an unbounded user-ID dimension changes the scale completely. Actual active combinations and representation details matter, but this calculation explains why label design belongs in capacity and cost review.
+
+[Histogram guidance](https://prometheus.io/docs/practices/histograms/) now recommends native histograms where the instrumentation and end-to-end path support them. Classic histograms remain useful to understand and have broad compatibility. Their cumulative `le` buckets count observations at or below each boundary. To combine compatible classic histograms, preserve bucket boundaries and aggregate the bucket populations before computing a quantile. Averaging instance p99 values does not produce the population p99.
+
+The native exercise supplies a classic histogram with 80 observations at or below 0.1 seconds and 100 at or below 0.5 seconds. The fraction meeting the 0.1-second threshold is exactly 0.8 for that fixture population. `histogram_quantile(0.9, ...)` interpolates to approximately 0.3 seconds; that is an estimate within a bucket, not evidence that an observed request took exactly 0.3 seconds. Choose threshold-aligned buckets when the service objective concerns a specific latency boundary.
+
+## Trace structure helps investigate causality without proving it
+
+A span describes instrumented work with timing, attributes and context. Related spans can cross processes when [context propagation](https://opentelemetry.io/docs/concepts/context-propagation/) is configured at the actual HTTP, RPC or messaging boundary. Parent/child relationships and span links express different relationships; a background job or batch is not always best represented as one long synchronous child request.
+
+```mermaid
+flowchart LR
+    U[Eligible user operation] --> G[Gateway span]
+    G --> A[Application span]
+    A --> D[Database span]
+    A --> Q[Published message with propagated context]
+    Q -. parent context or explicit link .-> W[Worker span]
+    G --> M[Bounded aggregate metrics]
+    A --> L[Structured events with correlation]
 ```
 
----
+Nested spans can overlap, so summing all their durations can double-count time. Parallel work and uninstrumented waits also affect the critical path. A long external-call span narrows the investigation but does not prove whether the cause was remote execution, a local connection wait, retries or network behavior. Inspect the instrumentation boundary and compare additional evidence before announcing a root cause.
 
-## Инструменты и стек
+The already reviewed [Ai Observability Monitoring](../../400-ai-ml/05-production/ai-observability-monitoring.md) includes a [real in-memory OpenTelemetry SDK lab](../../400-ai-ml/examples/telemetry_lab.py). It separates a completed generation from a bad answer and a dependency exception from a transport outcome. Reuse that exercise to learn providers, processors, span status and shutdown. It does not establish cross-service propagation or Collector behavior, and this chapter does not count its earlier checks again.
 
-```
-Популярные стеки:
+Incoming trace context and baggage may be attacker-controlled. Do not treat an externally supplied sampling flag or trace ID as trusted identity. Baggage can travel downstream and expose data, so avoid placing credentials or personal content in it. SDK initialization order also matters for automatic instrumentation: the [Node.js guide](https://opentelemetry.io/docs/languages/js/getting-started/nodejs/) describes loading instrumentation before instrumented modules, subject to runtime/module support.
 
-Open Source (self-hosted):
-┌─────────────────────────────────────────────────┐
-│ Grafana + Prometheus + Loki + Tempo             │
-│                                                 │
-│ Metrics:  Prometheus → Grafana                  │
-│ Logs:     Loki → Grafana                        │
-│ Traces:   Tempo → Grafana                       │
-│                                                 │
-│ + OpenTelemetry Collector                       │
-└─────────────────────────────────────────────────┘
+## Telemetry delivery and sampling are operational systems
 
-SaaS (managed):
-┌─────────────────────────────────────────────────┐
-│ Datadog / New Relic / Grafana Cloud             │
-│                                                 │
-│ All-in-one: Logs + Metrics + Traces + APM       │
-│ + Alerting + Dashboards + AI analysis           │
-│                                                 │
-│ Цена: $15-50+ per host/month                    │
-└─────────────────────────────────────────────────┘
+OpenTelemetry supplies APIs, SDKs, protocols and a Collector ecosystem; it is not itself a complete storage/query product. [Collector configuration](https://opentelemetry.io/docs/collector/configuration/) defines receivers, processors, exporters and enabled service pipelines. Declaring a component without using it in a pipeline does not activate that pipeline. Available components depend on the chosen Collector distribution and release.
 
-Kubernetes-native:
-┌─────────────────────────────────────────────────┐
-│ Prometheus Operator + Grafana + Jaeger          │
-│                                                 │
-│ Helm charts для быстрой установки               │
-│ ServiceMonitor для автодискавери                │
-└─────────────────────────────────────────────────┘
+For example, current documentation uses the `debug` exporter for inspectable output; the old `logging` exporter examples should not be copied as current configuration. A local plaintext OTLP receiver belongs on an intentionally private interface. A production receiver needs reviewed authentication, encryption, network reachability and resource controls appropriate to its deployment. An endpoint listening on every interface is not made safe by being called an observability service.
+
+[Sampling](https://opentelemetry.io/docs/concepts/sampling/) trades representation and cost against retained evidence. Head decisions can drop a trace before its final outcome is known. Tail decisions can consider completed information available to the sampler, but need buffering, suitable routing and a policy for late or incomplete traces. A fixed ten-percent sample is not universally adequate, and a biased sample is not an unbiased population error-rate estimator.
+
+Batching reduces per-export overhead; it does not guarantee durable delivery. Queues, retry limits, memory limits, backpressure and abrupt process loss can create telemetry gaps. Observe dropped/export-failed data and the telemetry system's own health. A missing graph can mean the application stopped, the collector failed or the query no longer matches; the evidence must distinguish those possibilities.
+
+## Define an objective before counting its budget
+
+The [SRE Workbook's SLO guidance](https://sre.google/workbook/implementing-slos/) defines indicators and objectives around user-relevant behavior. A request-based availability indicator can be good eligible events divided by all eligible events over a stated window. The SLO sets its target; an SLA is a separate agreement whose scope and consequences must be read from that agreement. An internal objective is not automatically a contractual promise.
+
+For a 99.9% request-success target over 30 days, the allowed bad-event fraction is 0.001. With exactly 1,000,000 eligible requests, the budget allows 1,000 bad requests. It does not automatically allow 43.2 minutes of failure. That time calculation belongs to a time-based indicator or additional assumptions about uniform traffic and failure exposure. A short high-traffic incident can consume more request budget than a longer quiet interval.
+
+```python
+from decimal import Decimal
+eligible = Decimal(1_000_000)
+slo = Decimal("0.999")
+bad_fraction = Decimal("0.02")
+allowed_bad = eligible * (1 - slo)
+burn_rate = bad_fraction / (1 - slo)
+assert allowed_bad == 1000
+assert burn_rate == 20
 ```
 
-### Prometheus метрики (пример)
+The burn rate compares the observed bad fraction with the allowed fraction. At a sustained burn of 20 under the relevant future population assumptions, the budget is consumed twenty times as fast as the target permits. Forecasts still depend on future traffic and the rolling-window history. No requests yields an undefined request fraction, rather than proof of success or failure.
 
-```javascript
-// Express + prom-client
-const client = require('prom-client');
+## Test alerts as code and observe their delivery separately
 
-// Стандартные метрики (CPU, memory, etc)
-client.collectDefaultMetrics();
+The [Workbook alerting chapter](https://sre.google/workbook/alerting-on-slos/) explains multi-window burn-rate alerts. The [complete rule file](examples/observability-lab/slo.rules.yaml) uses counter-aware rates aggregated by service, then requires a bad fraction above `14.4 * 0.001` over both one hour and five minutes. At constant traffic, that burn over one hour corresponds to 2% of a 30-day budget. The shorter window helps detect whether the problem is still active; those numbers are a declared learning policy, not mandatory thresholds for every service.
 
-// Кастомная метрика
-const httpRequestDuration = new client.Histogram({
-  name: 'http_request_duration_seconds',
-  help: 'Duration of HTTP requests in seconds',
-  labelNames: ['method', 'route', 'status_code'],
-  buckets: [0.01, 0.05, 0.1, 0.5, 1, 2, 5],
-});
-
-// Middleware
-app.use((req, res, next) => {
-  const end = httpRequestDuration.startTimer();
-  res.on('finish', () => {
-    end({
-      method: req.method,
-      route: req.route?.path || 'unknown',
-      status_code: res.statusCode,
-    });
-  });
-  next();
-});
-
-// Endpoint для Prometheus
-app.get('/metrics', async (req, res) => {
-  res.set('Content-Type', client.register.contentType);
-  res.end(await client.register.metrics());
-});
+```mermaid
+flowchart LR
+    E[Eligible event counters] --> R[Counter-aware rates by service]
+    R --> B[Long and short budget windows]
+    B --> P[Prometheus alert state]
+    P --> N[Alertmanager routing and notification policy]
+    T[Missing expected telemetry] --> X[Separate investigation signal]
 ```
 
----
+Prometheus evaluates [alerting rules](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/). [Alertmanager](https://prometheus.io/docs/alerting/latest/overview/) handles alert grouping, deduplication, routing, inhibition and silencing under its configuration. A true rule expression does not prove that a human received a page. A `for` duration holds an alert pending while its condition persists; it is distinct from the query's lookback window and can delay detection of severe impact.
 
-## Алертинг: не утонуть в шуме
+With a compatible verified promtool, run from the fixture directory:
 
-```
-Проблема алертов:
-
-Слишком много алертов → Alert fatigue → Игнорируют все
-Слишком мало алертов → Пропускают важное
-
-Правила хороших алертов:
-
-1. Actionable: Получил алерт → Знаю что делать
-2. Urgent: Требует действия СЕЙЧАС (иначе — не алерт)
-3. Rare: Если срабатывает часто — починить или удалить
+```bash
+promtool check rules slo.rules.yaml
+promtool test rules slo.tests.yaml
 ```
 
-```yaml
-# Пример алерта (Prometheus Alertmanager)
-groups:
-  - name: app-alerts
-    rules:
-      # Хороший алерт: конкретный, actionable
-      - alert: HighErrorRate
-        expr: |
-          (
-            sum(rate(http_requests_total{status=~"5.."}[5m]))
-            /
-            sum(rate(http_requests_total[5m]))
-          ) > 0.05
-        for: 5m  # Должен держаться 5 минут
-        labels:
-          severity: critical
-        annotations:
-          summary: "Error rate above 5%"
-          description: "{{ $value | humanizePercentage }} of requests failing"
-          runbook: "https://wiki/runbooks/high-error-rate"
+The [test fixture](examples/observability-lab/slo.tests.yaml) passes **16 native assertions** on promtool3.15.1: sustained burn, healthy traffic, zero traffic, absent telemetry and its pending interval, a brief spike, recent recovery, unequal instance populations, service isolation, counter reset/rate behavior, histogram interpolation and missing/undefined arithmetic. All six rules validate. Synthetic input evaluation does not exercise scraping, a Prometheus server, notification delivery or a production objective; the [execution record](../../900-system/_audits/operational-route-checks-2026-10-29.json) preserves that scope.
 
-      # Плохой алерт: слишком чувствительный
-      # - alert: CPUHigh
-      #   expr: cpu_usage > 50%  # Сработает постоянно
-```
+## Choose tools by data and operational requirements
 
----
+Prometheus-compatible metrics, Grafana visualization, Loki-style log storage and Tempo/Jaeger-style tracing are examples of components to evaluate, alongside managed services. OpenTelemetry can improve instrumentation portability, but backend query languages, retention, feature support and operating practices can still differ. Do not infer that one SDK makes every exporter or backend interchangeable.
 
-## Подводные камни
+Estimate events and bytes per interval, label cardinality, indexing/replication overhead, retained windows, query load, egress and people operating the system. Replacing an unsupported per-host price table with an explicit workload model gives a useful cost discussion. A retention deletion is also a policy decision about evidence, privacy and recovery, not just a storage optimization.
 
-### Проблема 1: Данные без контекста
-
-```
-Лог без trace_id:
-"ERROR: Database connection failed"
-→ Какой запрос? Какой пользователь? Невозможно связать
-
-Лог с trace_id:
-{
-  "trace_id": "abc123",
-  "user_id": "user_456",
-  "message": "Database connection failed"
-}
-→ Можно найти весь путь запроса
-```
-
-### Проблема 2: Стоимость хранения
-
-```
-Типичный production сервис:
-
-Logs:   ~1GB/день/сервис
-Traces: ~500MB/день/сервис
-        × 20 сервисов
-        × 30 дней retention
-        ──────────────────
-        = 900GB хранилища
-
-Решения:
-• Sampling (хранить 10% трейсов)
-• Log levels (DEBUG выключен в prod)
-• Retention policies (логи старше 30 дней удаляются)
-• Холодное хранилище для старых данных
-```
-
-### Проблема 3: "We'll add observability later"
-
-```
-Реальность:
-
-Без observability с начала:
-• Баг в production → "Что произошло?" → Ничего не знаем
-• Добавляем логи → Редеплой → Ждём повторения бага
-• Повторяем неделю
-
-С observability с начала:
-• Баг в production → Смотрим trace → Видим причину
-• Фиксим → Деплоим → Готово
-
-Правило: Observability — не фича, а инфраструктура
-```
-
----
-
-## Actionable
-
-**Базовый уровень:**
-- Структурированные логи (JSON)
-- Базовые метрики (RED: Rate, Errors, Duration)
-- Health endpoints
-
-**Средний уровень:**
-- OpenTelemetry для трейсинга
-- Централизованный сбор логов (Loki/ELK)
-- Дашборды в Grafana
-
-**Продвинутый:**
-- Distributed tracing между сервисами
-- Автоматические алерты с runbooks
-- Корреляция logs ↔ traces ↔ metrics
-
----
-
-## Связи
-
-- Микросервисы требуют observability: [[microservices-vs-monolith]]
-- K8s мониторинг: [[kubernetes-basics]]
-- Observability в pipeline: [[ci-cd-pipelines]]
-
----
-
-## Источники
-
-### Теоретические основы
-- Kalman R. (1960). *On the General Theory of Control Systems*. — Формальное определение наблюдаемости в теории управления
-- Beyer B. et al. (2016). *Site Reliability Engineering* (Google). — SLI/SLO/SLA, Error Budgets
-- Sridharan C. (2018). *Distributed Systems Observability*. — Три столпа: logs, metrics, traces
-
-### Практические руководства
-- [OpenTelemetry: Observability Primer](https://opentelemetry.io/docs/concepts/observability-primer/) — проверено 2025-11-24
-- [Better Stack: OpenTelemetry Best Practices](https://betterstack.com/community/guides/observability/opentelemetry-best-practices/) — проверено 2025-11-24
-- [Grafana: OpenTelemetry User Guide](https://grafana.com/blog/2023/12/18/opentelemetry-best-practices-a-users-guide-to-getting-started-with-opentelemetry/) — проверено 2025-11-24
-
----
-
-**Последняя верификация**: 2025-11-24
-**Уровень достоверности**: high
-
----
-
----
-
-## Проверь себя
-
-> [!question]- В чём разница между Monitoring и Observability? Почему monitoring недостаточен для микросервисов?
-> Monitoring отвечает на заранее известные вопросы ("CPU > 80%?", "сервер упал?"). Observability позволяет исследовать неизвестные проблемы ("почему запрос занял 5 секунд вместо 50мс?"). В монолите мониторинг работает: ограниченное количество известных failure modes. В микросервисах запрос проходит десятки сервисов -- без distributed tracing невозможно локализовать проблему. Observability = возможность задавать новые вопросы без изменения инструментации.
-
-> [!question]- Почему structured logging (JSON) критически важен для production-систем?
-> Неструктурированные логи ("ERROR: Payment failed for user 456") невозможно эффективно искать и фильтровать. Структурированные JSON-логи с полями trace_id, user_id, service позволяют: 1) быстро находить все логи одного запроса по trace_id, 2) агрегировать ошибки по типу, 3) связывать логи с трейсами и метриками. Без trace_id в логах -- "какой запрос? какой пользователь?" -- невозможно ответить.
-
-> [!question]- Сервис обрабатывает 1 ГБ логов в день. 20 сервисов, 30 дней retention. Как оптимизировать стоимость?
-> 20 сервисов x 1 ГБ x 30 дней = 600 ГБ + трейсы. Оптимизация: 1) Sampling -- хранить 10% трейсов (для большинства задач достаточно). 2) Log levels -- DEBUG выключен в prod, только INFO+. 3) Retention policies -- горячие данные 7 дней, холодные 30 дней в S3. 4) Фильтрация шума -- не логировать health checks и heartbeats. 5) Агрегация на Collector -- батчить перед отправкой.
-
-> [!question]- Почему "добавим observability потом" -- плохая стратегия?
-> Без observability с первого дня: баг в production -> "что произошло?" -> ничего не знаем -> добавляем логи -> редеплой -> ждём повторения -> неделя. С observability: баг -> смотрим trace -> видим причину -> фиксим за час. Observability -- не фича, а инфраструктура. Стоимость добавления растёт экспоненциально: инструментировать 50 сервисов постфактум в 10 раз дороже, чем добавлять по мере создания.
-
----
-
-## Ключевые карточки
-
-Какие три столпа Observability?
-?
-Logs (что случилось -- дискретные события), Metrics (сколько и как часто -- агрегированные числа), Traces (путь запроса через систему). Полная observability требует корреляции всех трёх через общий trace_id.
-
-Что такое OpenTelemetry?
-?
-Vendor-neutral стандарт для сбора телеметрии (CNCF). Один SDK вместо отдельных для Datadog, Jaeger, Prometheus. Данные отправляются через OTel Collector в любой backend. Устраняет vendor lock-in.
-
-Что такое RED-метод?
-?
-Rate (запросов в секунду), Errors (процент ошибок), Duration (latency: p50, p95, p99). Применяется для мониторинга сервисов. Дополняется USE-методом для ресурсов: Utilization, Saturation, Errors.
-
-Чем Counter отличается от Gauge и Histogram?
-?
-Counter -- только растёт (http_requests_total). Gauge -- текущее значение, может расти и падать (active_connections). Histogram -- распределение значений по бакетам (http_request_duration_seconds), позволяет вычислять перцентили.
-
-Что такое Trace и Span?
-?
-Trace -- полный путь запроса через все сервисы (идентифицируется Trace ID). Span -- единица работы внутри трейса (API Gateway -> Auth Service -> Database). Каждый span имеет длительность, атрибуты и parent span.
-
-Какие правила хороших алертов?
-?
-Actionable (получил -> знаю что делать), Urgent (требует действия сейчас), Rare (если часто -> починить или удалить). Плюс: for-задержка (держаться 5 минут), runbook URL, конкретное описание. Alert fatigue -- главный враг мониторинга.
-
-Зачем нужен OTel Collector?
-?
-Промежуточный компонент между приложениями и backend'ами. Батчинг (уменьшает нагрузку), sampling (хранить 10% трейсов), routing (отправлять в несколько мест одновременно). Один Collector для всех сигналов.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[devops-incident-management]] | Что делать когда мониторинг обнаружил проблему: on-call, runbooks, post-mortems |
-| Углубиться | [[network-observability]] | Observability на уровне сети: tcpdump, Wireshark, eBPF |
-| Смежная тема | [[microservices-vs-monolith]] | Микросервисы требуют distributed tracing -- без него debugging невозможен |
-| Обзор | [[devops-overview]] | Вернуться к карте раздела DevOps |
-
-*Проверено: 2026-01-09*
+A useful capstone is to explain one slow operation, one unavailable dependency and one missing-telemetry condition without confusing them. Preserve the population definition, release identity, sampling policy and evidence gaps in the explanation. Then continue to [Devops Incident Management](devops-incident-management.md) to decide what action those observations justify.

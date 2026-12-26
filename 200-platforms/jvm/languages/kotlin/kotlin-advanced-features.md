@@ -22,8 +22,8 @@ related:
   - "[[kotlin-best-practices]]"
   - "[[kotlin-type-system]]"
 status: published
+type: concept
 ---
-
 # Kotlin Advanced: расширения, делегаты, DSL
 
 > **TL;DR:** Extension functions добавляют методы к любому классу без наследования (`fun String.isEmail()`). Property delegates переиспользуют логику: `by lazy {}` — ленивая инициализация, `by observable {}` — отслеживание изменений. DSL строится через function types с receiver: Compose, Ktor, Gradle Kotlin DSL — всё это DSL. Используй `@DslMarker` для контроля scope в DSL.

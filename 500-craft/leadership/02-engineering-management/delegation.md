@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 28
-difficulty: 5
 status: published
 difficulty: intermediate
 target-role: [tech-lead, em, director]
@@ -26,7 +25,6 @@ prerequisites:
   - "[[em-fundamentals]]"
   - "[[one-on-one-meetings]]"
 ---
-
 # Делегирование: Отпустить контроль
 
 > **TL;DR:** Делегирование — не "сбросить работу", а инвестиция в рост команды. Главная ошибка: делегировать task, а не outcome. Правильно: передать ответственность за результат, дать authority, обеспечить support. Если делаешь сам "потому что быстрее" — ты bottleneck и команда не растёт.

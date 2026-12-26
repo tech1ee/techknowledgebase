@@ -35,8 +35,8 @@ cs-foundations:
 status: published
 reading_time: 36
 difficulty: 7
+type: concept
 ---
-
 # KMP iOS Deep Dive
 
 > **TL;DR:** iOS — полноценный Tier 1 target в KMP. Compose Multiplatform for iOS стал Stable в мае 2025 (1.8.0). Swift Export (экспериментальный) убирает Objective-C прослойку. SKIE улучшает Swift API (Flow → AsyncSequence, suspend → async/await). Новый memory model убрал freeze(). Интеграция через XCFramework: Direct, CocoaPods или SPM. Performance: startup сравним с native, scrolling on par с SwiftUI, +9 MB к размеру приложения.

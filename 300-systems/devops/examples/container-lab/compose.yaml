@@ -1,0 +1,24 @@
+services:
+  app:
+    image: ${CONTAINER_LAB_IMAGE:?Set CONTAINER_LAB_IMAGE to the locally built fixture}
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 96m
+    cpus: 0.5
+    tmpfs: [/tmp]
+    environment:
+      READY_AFTER_SECONDS: "2"
+    ports:
+      - "127.0.0.1::8000"
+    volumes:
+      - data:/data
+  probe:
+    image: ${CONTAINER_LAB_IMAGE:?Set CONTAINER_LAB_IMAGE to the locally built fixture}
+    depends_on:
+      app:
+        condition: service_healthy
+    command: ["python", "-c", "import urllib.request; print(urllib.request.urlopen('http://app:8000/healthz', timeout=2).read().decode())"]
+volumes:
+  data:

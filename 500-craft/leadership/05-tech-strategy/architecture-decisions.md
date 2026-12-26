@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [tech-lead, em, staff-engineer]
 teaches:
   - ADR формат
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 7
 difficulty: 6
 ---
-
 # Архитектурные решения (ADR)
 
 > **TL;DR:** ADR (Architecture Decision Record) — документ фиксирующий ПОЧЕМУ приняли решение, не только ЧТО. Контекст теряется, люди уходят, через год никто не помнит почему так. ADR: Status, Context, Decision, Consequences. Хранить в repo рядом с кодом.

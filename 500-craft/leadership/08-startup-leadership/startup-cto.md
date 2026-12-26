@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [cto, founder, technical-cofounder]
 teaches:
   - startup CTO role evolution
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 12
 difficulty: 7
 ---
-
 # CTO в стартапе
 
 > **TL;DR:** Startup CTO ≠ Big Company CTO. Early stage: 80% coding, 20% everything else. Role evolves dramatically as company grows. Key: know when to stop coding and start leading. Technical cofounder = business partner, not just engineer.

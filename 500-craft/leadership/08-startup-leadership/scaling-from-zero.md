@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [cto, vpe, founding-engineer]
 teaches:
   - growth stages challenges
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 15
 difficulty: 7
 ---
-
 # Масштабирование с нуля
 
 > **TL;DR:** Scaling = solving different problems at each stage. 0→10: find product-market fit, speed over everything. 10→50: add process, first managers. 50→100+: organizational design, platform thinking. What worked yesterday breaks tomorrow. Rewrite is normal.

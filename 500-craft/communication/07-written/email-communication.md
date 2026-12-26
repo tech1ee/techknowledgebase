@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: beginner
 teaches:
   - BLUF technique
   - 5Cs framework
@@ -20,7 +19,6 @@ related:
 reading_time: 15
 difficulty: 3
 ---
-
 # Email Communication для IT-специалистов
 
 > **TL;DR:** BLUF (Bottom Line Up Front) + 5Cs (Clear, Concise, Complete, Correct, Courteous) = эффективные email. Главная идея: уважай время читателя — ключевое в первом предложении. Применяется в: code review requests, status updates, stakeholder communication.

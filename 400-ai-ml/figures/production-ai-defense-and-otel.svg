@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="676" viewBox="0 0 1140 676">
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#16202A"/></marker>
+  <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+  <marker id="arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/></marker>
+  <marker id="arrow-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/></marker>
+  <marker id="arrow-ctx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/></marker>
+  <marker id="arrow-api" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/></marker>
+  <marker id="arrow-obs" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/></marker>
+</defs>
+<rect x="0" y="0" width="1140" height="676" rx="12" fill="#FCFBF8" stroke="#E2E8F0" stroke-width="1"/>
+<text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="700" fill="#16202A">Defense-in-Depth Production AI Architecture: Security, Kubernetes DRA &amp; OTel GenAI</text>
+<text x="32" y="61" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#475569">Isolating untrusted data from privileged actions, enforcing OWASP 2026 gates, and shipping eval-verified releases.</text>
+<rect x="32" y="88" width="250" height="224" rx="10" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1.8"/>
+<text x="46" y="111" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">1. Untrusted Data Plane</text>
+<text x="46.0" y="131.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">User prompts &amp; file uploads</text>
+<text x="46.0" y="147.8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Retrieved RAG docs &amp; web</text>
+<text x="46.0" y="164.6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">MCP tool descriptions &amp;</text>
+<text x="59.0" y="181.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">raw tool responses</text>
+<text x="46.0" y="205.8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Threats (OWASP 2026):</text>
+<text x="46.0" y="222.6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• LLM01 Prompt Injection</text>
+<text x="46.0" y="239.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• ASI01 Agent Goal Hijack</text>
+<text x="46.0" y="256.2" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• ASI06 Memory Poisoning</text>
+<rect x="316" y="88" width="344" height="224" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+<text x="330" y="111" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">2. Trusted Control &amp; Policy Plane</text>
+<text x="330.0" y="131.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Server AuthN / AuthZ &amp; tenant derivation</text>
+<text x="330.0" y="147.8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Pre-retrieval ACL &amp; version filtering</text>
+<text x="330.0" y="164.6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Exact approval binding (actor, resource,</text>
+<text x="343.0" y="181.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">amount, revision, expiry)</text>
+<text x="330.0" y="198.2" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Deterministic budgets &amp; idempotency keys</text>
+<text x="330.0" y="215.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Output sink encoding (SQL params, HTML</text>
+<text x="343.0" y="231.8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">escape, SSRF destination allowlist)</text>
+<text x="330.0" y="248.6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Guards against LLM03 Excessive Agency &amp;</text>
+<text x="343.0" y="265.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">ASI02/ASI03 Tool &amp; Privilege Abuse</text>
+<rect x="694" y="88" width="414" height="224" rx="10" fill="#EEF2FF" stroke="#3730A3" stroke-width="1.8"/>
+<text x="708" y="111" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">3. Compute &amp; Isolated Execution Plane</text>
+<text x="708.0" y="131.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Hosted Model APIs OR Self-Hosted GPU Pool:</text>
+<text x="708.0" y="147.8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• Kubernetes DRA (GA): ResourceClaim + topology-</text>
+<text x="721.0" y="164.6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">aware GPU slicing (goes beyond integer plugins)</text>
+<text x="708.0" y="181.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• Serving: vLLM / SGLang + pinned model digest</text>
+<text x="708.0" y="205.8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Sandboxed Code / Tool Execution (ASI05 RCE):</text>
+<text x="708.0" y="222.6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• Local: Seatbelt (macOS) / bubblewrap + seccomp</text>
+<text x="708.0" y="239.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• Cloud: gVisor (userspace kernel) or Firecracker</text>
+<text x="721.0" y="256.2" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">microVMs — secrets kept outside execution VM</text>
+<line x1="282" y1="200" x2="316" y2="200" stroke="#B91C1C" stroke-width="1.9" marker-end="url(#arrow-warn)"/>
+<line x1="660" y1="174" x2="694" y2="174" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="694" y1="232" x2="660" y2="232" stroke="#475569" stroke-width="1.9" marker-end="url(#arrow-muted)"/>
+<rect x="32" y="346" width="520" height="222" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+<text x="46" y="369" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">4. OpenTelemetry GenAI Observability (gen_ai.*)</text>
+<text x="46.0" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Standardized spans across queue → retrieval → model → tool:</text>
+<text x="46.0" y="406.2" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• gen_ai.operation.name (chat, embeddings, execute_tool)</text>
+<text x="46.0" y="423.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• gen_ai.request.model / gen_ai.response.model</text>
+<text x="46.0" y="440.6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• gen_ai.usage.input_tokens / output_tokens / cache hits</text>
+<text x="46.0" y="457.8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">• gen_ai.response.finish_reasons + release manifest digest</text>
+<text x="46.0" y="475.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Separate transport status (HTTP 200) from task quality eval!</text>
+<text x="46.0" y="492.2" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Redaction at collection boundary — never log API keys or raw PII.</text>
+<text x="46.0" y="509.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Use population counters for SLO rates; tail sampling for debugging.</text>
+<rect x="584" y="346" width="524" height="222" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+<text x="598" y="369" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">5. Eval-Gated CI/CD, SLSA &amp; Canary Rollback</text>
+<text x="598.0" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Release bundle pins immutable hashes of ALL behavior artifacts:</text>
+<text x="611.0" y="406.2" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">code image digest + prompt rev + tool schemas + model + corpus</text>
+<text x="598.0" y="423.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Four-stage promotion gate:</text>
+<text x="611.0" y="440.6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">1) Deterministic unit &amp; contract tests (auth, budgets, parsers)</text>
+<text x="611.0" y="457.8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">2) Regression &amp; OWASP red-team eval suite bound to bundle hash</text>
+<text x="611.0" y="475.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">3) Canary traffic split monitoring SLOs, cost &amp; delayed quality</text>
+<text x="611.0" y="492.2" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">4) Fast config rollback + external side-effect reconciliation</text>
+<text x="598.0" y="509.4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Verify build provenance (SLSA) &amp; least-privilege CI tokens.</text>
+<line x1="440" y1="312" x2="440" y2="346" stroke="#B45309" stroke-width="1.9" stroke-dasharray="5,4" marker-end="url(#arrow-obs)"/>
+<line x1="860" y1="312" x2="860" y2="346" stroke="#1D4ED8" stroke-width="1.9" stroke-dasharray="5,4" marker-end="url(#arrow-ctx)"/>
+<line x1="552" y1="456" x2="584" y2="456" stroke="#B45309" stroke-width="1.9" marker-end="url(#arrow-obs)"/>
+<rect x="32" y="586" width="1076" height="74" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="46" y="609" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#16202A">How to Read This Diagram</text>
+<text x="46.0" y="629.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">• Top row separates Untrusted Data (Red) from Trusted Policy Enforcement (Green) and Isolated Compute/Sandboxes (Indigo): the model never bypasses Box 2.</text>
+<text x="46.0" y="646.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">• Bottom dashed arrows capture standardized gen_ai.* telemetry (Amber) feeding eval-gated CI/CD and canary rollbacks (Blue).</text>
+</svg>

@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, tech-lead, director]
 teaches:
   - code review
@@ -23,7 +22,6 @@ prerequisites:
 reading_time: 7
 difficulty: 5
 ---
-
 # Инженерные практики
 
 > **TL;DR:** Практики определяют качество и скорость. DORA metrics: deployment frequency, lead time, MTTR, change failure rate. Code review — не gatekeeping, а knowledge sharing. Testing pyramid: много unit, меньше integration, мало e2e. CI/CD: deploy часто, маленькими частями.

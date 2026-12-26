@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, hr, tech-lead]
 teaches:
   - структура процесса
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 26
 difficulty: 5
 ---
-
 # Дизайн процесса интервью
 
 > **TL;DR:** Хороший процесс интервью: structured (одинаковые вопросы), evidence-based (конкретные наблюдения), и respectful (candidate experience). Цель — максимизировать signal при минимизации bias и времени. Rule of thumb: 4-5 интервью достаточно, больше не добавляет signal.

@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [director, vpe, cto]
 teaches:
   - headcount planning
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 6
 difficulty: 7
 ---
-
 # Планирование бюджета
 
 > **TL;DR:** Budget = план в деньгах. Headcount обычно 70-80% engineering budget. Know the difference: CapEx (capital, depreciates) vs OpEx (operating, immediate expense). Justify investment with ROI. Work with Finance — they're partners, not gatekeepers.

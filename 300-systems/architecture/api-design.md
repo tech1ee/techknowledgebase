@@ -1,11 +1,11 @@
 ---
-title: "API Design: REST, GraphQL и когда что использовать"
+title: "API Design: Contracts, Boundaries, and Communication Styles"
 created: 2025-11-24
-modified: 2026-01-02
+modified: 2026-10-28
 type: concept
 status: published
-confidence: high
-sources_verified: true
+reviewed: 2026-10-28
+verification_scope: "Primary specifications; local order-contract, GraphQL, and OpenAPI checks"
 tags:
   - topic/architecture
   - architecture/api
@@ -15,1411 +15,217 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[microservices-vs-monolith]]"
-  - "[[technical-debt]]"
-  - "[[network-http-evolution]]"
-  - "[[auth-oauth2-oidc]]"
-  - "[[auth-api-service-patterns]]"
+  - "microservices-vs-monolith.md"
+  - "technical-debt.md"
+  - "../networking/02-protocols/network-http-evolution.md"
+  - "../security/auth-oauth2-oidc.md"
+  - "../security/auth-api-service-patterns.md"
 prerequisites:
-  - "[[microservices-vs-monolith]]"
-  - "[[network-realtime-protocols]]"
-  - "[[caching-strategies]]"
-  - "[[architecture-rate-limiting]]"
-  - "[[api-rest-deep-dive]]"
-  - "[[api-graphql-deep-dive]]"
-  - "[[api-grpc-deep-dive]]"
-  - "[[api-modern-patterns]]"
-reading_time: 40
+  - "../networking/02-protocols/network-http-evolution.md"
+  - "../databases/databases-transactions-acid.md"
+reading_time: 27
 difficulty: 5
+lang: en
 ---
 
-# API Design: REST, GraphQL, gRPC
+# API Design: Contracts, Boundaries, and Communication Styles
 
-> REST — простота и HTTP кэширование. GraphQL — гибкость и точные запросы. gRPC — 5-7x быстрее REST для микросервисов. В 2025 году гибридные стеки — норма: REST для публичных API, gRPC внутри платформы.
+An API lets one program depend on another without depending on all of its implementation. The contract includes more than field names. It includes what an operation means, who may perform it, which effects can occur, what a timeout leaves uncertain, and which behaviors remain compatible as the service changes.
 
----
+Suppose a client submits an order and loses the response. A document that only describes the request JSON cannot tell the client whether to retry. The API needs a rule for recognizing the same intended operation, a way to discover its outcome, and a limit on how long that rule holds. Those decisions matter whether the interface uses HTTP resources, GraphQL, or gRPC.
 
-## Теоретические основы
+This chapter develops those shared decisions before comparing communication styles. Read [Network Http Evolution](../networking/02-protocols/network-http-evolution.md) for methods, status codes, caching, and transport. [Databases Transactions Acid](../databases/databases-transactions-acid.md) explains why an API promise often depends on a database transaction. The technology-specific chapters are follow-up material, not prerequisites for this introduction.
 
-### Что такое API формально
+## Design the boundary before choosing the notation
 
-> **API (Application Programming Interface)** — формальный контракт, определяющий набор операций, их входы, выходы и побочные эффекты, через которые одна программная система взаимодействует с другой.
+Start with a user-visible operation. “Create an order for these items” is a useful operation; “insert a row into the orders table” exposes a storage implementation. The first leaves room to change tables, validate inventory, or produce an asynchronous result without making the client imitate internal database logic.
 
-API — это **абстракция**: клиент знает **что** может сделать, но не знает **как** это реализовано. Это прямое применение принципа **information hiding** (Parnas, 1972).
+Write down the operation's invariant. For example, an accepted order has a valid customer, positive quantities, and an identifier that remains stable. Then define what the client can observe: a successful creation response, a validation failure, an authorization failure, or an outcome that is still pending. A timeout is an observation about communication, not another business state such as “order rejected.”
 
-### Историческая эволюция удалённых API
+The boundary also determines ownership. The client owns the user's intent and the decision to submit it. The service owns validation, authorization, and the durable outcome. A gateway may authenticate a request, but the service still needs resource-level authorization. A schema can validate that `quantity` is an integer; it cannot establish that the caller may order on behalf of this customer.
 
-| Парадигма | Период | Ключевая идея | Автор/Стандарт |
-|-----------|--------|---------------|----------------|
-| **RPC** | 1976-1990s | Удалённый вызов как локальный | Birrell & Nelson, 1984 |
-| **CORBA** | 1991-2000s | Объекты через сеть (IDL) | OMG, 1991 |
-| **SOAP/WSDL** | 1998-2010s | XML-сообщения, строгие контракты | W3C, 1998 |
-| **REST** | 2000-н.в. | Ресурсы + HTTP глаголы + HATEOAS | Fielding, 2000 (PhD thesis) |
-| **GraphQL** | 2015-н.в. | Клиент описывает, что хочет получить | Facebook, 2012 (internal), 2015 (open) |
-| **gRPC** | 2015-н.в. | Binary protocol (protobuf) + HTTP/2 | Google, 2015 |
-| **tRPC** | 2021-н.в. | End-to-end type safety без schema | Colin McDonnell, 2021 |
-
-### REST: архитектурный стиль Fielding
-
-REST (Representational State Transfer) — **не протокол, а архитектурный стиль**, определённый Roy Fielding в его докторской диссертации (2000). Fielding описал 6 ограничений:
-
-| Ограничение | Суть | Зачем |
-|-------------|------|-------|
-| **Client-Server** | Разделение интерфейса и хранения | Независимая эволюция |
-| **Stateless** | Каждый запрос содержит всю информацию | Масштабируемость |
-| **Cacheable** | Ответы помечены как кэшируемые/нет | Производительность |
-| **Layered System** | Клиент не знает, с кем говорит (proxy, LB) | Масштабируемость |
-| **Uniform Interface** | Единый интерфейс: ресурсы, представления, self-descriptive messages, HATEOAS | Простота и decoupling |
-| **Code on Demand** (опц.) | Сервер может отправлять исполняемый код | Расширяемость |
-
-> **HATEOAS** (Hypermedia As The Engine Of Application State) — наименее реализуемое ограничение REST. Fielding неоднократно подчёркивал, что без HATEOAS API не является RESTful, но на практике большинство "REST API" — это HTTP API с JSON, не реализующие HATEOAS.
-
-### Richardson Maturity Model (2008)
-
-Leonard Richardson предложил модель зрелости REST API:
-
-```
-Уровень 3:  Hypermedia Controls (HATEOAS)     ← "настоящий" REST
-Уровень 2:  HTTP Verbs (GET, POST, PUT, DELETE) ← большинство "REST" API
-Уровень 1:  Resources (/users, /orders)
-Уровень 0:  The Swamp of POX (единый endpoint)  ← SOAP, XML-RPC
+```mermaid
+flowchart LR
+    C[Client intent] --> V[Identity, validation and authorization]
+    V --> T[Atomic effect and receipt]
+    T --> R[Representation or typed problem]
+    R --> N[Client continues or retries]
 ```
 
-### GraphQL: теоретические основы
+The order in a real implementation can vary: cheap size limits should often precede parsing, and authentication may happen before detailed validation. The diagram identifies responsibilities. It does not require exposing which validation or authorization condition failed when that would leak information about a protected resource.
 
-> **GraphQL** — язык запросов для API и среда выполнения. Клиент описывает **форму** нужных данных (типизированный граф), сервер возвращает данные ровно этой формы.
+A contract should survive implementation changes that do not alter its meaning. That is the practical role of information hiding. If clients depend on database column names, internal exception text, or incidental ordering, those implementation details have become part of the effective boundary even if the documentation omits them.
 
-GraphQL основан на **теории графов**: schema — это типизированный ориентированный граф, query — это **подграф** schema, result — изоморфен структуре query.
+## Compare the communication models on actual requirements
 
-**Формальная модель:** GraphQL schema = `(Types, Fields, Resolvers)`, где каждый `Field: Type → Type` — ребро в графе типов.
+REST is an architectural style, GraphQL is a query language and execution specification, and gRPC is an RPC framework with a defined protocol and tooling ecosystem. They are not three interchangeable wire encodings. Comparing them by a universal latency table hides the work performed by the application and the configuration used in the experiment.
 
-### gRPC: формальная модель
+| Requirement | Resource-oriented HTTP | GraphQL | gRPC |
+|---|---|---|---|
+| Stable operations for diverse clients | Familiar HTTP methods, status codes, and tooling can help | A shared schema supports different client selections | Generated clients suit consumers able to adopt the protocol and toolchain |
+| Several clients need different related fields | Sparse fields, expansion, or client-specific aggregation are options | Client-selected nested fields are central to the model | Define response messages and operations suited to consumers |
+| Streaming between services | Choose and define a suitable streaming protocol | Subscription behavior also needs a transport and lifecycle design | Unary, server-streaming, client-streaming, and bidirectional RPCs are defined patterns |
+| Intermediary caching | HTTP semantics provide established mechanisms | Persisted operations, GET usage, and application caches need deliberate design | Usually handled through service/application design rather than generic HTTP response caching |
+| Controlled multi-language service clients | OpenAPI-generated clients are possible | Schema-based client tooling is available | Protobuf and generated stubs are a common fit |
 
-> **gRPC** использует **Interface Definition Language** (Protocol Buffers) для описания контракта, **HTTP/2** для транспорта, и поддерживает 4 паттерна взаимодействия:
+These are starting points for an experiment. Public GraphQL APIs can be appropriate when partners need flexible traversal. Internal HTTP APIs can be entirely suitable when their contract and operational behavior meet requirements. A mixed architecture can be useful, but it adds translation boundaries and additional contracts to maintain.
 
-| Паттерн | Описание | Формально |
-|---------|----------|-----------|
-| **Unary** | Запрос → Ответ | `f: Request → Response` |
-| **Server Streaming** | Запрос → Поток ответов | `f: Request → Stream<Response>` |
-| **Client Streaming** | Поток запросов → Ответ | `f: Stream<Request> → Response` |
-| **Bidirectional** | Поток ↔ Поток | `f: Stream<Request> → Stream<Response>` |
+A benchmark should compare equivalent work. Keep the data returned, authentication, database operations, connection reuse, compression, deadlines, and concurrency comparable. Protobuf may reduce serialization cost or payload size for a workload; a cached HTTP response may avoid origin work altogether. Neither observation establishes that “gRPC is five to seven times faster than REST.” HTTP APIs can also use HTTP/2 or binary representations.
 
-### Принципы проектирования API (Hyrum's Law)
+## Resource-oriented HTTP: stable nouns, meaningful operations
 
-> **Hyrum's Law** (Hyrum Wright, ~2012): "При достаточном количестве пользователей API, не имеет значения, что вы обещаете в контракте: все наблюдаемые поведения системы будут зависимостью для кого-то."
+In a resource-oriented design, an order has an identifier such as `/orders/42`, and its representation describes selected state. `GET` retrieves a representation; `POST` asks a target to process supplied content; `PUT` requests creation or replacement at the target; `PATCH` applies a patch document according to its media type. HTTP methods are semantic promises, not just routing labels.
 
-Следствие: **любое изменение** API потенциально ломает кого-то. Отсюда — необходимость версионирования, deprecation policy, и чётких compatibility guarantees.
+Plural nouns and consistent naming are useful conventions. They are not sufficient to establish REST, and verbs in a path do not by themselves diagnose an architectural failure. A cancellation could be represented as a cancellation resource created under an order. A deliberately command-oriented endpoint can also be honest about its semantics. Prefer a clear domain contract over forcing every business action into CRUD vocabulary.
 
----
+Fielding's [REST derivation](https://ics.uci.edu/~fielding/pubs/dissertation/rest_arch_style.htm) combines client–server separation, stateless interaction, caching, a uniform interface, layering, and optional code on demand. The uniform interface includes resource identification, manipulation through representations, self-descriptive messages, and hypermedia-driven application state. JSON over HTTP is not a complete definition of that style.
 
-## Что нужно знать перед изучением
+REST statelessness does not prohibit a database or durable order state. It concerns the interaction context required to interpret a request. Similarly, returning HTML with links and executable JavaScript is not inherently a violation of client–server separation; the Web is central to the style's motivation. [Api Rest Deep Dive](api-rest-deep-dive.md) develops these constraints and their tradeoffs.
 
-Прежде чем изучать API дизайн, убедитесь, что понимаете:
+## GraphQL: field selection does not bound the work automatically
 
-- **HTTP протокол** — методы (GET, POST), статус-коды, заголовки → [[network-http-evolution]]
-- **JSON** — формат данных для REST и GraphQL
-- **Клиент-сервер архитектура** — кто запрашивает, кто отвечает
-- **Базовая безопасность** — зачем нужна аутентификация и авторизация
+A GraphQL schema defines types and fields. A client selects fields and supplies arguments; the execution engine validates the operation and resolves the requested data. Aliases, fragments, lists, interfaces, directives, nullability, and errors affect the result. Calling the result simply “an isomorphic subgraph of the schema” obscures those execution rules.
 
----
+For example:
 
-## Главная аналогия: API = Официант в ресторане
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                      API КАК ОФИЦИАНТ                                   │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│   ВЫ (Клиент)          ОФИЦИАНТ (API)          КУХНЯ (Сервер/БД)       │
-│   ────────────         ──────────────          ──────────────────       │
-│                                                                         │
-│   📱 Приложение        🔗 REST/GraphQL/gRPC    💾 База данных           │
-│                                                                         │
-│   1. Смотрите меню     1. Принимает заказ      1. Готовит блюдо        │
-│      (документация)       (запрос)                (обрабатывает)        │
-│                                                                         │
-│   2. Заказываете       2. Передаёт на кухню    2. Возвращает блюдо     │
-│      (делаете запрос)     (маршрутизация)         (данные)              │
-│                                                                         │
-│   3. Получаете блюдо   3. Приносит ответ       3. Или сообщает         │
-│      (ответ)              (response)              "блюда нет" (ошибка)  │
-│                                                                         │
-│   ВАЖНО: Вы НЕ идёте на кухню сами!                                    │
-│   API изолирует клиента от внутренней реализации.                      │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
+```graphql
+query OrderSummary($id: ID!) {
+  order(id: $id) {
+    id
+    total
+    customer { displayName }
+  }
+}
 ```
 
----
+This selects the visible shape. It does not say whether the server performs one join, several remote calls, or many database queries. A nested list can produce substantial backend work even when the returned JSON is small. Authorization must apply wherever protected data is resolved, including nested and indirectly reachable resources.
 
-## Зачем это нужно
+The N+1 problem arises when a parent list is fetched once and each child triggers another lookup. Batching can collect child keys and fetch them together. The batch function must return results in the same order and cardinality as its input keys, accounting for missing records. In PostgreSQL, passing an array to a single `IN ($1)` placeholder is not equivalent to expanding a list of SQL parameters; use a correctly typed array comparison such as `= ANY($1::bigint[])` or an appropriate query builder.
 
-### Проблема: Неправильный выбор = переписывание через год
+[DataLoader](https://github.com/graphql/dataloader) supplies batching and memoization, but its cache is normally scoped to a request. Reusing a loader across users can reuse data loaded under another user's permissions. Authorization scope belongs in the lookup, not in a hope that clients choose only permitted IDs. Long-lived subscription sessions also require deliberate cache lifetime and invalidation.
 
-Неправильный выбор API-архитектуры приводит к:
-- **Переписыванию** через 1-2 года
-- **Performance bottlenecks** на масштабе
-- **Сложностям интеграции** для клиентов
+The [GraphQL boundary fixture](examples/graphql_boundary_contract.cjs) runs a real GraphQL execution engine with an in-memory backend. It deliberately returns backend records out of order, repeats a lookup, changes tenant, throws a nullable field error, and submits an invalid field selection. It verifies that one batch preserves key order, tenant-specific loaders remain separate, partial data can coexist with errors, and validation failures do not produce normal result data.
 
-### Реальные примеры компаний
-
-**Stripe (REST):**
-- Public API для платежей
-- Используют REST + JSON для простоты интеграции
-- Date-based versioning: `Stripe-Version: 2024-06-20`
-- Документация — золотой стандарт индустрии
-
-**GitHub (REST + GraphQL):**
-- REST API v3 — для простых операций
-- GraphQL API v4 — для сложных запросов с nested data
-- Rate limits: 60 req/час без auth, 5,000 с auth
-
-**Netflix (gRPC):**
-- gRPC между микросервисами
-- REST/GraphQL для клиентских приложений
-- Результат: миллисекундные latency внутри платформы
-
-**Twilio (REST):**
-- REST API для SMS/Voice
-- Дают год предупреждения перед deprecation версии
-- POST вместо PUT для обновлений (не strict REST)
-
-### Бенчмарки 2024-2025
-
-| Метрика | REST | GraphQL | gRPC |
-|---------|------|---------|------|
-| Latency | 250ms | 180ms (complex) | **25ms** |
-| Throughput | 20k RPS | 15k RPS | **50k RPS** |
-| CPU usage | Baseline | +20% | **-40%** |
-| Payload size | 100% (JSON) | 70-100% | **10-30% (Protobuf)** |
-
-### Hyrum's Law — Закон неизбежности
-
-> "При достаточном количестве пользователей API, неважно что вы обещаете в контракте — от всех наблюдаемых поведений системы кто-то будет зависеть."
-
-**Что это значит на практике:**
-```
-Вы документировали:
-  "Поле created_at содержит дату создания"
-
-Вы НЕ документировали:
-  "Формат даты: ISO 8601"
-  "Timezone: UTC"
-  "Поле всегда присутствует"
-
-Но какой-то клиент уже зависит от того, что:
-- Формат всегда "2024-01-15T10:30:00Z"
-- Timezone всегда UTC
-- Поле никогда не null
-
-Вы решили "улучшить" формат → сломали этого клиента.
+```sh
+npm install --prefix /tmp/encyclopedia-graphql --ignore-scripts graphql@17.0.2 dataloader@2.2.3
+NODE_PATH=/tmp/encyclopedia-graphql/node_modules node 300-systems/architecture/examples/graphql_boundary_contract.cjs
 ```
 
-**Следствия:**
-- Даже недокументированное поведение становится API
-- Breaking changes ломают больше чем ожидалось
-- Backwards compatibility важнее новых фич
+The fixture was checked with Node.js 25.4.0. It performs no model, database, or external service calls. It does not claim that DataLoader always turns any query into exactly two database requests. Scheduling, dependencies, batch limits, cache hits, and the resolver design determine the actual work.
 
----
+GraphQL errors are part of the execution model. A nullable field can become `null` while sibling fields remain available; a non-null failure propagates to the nearest nullable boundary. Clients must inspect both `data` and `errors`. The [September 2025 specification](https://spec.graphql.org/September2025/) defines this behavior. The separate [GraphQL-over-HTTP draft](https://graphql.github.io/graphql-over-http/draft/) addresses HTTP mapping; not every failed field implies an HTTP `500`, and not every GraphQL response should be treated as success merely because HTTP returned `200`.
 
-## Терминология (с аналогиями)
+Limit work as well as bytes: pagination bounds, argument validation, breadth/depth controls, cost estimates, deadlines, and concurrency limits can all contribute. A shallow query with thousands of aliases can be expensive. A fixed depth limit alone is therefore not an adequate resource policy. Persisted operations can help controlled clients constrain the operation set, but they do not replace resource authorization.
 
-| Термин | Значение | Аналогия |
-|--------|----------|----------|
-| **API** | Application Programming Interface | Меню ресторана |
-| **Endpoint** | URL для запроса | Отдел в магазине (молочный, мясной) |
-| **Resource** | Сущность в REST (users, orders) | Товар на полке |
-| **HTTP verb** | GET, POST, PUT, DELETE | Действие: взять, положить, заменить, выбросить |
-| **Request** | Запрос от клиента | Заказ официанту |
-| **Response** | Ответ от сервера | Блюдо на тарелке |
-| **Status code** | Код результата (200, 404, 500) | "Готово", "Нет в наличии", "Пожар на кухне" |
-| **Payload** | Данные в запросе/ответе | Содержимое заказа |
-| **Schema** | Описание структуры данных | Рецепт блюда |
-| **OAuth** | Протокол авторизации | Пропускная система |
-| **JWT** | JSON Web Token | Пропуск с QR-кодом |
-| **Rate limit** | Ограничение запросов | "Не более 3 блюд в час" |
+## gRPC: explicit RPCs still cross a failure boundary
 
----
+A typical gRPC service uses Protocol Buffers to define messages and operations, then generates client and server interfaces. The [core concepts](https://grpc.io/docs/what-is-grpc/core-concepts/) describe unary calls and the three streaming forms. A generated method can look local in code while still failing because of deadlines, partial communication, server restarts, or unavailable dependencies.
 
-## Три парадигмы: когда какую выбирать
+```proto
+syntax = "proto3";
+package orders.v1;
 
-### REST — "Ресурсы и HTTP-глаголы"
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                              REST                                       │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│   Аналогия: Библиотека с каталогом                                     │
-│                                                                         │
-│   • Каждая книга (ресурс) имеет уникальный номер (ID)                  │
-│   • Действия: взять (GET), вернуть (DELETE), заказать (POST)           │
-│   • Каталог (URL) организован логично: /полка/ряд/книга                │
-│                                                                         │
-│   GET    /users/123        → Получить пользователя 123                 │
-│   POST   /users            → Создать нового пользователя               │
-│   PUT    /users/123        → Полностью обновить пользователя 123       │
-│   PATCH  /users/123        → Частично обновить пользователя 123        │
-│   DELETE /users/123        → Удалить пользователя 123                  │
-│                                                                         │
-│   ✓ Простота — любой разработчик поймёт                               │
-│   ✓ HTTP кэширование из коробки                                        │
-│   ✓ Стандарты (OpenAPI, JSON Schema)                                   │
-│                                                                         │
-│   ✗ Over-fetching: GET /users/123 возвращает ВСЕ поля                  │
-│   ✗ Under-fetching: нужно 3 запроса для связанных данных              │
-│   ✗ Множество endpoints                                                │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
+service OrderService {
+  rpc GetOrder(GetOrderRequest) returns (Order);
+}
+message GetOrderRequest { string id = 1; }
+message Order {
+  string id = 1;
+  string status = 2;
+}
 ```
 
-### GraphQL — "Запроси только то, что нужно"
+This is a schema illustration, not a complete running server. Field numbers are wire identifiers, not line numbers. Do not reuse a deleted field's number for a different meaning; reserve removed numbers and relevant names. Compatibility also depends on encoding and language behavior, so an apparently safe binary change may affect JSON mapping or generated application code. The [Protocol Buffers guide](https://protobuf.dev/programming-guides/proto3/) explains those rules.
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                            GraphQL                                      │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│   Аналогия: Шведский стол                                              │
-│                                                                         │
-│   • Вы сами выбираете что положить на тарелку                          │
-│   • Берёте только то, что хотите съесть                                │
-│   • Один подход к столу = один запрос                                  │
-│                                                                         │
-│   query {                                                               │
-│     user(id: 123) {                                                     │
-│       name            ← Только имя                                      │
-│       email           ← и email                                         │
-│       posts {         ← Вложенные данные                               │
-│         title         ← в одном запросе!                                │
-│       }                                                                 │
-│     }                                                                   │
-│   }                                                                     │
-│                                                                         │
-│   ✓ Точные запросы — никакого over-fetching                           │
-│   ✓ Один запрос для связанных данных                                   │
-│   ✓ Строгая типизация (schema)                                         │
-│                                                                         │
-│   ✗ Сложнее кэшировать (один endpoint для всего)                       │
-│   ✗ N+1 проблема на сервере (решается DataLoader)                      │
-│   ✗ Выше порог входа для команды                                       │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+Set deadlines based on the caller's budget. If an operation has 500 milliseconds remaining, each downstream call should not receive a fresh, unrelated 500-millisecond allowance. Propagate the remaining budget using supported library mechanisms and account for local work and response delivery. [gRPC deadlines](https://grpc.io/docs/guides/deadlines/) need explicit attention; an RPC should not be allowed to wait indefinitely merely because a generated stub makes the call easy.
 
-### gRPC — "Binary protocol для микросервисов"
+Cancellation is a request to stop unnecessary work, not proof that an external effect was undone. [Retry policies](https://grpc.io/docs/guides/retry/) can replay calls under specified conditions. Design state-changing methods so that the caller can reconcile uncertainty, and make configured retries part of the contract review. Streaming introduces additional questions: ordering within a stream, flow control, reconnect behavior, resumption positions, and what counts as acknowledgement.
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                              gRPC                                       │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│   Аналогия: Внутренняя связь на заводе                                 │
-│                                                                         │
-│   • Станки "говорят" на специальном языке (Protocol Buffers)           │
-│   • Очень быстро, но люди не понимают без "переводчика"                │
-│   • Двусторонняя связь (streaming)                                     │
-│                                                                         │
-│   // users.proto                                                        │
-│   service UserService {                                                 │
-│     rpc GetUser(UserRequest) returns (User);                           │
-│     rpc StreamUsers(Empty) returns (stream User);  // Streaming!       │
-│   }                                                                     │
-│                                                                         │
-│   message User {                                                        │
-│     int64 id = 1;                                                       │
-│     string name = 2;                                                    │
-│   }                                                                     │
-│                                                                         │
-│   ✓ 5-7x быстрее REST (binary + HTTP/2)                                │
-│   ✓ Bidirectional streaming                                             │
-│   ✓ Автогенерация клиентов на 10+ языках                               │
-│                                                                         │
-│   ✗ Не работает напрямую в браузерах (нужен proxy)                     │
-│   ✗ Сложнее дебажить (бинарный формат)                                 │
-│   ✗ Выше порог входа                                                   │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+Browser support also needs a precise product choice. Native gRPC and gRPC-Web are distinct protocols/interfaces with different supported behaviors; a compatible server or proxy is commonly part of a gRPC-Web deployment. Check the [gRPC-Web implementation documentation](https://github.com/grpc/grpc-web) for the selected mode and streaming support. A service using gRPC internally does not automatically expose every native streaming pattern to a browser.
 
-### Матрица выбора
+## Responses should tell a client what it can do next
 
-| Сценарий | Рекомендация | Почему |
-|----------|--------------|--------|
-| Public API, 3rd party devs | **REST** + OpenAPI | Стандарты, кэширование, простота |
-| Mobile app с сложным UI | **GraphQL** | Точные запросы, один roundtrip |
-| Микросервисы, внутренняя связь | **gRPC** | 5-7x быстрее, streaming, типизация |
-| Real-time, bidirectional | **gRPC** / WebSocket | Streaming |
-| Event-driven, webhooks | **REST** + AsyncAPI | Простота, стандарты |
-| MVP, быстрый старт | **REST** | Минимальный порог входа |
+Use success responses that match the operation. A newly created resource commonly returns `201` and a `Location` identifying it. An accepted asynchronous request can return `202` with an operation resource to poll; acceptance is not completion. `204` has no response content, so clients must not require a JSON body from it.
 
----
+For errors, distinguish malformed input, unavailable credentials, denied access, missing resources, conflicting state, failed preconditions, and transient service failure. `401` requires an appropriate authentication challenge. `403` means the server refuses the request and is not restricted to situations where it has positively identified the caller. A service may use `404` to avoid disclosing the existence of a forbidden resource. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html) defines the status codes; the API specifies how they apply to its domain.
 
-## REST: делаем правильно
-
-### Именование ресурсов
-
-```
-❌ Плохо (глаголы в URL):
-GET  /getUsers              ← GET уже означает "получить"
-GET  /user/get/123          ← Избыточно
-POST /createNewUser         ← POST уже означает "создать"
-GET  /users/123/getOrders   ← Избыточно
-
-✅ Хорошо (существительные, множественное число):
-GET    /users               → Список пользователей
-GET    /users/123           → Конкретный пользователь
-POST   /users               → Создать пользователя
-PUT    /users/123           → Обновить пользователя
-DELETE /users/123           → Удалить пользователя
-GET    /users/123/orders    → Заказы пользователя
-
-Правила:
-────────
-1. Существительные во множественном числе: /users, /products, /orders
-2. Иерархия через вложенность: /users/123/orders/456
-3. HTTP-глагол определяет действие, не URL
-4. Не более 2-3 уровней вложенности
-5. Используйте kebab-case: /user-profiles, не /userProfiles
-```
-
-### HTTP-статусы: шпаргалка
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                      HTTP STATUS CODES                                  │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│   2xx — УСПЕХ (всё хорошо)                                             │
-│   ────────────────────────                                              │
-│   200 OK              Успешный GET, PUT, PATCH                         │
-│   201 Created         POST успешно создал ресурс                       │
-│                       Вернуть Location header с URL нового ресурса     │
-│   204 No Content      DELETE успешен, тело пустое                      │
-│                                                                         │
-│   4xx — ОШИБКА КЛИЕНТА (вы накосячили)                                 │
-│   ─────────────────────────────────────                                │
-│   400 Bad Request     Невалидный JSON, отсутствуют обязательные поля   │
-│   401 Unauthorized    Нет токена или токен невалидный                  │
-│                       "Кто вы? Представьтесь!"                         │
-│   403 Forbidden       Токен валидный, но нет прав                      │
-│                       "Я вас знаю, но вам сюда нельзя"                 │
-│   404 Not Found       Ресурс не существует                             │
-│   409 Conflict        Конфликт (дубликат email, race condition)        │
-│   422 Unprocessable   Валидация не прошла (email невалидный формат)    │
-│   429 Too Many Req    Rate limit превышен                              │
-│                                                                         │
-│   5xx — ОШИБКА СЕРВЕРА (мы накосячили)                                 │
-│   ────────────────────────────────────                                 │
-│   500 Internal Error  Что-то сломалось на сервере                      │
-│   502 Bad Gateway     Upstream сервис недоступен                       │
-│   503 Service Unavail Сервис перегружен, попробуйте позже              │
-│   504 Gateway Timeout Upstream сервис не ответил вовремя               │
-│                                                                         │
-│   ВАЖНО: 401 vs 403                                                    │
-│   ─────────────────                                                    │
-│   401: "Я не знаю кто вы" (нет аутентификации)                         │
-│   403: "Я знаю кто вы, но вам нельзя" (нет авторизации)                │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-### Формат ошибок (консистентный)
+[Problem Details, RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html), provides a standard error representation. A fictional problem response might be:
 
 ```json
-// ✅ Хороший формат ошибки
 {
-  "error": {
-    "code": "VALIDATION_ERROR",        // Машиночитаемый код
-    "message": "Validation failed",     // Человекочитаемое сообщение
-    "details": [                        // Детали для отладки
-      {
-        "field": "email",
-        "message": "Invalid email format",
-        "value": "not-an-email"
-      },
-      {
-        "field": "age",
-        "message": "Must be at least 18",
-        "value": 15
-      }
-    ],
-    "request_id": "req_abc123",         // Для поиска в логах
-    "documentation_url": "https://api.example.com/docs/errors#VALIDATION_ERROR"
-  }
-}
-
-// ❌ Плохой формат (неконсистентный)
-{
-  "error": "Something went wrong"  // Бесполезно для клиента
+  "type": "https://orders.example.test/problems/stale-order",
+  "title": "The order has changed",
+  "status": 412,
+  "detail": "Read the current order before submitting another edit.",
+  "instance": "/problems/occurrence-7"
 }
 ```
 
-### Пагинация
+Send it with `Content-Type: application/problem+json` and the corresponding HTTP status. Clients should branch on documented problem types or stable extension codes, not parse human-readable sentences. The `type` URI identifies the problem category; `instance` identifies an occurrence. Do not expose stack traces, secrets, or entire rejected payloads just because an error format has a `detail` field.
+
+An error representation should support recovery. A client encountering `412` can fetch the current representation and let the user reconcile a stale edit. A client encountering an ambiguous timeout after a submission needs the operation identifier and documented retry policy. An indiscriminate retry of every `5xx` can amplify load or duplicate effects.
+
+## Pagination is a consistency contract
+
+Offset pagination is easy to explain and can be appropriate for a small or stable result set, especially when page-number navigation is required. Its cost depends on the query plan and offset; an index does not make skipping arbitrarily many entries free. Concurrent insertion or deletion before the current offset can duplicate or omit results across pages.
+
+Keyset pagination continues after a sort key. If the ordering is `created_at DESC, id DESC`, the continuation needs both values so that equal timestamps remain deterministic. The supporting index and filter selectivity determine performance. “Cursor pagination is always constant-time” is not a valid complexity claim.
+
+A cursor is an opaque continuation token from the client's perspective. Base64 encoding does not encrypt it or prevent modification. Bind it to the relevant filter, ordering, scope, and version; validate it on every request. Signing can protect integrity, while encryption or server-side storage may be appropriate when the token contains sensitive state. A valid token is not an authorization grant.
+
+Define the consistency guarantee explicitly. Does traversal see new inserts? Can updates change membership or ordering? Does the server preserve a database snapshot, use a watermark, or simply continue over current data? A frozen snapshot has operational costs and may need a bounded lifetime. [Google AIP-158](https://google.aip.dev/158) is a useful example of a documented pagination contract, not a universal requirement for every API.
+
+## Authentication, authorization, and token format are different choices
+
+OAuth is an authorization framework; OpenID Connect adds an authentication layer and identity assertions. An access token is not necessarily a JWT, and an ID token intended for a client should not automatically be accepted as an access token by an API. [OAuth security best current practice, RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html), and [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html) define the relevant boundaries.
+
+For an authorization-code flow, PKCE binds code redemption to a verifier held by the initiating client. Public clients cannot keep an embedded client secret confidential. PKCE is also relevant beyond public clients under current security guidance. Redirect validation, issuer checks, state/transaction binding, and the distinction between the browser-facing and token endpoints all matter. Token lifetimes are policy decisions, not universal one-hour and thirty-day constants.
+
+A signed JWT commonly uses the compact JWS form; its payload is encoded, not encrypted. JWTs can also be encrypted, so “JWT always means three visible parts” is not a complete definition. Validate the expected token type, issuer, audience, time claims, keys, and allowed algorithm according to the deployment. Never let an untrusted token choose an arbitrary verification strategy. [RFC 8725](https://www.rfc-editor.org/rfc/rfc8725.html) explains these verification requirements.
+
+Asymmetric signatures separate signing authority from verification capability. A service with only the public key cannot mint tokens. HMAC uses a shared secret, so every verifier holding that secret can also create signatures. That is a trust-distribution tradeoff, not proof that HS256 is intrinsically insecure or that RS256 is the only acceptable choice.
+
+JWT-based access can be revoked through additional state and checks, such as deny lists, session state, introspection, or key-management policy. A purely offline verifier that checks only signature and expiry will not learn about a user being disabled immediately. Short lifetimes limit some exposure but do not replace a revocation design. Authorization must also evaluate the current resource and tenant, not merely trust a role string forever.
+
+Rate limiting is another boundary. Count requests or estimated work against an authenticated identity or a carefully defined anonymous scope. Taking an arbitrary `x-api-key` string as the limit key before verifying it lets a caller manufacture new buckets. IP-based rules must account for trusted proxy configuration and shared networks. `429` and `Retry-After` can communicate backoff; RFC 6585 does not define every vendor's `RateLimit-*` header format. See [Architecture Rate Limiting](architecture-rate-limiting.md) for algorithm choices.
+
+## Write a machine-readable description and test its meaning
+
+The reviewed [OpenAPI specification](https://spec.openapis.org/oas/v3.2.1.html) is **3.2.1**, published September 10, 2026. The specification version and your API's `info.version` are separate identifiers. Tooling support can lag a specification, so verify the validator, generator, gateway, and documentation renderer you actually use.
+
+The accompanying [orders contract](examples/orders.openapi.json) describes creation and pagination. It uses JSON Schema types for nullable values:
 
 ```json
-// =====================================================================
-// OFFSET-BASED (простая, но проблемная на больших данных)
-// =====================================================================
-//
-// Проблема: При offset=100000 БД должна пропустить 100000 записей
-// Это ОЧЕНЬ медленно на больших таблицах
-
-GET /users?offset=100&limit=20
-
-// Response
 {
-  "data": [...],
-  "pagination": {
-    "total": 1523,
-    "offset": 100,
-    "limit": 20
+  "type": "object",
+  "required": ["next_cursor"],
+  "properties": {
+    "next_cursor": { "type": ["string", "null"] }
   }
 }
-
-// =====================================================================
-// CURSOR-BASED (быстрая, рекомендуется)
-// =====================================================================
-//
-// Cursor = зашифрованный указатель на последнюю запись
-// БД использует индекс, не нужно пропускать записи
-//
-// Как это работает:
-// 1. Клиент запрашивает первую страницу
-// 2. Сервер возвращает данные + next_cursor (закодированный ID последней записи)
-// 3. Клиент запрашивает следующую страницу с этим cursor
-// 4. Сервер декодирует cursor и делает WHERE id > cursor_id LIMIT 20
-
-GET /users?cursor=eyJpZCI6MTAwfQ&limit=20
-//                ↑ Base64 encoded {"id": 100}
-
-// Response
-{
-  "data": [...],
-  "pagination": {
-    "next_cursor": "eyJpZCI6MTIwfQ",  // Cursor для следующей страницы
-    "has_more": true
-  }
-}
-
-// Сравнение:
-//
-// Offset: SELECT * FROM users OFFSET 100000 LIMIT 20
-//         ↑ Медленно: сканирует 100020 записей
-//
-// Cursor: SELECT * FROM users WHERE id > 100000 LIMIT 20
-//         ↑ Быстро: использует индекс
 ```
 
-### Версионирование
+Here the property must exist, and its value may be a string or `null`. Making a property nullable is different from allowing it to be omitted. The older `nullable: true` convention from OpenAPI 3.0 should not be presented as the way to express nullability in a 3.2 schema. JSON Schema `format` handling also depends on the validator and vocabulary; merely writing `format: email` is not evidence of runtime enforcement.
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                    СТРАТЕГИИ ВЕРСИОНИРОВАНИЯ                            │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  1. URL PATH (рекомендуется для публичных API)                         │
-│  ─────────────────────────────────────────────                         │
-│                                                                         │
-│  GET /v1/users                                                          │
-│  GET /v2/users                                                          │
-│                                                                         │
-│  ✓ Очевидно, легко тестировать                                         │
-│  ✓ Можно кэшировать разные версии отдельно                             │
-│  ✗ "Нарушает" REST (версия не часть ресурса)                           │
-│                                                                         │
-│  Кто использует: GitHub, Google                                        │
-│                                                                         │
-│  ─────────────────────────────────────────────────────────────────────  │
-│                                                                         │
-│  2. HEADER (Stripe подход)                                             │
-│  ─────────────────────────                                             │
-│                                                                         │
-│  GET /users                                                             │
-│  Stripe-Version: 2024-06-20                                            │
-│                                                                         │
-│  ✓ URL чистый, версия = деталь реализации                              │
-│  ✓ Гибко: можно менять версию без изменения URL                        │
-│  ✗ Менее очевидно для разработчиков                                    │
-│                                                                         │
-│  Кто использует: Stripe (date-based), GitHub (X-GitHub-Api-Version)    │
-│                                                                         │
-│  ─────────────────────────────────────────────────────────────────────  │
-│                                                                         │
-│  3. QUERY PARAMETER (не рекомендуется)                                 │
-│  ────────────────────────────────────                                  │
-│                                                                         │
-│  GET /users?version=2                                                   │
-│                                                                         │
-│  ✗ Портит кэширование                                                  │
-│  ✗ Легко забыть добавить                                               │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
+The [local contract lab](examples/api_contract_lab.py) implements the domain behavior underneath that design: atomic creation with a durable receipt, conditional editing, tenant filtering, and signed continuation tokens. It does not provide a deployed HTTP adapter or real authentication. The OpenAPI description documents that boundary rather than pretending a security declaration enforces itself.
 
-BEST PRACTICE: Избегайте breaking changes!
-──────────────────────────────────────────
-
-Вместо:
-  • Удаления полей → Deprecation warning, потом удаление через 6-12 мес
-  • Изменения типа → Новое поле с новым именем
-  • Изменения URL → Redirect со старого на новый
-
-Stripe даёт своим клиентам выбирать версию API в UI аккаунта.
-Это позволяет им не ломать существующие интеграции при обновлениях.
+```sh
+python3 300-systems/architecture/examples/api_contract_lab.py
+python3 -m unittest discover -s 300-systems/architecture/examples -p 'test_*.py'
 ```
 
----
+The tests include concurrent duplicate calls, rollback before commit, replay after reopening storage, changed-payload rejection, stale updates, cursor tampering, and equal-timestamp pagination. The deeper REST chapter explains the transaction and cursor code. The separate [schema check](examples/check_orders_schema.py) validates the OpenAPI document structure and exercises its component schemas against actual lab outputs and negative examples.
 
-## GraphQL: избегаем ловушек
+A schema check is one layer of verification. Add consumer contract tests, authorization cases, race/failure cases, and operational checks at the real HTTP or RPC boundary. A generated client proves that a generator accepted a description; it does not prove that the server honors the described behavior.
 
-### N+1 проблема (критично!)
+## Evolve the contract without hiding the migration cost
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                       N+1 ПРОБЛЕМА                                      │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  Запрос:                                                                │
-│  ────────                                                               │
-│  query {                                                                │
-│    users {          ← Получить всех пользователей                       │
-│      name                                                               │
-│      posts {        ← Для КАЖДОГО пользователя получить посты          │
-│        title                                                            │
-│      }                                                                  │
-│    }                                                                    │
-│  }                                                                      │
-│                                                                         │
-│  ─────────────────────────────────────────────────────────────────────  │
-│                                                                         │
-│  ❌ БЕЗ DataLoader (N+1 запросов):                                      │
-│                                                                         │
-│  SELECT * FROM users                     → 1 запрос (получили 100 users)│
-│  SELECT * FROM posts WHERE user_id = 1   → 1 запрос                     │
-│  SELECT * FROM posts WHERE user_id = 2   → 1 запрос                     │
-│  SELECT * FROM posts WHERE user_id = 3   → 1 запрос                     │
-│  ...                                                                    │
-│  SELECT * FROM posts WHERE user_id = 100 → 1 запрос                     │
-│                                                                         │
-│  Итого: 1 + 100 = 101 запрос к БД! 🔥                                  │
-│                                                                         │
-│  ─────────────────────────────────────────────────────────────────────  │
-│                                                                         │
-│  ✅ С DataLoader (2 запроса):                                           │
-│                                                                         │
-│  SELECT * FROM users                                   → 1 запрос       │
-│  SELECT * FROM posts WHERE user_id IN (1,2,3,...,100)  → 1 запрос       │
-│                                                                         │
-│  Итого: 2 запроса! ⚡                                                   │
-│                                                                         │
-│  ─────────────────────────────────────────────────────────────────────  │
-│                                                                         │
-│  DataLoader собирает все ID за один "тик" event loop                   │
-│  и делает один batch запрос вместо N отдельных.                        │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+Compatibility includes syntax and behavior. Removing a field, narrowing accepted inputs, changing nullability, changing ordering, or changing the meaning of an error can break clients. Adding a response field is often safe for tolerant readers but may break a strict decoder. Adding an enum value can break exhaustive switches. Record your compatibility policy and test representative consumers. [Google AIP-180](https://google.aip.dev/180) illustrates how detailed such a policy needs to be.
 
-```javascript
-// =============================================================
-// DATALOADER: Решение N+1 проблемы
-// =============================================================
+[Hyrum's Law](https://www.hyrumslaw.com/) observes that consumers eventually depend on observable behaviors beyond the documented contract. It is a reason to measure dependencies and migrate carefully, not an instruction to preserve every accident forever. Explain the old and new behavior, provide a transition path, and observe actual usage before removal.
 
-const DataLoader = require('dataloader');
+Path, header, media-type, and query-parameter versioning each have tradeoffs. Query parameters do not inherently defeat caching; cache-key configuration determines whether they are distinguished. Header-selected representations need appropriate cache variation. Redirects are not a universal migration mechanism for state-changing requests because method, credential, and client behavior can differ.
 
-// Создаём loader для постов
-const postLoader = new DataLoader(async (userIds) => {
-  // userIds = [1, 2, 3, ..., 100] — все ID, собранные за один тик
+A deprecation notice means a feature is discouraged or scheduled for change; it is not the same as a shutdown date. [RFC 9745](https://www.rfc-editor.org/rfc/rfc9745.html) defines the Deprecation header, while [RFC 8594](https://www.rfc-editor.org/rfc/rfc8594.html) defines Sunset. Pair machine-readable signals with a concrete migration guide and a policy suited to your consumers. There is no universally correct six- or twelve-month period.
 
-  // Один запрос вместо 100
-  const posts = await db.query(
-    'SELECT * FROM posts WHERE user_id IN ($1)',
-    [userIds]
-  );
-
-  // DataLoader требует вернуть результаты в том же порядке, что и входные ID
-  const postsByUserId = {};
-  posts.forEach(post => {
-    if (!postsByUserId[post.user_id]) {
-      postsByUserId[post.user_id] = [];
-    }
-    postsByUserId[post.user_id].push(post);
-  });
-
-  // Возвращаем в порядке userIds
-  return userIds.map(id => postsByUserId[id] || []);
-});
-
-// Использование в resolver
-const resolvers = {
-  User: {
-    posts: (user) => postLoader.load(user.id)
-    // Каждый вызов .load() не делает запрос сразу
-    // DataLoader собирает все ID и делает один batch запрос
-  }
-};
-```
-
-### Защита от злоупотреблений
-
-```javascript
-// =============================================================
-// ЗАЩИТА GRAPHQL: Ограничение глубины и сложности
-// =============================================================
-
-// Проблема: Злоумышленник может сделать запрос
-// query {
-//   users {
-//     posts {
-//       author {
-//         posts {
-//           author {
-//             posts {
-//               author { ... }  // Бесконечная вложенность
-//             }
-//           }
-//         }
-//       }
-//     }
-//   }
-// }
-
-const depthLimit = require('graphql-depth-limit');
-const costAnalysis = require('graphql-cost-analysis');
-
-const server = new ApolloServer({
-  validationRules: [
-    // Ограничение глубины вложенности
-    depthLimit(5),  // Максимум 5 уровней
-
-    // Ограничение "стоимости" запроса
-    costAnalysis({
-      maximumCost: 1000,       // Максимальная "стоимость"
-      defaultCost: 1,          // Стоимость простого поля
-      scalarCost: 1,           // Стоимость скаляра
-      objectCost: 2,           // Стоимость объекта
-      listFactor: 10           // Множитель для списков
-    })
-  ]
-});
-
-// Пример расчёта стоимости:
-// query {
-//   users {        → 2 (object) × 10 (list) = 20
-//     name         → 1
-//     posts {      → 2 × 10 = 20
-//       title      → 1
-//     }
-//   }
-// }
-// Итого: 20 + 1 + 20 + 1 = 42 (допустимо)
-```
-
----
-
-## Безопасность: OAuth 2.0
-
-### Главная аналогия: Гостиница с ключ-картами
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│               OAuth 2.0 = ГОСТИНИЦА С КЛЮЧ-КАРТАМИ                      │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  Вы (Resource Owner) — гость гостиницы                                 │
-│  Приложение (Client) — ваш друг, которому нужен доступ в номер         │
-│  Auth Server — ресепшен гостиницы                                      │
-│  Resource Server — ваш номер с вещами                                  │
-│                                                                         │
-│  СИТУАЦИЯ:                                                             │
-│  Ваш друг хочет взять из вашего номера зонтик, пока вас нет.           │
-│  Вы НЕ хотите давать ему свой главный ключ (пароль).                   │
-│                                                                         │
-│  РЕШЕНИЕ (OAuth):                                                       │
-│  1. Друг идёт на ресепшен: "Мне нужен доступ к номеру 123"             │
-│  2. Ресепшен звонит вам: "Друг хочет доступ. Разрешить?"               │
-│  3. Вы: "Да, но только для взятия вещей, не для ночёвки"               │
-│  4. Ресепшен даёт другу временную карточку (access token)              │
-│  5. Карточка работает 1 час и только открывает дверь                   │
-│                                                                         │
-│  РЕЗУЛЬТАТ:                                                             │
-│  ✓ Друг получил доступ                                                 │
-│  ✓ Вы не давали свой пароль                                            │
-│  ✓ Доступ ограничен по времени и scope                                 │
-│  ✓ Вы можете отозвать доступ в любой момент                            │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-### Authorization Code Flow — пошагово
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│               AUTHORIZATION CODE FLOW — ПО ШАГАМ                        │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│   ┌────────┐      ┌────────────┐      ┌──────────────┐      ┌────────┐ │
-│   │  User  │      │   Client   │      │  Auth Server │      │  API   │ │
-│   │(Browser│      │ (Your App) │      │  (Google/    │      │Resource│ │
-│   │        │      │            │      │   GitHub)    │      │ Server │ │
-│   └───┬────┘      └─────┬──────┘      └──────┬───────┘      └───┬────┘ │
-│       │                 │                     │                  │      │
-│       │ 1. "Войти через Google"              │                  │      │
-│       │─────────────────>                     │                  │      │
-│       │                 │                     │                  │      │
-│       │                 │ 2. Redirect to Auth Server             │      │
-│       │<─────────────────────────────────────>                   │      │
-│       │                 │                     │                  │      │
-│       │ 3. User видит: "Приложение X хочет доступ к вашему email"│      │
-│       │    "Разрешить?"                       │                  │      │
-│       │─────────────────────────────────────>│                   │      │
-│       │                 │                     │                  │      │
-│       │ 4. User нажимает "Разрешить"          │                  │      │
-│       │─────────────────────────────────────>│                   │      │
-│       │                 │                     │                  │      │
-│       │ 5. Auth Server redirect с Authorization Code             │      │
-│       │<─────────────────────────────────────│                   │      │
-│       │                 │                     │                  │      │
-│       │ 6. Browser redirect к Client с Code  │                   │      │
-│       │─────────────────>                     │                  │      │
-│       │                 │                     │                  │      │
-│       │                 │ 7. Client обменивает Code + Secret     │      │
-│       │                 │    на Access Token                     │      │
-│       │                 │─────────────────────>                  │      │
-│       │                 │                     │                  │      │
-│       │                 │ 8. Auth Server возвращает:             │      │
-│       │                 │    - Access Token (живёт 1 час)        │      │
-│       │                 │    - Refresh Token (живёт 30 дней)     │      │
-│       │                 │<─────────────────────                  │      │
-│       │                 │                     │                  │      │
-│       │                 │ 9. Client делает запрос с Access Token │      │
-│       │                 │────────────────────────────────────────>      │
-│       │                 │                     │                  │      │
-│       │                 │ 10. API возвращает данные              │      │
-│       │                 │<────────────────────────────────────────      │
-│       │                 │                     │                  │      │
-│                                                                         │
-│   ПОЧЕМУ Authorization Code, а не сразу токен?                         │
-│   ─────────────────────────────────────────────                        │
-│   Code передаётся через браузер (небезопасно) → одноразовый            │
-│   Token обменивается server-to-server → безопасно                      │
-│                                                                         │
-│   PKCE (Proof Key for Code Exchange) — дополнительная защита           │
-│   для мобильных приложений и SPA (где нет client_secret)               │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-### JWT: Почему каждая практика важна
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                    JWT SECURITY: ПОЧЕМУ ЭТО ВАЖНО                       │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  JWT = Header.Payload.Signature (три части через точку)                │
-│  eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature_here                │
-│                                                                         │
-│  Структура:                                                             │
-│  ──────────                                                             │
-│  {                                                                      │
-│    "header": {                                                          │
-│      "alg": "RS256",  // Алгоритм подписи                              │
-│      "typ": "JWT"                                                       │
-│    },                                                                   │
-│    "payload": {                                                         │
-│      "sub": "user_123",       // Subject (кто)                         │
-│      "iat": 1700000000,       // Issued At (когда выдан)               │
-│      "exp": 1700003600,       // Expiration (когда истекает)           │
-│      "scope": "read:users"    // Разрешения                            │
-│    },                                                                   │
-│    "signature": "..."         // Криптографическая подпись             │
-│  }                                                                      │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ПРАКТИКА 1: Короткий срок жизни (15 мин - 1 час)                      │
-│  ─────────────────────────────────────────────────                     │
-│                                                                         │
-│  ПОЧЕМУ: JWT нельзя отозвать после выдачи!                             │
-│                                                                         │
-│  Сценарий:                                                              │
-│  1. Пользователь залогинился, получил JWT на 30 дней                   │
-│  2. Пользователь уволился из компании                                   │
-│  3. Админ деактивировал аккаунт                                         │
-│  4. JWT ВСЁ ЕЩЁ РАБОТАЕТ 30 дней! 🔥                                   │
-│                                                                         │
-│  Решение:                                                               │
-│  • Access Token: 15 минут - 1 час                                       │
-│  • Refresh Token: 7-30 дней (хранится в secure httpOnly cookie)        │
-│  • При каждом refresh — проверяем актуальность пользователя            │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ПРАКТИКА 2: Используйте RS256, не HS256                               │
-│  ───────────────────────────────────────                               │
-│                                                                         │
-│  HS256 (HMAC):                                                          │
-│  • Один секретный ключ для подписи И проверки                          │
-│  • Если ключ утёк — можно подделать любой токен                        │
-│  • Ключ должен быть на всех серверах → больше точек утечки             │
-│                                                                         │
-│  RS256 (RSA):                                                           │
-│  • Приватный ключ подписывает (только на auth server)                  │
-│  • Публичный ключ проверяет (можно раздать всем)                       │
-│  • Утечка публичного ключа ≠ возможность подделки                      │
-│                                                                         │
-│  Атака "Algorithm Confusion":                                           │
-│  Злоумышленник меняет header: {"alg": "HS256"}                         │
-│  И подписывает публичным ключом как HMAC                               │
-│  Если сервер не проверяет алгоритм строго — токен примется!            │
-│                                                                         │
-│  Защита: ВСЕГДА явно указывайте ожидаемый алгоритм при верификации     │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ПРАКТИКА 3: Не храните sensitive данные в JWT                         │
-│  ─────────────────────────────────────────────                         │
-│                                                                         │
-│  JWT НЕ зашифрован, только подписан!                                   │
-│  Любой может декодировать Base64 и увидеть payload.                    │
-│                                                                         │
-│  ❌ НЕ хранить:                                                         │
-│  • Пароли (очевидно)                                                   │
-│  • Персональные данные (GDPR нарушение)                                │
-│  • Секреты, API ключи                                                  │
-│  • Данные кредитных карт                                               │
-│                                                                         │
-│  ✅ Хранить:                                                            │
-│  • User ID (sub claim)                                                 │
-│  • Роли / Permissions                                                   │
-│  • Tenant ID (для multi-tenant)                                         │
-│  • Expiration                                                           │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  УЯЗВИМОСТЬ: "none" Algorithm Attack                                   │
-│  ─────────────────────────────────                                     │
-│                                                                         │
-│  JWT спецификация разрешает алгоритм "none" (без подписи)              │
-│                                                                         │
-│  Атака:                                                                 │
-│  1. Злоумышленник берёт легитимный JWT                                 │
-│  2. Меняет header: {"alg": "none"}                                     │
-│  3. Меняет payload: {"sub": "admin", "role": "superuser"}              │
-│  4. Убирает signature                                                   │
-│  5. Если сервер не проверяет — токен принимается                       │
-│                                                                         │
-│  Защита: Явный whitelist алгоритмов, НИКОГДА не принимать "none"       │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-```javascript
-// =============================================================
-// JWT ВЕРИФИКАЦИЯ: Правильный способ
-// =============================================================
-
-const jwt = require('jsonwebtoken');
-
-// ❌ ОПАСНО: Алгоритм берётся из токена
-const decoded = jwt.verify(token, publicKey);  // ПЛОХО!
-
-// ✅ БЕЗОПАСНО: Явно указываем разрешённые алгоритмы
-const decoded = jwt.verify(token, publicKey, {
-  algorithms: ['RS256'],        // Только RS256!
-  issuer: 'https://auth.example.com',  // Проверяем issuer
-  audience: 'my-api',           // Проверяем audience
-  clockTolerance: 30            // 30 сек допуск на расхождение часов
-});
-
-// Дополнительные проверки после верификации:
-if (decoded.exp < Date.now() / 1000) {
-  throw new Error('Token expired');
-}
-
-// Проверка, что пользователь ещё активен (не заблокирован)
-const user = await db.users.findById(decoded.sub);
-if (!user || user.status !== 'active') {
-  throw new Error('User not active');
-}
-```
-
-### Rate Limiting
-
-```javascript
-// =============================================================
-// RATE LIMITING: Защита от злоупотреблений
-// =============================================================
-
-const rateLimit = require('express-rate-limit');
-
-// Общий лимит для всех endpoints
-const generalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,  // 15 минут
-  max: 100,                   // 100 запросов за окно
-
-  // Ответ при превышении лимита
-  message: {
-    error: {
-      code: 'RATE_LIMIT_EXCEEDED',
-      message: 'Too many requests, please try again later',
-      retryAfter: 15 * 60     // Секунд до сброса
-    }
-  },
-
-  // Стандартные заголовки (RFC 6585)
-  standardHeaders: true,     // RateLimit-* headers
-  legacyHeaders: false,      // Отключаем X-RateLimit-*
-
-  // Как идентифицировать клиента
-  keyGenerator: (req) => {
-    // По API ключу если есть, иначе по IP
-    return req.headers['x-api-key'] || req.ip;
-  }
-});
-
-// Строгий лимит для auth endpoints (защита от brute force)
-const authLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000,  // 1 час
-  max: 5,                     // 5 попыток
-  message: {
-    error: {
-      code: 'AUTH_RATE_LIMIT',
-      message: 'Too many login attempts, account locked for 1 hour'
-    }
-  }
-});
-
-app.use('/api/', generalLimiter);
-app.use('/api/auth/login', authLimiter);
-
-// Response headers:
-// RateLimit-Limit: 100
-// RateLimit-Remaining: 42
-// RateLimit-Reset: 1700000000
-```
-
----
-
-## Документация: OpenAPI 3.2
-
-```yaml
-# =============================================================
-# OPENAPI SPECIFICATION
-# =============================================================
-# Каждая секция объяснена комментариями
-
-openapi: 3.2.0
-
-info:
-  title: Users API
-  version: 1.0.0
-  description: |
-    API для управления пользователями.
-
-    ## Аутентификация
-    Все запросы требуют Bearer token в header:
-    ```
-    Authorization: Bearer <your_token>
-    ```
-
-    ## Rate Limits
-    - 100 запросов в 15 минут для стандартных endpoints
-    - 5 попыток в час для /auth/login
-
-  contact:
-    name: API Support
-    email: api@example.com
-  license:
-    name: MIT
-
-servers:
-  - url: https://api.example.com/v1
-    description: Production
-  - url: https://staging-api.example.com/v1
-    description: Staging
-
-# Определение security схемы
-security:
-  - BearerAuth: []  # Требовать авторизацию по умолчанию
-
-paths:
-  /users:
-    get:
-      summary: Список пользователей
-      description: |
-        Возвращает пагинированный список пользователей.
-        Поддерживает cursor-based пагинацию.
-      tags:
-        - Users
-      parameters:
-        - name: cursor
-          in: query
-          description: Cursor для пагинации (из предыдущего ответа)
-          schema:
-            type: string
-            example: eyJpZCI6MTAwfQ
-        - name: limit
-          in: query
-          description: Количество результатов на странице
-          schema:
-            type: integer
-            default: 20
-            minimum: 1
-            maximum: 100
-      responses:
-        '200':
-          description: Успешный ответ
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/UserListResponse'
-              example:
-                data:
-                  - id: "123e4567-e89b-12d3-a456-426614174000"
-                    email: "user@example.com"
-                    name: "John Doe"
-                pagination:
-                  next_cursor: "eyJpZCI6MTIwfQ"
-                  has_more: true
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '429':
-          $ref: '#/components/responses/RateLimitExceeded'
-
-    post:
-      summary: Создать пользователя
-      tags:
-        - Users
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateUserRequest'
-            example:
-              email: "new@example.com"
-              name: "Jane Doe"
-              password: "securePassword123"
-      responses:
-        '201':
-          description: Пользователь создан
-          headers:
-            Location:
-              description: URL созданного ресурса
-              schema:
-                type: string
-                example: /v1/users/123e4567-e89b-12d3-a456-426614174000
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/User'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '409':
-          description: Пользователь с таким email уже существует
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-              example:
-                error:
-                  code: DUPLICATE_EMAIL
-                  message: User with this email already exists
-
-components:
-  securitySchemes:
-    BearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
-
-  schemas:
-    User:
-      type: object
-      required:
-        - id
-        - email
-      properties:
-        id:
-          type: string
-          format: uuid
-          description: Уникальный идентификатор
-        email:
-          type: string
-          format: email
-          description: Email пользователя
-        name:
-          type: string
-          description: Имя пользователя
-        created_at:
-          type: string
-          format: date-time
-          description: Дата создания (ISO 8601)
-
-    CreateUserRequest:
-      type: object
-      required:
-        - email
-        - password
-      properties:
-        email:
-          type: string
-          format: email
-        name:
-          type: string
-          minLength: 1
-          maxLength: 100
-        password:
-          type: string
-          format: password
-          minLength: 8
-
-    UserListResponse:
-      type: object
-      properties:
-        data:
-          type: array
-          items:
-            $ref: '#/components/schemas/User'
-        pagination:
-          $ref: '#/components/schemas/Pagination'
-
-    Pagination:
-      type: object
-      properties:
-        next_cursor:
-          type: string
-          nullable: true
-        has_more:
-          type: boolean
-
-    Error:
-      type: object
-      properties:
-        error:
-          type: object
-          properties:
-            code:
-              type: string
-            message:
-              type: string
-            details:
-              type: array
-              items:
-                type: object
-
-  responses:
-    Unauthorized:
-      description: Не авторизован
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            error:
-              code: UNAUTHORIZED
-              message: Invalid or missing authentication token
-
-    BadRequest:
-      description: Невалидные данные
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-
-    RateLimitExceeded:
-      description: Превышен лимит запросов
-      headers:
-        RateLimit-Limit:
-          schema:
-            type: integer
-          description: Максимум запросов за период
-        RateLimit-Reset:
-          schema:
-            type: integer
-          description: Unix timestamp когда лимит сбросится
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            error:
-              code: RATE_LIMIT_EXCEEDED
-              message: Too many requests
-              retryAfter: 900
-```
-
----
-
-## Глубже по каждой технологии
-
-Этот материал — обзор и сравнение. Для глубокого погружения в каждую технологию:
-
-| Технология | Deep-dive материал | Ключевые темы |
-|------------|-------------------|---------------|
-| **REST** | [[api-rest-deep-dive]] | Fielding constraints, Richardson Maturity Model, HATEOAS, идемпотентность, ETags, Content Negotiation |
-| **GraphQL** | [[api-graphql-deep-dive]] | SDL, execution model, Apollo Federation, subscriptions, клиентское кэширование, persisted queries |
-| **gRPC** | [[api-grpc-deep-dive]] | Protocol Buffers encoding, 4 паттерна коммуникации, HTTP/2 mapping, deadline propagation, load balancing |
-| **Современные паттерны** | [[api-modern-patterns]] | tRPC, Webhooks, API Gateway, BFF, SOAP (исторический контекст), JSON:API |
-
----
-
-## Распространённые ошибки
-
-| Ошибка | Почему плохо | Как правильно |
-|--------|--------------|---------------|
-| Глаголы в URL | `/getUsers` — GET уже означает "получить" | `/users` с HTTP методом |
-| 200 для ошибок | Клиент не знает что ошибка | Правильные статус-коды |
-| JWT на 30 дней | Нельзя отозвать, security риск | 15 мин access + refresh |
-| Пароль в JWT | JWT не зашифрован, все видят | Только ID и roles |
-| HS256 везде | Один ключ для всех серверов | RS256 с key rotation |
-| Без rate limiting | DoS, brute force атаки | Limiter на все endpoints |
-| Breaking changes | Ломают всех клиентов | Deprecation + новая версия |
-| Offset пагинация | Медленно на больших данных | Cursor-based |
-
----
-
-## Actionable: чеклист API
-
-```
-ПЕРЕД РАЗРАБОТКОЙ:
-□ Выбран подход (REST/GraphQL/gRPC) с обоснованием
-□ Определена схема аутентификации (OAuth 2.0)
-□ Продумана стратегия версионирования
-□ Определены rate limits
-
-СТРУКТУРА:
-□ Консистентное именование ресурсов (существительные, множ. число)
-□ Правильные HTTP-статусы (не 200 для ошибок!)
-□ Единый формат ошибок с кодами и деталями
-□ Cursor-based пагинация для списков
-
-БЕЗОПАСНОСТЬ:
-□ OAuth 2.0 + JWT с коротким сроком жизни
-□ RS256 алгоритм (не HS256)
-□ Rate limiting на всех endpoints
-□ Input validation (OpenAPI schema)
-□ HTTPS only, HSTS header
-
-ДОКУМЕНТАЦИЯ:
-□ OpenAPI 3.x спецификация
-□ Примеры запросов/ответов для каждого endpoint
-□ Описание ошибок и как их обрабатывать
-□ Changelog с датами изменений
-□ Deprecation policy (сколько времени до удаления)
-
-МОНИТОРИНГ:
-□ Логирование всех запросов
-□ Метрики latency (P50, P95, P99)
-□ Alerting на 5xx ошибки
-□ Dashboard с rate limit hits
-```
-
----
-
-## Связи
-
-- API как часть архитектуры: [[microservices-vs-monolith]]
-- Документирование API как часть качества: [[technical-debt]]
-- HTTP протокол: [[network-http-evolution]]
-- Rate Limiting подробно: [[architecture-rate-limiting]]
-- Кэширование API: [[caching-strategies]]
-
----
-
-## Источники
-
-### Теоретические основы
-- Fielding, R.T. (2000). *Architectural Styles and the Design of Network-Based Software Architectures* — PhD dissertation, UC Irvine; формализация REST
-- Birrell, A. & Nelson, B. (1984). "Implementing Remote Procedure Calls" — ACM TOCS; формализация RPC
-- Parnas, D.L. (1972). "On the Criteria to be Used in Decomposing Systems into Modules" — CACM; information hiding
-- Richardson, L. (2008). "Justice Will Take Us Millions Of Intricate Moves" — QCon; REST maturity model
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [Microsoft Azure: API Design Best Practices](https://learn.microsoft.com/en-us/azure/architecture/best-practices/api-design) | Документация | REST patterns, versioning |
-| 2 | [Zalando RESTful API Guidelines](https://opensource.zalando.com/restful-api-guidelines/) | Стандарт | Enterprise API standards |
-| 3 | [Stripe API Documentation](https://stripe.com/docs/api) | Документация | Versioning, error format |
-| 4 | [GitHub API Documentation](https://docs.github.com/en/rest) | Документация | REST + GraphQL hybrid |
-| 5 | [GraphQL Best Practices](https://graphql.org/learn/best-practices/) | Документация | N+1, depth limiting |
-| 6 | [RFC 8725: JWT Best Current Practices](https://datatracker.ietf.org/doc/html/rfc8725) | RFC | Official JWT security |
-| 7 | [OWASP JWT Testing](https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/06-Session_Management_Testing/10-Testing_JSON_Web_Tokens) | Руководство | Security testing |
-
----
-
-**Последняя верификация**: 2026-01-02
-**Уровень достоверности**: high
-
----
-
-*Проверено: 2026-01-09*
-
----
-
-## Проверь себя
-
-> [!question]- Компания запускает публичный API для партнёров и одновременно строит внутреннюю микросервисную платформу. Для партнёрского API выбрали GraphQL, для внутренней коммуникации — REST. Оцените это решение: какие проблемы возникнут и какой выбор был бы оптимальным?
-> Решение неоптимально в обоих случаях. Для публичного партнёрского API лучше подходит REST: он проще для интеграции сторонними разработчиками, имеет HTTP-кэширование из коробки, низкий порог входа и зрелую экосистему (OpenAPI). GraphQL создаёт лишнюю сложность для партнёров (нужно изучать SDL, query language) и требует дополнительной защиты (depth limiting, cost analysis). Для внутренних микросервисов лучше подходит gRPC: он в 5-7 раз быстрее REST благодаря бинарному протоколу и HTTP/2, поддерживает bidirectional streaming, автогенерацию клиентов и строгую типизацию через Protobuf. REST между микросервисами — это overhead на сериализацию JSON и текстовый протокол. Оптимальный стек: REST для публичного API + gRPC для внутренней платформы.
-
-> [!question]- Почему cursor-based пагинация рекомендуется вместо offset-based, хотя offset проще в реализации? В каких случаях offset-based всё же приемлема?
-> Причина — производительность на масштабе. При offset=100000 БД должна физически пропустить 100000 записей (sequential scan), что становится всё медленнее с ростом данных. Cursor-based использует `WHERE id > cursor_id LIMIT N`, что работает через индекс и имеет постоянную скорость O(log N) независимо от позиции. Offset-based приемлема когда: (1) данных мало (до ~10K записей), (2) нужна навигация по номерам страниц (cursor не поддерживает "перейти на страницу 5"), (3) данные статичны и не обновляются часто (при добавлении/удалении записей offset пагинация теряет элементы или дублирует их).
-
-> [!question]- Вы унаследовали API, которое на все ошибки возвращает HTTP 200 со структурой `{"success": false, "error": "Something went wrong"}`. Клиенты уже зависят от этого поведения (Hyrum's Law). Как исправить ситуацию, не сломав существующих клиентов?
-> Нужна стратегия постепенной миграции. (1) Ввести версионирование API — новая версия (v2) возвращает правильные HTTP-статусы (400, 401, 404, 500) и консистентный формат ошибок с machine-readable кодом, сообщением, деталями и request_id. (2) Старую версию (v1) оставить как есть — по Hyrum's Law, клиенты могут зависеть не только от `success: false`, но и от формата строки ошибки. (3) Объявить deprecation v1 с конкретной датой отключения (6-12 месяцев). (4) Дать клиентам документацию по миграции с mapping старых ошибок на новые коды. (5) Мониторить использование v1 и уведомлять активных клиентов. Главный урок: Hyrum's Law делает исправление дороже с каждым днём, поэтому правильные статус-коды нужно закладывать с самого начала.
-
-> [!question]- Почему для JWT рекомендуется алгоритм RS256 вместо HS256, если HS256 проще и быстрее? В каком единственном сценарии HS256 может быть приемлем?
-> RS256 использует асимметричную криптографию: приватный ключ (подписывает) хранится только на auth-сервере, а публичный ключ (проверяет) можно безопасно раздать всем сервисам. Утечка публичного ключа не позволяет подделать токен. HS256 использует один секретный ключ для подписи и проверки — этот ключ должен быть на всех сервисах, что увеличивает поверхность атаки. Если ключ утёк с любого сервиса — можно подделать любой токен. Дополнительно, HS256 уязвим к Algorithm Confusion атаке: злоумышленник берёт публичный ключ RS256 и подписывает им токен как HMAC. HS256 приемлем только в одном сценарии: монолитное приложение с единственным сервером, где один и тот же процесс и подписывает, и проверяет токены — в этом случае нет необходимости распространять ключ.
-
----
-
-## Ключевые карточки
-
-Какую проблему решает GraphQL по сравнению с REST?
-?
-Over-fetching (REST возвращает все поля) и under-fetching (нужно несколько запросов для связанных данных). GraphQL позволяет клиенту запросить ровно те поля, которые нужны, в одном запросе.
-
-Что такое N+1 проблема в GraphQL и как её решить?
-?
-При запросе вложенных данных (например, users → posts) GraphQL делает 1 запрос на список пользователей + N запросов на посты каждого пользователя. Решается через DataLoader, который собирает все ID за один тик event loop и делает один batch-запрос (`WHERE user_id IN (...)`).
-
-В чём разница между HTTP-статусами 401 и 403?
-?
-401 Unauthorized — клиент не аутентифицирован («Я не знаю, кто вы»). 403 Forbidden — клиент аутентифицирован, но не имеет прав на данный ресурс («Я знаю, кто вы, но вам сюда нельзя»).
-
-Почему JWT нужен короткий срок жизни (15 мин — 1 час)?
-?
-JWT нельзя отозвать после выдачи — он валиден до истечения срока. Если JWT выдан на 30 дней и аккаунт деактивирован, токен продолжит работать. Решение: короткий access token (15 мин) + refresh token (7-30 дней), при каждом refresh проверяется актуальность пользователя.
-
-Когда выбирать gRPC вместо REST?
-?
-Для внутренней коммуникации между микросервисами, где важны производительность (gRPC в 5-7 раз быстрее REST), бинарный формат (Protobuf — 10-30% от размера JSON), bidirectional streaming и строгая типизация. gRPC не подходит для публичных API, так как не работает напрямую в браузерах.
-
-Чем cursor-based пагинация лучше offset-based?
-?
-Offset при больших значениях заставляет БД пропускать тысячи записей (медленно). Cursor использует `WHERE id > cursor_id LIMIT N` через индекс — постоянная скорость независимо от позиции в данных.
-
-Что такое Hyrum's Law и как она влияет на API-дизайн?
-?
-«При достаточном количестве пользователей все наблюдаемые поведения системы станут зависимостью для кого-то.» Это означает, что даже недокументированное поведение API (формат даты, порядок полей) — это фактический контракт. Breaking changes ломают больше, чем ожидается.
-
-Какие три стратегии версионирования API существуют и какая рекомендуется?
-?
-URL path (`/v1/users`) — рекомендуется для публичных API, очевидна и удобна для кэширования. Header (`Stripe-Version: 2024-06-20`) — URL остаётся чистым, используют Stripe и GitHub. Query parameter (`?version=2`) — не рекомендуется, портит кэширование.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[api-rest-deep-dive]] | Fielding constraints, Richardson Maturity Model, HATEOAS, идемпотентность |
-| Следующий шаг | [[api-graphql-deep-dive]] | SDL, execution model, Apollo Federation, subscriptions, persisted queries |
-| Следующий шаг | [[api-grpc-deep-dive]] | Protocol Buffers encoding, 4 паттерна коммуникации, HTTP/2 mapping |
-| Углубление | [[api-modern-patterns]] | tRPC, Webhooks, API Gateway, BFF, JSON:API — современные паттерны |
-| Смежная тема | [[auth-oauth2-oidc]] | OAuth 2.0 и OpenID Connect — безопасность API в деталях |
-| Смежная тема | [[architecture-rate-limiting]] | Стратегии rate limiting: token bucket, sliding window, distributed |
-| Обзор | [[architecture-overview]] | Карта всех материалов по архитектуре |
+To finish the design, explain a complete operation to another engineer: what the user intended, how the caller is identified, which state changes atomically, how uncertainty is reconciled, and what a client can safely depend on. Then run the failure examples. Continue with [Api Rest Deep Dive](api-rest-deep-dive.md) for the executable HTTP-resource contract, [Api Graphql Deep Dive](api-graphql-deep-dive.md) and [Api Grpc Deep Dive](api-grpc-deep-dive.md) for their execution models, and [Api Modern Patterns](api-modern-patterns.md) for webhooks, gateways, and client-specific interfaces.

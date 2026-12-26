@@ -18,8 +18,8 @@ related:
   - "[[android-gradle-fundamentals]]"
   - "[[ios-xcode-fundamentals]]"
   - "[[kmp-gradle-deep-dive]]"
+modified: 2026-12-26
 ---
-
 # Build Systems: Xcode vs Gradle
 
 ## TL;DR

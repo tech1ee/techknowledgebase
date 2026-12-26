@@ -250,7 +250,7 @@ tags:
 | Советы по реализации для соревнований | — | [[implementation-tips]] | — | — |
 | Паттерн интервалов (Intervals) | — | [[intervals-pattern]] | — | — |
 | Паттерн K-way Merge | — | [[k-way-merge-pattern]] | — | — |
-| Путь обучения CS Fundamentals | [[learning-path]] | — | — | — |
+| Путь обучения CS Fundamentals | [[100-foundations/cs-fundamentals/_meta/learning-path]] | — | — | — |
 | LeetCode Roadmap: планы и стратегия подготовки | — | [[leetcode-roadmap]] | — | — |
 | Связные списки (Linked Lists) | [[linked-lists]] | — | — | — |
 | Паттерн Meet in the Middle | — | — | [[meet-in-the-middle]] | — |
@@ -661,7 +661,7 @@ tags:
 | Empathetic Listening: слушать чтобы понять, а не от... | — | [[empathetic-listening]] | — | — |
 | Feedback Frameworks: SBI vs COIN vs DESC vs STAR vs... | — | [[feedback-frameworks]] | — | — |
 | Giving Feedback: как давать обратную связь, которая... | — | [[giving-feedback]] | — | — |
-| Communication: Learning Path | [[learning-path]] | — | — | — |
+| Communication: Learning Path | [[500-craft/communication/_meta/learning-path]] | — | — | — |
 | Negotiation Frameworks: Harvard Method и другие под... | — | [[negotiation-frameworks]] | — | — |
 | Negotiation Fundamentals для IT-специалистов | — | [[negotiation-fundamentals]] | — | — |
 | Performance Conversations: reviews, PIPs и promotio... | — | — | [[performance-conversations]] | — |

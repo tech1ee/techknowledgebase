@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="604" viewBox="0 0 1140 604">
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#16202A"/></marker>
+  <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+  <marker id="arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/></marker>
+  <marker id="arrow-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/></marker>
+  <marker id="arrow-ctx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/></marker>
+  <marker id="arrow-api" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/></marker>
+  <marker id="arrow-obs" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/></marker>
+</defs>
+<rect x="0" y="0" width="1140" height="604" rx="12" fill="#FCFBF8" stroke="#E2E8F0" stroke-width="1"/>
+<text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="700" fill="#16202A">Vector Indexing &amp; Quantization: HNSW vs IVF Traversal &amp; Payload Footprint</text>
+<text x="32" y="61" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#475569">Left: how ANN indexes avoid scanning every vector. Right: exact NumPy payload memory for 1M × 1,024-d vectors (GiB).</text>
+<rect x="32" y="84" width="538" height="412" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="48" y="109" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">A. Two Dominant ANN Structures (HNSW &amp; IVF)</text>
+<text x="48" y="135" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#1D4ED8">HNSW: Multi-Layer Navigable Graph (skip-list intuition)</text>
+<line x1="60" y1="168" x2="544" y2="168" stroke="#E2E8F0" stroke-width="1.4"/>
+<text x="48" y="156" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#475569">Layer 2 (sparse)</text>
+<line x1="110" y1="168" x2="290" y2="168" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="290" y1="168" x2="470" y2="168" stroke="#93C5FD" stroke-width="1.6"/>
+<circle cx="110" cy="168" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="290" cy="168" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="470" cy="168" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<line x1="60" y1="214" x2="544" y2="214" stroke="#E2E8F0" stroke-width="1.4"/>
+<text x="48" y="202" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#475569">Layer 1 (medium)</text>
+<line x1="110" y1="214" x2="190" y2="214" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="190" y1="214" x2="290" y2="214" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="290" y1="214" x2="385" y2="214" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="385" y1="214" x2="470" y2="214" stroke="#93C5FD" stroke-width="1.6"/>
+<circle cx="110" cy="214" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="190" cy="214" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="290" cy="214" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="385" cy="214" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="470" cy="214" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<line x1="60" y1="260" x2="544" y2="260" stroke="#E2E8F0" stroke-width="1.4"/>
+<text x="48" y="248" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.2" fill="#475569">Layer 0 (all docs)</text>
+<line x1="70" y1="260" x2="110" y2="260" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="110" y1="260" x2="190" y2="260" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="190" y1="260" x2="245" y2="260" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="245" y1="260" x2="290" y2="260" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="290" y1="260" x2="340" y2="260" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="340" y1="260" x2="385" y2="260" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="385" y1="260" x2="435" y2="260" stroke="#93C5FD" stroke-width="1.6"/>
+<line x1="435" y1="260" x2="470" y2="260" stroke="#93C5FD" stroke-width="1.6"/>
+<circle cx="70" cy="260" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="110" cy="260" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="190" cy="260" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="245" cy="260" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="290" cy="260" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="340" cy="260" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="385" cy="260" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="435" cy="260" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<circle cx="470" cy="260" r="5.5" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.6"/>
+<path d="M 116 168 L 282 168" fill="none" stroke="#C2410C" stroke-width="1.9" marker-end="url(#arrow)"/>
+<path d="M 290 174 L 290 206" fill="none" stroke="#C2410C" stroke-width="1.9" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+<path d="M 296 214 L 377 214" fill="none" stroke="#C2410C" stroke-width="1.9" marker-end="url(#arrow)"/>
+<path d="M 385 220 L 385 252" fill="none" stroke="#C2410C" stroke-width="1.9" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+<path d="M 391 260 L 426 260" fill="none" stroke="#C2410C" stroke-width="1.9" marker-end="url(#arrow)"/>
+<circle cx="435" cy="260" r="7" fill="#ECFDF5" stroke="#047857" stroke-width="2.2"/>
+<text x="454" y="282" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#047857">nearest match</text>
+<text x="48" y="297" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">Controls: M (edges/node), ef_construction (build breadth), ef_search (query breadth).</text>
+<line x1="48" y1="312" x2="554" y2="312" stroke="#E2E8F0" stroke-width="1.2"/>
+<text x="48" y="335" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#6D28D9">IVF: Centroid Partitions (Voronoi cells, nlist / nprobe)</text>
+<rect x="54" y="350" width="154" height="100" rx="8" fill="#F8FAFC" stroke="#334155" stroke-width="1.5"/>
+<text x="64" y="368" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#16202A">Cell 1 (skipped)</text>
+<circle cx="88" cy="382" r="4" fill="#334155"/>
+<circle cx="118" cy="424" r="4" fill="#334155"/>
+<circle cx="168" cy="396" r="4" fill="#334155"/>
+<rect x="121" y="399" width="10" height="10" fill="#16202A" transform="rotate(45 126 404)"/>
+<rect x="218" y="350" width="158" height="100" rx="8" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.5"/>
+<text x="228" y="368" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#16202A">Cell 2 (probed ✓)</text>
+<circle cx="246" cy="380" r="4" fill="#6D28D9"/>
+<circle cx="288" cy="426" r="4" fill="#6D28D9"/>
+<circle cx="344" cy="392" r="4" fill="#6D28D9"/>
+<rect x="291" y="397" width="10" height="10" fill="#16202A" transform="rotate(45 296 402)"/>
+<rect x="386" y="350" width="162" height="100" rx="8" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.5"/>
+<text x="396" y="368" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#16202A">Cell 3 (probed ✓)</text>
+<circle cx="416" cy="388" r="4" fill="#6D28D9"/>
+<circle cx="464" cy="426" r="4" fill="#6D28D9"/>
+<circle cx="512" cy="386" r="4" fill="#6D28D9"/>
+<rect x="457" y="399" width="10" height="10" fill="#16202A" transform="rotate(45 462 404)"/>
+<circle cx="378" cy="404" r="6" fill="#FEF2F2" stroke="#B91C1C" stroke-width="2.2"/>
+<text x="378" y="472" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#B91C1C">Query near boundary → needs nprobe ≥ 2 to avoid boundary miss</text>
+<rect x="594" y="84" width="514" height="412" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="610" y="109" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">B. Raw Vector Payload: 1M × 1,024-d Vectors (GiB)</text>
+<text x="610" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Excludes HNSW graph edges, IDs, metadata, WAL &amp; replicas.</text>
+<text x="616" y="158" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#16202A">Float32 (32-bit)</text>
+<text x="1088.0" y="158" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#B91C1C">3.81 GiB</text>
+<rect x="616" y="165" width="430.0" height="18" rx="4" fill="#F1F5F9"/>
+<rect x="616" y="165" width="410.1" height="18" rx="4" fill="#B91C1C"/>
+<text x="616" y="198" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#475569">Baseline exact payload</text>
+<text x="616" y="220" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#16202A">Float16 / BF16</text>
+<text x="1088.0" y="220" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#C2410C">1.91 GiB</text>
+<rect x="616" y="227" width="430.0" height="18" rx="4" fill="#F1F5F9"/>
+<rect x="616" y="227" width="205.0" height="18" rx="4" fill="#C2410C"/>
+<text x="616" y="260" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#475569">2× smaller, tiny recall shift</text>
+<text x="616" y="282" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#16202A">Scalar Quant (SQ8)</text>
+<text x="1088.0" y="282" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#1D4ED8">0.95 GiB</text>
+<rect x="616" y="289" width="430.0" height="18" rx="4" fill="#F1F5F9"/>
+<rect x="616" y="289" width="102.5" height="18" rx="4" fill="#1D4ED8"/>
+<text x="616" y="322" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#475569">4× smaller; pair w/ rescoring</text>
+<text x="616" y="344" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#16202A">Binary / 1-bit packed codes</text>
+<text x="1088.0" y="344" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#047857">0.12 GiB</text>
+<rect x="616" y="351" width="430.0" height="18" rx="4" fill="#F1F5F9"/>
+<rect x="616" y="351" width="12.8" height="18" rx="4" fill="#047857"/>
+<text x="616" y="384" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#475569">32× smaller (RaBitQ adds per-vector factors)</text>
+<text x="616" y="406" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#16202A">PQ (64 × 8-bit)</text>
+<text x="1088.0" y="406" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="700" fill="#6D28D9">0.06 GiB</text>
+<rect x="616" y="413" width="430.0" height="18" rx="4" fill="#F1F5F9"/>
+<rect x="616" y="413" width="6.4" height="18" rx="4" fill="#6D28D9"/>
+<text x="616" y="446" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" fill="#475569">64× smaller; codebook error</text>
+<rect x="610" y="454" width="482" height="30" rx="6" fill="#F8FAFC" stroke="#E2E8F0"/>
+<text x="622" y="473" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#16202A">Production pattern: search SQ8 / Binary / RaBitQ candidates → rescore top-K in FP16/FP32.</text>
+<rect x="32" y="512" width="1076" height="76" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="46" y="535" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#16202A">How to Read These Diagrams</text>
+<text x="46.0" y="555.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">• Left: HNSW hops across sparse upper layers then refines on Layer 0; IVF probes the nearest centroid partitions (diamond = centroid).</text>
+<text x="46.0" y="572.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">• Right: payload math shows exact compression ratios before graph edges, IDs, metadata, and WAL RAM overhead.</text>
+</svg>

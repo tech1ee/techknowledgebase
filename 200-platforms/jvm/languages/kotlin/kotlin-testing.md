@@ -23,8 +23,8 @@ related:
   - "[[kotlin-best-practices]]"
   - "[[kotlin-functional]]"
 status: published
+type: concept
 ---
-
 # Kotlin Testing: JUnit, MockK, Kotest
 
 > **TL;DR:** Для тестирования Kotlin используйте JUnit 5 + MockK (мокает final классы из коробки) + Kotest (fluent matchers и property-based testing). Для coroutines — `runTest` с virtual time, для Flow — Turbine. MockK нативно поддерживает suspend функции и extension functions, в отличие от Mockito. Kotest даёт 30% меньше boilerplate благодаря DSL-синтаксису.

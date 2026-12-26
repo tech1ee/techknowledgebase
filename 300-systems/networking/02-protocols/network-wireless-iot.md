@@ -1,11 +1,9 @@
 ---
-title: "Беспроводные IoT протоколы: Zigbee, Thread, Matter, NFC, LoRa"
+title: "Wireless IoT: Zigbee, Thread, Matter, NFC, and LoRaWAN"
 created: 2025-12-18
-modified: 2026-02-13
+modified: 2026-10-30
 type: concept
 status: published
-confidence: high
-sources_verified: true
 tags:
   - topic/networking
   - networking/wireless
@@ -14,2527 +12,333 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[network-bluetooth]]"
-  - "[[network-physical-layer]]"
-  - "[[networking-overview]]"
-  - "[[android-networking]]"
+  - "network-bluetooth.md"
+  - "network-cellular.md"
+  - "../01-fundamentals/network-physical-layer.md"
+  - "../01-fundamentals/networking-overview.md"
+  - "../../../200-platforms/android/08-data/android-networking.md"
+  - "../04-operations/network-security-fundamentals.md"
 prerequisites:
-  - "[[network-physical-layer]]"
-  - "[[network-fundamentals-for-developers]]"
-reading_time: 182
+  - "../01-fundamentals/network-physical-layer.md"
+  - "../01-fundamentals/network-fundamentals-for-developers.md"
+reading_time: 70
 difficulty: 6
+lang: en
 ---
 
-# Беспроводные IoT протоколы: Zigbee, Thread, Matter, NFC, LoRa
+# Wireless IoT: Zigbee, Thread, Matter, NFC, and LoRaWAN
 
-Zigbee/Thread — mesh для умного дома (15.4). Matter — унификация экосистем (Apple + Google + Amazon). NFC — касание для платежей (13.56 MHz). LoRa — километры на батарейке (LPWAN). Выбор зависит от дальности, энергопотребления и топологии.
+A battery sensor must report a temperature, a lamp must accept a command, and a phone must recognize a tag. These tasks have different traffic, power, reachability, identity, and interaction requirements. Asking which named protocol is “best” before separating those requirements leads to comparisons between different layers: Matter defines application behavior, Thread provides an IP mesh, and LoRa describes a radio technology.
 
----
+This chapter follows those layers from device roles through commissioning, application models, byte representations, and operation over time. It preserves the differences among Zigbee, Thread, Matter, NFC, and LoRaWAN rather than assigning each one a guaranteed distance or battery life. Runnable NDEF byte, airtime, power-cycle, and Java APDU examples make several boundaries concrete. Radio deployment and Android hardware behavior require separate physical validation.
 
-## Теоретические основы
+Start with [Network Physical Layer](../01-fundamentals/network-physical-layer.md) and [Network Fundamentals For Developers](../01-fundamentals/network-fundamentals-for-developers.md). [Network Bluetooth](network-bluetooth.md) develops Bluetooth and BLE separately, while [Network Cellular](network-cellular.md) covers operator-based access such as LTE-M and NB-IoT. Their current review status remains independent of this chapter.
 
-> **IoT-протоколы** — беспроводные протоколы, оптимизированные для устройств с ограниченными ресурсами (батарея, CPU, RAM). Ключевой trade-off: **дальность × скорость × энергопотребление** — улучшение одного параметра ухудшает остальные.
+## 1. Compare the layer and the operation
 
-### Классификация по дальности и скорости
+A radio determines how signals use a physical medium. Link and network protocols add addressing, access, forwarding, and security responsibilities. An application protocol describes what a device exposes and what a command means. Commissioning adds the device to an intended network or administrative domain. These responsibilities can be combined in one product without becoming the same standard.
 
-| Категория | Дальность | Скорость | Примеры |
-|-----------|----------|----------|---------|
-| **PAN** (Personal Area Network) | 1-100 м | 1-3 Mbps | Bluetooth, Zigbee, Thread |
-| **LAN** (Local Area Network) | 10-100 м | 1-600 Mbps | Wi-Fi, Matter |
-| **LPWAN** (Low Power Wide Area) | 1-15 км | 0.3-50 Kbps | LoRa, Sigfox, NB-IoT |
-| **NFC** (Near Field) | < 10 см | 424 Kbps | NFC (payments, tags) |
+| Technology | Main role in this comparison | What it does not establish alone |
+|---|---|---|
+| IEEE 802.15.4-based Zigbee | Low-rate network plus application conventions and device roles | Compatibility with every optional feature or ecosystem |
+| Thread | IPv6-based low-power mesh connectivity | Matter device behavior or global Internet access |
+| Matter | Secure application interoperability and device models over supported IP connectivity | One radio, unlimited feature support, or one shared administrator |
+| NFC/NDEF | Close-coupled interactions and supported tag/message formats | Trusted identity merely because a tag is nearby |
+| LoRa | Radio modulation and associated link capabilities | LoRaWAN network services or a particular application meaning |
+| LoRaWAN | Low-power wide-area networking with defined roles and security | Unlimited downlink capacity, instant response, or universal regional legality |
 
-### Топологии сетей
+A standard-compliant radio rate is not useful application throughput. Framing, security, contention, acknowledgments, retransmissions, routing, and sleep schedules consume time and energy. A range figure also depends on antennas, obstacles, interference, power constraints, installation, and receiver behavior. Treat “years on a battery” as a result needing a complete workload and energy model, not an intrinsic property of a protocol name.
 
-| Топология | Протокол | Плюсы | Минусы |
-|-----------|---------|-------|--------|
-| **Star** | BLE, NFC | Простая, низкая latency | Single point of failure |
-| **Mesh** | Zigbee, Thread, BLE Mesh | Self-healing, масштабируемость | Сложная маршрутизация, latency |
-| **Star-of-stars** | LoRaWAN | Дальность + gateway aggregation | Зависимость от gateways |
+Two products using the same frequency can still speak incompatible network and application protocols. Zigbee and Thread can share IEEE 802.15.4 technology without joining each other's networks. Matter does not convert a Zigbee device into a Thread device merely through a label or controller upgrade. A bridge can expose selected application functions across a boundary, but it needs an actual implementation and a supported model. [Matter overview](https://developers.home.google.com/matter/overview), [OpenThread introduction](https://openthread.io/guides/thread-primer).
 
-### Matter (2022, CSA): унификация IoT
-
-> **Matter** — application-layer протокол (over Thread/Wi-Fi/Ethernet), унифицирующий экосистемы Apple HomeKit, Google Home, Amazon Alexa. Основан на IPv6 (Thread), IP-native.
-
-> **См. также**: [[network-bluetooth]] — Bluetooth/BLE, [[network-cellular]] — NB-IoT/LTE-M
-
----
-
-## Prerequisites
-
-Прежде чем изучать IoT-протоколы, рекомендуется понимать:
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **OSI модель** | IoT-протоколы работают на разных уровнях (физический, сетевой, прикладной) | [[networking-overview]] |
-| **IP и IPv6** | Thread использует IPv6, понимание адресации важно | [[networking-overview]] |
-| **Радиочастоты** | 2.4 GHz, 868 MHz — почему разные диапазоны для разных задач | Базовая физика |
-| **Шифрование** | AES-128 используется во всех протоколах | security-cryptography |
-| **Bluetooth** | BLE часто сравнивают с Zigbee, используется для Matter commissioning | [[network-bluetooth]] |
-
-### Для кого этот материал
-
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок** | ⚠️ Специализированно | Сначала сетевые основы |
-| **Intermediate** | ✅ Да | Для IoT разработчиков |
-| **Advanced** | ✅ Да | Mesh networking, Matter |
-
-### Терминология для новичков
-
-> 💡 **IoT (Internet of Things)** = обычные устройства с интернетом. Лампочка, которой управляешь с телефона. Датчик, который отправляет данные в облако.
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **Zigbee** | Mesh-протокол для умного дома | **Сарафанное радио** — устройства передают друг другу |
-| **Thread** | IPv6 mesh-протокол | **Zigbee с интернетом** — то же, но по IP |
-| **Matter** | Единый стандарт умного дома | **USB-C для умного дома** — работает везде |
-| **NFC** | Near Field Communication | **Касание для оплаты** — несколько сантиметров |
-| **LoRa** | Long Range — километры на батарейке | **Радио для датчиков** — далеко, но медленно |
-| **Mesh** | Сеть где устройства передают друг другу | **Эстафета** — каждый передаёт следующему |
-| **Gateway** | Мост между IoT и интернетом | **Переводчик** — соединяет миры |
-| **Coordinator** | Управляющее устройство в сети | **Дирижёр** — организует работу |
-| **LPWAN** | Low-Power Wide Area Network | **Почта для IoT** — далеко, экономно |
-| **Commissioning** | Добавление устройства в сеть | **Регистрация** — подключить к системе |
-
----
-
-## Часть 1: Интуиция без кода
-
-> 🎯 **Цель секции:** Понять IoT-протоколы через сравнение и визуализации, прежде чем погружаться в технические детали.
-
-### Аналогия 1: Выбор транспорта для доставки
-
-**Проблема:** Какой протокол выбрать для моего проекта?
-
-```
-IoT ПРОТОКОЛЫ = ТРАНСПОРТ ДЛЯ ДОСТАВКИ
-
-Что везём?          Какой транспорт?         Аналог протокола
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-  📦 Коробка             🏍️ Мотокурьер           WiFi
-  до 5 кг               Быстро, близко          Быстро, ближний
-  срочно                (в пределах города)     радиус, много энергии
-
-  📬 Письма              🚴 Велокурьеры          Zigbee/Thread
-  много адресов         передают друг другу     Mesh, средняя
-  по району             (сеть эстафеты)         дальность, экономно
-
-  💳 Подпись             🤝 Личная встреча       NFC
-  секретная             (рукопожатие)           Безопасно, касание,
-  одноразовая                                    мгновенно
-
-  🌡️ Показания           🐦 Почтовый голубь      LoRa
-  раз в час             15 км, крошечная        Очень далеко,
-  от датчика в поле     записка                 медленно, годами
-
-  🏷️ Универсальная        📋 Единая накладная     Matter
-  этикетка              для всех служб          Работает поверх
-                                                 любого транспорта
+```mermaid
+flowchart LR
+    M[Matter device model and secure interactions] --> IP[Supported IP connectivity]
+    IP --> T[Thread mesh]
+    IP --> W[Wi-Fi or Ethernet network]
+    T --> P[IEEE 802.15.4-based link]
+    Z[Zigbee network and application model] --> P
+    N[NFC tag message or card interaction] --> C[Separate close-coupled radio path]
+    L[LoRaWAN network services] --> R[LoRa radio path]
 ```
 
-**Ключевой инсайт:**
-> "Нет лучшего протокола. Есть правильный для твоей задачи. LoRa для датчика в поле, Zigbee для умной лампы, NFC для оплаты."
+## 2. Choose topology with device power and failure in view
 
----
+In a star-like deployment, end devices communicate through an access point or gateway path. In a mesh, selected forwarding devices can relay traffic. Neither topology is a reliability proof. A mesh needs powered forwarding capacity, usable links, suitable paths, and an application destination that is still available. Removing a critical forwarding node can partition it even if the protocol can discover alternatives when alternatives exist.
 
-### Аналогия 2: Mesh vs Star — Сеть передачи vs Хаб
+A sleepy sensor normally cannot serve as an always-available relay. Its parent may buffer messages while it sleeps, and its polling or wake policy affects delivery time and energy. A mains-powered lamp is a possible forwarding device, but a wall switch can remove its power. Product placement and user behavior therefore affect the network graph.
 
-**Проблема:** Почему Zigbee/Thread "надёжнее" WiFi?
+Separate local forwarding from network formation, joining, trust management, and application control. A controller outage may prevent a new device from joining while some established local traffic continues. Conversely, radio forwarding can remain healthy while an application controller, Internet dependency, or permission fails. “The mesh heals itself” is too broad to explain those outcomes.
 
-```
-STAR TOPOLOGY (WiFi):             MESH TOPOLOGY (Zigbee/Thread):
+Coexistence also matters. Conventional 2.4 GHz IEEE 802.15.4 deployments share spectrum with other users, including Wi-Fi and Bluetooth. Channel width, transmit activity, receiver selectivity, placement, and local constraints all matter. Do not assign one universally interference-free channel from a static chart. Changing a Zigbee channel may also require device recovery or re-pairing; the current Zigbee2MQTT documentation states that consequence explicitly. [Zigbee2MQTT channel settings](https://www.zigbee2mqtt.io/guide/configuration/all-settings.html).
 
-         📡 Router                        🔵──🔵──🔵
-        /  |  \                          /  \ /  \
-       /   |   \                        🔵   🔵   🔵
-      💡  💡  💡                        |   / \   |
-      ↑         ↑                      🔵──🔵──🔵
-      │         │
-  Умерла     Тоже умер!              🔵 умер? Данные идут другим путём!
-   точка      (всё через центр)       🔵──────────🔵
-                                          ↑
-                                     Сеть выжила!
+## 3. Understand Zigbee's network and application roles
 
-ПРОБЛЕМА STAR:                      ПРЕИМУЩЕСТВО MESH:
-• Роутер умер = всё умерло          • Любой узел умер = остальные работают
-• Далеко от роутера = плохой сигнал • Чем больше устройств = лучше покрытие
-• Перегрузка центра                 • Самовосстановление маршрутов
-```
+A Zigbee coordinator forms a network; routers can forward; end devices communicate through a parent and may support low-power sleep behavior. Coordinator and trust-center responsibilities are often combined in a product, but formation, forwarding, and joining authorization are separate responsibilities. Centralized trust-center security and distributed security models also differ. [Zigbee node roles](https://docs.silabs.com/zigbee/latest/zigbee-fundamentals/03-network-node-types), [security concepts](https://docs.silabs.com/zigbee/latest/zigbee-security/02-concepts).
 
-**Zigbee устройства по ролям:**
-| Роль | Функция | Пример устройства |
-|------|---------|-------------------|
-| **Coordinator** | Управляет сетью, один на сеть | Hub умного дома |
-| **Router** | Передаёт сообщения, всегда включён | Розетка, лампа (с питанием) |
-| **End Device** | Только отправляет свои данные, спит | Датчик движения, кнопка |
+In a trust-center network, that authority participates in authenticating joining devices. Ordinary established communication between other devices does not require the trust center to process every application message. This explains why losing a coordinator/controller is not equivalent to losing every possible existing radio path, while still being an important operational failure.
 
-**Почему датчики — End Device?**
-> "Датчик на батарейке не может быть роутером. Он спит 99% времени, просыпается, отправляет данные, и снова спит. Поэтому в Zigbee-сети нужны устройства с постоянным питанием для маршрутизации."
+Network-layer security protects messages on their forwarding path; APS-layer security can add protection between selected endpoints with the relevant link keys. These are different key scopes. Possession of a shared network key should not be confused with individual application privilege or secrecy from every network member. Frame counters and key lifecycle also matter for replay resistance. [Zigbee network and APS security](https://docs.silabs.com/zigbee/latest/zigbee-security/02-concepts).
 
----
+An install code or another supported onboarding mechanism helps establish appropriate key material. It does not make a printed secret impossible to copy, eliminate compromised firmware, or prove that every pairing window has been restricted correctly. Protect onboarding material and backups, close unnecessary join windows, and plan replacement and revocation. A secure protocol still needs a correct product and operational implementation.
 
-### Аналогия 3: Thread vs Zigbee — IPv6 меняет всё
+### Clusters are a model, not universal feature equivalence
 
-**Проблема:** Зачем Thread если есть Zigbee?
+The Zigbee Cluster Library supplies common concepts for attributes, commands, and events around device functions. A binary switch and a dimmer expose different capabilities; client and server roles matter. Endpoints, optional features, manufacturer extensions, reporting, and binding behavior still affect interoperability.
 
-```
-ZIGBEE (старый подход):
+[Zigbee Cluster Library guidance](https://docs.silabs.com/zigbee/latest/zigbee-fundamentals/06-zigbee-cluster-library) explains the shared model. A known cluster identifier does not mean that any controller can exercise every behavior of every product. Validate the exact device's supported functions and the integration's interpretation. Read, command, and report are distinct interactions: receiving a command does not automatically mean an actuator has reached the intended physical state. That final property may need an attribute report or external observation.
 
-  Интернет
-      │
-  ┌───┴───┐
-  │ Cloud │
-  └───┬───┘
-      │ (HTTP/MQTT)
-  ┌───┴───┐
-  │  Hub  │ ← Переводчик! (Zigbee ↔ IP)
-  └───┬───┘
-      │ (Zigbee собственный протокол)
-  ┌───┴───┐
-  │ 💡💡💡 │  Zigbee адреса: 0x1234, 0x5678
-  └───────┘
+Zigbee 3.0 is an important historical interoperability baseline, but it is not the only current development context. The reviewed Silicon Labs release page identifies **Zigbee SDK 9.1.2, dated October 14, 2026**, and documents Zigbee 4.0 gateway sample work. A vendor SDK version, standard version, chip capability, and product certification are separate identifiers. Read the selected release and compatibility matrix rather than presenting a 2016 snapshot as the entire current ecosystem. [Current vendor release notes](https://docs.silabs.com/zigbee/latest/sisdk-zigbee-release-notes/).
 
-Проблема: Hub — единая точка отказа!
-          Команда: App → Cloud → Hub → Лампа (3 посредника!)
+## 4. Understand what Thread adds and leaves to applications
 
-THREAD (современный подход):
+Thread provides low-power IPv6 connectivity across its mesh and a path through a Border Router to other networks. IP permits common addressing and integration mechanisms, but it does not make a sleepy node publicly reachable from any phone anywhere. Routing, firewall policy, discovery, administrative credentials, and application security remain necessary. [Thread overview](https://www.threadgroup.org/What-is-Thread/Overview), [OpenThread Border Router](https://openthread.io/guides/border-router), [Network Ip Routing](../01-fundamentals/network-ip-routing.md).
 
-  Интернет (IPv6)
-      │
-  ┌───┴───────────────┐
-  │ Border Router     │ ← Просто роутер (не переводчик!)
-  └───┬───────────────┘
-      │ (всё тот же IPv6!)
-  ┌───┴───┐
-  │ 💡💡💡 │  Thread адреса: fd00::1234, fd00::5678 (IPv6!)
-  └───────┘
+A Border Router forwards between Thread and non-Thread connectivity; it is not inherently a translator of every application's commands. A Matter controller understands Matter application behavior. One physical product can perform both roles, but the roles answer different questions. A border-router product supporting one Thread network also does not prove that every nearby device has the same operational dataset or network credentials.
 
-Преимущество: Лампа имеет IP-адрес!
-              Команда: App → Лампа (напрямую!)
+### Device roles and partitions
+
+Current OpenThread role documentation uses **Mesh Extender** and **Extender-Capable Device (ECD)** terminology. Older material often uses router and router-eligible terminology. Keep those concepts connected when reading versioned APIs rather than assuming that a changed prose label means every software identifier changed. The reviewed primer was updated October 15, 2026. [Current node roles](https://openthread.io/guides/thread-primer/node-roles-and-types).
+
+A Full Thread Device maintains the capabilities needed for its permitted roles; a Minimal Thread Device forwards through its parent. A sleepy end device disables its transceiver for part of its duty cycle and wakes to communicate. Not every child forwards other devices' traffic. An eligible device can change role under the network's rules, which provides flexibility without making a battery sensor an unlimited relay.
+
+Each Thread partition has one elected Leader for its relevant network-wide management responsibilities. A disconnected group can form another partition with its own Leader while retaining the network's credentials. When connectivity returns, partitions can merge under the protocol. This is different from guaranteeing that every disconnected group can reach the same Border Router or application backend. Multiple Border Routers can exist, but redundancy depends on the actual shared network, paths, and product behavior.
+
+Thread Group's current support material offers the **Thread 1.4.1 specification** and explains Thread 1.4 credential-sharing and interoperability work. A published specification and a deployed fleet's support are different facts. Existing devices and ecosystems need the relevant implemented and certified behavior; a version announcement alone does not merge every household network. [Thread support and current specification context](https://www.threadgroup.org/support).
+
+### IPv6 on small frames
+
+Conventional low-rate links have limited frame space, and link headers and security consume part of it. 6LoWPAN supplies adaptation mechanisms including IPv6 header compression and fragmentation/reassembly. Header size is context-dependent; it is not always two bytes or always a fixed 2–7 bytes. Larger datagrams can require several link frames, increasing the work and failure opportunities for one application exchange. [IPv6 over low-power links](https://www.rfc-editor.org/rfc/rfc4944.html), [header compression](https://www.rfc-editor.org/rfc/rfc6282.html).
+
+Choose application traffic to suit the device and its delivery contract. CoAP provides a constrained request/response model with its own reliability and security considerations; using UDP or IPv6 alone does not provide every application guarantee. Large transfers, frequent polling, and high-rate media can be poor fits for a constrained sleepy path even though an application protocol is IP-based. [CoAP](https://www.rfc-editor.org/rfc/rfc7252.html), [Matter and Thread/IPv6](https://developers.home.google.com/matter/primer/thread-and-ipv6).
+
+## 5. Place Matter at the application and administrative boundary
+
+Matter standardizes application interoperability, secure interactions, and device models over supported IP connectivity. Thread, Wi-Fi, and Ethernet are important deployment paths. Bluetooth LE commonly assists commissioning, but ordinary operational communication and onboarding are different phases. Do not infer that every Matter device must use Thread, that every Thread device implements Matter, or that Bluetooth must always be disabled after onboarding. [Matter overview](https://developers.home.google.com/matter/overview).
+
+A Matter node contains endpoints exposing clusters and device types. Attributes represent state, commands request behavior, events report relevant occurrences, and interactions can read, write, invoke, or subscribe. Device types and feature maps constrain what those interfaces mean. A controller must support the relevant device type and features rather than simply recognize a Matter logo. [Device data model](https://developers.home.google.com/matter/primer/device-data-model), [interaction model](https://developers.home.google.com/matter/primer/interaction-model).
+
+A supported device may expose fewer functions through one controller than through its vendor's application. Optional functions, bridges, firmware, ecosystem support, certification scope, and version all matter. A bridge can expose a Zigbee lamp as a modeled Matter endpoint without changing the lamp's radio or making all its private vendor functions standard.
+
+### Commissioning is a sequence of trust and configuration steps
+
+The Commissioner discovers a commissionable device and uses onboarding information to establish the appropriate commissioning session. PASE uses a passcode-based process to establish session keys. Device attestation and the later installation of operational credentials have different roles; they should not be collapsed into “the PIN means the device is authorized for everything.” [Commissioning sequence](https://developers.home.google.com/matter/primer/commissioning).
+
+Matter attestation uses a device attestation certificate and associated trust chain and evidence. It concerns the device/product's claimed provenance and conformance context, not a human user's permission to operate a particular resource. During development, test credentials and test commissioning behavior must be distinguished from production-certified product evidence. [Device attestation](https://developers.home.google.com/matter/primer/attestation).
+
+Operational credentials associate a node with a fabric. CASE uses certificate-based session establishment in that operational context. Network credentials, fabric operational credentials, device attestation, and access-control entries are different material with different lifetimes. Backups and factory reset procedures must preserve or remove the intended categories rather than treating them as one password.
+
+```mermaid
+flowchart TD
+    D[Discover a commissionable device] --> P[Establish passcode-based commissioning session]
+    P --> A[Check required device attestation evidence]
+    A --> N[Provision intended network and operational credentials]
+    N --> F[Node participates in a fabric]
+    F --> C[Establish authenticated operational session]
+    C --> R[Apply access policy to requested interaction]
 ```
 
-**Ключевое отличие:**
-| Аспект | Zigbee | Thread |
-|--------|--------|--------|
-| Адресация | Собственная (16-bit) | IPv6 (128-bit) |
-| Доступ из интернета | Через hub/cloud | Напрямую по IP |
-| Зависимость от облака | Часто обязательна | Опциональна |
-| Базовая технология | IEEE 802.15.4 | IEEE 802.15.4 (та же!) |
+### Fabrics and multi-admin behavior
 
-**Ключевой инсайт:**
-> "Thread и Zigbee используют **один и тот же радио-чип** (802.15.4). Разница в софте: Thread говорит на IPv6, Zigbee — на своём языке."
+A fabric is an administrative and trust context with its own operational identities and policy. Multi-admin support can place one physical device in multiple fabrics. A fabric is not simply a brand name, and multiple fabrics need not represent different radio networks. Capacity is an implementation/device property; “exactly five fabrics” is not a universal device description. [Fabric model](https://developers.home.google.com/matter/primer/fabric).
 
----
+Separate fabric credentials do not create separate physical actuators. Two permitted administrators can affect the same lamp or lock. Access control, user expectations, removal policy, and shared physical state therefore matter. Do not promise that a landlord, tenant, or vendor can never affect another party merely because there are several fabrics. Removing one fabric is a specific administrative operation, not automatically a complete erasure of all private state or a guarantee that every other workflow continues unaffected.
 
-### Аналогия 4: Matter — USB-C для умного дома
+Local operational capability also differs from a complete product's cloud independence. A device may support local Matter interactions while its account setup, updates, remote access, or optional functions have other dependencies. Test the actual offline and recovery behavior needed for the use case.
 
-**Проблема:** Почему Apple HomeKit не видит Google Home устройства?
+A concrete comparison shows both the reuse and the boundary. Zigbee's On/Off cluster is `0x0006`; its `onOff` attribute is `0x0000`, and its basic Off/On/Toggle commands are `0x00`/`0x01`/`0x02`. Matter also uses an On/Off cluster identifier `0x0006`, but shared identifiers do not make the wire format, transport, credentials, or policy interchangeable. Current Matter XML includes an `OffOnly` feature, which is another reason to check advertised conformance before assuming every named command is present. [Zigbee implementation definitions](https://raw.githubusercontent.com/Koenkk/zigbee-herdsman/master/src/zspec/zcl/definition/cluster.ts), [versioned Matter model](https://raw.githubusercontent.com/project-chip/connectedhomeip/v1.6.1.0/data_model/1.6.1/clusters/OnOff.xml).
 
-```
-ДО MATTER (2020):
+### Current implementation context
 
-  ┌─────────┐   ┌─────────┐   ┌─────────┐
-  │  Apple  │   │ Google  │   │ Amazon  │
-  │ HomeKit │   │  Home   │   │  Alexa  │
-  └────┬────┘   └────┬────┘   └────┬────┘
-       │             │             │
-   Свой язык     Свой язык     Свой язык
-       │             │             │
-  ┌────┴────┐   ┌────┴────┐   ┌────┴────┐
-  │ Philips │   │ Philips │   │ Philips │
-  │ Hue v1  │   │ Hue v2  │   │ Hue v3  │
-  └─────────┘   └─────────┘   └─────────┘
-      ↑             ↑             ↑
-  3 прошивки для ОДНОЙ лампы! 💸
+The public connectedhomeip release metadata identifies **Matter SDK v1.6.1.0, published September 25, 2026**. Its release notes describe data-model 1.6.1 alignment, revised cluster work, authenticated peer-address updates, transfer/buffer bounds, and intermittently connected-device fixes. These are reasons to read current release and migration notes; they are not proof that every shipping controller or product implements every new function. [SDK release metadata](https://api.github.com/repos/project-chip/connectedhomeip/releases/latest).
 
-С MATTER (2022+):
+The SDK release, published specification, certification, and deployed product behavior must remain separately identified. Avoid a stale table that assigns every appliance, camera, or energy feature to a broad “Matter1.0+” category. For a concrete integration, validate the actual controller's supported device types and the endpoint's advertised model, including mandatory and optional features.
 
-  ┌─────────┐   ┌─────────┐   ┌─────────┐
-  │  Apple  │   │ Google  │   │ Amazon  │
-  │ HomeKit │   │  Home   │   │  Alexa  │
-  └────┬────┘   └────┬────┘   └────┬────┘
-       │             │             │
-       └─────────────┼─────────────┘
-                     │
-                  MATTER ← Единый язык!
-                     │
-              ┌──────┴──────┐
-              │ Philips Hue │
-              │  (одна      │
-              │  прошивка!) │
-              └─────────────┘
+## 6. Treat NFC proximity and NDEF content as different properties
+
+NFC uses close-coupled communication at 13.56 MHz in supported modes. Short operating distance supports intentional interactions, but distance alone does not authenticate a tag, phone, reader, URL, or business action. NFC is also distinct from long-range UHF RFID. Reader/writer interactions, card emulation, and the particular tag technologies have different capabilities. [NFC technology](https://nfc-forum.org/learn/nfc-technology/), [specification families](https://nfc-forum.org/build/specifications/).
+
+NFC Forum's Release 15 material describes an extended operating volume up to 2 cm rather than the earlier nominal 5 mm context. This is a current specification/certification development, not a claim that every existing phone and tag now supports that performance or that communication becomes a secure-distance proof. Antenna design, alignment, tag and reader capability, environment, and the selected operation still matter. [Release 15](https://nfc-forum.org/nfc-release-15/).
+
+A passive tag can receive power from a reader's field, while a phone or active device has other power capabilities. NFC wireless charging is a separate supported use case; its presence in a specification does not mean every NFC-equipped phone supports it. Tag capacity, read/write support, lock state, and security mechanisms depend on the actual tag type and product, not a single universal NFC memory-size table.
+
+### NDEF has framing before meaning
+
+An NDEF message contains records. Record flags describe message boundaries, chunking, short payload length, optional identifier length, and type-name format (TNF). Type, optional identifier, and payload bytes then require bounds checks. A Text record and a URI record interpret their payloads differently. A well-framed message can still contain unsupported content, an untrusted destination, or an application value that fails policy.
+
+The [bounded NDEF model](../examples/wireless_iot_models.py) accepts unchunked messages up to its declared limit. It handles short and four-byte payload lengths and identifier fields, preserves unknown payload content, and validates begin/end placement. Chunking and reserved/continuation TNF values are explicitly outside this model. They are not silently mistaken for an ordinary complete record.
+
+```python
+import sys
+sys.path.insert(0, "../examples")
+from wireless_iot_models import decode, text, uri
+
+hello = bytes.fromhex("d101085402656e48656c6c6f")
+link = bytes.fromhex("d1010c55046578616d706c652e6f7267")
+assert text(decode(hello)[0]) == ("en", "Hello")
+assert uri(decode(link)[0]) == "https://example.org"
+print(text(decode(hello)[0]), uri(decode(link)[0]))
 ```
 
-**Что Matter НЕ делает:**
-- ❌ Не заменяет WiFi/Thread/Ethernet (это транспорт)
-- ❌ Не делает устройства совместимыми магически (нужна прошивка)
-- ❌ Не работает без экосистемы (нужен контроллер)
+In the first vector, `D1` marks a single short well-known record; the type is `T`, and payload `02 65 6E ...` declares a two-byte language code `en` followed by UTF-8 text. The URI vector uses type `U` and prefix code 04 for `https://`. The model deliberately supports only prefix 00 and 04; other legitimate prefixes are unsupported by this lesson, rather than assigned an invented empty prefix. The platform provides broader record interpretation. [Android NdefRecord API](https://developer.android.com/reference/android/nfc/NdefRecord), [historical Android 14 parser source](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/android14-release/core/java/android/nfc/NdefRecord.java?format=TEXT).
 
-**Что Matter ДЕЛАЕТ:**
-- ✅ Единый язык команд ("включи свет", "установи 50%")
-- ✅ Единый процесс добавления (QR-код)
-- ✅ Мульти-админ (одно устройство в Apple + Google + Amazon)
+The model's Text decoder checks status and language bounds, validates UTF-8 rather than silently replacing invalid bytes, and requires an explicit byte-order mark for its UTF-16 subset. That last condition is a declared model choice, not a certification of every possible Text RTD encoding. A malformed length, repeated message-begin flag, missing message end, or trailing second message is refused. A huge declared length fails against available bytes without allocating the claimed size.
 
----
+These checks protect framing and interpretation; they do not establish application trust. The same URI decoder can return a `file:` URI under an uncompressed prefix without opening it. Treat it as data. If a product later navigates to a URI, validate the scheme, destination, user intention, and subsequent redirect behavior under that feature's own policy. [Network Security Fundamentals](../04-operations/network-security-fundamentals.md) demonstrates why initial parsing alone does not enforce a destination boundary.
 
-### Аналогия 5: LoRa vs Cellular — Почтовый голубь vs Сотовая связь
+### Android reader lifecycle and cached data
 
-**Проблема:** Зачем LoRa если есть 4G/5G?
+The complete [Java reader activity](../examples/iot-nfc-demo/NdefReaderActivity.java) uses foreground reader mode and the platform's discovery-time cached NDEF message. It does not start an application tag connection, rewrite a tag, or open any decoded URI. It checks adapter availability and avoids setting `FLAG_READER_SKIP_NDEF_CHECK`, because this example wants the discovery-time NDEF result. [Android NFC guide](https://developer.android.com/develop/connectivity/nfc/nfc), [reader-mode API](https://developer.android.com/reference/android/nfc/NfcAdapter).
 
-```
-СРАВНЕНИЕ ДЛЯ ДАТЧИКА ТЕМПЕРАТУРЫ В ПОЛЕ
+The callback runs outside the ordinary UI update path; the example posts display work and rejects updates from a previous activity generation. `onPause` disables reader mode. A cached discovery result is not a fresh authenticated statement about every later tag state. An application that needs fresh I/O must use the appropriate technology API, handle errors and cancellation, and close owned resources. [Advanced Android NFC](https://developer.android.com/develop/connectivity/nfc/advanced-nfc).
 
-                    LoRa                    4G/LTE
-                    ────                    ──────
-Батарея:           🔋🔋🔋🔋🔋               🔋
-                   10 лет                  3-6 месяцев
+Tag identifiers and visible text are not access credentials. Some identifiers can be copied or vary, and a physically close device can still be hostile. Choose an actual cryptographic or backend authorization protocol when the operation needs it. A printed URL or NFC payload should never acquire the application's privileges simply because it arrived through NFC.
 
-Стоимость          $0 (своя сеть)          $5-10/месяц
-подключения:       или <$1/год (TTN)       за SIM-карту
+## 7. Keep card emulation separate from tag parsing and payments
 
-Дальность:         15+ км (rural)          Зависит от вышки
-                   2-5 км (urban)          (нет вышки = нет связи)
+Host Card Emulation lets an Android application participate in supported APDU exchanges through `HostApduService`. Routing to an application identifier (AID), parsing a command, and performing a secure transaction are distinct stages. A reader presenting an AID does not thereby prove a user's identity or payment authorization. [Android HCE](https://developer.android.com/develop/connectivity/nfc/hce).
 
-Скорость:          0.3-50 kbps             10+ Mbps
-                   (открытка)              (видеопоток)
+The [pure Java dispatcher](../examples/iot-nfc-demo/DemoApdu.java) accepts a declared private demonstration SELECT-by-AID command and returns `OWNED-DEMO`with status 9000. It rejects malformed lengths, unsupported instructions/parameters, and a different AID. The [HCE service](../examples/iot-nfc-demo/DemoHceService.java) delegates to it and retains no session or credential state. Its XML declares a nonpayment category and requires device unlock; those settings do not turn the static reply into authentication.
 
-Инфраструктура:    Свой gateway            Оператор (Билайн, МТС)
-                   ~$100-300               Нужна SIM, договор
+The [manifest](../examples/iot-nfc-demo/AndroidManifest.xml), [APDU service resource](../examples/iot-nfc-demo/res/xml/apduservice.xml), and string resource belong in an ordinary Android app module. The reader and service are complete API examples, while the dispatch helper and its tests run on the local JDK. The recorded verification compiles the Android classes against the installed API 37 platform jar and parses XML; it does not build/sign/install an APK or test radio/HCE behavior. Foreground reader mode disables card-emulation behavior while active, so evaluate this HCE example with the reader activity inactive. On real hardware, foreground/lock policy, routing, and device support need explicit validation.
 
-КОГДА ЧТО ВЫБИРАТЬ:
+A real card transaction needs its own session state, challenge/response or other cryptographic protocol, key handling, replay protection, and authoritative decision process. No payment system, access card, secure element, or identity is emulated by this demonstration.
 
-┌────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│  📊 Данные: "температура=23.5"    → LoRa (хватит, дёшево)      │
-│  📹 Данные: видеопоток           → 4G/5G (много данных)        │
-│                                                                 │
-│  🔋 Питание: солнечная батарея   → LoRa (потребление микроватты)│
-│  🔌 Питание: от сети             → Любой (не ограничен)        │
-│                                                                 │
-│  🗺️ Место: своя ферма           → LoRa (свой gateway)          │
-│  🌍 Место: по всему миру         → 4G (инфраструктура есть)    │
-│                                                                 │
-└────────────────────────────────────────────────────────────────┘
+## 8. Distinguish LoRa's radio from LoRaWAN's network
+
+LoRa is a radio technology, with conventional chirp-spread-spectrum configurations among its modes. LoRaWAN adds network procedures, device classes, addressing, activation, and security around supported radio operation. Raw LoRa point-to-point traffic is not automatically LoRaWAN. Regional parameters and supported radio modes also evolve separately from the network-layer specification. [LoRaWAN architecture](https://lora-alliance.org/about-lorawan/), [technical specification catalogue](https://resources.lora-alliance.org/technical-specifications).
+
+A LoRaWAN deployment usually has end devices communicating through one or more gateways, which forward packets over IP to network services. Application and join-server responsibilities can be separate components or combined in a deployment. Multiple gateways receiving one uplink can supply duplicate copies and reception metadata; that diversity is useful without guaranteeing delivery. The end device does not normally form a Zigbee-style mesh through every neighboring sensor. [Network architecture](https://www.thethingsnetwork.org/docs/lorawan/architecture/).
+
+```mermaid
+flowchart LR
+    S[Battery end device] --> G1[Gateway one]
+    S --> G2[Gateway two]
+    G1 --> N[Network-server responsibilities]
+    G2 --> N
+    N --> A[Application-server responsibilities]
+    J[Join and key-management responsibilities] --- N
+    J --- A
 ```
 
----
+Choose based on the operation. An occasional small uplink can suit a constrained low-power wide-area design. Bulk audio/video, frequent large updates, or a tight always-available downlink contract can exceed its intended traffic and resource budget. Compare [Network Cellular](network-cellular.md) when operator coverage and supported cellular IoT features fit better; compare local meshes when coverage, ownership, and traffic stay local.
 
-## Часть 2: Почему это сложно
+### Spreading factor and airtime are not distance guarantees
 
-> ⚠️ **Цель секции:** Разобрать типичные ошибки при выборе и внедрении IoT-протоколов.
+In the conventional supplied model, symbol duration is `2 ** SF / bandwidth`. Coding, payload size, header/CRC settings, preamble, and low-data-rate optimization affect total airtime. A larger spreading factor can increase airtime substantially; it does not assign every installation a fixed kilometer range. Interference, gateway capacity, channel use, antenna and regulatory conditions remain relevant.
 
-### Ошибка 1: Выбор протокола по хайпу, а не по задаче
+The [airtime function](../examples/wireless_iot_models.py) covers an explicit SF7–12, 125/250/500 kHz subset with supplied settings. It is not a model of every current radio mode, FSK, or LR-FHSS. The reviewed MCCI LMIC implementation supplies a primary implementation reference for the conventional calculation; no radio stack is deployed here. [LMIC airtime implementation](https://raw.githubusercontent.com/mcci-catena/arduino-lmic/master/src/lmic/lmic.c).
 
-**СИМПТОМ:**
-```
-"Thread — будущее! Переводим все датчики на Thread!"
-Через год: 50% датчиков не работают, батарейки садятся быстро.
-```
+```python
+import sys
+sys.path.insert(0, "../examples")
+from wireless_iot_models import lora_airtime_s
 
-**Проблема:**
-```
-Thread battery life для End Device: ~2-3 года ✓
-НО: Thread Router должен быть ВСЕГДА включён!
-
-Если у вас сеть из 20 датчиков на батарейках без устройств с питанием:
-  ❌ Нет роутеров → нет mesh → плохое покрытие
-  ❌ Датчики не могут спать (ждут роутинг-запросы)
-  ❌ Батарейки садятся за месяцы
-
-Zigbee в той же ситуации:
-  ✅ End Devices просто спят и просыпаются для отправки
-  ✅ Coordinator справляется с маршрутизацией
+sf7 = lora_airtime_s(20, sf=7)
+sf12 = lora_airtime_s(20, sf=12, low_data_rate_opt=True)
+assert round(sf7, 6) == 0.056576
+assert round(sf12, 6) == 1.318912
+print(round(sf7, 6), round(sf12, 6))
 ```
 
-**РЕШЕНИЕ:**
-```
-МАТРИЦА ВЫБОРА ПРОТОКОЛА:
+The input is 20 physical payload bytes, not 20 application bytes. LoRaWAN headers, port fields, integrity fields, and optional content add overhead. With a supplied 33-byte physical payload, the same SF7 configuration gives .071936 seconds. Forgetting that boundary understates a message's airtime. Acknowledgments, retries, receive windows, joins, and downlink scheduling add further work outside that one-transmission calculation.
 
-Условие                          │ Рекомендация
-─────────────────────────────────┼─────────────────────
-Много устройств с питанием?      │ Thread (mesh + IPv6)
-Только батарейные датчики?       │ Zigbee или BLE
-Нужен доступ по IP напрямую?     │ Thread
-Дальность > 100м?                │ LoRa или Sub-GHz Zigbee
-Интеграция Apple+Google+Amazon?  │ Matter (поверх Thread/WiFi)
-Только один вендор?              │ Его проприетарный (дешевле)
-```
+Adaptive Data Rate can help select parameters under its assumptions using network/device evidence. It does not guarantee that a moving device has the same stable conditions as a fixed sensor, and a fixed SF9 is not a universal starting prescription. Preserve the actual parameter history and operation outcome when diagnosing missed reports. [ADR behavior](https://www.thethingsnetwork.org/docs/lorawan/adaptive-data-rate/).
 
----
+## 9. Design downlink, activation, and key lifecycle explicitly
 
-### Ошибка 2: Matter — "магическая совместимость"
+Class A devices open receive opportunities following uplinks. Class B adds scheduled receive opportunities associated with network timing. Class C keeps receiving much more of the time, except for relevant transmit behavior. These classes have different power and availability tradeoffs. Class C does not create instant cloud-to-actuator completion: gateway scheduling, path delay, contention, policy, and application processing remain. [LoRaWAN device classes](https://www.thethingsnetwork.org/docs/lorawan/classes/).
 
-**СИМПТОМ:**
-```
-"Купил Matter-лампочку, а она не работает в HomeKit!"
-```
+A sleeping device with no current downlink opportunity cannot be treated like an always-connected HTTP server. Define when a command can be delivered, how long it remains useful, how duplicates are handled, and how the application observes execution. A network acknowledgment is not automatically proof that a motor reached a position or a valve closed. [Event Driven Architecture](../../architecture/event-driven-architecture.md) connects message delivery to state and effects.
 
-**Проблема:**
-```
-Matter ≠ автоматическая совместимость!
+Over-The-Air Activation (OTAA) establishes a session through the specified join procedures and provisioned root material. Activation By Personalization (ABP) provisions session parameters through another controlled process. OTAA is often operationally useful, but ABP is not inherently restricted to toys or incapable of all key lifecycle management. The security question includes unique provisioning, session state, counter persistence, compromise response, and how replacement actually works. [Activation procedures](https://www.thethingsnetwork.org/docs/lorawan/end-device-activation/).
 
-Для работы Matter нужно:
-1. Устройство с Matter прошивкой ← есть ✓
-2. Контроллер Matter (Apple TV, HomePod, Nest Hub) ← часто нет!
-3. Правильный транспорт (Thread или WiFi) ← нужна сеть!
+Version matters. LoRaWAN 1.0.x and 1.1 use different key and procedure details; regional-parameter version numbers are another axis. The current catalogue, for example, lists **TS001-1.0.4 L2** and **RP002-1.0.5 regional parameters**. That is not evidence for a combined “LoRaWAN 1.0.5” network release. Frame counters and join nonces must follow the exact version and persistence requirements. Resetting a counter in an existing session to make rejected messages pass defeats the intended protection.
 
-Типичная ошибка:
-┌─────────────────────────────────────────────────────────────┐
-│ Купил: Matter over Thread лампочку                         │
-│                                                             │
-│ Дома есть: iPhone + WiFi роутер                            │
-│                                                             │
-│ НЕТ: Thread Border Router!                                 │
-│      (Apple TV 4K, HomePod mini, или Nest Hub)             │
-│                                                             │
-│ Результат: Лампочка не видна 💀                            │
-└─────────────────────────────────────────────────────────────┘
-```
+The versioned key names make that separation concrete:
 
-**РЕШЕНИЕ:**
-```
-ПЕРЕД ПОКУПКОЙ Matter устройства проверьте:
+| Context | Relevant key names | Reason to keep the context explicit |
+|---|---|---|
+| LoRaWAN 1.0 activation/session | Root `AppKey`; session `NwkSKey` and `AppSKey` | Provisioning roots and using session material are different stages |
+| LoRaWAN 1.1 activation/session | Roots `NwkKey` and `AppKey`; session `FNwkSIntKey`, `SNwkSIntKey`, `NwkSEncKey`, and `AppSKey` | Network responsibilities are separated further; do not copy a 1.0 key recipe unchanged |
+| Public device/join identifiers | `DevEUI` and `JoinEUI` | Identifiers are not the secret root keys that authorize derivation and authentication |
 
-1. Какой транспорт? (Thread или WiFi)
-   └── Thread: нужен Border Router
-   └── WiFi: работает через обычный роутер
+Use the selected version's derivation, nonce, counter, and storage rules rather than treating the names as interchangeable configuration fields. The activation reference describes the versioned procedures; an older general “1.0.x” introduction should not override the exact requirements of the chosen specification.
 
-2. Какой контроллер у вас?
-   ┌──────────────────────────────────────────┐
-   │ Экосистема   │ Thread Border Router      │
-   ├──────────────┼────────────────────────────┤
-   │ Apple        │ Apple TV 4K, HomePod mini │
-   │ Google       │ Nest Hub (2nd gen), Nest  │
-   │ Amazon       │ Echo (4th gen), eero 6+   │
-   │ Samsung      │ SmartThings Station       │
-   └──────────────┴────────────────────────────┘
+Network and application keys have different scopes. Separating application payload encryption from network integrity is useful, but actual confidentiality also depends on key custody and deployment. A network operator whose system also holds application keys or runs the application service may have access that a diagram assumes is separated. Encryption does not remove observable traffic metadata, compromised endpoints, or unsafe application commands. [LoRaWAN security](https://www.thethingsnetwork.org/docs/lorawan/security/).
 
-3. Протестируйте ДО покупки пачки устройств!
+Regions are not a single EU/US/Asia frequency table. Regional profiles include distinct channel plans and constraints, and local regulatory rules and certification still govern an installation. A regional protocol document and a provider's fair-use policy also answer different questions. Do not transmit using a copied regional setting merely because a board can tune to that frequency. [Regional parameters](https://www.thethingsnetwork.org/docs/lorawan/regional-parameters/), [duty-cycle and fair-use distinctions](https://www.thethingsnetwork.org/docs/lorawan/duty-cycle/).
+
+If a supplied planning model allowed a 1% airtime fraction for a particular resource, the arithmetic gives one second of transmission per 100 seconds averaged under that model. It does not establish that 1% is the legal limit for every band, country, or device, nor that a shared network permits using the entire amount. Downlinks, gateway occupancy, retransmissions, and other devices can constrain the application first.
+
+## 10. Calculate a complete duty and operating budget
+
+A battery calculation needs a full operating cycle, including sensing, CPU, transmission, receiving/polling, retries, sleep, startup, and regulator effects. Radio airtime is only one phase. Hardware temperature, battery chemistry, aging, self-discharge, and capacity under the actual load also affect usable lifetime.
+
+```python
+import sys
+sys.path.insert(0, "../examples")
+from wireless_iot_models import average_current_ma
+
+baseline = average_current_ma([(59, 0.01), (1, 20)])
+with_receive_wait = average_current_ma([(58, 0.01), (1, 20), (1, 10)])
+assert round(baseline, 6) == 0.343167
+assert round(with_receive_wait, 6) == 0.509667
+print(round(baseline, 6), round(with_receive_wait, 6))
 ```
 
----
+These supplied current/time values show why a receive wait is not free. They are not measurements from a particular chip or a product battery-life guarantee. A real estimate should retain measured states, their frequencies, the energy source's usable capacity, uncertainty, and field behavior. An empty average or nonfinite supplied current is refused by the model rather than presented as a battery forecast.
 
-### Ошибка 3: Zigbee mesh "само построится"
+Operational cost extends beyond the end device. Include powered routers/gateways, backhaul, hardware replacement, batteries and visits, provisioning, credentials and backups, monitoring, update delivery, and any service fees. A low radio bill can coexist with expensive maintenance. Choose an ownership and recovery model that survives a failed hub, lost onboarding material, discontinued service, or transferred property.
 
-**СИМПТОМ:**
-```
-"Поставил 10 датчиков в квартире, половина отваливается."
-```
+Firmware update and recovery are part of the communication system's life. Track signed artifact identity, anti-rollback requirements, supported update path, failure recovery, and storage/bandwidth budgets. A constrained radio can make an update far more expensive than a periodic reading. The SUIT architecture provides a primary framework for update responsibilities rather than a promise that every IoT product implements it. [Firmware-update architecture](https://www.rfc-editor.org/rfc/rfc9019.html), [Ci Cd Pipelines](../../devops/ci-cd-pipelines.md).
 
-**Проблема:**
-```
-Zigbee mesh требует РОУТЕРЫ, а не только End Devices!
+## 11. Integrate and diagnose one boundary at a time
 
-Плохая топология:
+Zigbee2MQTT connects supported adapters and Zigbee device behavior to MQTT integration. Adapter firmware, serial identity, selected backend, broker reachability/authentication, network material, and device converters all matter. A copied `adapter: zstack` setting is not correct for every USB stick, and a network key is sensitive material rather than ordinary configuration to publish. [Supported adapters](https://www.zigbee2mqtt.io/guide/adapters/), [Docker installation](https://www.zigbee2mqtt.io/guide/installation/02_docker.html), [configuration reference](https://www.zigbee2mqtt.io/guide/configuration/all-settings.html).
 
-  ┌─────┐
-  │ HUB │ (Coordinator)
-  └──┬──┘
-     │
-  ┌──┴──┐
-  │Датчик│ (End Device, спит)
-  └─────┘
-     ↓ 10 метров, 2 стены
-  ┌─────┐
-  │Датчик│ (End Device, спит)  ← Плохой сигнал!
-  └─────┘
+A container recipe is not proof that radio passthrough, the host's device permissions, persistent storage, MQTT credentials, or frontend exposure are correct. Select a release, bind only intended management paths, and preserve tested backups and adapter ownership. This chapter does not start a coordinator, attach a serial device, or change an existing home network.
 
-End Device НЕ РЕТРАНСЛИРУЕТ!
+Home Assistant's Matter integration is another distinct path. Its current guide requires working local IPv6 and appropriate multicast reachability, without requiring a globally IPv6-enabled Internet connection or a DHCPv6 server. Installation type, controller/server components, commissioning device, Thread Border Router when applicable, and supported device behavior must all fit. A bare `matter:` YAML key does not guarantee every nearby device appears automatically. [Home Assistant Matter guide](https://www.home-assistant.io/integrations/matter/).
+
+```mermaid
+flowchart TD
+    F[Does the intended radio/link work?] --> J[Did the device join the intended network?]
+    J --> I[Is addressing, routing and discovery available?]
+    I --> C[Did commissioning establish intended credentials?]
+    C --> P[Does this principal have permission?]
+    P --> M[Does the integration support the device model?]
+    M --> O[Did the physical operation or useful report occur?]
 ```
 
-**РЕШЕНИЕ:**
-```
-Правило: 1 Router на каждые 3-5 End Devices
+For a missed sensor report, distinguish a sleeping device, a failed parent/link, an unjoined device, a network path, a stale subscription, a decoder failure, and an application rejection. For an unresponsive lamp, distinguish command acceptance from observed state. For a LoRaWAN uplink, distinguish a gateway reception from a network-accepted frame and application-decoded event. Carry the measurement boundary and timestamp through the pipeline. [Network Observability](../04-operations/network-observability.md) and [Network Troubleshooting Advanced](../04-operations/network-troubleshooting-advanced.md) provide the general evidence discipline.
 
-Хорошая топология:
+A backend also needs the meaning of a reading, not just its delivery. SenML defines records carrying measurement names, values, units, and time information across supported representations. This constructed JSON record makes a Celsius reading and its supplied observation time explicit:
 
-  ┌─────┐
-  │ HUB │
-  └──┬──┘
-     │
-  ┌──┴──┐
-  │Розетка│ (Router, питание от сети) ← Усиливает сигнал!
-  └──┬──┘
-     │
-  ┌──┴──┐
-  │Датчик│ (End Device)
-  └─────┘
-     ↓
-  ┌─────┐
-  │Лампа │ (Router, питание от сети) ← Ещё один ретранслятор
-  └──┬──┘
-     │
-  ┌──┴──┐
-  │Датчик│ (End Device, далеко от хаба) ← Теперь работает!
-  └─────┘
-
-УСТРОЙСТВА-РОУТЕРЫ (с постоянным питанием):
-• Умные розетки
-• Умные лампочки
-• Повторители Zigbee
+```json
+[{"n":"urn:example:owned:sensor1","u":"Cel","t":1790000000,"v":21.5}]
 ```
 
----
+A value without its unit can be misinterpreted even when every radio and cryptographic check succeeds. An observation timestamp also differs from gateway arrival and backend ingestion time. Keep identity, freshness, sequence/deduplication policy, and missing-reading behavior in the application's contract rather than assuming that a radio acknowledgment supplied them. [SenML](https://www.rfc-editor.org/rfc/rfc8428.html), [Event Driven Architecture](../../architecture/event-driven-architecture.md), [Database Design Optimization](../../databases/database-design-optimization.md).
 
-### Ошибка 4: LoRa для "всех" IoT задач
+## 12. Run the examples and choose a learning route
 
-**СИМПТОМ:**
-```
-"LoRa на 15 км — поставлю везде!"
-Через месяц: данные приходят через раз, время отклика 10+ секунд.
-```
+From this chapter's directory:
 
-**Проблема:**
-```
-LoRa ограничения, которые не упоминают в рекламе:
-
-1. DUTY CYCLE ограничение (в EU/RU):
-   ┌─────────────────────────────────────────────────────────┐
-   │ LoRaWAN EU868: можно передавать ТОЛЬКО 1% времени!     │
-   │                                                         │
-   │ Передал 2 секунды → ждёшь 198 секунд (3+ минуты)!      │
-   │                                                         │
-   │ Хочешь отправлять каждую минуту? НЕЛЬЗЯ!              │
-   └─────────────────────────────────────────────────────────┘
-
-2. СКОРОСТЬ:
-   0.3-50 kbps — это ~300 байт за передачу
-   Забудь про: фото, большие JSON, firmware updates
-
-3. LATENCY:
-   Class A (самый экономичный): устройство слушает ТОЛЬКО после передачи
-   → Команда дойдёт только после следующей передачи датчика
-   → Задержка управления: минуты!
-```
-
-**РЕШЕНИЕ:**
-```
-LoRa подходит для:
-✅ Данные раз в час (температура, уровень воды)
-✅ Фиксированные точки (датчик в поле)
-✅ Односторонняя передача (сенсор → сервер)
-✅ Годами без обслуживания
-
-LoRa НЕ подходит для:
-❌ Умный дом (нужна реактивность)
-❌ Управление в реальном времени
-❌ Частые передачи (> 1 раз в 5 минут)
-❌ Большие объёмы данных
-```
-
----
-
-### Ошибка 5: NFC "как Bluetooth, только ближе"
-
-**СИМПТОМ:**
-```
-"Сделаем NFC-передачу файлов!"
-Результат: передача 1 MB занимает минуты, пользователи злятся.
-```
-
-**Проблема:**
-```
-NFC vs Bluetooth — СОВЕРШЕННО разные задачи!
-
-                     NFC                  Bluetooth
-                     ───                  ─────────
-Дальность:           <10 см              10-100 м
-Скорость:            424 kbps            2-3 Mbps
-Время соединения:    <0.1 сек            2-6 сек
-Режим работы:        Tap-and-go          Постоянное соединение
-
-NFC = ИНИЦИАЦИЯ, не передача данных!
-```
-
-**РЕШЕНИЕ:**
-```
-Правильное использование NFC:
-
-✅ TAP для ИНИЦИАЦИИ:
-   1. Tap телефон к колонке
-   2. NFC передаёт: "Мой Bluetooth MAC: AA:BB:CC:DD:EE:FF"
-   3. Bluetooth соединяется мгновенно
-   4. Музыка играет
-
-✅ TAP для АВТОРИЗАЦИИ:
-   1. Tap карту к турникету
-   2. NFC передаёт: токен 256 байт
-   3. Турникет проверяет
-   4. Проход открыт (мгновенно!)
-
-❌ НЕПРАВИЛЬНО:
-   - Передача файлов через NFC (используй AirDrop/Bluetooth)
-   - Стриминг через NFC (используй WiFi)
-```
-
----
-
-### Ошибка 6: Игнорирование интерференции на 2.4 GHz
-
-**СИМПТОМ:**
-```
-"Zigbee работал, поставил новый WiFi роутер — всё отвалилось."
-```
-
-**Проблема:**
-```
-2.4 GHz — ПЕРЕПОЛНЕННЫЙ диапазон!
-
-┌─────────────────────────────────────────────────────────────────┐
-│                    2.4 GHz ДИАПАЗОН                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   WiFi Ch 1    WiFi Ch 6    WiFi Ch 11                          │
-│   ████████     ████████     ████████                            │
-│                                                                  │
-│   Zigbee channels: 11-26                                         │
-│   ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░                        │
-│           ↑↑↑↑              ↑↑↑↑                                 │
-│       Пересечение!     Пересечение!                              │
-│                                                                  │
-│   + Bluetooth: тоже здесь!                                       │
-│   + Микроволновка: 2.45 GHz 💀                                  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
 ```bash
-# Рекомендованные сочетания каналов:
-
-WiFi Channel  │  Zigbee Channels (безопасные)
-──────────────┼────────────────────────────────
-     1        │  25, 26 (далеко от WiFi)
-     6        │  15, 16 (между WiFi 1 и 6)
-    11        │  20, 21 (между WiFi 6 и 11)
-
-# Проверить текущий Zigbee канал:
-# (в интерфейсе вашего Zigbee координатора)
-
-# Изменить при помех:
-# Zigbee2MQTT: configuration.yaml → advanced → channel: 25
-# deCONZ: настройки → изменить канал
-# Hue Bridge: перезагрузка может выбрать лучший канал
-```
-
----
-
-## Часть 3: Ментальные модели
-
-> 🧠 **Цель секции:** Дать системные способы думать о IoT-протоколах для правильного выбора.
-
-### Модель 1: Треугольник IoT ограничений
-
-**Принцип:** Нельзя иметь всё. Выбирай 2 из 3.
-
-```
-                    ДАЛЬНОСТЬ
-                        △
-                       /│\
-                      / │ \
-                     /  │  \
-                    /   │   \
-                   /  LoRa   \
-                  /   NB-IoT  \
-                 /      │      \
-                /       │       \
-               /        │        \
-              ──────────┼──────────
-             /          │          \
-     ЭНЕРГО-/   WiFi    │    ?     \ СКОРОСТЬ
-     ЭФФЕКТ.\  Thread   │   (нет   / (Mbps)
-            \  Zigbee   │ решения)/
-             \   BLE    │        /
-              \         │       /
-               \        │      /
-                ────────┴──────
-                   ОГРАНИЧЕНИЕ!
-
-НЕ СУЩЕСТВУЕТ протокола:
-  ✗ 10 км дальность
-  ✗ 100 Mbps скорость
-  ✗ 10 лет на батарейке
-
-РЕАЛЬНЫЕ КОМПРОМИССЫ:
-┌────────────────┬───────────┬──────────┬──────────┐
-│ Протокол       │ Дальность │ Скорость │ Батарея  │
-├────────────────┼───────────┼──────────┼──────────┤
-│ LoRa           │ ★★★★★    │ ★        │ ★★★★★   │
-│ Zigbee         │ ★★        │ ★★       │ ★★★★    │
-│ Thread         │ ★★        │ ★★       │ ★★★     │
-│ BLE            │ ★         │ ★★       │ ★★★★    │
-│ WiFi           │ ★★        │ ★★★★★   │ ★        │
-│ NFC            │ ☆         │ ★        │ ★★★★★   │
-└────────────────┴───────────┴──────────┴──────────┘
-```
-
----
-
-### Модель 2: Дерево принятия решений
-
-**Принцип:** Ответь на 4 вопроса — получи протокол.
-
-```
-ВЫБОР IoT ПРОТОКОЛА
-
-Начало
-   │
-   ▼
-┌──────────────────────────────────────┐
-│ Q1: Дальность > 500м?                │
-└──────────────────┬───────────────────┘
-         │                    │
-        ДА                   НЕТ
-         │                    │
-         ▼                    ▼
-    ┌────────────┐     ┌──────────────────────────────┐
-    │ LoRa или   │     │ Q2: Нужен мгновенный отклик? │
-    │ Cellular   │     │     (<100ms)                  │
-    └────────────┘     └──────────────┬───────────────┘
-                               │              │
-                              ДА             НЕТ
-                               │              │
-                               ▼              ▼
-                    ┌──────────────┐   ┌─────────────────────┐
-                    │ Q3: Питание  │   │ Q4: Совместимость   │
-                    │     от сети? │   │     Apple+Google+..?│
-                    └──────┬───────┘   └──────────┬──────────┘
-                     │          │           │           │
-                    ДА        НЕТ          ДА         НЕТ
-                     │          │           │           │
-                     ▼          ▼           ▼           ▼
-                 ┌──────┐   ┌──────┐   ┌──────┐   ┌──────────┐
-                 │ WiFi │   │ BLE  │   │Matter│   │Zigbee or │
-                 │Thread│   │      │   │      │   │proprietary│
-                 └──────┘   └──────┘   └──────┘   └──────────┘
-```
-
----
-
-### Модель 3: Слои IoT стека
-
-**Принцип:** Matter — это НЕ протокол передачи, это язык команд поверх протокола.
-
-```
-IoT ПРОТОКОЛЬНЫЙ СТЕК
-
-┌─────────────────────────────────────────────────────────────┐
-│                    APPLICATION LAYER                         │
-│  ┌─────────────────────────────────────────────────────────┐│
-│  │  Умный дом: "Включи свет", "Температура 22°C"          ││
-│  │  Промышленность: "Статус машины", "Уровень топлива"    ││
-│  └─────────────────────────────────────────────────────────┘│
-├─────────────────────────────────────────────────────────────┤
-│                INTEROPERABILITY LAYER                        │
-│  ┌─────────────────────────────────────────────────────────┐│
-│  │                        MATTER                           ││
-│  │  Единый язык команд для Apple, Google, Amazon, Samsung  ││
-│  │  (Matter НЕ передаёт данные, Matter ОПИСЫВАЕТ данные)   ││
-│  └─────────────────────────────────────────────────────────┘│
-├─────────────────────────────────────────────────────────────┤
-│                   NETWORK LAYER (IP)                         │
-│  ┌───────────────────┐  ┌───────────────────┐              │
-│  │      IPv6         │  │      IPv4         │              │
-│  │ (Thread, WiFi)    │  │ (только WiFi)     │              │
-│  └───────────────────┘  └───────────────────┘              │
-├─────────────────────────────────────────────────────────────┤
-│                   TRANSPORT LAYER                            │
-│  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐           │
-│  │  WiFi   │ │ Thread  │ │ Zigbee  │ │Ethernet │           │
-│  │         │ │ (mesh)  │ │ (mesh)  │ │         │           │
-│  └─────────┘ └─────────┘ └─────────┘ └─────────┘           │
-├─────────────────────────────────────────────────────────────┤
-│                   PHYSICAL LAYER                             │
-│  ┌─────────────────────────────────────────────────────────┐│
-│  │  2.4 GHz (WiFi, Zigbee, Thread, BLE)                   ││
-│  │  Sub-GHz (LoRa 868/915 MHz, Z-Wave 868/908 MHz)        ││
-│  │  13.56 MHz (NFC)                                        ││
-│  └─────────────────────────────────────────────────────────┘│
-└─────────────────────────────────────────────────────────────┘
-
-Ключевой инсайт:
-  Matter работает ПОВЕРХ Thread или WiFi.
-  Zigbee работает БЕЗ IP (свой стек).
-  Thread = Zigbee радио + IPv6 стек.
-```
-
----
-
-### Модель 4: Lifecycle стоимости IoT
-
-**Принцип:** Дешёвый датчик ≠ дешёвое решение. Считай TCO.
-
-```
-TOTAL COST OF OWNERSHIP (5 лет, 100 датчиков)
-
-                    WiFi              Zigbee            LoRa
-                    ────              ──────            ────
-Датчики:           $5 × 100          $8 × 100         $15 × 100
-                   = $500            = $800           = $1,500
-
-Hub/Gateway:       $0 (есть роутер)  $50 × 1          $300 × 1
-                   = $0              = $50            = $300
-
-Батарейки          $2 × 100 × 10     $2 × 100 × 3     $2 × 100 × 1
-(замены за 5 лет): = $2,000 😱       = $600           = $200
-
-Облако/SIM:        $0 (локально)     $0 (локально)    $0 (своя сеть)
-                   или $5/мес×60     или $5/мес×60    или $1/мес×60×100
-                   = $0-300          = $0-300         = $0-6,000
-
-Обслуживание:      Высокое           Среднее          Низкое
-(замена батарей)   (раз в 6 мес)     (раз в 1-2 года) (раз в 5+ лет)
-
-─────────────────────────────────────────────────────────────────
-ИТОГО (5 лет):     $2,500-2,800      $1,450-1,750     $2,000-7,800
-
-Вывод:
-• WiFi кажется бесплатным, но батарейки съедают бюджет
-• Zigbee — золотая середина для умного дома
-• LoRa — экстремальная экономия если своя инфраструктура
-```
-
----
-
-### Модель 5: Матрица безопасности IoT
-
-**Принцип:** Каждый протокол имеет разные угрозы и защиту.
-
-```
-БЕЗОПАСНОСТЬ IoT ПРОТОКОЛОВ
-
-Протокол │ Шифрование    │ Основная угроза        │ Защита
-─────────┼───────────────┼────────────────────────┼────────────────────
-WiFi     │ WPA3 (AES-256)│ Подбор пароля          │ Сложный пароль,
-         │               │ Evil Twin AP           │ WPA3, изолир. сеть
-
-Zigbee   │ AES-128       │ Key sniffing при       │ Install code,
-         │               │ joining                │ Touchlink disable
-
-Thread   │ AES-128 +     │ Компрометация Border   │ Secure commissioning,
-         │ DTLS          │ Router                 │ Certificate-based
-
-Matter   │ CASE (AES-128)│ Компрометация          │ Device attestation,
-         │               │ supply chain           │ Trusted QR codes
-
-NFC      │ Опционально   │ Relay attack           │ Проверка присутствия,
-         │ (зависит)     │ (ретрансляция)         │ короткий таймаут
-
-LoRa     │ AES-128       │ Replay attacks,        │ Frame counter,
-         │               │ Gateway compromise     │ ABP→OTAA миграция
-
-ЗОЛОТЫЕ ПРАВИЛА IoT БЕЗОПАСНОСТИ:
-┌─────────────────────────────────────────────────────────────────┐
-│ 1. Изолируй IoT от основной сети (отдельный VLAN/WiFi)         │
-│ 2. Отключи облачные сервисы если возможно (локальный контроль) │
-│ 3. Регулярно обновляй прошивки (особенно coordinator/gateway)  │
-│ 4. Используй secure commissioning (не "open" режимы)           │
-│ 5. Мониторь аномальный трафик (неожиданные соединения)         │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Аналогия: IoT как система почтовых служб
-
-Представьте, что вам нужно доставить сообщение в разные части города и за город. Каждый IoT-протокол — это отдельная "почтовая служба" со своими особенностями:
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                IoT ПРОТОКОЛЫ КАК ПОЧТОВЫЕ СЛУЖБЫ                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│  📬 ZIGBEE = Районная почта с курьерами-волонтёрами                     │
-│     Курьеры (роутеры) передают письма друг другу, пока те               │
-│     не дойдут до адресата. Работает только в пределах района.           │
-│     Каждый курьер "знает" соседей, но не весь город.                    │
-│                                                                          │
-│  🌐 THREAD = Та же районная почта, но с GPS-адресами                    │
-│     Письма имеют IPv6-адрес — можно отправить из любой                  │
-│     точки мира напрямую. Нужен "пограничный пункт" (Border Router)      │
-│     для связи с внешним миром.                                          │
-│                                                                          │
-│  🤝 MATTER = Единый формат конвертов для ВСЕХ почтовых служб            │
-│     Раньше Почта России, DHL, FedEx использовали разные форматы.        │
-│     Matter — договорённость: "конверт 10x15, адрес сверху".             │
-│     Теперь одно письмо принимают все службы.                            │
-│                                                                          │
-│  👆 NFC = Передача записки при рукопожатии                              │
-│     Можно передать только если прикоснуться (<10 см).                   │
-│     Безопасно — никто не перехватит издалека.                           │
-│     Идеально для передачи ключей и паролей.                             │
-│                                                                          │
-│  📡 LoRa = Почтовые голуби с крошечными записками                       │
-│     Летят на 15+ км, но несут только ~50 символов за раз.               │
-│     Идеальны для сообщений типа "температура: 23°C".                    │
-│     Голубь может летать 10 лет на одной еде (батарейке).                │
-│                                                                          │
-└─────────────────────────────────────────────────────────────────────────┘
-
-ГЛАВНЫЙ ПРИНЦИП: Нельзя иметь всё сразу!
-
-┌────────────────────────────────────────────────┐
-│        ДАЛЬНОСТЬ ←──────────→ СКОРОСТЬ         │
-│              ↑                                  │
-│              │                                  │
-│              ↓                                  │
-│       ЭНЕРГОПОТРЕБЛЕНИЕ                         │
-└────────────────────────────────────────────────┘
-
-• Хочешь далеко? Жертвуй скоростью (LoRa: 15 км, но 0.3 kbps)
-• Хочешь быстро? Жертвуй дальностью (WiFi: 100 Mbps, но 50 м)
-• Хочешь экономить батарею? Жертвуй и тем, и другим
-```
-
----
-
-## История: Как появились IoT-протоколы
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                    ХРОНОЛОГИЯ IoT ПРОТОКОЛОВ                             │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│  1998 ──── NFC: Sony и Philips начинают исследования                    │
-│                                                                          │
-│  2002 ──── NFC: Philips и Sony создают техническую спецификацию         │
-│                                                                          │
-│  2003 ──── IEEE 802.15.4: Стандарт физического уровня                   │
-│            (фундамент для Zigbee и Thread)                               │
-│            NFC: Утверждён как ISO/IEC стандарт                          │
-│                                                                          │
-│  2004 ──── ZIGBEE: Спецификация 1.0 ратифицирована                      │
-│            NFC Forum: Основан Nokia, Philips, Sony                      │
-│                                                                          │
-│  2005 ──── ZIGBEE: Публичный релиз Zigbee 2004                          │
-│                                                                          │
-│  2006 ──── ZIGBEE 2006: Улучшенная версия                               │
-│                                                                          │
-│  2007 ──── ZIGBEE PRO: Home Automation Profile                          │
-│                                                                          │
-│  2009 ──── LoRa: Начало разработки во Франции (Cycleo)                  │
-│                                                                          │
-│  2012 ──── LoRa: Semtech приобретает Cycleo                             │
-│                                                                          │
-│  2014 ──── THREAD: Thread Group основан                                 │
-│            (Google Nest, Samsung, ARM, Silicon Labs)                     │
-│                                                                          │
-│  2015 ──── LoRaWAN: Первая спецификация, LoRa Alliance основан          │
-│            THREAD: Спецификация 1.0 выпущена                            │
-│                                                                          │
-│  2016 ──── ZIGBEE 3.0: Унификация всех профилей                         │
-│                                                                          │
-│  2019 ──── Project CHIP: Apple, Google, Amazon объединяются             │
-│            (будущий Matter)                                              │
-│                                                                          │
-│  2021 ──── CHIP переименован в MATTER                                   │
-│            Zigbee Alliance → Connectivity Standards Alliance             │
-│            LoRaWAN: Стандарт ITU                                         │
-│                                                                          │
-│  2022 ──── MATTER 1.0: Официальный релиз (октябрь)                      │
-│                                                                          │
-│  2023 ──── MATTER 1.2: Новые устройства (пылесосы, холодильники)        │
-│                                                                          │
-│  2024+ ─── Thread/Matter становятся стандартом де-факто                 │
-│                                                                          │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-**Почему так много протоколов?** Каждый создавался для решения конкретной проблемы в своё время:
-
-- **Zigbee (2004)** — первая попытка создать mesh-сеть для умного дома. WiFi потреблял слишком много энергии, Bluetooth не поддерживал mesh. Zigbee Alliance объединил производителей.
-
-- **NFC (2004)** — Sony и Philips объединили усилия для создания стандарта бесконтактных платежей. Короткий радиус действия — не баг, а фича безопасности.
-
-- **LoRa (2012)** — французские инженеры Nicolas Sornin, Olivier Seller и François Sforza решали проблему передачи показаний счётчиков без сотовой связи. Semtech увидел потенциал и купил их стартап Cycleo.
-
-- **Thread (2014)** — Google Nest понял главную проблему Zigbee: он не говорит на языке интернета. Thread добавил IPv6, позволив адресовать каждое устройство напрямую.
-
-- **Matter (2022)** — исторические конкуренты Apple, Google, Amazon наконец договорились. Пользователи устали от несовместимости "работает только с Alexa".
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **IEEE 802.15.4** | Стандарт физ. уровня для Zigbee/Thread |
-| **Mesh Network** | Сеть, где узлы ретранслируют данные |
-| **LPWAN** | Low Power Wide Area Network |
-| **LoRa** | Long Range — модуляция Semtech |
-| **LoRaWAN** | Протокол поверх LoRa |
-| **NFC** | Near Field Communication (~10 см) |
-| **NDEF** | NFC Data Exchange Format |
-| **Matter** | Unified IoT standard (бывш. CHIP) |
-| **Thread** | IPv6 mesh protocol для IoT |
-| **Border Router** | Мост между Thread и IP сетью |
-
----
-
-## Сравнение IoT протоколов
-
-```
-┌──────────────────────────────────────────────────────────────────────────┐
-│                    СРАВНЕНИЕ IoT ПРОТОКОЛОВ                              │
-├─────────────┬─────────┬─────────┬─────────┬─────────┬─────────┬─────────┤
-│             │ Zigbee  │ Thread  │ Z-Wave  │   NFC   │  LoRa   │  BLE    │
-├─────────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤
-│ Частота     │ 2.4 GHz │ 2.4 GHz │ 868/915 │ 13.56   │ 868/915 │ 2.4 GHz │
-│             │         │         │   MHz   │   MHz   │   MHz   │         │
-├─────────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤
-│ Дальность   │ 10-100м │ 10-100м │  30м    │  ~10см  │ 2-15 км │ 10-100м │
-├─────────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤
-│ Скорость    │ 250     │ 250     │ 100     │ 424     │ 0.3-50  │ 1-2     │
-│             │ kbps    │ kbps    │ kbps    │ kbps    │ kbps    │ Mbps    │
-├─────────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤
-│ Топология   │ Mesh    │ Mesh    │ Mesh    │ P2P     │ Star    │ Star/   │
-│             │         │         │         │         │         │ Mesh    │
-├─────────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤
-│ Макс. узлов │ 65,000  │ 250+    │ 232     │ 2       │ 1000s   │ 7-∞     │
-├─────────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤
-│ Батарея     │ Годы    │ Годы    │ Годы    │ Пассив  │ 10+ лет │ Месяцы- │
-│             │         │         │         │         │         │ годы    │
-├─────────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤
-│ IP-based    │ Нет     │ Да      │ Нет     │ Нет     │ Нет     │ Нет*    │
-├─────────────┼─────────┼─────────┼─────────┼─────────┼─────────┼─────────┤
-│ Применение  │ Smart   │ Smart   │ Smart   │ Платежи │ Sensors │ Wearab- │
-│             │ Home    │ Home    │ Home    │ Метки   │ Города  │ les     │
-└─────────────┴─────────┴─────────┴─────────┴─────────┴─────────┴─────────┘
-
-* BLE имеет IPSP (IP Support Profile), но редко используется
-```
-
-**Почему такие частоты?** 2.4 GHz и 868/915 MHz — нелицензируемые ISM-диапазоны, производителям не нужно платить за спектр. 2.4 GHz доступен глобально, но перегружен (WiFi, Bluetooth, микроволновки). Sub-GHz диапазоны (868 в ЕС, 915 в США) менее загружены и лучше проникают сквозь стены, но требуют разных версий устройств для разных регионов.
-
-**Компромисс дальность/скорость/энергия:** Законы физики — нельзя иметь всё. LoRa жертвует скоростью (0.3 kbps) ради дальности (15 км). BLE жертвует дальностью ради скорости. Zigbee/Thread — баланс для умного дома. Mesh-топология увеличивает покрытие ценой сложности и задержек.
-
-### Выбор протокола по use case
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    DECISION TREE                                 │
-└─────────────────────────────────────────────────────────────────┘
-
-Нужна дальность > 1 км?
-├── ДА → LoRaWAN / NB-IoT / LTE-M
-│        (LPWAN для сенсоров, Cellular для мобильных)
-│
-└── НЕТ → Нужен mesh?
-          ├── ДА → Много устройств (>50)?
-          │        ├── ДА → Zigbee / Thread
-          │        └── НЕТ → Z-Wave / Thread
-          │
-          └── НЕТ → Нужно касание / NFC?
-                    ├── ДА → NFC
-                    │        (платежи, метки, pairing)
-                    │
-                    └── НЕТ → BLE
-                             (wearables, audio, sensors)
-```
-
----
-
-## Zigbee
-
-### Почему появился Zigbee?
-
-В начале 2000-х WiFi и Bluetooth не подходили для умного дома: WiFi потреблял слишком много энергии для батарейных датчиков, Bluetooth не поддерживал mesh и ограничивался 7 устройствами. Нужен был протокол с:
-- **Низким энергопотреблением** — годы работы от батарейки
-- **Mesh-топологией** — самовосстановление сети, расширение покрытия
-- **Тысячами узлов** — масштабирование для всего дома/здания
-
-IEEE 802.15.4 (2003) стал физическим фундаментом, а Zigbee Alliance добавил сетевой и прикладной уровни. Название "Zigbee" — метафора: пчёлы в улье передают информацию "зигзагообразными танцами", как данные прыгают между узлами mesh-сети.
-
-### Архитектура
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     ZIGBEE STACK                                 │
-├─────────────────────────────────────────────────────────────────┤
-│  Application Layer                                               │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │ ZCL (Zigbee Cluster Library)                              │  │
-│  │ - On/Off Cluster, Level Control, Color Control            │  │
-│  │ - Temperature, Occupancy, IAS (Security)                  │  │
-│  └───────────────────────────────────────────────────────────┘  │
-├─────────────────────────────────────────────────────────────────┤
-│  Network Layer (NWK)                                             │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │ - Mesh routing (AODV-based)                               │  │
-│  │ - 16-bit network addresses                                │  │
-│  │ - Security: Network key encryption                        │  │
-│  └───────────────────────────────────────────────────────────┘  │
-├─────────────────────────────────────────────────────────────────┤
-│  MAC Layer (IEEE 802.15.4)                                       │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │ - CSMA-CA access                                          │  │
-│  │ - 64-bit IEEE addresses                                   │  │
-│  │ - 16 channels (11-26) @ 2.4 GHz                          │  │
-│  └───────────────────────────────────────────────────────────┘  │
-├─────────────────────────────────────────────────────────────────┤
-│  Physical Layer (IEEE 802.15.4)                                  │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │ - O-QPSK modulation                                       │  │
-│  │ - 250 kbps data rate                                      │  │
-│  │ - 2.4 GHz ISM band                                        │  │
-│  └───────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Почему 4 уровня, а не один протокол?** Разделение ответственности: физический уровень (IEEE 802.15.4) стандартизирован и используется также Thread. Это позволяет производителям чипов (Texas Instruments, Silicon Labs) выпускать универсальные радиомодули. Zigbee добавляет своё только на сетевом уровне (маршрутизация, адресация) и прикладном (ZCL — стандартные команды для ламп, датчиков).
-
-**Почему 250 kbps достаточно?** Датчик температуры отправляет ~10 байт раз в минуту. Лампа получает команду ON/OFF — ещё меньше. При 250 kbps один канал может обслужить сотни устройств без коллизий. Скорость намеренно низкая — чем медленнее передача, тем надёжнее при слабом сигнале.
-
-### Типы устройств
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ZIGBEE DEVICE TYPES                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  COORDINATOR (ZC)           ROUTER (ZR)           END DEVICE    │
-│  ┌─────────────┐           ┌─────────────┐       ┌───────────┐  │
-│  │     ★       │           │     ◆       │       │     ●     │  │
-│  │  Trust      │           │  Routing    │       │  Sleepy   │  │
-│  │  Center     │           │  + Repeat   │       │  Device   │  │
-│  └─────────────┘           └─────────────┘       └───────────┘  │
-│                                                                  │
-│  - Один на сеть            - Много в сети        - Батарейные   │
-│  - Формирует PAN           - Всегда включены     - Спят         │
-│  - Раздаёт ключи           - Маршрутизируют      - Не роутят    │
-│  - Обычно hub              - Лампы, розетки      - Датчики      │
-│                                                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Mesh топология:                                                 │
-│                                                                  │
-│         ●───◆───●                                               │
-│             │                                                    │
-│     ●───◆───★───◆───●      ★ = Coordinator                      │
-│         │       │          ◆ = Router                           │
-│         ●       ◆───●      ● = End Device                       │
-│                 │                                                │
-│                 ●                                                │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Зачем три типа устройств?** Экономия энергии через специализацию:
-- **Coordinator** — один на сеть, формирует PAN ID, раздаёт ключи шифрования. Обычно это хаб с постоянным питанием.
-- **Router** — ретранслирует пакеты, расширяет покрытие. Лампы и розетки подключены к сети 220V, им не нужно экономить батарею.
-- **End Device** — датчики движения, температуры. Спят 99.9% времени, просыпаются отправить данные. Router-родитель хранит сообщения для спящего устройства.
-
-**Почему mesh, а не звезда?** В звезде при падении центра падает вся сеть. В mesh пакет найдёт альтернативный маршрут. Плюс mesh позволяет покрыть большую площадь: каждый роутер — ретранслятор. Минус: сложность и непредсказуемая задержка (пакет может пройти через 5+ узлов).
-
-### Zigbee Cluster Library (ZCL)
-
-```
-Стандартные кластеры:
-
-General:
-├── Basic (0x0000)         - Device info, reset
-├── Power Configuration    - Battery status
-├── Identify (0x0003)      - Blink/flash device
-├── Groups (0x0004)        - Group membership
-├── Scenes (0x0005)        - Scene recall
-├── On/Off (0x0006)        - Binary switch
-├── Level Control (0x0008) - Dimming
-└── Color Control (0x0300) - Hue, Saturation, XY
-
-Measurement:
-├── Temperature (0x0402)
-├── Humidity (0x0405)
-├── Illuminance (0x0400)
-└── Occupancy (0x0406)
-
-Security:
-├── IAS Zone (0x0500)      - Motion, door/window
-├── IAS ACE (0x0501)       - Arm/disarm panel
-└── IAS WD (0x0502)        - Warning device (siren)
-```
-
-**Зачем нужна ZCL?** До ZCL каждый производитель изобретал свой формат команд. Лампа Philips не понимала команду от выключателя IKEA. ZCL стандартизировала: кластер 0x0006 (On/Off) — это всегда бинарный переключатель, атрибут 0x0000 — текущее состояние. Теперь любой выключатель может управлять любой лампой, если оба поддерживают ZCL.
-
-**Что даёт ZCL на практике:**
-
-```
-БЕЗ ZCL (проприетарный протокол):
-─────────────────────────────────
-Philips Hue выключатель → [команда: 0x42 0x01]
-                        → Работает только с Philips Hue лампой
-
-IKEA Tradfri выключатель → [команда: 0x80 0x00 0x01]
-                         → Работает только с IKEA лампой
-
-C ZCL (стандарт):
-─────────────────
-Любой ZCL выключатель → [cluster: 0x0006, cmd: On, endpoint: 1]
-                      → Работает с ЛЮБОЙ ZCL лампой
-
-Практический пример:
-• Датчик движения Aqara (ZCL Occupancy 0x0406)
-• Лампа IKEA (ZCL On/Off 0x0006)
-• Связываем через Zigbee2MQTT: датчик → лампа
-• Работает, хотя производители разные!
-```
-
-**Кластеры — как API для устройств:** Думайте о кластере как о REST endpoint. On/Off кластер имеет методы (On, Off, Toggle) и атрибуты (OnOff: bool). Любой клиент, знающий API, может управлять любым устройством.
-
-### Zigbee vs Zigbee 3.0
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│            ZIGBEE EVOLUTION                                   │
-├───────────────┬──────────────────────────────────────────────┤
-│ Zigbee HA     │ Home Automation profile                      │
-│ Zigbee LL     │ Light Link profile (лампы Philips Hue)       │
-│ Zigbee SE     │ Smart Energy profile                         │
-├───────────────┴──────────────────────────────────────────────┤
-│                        ↓                                      │
-│              ZIGBEE 3.0 (2016)                               │
-│                                                               │
-│  ✓ Унификация всех профилей                                  │
-│  ✓ Обязательная сертификация                                 │
-│  ✓ Green Power (energy harvesting)                           │
-│  ✓ Touchlink commissioning                                   │
-│  ✓ Install codes для безопасности                            │
-└──────────────────────────────────────────────────────────────┘
-```
-
-**Почему понадобился Zigbee 3.0?** Фрагментация убивала экосистему. Philips Hue использовал Light Link, датчики — Home Automation, счётчики электроэнергии — Smart Energy. Устройства с разными профилями не видели друг друга в одной сети! Zigbee 3.0 (2016) объединил профили и ввёл обязательную сертификацию — теперь "Zigbee 3.0 Certified" гарантирует совместимость.
-
-**Install codes** решили проблему безопасности: раньше сеть в режиме pairing раздавала ключ открытым текстом, атакующий мог его перехватить. Install code — уникальный ключ на этикетке устройства, который нужно ввести вручную или отсканировать QR. Перехватить невозможно.
-
----
-
-## Thread
-
-### Почему появился Thread?
-
-Google (Nest), ARM, Samsung и другие в 2014 году осознали главную проблему Zigbee: **он не говорит на языке интернета**. Zigbee использует собственные 16-битные адреса и проприетарный сетевой уровень. Чтобы лампа Zigbee получила команду из облака, нужен gateway-переводчик.
-
-```
-Проблема Zigbee:
-─────────────────
-• Не IP-based → нужен gateway/translator
-• Проприетарные application layers
-• Фрагментация профилей
-
-Thread решает:
-─────────────────
-• Native IPv6 → прямая IP адресация
-• 6LoWPAN compression для 802.15.4
-• Стандартные IP протоколы (UDP, CoAP)
-• Открытый стандарт (Thread Group)
-```
-
-**Ключевое решение Thread: IPv6 для IoT.** Каждое Thread-устройство имеет полноценный IPv6-адрес. Смартфон в любой точке мира может напрямую адресовать датчик температуры в спальне (через Border Router). Не нужен проприетарный протокол между облаком и устройством.
-
-**6LoWPAN — как IPv6 влезает в 127 байт?** IPv6-заголовок занимает 40 байт, а 802.15.4 фрейм — максимум 127 байт. 6LoWPAN сжимает заголовки до 2-7 байт через контекстную компрессию: адреса выводятся из MAC-адресов, многие поля опускаются (они одинаковы для всей сети).
-
-### Thread архитектура
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     THREAD STACK                                 │
-├─────────────────────────────────────────────────────────────────┤
-│  Application Layer                                               │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │ CoAP, MQTT, HTTP                                          │  │
-│  │ (любой IP-based протокол)                                 │  │
-│  └───────────────────────────────────────────────────────────┘  │
-├─────────────────────────────────────────────────────────────────┤
-│  Transport Layer                                                 │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │ UDP / DTLS                                                │  │
-│  └───────────────────────────────────────────────────────────┘  │
-├─────────────────────────────────────────────────────────────────┤
-│  Network Layer                                                   │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │ IPv6 + 6LoWPAN                                            │  │
-│  │ - Mesh routing (MLE - Mesh Link Establishment)            │  │
-│  │ - RPL routing protocol                                    │  │
-│  └───────────────────────────────────────────────────────────┘  │
-├─────────────────────────────────────────────────────────────────┤
-│  MAC Layer (IEEE 802.15.4)                                       │
-│  Physical Layer (IEEE 802.15.4)                                  │
-│  (Идентично Zigbee)                                             │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Thread устройства
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    THREAD DEVICE ROLES                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  BORDER ROUTER              ROUTER               END DEVICE      │
-│  ┌─────────────┐           ┌───────┐            ┌───────────┐   │
-│  │   BR  ═══   │           │   R   │            │    ED     │   │
-│  │     WiFi/   │           │       │            │  (SED/    │   │
-│  │     Ethernet│           │       │            │   MED)    │   │
-│  └─────────────┘           └───────┘            └───────────┘   │
-│                                                                  │
-│  Мост в IP сеть            Маршрутизация        Конечные узлы   │
-│  - HomePod mini            - Постоянно on       - SED: sleepy   │
-│  - Google Nest Hub         - До 32 children     - MED: minimal  │
-│  - Echo 4th gen            - Parent для ED                      │
-│                                                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  LEADER                    COMMISSIONER                          │
-│  ┌───────────────┐         ┌─────────────┐                      │
-│  │   Elected     │         │  Joins new  │                      │
-│  │   Router      │         │   devices   │                      │
-│  └───────────────┘         └─────────────┘                      │
-│                                                                  │
-│  Управляет сетью           Комиссионер для                      │
-│  Автовыбор при падении     добавления устройств                 │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Border Router — мост между мирами.** Thread-сеть изолирована на физическом уровне (802.15.4), но Border Router транслирует IPv6-пакеты в WiFi/Ethernet. HomePod mini, Nest Hub, Echo 4th gen — все они содержат Thread-радио и выступают Border Router. Важно: несколько Border Router в одной сети — это нормально и даже рекомендуется (резервирование).
-
-**Leader выбирается автоматически.** В отличие от Zigbee Coordinator (статически назначается), Thread Leader — результат distributed election. При падении Leader'а роутеры за секунды выберут нового. Это делает Thread сеть устойчивее к единой точке отказа.
-
-### Thread сеть
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 THREAD NETWORK TOPOLOGY                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Internet                                                      │
-│        │                                                         │
-│   ┌────┴────┐                                                   │
-│   │  WiFi   │                                                   │
-│   │ Router  │                                                   │
-│   └────┬────┘                                                   │
-│        │                                                         │
-│   ┌────┴────┐         Thread Network                            │
-│   │ Border  │═══════════════════════════════════╗               │
-│   │ Router  │  Thread                           ║               │
-│   └────┬────┘  Partition                        ║               │
-│        │                                         ║               │
-│   ┌────┴────┐      ┌─────────┐      ┌─────────┐ ║               │
-│   │ Router  │──────│ Router  │──────│ Router  │ ║               │
-│   │ (Leader)│      │         │      │         │ ║               │
-│   └────┬────┘      └────┬────┘      └────┬────┘ ║               │
-│        │                │                │      ║               │
-│   ┌────┴────┐      ┌────┴────┐      ┌────┴────┐ ║               │
-│   │   SED   │      │   MED   │      │   SED   │ ║               │
-│   │ (sensor)│      │ (switch)│      │ (sensor)│ ║               │
-│   └─────────┘      └─────────┘      └─────────┘ ║               │
-│                                                  ║               │
-│   ═══════════════════════════════════════════════╝               │
-│                                                                  │
-│   SED = Sleepy End Device (батарея, просыпается периодически)   │
-│   MED = Minimal End Device (больше памяти, чаще активен)        │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**SED vs MED — зачем два типа End Device?** SED (Sleepy) спит почти всё время, просыпается по таймеру или при событии (нажатие кнопки, сработал датчик). Идеально для батарейных устройств. MED (Minimal) чаще активен, может принимать сообщения с меньшей задержкой, но потребляет больше. Выключатель света — MED (нужна быстрая реакция), датчик открытия двери — SED (событие редкое).
-
----
-
-## Matter
-
-### Почему Matter изменил индустрию
-
-До 2022 года умный дом был адом несовместимости. Купил лампу — работает только с Alexa. Датчик — только с HomeKit. Каждый производитель тратил ресурсы на 4 разные интеграции (Apple, Google, Amazon, Samsung), и всё равно пользователь не мог создать единую экосистему.
-
-**Project CHIP (2019)** — Apple, Google, Amazon и Samsung впервые в истории сели за один стол. Конкуренты поняли: фрагментация вредит всем. В 2022 году CHIP переименовали в Matter и выпустили версию 1.0.
-
-### Unified Smart Home
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 MATTER: УНИФИКАЦИЯ                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ДО MATTER:                                                      │
-│  ──────────                                                      │
-│  HomeKit только с Apple                                          │
-│  Google Home только с Google                                     │
-│  Alexa только с Amazon                                           │
-│  SmartThings только с Samsung                                    │
-│                                                                  │
-│  Производитель → 4 разные интеграции → 4x работа                │
-│                                                                  │
-│  ─────────────────────────────────────────────────────────────  │
-│                                                                  │
-│  С MATTER:                                                       │
-│  ─────────                                                       │
-│  ┌─────────┐                                                    │
-│  │  Apple  │──┐                                                 │
-│  │ HomeKit │  │                                                 │
-│  └─────────┘  │      ┌─────────────────┐                        │
-│  ┌─────────┐  │      │                 │      ┌─────────────┐   │
-│  │ Google  │──┼──────│     MATTER      │──────│   Device    │   │
-│  │  Home   │  │      │   (standard)    │      │ (one cert)  │   │
-│  └─────────┘  │      │                 │      └─────────────┘   │
-│  ┌─────────┐  │      └─────────────────┘                        │
-│  │ Amazon  │──┤                                                 │
-│  │  Alexa  │  │                                                 │
-│  └─────────┘  │                                                 │
-│  ┌─────────┐  │                                                 │
-│  │ Samsung │──┘                                                 │
-│  └─────────┘                                                    │
-│                                                                  │
-│  Одна сертификация → работает везде                             │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Что изменилось для производителей?** Вместо 4 сертификаций (HomeKit, Works with Alexa, Google Home, SmartThings) — одна Matter. Снижение затрат в 3-4 раза. Это особенно важно для небольших компаний: раньше выйти на рынок умного дома стоило сотни тысяч долларов только на сертификации.
-
-**Что изменилось для пользователей?** Устройство с логотипом Matter гарантированно работает со всеми экосистемами. Причём одновременно: одна лампа может управляться через "Hey Siri", "OK Google" и "Alexa" без перенастройки.
-
-### Matter архитектура
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     MATTER STACK                                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │           APPLICATION LAYER                                │  │
-│  │  Device Types: Light, Lock, Thermostat, Sensor...         │  │
-│  │  Clusters: On/Off, Level, Color, DoorLock...              │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│                            │                                     │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │           INTERACTION MODEL                                │  │
-│  │  Read, Write, Invoke, Subscribe                           │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│                            │                                     │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │           ACTION FRAMING                                   │  │
-│  │  TLV encoding (Type-Length-Value)                         │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│                            │                                     │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │           SECURITY                                         │  │
-│  │  CASE (Certificate Authenticated Session Est.)            │  │
-│  │  PASE (Passcode Authenticated Session Est.)               │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│                            │                                     │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │           MESSAGE LAYER                                    │  │
-│  │  Reliable messaging, counters, encryption                 │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│                            │                                     │
-│  ┌─────────────────────────┴─────────────────────────────────┐  │
-│  │                   TRANSPORT                                │  │
-│  │  ┌─────────────┐  ┌─────────────┐  ┌─────────────────┐   │  │
-│  │  │    WiFi     │  │   Thread    │  │    Ethernet     │   │  │
-│  │  │  (IP/UDP)   │  │  (IP/UDP)   │  │    (IP/UDP)     │   │  │
-│  │  └─────────────┘  └─────────────┘  └─────────────────┘   │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│                                                                  │
-│  Note: BLE используется только для commissioning                │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Почему Matter работает поверх разных транспортов?** Батарейный датчик на WiFi — это нонсенс (WiFi потребляет слишком много). Поэтому Matter позволяет использовать Thread для батарейных устройств и WiFi/Ethernet для устройств с постоянным питанием. Прикладной уровень (команды включить/выключить) одинаков независимо от транспорта.
-
-**BLE только для commissioning** — первоначальной настройки. Телефон по BLE передаёт WiFi-пароль или Thread credentials устройству. После этого BLE отключается, устройство переходит на IP-транспорт. Это решает проблему курицы и яйца: как подключить устройство к WiFi, если оно ещё не в сети?
-
-**PASE vs CASE:** PASE (Passcode) — первое подключение по PIN-коду с коробки. CASE (Certificate) — все последующие сессии по сертификатам. Это защищает от MITM: даже если атакующий перехватит первый обмен, без физического доступа к устройству (PIN на этикетке) он не сможет его скомпрометировать.
-
-### Multi-Admin (Fabrics)
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│            MATTER MULTI-ADMIN (FABRICS)                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Одно устройство может принадлежать нескольким "фабрикам":      │
-│                                                                  │
-│  ┌─────────────────────────────────────────────────────────┐    │
-│  │                    Smart Bulb                            │    │
-│  │  ┌─────────────────────────────────────────────────┐    │    │
-│  │  │                 FABRICS                          │    │    │
-│  │  │  ┌───────────┐  ┌───────────┐  ┌───────────┐   │    │    │
-│  │  │  │  Apple    │  │  Google   │  │  Amazon   │   │    │    │
-│  │  │  │  HomeKit  │  │   Home    │  │  Alexa    │   │    │    │
-│  │  │  │           │  │           │  │           │   │    │    │
-│  │  │  │ Fabric #1 │  │ Fabric #2 │  │ Fabric #3 │   │    │    │
-│  │  │  └───────────┘  └───────────┘  └───────────┘   │    │    │
-│  │  └─────────────────────────────────────────────────┘    │    │
-│  └─────────────────────────────────────────────────────────┘    │
-│                                                                  │
-│  Каждая fabric имеет:                                           │
-│  • Свой Root CA certificate                                      │
-│  • Свои ACL (Access Control Lists)                              │
-│  • Независимый контроль                                          │
-│                                                                  │
-│  "Hey Siri, turn on the light" ← работает                       │
-│  "Hey Google, turn on the light" ← тоже работает                │
-│  "Alexa, turn on the light" ← тоже работает                     │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Fabrics — революционная идея Matter.** До Matter устройство принадлежало одной экосистеме. Хотите управлять через Alexa? Сбросьте и перенастройте. Matter позволяет одному устройству принадлежать нескольким "фабрикам" одновременно.
-
-**Как это работает технически?** Каждая фабрика — это отдельный Root CA (центр сертификации). Устройство хранит до 5 наборов credentials (Apple, Google, Amazon...). При получении команды устройство проверяет сертификат отправителя и выполняет команду, если он от известной фабрики.
-
-**Безопасность:** Фабрики изолированы. Apple не может управлять устройствами в "фабрике" Google и наоборот. ACL (Access Control Lists) настраиваются для каждой фабрики отдельно. Владелец может удалить фабрику, не трогая остальные.
-
-**Практические сценарии Multi-Admin:**
-
-```
-Сценарий 1: Семья с разными экосистемами
-──────────────────────────────────────────
-• Муж: iPhone, HomePod, "Hey Siri"
-• Жена: Android, Nest Hub, "OK Google"
-• До Matter: Кто покупает лампу, тот и управляет
-• С Matter: Одна лампа, оба управляют из своих экосистем
-
-Сценарий 2: Арендодатель + арендатор
-────────────────────────────────────
-• Арендодатель: Fabric 1 — полный контроль, мониторинг
-• Арендатор: Fabric 2 — управление, но не может удалить устройство
-• При выезде: Удаляем Fabric 2, устройства остаются
-
-Сценарий 3: Home Assistant + производитель
-──────────────────────────────────────────
-• Fabric 1: Home Assistant (локальное управление)
-• Fabric 2: Приложение производителя (обновления прошивки)
-• Преимущество: Облако производителя упало? Home Assistant работает!
-```
-
-### Matter Device Types
-
-```
-Matter 1.0+ Device Types:
-
-Lighting:
-├── On/Off Light
-├── Dimmable Light
-├── Color Temperature Light
-├── Extended Color Light
-└── On/Off Light Switch
-
-Smart Plugs/Outlets:
-├── On/Off Plug-in Unit
-└── Dimmable Plug-in Unit
-
-Sensors:
-├── Contact Sensor (door/window)
-├── Light Sensor
-├── Occupancy Sensor
-├── Temperature Sensor
-└── Humidity Sensor
-
-HVAC:
-├── Thermostat
-├── Fan
-└── Air Quality Sensor
-
-Closures:
-├── Door Lock
-├── Window Covering
-└── Garage Door
-
-Media:
-├── Basic Video Player
-├── Casting Video Player
-├── Speaker
-└── Content App
-
-Matter 1.2+ (новые):
-├── Robot Vacuum
-├── Smoke/CO Detector
-├── Air Purifier
-├── Refrigerator
-├── Dishwasher
-└── EV Charger
-```
-
----
-
-## NFC
-
-### Почему NFC работает на сантиметрах, а не метрах?
-
-Короткий радиус — не баг, а фича. NFC создавался для **безопасных транзакций**: платежи, пропуска, ключи. Если бы NFC работал на метрах, карту в кармане можно было бы считать незаметно. 10 см требуют осознанного действия — поднести телефон/карту к терминалу.
-
-**Физика:** NFC работает на 13.56 MHz — это не радиоволны в привычном смысле, а индуктивная связь (как трансформатор). Катушки в телефоне и метке образуют магнитную связь только вблизи. Бонус: пассивные метки не нужно заряжать — они получают энергию от электромагнитного поля считывателя.
-
-### NFC основы
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     NFC OVERVIEW                                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Частота:    13.56 MHz (ISM band)                               │
-│  Дальность:  < 10 см (обычно < 4 см)                            │
-│  Скорость:   106, 212, 424, 848 kbps                            │
-│  Стандарты:  ISO 14443, ISO 15693, ISO 18092 (ECMA-340)         │
-│                                                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  РЕЖИМЫ РАБОТЫ:                                                 │
-│                                                                  │
-│  1. READER/WRITER                                                │
-│     ┌──────────┐        ┌──────────┐                            │
-│     │  Phone   │ ─────► │   Tag    │                            │
-│     │ (active) │        │(passive) │                            │
-│     └──────────┘        └──────────┘                            │
-│     Чтение/запись меток, URL, vCard                             │
-│                                                                  │
-│  2. PEER-TO-PEER (SNEP/LLCP)                                    │
-│     ┌──────────┐        ┌──────────┐                            │
-│     │ Phone A  │ ◄────► │ Phone B  │                            │
-│     │ (active) │        │ (active) │                            │
-│     └──────────┘        └──────────┘                            │
-│     Android Beam (deprecated), обмен данными                    │
-│                                                                  │
-│  3. CARD EMULATION (HCE)                                        │
-│     ┌──────────┐        ┌──────────┐                            │
-│     │ Terminal │ ─────► │  Phone   │                            │
-│     │ (reader) │        │  (card)  │                            │
-│     └──────────┘        └──────────┘                            │
-│     Платежи (Google Pay, Apple Pay), проездные                  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Три режима — три сценария:**
-- **Reader/Writer** — телефон активен, метка пассивна. Применение: прочитать URL с рекламного постера, записать WiFi-пароль на метку для гостей.
-- **Peer-to-Peer** — оба устройства активны. Android Beam (устарел), но идея осталась: передать контакт, URL, файл касанием телефонов.
-- **Card Emulation** — телефон притворяется картой. Google Pay, Apple Pay работают именно так: терминал думает, что считывает банковскую карту, но это телефон генерирует одноразовые токены.
-
-### NFC Tag Types
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                    NFC TAG TYPES (NFC Forum)                       │
-├─────────┬──────────┬──────────┬──────────┬───────────┬───────────┤
-│ Type    │ Standard │ Memory   │ Speed    │ R/W       │ Use Case  │
-├─────────┼──────────┼──────────┼──────────┼───────────┼───────────┤
-│ Type 1  │ ISO14443A│ 96B-2KB  │ 106 kbps │ Read/Write│ Cheap tags│
-│ Type 2  │ ISO14443A│ 48B-2KB  │ 106 kbps │ Read/Write│ NTAG21x   │
-│ Type 3  │ FeliCa   │ 1MB max  │ 212/424  │ Read/Write│ Japan     │
-│ Type 4  │ ISO14443A│ 32KB     │ 106-424  │ Read/Write│ Secure    │
-│ Type 5  │ ISO15693 │ 64KB     │ 26 kbps  │ Read/Write│ Industrial│
-├─────────┴──────────┴──────────┴──────────┴───────────┴───────────┤
-│                                                                   │
-│  Популярные чипы:                                                │
-│  • NTAG213: 144 bytes, URL, vCard                                │
-│  • NTAG215: 504 bytes, amiibo                                    │
-│  • NTAG216: 888 bytes                                            │
-│  • MIFARE Classic: 1K/4K, access control (взломан!)              │
-│  • MIFARE DESFire: secure, AES encryption                        │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
-
-**Почему так много типов?** Исторические причины. Type 1-2 (ISO 14443A) — западный стандарт. Type 3 (FeliCa) — японский (Sony), доминирует в Японии для транспортных карт. Type 5 (ISO 15693) — промышленный, читается с большего расстояния (до 1 м), используется на складах.
-
-**MIFARE Classic — урок плохой криптографии.** В 2008 году исследователи взломали проприетарный алгоритм Crypto-1. Теперь клонировать MIFARE Classic может любой с дешёвым NFC-ридером. Не используйте для безопасности! MIFARE DESFire с AES-128 — современная безопасная альтернатива.
-
-**Практика:** Для своих проектов берите NTAG213 (144 байт, достаточно для URL) или NTAG216 (888 байт, для более сложных данных). Они дешёвые (~$0.10-0.30), широко поддерживаются и безопасны (нет криптографии для взлома — данные открыты, но это и не нужно для URL).
-
-### NDEF Format
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│            NDEF (NFC Data Exchange Format)                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  NDEF Message:                                                   │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │ Record 1 │ Record 2 │ Record 3 │ ... │ Record N           │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│                                                                  │
-│  NDEF Record:                                                    │
-│  ┌─────────┬──────────┬──────────┬─────────┬─────────────────┐  │
-│  │ Flags   │ Type Len │ Payl Len │  Type   │    Payload      │  │
-│  │ (1B)    │  (1B)    │ (1/4B)   │ (var)   │     (var)       │  │
-│  └─────────┴──────────┴──────────┴─────────┴─────────────────┘  │
-│                                                                  │
-│  Flags byte:                                                     │
-│  ┌───┬───┬───┬───┬───┬───┬───┬───┐                              │
-│  │MB │ME │CF │SR │IL │    TNF    │                              │
-│  └───┴───┴───┴───┴───┴───┴───┴───┘                              │
-│  MB = Message Begin                                              │
-│  ME = Message End                                                │
-│  CF = Chunk Flag                                                 │
-│  SR = Short Record (payload < 256 bytes)                         │
-│  IL = ID Length present                                          │
-│  TNF = Type Name Format (3 bits)                                 │
-│                                                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  TNF Values:                                                     │
-│  0x00 = Empty                                                    │
-│  0x01 = NFC Forum well-known type (T, U, Sp, etc.)              │
-│  0x02 = Media type (MIME)                                        │
-│  0x03 = Absolute URI                                             │
-│  0x04 = NFC Forum external type                                  │
-│                                                                  │
-│  Well-known types:                                               │
-│  "T"  = Text record                                              │
-│  "U"  = URI record                                               │
-│  "Sp" = Smart Poster                                             │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Android NFC API
-
-```kotlin
-// AndroidManifest.xml
-// <uses-permission android:name="android.permission.NFC" />
-// <uses-feature android:name="android.hardware.nfc" android:required="true" />
-
-class NfcActivity : AppCompatActivity() {
-
-    private lateinit var nfcAdapter: NfcAdapter
-    private lateinit var pendingIntent: PendingIntent
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        nfcAdapter = NfcAdapter.getDefaultAdapter(this)
-            ?: run {
-                // NFC не поддерживается
-                finish()
-                return
-            }
-
-        // PendingIntent для foreground dispatch
-        pendingIntent = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_MUTABLE
-        )
-    }
-
-    override fun onResume() {
-        super.onResume()
-        // Включаем foreground dispatch для приоритетного получения NFC
-        nfcAdapter.enableForegroundDispatch(this, pendingIntent, null, null)
-    }
-
-    override fun onPause() {
-        super.onPause()
-        nfcAdapter.disableForegroundDispatch(this)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-
-        when (intent.action) {
-            NfcAdapter.ACTION_NDEF_DISCOVERED -> {
-                // NDEF-formatted tag
-                val messages = intent.getParcelableArrayExtra(
-                    NfcAdapter.EXTRA_NDEF_MESSAGES
-                )?.map { it as NdefMessage }
-
-                messages?.forEach { message ->
-                    message.records.forEach { record ->
-                        handleNdefRecord(record)
-                    }
-                }
-            }
-            NfcAdapter.ACTION_TAG_DISCOVERED -> {
-                // Any tag (fallback)
-                val tag = intent.getParcelableExtra<Tag>(NfcAdapter.EXTRA_TAG)
-                tag?.let { readTag(it) }
-            }
-        }
-    }
-
-    private fun handleNdefRecord(record: NdefRecord) {
-        when (record.tnf) {
-            NdefRecord.TNF_WELL_KNOWN -> {
-                when {
-                    record.type.contentEquals(NdefRecord.RTD_URI) -> {
-                        val uri = parseUriRecord(record)
-                        Log.d("NFC", "URI: $uri")
-                    }
-                    record.type.contentEquals(NdefRecord.RTD_TEXT) -> {
-                        val text = parseTextRecord(record)
-                        Log.d("NFC", "Text: $text")
-                    }
-                }
-            }
-            NdefRecord.TNF_MIME_MEDIA -> {
-                val mimeType = String(record.type, Charsets.UTF_8)
-                Log.d("NFC", "MIME: $mimeType")
-            }
-        }
-    }
-
-    private fun parseUriRecord(record: NdefRecord): String {
-        val payload = record.payload
-        // First byte is URI prefix code
-        val prefixCode = payload[0].toInt() and 0xFF
-        val prefixes = arrayOf(
-            "", "http://www.", "https://www.", "http://", "https://",
-            "tel:", "mailto:", "ftp://anonymous:anonymous@ftp.", "ftp://ftp.",
-            // ... more prefixes
-        )
-        val prefix = if (prefixCode < prefixes.size) prefixes[prefixCode] else ""
-        return prefix + String(payload, 1, payload.size - 1, Charsets.UTF_8)
-    }
-
-    private fun parseTextRecord(record: NdefRecord): String {
-        val payload = record.payload
-        val statusByte = payload[0].toInt() and 0xFF
-        val langCodeLen = statusByte and 0x3F
-        val isUtf16 = (statusByte and 0x80) != 0
-        val charset = if (isUtf16) Charsets.UTF_16 else Charsets.UTF_8
-        return String(payload, 1 + langCodeLen, payload.size - 1 - langCodeLen, charset)
-    }
-}
-```
-
-### Host Card Emulation (HCE)
-
-```kotlin
-// Эмуляция NFC карты для платежей и access control
-
-// AndroidManifest.xml:
-// <service android:name=".MyHceService"
-//          android:exported="true"
-//          android:permission="android.permission.BIND_NFC_SERVICE">
-//     <intent-filter>
-//         <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE"/>
-//     </intent-filter>
-//     <meta-data android:name="android.nfc.cardemulation.host_apdu_service"
-//                android:resource="@xml/apduservice"/>
-// </service>
-
-class MyHceService : HostApduService() {
-
-    companion object {
-        // AID (Application ID) - уникальный для приложения
-        private val MY_AID = byteArrayOf(
-            0xF0.toByte(), 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
-        )
-
-        // APDU команды
-        private const val SELECT_INS = 0xA4.toByte()
-        private const val READ_INS = 0xB0.toByte()
-
-        // Статусы
-        private val STATUS_SUCCESS = byteArrayOf(0x90.toByte(), 0x00)
-        private val STATUS_FAILED = byteArrayOf(0x6F.toByte(), 0x00)
-    }
-
-    override fun processCommandApdu(commandApdu: ByteArray, extras: Bundle?): ByteArray {
-        // APDU: CLA INS P1 P2 [Lc] [Data] [Le]
-
-        if (commandApdu.size < 4) {
-            return STATUS_FAILED
-        }
-
-        val ins = commandApdu[1]
-
-        return when (ins) {
-            SELECT_INS -> {
-                // SELECT command - возвращаем ID приложения
-                "MyApp".toByteArray() + STATUS_SUCCESS
-            }
-            READ_INS -> {
-                // READ command - возвращаем данные
-                val data = "Hello NFC".toByteArray()
-                data + STATUS_SUCCESS
-            }
-            else -> STATUS_FAILED
-        }
-    }
-
-    override fun onDeactivated(reason: Int) {
-        Log.d("HCE", "Deactivated: $reason")
-    }
-}
-
-// res/xml/apduservice.xml:
-// <?xml version="1.0" encoding="utf-8"?>
-// <host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
-//     android:description="@string/service_desc"
-//     android:requireDeviceUnlock="true">
-//     <aid-group android:category="other"
-//                android:description="@string/aid_desc">
-//         <aid-filter android:name="F0010203040506"/>
-//     </aid-group>
-// </host-apdu-service>
-```
-
----
-
-## LoRa и LoRaWAN
-
-### Почему LoRa достигает километров на батарейке?
-
-Проблема: как передать данные с датчика на ферме (5 км от базовой станции) без сотовой связи и менять батарейку раз в 10 лет?
-
-WiFi, Bluetooth, Zigbee — максимум сотни метров. Сотовые сети — высокое энергопотребление. LoRa (Long Range) от Semtech решает это уникальной модуляцией CSS (Chirp Spread Spectrum).
-
-**Ключевая идея:** вместо передачи на одной частоте сигнал "скользит" по диапазону частот (chirp — щебетание). Даже если сигнал слабый и зашумлённый, приёмник может его декодировать, потому что знает паттерн изменения частоты. Чем медленнее chirp (выше Spreading Factor) — тем надёжнее приём на большем расстоянии, но тем медленнее передача.
-
-### LoRa модуляция
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     LoRa MODULATION                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  LoRa = Long Range                                               │
-│  Проприетарная модуляция Semtech (CSS - Chirp Spread Spectrum)  │
-│                                                                  │
-│  Частоты:                                                        │
-│  • EU: 868 MHz                                                   │
-│  • US: 915 MHz                                                   │
-│  • Asia: 433 MHz                                                 │
-│                                                                  │
-│  Параметры:                                                      │
-│  ┌────────────────┬───────────────────────────────────────────┐ │
-│  │ Spreading      │ SF7-SF12 (выше = дальше, но медленнее)    │ │
-│  │ Factor (SF)    │                                           │ │
-│  ├────────────────┼───────────────────────────────────────────┤ │
-│  │ Bandwidth      │ 125, 250, 500 kHz                         │ │
-│  │ (BW)           │                                           │ │
-│  ├────────────────┼───────────────────────────────────────────┤ │
-│  │ Coding Rate    │ 4/5, 4/6, 4/7, 4/8 (error correction)     │ │
-│  │ (CR)           │                                           │ │
-│  └────────────────┴───────────────────────────────────────────┘ │
-│                                                                  │
-│  Дальность vs Скорость:                                          │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │ SF7:  5.5 kbps,  ~2 km (urban),  ~5 km (rural)             │ │
-│  │ SF12: 0.3 kbps,  ~5 km (urban), ~15 km (rural)             │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  Chirp визуализация:                                             │
-│                                                                  │
-│  Freq ▲           ╱╲    ╱╲                                      │
-│       │         ╱    ╲╱    ╲                                    │
-│       │       ╱              ╲                                  │
-│       │     ╱     Up-chirp    ╲                                 │
-│       │   ╱                    ╲                                │
-│       └───────────────────────────► Time                        │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Spreading Factor — главный компромисс.** SF7 — быстро (5.5 kbps), но недалеко. SF12 — медленно (0.3 kbps), но до 15 км в сельской местности. Каждое увеличение SF удваивает время передачи, но улучшает чувствительность на ~2.5 dB.
-
-**Рекомендации по выбору SF:**
-
-```
-┌────────────────────────────────────────────────────────────────────┐
-│                 ВЫБОР SPREADING FACTOR                             │
-├───────────┬────────────┬────────────────┬──────────────────────────┤
-│    SF     │  Скорость  │   Дальность    │  Когда использовать      │
-├───────────┼────────────┼────────────────┼──────────────────────────┤
-│  SF7      │  5.5 kbps  │  ~2 км (город) │  Устройства близко к     │
-│           │            │  ~5 км (поле)  │  gateway, много данных   │
-├───────────┼────────────┼────────────────┼──────────────────────────┤
-│  SF8-SF9  │  1-3 kbps  │  ~3-4 км       │  Средняя дистанция,      │
-│           │            │                │  большинство сценариев   │
-├───────────┼────────────┼────────────────┼──────────────────────────┤
-│  SF10-SF11│  0.5-1 kbps│  ~5-10 км      │  Дальние устройства,     │
-│           │            │                │  сложный рельеф          │
-├───────────┼────────────┼────────────────┼──────────────────────────┤
-│  SF12     │  0.3 kbps  │  ~15 км        │  Максимальная дальность, │
-│           │            │                │  редкие передачи         │
-└───────────┴────────────┴────────────────┴──────────────────────────┘
-
-Практические советы:
-• Начните с ADR (Adaptive Data Rate) — сеть выберет оптимальный SF
-• Для прототипа: SF9 — хороший баланс
-• SF12 только если SF10-11 не хватает (экономит airtime)
-• В городе SF7-8 обычно достаточно (много отражений, gateway близко)
-```
-
-**Почему разные частоты в разных регионах?** Регуляторы выделили разные ISM-диапазоны: EU — 868 MHz (duty cycle 1%), US — 915 MHz (frequency hopping), Asia — 433 MHz. Это значит: устройство для EU не будет работать в US без аппаратных изменений.
-
-**Adaptive Data Rate (ADR):** Network Server анализирует качество сигнала и автоматически настраивает SF. Датчик рядом с gateway → SF7 (быстро, экономит airtime). Датчик на границе покрытия → SF12 (медленно, но надёжно).
-
-### LoRaWAN архитектура
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 LoRaWAN ARCHITECTURE                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   End Devices            Gateways            Network Server      │
-│                                                                  │
-│   ┌─────────┐                                                   │
-│   │ Sensor  │───┐        ┌───────────┐                          │
-│   └─────────┘   │        │           │                          │
-│                 │        │  Gateway  │        ┌──────────────┐  │
-│   ┌─────────┐   ├─LoRa──►│     1     │──IP──►│              │  │
-│   │ Sensor  │───┤        │           │        │   Network    │  │
-│   └─────────┘   │        └───────────┘        │   Server     │  │
-│                 │                             │              │  │
-│   ┌─────────┐   │        ┌───────────┐        │  (TTN, AWS   │  │
-│   │ Sensor  │───┼─LoRa──►│  Gateway  │──IP──►│   Chirpstack │  │
-│   └─────────┘   │        │     2     │        │   etc.)      │  │
-│                 │        └───────────┘        │              │  │
-│   ┌─────────┐   │                             └───────┬──────┘  │
-│   │ Sensor  │───┘                                     │         │
-│   └─────────┘                                         │         │
-│                                                       ▼         │
-│                                              ┌──────────────┐   │
-│                                              │ Application  │   │
-│                                              │   Server     │   │
-│                                              └──────────────┘   │
-│                                                                  │
-│   Особенности:                                                  │
-│   • Star-of-stars топология                                      │
-│   • Один пакет может прийти на несколько gateways               │
-│   • Network Server дедуплицирует                                 │
-│   • Все шифрование E2E (AppSKey) и network (NwkSKey)            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**LoRa vs LoRaWAN:** LoRa — физический уровень (модуляция). LoRaWAN — протокол поверх (адресация, шифрование, управление сетью). Можно использовать LoRa без LoRaWAN для point-to-point связи, но тогда нужно писать свой протокол.
-
-**Star-of-stars — почему не mesh?** Mesh требует, чтобы узлы были всегда включены для ретрансляции. Это убивает батарею. LoRaWAN выбрал звезду: устройство проснулось → передало → заснуло. Gateway'и с постоянным питанием собирают данные.
-
-**Дедупликация:** Один пакет часто достигает нескольких gateway'ев. Network Server получает копии, выбирает лучшую (по RSSI/SNR), остальные отбрасывает. Это же обеспечивает надёжность: если один gateway упал, пакет придёт через другой.
-
-### LoRaWAN Device Classes
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              LoRaWAN DEVICE CLASSES                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  CLASS A (All devices support)                                   │
-│  ──────────────────────────────                                  │
-│                                                                  │
-│  Uplink    ┌───┐                                                │
-│  ──────────┤TX ├────────────────────────────────────────────    │
-│            └───┘                                                │
-│                 ┌──┐  ┌──┐                                      │
-│  Downlink ─────┤RX├──┤RX├───────────────────────────────────    │
-│                └──┘  └──┘                                       │
-│                RX1   RX2                                        │
-│                (1s)  (2s)                                       │
-│                                                                  │
-│  • Lowest power consumption                                      │
-│  • Downlink только после uplink                                  │
-│  • Сенсоры, батарейные устройства                                │
-│                                                                  │
-│  ─────────────────────────────────────────────────────────────  │
-│                                                                  │
-│  CLASS B (Beacon)                                                │
-│  ──────────────────                                              │
-│                                                                  │
-│  Beacon ──┬────────────┬────────────┬────────────┬──────────    │
-│           │            │            │            │               │
-│           ▼            ▼            ▼            ▼               │
-│  Ping   ┌──┐         ┌──┐        ┌──┐         ┌──┐              │
-│  slots  │RX│         │RX│        │RX│         │RX│              │
-│         └──┘         └──┘        └──┘         └──┘              │
-│                                                                  │
-│  • Scheduled downlink в ping slots                               │
-│  • GPS-синхронизация времени                                     │
-│  • Actuators с предсказуемой latency                             │
-│                                                                  │
-│  ─────────────────────────────────────────────────────────────  │
-│                                                                  │
-│  CLASS C (Continuous)                                            │
-│  ──────────────────────                                          │
-│                                                                  │
-│  Uplink    ┌───┐                      ┌───┐                     │
-│  ──────────┤TX ├──────────────────────┤TX ├─────────────────    │
-│            └───┘                      └───┘                     │
-│  Downlink ─┬───────────────────────────┬────────────────────    │
-│            │         ALWAYS RX         │                        │
-│            └───────────────────────────┘                        │
-│                                                                  │
-│  • Постоянно слушает (кроме TX)                                  │
-│  • Минимальная latency для downlink                              │
-│  • Питание от сети (высокое потребление)                         │
-│  • Street lights, actuators                                      │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Почему три класса?** Компромисс энергия/latency:
-- **Class A** — 99% устройств. После отправки открывается два коротких окна приёма (RX1, RX2). Если сервер хочет послать команду — только в эти окна. Задержка downlink: от секунд до часов (ждём следующего uplink). Батарея: годы.
-- **Class B** — beacon синхронизирует время, устройство открывает окна по расписанию. Предсказуемая задержка downlink (~128 сек max). Применение: actuators, где нужна гарантированная реакция.
-- **Class C** — всегда слушает. Мгновенный downlink. Но: постоянное потребление ~40 mA. Только с питанием от сети.
-
-### LoRaWAN Activation
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              LoRaWAN ACTIVATION METHODS                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  OTAA (Over-The-Air Activation) — рекомендуется                 │
-│  ─────────────────────────────────────────────                   │
-│                                                                  │
-│  Device credentials (burned in):                                 │
-│  • DevEUI (64-bit device identifier)                             │
-│  • AppEUI/JoinEUI (64-bit application identifier)                │
-│  • AppKey (128-bit AES root key)                                 │
-│                                                                  │
-│  Join procedure:                                                 │
-│  ┌────────┐                              ┌─────────────┐        │
-│  │ Device │───Join Request──────────────►│   Network   │        │
-│  │        │   (DevEUI, AppEUI, DevNonce) │   Server    │        │
-│  │        │                              │             │        │
-│  │        │◄──Join Accept────────────────│             │        │
-│  │        │   (DevAddr, NwkSKey,         │             │        │
-│  │        │    AppSKey derived)          │             │        │
-│  └────────┘                              └─────────────┘        │
-│                                                                  │
-│  ─────────────────────────────────────────────────────────────  │
-│                                                                  │
-│  ABP (Activation By Personalization) — для тестов               │
-│  ──────────────────────────────────────────────                  │
-│                                                                  │
-│  Pre-provisioned (hardcoded):                                    │
-│  • DevAddr (32-bit device address)                               │
-│  • NwkSKey (128-bit network session key)                         │
-│  • AppSKey (128-bit application session key)                     │
-│                                                                  │
-│  Минусы ABP:                                                     │
-│  • Нет key rotation                                              │
-│  • Frame counter reset issues                                    │
-│  • Security risks                                                │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**OTAA vs ABP — почему OTAA лучше?**
-
-ABP кажется проще: захардкодил ключи — и работает. Но:
-1. **Frame counter reset:** При перезагрузке устройства счётчик обнуляется. Сервер отклоняет пакеты с меньшим счётчиком (защита от replay). Нужно вручную сбрасывать на сервере или хранить счётчик в EEPROM.
-2. **Нет key rotation:** Ключи навсегда. Если скомпрометированы — менять прошивку на всех устройствах.
-3. **Нет roaming:** Ключи привязаны к конкретному Network Server.
-
-OTAA генерирует сессионные ключи при каждом Join. Перезагрузка? Join заново, новые ключи, счётчик с нуля. Безопасно и удобно.
-
-### LoRaWAN безопасность
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              LoRaWAN SECURITY (v1.0.x / v1.1)                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Два уровня шифрования:                                          │
-│                                                                  │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │                  Application Payload                       │  │
-│  │               (encrypted with AppSKey)                     │  │
-│  │           ↑ end-to-end encryption ↑                        │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │                     MAC Frame                              │  │
-│  │              (MIC with NwkSKey)                            │  │
-│  │           ↑ network integrity ↑                            │  │
-│  └───────────────────────────────────────────────────────────┘  │
-│                                                                  │
-│  LoRaWAN 1.1 improvements:                                       │
-│  ─────────────────────────                                       │
-│  • Separate Join Server                                          │
-│  • NwkSKey split: NwkSEncKey, SNwkSIntKey, FNwkSIntKey          │
-│  • Roaming support                                               │
-│  • Replay attack protection (improved)                           │
-│                                                                  │
-│  Frame counters:                                                 │
-│  ─────────────                                                   │
-│  • FCntUp: device → server                                       │
-│  • FCntDown: server → device                                     │
-│  • Monotonically increasing                                      │
-│  • Replay protection                                             │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Два уровня шифрования — зачем?**
-- **NwkSKey** (Network Session Key) — целостность и шифрование на сетевом уровне. Network Server видит, кто отправил пакет, но не видит payload.
-- **AppSKey** (Application Session Key) — end-to-end шифрование. Только Application Server расшифровывает данные. Network Server (TTN, Chirpstack) физически не может прочитать ваши данные.
-
-Это разделение позволяет использовать публичные сети (TTN) для чувствительных данных: оператор сети видит метаданные (кто, когда, откуда), но не содержимое.
-
-**LoRaWAN 1.1 улучшения:** Разделили NwkSKey на три ключа для защиты от roaming-атак. Добавили отдельный Join Server — теперь даже если Network Server скомпрометирован, он не может выдать себя за устройство.
-
----
-
-## Zigbee vs Thread vs Matter
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│          ZIGBEE vs THREAD vs MATTER                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│                   Zigbee        Thread         Matter            │
-│  ─────────────────────────────────────────────────────────────  │
-│  Physical         802.15.4      802.15.4       WiFi/Thread/     │
-│  Layer                                         Ethernet          │
-│                                                                  │
-│  Network          Zigbee NWK    IPv6/6LoWPAN   IPv6             │
-│  Layer            (proprietary)                                  │
-│                                                                  │
-│  Application      ZCL           Любой          Matter Data      │
-│  Layer            (clusters)    (CoAP, etc.)   Model            │
-│                                                                  │
-│  IP-based         Нет           Да             Да               │
-│                                                                  │
-│  Interop          Zigbee 3.0    Thread         Все экосистемы   │
-│                   certified     certified       (Apple, Google,  │
-│                                                Amazon, Samsung) │
-│                                                                  │
-│  Gateway          Обязателен    Border Router  Controller       │
-│  needed           (translator)  (IP bridge)    (optional)       │
-│                                                                  │
-│  ─────────────────────────────────────────────────────────────  │
-│                                                                  │
-│  ВЗАИМОСВЯЗЬ:                                                   │
-│                                                                  │
-│  ┌─────────────────────────────────────────────────────────┐    │
-│  │                      MATTER                              │    │
-│  │              (application layer)                         │    │
-│  │  ┌─────────────────────────────────────────────────┐    │    │
-│  │  │                 THREAD                           │    │    │
-│  │  │            (network layer)                       │    │    │
-│  │  │  ┌─────────────────────────────────────────┐    │    │    │
-│  │  │  │            IEEE 802.15.4                 │    │    │    │
-│  │  │  │         (physical layer)                │    │    │    │
-│  │  │  └─────────────────────────────────────────┘    │    │    │
-│  │  └─────────────────────────────────────────────────┘    │    │
-│  └─────────────────────────────────────────────────────────┘    │
-│                                                                  │
-│  Matter может работать поверх:                                  │
-│  • Thread (для батарейных устройств)                            │
-│  • WiFi (для powered устройств)                                 │
-│  • Ethernet (для хабов)                                         │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Итог: что выбрать в 2024+?**
-
-- **Zigbee** — если уже есть экосистема (Philips Hue, IKEA Tradfri). Огромный выбор устройств, но vendor lock-in и нужен bridge.
-- **Thread** — будущее для батарейных устройств. IPv6, нет vendor lock-in, но пока мало устройств.
-- **Matter** — если важна мультиплатформенность. Новые устройства всё чаще Matter-certified.
-
-**Практический совет:** Thread + Matter — лучшая комбинация. Thread для транспорта (энергоэффективность), Matter для совместимости (Apple + Google + Amazon). HomePod mini / Nest Hub / Echo уже работают как Thread Border Router и Matter Controller.
-
----
-
-## Практические примеры
-
-### Zigbee2MQTT интеграция
-
-```yaml
-# docker-compose.yml для Zigbee2MQTT
-version: '3.8'
-services:
-  zigbee2mqtt:
-    container_name: zigbee2mqtt
-    image: koenkk/zigbee2mqtt
-    restart: unless-stopped
-    volumes:
-      - ./zigbee2mqtt-data:/app/data
-      - /run/udev:/run/udev:ro
-    ports:
-      - 8080:8080
-    environment:
-      - TZ=Europe/Moscow
-    devices:
-      # Zigbee USB adapter (CC2531, Conbee II, etc.)
-      - /dev/ttyUSB0:/dev/ttyUSB0
-
-# configuration.yaml
-mqtt:
-  base_topic: zigbee2mqtt
-  server: mqtt://mosquitto:1883
-
-serial:
-  port: /dev/ttyUSB0
-  adapter: zstack  # или deconz, ezsp
-
-frontend:
-  port: 8080
-
-advanced:
-  network_key: GENERATE  # Важно для безопасности!
-  pan_id: GENERATE
-
-devices:
-  '0x00158d0001234567':
-    friendly_name: 'living_room_temp'
-  '0x00158d0001234568':
-    friendly_name: 'bedroom_motion'
-```
-
-### Home Assistant Matter интеграция
-
-```yaml
-# Home Assistant configuration.yaml
-matter:
-  # Matter Server запускается как addon или отдельный container
-
-# Commissioning через QR код или Manual Pairing Code
-# Все Matter устройства автоматически появляются в HA
-```
-
----
-
-## Подводные камни
-
-Эти проблемы не очевидны из документации, но приводят к часам отладки на практике.
-
-### Проблема 1: Zigbee интерференция
-
-WiFi и Zigbee делят 2.4 GHz диапазон. Если координатор Zigbee на канале 11, а WiFi router на канале 1 — они будут мешать друг другу. Результат: устройства "отваливаются", команды не доходят, датчики теряют связь.
-
-```
-2.4 GHz band congestion:
-
-┌────────────────────────────────────────────────────────────────┐
-│  WiFi Channel 1    │  WiFi Channel 6    │  WiFi Channel 11     │
-│  (2401-2423 MHz)   │  (2426-2448 MHz)   │  (2451-2473 MHz)    │
-├────────────────────┴────────────────────┴────────────────────┤
-│  Zigbee channels: 11-26 (2405-2480 MHz)                       │
-│                                                                │
-│  Рекомендации:                                                │
-│  • WiFi на канале 1 → Zigbee на канале 25-26                  │
-│  • WiFi на канале 11 → Zigbee на канале 11-15                 │
-│  • Zigbee каналы 15, 20, 25 минимально пересекаются           │
-└────────────────────────────────────────────────────────────────┘
-```
-
-### Проблема 2: Thread Border Router
-
-```
-Thread без Border Router:
-─────────────────────────
-• Thread mesh работает изолированно
-• Нет доступа из WiFi/Ethernet сети
-• Нет интернет-подключения
-
-Решения:
-• Apple HomePod mini / TV 4K
-• Google Nest Hub (2nd gen) / Hub Max
-• Amazon Echo (4th gen)
-• Nanoleaf Shapes
-• Dedicated Thread BR (Aqara M3)
-```
-
-**Почему называется "Border" Router?**
-
-```
-Border Router — это ГРАНИЦА между двумя сетями:
-
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│     Thread Network              │        IP Network             │
-│     (802.15.4 radio)            │        (WiFi/Ethernet)        │
-│                                 │                               │
-│   ┌─────┐    ┌─────┐           │                               │
-│   │Датч.│────│Лампа│           │                               │
-│   └──┬──┘    └──┬──┘           │       ┌──────────────┐        │
-│      │          │              │       │              │        │
-│      └────┬─────┘              │       │   Интернет   │        │
-│           │                    │       │   Смартфон   │        │
-│      ┌────┴────┐               │       │   Home       │        │
-│      │ Border  │═══════════════│═══════│   Assistant  │        │
-│      │ Router  │    Граница    │       │              │        │
-│      └─────────┘               │       └──────────────┘        │
-│                                 │                               │
-└─────────────────────────────────────────────────────────────────┘
-
-Border Router выполняет:
-• NAT64/DNS64: трансляция IPv6 Thread ↔ IPv4 интернет
-• mDNS/DNS-SD: обнаружение Thread устройств из WiFi
-• Routing: маршрутизация пакетов между сетями
-• Commissioning: добавление новых Thread устройств
-
-Без Border Router Thread mesh — это "островок" без связи с миром.
-```
-
-**Сколько Border Router нужно?**
-
+python3 -m unittest discover -s ../examples -p test_wireless_iot_models.py -v
+python3 ../examples/check_iot_nfc.py
 ```
-Минимум: 1 (обязательно)
-Рекомендуется: 2+ (резервирование)
 
-Почему несколько BR полезно:
-• Если один BR упал/выключен — сеть продолжает работать
-• Распределение нагрузки
-• Лучшее покрытие (BR также Thread Router)
+The suite passes **37 standard-library tests** for known NDEF byte vectors, framing and semantic boundaries, supplied airtime cases, and power-cycle arithmetic. The JDK runner executes **10 pure Java APDU checks**. To additionally type-check the Android classes against an explicitly installed platform jar:
 
-HomePod mini + Nest Hub в одном доме = отличная комбинация
-(Apple и Google BR не конфликтуют)
+```bash
+: "${ANDROID_PLATFORM_JAR:?Set the absolute installed android.jar}"
+python3 ../examples/check_iot_nfc.py --android-jar "$ANDROID_PLATFORM_JAR"
 ```
-
-### Проблема 3: LoRaWAN Fair Use Policy
-
-```
-TTN (The Things Network) ограничения:
-─────────────────────────────────────
-
-• Uplink: 30 секунд airtime / 24 часа
-• Downlink: 10 сообщений / 24 часа
-
-SF12 + 125kHz + 51 bytes = ~2.5 секунды airtime
-→ Максимум ~12 сообщений в день!
-
-Рекомендации:
-• Используйте SF7-SF9 где возможно
-• Минимизируйте payload size
-• ADR (Adaptive Data Rate) включён
-```
-
----
-
-## Actionable
-
-**Zigbee/Thread (умный дом):**
-- Zigbee: купить координатор (Conbee II, Sonoff ZBDongle-P)
-- Настроить Zigbee2MQTT + Home Assistant
-- Thread: убедиться что есть Border Router (HomePod, Nest Hub)
-
-**NFC (разработка):**
-- Android: enableForegroundDispatch для приоритета
-- Тестировать на реальных метках (NTAG213/216)
-- HCE для card emulation (платежи, пропуска)
-
-**LoRaWAN (IoT проекты):**
-- TTN для прототипов (бесплатно)
-- Chirpstack для self-hosted
-- Class A для большинства сенсоров
-
----
-
-## Связь с другими темами
-
-[[network-bluetooth]] — Bluetooth (особенно BLE) является ближайшим «родственником» IoT-протоколов и часто используется совместно с ними. BLE Mesh конкурирует с Zigbee/Thread для умного дома, а BLE используется для commissioning устройств Matter. Понимание различий в энергопотреблении, дальности и топологии между BLE и Zigbee/Thread критически важно для выбора технологии. Рекомендуется изучать оба материала вместе.
-
-[[network-physical-layer]] — все IoT-протоколы работают на определённых радиочастотах (2.4 GHz для Zigbee/Thread, 868/915 MHz для LoRa, 13.56 MHz для NFC), и понимание физического уровня объясняет компромиссы: почему LoRa «стреляет» на километры при низком битрейте, а Zigbee ограничен десятками метров при более высокой скорости. Физический уровень даёт фундамент для осмысленного сравнения протоколов.
-
-[[networking-overview]] — обзорный материал, который помещает IoT-протоколы в контекст всего сетевого стека. Zigbee/Thread/LoRa занимают нишу WPAN/LPWAN, в то время как Wi-Fi и Ethernet — LAN. Понимание общей картины помогает определить, где в архитектуре системы находится gateway между IoT-миром и IP-сетью.
-
-[[android-networking]] — Android является одной из основных платформ для взаимодействия с IoT-устройствами через BLE (commissioning Matter), NFC (метки, платежи) и Wi-Fi Direct. Android API для NFC (enableForegroundDispatch, NDEF) и BLE (BluetoothGatt) требуют понимания протоколов, которые описаны в этом материале.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- IEEE 802.15.4 (2003). *Low-Rate Wireless Personal Area Networks*. — Физический и MAC уровень для Zigbee, Thread
-- Sornin N. et al. (2015). *LoRaWAN Specification v1.0*. — Формальная спецификация LPWAN-протокола
-- Shelby Z. et al. (2014). *The Constrained Application Protocol (CoAP)* (RFC 7252). — Lightweight REST для IoT
-
-### Официальные спецификации
-
-| Источник | Тип | Описание |
-|----------|-----|----------|
-| [Zigbee Alliance Specification](https://csa-iot.org/developer-resource/specifications-download-request/) | Официальная документация | Полная спецификация Zigbee 3.0 |
-| [Thread Group: What is Thread](https://www.threadgroup.org/What-is-Thread) | Официальная документация | Спецификация Thread, архитектура |
-| [Matter Specification (CSA)](https://csa-iot.org/all-solutions/matter/) | Официальная документация | Matter 1.x спецификация и SDK |
-| [NFC Forum Specifications](https://nfc-forum.org/build/specifications) | Официальная документация | NDEF, Tag Types, протоколы |
-| [LoRa Alliance: LoRaWAN Specification](https://lora-alliance.org/resource_hub/lorawan-specification-v1-0-3/) | Официальная документация | LoRaWAN 1.0.3 и 1.1 |
-| [OpenThread (Google)](https://openthread.io/) | Open Source | Референсная реализация Thread |
-
-### История и контекст
-
-| Источник | Тип | Использовано для |
-|----------|-----|------------------|
-| [Zigbee - Wikipedia](https://en.wikipedia.org/wiki/Zigbee) | Энциклопедия | История Zigbee Alliance, хронология версий |
-| [Thread (network protocol) - Wikipedia](https://en.wikipedia.org/wiki/Thread_(network_protocol)) | Энциклопедия | История Thread Group, связь с Nest |
-| [Matter (standard) - Wikipedia](https://en.wikipedia.org/wiki/Matter_(standard)) | Энциклопедия | Эволюция Project CHIP → Matter |
-| [A Brief History of LoRa (Semtech Blog)](https://blog.semtech.com/a-brief-history-of-lora-three-inventors-share-their-personal-story-at-the-things-conference) | Блог производителя | История создателей LoRa, Cycleo |
-| [NFC History - Sony FeliCa](https://www.sony.net/Products/felica/NFC/) | Официальный сайт | История NFC, связь с FeliCa |
-
-### Практические руководства
-
-| Источник | Тип | Описание |
-|----------|-----|----------|
-| [The Things Network Docs](https://www.thethingsnetwork.org/docs/) | Документация | LoRaWAN на практике, TTN |
-| [Zigbee2MQTT Documentation](https://www.zigbee2mqtt.io/) | Open Source | Интеграция Zigbee с Home Assistant |
-| [Android NFC Guide](https://developer.android.com/develop/connectivity/nfc) | Официальная документация | NFC API для Android разработчиков |
-| [Silicon Labs Thread Fundamentals](https://docs.silabs.com/openthread/latest/thread-fundamentals/01-overview) | Документация | Глубокий разбор Thread стека |
-
----
-
-**Последняя верификация**: 2026-01-02
-**Уровень достоверности**: high
-
----
-
-## Рекомендуемые книги
-
-- **Townsend K. (2014). Getting Started with Bluetooth Low Energy.** — Практическое введение в BLE, которое помогает понять парадигму GATT и advertising, общую для BLE и IoT-протоколов вроде Zigbee. Полезна для сравнения BLE с другими IoT-технологиями.
-
-- **Tanenbaum A., Wetherall D. (2011). Computer Networks, 5th Edition.** — Академический учебник с разделами о беспроводных сетях, сенсорных сетях и IoT. Даёт теоретический фундамент для понимания mesh-топологий, адресации и маршрутизации в IoT-протоколах.
-
-- **Huitema C. (2000). Routing in the Internet, 2nd Edition.** — Хотя книга фокусируется на интернет-маршрутизации, принципы routing в IP-сетях напрямую применимы к Thread (IPv6 mesh) и пониманию того, как IoT-устройства маршрутизируют данные через промежуточные узлы.
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему Matter называют "USB-C для умного дома" и какие реальные ограничения он имеет?
-> Matter стандартизирует прикладной уровень для умного дома, позволяя устройствам разных производителей работать вместе (как USB-C унифицировал разъёмы). Ограничения: Matter работает только поверх WiFi, Thread и BLE; устройства на Zigbee/Z-Wave требуют bridge; начальная версия покрывает ограниченный набор типов устройств; добавляет overhead к протоколу.
-
-> [!question]- Проект умного здания требует 500 датчиков температуры. Почему Zigbee mesh подходит лучше, чем WiFi?
-> WiFi: каждый датчик требует IP, нагружает роутер (максимум ~50-100 клиентов), высокое энергопотребление (батарея на недели). Zigbee: mesh-топология (датчики ретранслируют друг через друга), до 65000 узлов, батарейка на годы, минимальный overhead. Но нужны Zigbee-роутеры (питание от сети) для mesh-backbone.
-
-> [!question]- В чём фундаментальный компромисс IoT-протоколов (треугольник ограничений)?
-> Три параметра: дальность, скорость, энергопотребление --- можно оптимизировать максимум два. WiFi: высокая скорость + средняя дальность, но высокое энергопотребление. BLE: низкое энергопотребление + средняя скорость, но малая дальность. LoRa: большая дальность + низкое энергопотребление, но очень низкая скорость (250 bps).
-
----
-
-## Ключевые карточки
-
-Чем отличаются Zigbee, Thread и Matter?
-?
-Zigbee --- mesh-протокол на 2.4 GHz, проприетарный прикладной уровень. Thread --- mesh на 802.15.4 с нативным IPv6 (совместим с IP-сетями). Matter --- стандарт прикладного уровня поверх WiFi, Thread, BLE. Matter + Thread = mesh + IP + стандартный протокол умного дома.
-
-Что такое LoRaWAN и для чего он подходит?
-?
-LoRaWAN --- протокол для IoT на большие расстояния (до 15 км) с минимальным энергопотреблением. Скорость 250 bps - 50 Kbps. Идеально для: метеостанций, трекеров, датчиков уровня воды. Не подходит для: видео, частых обновлений, интерактивных устройств.
-
-Как работает NFC и чем отличается от BLE?
-?
-NFC --- контактная связь на расстоянии до 10 см, 424 Kbps. Не требует pairing и может работать с пассивными метками (без батареи). BLE --- до 100 метров, требует pairing, батарея обязательна. NFC для: платежей, пропусков, быстрого pairing. BLE для: фитнес-трекеров, аудио, IoT.
-
-Что такое mesh-топология и зачем она нужна IoT?
-?
-В mesh каждое устройство может ретранслировать данные других. Преимущества: самовосстановление при выходе узла, расширение покрытия, нет единой точки отказа. Zigbee, Thread, BLE Mesh --- реализации mesh. Star-топология (WiFi) проще, но зависит от центрального узла.
-
-В чём проблема интерференции на 2.4 GHz?
-?
-WiFi, BLE, Zigbee, Thread --- все работают на 2.4 GHz. Микроволновки тоже излучают на 2.4 GHz. В плотной среде устройства мешают друг другу. Решения: frequency hopping (BLE, Bluetooth), разнесение каналов, использование 5 GHz для WiFi, sub-GHz для IoT (LoRa, Z-Wave).
-
----
-
-## Куда дальше
 
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[network-bluetooth]] | BLE как основной протокол ближнего радиуса для мобильных |
-| Углубиться | [[network-cellular]] | NB-IoT и LTE-M как сотовые IoT-альтернативы |
-| Смежная тема | [[network-security-fundamentals]] | Безопасность IoT-устройств и протоколов |
-| Обзор | [[networking-overview]] | Вернуться к карте раздела |
+The recorded run uses JDK 17.0.12 and the local Android API 37 platform jar. XML parsing and API compilation are separate from an Android resource-package/APK build, installation, tag read/write, HCE radio exchange, or physical certification. Owned temporary Java output is removed and the installed SDK is read only. The [verification record](../../../900-system/_audits/wireless-iot-checks-2026-10-30.json) retains counts and exact scope.
 
----
+For foundations, use Kurose and Ross's [*Computer Networking: A Top-Down Approach* author resources](https://gaia.cs.umass.edu/kurose_ross/index.php) to connect link access, forwarding, queues, and application protocols. Then follow the primary stack guides: OpenThread roles/Border Router, Zigbee security and vendor release notes, Matter commissioning/model/fabric documentation, Android/NFC format references, and the LoRa Alliance catalogue with regional and implementation notes. Keep normative specifications, implementation documentation, SDK release notes, and the capabilities of one certified product separate.
 
-*Последнее обновление: 2026-01-09 --- Добавлены педагогические секции: 5 аналогий (выбор транспорта, mesh vs star, Thread vs Zigbee, Matter как USB-C, LoRa vs Cellular), 6 типичных ошибок с СИМПТОМ/РЕШЕНИЕ, 5 ментальных моделей*
+Explain why a Thread Border Router cannot alone authorize a Matter command, why two fabrics can still affect the same physical lamp, why a valid NDEF URI is untrusted content, and why a Class C device still lacks an instant downlink guarantee. Then design the end-to-end report or command you need, including sleep, failure, freshness, identity, update, and recovery behavior. That exercise connects these technologies to the backend and client systems that make them useful.

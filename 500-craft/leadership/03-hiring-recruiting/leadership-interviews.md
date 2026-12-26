@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [em, director, vpe, cto, hr]
 teaches:
   - оценка leadership кандидатов
@@ -28,7 +27,6 @@ prerequisites:
 reading_time: 24
 difficulty: 7
 ---
-
 # Интервью на EM/Director/VP/CTO
 
 > **TL;DR:** Leadership hiring — highest stakes, highest failure rate (40-50% при executive level). Technical skills вторичны — оценивай leadership competencies: people development, strategic thinking, execution, communication. Past behavior predicts future: глубокое погружение в track record. References критичны — 5-10 calls для senior roles.

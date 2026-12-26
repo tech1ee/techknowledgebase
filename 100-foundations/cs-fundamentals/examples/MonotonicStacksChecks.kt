@@ -1,0 +1,33 @@
+package monotonicstacks
+fun main(){
+    val names=mutableListOf<String>()
+    fun verify(name:String,value:Boolean){check(value){name};names.add(name)}
+    fun same(a:IntArray,b:IntArray)=a.contentEquals(b)
+    val a=intArrayOf(2,1,2,4,3)
+    verify("canonical indices",same(nextGreaterIndices(a),intArrayOf(3,2,3,-1,-1)))
+    verify("legacy values",same(nextGreaterElement(a),intArrayOf(4,2,4,-1,-1)))
+    verify("forward candidate agreement",same(nextGreaterForward(a),nextGreaterIndices(a)))
+    verify("strict equals remain unresolved",same(nextGreaterForward(intArrayOf(2,2,2)),intArrayOf(-1,-1,-1)))
+    verify("greater or equal predicate",same(nextGreaterIndices(intArrayOf(2,2,3),true),intArrayOf(1,2,-1)))
+    verify("empty neighbours",nextGreaterIndices(intArrayOf()).isEmpty())
+    verify("signed value is not missing index",same(nextGreaterIndices(intArrayOf(-2,-1)),intArrayOf(1,-1)))
+    verify("weekly distances",same(dailyTemperatures(intArrayOf(23,24,22,25,21,20,26)),intArrayOf(1,2,1,3,2,1,0)))
+    verify("original temperatures",same(dailyTemperatures(intArrayOf(73,74,75,71,69,72,76,73)),intArrayOf(1,1,4,2,1,1,0,0)))
+    verify("equal temperatures not warmer",same(dailyTemperatures(intArrayOf(3,3)),intArrayOf(0,0)))
+    verify("histogram original",largestRectangleArea(intArrayOf(2,1,5,6,2,3))==10L)
+    verify("plateau histogram",largestRectangleArea(intArrayOf(2,2))==4L)
+    verify("increasing end completion",largestRectangleArea(intArrayOf(1,2,3,4))==6L)
+    verify("decreasing completion",largestRectangleArea(intArrayOf(4,3,2,1))==6L)
+    verify("zero height",largestRectangleArea(intArrayOf(0,0))==0L)
+    verify("empty histogram",largestRectangleArea(intArrayOf())==0L)
+    verify("wide area",largestRectangleArea(intArrayOf(Int.MAX_VALUE,Int.MAX_VALUE))==4294967294L)
+    var rejected=false;try{largestRectangleArea(intArrayOf(-1))}catch(_:IllegalArgumentException){rejected=true}
+    verify("height domain",rejected)
+    val saved=a.copyOf();largestRectangleArea(a);verify("read only inputs",same(a,saved))
+    verify("waiting room trace",same(nextGreaterForward(intArrayOf(3,1,4,2)),intArrayOf(2,2,-1,-1)))
+    verify("single value",same(nextGreaterIndices(intArrayOf(4)),intArrayOf(-1)))
+    verify("extreme comparison",same(nextGreaterIndices(intArrayOf(Int.MIN_VALUE,Int.MAX_VALUE)),intArrayOf(1,-1)))
+    verify("empty daily",dailyTemperatures(intArrayOf()).isEmpty())
+    verify("legacy minus one ambiguity",same(nextGreaterElement(intArrayOf(-2,-1)),intArrayOf(-1,-1)))
+    println("{\"named_Kotlin_conditions\":"+names.size+",\"names\":["+names.joinToString(","){"\"$it\""}+"]}")
+}

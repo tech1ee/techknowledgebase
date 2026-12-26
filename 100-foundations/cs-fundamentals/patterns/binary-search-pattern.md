@@ -1,7 +1,7 @@
 ---
-title: "Паттерн бинарного поиска (Binary Search)"
+title: "Binary Search Patterns"
 created: 2025-12-29
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 difficulty: intermediate
@@ -27,741 +27,303 @@ related:
   - "[[two-pointers-pattern]]"
   - "[[divide-and-conquer]]"
 reading_time: 35
-difficulty: 4
 ---
 
-# Binary Search: Полное руководство для понимания
+# Binary Search Patterns
 
-## Теоретические основы
+Binary search turns one observation into a justified exclusion of many candidates. In a sorted dictionary, a middle word tells you which pages cannot contain your word. In a resource problem, a feasible capacity may tell you that every larger capacity is feasible too. The difficult part is establishing that implication and preserving it through every update.
 
-> **Бинарный поиск** — алгоритм поиска на монотонном предикате, сужающий пространство поиска вдвое на каждой итерации. Корректность основана на поддержании инварианта: искомый элемент всегда находится в текущем диапазоне `[lo, hi]`.
+Read [[arrays-strings]] and [[searching-algorithms]] first; [[sorting-algorithms]] explains where the order comes from. This chapter develops the recipes through their invariants, then uses counterexamples to separate problems that merely look similar. It moves from array membership to duplicate boundaries, feasible answers, rotated arrays and local peaks.
 
-### Формальное определение
+## From a guessing game to a boundary
 
-Пусть задан монотонный предикат `P(x)`: `P(x) = false` для `x < t` и `P(x) = true` для `x >= t`. Бинарный поиск находит граничную точку `t` за `O(log n)` шагов.
+If a number lies between 1 and 100, asking about the midpoint leaves at most half the candidates after a higher/lower response. A balanced exact-match search needs at most seven guesses. Sequential guessing takes up to 100, with mean 50.5 under a uniform distribution. These are counts of questions under that model, rather than latency measurements.
 
-### Три варианта поиска
+For a sorted array, the useful observation is not just equality. If `a[m] < target`, every earlier element is too small as well. Without order, that exclusion fails: a larger or equal answer could occur anywhere you have not inspected. For a general predicate, the equivalent requirement is a stable false prefix followed by a true suffix.
 
-| Вариант | Цель | Инвариант | Результат |
-|---------|------|-----------|-----------|
-| **Exact match** | Найти элемент `== target` | `arr[mid] == target` → return | Индекс или -1 |
-| **Lower bound** | Первый элемент `>= target` | `right = mid` при `arr[mid] >= target` | Позиция вставки (bisect_left) |
-| **Upper bound** | Первый элемент `> target` | `right = mid` при `arr[mid] > target` | Позиция после последнего равного (bisect_right) |
+Let `P(i)` be true for indices at or after an unknown cut `b`. We allow `b = n`, meaning no real index is true. The virtual end is an answer position, not an array element to read. The domain has `n + 1` possible cuts, including an empty false prefix and an empty true suffix.
 
-### Сложность и применимость
-
-Временная сложность — `O(log n)`, пространственная — `O(1)`. Применим не только к отсортированным массивам, но к любой задаче с монотонным свойством: поиск на ответе (binary search on answer), минимизация/максимизация при монотонной проверке — см. [[searching-algorithms]], [[divide-and-conquer]].
-
----
-
-## Для кого этот материал?
-
-Если ты слышал про "бинарный поиск" и думаешь, что это просто "поделить массив пополам" — этот материал для тебя. После прочтения ты будешь **понимать**, а не запоминать. Понимать — значит уметь восстановить алгоритм с нуля, зная только принцип.
-
----
-
-## Часть 1: Интуиция без единой строчки кода
-
-### Игра "Угадай число"
-
-Представь: я загадал число от 1 до 100. Ты угадываешь, я отвечаю "больше" или "меньше".
-
-**Глупая стратегия:** спрашивать по порядку.
-
-```
-Ты: 1?   Я: Больше
-Ты: 2?   Я: Больше
-Ты: 3?   Я: Больше
-...
-Ты: 73?  Я: Угадал!
+```mermaid
+flowchart LR
+  F["False prefix: indices 0 and 1"] --> B["Cut b = 2"]
+  B --> T["True suffix: indices 2 through 7"]
+  T --> E["Virtual end n = 8; never dereference"]
+  I["Invariant: every index below low is false; every index at or above high is true"] --> C["Possible cut: low ≤ b ≤ high"]
 ```
 
-В худшем случае — **100 попыток**. В среднем — 50.
+Maintain `0 ≤ low ≤ b ≤ high ≤ n`, with every real index below `low` false and every real index at or above `high` true. Start with `low = 0, high = n`; both outside regions are empty. At a midpoint `m < high`, a true result permits `high = m`; a false result permits `low = m + 1`. Both preserve the cut and strictly reduce `high - low`.
 
-**Умная стратегия:** каждый раз делить пополам.
+At termination, `low = high = b`. This proves the boundary result even when the target does not occur. Saying “the target remains in the interval” would be insufficient for an absent target; the thing preserved here is its insertion boundary.
 
-```
-Ты: 50?  Я: Больше  → число в [51, 100], убрали 50 вариантов!
-Ты: 75?  Я: Меньше  → число в [51, 74], убрали ещё 25!
-Ты: 62?  Я: Больше  → число в [63, 74]
-Ту: 68?  Я: Больше  → число в [69, 74]
-Ты: 71?  Я: Больше  → число в [72, 74]
-Ты: 73?  Я: Угадал!
-```
+For `n > 0`, this loop uses at most `ceil(log₂(n + 1))`, equivalently `n.bit_length()` in Python, predicate calls. For `n = 0`, it makes none. Bounds for 100, 1,000, one million and one billion indexed elements are respectively 7, 10, 20 and 30 calls. The cost of each call still matters.
 
-**6 попыток** вместо 73. Но главное не это.
+The trace model records the actual intervals so that this reasoning can be checked independently. Run the Python examples from `100-foundations/cs-fundamentals/examples/`.
 
-**Главное: максимум 7 попыток для ЛЮБОГО числа от 1 до 100.**
+```python
+from binary_pattern_models import first_true_trace
 
-Почему 7? Потому что 2^7 = 128 > 100. Каждый вопрос делит варианты пополам:
-- После 1 вопроса: 50 вариантов
-- После 2 вопросов: 25 вариантов
-- После 3 вопросов: ~12 вариантов
-- После 7 вопросов: 1 вариант
-
-**Это и есть Binary Search — не конкретный алгоритм, а ПРИНЦИП: если можно отбросить половину вариантов — отбрасывай.**
-
----
-
-### Словарь (или телефонный справочник)
-
-Представь: нужно найти слово "Мангуст" в бумажном словаре на 1000 страниц.
-
-**Глупо:** листать с первой страницы. "А... Б... В..." — дойдёшь до М минут через 10.
-
-**Умно:** открыть примерно посередине.
-
-1. Открываешь страницу 500. Видишь "Корова". М идёт после К → ищем во второй половине.
-2. Открываешь страницу 750. Видишь "Папоротник". М идёт до П → ищем в [500, 750].
-3. Открываешь страницу 625. Видишь "Лампа". М идёт после Л → ищем в [625, 750].
-4. И так далее...
-
-**Почему это работает?** Потому что словарь **отсортирован по алфавиту**. Если бы слова шли вперемешку, этот трюк не работал бы.
-
-**Ключевой инсайт: Binary Search работает только когда данные УПОРЯДОЧЕНЫ.**
-
-Упорядоченность означает, что если ты знаешь значение в одной точке, ты можешь сделать вывод обо всех точках слева или справа от неё.
-
----
-
-### Почему это НАСТОЛЬКО быстро?
-
-Давай посчитаем конкретно:
-
-| Количество элементов | Линейный поиск (худший случай) | Binary Search (худший случай) |
-|---------------------|-------------------------------|------------------------------|
-| 100 | 100 проверок | 7 проверок |
-| 1,000 | 1,000 проверок | 10 проверок |
-| 1,000,000 | 1,000,000 проверок | 20 проверок |
-| 1,000,000,000 | 1,000,000,000 проверок | 30 проверок |
-
-**Миллиард элементов → 30 проверок.** Это не преувеличение, это математика.
-
-Формула: log₂(n) проверок. Логарифм — это "сколько раз нужно поделить n пополам, чтобы получить 1".
-
-```
-log₂(1,000,000,000) ≈ 30
+cut, steps = first_true_trace(8, lambda i: i >= 2)
+assert cut == 2
+assert [(s.low, s.high, s.middle) for s in steps] == [
+    (0, 8, 4), (0, 4, 2), (0, 2, 1)
+]
+assert first_true_trace(3, lambda _: False)[0] == 3
 ```
 
-**Это фундаментальная причина, почему программисты так любят Binary Search: он превращает невозможное в тривиальное.**
+An arbitrary Boolean sequence is not enough. For `[False, True, False, True]`, the same midpoint decisions return index 3, although the first true index is 1. The implementation cannot repair a missing monotonicity premise. Validating the entire predicate sequence would itself require a linear scan; a changing remote predicate also needs a stable version or snapshot before this proof applies.
 
----
+## Membership and duplicate ranges
 
-## Часть 2: Главная сложность Binary Search
+An any-match loop may use the closed interval `[low, high]`, beginning at `[0, n - 1]`. It examines `low == high`, returns immediately on equality, and excludes the already examined midpoint after an inequality. An empty array begins with `high = -1`, so the loop does not run. Duplicate targets may produce any matching index.
 
-### Почему 90% программистов пишут его неправильно?
+A boundary loop uses different state. The unresolved indices occupy `[low, high)`, while the possible cut lies in the closed range `[low, high]`. Its upper endpoint may equal `n`. Retaining a true midpoint with `high = middle` is essential because that midpoint may be the first acceptable position.
 
-В 1946 году был опубликован первый алгоритм Binary Search. Первая **корректная** реализация появилась только в 1962 — через 16 лет! А в стандартной библиотеке Java баг в binary search нашли в 2006 году — через 9 лет после её выпуска.
+| Desired result | Boundary predicate | Result contract |
+|---|---|---|
+| Lower bound | `a[i] >= target` | First position not smaller; may equal `n` |
+| Upper bound | `a[i] > target` | First position strictly larger; may equal `n` |
+| First occurrence | Lower bound, then guarded equality | Matching index or absence |
+| Last occurrence | Upper bound minus one, then guarded equality | Matching index or absence |
+| Number of equal keys | Upper bound minus lower bound | Nonnegative count |
+| Inclusive value interval `[x, y]` | Lower bound of `x`, upper bound of `y` | Half-open index range; assume `x ≤ y` |
 
-**Алгоритм прост концептуально, но дьявол в деталях:**
-- `<` или `<=` в условии цикла?
-- `mid + 1` или просто `mid`?
-- `hi = mid` или `hi = mid - 1`?
+For `[1, 2, 4, 4, 4, 4, 5, 6]` and target 4, the lower boundary is 2 and the upper boundary is 6. Four positions match. For target 3, both boundaries are 2, which is an insertion position rather than a match. Membership after a lower-bound call therefore needs `position < n and a[position] == target`.
 
-Одна ошибка в одном символе = бесконечный цикл или неправильный ответ.
+The choice of `<` versus `<=` follows the interval invariant, not the English name of the task. Membership can be implemented with a half-open lower bound plus equality; closed searches can also retain an explicit best boundary. A rule claiming that every exact search must use `<=` would reject correct implementations.
 
-### Корень проблемы: границы
+Library contracts also distinguish ordering from equality. Python’s `bisect_left` and `bisect_right` locate ordered boundaries; with `key=`, the search argument is already a key, while the key function is applied to stored records. `insort` instead takes a record to insert. Its list insertion remains linear even though locating the position is logarithmic. See the [official bisect contract](https://docs.python.org/3/library/bisect.html).
 
-Представь отрезок от 0 до 10. Ты ищешь какое-то значение внутри.
+```python
+from bisect import bisect_left
+from binary_pattern_models import Record, SortedRecords
 
-```
-[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
- ^                              ^
- lo                            hi
-```
-
-**Вопрос 1:** Включает ли `lo` сам элемент или "до" него?
-**Вопрос 2:** Включает ли `hi` сам элемент или "после" него?
-
-Есть два популярных подхода:
-
-**Подход A: Закрытый интервал [lo, hi]**
-- `lo = 0` означает "индекс 0 включён в поиск"
-- `hi = 10` означает "индекс 10 включён в поиск"
-- Условие цикла: `while (lo <= hi)` — потому что когда lo = hi, мы ещё не проверили этот элемент
-
-**Подход B: Полуоткрытый интервал [lo, hi)**
-- `lo = 0` означает "индекс 0 включён"
-- `hi = 11` означает "индекс 11 НЕ включён"
-- Условие цикла: `while (lo < hi)` — когда lo = hi, интервал пуст
-
-**Нет "правильного" подхода — есть КОНСИСТЕНТНОСТЬ.** Выбери один и следуй ему везде.
-
----
-
-## Часть 3: Ментальные модели для понимания
-
-### Модель 1: "Зелёные и красные" (самая интуитивная)
-
-Представь, что каждый элемент массива покрашен в цвет:
-- **Зелёный** — НЕ подходит (условие ложно)
-- **Красный** — подходит (условие истинно)
-
-```
-Массив:    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-Условие:   >= 6
-Цвета:     [З, З, З, З, З, К, К, К, К, К]
-                        ↑
-                   Граница (первый красный)
+rows = [Record(1, "first"), Record(4, "second"), Record(4, "third")]
+index = SortedRecords(rows)
+assert index.range_for(4) == (1, 3)
+assert index.between(2, 4) == (rows[1], rows[2])
+assert bisect_left(rows, 4, key=lambda row: row.key) == 1
+rows.clear()
+assert index.range_for(4) == (1, 3)  # immutable records, independent container
 ```
 
-**Binary Search ищет ГРАНИЦУ между зелёным и красным.**
+The index snapshots and validates its records once in linear time, then supports logarithmic boundary queries. Returning `k` records additionally costs `O(k)` for the slice. Two different records can share a key, so a key range does not establish object identity. The index owns its snapshot, but the simple array algorithms below require the caller to keep the array stable during a call.
 
-Правила просты:
-1. Левый указатель `lo` всегда указывает на зелёный элемент
-2. Правый указатель `hi` всегда указывает на красный элемент
-3. Когда они встретятся — мы нашли границу
+Kotlin’s standard `binarySearch` requires compatible sorted order and may return any duplicate match. An absent result encodes `-(insertionPoint + 1)`, so decode it before treating it as a position. A found duplicate is not guaranteed to be the lower bound. These details follow the [Kotlin API](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/binary-search.html), rather than a universal meaning of a negative integer.
 
-**Почему это работает?** Потому что массив **монотонный** по условию: сначала все зелёные, потом все красные. Не бывает "ЗКЗКЗК" вперемешку.
+## Searching an answer requires a feasibility proof
 
----
+Consider piles `[3, 6, 7, 11]`. In one hour a worker processes at most `rate` items from one pile and cannot use that hour’s leftover capacity on another pile. At rate `r > 0`, the required hours are the sum of `ceil(pile / r)`. Each term is nonincreasing as `r` increases, so `requiredHours(r) <= hours` is a false-to-true predicate.
 
-### Модель 2: "Пространство поиска" (для продвинутых задач)
+At rates 2, 3, 4 and 6, the required hours are respectively 15, 10, 8 and 6. With eight available hours, the minimum rate is 4. A rate as large as the maximum pile needs one hour per positive pile; if only three hours are available for four piles, no rate works. Returning the upper endpoint without checking existence would falsely report a solution.
 
-Binary Search можно применять не только к массивам, но к любому **пространству поиска**, где:
-1. Пространство упорядочено
-2. Можно проверить условие для любой точки
-3. Условие монотонно (переходит из "нет" в "да" или наоборот)
-
-**Пример: найти квадратный корень числа**
-
-Ищем √50. Пространство поиска: все числа от 0 до 50.
-
-```
-Проверяем 25: 25² = 625 > 50 → слишком много → ищем левее
-Проверяем 12: 12² = 144 > 50 → слишком много → ищем левее
-Проверяем 6:  6² = 36 < 50  → слишком мало  → ищем правее
-Проверяем 7:  7² = 49 < 50  → ещё немного мало
-Проверяем 8:  8² = 64 > 50  → уже много
-
-Ответ: √50 ≈ 7 (целая часть)
+```mermaid
+flowchart LR
+  A["Rate 3: 1 + 2 + 3 + 4 = 10 hours"] --> F["False for an 8-hour budget"]
+  B["Rate 4: 1 + 2 + 2 + 3 = 8 hours"] --> T["True; every higher rate is also feasible"]
+  F --> C["First feasible rate = 4"]
+  T --> C
+  D["Only 3 hours for 4 positive piles"] --> N["No feasible rate; return absence"]
 ```
 
-**Здесь нет массива вообще!** Есть только пространство чисел и условие "x² <= 50".
+The closed-domain `firstTrue(low, high)` checks the high endpoint before keeping it as a feasible candidate. The dual `lastTrue` expects a true prefix and checks the low endpoint. These functions return nullable results instead of manufacturing `low - 1`, which might itself overflow at the signed minimum. The caller still proves monotonicity.
 
----
+A last-true loop that retains `low = middle` needs an upward-rounded midpoint. With `[5, 6]`, a floor midpoint is 5; accepting it leaves the interval unchanged forever. A ceiling midpoint is 6, so either the low endpoint rises or the high endpoint falls. The corresponding first-true loop retains the high candidate and rounds downward.
 
-### Модель 3: "Инвариант" (для правильности кода)
-
-**Инвариант** — это условие, которое ВСЕГДА выполняется на протяжении всего алгоритма.
-
-Для Binary Search инвариант звучит так:
-
-> **"Ответ всегда находится в текущем диапазоне [lo, hi]"**
-
-Каждый раз, когда мы обновляем `lo` или `hi`, мы должны **сохранять инвариант**.
-
-```
-Если arr[mid] < target:
-    → target точно НЕ в [lo, mid]
-    → значит target в [mid+1, hi]
-    → lo = mid + 1 сохраняет инвариант ✓
-
-Если arr[mid] >= target:
-    → mid МОЖЕТ быть ответом (мы ищем первый >= target)
-    → target в [lo, mid]
-    → hi = mid сохраняет инвариант ✓
+```mermaid
+flowchart TB
+  A["Last true in [5, 6]; 5 accepted, 6 rejected"] --> B["Floor midpoint = 5"]
+  B --> C["low = 5; no progress"]
+  A --> D["Ceiling midpoint = 6"]
+  D --> E["Reject 6; high = 5; terminate"]
 ```
 
-**Почему это важно?** Потому что если инвариант нарушится хоть раз — алгоритм даст неправильный ответ.
+Arithmetic must support the proof. For nonnegative array indices, `low + (high - low) / 2` avoids overflowing the sum. Across arbitrary signed `Long` endpoints, even the difference may overflow. The implementation below uses a floor average from bit operations and adds the low-bit parity for its ceiling average. The `shr` operation supplies signed floor division by two in that identity; see [[bit-manipulation]] for word representations.
 
----
+Similarly, an `Int` expression `(pile + rate - 1)` may wrap before it is added to a `Long` accumulator. For a maximum `Int` pile and rate 2, that corrupts the ceiling calculation. Widen operands first, or use quotient plus a nonzero-remainder indicator. The checker also stops before adding hours beyond the budget. [Kotlin’s numeric documentation](https://kotlinlang.org/docs/numbers.html) explains overflow and conversion semantics.
 
-## Часть 4: Три типа задач Binary Search
-
-### Тип 1: Найти конкретный элемент
-
-**Задача:** В отсортированном массиве найти индекс элемента с значением 7.
-
-```
-Массив: [1, 3, 5, 7, 9, 11, 13]
-Индекс:  0  1  2  3  4   5   6
-```
-
-**Алгоритм (словами):**
-1. Смотрим на середину. mid = 3, arr[3] = 7. Это 7? Да! Нашли.
-2. Если бы было меньше 7 — искали бы в правой половине.
-3. Если бы было больше 7 — искали бы в левой половине.
-
-**Код (минимальный, с объяснением каждой строки):**
+Here is a complete Kotlin program preserving the membership, boundary and rate examples. Save it as `BinarySearchPatternLab.kt`; compile with `kotlinc BinarySearchPatternLab.kt -include-runtime -d binary-pattern.jar`, then run `java -jar binary-pattern.jar`.
 
 ```kotlin
-fun search(arr: IntArray, target: Int): Int {
-    var lo = 0              // Начало поиска — первый элемент
-    var hi = arr.lastIndex  // Конец поиска — последний элемент
+package binarypatterns
 
-    // lo <= hi: пока есть хотя бы один элемент для проверки
-    while (lo <= hi) {
-        // Безопасное вычисление середины (избегаем переполнения)
-        val mid = lo + (hi - lo) / 2
-
+// All arrays must stay stable during a call. Sortedness is a caller precondition.
+fun search(values: IntArray, target: Int): Int {
+    var low = 0
+    var high = values.lastIndex
+    while (low <= high) {
+        val middle = low + (high - low) / 2
         when {
-            arr[mid] == target -> return mid  // Нашли!
-            arr[mid] < target -> lo = mid + 1 // Ответ правее — сдвигаем левую границу
-            else -> hi = mid - 1              // Ответ левее — сдвигаем правую границу
+            values[middle] == target -> return middle
+            values[middle] < target -> low = middle + 1
+            else -> high = middle - 1
         }
     }
-
-    return -1  // Прошли весь массив — элемента нет
+    return -1
 }
-```
 
-**Почему `lo <= hi`, а не `lo < hi`?**
-
-Представь массив из одного элемента `[5]`, ищем 5.
-- lo = 0, hi = 0
-- Если условие `lo < hi`: 0 < 0 = false, цикл не выполнится, вернём -1
-- Если условие `lo <= hi`: 0 <= 0 = true, проверим элемент, найдём!
-
-**Почему `lo + (hi - lo) / 2`, а не `(lo + hi) / 2`?**
-
-Математически это одно и то же. Но если lo = 2 миллиарда и hi = 2 миллиарда:
-- `lo + hi` = 4 миллиарда > максимальное int (2.1 миллиарда) → переполнение!
-- `lo + (hi - lo) / 2` = 2 миллиарда + 0 = 2 миллиарда ✓
-
----
-
-### Тип 2: Найти границу (первый/последний элемент с условием)
-
-**Задача:** В массиве `[1, 2, 4, 4, 4, 4, 5, 6]` найти ПЕРВУЮ четвёрку.
-
-Это сложнее, чем просто "найти 4", потому что четвёрок несколько.
-
-**Подход "зелёный-красный":**
-
-```
-Массив:    [1, 2, 4, 4, 4, 4, 5, 6]
-Условие:   >= 4
-Цвета:     [З, З, К, К, К, К, К, К]
-                 ↑
-            Первый красный = индекс 2
-```
-
-**Алгоритм (словами):**
-1. Смотрим на середину. arr[3] = 4 >= 4? Да (красный).
-2. Раз mid красный — граница либо тут, либо левее. hi = mid.
-3. Смотрим на середину [0, 3]. arr[1] = 2 >= 4? Нет (зелёный).
-4. Раз mid зелёный — граница правее. lo = mid + 1.
-5. Продолжаем пока lo < hi...
-
-**Код:**
-
-```kotlin
-fun lowerBound(arr: IntArray, target: Int): Int {
-    var lo = 0
-    var hi = arr.size  // НЕ lastIndex! Потому что ответ может быть "после всех элементов"
-
-    while (lo < hi) {  // НЕ <=! Когда lo == hi, мы нашли границу
-        val mid = lo + (hi - lo) / 2
-
-        if (arr[mid] >= target) {
-            // mid может быть ответом — НЕ исключаем его
-            hi = mid
-        } else {
-            // mid точно НЕ ответ — исключаем
-            lo = mid + 1
-        }
+fun lowerBound(values: IntArray, target: Int): Int {
+    var low = 0
+    var high = values.size
+    while (low < high) {
+        val middle = low + (high - low) / 2
+        if (values[middle] >= target) high = middle else low = middle + 1
     }
-
-    return lo  // lo == hi = граница
+    return low
 }
-```
 
-**Почему тут `lo < hi`, а не `lo <= hi`?**
-
-Потому что мы ищем не конкретный элемент, а **границу**. Когда lo == hi — это и есть граница. Проверять элемент не нужно.
-
-**Почему `hi = mid`, а не `hi = mid - 1`?**
-
-Потому что mid может быть ответом! Если arr[mid] >= target, то mid — кандидат на "первый красный". Нельзя его исключать.
-
-**Почему `hi = arr.size`, а не `arr.lastIndex`?**
-
-Если ВСЕ элементы < target, то ответ = "после последнего элемента" = arr.size.
-
-```
-arr = [1, 2, 3], target = 10
-Все < 10, значит lowerBound = 3 (позиция для вставки)
-```
-
----
-
-### Тип 3: Binary Search на ответе
-
-Это самый мощный, но и самый неочевидный паттерн.
-
-**Задача:** Коко ест бананы. Есть кучки бананов [3, 6, 7, 11]. Охранник вернётся через 8 часов. Найди МИНИМАЛЬНУЮ скорость, чтобы съесть все бананы до возвращения охранника.
-
-Скорость k означает: за час Коко съедает k бананов из одной кучки. Если в кучке меньше k — съедает всю кучку за час.
-
-**Как думать об этой задаче:**
-
-Давай переформулируем вопрос:
-
-> "При скорости 1 успеет?"
-> "При скорости 2 успеет?"
-> ...
-> "При скорости 11 успеет?"
-
-Видишь паттерн? Ответы будут выглядеть так:
-
-```
-Скорость:  1   2   3   4   5   6   7   8   9  10  11
-Успеет?:   Н   Н   Н   Д   Д   Д   Д   Д   Д   Д   Д
-                   ↑
-              Первое "Да" — минимальная скорость
-```
-
-**Это та же задача поиска границы!** Только вместо массива — диапазон скоростей, а вместо сравнения — проверка "успеет ли".
-
-**Алгоритм:**
-1. Минимальная возможная скорость = 1
-2. Максимальная нужная скорость = max(кучки) = 11 (съесть самую большую за час)
-3. Binary Search по скоростям, ищем первую, при которой успеет
-
-**Код:**
-
-```kotlin
-fun minSpeed(piles: IntArray, hours: Int): Int {
-    var lo = 1                  // Минимальная скорость
-    var hi = piles.max()        // Максимальная нужная скорость
-
-    while (lo < hi) {
-        val mid = lo + (hi - lo) / 2
-
-        if (canFinish(piles, hours, mid)) {
-            // Успевает со скоростью mid — пробуем медленнее
-            hi = mid
-        } else {
-            // Не успевает — нужно быстрее
-            lo = mid + 1
-        }
+fun upperBound(values: IntArray, target: Int): Int {
+    var low = 0
+    var high = values.size
+    while (low < high) {
+        val middle = low + (high - low) / 2
+        if (values[middle] > target) high = middle else low = middle + 1
     }
-
-    return lo
+    return low
 }
 
-// Проверка: успеет ли съесть все кучки за hours часов со скоростью k?
-fun canFinish(piles: IntArray, hours: Int, k: Int): Boolean {
-    var totalHours = 0L  // Long чтобы избежать переполнения
+// These signed Long averages avoid both low + high and high - low overflow.
+fun midpointFloor(low: Long, high: Long): Long {
+    require(low <= high)
+    return (low and high) + ((low xor high) shr 1)
+}
+fun midpointCeil(low: Long, high: Long): Long =
+    midpointFloor(low, high) + ((low xor high) and 1L)
 
+fun firstTrue(low: Long, high: Long, works: (Long) -> Boolean): Long? {
+    require(low <= high)
+    if (!works(high)) return null
+    var left = low
+    var right = high
+    while (left < right) {
+        val middle = midpointFloor(left, right)
+        if (works(middle)) right = middle else left = middle + 1
+    }
+    return left
+}
+
+fun lastTrue(low: Long, high: Long, works: (Long) -> Boolean): Long? {
+    require(low <= high)
+    if (!works(low)) return null
+    var left = low
+    var right = high
+    while (left < right) {
+        val middle = midpointCeil(left, right)
+        if (works(middle)) left = middle else right = middle - 1
+    }
+    return left
+}
+
+fun canFinish(piles: IntArray, hours: Long, rate: Long): Boolean {
+    require(hours >= 0 && rate > 0 && piles.all { it > 0 })
+    var used = 0L
     for (pile in piles) {
-        // Сколько часов на эту кучку?
-        // Формула: ceil(pile / k) = (pile + k - 1) / k
-        totalHours += (pile + k - 1) / k
+        val value = pile.toLong()
+        val needed = value / rate + if (value % rate == 0L) 0L else 1L
+        if (needed > hours - used) return false
+        used += needed
     }
+    return true
+}
 
-    return totalHours <= hours
+fun minSpeed(piles: IntArray, hours: Long): Int? {
+    require(hours >= 0 && piles.all { it > 0 })
+    if (piles.isEmpty()) return 0
+    if (hours < piles.size.toLong()) return null
+    return firstTrue(1L, piles.max().toLong()) { canFinish(piles, hours, it) }!!.toInt()
+}
+
+fun integerSqrt(value: Long): Long {
+    require(value >= 0)
+    return lastTrue(0L, value) { it == 0L || it <= value / it }!!
+}
+
+fun main() {
+    check(search(intArrayOf(1, 3, 5, 7, 9, 11, 13), 7) == 3)
+    val repeated = intArrayOf(1, 2, 4, 4, 4, 4, 5, 6)
+    check(lowerBound(repeated, 4) == 2)
+    check(upperBound(repeated, 4) == 6)
+    check(minSpeed(intArrayOf(3, 6, 7, 11), 8L) == 4)
+    check(minSpeed(intArrayOf(Int.MAX_VALUE), 1L) == Int.MAX_VALUE)
+    check(minSpeed(intArrayOf(3, 6, 7, 11), 3L) == null)
+    check(minSpeed(intArrayOf(), 0L) == 0)
+    check(lastTrue(1L, 10L) { it <= 5L } == 5L)
+    check(integerSqrt(50L) == 7L)
+    println("9 binary-pattern Kotlin main assertions passed")
 }
 ```
 
-**Почему (pile + k - 1) / k?**
+For a numeric domain containing `R` integers, first/last feasibility search uses `O(log(R + 1))` predicate calls plus its endpoint check. The rate predicate scans `n` piles, including validation, giving `O(n log(M + 1))` work for maximum pile `M`, with constant auxiliary space. Mathematical operation counts assume fixed-width operands; Python’s arbitrarily large integers add bit-length costs.
 
-Это трюк для вычисления "округления вверх" без float:
-- pile = 7, k = 3
-- Обычное деление: 7 / 3 = 2 (округление вниз)
-- Нужно: ceil(7/3) = 3 (чтобы съесть 7 бананов со скоростью 3, нужно 3 часа)
-- Формула: (7 + 3 - 1) / 3 = 9 / 3 = 3 ✓
+The integer square-root example has a true-to-false predicate: find the largest nonnegative `x` with `x² ≤ value`. For 50, that answer is exactly 7 because `7² ≤ 50 < 8²`; it is a floor, not a real-valued approximation. `integerSqrt` avoids overflowing the square by testing `x ≤ value / x` for positive `x`, with a separate zero case.
 
----
+The hours value represents a budget, not elapsed CPU time. Higher rate is guaranteed to help this processing model, but a real service may slow down under added concurrency. A noisy production measurement is not a monotone mathematical oracle simply because the parameter is called “capacity.”
 
-## Часть 5: Типичные ошибки и почему они возникают
+### Ordered shipping and a returned plan
 
-### Ошибка 1: Бесконечный цикл при поиске максимума
+A related problem packs positive weights in their original order into at most `days` contiguous nonempty groups. For a fixed capacity, greedily extend each group until the next item no longer fits. This uses the fewest groups: the first greedy group ends no earlier than any feasible first group, and induction applies to the remaining suffix. Larger capacities preserve feasibility.
 
-**Задача:** Найти МАКСИМАЛЬНУЮ скорость, при которой что-то работает.
+The search range is from the maximum item to the sum of all items. For `[3, 2, 2, 4, 1, 4]`, capacity 5 needs four groups, whereas capacity 6 permits sums `[5, 6, 5]` in three groups. The implementation returns original positions, so both the capacity and the actual partition can be certified. A numeric answer alone would conceal an invalid reordering.
 
-```
-Скорость:  1   2   3   4   5   6   7   8   9  10
-Работает?: Д   Д   Д   Д   Д   Н   Н   Н   Н   Н
-                       ↑
-                  Последнее "Да"
-```
+```python
+from binary_pattern_models import Shipping, shipping_plan, pair_sum
+from searching_models import rotated_any, weak_peak
 
-**Ловушка:** Код по аналогии с минимумом:
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО — приводит к бесконечному циклу!
-while (lo < hi) {
-    val mid = lo + (hi - lo) / 2  // Округление вниз
-
-    if (works(mid)) {
-        lo = mid  // mid работает — пробуем больше
-    } else {
-        hi = mid - 1
-    }
-}
+assert shipping_plan([3, 2, 2, 4, 1, 4], 3) == Shipping(
+    6, ((0, 1), (2, 3), (4, 5))
+)
+assert shipping_plan([1], 0) is None
+assert pair_sum([2, 2], 4) == (0, 1)
+rotated = [1, 1, 1, 0, 1]
+assert rotated[rotated_any(rotated, 0, allow_duplicates=True)] == 0
+assert weak_peak([1, 4, 2, 3, 1]) == 3
+assert weak_peak([2, 2]) == 0
 ```
 
-**Почему бесконечный цикл?**
+For exactly `k` groups with `1 ≤ k ≤ n`, positive weights let you split existing groups without increasing the maximum load, so the same optimum applies. The objective is to minimize the maximum group sum, not maximize it. Negative weights invalidate this greedy proof: `[4, -3]` fits together at capacity 1, even though the first item alone exceeds that capacity. General signed partitioning needs a different decision procedure.
 
-Пусть lo = 5, hi = 6.
-- mid = 5 + (6-5)/2 = 5 + 0 = 5 (округление вниз!)
-- Если works(5) = true → lo = mid = 5
-- Следующая итерация: lo = 5, hi = 6 → то же самое → БЕСКОНЕЧНО
+Empty work has capacity 0 and no groups in this API. Nonempty work with zero days is infeasible. Validate these contracts before choosing numeric bounds; neither an empty maximum nor an unchecked upper endpoint supplies an answer automatically.
 
-**Решение:** Округлять mid ВВЕРХ при поиске максимума:
+## Rotations and peaks use different exclusion arguments
 
-```kotlin
-// ✓ ПРАВИЛЬНО
-while (lo < hi) {
-    val mid = lo + (hi - lo + 1) / 2  // +1 для округления вверх
+A rotation of a strictly increasing array has one sorted side at each midpoint. If the left side is sorted, test whether the target lies between its endpoint and the midpoint; otherwise search the other side. The proof follows the single rotation break rather than applying `a[i] >= target` to the entire rotated sequence. With distinct values, each iteration discards roughly half the candidates.
 
-    if (works(mid)) {
-        lo = mid
-    } else {
-        hi = mid - 1
-    }
-}
+Duplicates can hide the break. In `[1, 1, 1, 0, 1]`, equal left, middle and right values do not identify the sorted side containing 0. After testing the midpoint for equality, the duplicate-aware search can discard equal endpoints, preserving membership but sometimes removing only two positions. Its worst case is linear: an all-equal observation cannot exclude a different value at an unexamined position in an arbitrary allowed rotation.
+
+A peak search has another invariant. For a nonempty array, define a weak peak as an element no smaller than either existing neighbor. If `a[m] < a[m + 1]`, the interval to the right contains a weak peak: follow increasing values until they stop or reach the endpoint. Otherwise, an analogous peak remains on the left, including `m`. Maintain these interval-boundary guarantees while halving the index range.
+
+```mermaid
+flowchart LR
+  A["Values: 1, 4, 2, 3, 1"] --> M["Middle index 2: value 2 is below next value 3"]
+  M --> R["Keep indices 3 through 4"]
+  R --> P["Return index 3: local peak value 3"]
+  A --> G["Global maximum value 4 at index 1 may be discarded"]
 ```
 
-Теперь при lo = 5, hi = 6:
-- mid = 5 + (6-5+1)/2 = 5 + 1 = 6
-- Если works(6) = false → hi = 5
-- Следующая итерация: lo = 5, hi = 5 → выход из цикла ✓
+The slope predicate need not be globally monotone. In `[1, 4, 2, 3, 1]`, upward and downward slopes alternate, and the algorithm returns the local peak 3 rather than the global maximum 4. This is an existence-preserving halving argument. Calling every halving algorithm a search on one monotone Boolean sequence obscures its proof.
 
----
+For strict peaks, additionally require unequal adjacent elements; then the returned weak peak is strict. A plateau such as `[2, 2]` has weak peaks but no strict one. Endpoint comparisons use only existing neighbors, equivalently conceptual outside values below all elements. The empty case returns absence before any neighboring access.
 
-### Ошибка 2: Off-by-one при выборе границ
+## Choosing a recipe and accounting for the whole operation
 
-**Задача:** Найти первый элемент >= target в массиве.
+First state the ordered domain and the exact answer: any match, a cut, the smallest feasible integer, or one local witness. Then write the exclusion argument, the absence convention and a decreasing interval measure. Finally check whether arithmetic, data access and mutations preserve those assumptions. This order lets you reconstruct an update instead of memorizing punctuation.
 
-```kotlin
-// ❌ НЕПРАВИЛЬНО
-var hi = arr.lastIndex  // Что если target > всех элементов?
+Binary search makes logarithmically many comparisons on a random-access array. Walking to midpoints in a linked structure can take linear total navigation; querying a remote store adds request and snapshot costs. Building or validating sorted data costs work before the first query, and inserting into a Python list shifts elements after the query. A database index has page and ordering semantics beyond this in-memory loop.
 
-// ✓ ПРАВИЛЬНО
-var hi = arr.size  // Позволяет вернуть "после последнего"
-```
+For one pair-sum query on sorted data, [[two-pointers-pattern]] can make one linear pass. Fixing each first position and binary-searching its complement instead costs `O(n log n)`; `pair_sum` above starts its second search at `i + 1` so one position cannot be reused. Repeated independent lookups may favor boundaries, while a hash table trades ordered ranges for expected exact lookup. The workload determines which operation matters.
 
-**Пример:**
-- arr = [1, 2, 3], target = 10
-- Ответ должен быть 3 (индекс для вставки)
-- С `hi = arr.lastIndex = 2` максимальный ответ = 2 (неправильно)
-- С `hi = arr.size = 3` ответ = 3 (правильно)
+[[divide-and-conquer]] processes one surviving subproblem here; merge sort processes both halves, producing a different recurrence. [[meet-in-the-middle]] uses sorted boundaries to join compatible partial sums, but the exponential state generation remains part of its cost. These connections explain why a logarithmic inner search does not make the entire surrounding algorithm logarithmic.
 
----
+Integer and real domains also need different termination contracts. An integer interval has an exact final cut. A real-valued bisection usually maintains a bracket and stops after an error tolerance or iteration budget; floating-point midpoint rounding can cease to move an endpoint. Reject nonfinite inputs where the ordering proof requires finite values, and distinguish a numerical approximation from an exact integer boundary.
 
-### Ошибка 3: Путаница `<` vs `<=` в условии цикла
+Joshua Bloch’s [June 2, 2006 account](https://research.google/blog/extra-extra-read-all-about-it-nearly-all-binary-searches-and-mergesorts-are-broken/) documents a JDK midpoint-overflow bug and its survival for roughly nine years. It supports a concrete arithmetic lesson, not a universal percentage of programmers who fail or a claim that all earlier binary searches were incorrect. His discussion connects the issue to Jon Bentley’s *Programming Pearls*.
 
-**Правило:**
-- `while (lo <= hi)` — когда ищем **конкретный элемент** и проверяем каждый
-- `while (lo < hi)` — когда ищем **границу** и lo == hi означает "нашли"
+For further study, use the authored [USACO binary-search lesson](https://usaco.guide/silver/binary-search) for feasibility variants and [Tyler Hou’s explanation](https://tylerhou.com/posts/binary-search-with-confidence/) for boundary reasoning. [Topcoder’s tutorial](https://www.topcoder.com/thrive/articles/Binary%20Search) supplies another progression through predicates. Donald Knuth’s [author catalogue](https://www-cs-faculty.stanford.edu/~knuth/taocp.html) leads to *The Art of Computer Programming*, Volume 3, *Sorting and Searching*, for deeper study.
 
-**Почему путают?** Потому что обе версии могут работать для простых случаев. Баги появляются на граничных примерах.
+Practice in increasing order: [704: Binary Search](https://leetcode.com/problems/binary-search/), [34: First and Last Position](https://leetcode.com/problems/find-first-and-last-position-of-element-in-sorted-array/), then [875: Koko Eating Bananas](https://leetcode.com/problems/koko-eating-bananas/). Return to [[patterns-overview|the pattern map]] after writing the invariants yourself.
 
----
+> [!question]- Explain the update before running the code
+> With `[5, 6]` as a last-true interval, why must the midpoint round up? It makes the retained-low update increase the lower endpoint; otherwise accepting 5 repeats the same state. For a lower bound on `[1, 3]` with target 2, why is the result not membership? Position 1 is the first not-smaller value, but the value there is 3.
 
-### Ошибка 4: Забыли проверить результат
+Try returning the entire duplicate range, a shipping partition and a strict peak on a plateau. The first needs two boundaries; the second needs a feasibility witness and an objective; the third has no answer. Explaining those differences is stronger evidence of understanding than reproducing one loop from memory.
 
-```kotlin
-// ❌ Что если ответ не существует?
-fun findTarget(arr: IntArray, target: Int): Int {
-    var lo = 0
-    var hi = arr.size
-
-    while (lo < hi) {
-        val mid = lo + (hi - lo) / 2
-        if (arr[mid] >= target) hi = mid
-        else lo = mid + 1
-    }
-
-    return lo  // А вдруг arr[lo] != target?
-}
-
-// ✓ ПРАВИЛЬНО — проверяем результат
-fun findTarget(arr: IntArray, target: Int): Int {
-    // ... binary search ...
-
-    // Проверяем, что нашли именно target
-    return if (lo < arr.size && arr[lo] == target) lo else -1
-}
-```
-
----
-
-## Часть 6: Паттерны задач
-
-### Паттерн "Rotated Array"
-
-Массив был отсортирован, потом "повёрнут" (начало перенесли в конец).
-
-```
-Исходный:  [0, 1, 2, 3, 4, 5, 6, 7]
-Повёрнут:  [4, 5, 6, 7, 0, 1, 2, 3]
-                    ↑
-               Точка разрыва
-```
-
-**Ключевой инсайт:** Одна из двух половин ВСЕГДА отсортирована.
-
-```
-[4, 5, 6, 7, 0, 1, 2, 3]
-      ^mid
-arr[lo]=4 <= arr[mid]=6 → левая часть [4,5,6,7] отсортирована
-
-[4, 5, 6, 7, 0, 1, 2, 3]
-               ^mid
-arr[lo]=4 > arr[mid]=1 → правая часть [0,1,2,3] отсортирована
-```
-
-**Алгоритм поиска:**
-1. Определи, какая половина отсортирована
-2. Проверь, попадает ли target в отсортированную часть
-3. Если да — ищи там, если нет — ищи в другой половине
-
----
-
-### Паттерн "Peak Element"
-
-Найти локальный максимум в массиве.
-
-```
-[1, 3, 5, 7, 6, 4, 2]
-          ↑
-         пик
-```
-
-**Ключевой инсайт:** Если arr[mid] < arr[mid+1], то пик СПРАВА. Если arr[mid] > arr[mid+1], то пик СЛЕВА (или это он).
-
-Почему? Потому что мы "поднимаемся" в сторону большего соседа, и рано или поздно упрёмся в пик.
-
----
-
-## Часть 7: Как подступиться к новой задаче
-
-### Чек-лист для Binary Search
-
-1. **Есть ли монотонность?** Можно ли разделить все варианты на "подходят" и "не подходят" так, чтобы все "подходящие" шли подряд?
-
-2. **Что является пространством поиска?** Индексы массива? Значения ответа? Дни? Скорости?
-
-3. **Какой тип задачи?**
-   - Найти конкретное значение → стандартный BS
-   - Найти первый/последний с условием → граница
-   - Минимизировать/максимизировать → BS на ответе
-
-4. **Какие границы?**
-   - Минимальное возможное значение?
-   - Максимальное возможное значение?
-
-5. **Как проверить условие?** Можно ли за приемлемое время (обычно O(n) или лучше) проверить, работает ли конкретное значение?
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Binary Search только для отсортированных массивов" | BS работает везде, где есть **монотонность**. Rotated arrays, peak finding, BS на ответе — массив может быть неотсортирован. Главное — возможность отбросить половину |
-| "Один шаблон для всех задач" | Существуют минимум 3 разных шаблона: для поиска элемента (lo <= hi), для минимизации (lo < hi, hi = mid), для максимизации (lo < hi, mid с округлением вверх, lo = mid). Путаница между ними = баги |
-| "Binary Search — простой алгоритм" | Концептуально прост, но деталях коварен. Даже опытные программисты ошибаются. Первая корректная реализация появилась через 16 лет после изобретения алгоритма |
-| "`<` vs `<=` — неважно, обе работают" | Критически важно! `<=` для поиска элемента (проверяем каждый), `<` для границы (останавливаемся когда lo == hi). Перепутать = бесконечный цикл или пропуск ответа |
-| "mid + 1 vs mid — косметика" | Если ищем первый (минимизация) — hi = mid, если последний (максимизация) — lo = mid. Ошибка ±1 = пропуск ответа или бесконечный цикл |
-| "Integer overflow — теоретическая проблема" | В Java/Kotlin/C++ при больших массивах (lo + hi) может переполниться. Всегда используй `lo + (hi - lo) / 2` |
-| "Если нашёл элемент — задача решена" | Часто нужен ПЕРВЫЙ или ПОСЛЕДНИЙ среди равных. "Найти любой" ≠ "найти первый". Нужны разные алгоритмы |
-| "BS на ответе — это отдельный алгоритм" | Это тот же Binary Search, только пространство поиска — не массив, а диапазон возможных ответов. Принцип "отбрось половину" тот же |
-
----
-
-## CS-фундамент
-
-| Концепция | Как применяется в Binary Search |
-|-----------|--------------------------------|
-| **O(log n) сложность** | Каждая итерация делит пространство пополам: n → n/2 → n/4 → ... → 1. Количество шагов = log₂(n). Для миллиарда элементов — всего 30 шагов |
-| **Монотонность** | Binary Search требует монотонный предикат: если условие верно для x, то верно для всех x' > x (или наоборот). Это позволяет отбрасывать половину |
-| **Инвариант цикла** | Условие "ответ в [lo, hi]" должно выполняться на КАЖДОЙ итерации. Нарушение инварианта = неправильный результат |
-| **Divide and Conquer** | Binary Search — частный случай: делим задачу пополам, решаем только одну половину, объединение тривиально |
-| **Lower/Upper Bound** | Фундаментальные операции: lower_bound = первый >= x, upper_bound = первый > x. Позволяют находить диапазоны: все элементы от x до y = [lower(x), upper(y)) |
-| **Search Space** | Абстракция: любое упорядоченное множество, по которому можно итерировать. Массив — частный случай. Можно искать по вещественным числам, датам, строкам |
-
----
-
-## Куда дальше
-
-→ **Потренироваться:** Начни с [704. Binary Search](https://leetcode.com/problems/binary-search/) (Easy), затем [34. Find First and Last Position](https://leetcode.com/problems/find-first-and-last-position-of-element-in-sorted-array/) (Medium), затем [875. Koko Eating Bananas](https://leetcode.com/problems/koko-eating-bananas/) (Medium)
-
-→ **Связанный паттерн:** [[two-pointers-pattern]] — тоже сужает пространство поиска, но с двух сторон одновременно
-
-→ **Углублённое изучение:** [TopCoder Tutorial](https://www.topcoder.com/thrive/articles/Binary%20Search) — лучший материал по предикатам и монотонности
-
-→ **Вернуться к:** [[patterns-overview|Обзор паттернов]]
-
----
-
-## Связь с другими темами
-
-**[[two-pointers-pattern]]** --- two pointers и binary search разделяют общую идею сужения пространства поиска, но применяют её по-разному. Binary search делит пространство пополам на каждом шаге (O(log n)), а two pointers сдвигает границы с двух сторон (O(n)). В некоторых задачах подходы взаимозаменяемы: поиск пары с заданной суммой в отсортированном массиве решается и через two pointers O(n), и через фиксацию одного элемента + binary search O(n log n). Выбор зависит от контекста: two pointers проще, binary search универсальнее для вложенных поисков.
-
-**[[divide-and-conquer]]** --- binary search является частным случаем divide-and-conquer, где задача делится на две половины, но решается только одна. В классическом divide-and-conquer (merge sort, quick sort) обе половины обрабатываются рекурсивно, что даёт O(n log n). В binary search обработка одной половины даёт O(log n). Обобщение этой идеи --- "binary search on answer", где пространство поиска не массив, а диапазон возможных ответов, а check-функция за O(n) проверяет допустимость значения.
-
----
-
-## Источники
-
-### Теоретические основы
-
-| Источник | Вклад |
-|----------|-------|
-| Knuth (1998). *The Art of Computer Programming, Vol. 3: Sorting and Searching* | Формальный анализ бинарного поиска, доказательство корректности инвариантов |
-| Cormen et al. (2009). *Introduction to Algorithms (CLRS)* — глава 2, 12 | Анализ O(log n), бинарный поиск в контексте деревьев поиска и сортировки |
-
-### Практические руководства
-
-| Источник | Вклад |
-|----------|-------|
-| [TopCoder Binary Search Tutorial](https://www.topcoder.com/thrive/articles/Binary%20Search) | Предикаты, монотонность, обобщённый подход |
-| [Towards Data Science: Teaching Binary Search](https://towardsdatascience.com/teaching-binary-search-to-someone-who-has-no-technical-knowledge-bc21849e4af/) | Педагогический подход без жаргона |
-| [Tyler Hou: Binary Search with Confidence](https://tylerhou.com/posts/binary-search-with-confidence/) | Цветовая ментальная модель, инварианты |
-| [youcademy.org](https://youcademy.org/binary-search-algorithm/) | Аналогии словаря и игры в угадайку |
-| [Calhoun.io](https://www.calhoun.io/lets-learn-algorithms-an-intro-to-binary-search/) | Прогрессивное построение интуиции |
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Binary Search применим не только к отсортированным массивам, а к любой монотонной функции?
-> Binary Search работает когда есть монотонный предикат: f(x) = false для x < threshold, f(x) = true для x >= threshold. Отсортированный массив — частный случай. Другие примеры: поиск минимальной скорости (Koko Eating Bananas), минимальной capacity (Ship Packages), корня числа.
-
-> [!question]- Как избежать бесконечного цикла в Binary Search и какой шаблон самый безопасный?
-> Безопасный шаблон: while left < right, mid = left + (right - left) / 2. Для lower bound: if condition -> right = mid, else left = mid + 1. Для upper bound: mid = left + (right - left + 1) / 2, if condition -> left = mid, else right = mid - 1. Ключ: mid всегда смещается к одной стороне, предотвращая зацикливание.
-
-> [!question]- Задача: найти пиковый элемент в массиве (peak element). Почему Binary Search работает на несортированном массиве?
-> Peak: nums[i] > nums[i-1] и nums[i] > nums[i+1]. Binary Search работает потому что есть gradient property: если nums[mid] < nums[mid+1], пик справа; иначе — пик слева (или mid сам пик). Гарантия: nums[-1] = nums[n] = -inf, поэтому пик всегда существует. O(log n).
-
-## Ключевые карточки
-
-Что такое Binary Search на ответе?
-?
-Вместо поиска в массиве — поиск значения ответа. Если можно проверить 'возможен ли ответ X?' за O(n) и ответ монотонен (если X возможен, то X+1 тоже), используем BS по X. Пример: минимальная скорость, максимальная сумма подмассива при разбиении на K частей.
-
-Чем lower_bound отличается от upper_bound?
-?
-lower_bound: первый элемент >= target. upper_bound: первый элемент > target. Количество элементов == target: upper_bound - lower_bound. В C++: std::lower_bound, std::upper_bound. В Python: bisect_left, bisect_right.
-
-Как Binary Search работает на rotated sorted array?
-?
-Массив [4,5,6,7,0,1,2]. На каждом шаге одна половина отсортирована. Определяем какая: if nums[left] <= nums[mid] — левая отсортирована. Проверяем, target в отсортированной половине или нет. O(log n).
-
-Когда Binary Search лучше Two Pointers?
-?
-BS: O(log n) для одного поиска, требует сортировку/монотонность. Two Pointers: O(n) для одного прохода. BS лучше: множественные запросы к статичным данным, поиск на ответе, задачи с monotonic predicate. TP лучше: один проход по данным, пары с условием.
-
-Как избежать integer overflow в mid = (left + right) / 2?
-?
-Вместо mid = (left + right) / 2 используй mid = left + (right - left) / 2. Это эквивалентно математически, но left + right может overflow для больших значений. В Python overflow нет (arbitrary precision), но в Java/C++ — критично.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[patterns/dfs-bfs-patterns]] | DFS/BFS — обход графов и деревьев |
-| Углубиться | [[algorithms/searching-algorithms]] | Теория поиска подробно |
-| Смежная тема | [[patterns/two-pointers-pattern]] | Two Pointers на отсортированных данных |
-| Обзор | [[patterns/patterns-overview]] | Вернуться к карте паттернов |
-
-
----
-
-*Проверено: 2026-01-06*
+The executable lab is [[../examples/binary_pattern_models.py|the boundary and certificate model]] with the complete Kotlin source in the adjacent examples directory. Run `python3 check_binary_patterns.py` there for the model, chapter snippets and local Kotlin checks. The shared searching implementations remain in [[../examples/searching_models.py|the searching foundations lab]].

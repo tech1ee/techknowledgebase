@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: concept
 status: published
-difficulty: beginner
 teaches:
   - Shannon-Weaver model
   - Transactional model
@@ -21,7 +20,6 @@ related:
 reading_time: 18
 difficulty: 4
 ---
-
 # Модели коммуникации
 
 > **TL;DR:** Коммуникация — не передача информации, а совместное создание смысла. Линейные модели (Shannon-Weaver) объясняют что может пойти не так. Транзакционные модели (Barnlund) показывают как коммуникация работает на самом деле. Понимание моделей = диагностика проблем коммуникации.

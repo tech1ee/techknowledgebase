@@ -1,7 +1,7 @@
 ---
-title: "Алгоритмы кратчайших путей"
+title: Shortest Path Algorithms
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 tags:
@@ -18,1212 +18,260 @@ prerequisites:
   - "[[graphs]]"
   - "[[graph-algorithms]]"
   - "[[heaps-priority-queues]]"
-
+aliases:
+  - Алгоритмы кратчайших путей
 reading_time: 40
 difficulty: 6
 ---
 
 # Shortest Path Algorithms
 
-## Теоретические основы
+A shortest-path query asks for a route with minimum total edge weight. Its answer may be a finite cost, an unreachable destination, or a reachable destination whose cost can be decreased without limit. Those outcomes need distinct meanings before an implementation can safely add numbers or reconstruct a path.
 
-> **Задача кратчайших путей** — нахождение пути минимального суммарного веса между вершинами взвешенного графа. Одна из фундаментальных задач теории графов и комбинаторной оптимизации.
+Read [[graphs]], [[graph-algorithms]] and [[heaps-priority-queues]] first. They establish representations, exact nonnegative Dijkstra routes and 0–1 BFS. This chapter develops negative weights, bounded-edge walks, weighted DAGs, all-pairs dynamic programming and Johnson reweighting. Complete new implementations appear in [Python](../examples/shortest_models.py) and [Kotlin](../examples/ShortestAlgorithms.kt); the earlier [exact route implementations](../examples/graph_algorithm_models.py) retain path and parallel-edge identity.
 
-### Хронология алгоритмов
+## Define the answer domain
 
-| Год | Автор | Алгоритм | Сложность | Область применения |
-|-----|-------|----------|-----------|-------------------|
-| **1956** | Форд | Ford's algorithm (прототип Bellman-Ford) | O(V * E) | Отрицательные веса |
-| **1958** | Беллман | Bellman-Ford | O(V * E) | Отрицательные веса + обнаружение отрицательных циклов |
-| **1959** | Дейкстра | Dijkstra's algorithm | O(V^2) / O(E log V) | Один источник, неотрицательные веса |
-| **1962** | Флойд, Уоршолл | Floyd-Warshall | O(V^3) | Все пары вершин |
-| **1977** | Джонсон | Johnson's algorithm | O(V^2 log V + VE) | Все пары, разреженные графы с отрицательными весами |
+For a walk `P` from `s` to `t`, its cost is the sum of the weights of its edges. Walks may revisit vertices or edges. When a finite optimum exists, nonnegative-cost cycles can be removed without worsening it, so an optimum can be chosen as a simple path with at most `V - 1` edges.
 
-### Принцип оптимальности подструктуры
+A negative cycle changes that argument. If the source can reach the cycle and the cycle can reach the target, repeated traversal drives the cost downward without bound. This is a statement about minimum-cost walks. Requiring a simple path even in the presence of negative cycles defines a different problem; ordinary Bellman–Ford does not solve that alternative optimization task.
 
-> **Лемма Беллмана (1958):** подпуть кратчайшего пути является кратчайшим путём. Это свойство оптимальной подструктуры обосновывает корректность всех алгоритмов кратчайших путей: Dijkstra (жадный), Bellman-Ford (релаксация рёбер), Floyd-Warshall (динамическое программирование).
+| Result | Meaning | Companion representation |
+| --- | --- | --- |
+| Finite | An optimum exists and its exact cost is known | Python `finite(value)`; Kotlin `Finite(BigInteger)` |
+| Unreachable | No permitted walk reaches the target | `UNREACHABLE` / `Unreachable` |
+| Unbounded | Arbitrarily cheap source-to-target walks exist | `UNBOUNDED` / `Unbounded` |
 
-### Классификация задач
+A source-to-itself distance is normally zero, but becomes unbounded if a reachable negative cycle can return to the source. A negative cycle elsewhere does not automatically affect that query. An undirected negative edge permits repeated travel out and back. That closed walk has negative cost, so direction and revisiting rules change which optimization problem is being solved.
 
-| Задача | Алгоритм | Ограничения |
-|--------|----------|-------------|
-| Single-source, неотрицательные веса | Dijkstra | w(e) >= 0 |
-| Single-source, произвольные веса | Bellman-Ford | Обнаруживает отрицательные циклы |
-| All-pairs | Floyd-Warshall | O(V^3), плотные графы |
-| All-pairs, разреженные | Johnson's | Перевзвешивание через Bellman-Ford |
-| Веса 0/1 | 0-1 BFS | O(V + E), deque вместо heap |
+The optimal-substructure argument is equally precise. A subpath of a finite shortest route must be optimal between its endpoints, or replacing it by a cheaper route would improve the whole walk. Finite distances also satisfy the triangle inequality for composable finite routes. Directed distances can be asymmetric, and arbitrary signed weights do not define an ordinary metric.
 
-### Связи
+## Relaxation updates a justified candidate
 
-- [[graph-algorithms]] — BFS/DFS как невзвешенные кратчайшие пути
-- [[greedy-algorithms]] — Dijkstra как жадный алгоритм
-- [[dynamic-programming]] — Floyd-Warshall как DP на графах
+Relaxing an edge `u→v` considers `distance[u] + weight(u,v)` as a candidate for `distance[v]`. Perform that addition only when `u` is reachable. Absence is not a number. For example, if a disconnected vertex is represented by `INF`, an outgoing edge of weight `-10` produces `INF - 10`; a numeric comparison can then claim an improvement for a route that was never discovered. A legitimate reachable sum can also overflow after an unreachable-sentinel check.
 
----
+The companions use absence internally for unreachable states and exact integers for reachable arithmetic. Python integers grow, and Kotlin uses `BigInteger`. Public result types distinguish unboundedness from absence. Choosing `Long.MAX_VALUE / 2` is safe only after proving bounds on every intermediate operation; division by two is not a general overflow remedy. Floating-point implementations additionally need finite-value, NaN, rounding and comparison policies.
 
-## TL;DR
+## Reuse the nonnegative frontier when its assumptions hold
 
-Shortest path — поиск пути минимального веса между вершинами. **Dijkstra** — O(E log V), только positive weights. **Bellman-Ford** — O(VE), negative weights + cycle detection. **Floyd-Warshall** — O(V³), all-pairs. **0-1 BFS** — O(V+E) для весов 0/1. Выбор зависит от: single/all-pairs, negative weights, sparse/dense.
+Dijkstra’s algorithm settles a distance at a fresh minimum extraction under nonnegative weights, including zero. It does not settle a vertex at first discovery. A source with edges of costs `2` and `1` first extracts itself, then the distance-one vertex, followed by distance-two entries. A teaching trace that extracts distance nine while distance eight remains pending violates the algorithm’s own priority invariant.
 
----
+A lazy heap can contain obsolete entries, so compare an extracted value with the current best distance before expanding it or stopping at a target. The reviewed companions preserve exact route costs and edge IDs. Exact sums prevent fixed-width overflow, while edge IDs distinguish parallel alternatives that share the same endpoints. An indexed decrease-key heap has different space and operation bounds from the lazy implementation.
 
-## Часть 1: Интуиция без кода
+For weights restricted to zero and one, a deque can preserve the required priority order: cost-zero improvements enter at the front and cost-one improvements at the back. Distances can improve after discovery, so this remains a relaxation algorithm. A generic FIFO label-correcting algorithm can also converge on such inputs, but it does not inherit the deque ordering proof or linear bound merely by changing a container. The [authored 0–1 BFS derivation](https://cp-algorithms.com/graph/01_bfs.html) explains the special structure; the prerequisite chapter contains executable implementations.
 
-### Аналогия 1: Dijkstra — "жадный турист"
+A directed acyclic graph permits negative edges without repeated global relaxation. Process vertices in topological order; all predecessors of a vertex have already had their opportunity to improve it. Each edge is then relaxed once. [Princeton’s weighted-DAG implementation](https://algs4.cs.princeton.edu/44sp/AcyclicSP.java.html) states this positive/zero/negative-weight contract. The companion rejects cyclic or undirected input rather than silently applying a topological assumption.
 
-Представь, что ты турист в незнакомом городе. Хочешь дойти от отеля до музея **быстрее всего**.
+```python
+from graph_models import Graph
+from shortest_models import dag_distances, finite, UNREACHABLE
 
-```
-Отель
-  │
-  │ 5 мин      Кафе ─── 2 мин ─── Парк
-  │           /                     │
-  └─── Площадь ─── 3 мин ─── Музей ─┘
-        │                      │
-        └───── 10 мин ────────┘
+g = Graph(4, [(0, 1, -5), (1, 2, 2), (0, 2, 8)], directed=True)
+assert dag_distances(g, 0) == (finite(0), finite(-5), finite(-3), UNREACHABLE)
+assert g.topological() is not None
 ```
 
-**Стратегия Dijkstra:** Исследуй ближайшие места сначала.
+## Bellman–Ford: repeated relaxation and cycle influence
 
-```
-Шаг 0: Отель (dist=0) — начинаем здесь
-Шаг 1: Площадь (dist=5) — ближайшая от отеля
-Шаг 2: Кафе (dist=7) — через площадь: 5+2=7
-Шаг 3: Парк (dist=9) — через кафе: 7+2=9
-Шаг 4: Музей (dist=8) — через площадь: 5+3=8 ✓
+Initialize the source to zero and all other vertices to unreachable. Scan every directed incidence and relax only from reachable origins. Repeat for at most `V - 1` full scans, stopping early if a scan makes no change.
 
-Кратчайший путь: Отель → Площадь → Музей (8 мин)
-```
+After scan `k`, all shortest routes requiring at most `k` edges have had enough opportunities to propagate. In-place updates may propagate farther within one scan, depending on edge order. Thus “after exactly `k` scans the labels equal the optimum using at most `k` edges” is too strong for the usual in-place algorithm.
 
-**Почему это работает?** Когда мы достигаем места с минимальным расстоянием — это ФИНАЛЬНЫЙ ответ. Никакой более длинный путь не сможет стать короче!
+If a destination has a finite optimum, an optimum simple path uses at most `V - 1` edges, so that many scans suffice. The extra scan tests for a remaining reachable improvement. Such an improvement indicates a source-reachable negative cycle, but its updated endpoint need not itself lie on the cycle. Propagate from all improvable endpoints along outgoing edges to classify every affected destination as unbounded.
 
----
-
-### Аналогия 2: Bellman-Ford — "терпеливый почтальон"
-
-Почтальон доставляет письма по городу. Он не знает кратчайших путей, но **готов проверить все дороги много раз**.
-
-```
-Правило почтальона:
-"Для каждой дороги: если я могу улучшить
- расстояние до конца — улучшаю!"
-
-Повторяю V-1 раз (для V городов).
+```mermaid
+flowchart LR
+  S["0: source, finite 0"] -->|"2"| A["1: unbounded"]
+  A -->|"-2"| B["2: unbounded"]
+  B -->|"1"| A
+  B -->|"7"| T["3: unbounded"]
+  S -->|"8"| F["4: finite 8"]
+  U["5: unreachable"]
 ```
 
-**Пример с отрицательными весами:**
-
-```
-    A ──(5)──→ B
-    │          │
-   (3)       (-4)  ← отрицательное!
-    ↓          ↓
-    C ←─(2)─── D
-
-Dijkstra провалится:
-  dist[B] = 5 → финализировано!
-  Но реально: A→C→D→B = 3+2+(-4) = 1 < 5
-
-Bellman-Ford работает:
-  Итерация 1: dist[B]=5, dist[C]=3
-  Итерация 2: dist[D]=5, dist[B]=min(5, 3+2-4)=1 ✓
-```
-
----
-
-### Аналогия 3: Floyd-Warshall — "всезнающий картограф"
-
-Картограф составляет таблицу расстояний между ВСЕМИ парами городов.
-
-```
-Идея: "Можно ли улучшить путь A→B,
-       если пойти через промежуточный город K?"
-
-       A → B  vs  A → K → B
-
-Проверяем для КАЖДОГО K = 1, 2, ..., V
-```
-
-**Числовой пример:**
-
-```
-Граф:
-    1 ──2── 2
-    │       │
-    1       3
-    │       │
-    3 ──4── 4
-
-Начальная матрица:    После проверки k=1,2,3,4:
-    1   2   3   4         1   2   3   4
-1 [ 0   2   1   ∞ ]   1 [ 0   2   1   4 ]
-2 [ 2   0   ∞   3 ]   2 [ 2   0   3   3 ]
-3 [ 1   ∞   0   4 ]   3 [ 1   3   0   4 ]
-4 [ ∞   3   4   0 ]   4 [ 4   3   4   0 ]
-
-dist[1→4] = 4 (через 3): 1→3→4 = 1+3 ✗ → нет, 1+4=5
-dist[1→4] = 4 (через 2): 1→2→4 = 2+3 = 5 ✗
-Но подождите... dist[3→4] можно улучшить?
-
-После k=2: dist[3→4] = min(4, dist[3→2]+dist[2→4]) = min(4, 3+3) = 4
-Нет улучшения.
-
-Финал: dist[1→4] = 4 (напрямую через ребро... которого нет)
-На самом деле: 1→3→4 = 1+4 = 5, 1→2→4 = 2+3 = 5
-```
-
----
-
-### Аналогия 4: 0-1 BFS — "бесплатные эскалаторы"
-
-В метро есть лестницы (стоят 1 минуту) и эскалаторы (бесплатно, 0 минут).
-
-```
-Вопрос: как быстрее добраться до платформы?
-
-    Вход ─(0)─→ Эскалатор ─(0)─→ Холл
-      │                          │
-     (1)                        (1)
-      ↓                          ↓
-   Лестница                  Платформа
-
-Идея 0-1 BFS:
-- Рёбра веса 0 → добавляем В НАЧАЛО очереди (deque)
-- Рёбра веса 1 → добавляем В КОНЕЦ очереди
-
-Это работает за O(V+E)!
-```
-
-**Почему это эффективнее Dijkstra?**
-
-```
-Dijkstra: PriorityQueue O(log V) на каждую операцию
-0-1 BFS:  Deque O(1) на каждую операцию
-
-При только весах 0/1 — 0-1 BFS быстрее!
-```
-
----
-
-### Числовой пример: Выбор алгоритма
-
-**Задача:** Найти кратчайшие пути от вершины 0.
-
-```
-Граф:
-    0 ──(2)── 1 ──(3)── 2
-    │                   │
-   (1)                 (-1)  ← отрицательный вес!
-    │                   │
-    3 ──(4)───────────── 4
-```
-
-**Какой алгоритм выбрать?**
-
-```
-✗ Dijkstra — есть отрицательный вес (-1)
-✓ Bellman-Ford — работает с отрицательными весами
-
-Bellman-Ford:
-Инициализация: dist = [0, ∞, ∞, ∞, ∞]
-
-Итерация 1 (проверяем все рёбра):
-  0→1: dist[1] = min(∞, 0+2) = 2
-  0→3: dist[3] = min(∞, 0+1) = 1
-  1→2: dist[2] = min(∞, 2+3) = 5
-  2→4: dist[4] = min(∞, 5-1) = 4
-  3→4: dist[4] = min(4, 1+4) = 4 (без изменений)
-
-Итерация 2: без изменений
-
-Результат: dist = [0, 2, 5, 1, 4]
-```
-
----
-
-## Часть 2: Почему Shortest Path алгоритмы сложные
-
-### Типичные ошибки студентов
-
-#### Ошибка 1: Использование Dijkstra с отрицательными весами
-
-**Симптом:** Неправильные расстояния
-
-```
-// ❌ ОШИБКА: Dijkstra + отрицательные веса
-val graph = mapOf(
-    0 to listOf(1 to 5, 2 to 2),
-    2 to listOf(1 to -4)  // Отрицательный!
-)
-dijkstra(graph, 0)  // Выдаст dist[1] = 5, но реально = 2+(-4) = -2
-
-// ✓ Симптомы:
-// - Dijkstra финализирует dist[1] = 5 при первом извлечении
-// - Но путь 0→2→1 = 2+(-4) = -2 < 5
-// - Dijkstra уже не пересмотрит dist[1]!
-
-// ✅ ПРАВИЛЬНО: используй Bellman-Ford
-bellmanFord(graph, 0)  // Корректно: dist[1] = -2
-```
-
----
-
-#### Ошибка 2: Забыть проверку на отрицательный цикл
-
-**Симптом:** Бесконечный цикл или неправильные (очень маленькие) расстояния
-
-```
-// Граф с отрицательным циклом:
-// 0 → 1 → 2 → 0 с суммой = -1
-
-// ❌ ОШИБКА: просто запускаем Bellman-Ford
-fun bellmanFord(graph, start): IntArray {
-    // V-1 итераций...
-    return dist  // Может вернуть -∞ если есть цикл!
-}
-
-// ✅ ПРАВИЛЬНО: добавляем проверку
-fun bellmanFordWithCycleCheck(graph, start): IntArray? {
-    // V-1 итераций...
-
-    // V-я итерация: если что-то улучшилось — есть цикл!
-    for (edge in edges) {
-        if (dist[edge.to] > dist[edge.from] + edge.weight) {
-            return null  // Отрицательный цикл!
-        }
-    }
-    return dist
-}
-```
-
----
-
-#### Ошибка 3: Неправильное использование PriorityQueue в Dijkstra
-
-**Симптом:** TLE или неправильные результаты
-
-```
-// ❌ ОШИБКА 1: не пропускаем устаревшие записи
-while (pq.isNotEmpty()) {
-    val (d, u) = pq.poll()
-    // Пропустили проверку d > dist[u]!
-    for ((v, w) in graph[u]) {
-        if (dist[u] + w < dist[v]) {
-            dist[v] = dist[u] + w
-            pq.offer(dist[v] to v)
-        }
-    }
-}
-
-// Проблема: PriorityQueue может содержать УСТАРЕВШИЕ пары
-// Обрабатываем одну вершину несколько раз!
-
-// ✅ ПРАВИЛЬНО: пропускаем устаревшие
-while (pq.isNotEmpty()) {
-    val (d, u) = pq.poll()
-    if (d > dist[u]) continue  // ← Устаревшая запись!
-    // ...
-}
-```
-
----
-
-#### Ошибка 4: Floyd-Warshall — неправильный порядок циклов
-
-**Симптом:** Неправильные расстояния
-
-```
-// ❌ ОШИБКА: k не внешний цикл
-for (i in 0 until n) {
-    for (j in 0 until n) {
-        for (k in 0 until n) {  // k должен быть ВНЕШНИМ!
-            dist[i][j] = min(dist[i][j], dist[i][k] + dist[k][j])
-        }
-    }
-}
-
-// Проблема: когда обрабатываем пару (i,j),
-// dist[i][k] и dist[k][j] ещё не финализированы для всех k!
-
-// ✅ ПРАВИЛЬНО: k — внешний цикл
-for (k in 0 until n) {  // ← ВНЕШНИЙ!
-    for (i in 0 until n) {
-        for (j in 0 until n) {
-            dist[i][j] = min(dist[i][j], dist[i][k] + dist[k][j])
-        }
-    }
-}
-```
-
----
-
-#### Ошибка 5: Переполнение при сложении
-
-**Симптом:** Неправильные большие числа
-
-```
-// ❌ ОШИБКА: dist[u] = Int.MAX_VALUE
-if (dist[u] + weight < dist[v]) {  // Int.MAX_VALUE + weight = OVERFLOW!
-    dist[v] = dist[u] + weight
-}
-
-// ✅ ПРАВИЛЬНО: проверка на Int.MAX_VALUE
-if (dist[u] != Int.MAX_VALUE && dist[u] + weight < dist[v]) {
-    dist[v] = dist[u] + weight
-}
-
-// Или использовать Long:
-val dist = LongArray(n) { Long.MAX_VALUE / 2 }  // Делим на 2 для безопасности
-```
-
----
-
-#### Ошибка 6: 0-1 BFS с обычной Queue
-
-**Симптом:** Неправильный порядок обработки, неверные расстояния
-
-```
-// ❌ ОШИБКА: используем обычную Queue
-val queue = ArrayDeque<Int>()
-// ...
-if (weight == 0) queue.addLast(v)  // Должно быть addFirst!
-else queue.addLast(v)
-
-// ✅ ПРАВИЛЬНО: Deque с addFirst для веса 0
-val deque = ArrayDeque<Int>()
-// ...
-if (weight == 0) {
-    deque.addFirst(v)  // Вес 0 → в начало!
-} else {
-    deque.addLast(v)   // Вес 1 → в конец
-}
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Decision Tree выбора алгоритма
-
-```
-                    Shortest Path?
-                         │
-         ┌───────────────┴───────────────┐
-         │                               │
-    Single-source                   All-pairs
-         │                               │
-    ┌────┴────┐                    ┌────┴────┐
-    │         │                    │         │
-Negative?  Positive            Dense?    Sparse?
-    │         │                    │         │
-    ↓         ↓                    ↓         ↓
-Bellman   Dijkstra            Floyd     Johnson's
- -Ford                        O(V³)      O(V²logV)
-O(VE)     O(ElogV)
-
-         ┌────────┐
-         │ Bonus  │
-         └────┬───┘
-              │
-    Веса только 0/1? → 0-1 BFS O(V+E)
-    Невзвешенный?    → BFS O(V+E)
-    Есть цель?       → A* (эвристика)
-```
-
----
-
-### Модель 2: Relaxation — ключевая операция
-
-**Релаксация ребра (u, v):**
-
-```
-Если dist[u] + weight(u,v) < dist[v]:
-    dist[v] = dist[u] + weight(u,v)
-    parent[v] = u  // Для восстановления пути
-
-Интуиция:
-"Нашли более короткий путь до v — обновляем!"
-```
-
-**Все алгоритмы кратчайших путей используют relaxation:**
-
-```
-┌─────────────────┬──────────────────────────────────────┐
-│ Алгоритм        │ Как использует relaxation            │
-├─────────────────┼──────────────────────────────────────┤
-│ Dijkstra        │ Relaxation по приоритету (min dist)  │
-│ Bellman-Ford    │ Relaxation всех рёбер V-1 раз        │
-│ Floyd-Warshall  │ Relaxation через все промежуточные k │
-│ 0-1 BFS         │ Relaxation с Deque (0 → front)       │
-└─────────────────┴──────────────────────────────────────┘
-```
-
----
-
-### Модель 3: Почему Dijkstra не работает с отрицательными весами
-
-```
-Инвариант Dijkstra:
-"Когда вершина извлечена из PQ — её расстояние ФИНАЛЬНОЕ"
-
-С положительными весами:
-  Если dist[u] финализировано, любой другой путь до u
-  через непосещённые вершины будет ДЛИННЕЕ
-  (потому что мы извлекли u с минимальным dist).
-
-С отрицательными весами:
-  Путь через непосещённую вершину может стать КОРОЧЕ
-  благодаря отрицательному ребру!
-
-Пример:
-    A ──(10)──→ B
-    │           │
-   (1)        (-20)
-    ↓           ↓
-    C ←─────────
-
-Dijkstra финализирует dist[B] = 10.
-Но реальный shortest: A→C = 1, потом C←B с весом -20...
-На самом деле dist[B] = 1 + (что-то через C) = ???
-```
-
----
-
-### Модель 4: Floyd-Warshall как DP
-
-```
-Состояние:
-  dp[k][i][j] = кратчайший путь от i до j,
-                используя только вершины {0, 1, ..., k-1} как промежуточные
-
-Переход:
-  dp[k][i][j] = min(
-      dp[k-1][i][j],           // Не используем k
-      dp[k-1][i][k] + dp[k-1][k][j]  // Идём через k
-  )
-
-Оптимизация пространства:
-  k используется только для обращения к k-1
-  → можно переиспользовать один 2D массив!
-
-for k in 0..n:
-    for i in 0..n:
-        for j in 0..n:
-            dist[i][j] = min(dist[i][j], dist[i][k] + dist[k][j])
-```
-
----
-
-### Модель 5: Когда какой алгоритм
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                 ВЫБОР АЛГОРИТМА                            │
-├────────────────────────────────────────────────────────────┤
-│                                                            │
-│ 1. НЕВЗВЕШЕННЫЙ граф?                                     │
-│    → BFS O(V+E) — самый быстрый                           │
-│                                                            │
-│ 2. Веса ТОЛЬКО 0 или 1?                                   │
-│    → 0-1 BFS O(V+E) — Deque вместо PriorityQueue          │
-│                                                            │
-│ 3. ВСЕ веса ПОЛОЖИТЕЛЬНЫЕ?                                │
-│    → Dijkstra O(E log V) — стандартный выбор              │
-│                                                            │
-│ 4. Есть ОТРИЦАТЕЛЬНЫЕ веса?                               │
-│    → Bellman-Ford O(VE) — медленнее, но работает          │
-│    → SPFA O(E) average — на практике быстрее              │
-│                                                            │
-│ 5. Нужны пути между ВСЕМИ парами?                         │
-│    → Floyd-Warshall O(V³) — просто, но медленно           │
-│    → Johnson's O(V² log V + VE) — для разреженных         │
-│                                                            │
-│ 6. Есть ЭВРИСТИКА до цели?                                │
-│    → A* — оптимизация Dijkstra с направлением             │
-│                                                            │
-└────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Зачем это нужно?
-
-**Проблема:**
-
-```
-GPS навигация: найти быстрейший маршрут A → B
-Социальная сеть: shortest path между пользователями
-Routing: оптимальный путь пакета в сети
-
-Разные ситуации требуют разных алгоритмов!
-```
-
-**Классификация задач:**
-
-| Тип | Описание | Алгоритм |
-|-----|----------|----------|
-| Single-source | От одной вершины ко всем | Dijkstra, Bellman-Ford |
-| Single-pair | Между двумя вершинами | A*, Bidirectional |
-| All-pairs | Между всеми парами | Floyd-Warshall, Johnson's |
-
----
-
-## Что это такое?
-
-### Для 5-летнего
-
-```
-Представь карту с городами и дорогами.
-На каждой дороге написано число — время в пути.
-
-Shortest path — это маршрут, где сумма
-всех чисел на дорогах МИНИМАЛЬНАЯ.
-
-Разные алгоритмы — как разные способы искать:
-- Dijkstra: идём от близких городов к дальним
-- Bellman-Ford: проверяем ВСЕ дороги много раз
-- Floyd-Warshall: сразу считаем пути между ВСЕМИ городами
-```
-
-### Формально
-
-**Shortest Path** от s до t в взвешенном графе G = (V, E, w):
-- Путь P = (v₀, v₁, ..., vₖ) где v₀ = s, vₖ = t
-- Минимизирует w(P) = Σᵢ w(vᵢ, vᵢ₊₁)
-
-**Свойства:**
-
-| Свойство | Описание |
-|----------|----------|
-| Optimal Substructure | Subpath кратчайшего пути — тоже кратчайший |
-| Triangle Inequality | d(u,v) ≤ d(u,x) + d(x,v) |
-| No negative cycles | Иначе shortest path не определён (−∞) |
-
----
-
-## Обзор алгоритмов
-
-### Сравнительная таблица
-
-| Алгоритм | Время | Negative | Задача | Лучше для |
-|----------|-------|----------|--------|-----------|
-| BFS | O(V+E) | ✗ | Single-source | Unweighted |
-| 0-1 BFS | O(V+E) | ✗ | Single-source | Weights 0/1 |
-| Dijkstra | O(E log V) | ✗ | Single-source | General |
-| Bellman-Ford | O(VE) | ✓ | Single-source | Negative weights |
-| SPFA | O(E) avg | ✓ | Single-source | Sparse + negative |
-| Floyd-Warshall | O(V³) | ✓ | All-pairs | Dense |
-| Johnson's | O(V²logV + VE) | ✓ | All-pairs | Sparse |
-| A* | O(E) ~ O(b^d) | ✗ | Single-pair | Known goal |
-
----
-
-## Dijkstra's Algorithm
-
-### Ключевая идея
-
-```
-Greedy: всегда обрабатываем вершину с минимальным известным расстоянием.
-
-Инвариант: когда вершина извлечена из очереди,
-           её расстояние ФИНАЛЬНОЕ (если нет negative weights)
-
-WHY no negative weights?
-Если есть отрицательное ребро, финализированная вершина
-может получить лучший путь позже → инвариант нарушен!
-```
-
-### Визуализация
-
-```
-Граф:
-    A ──2── B
-    │       │
-    1       3
-    │       │
-    C ──1── D
-
-Dijkstra от A:
-
-Step 0: dist = [A:0, B:∞, C:∞, D:∞]
-        PQ = [(0,A)]
-
-Step 1: Extract A, process neighbors
-        dist = [A:0, B:2, C:1, D:∞]
-        PQ = [(1,C), (2,B)]
-
-Step 2: Extract C (min), process neighbors
-        dist = [A:0, B:2, C:1, D:2]
-        PQ = [(2,B), (2,D)]
-
-Step 3: Extract B or D (tie), finish
-        Final: [A:0, B:2, C:1, D:2]
-```
-
-### Реализация (Kotlin)
+The cycle has total cost `-1`. It can reduce the cost to vertices `1`, `2` and `3` without limit, but it cannot return to `0` or reach `4`. Vertex `5` is disconnected. Reporting only “the graph has a negative cycle” would discard useful finite and unreachable answers.
 
 ```kotlin
-class Dijkstra(private val n: Int) {
-    data class Edge(val to: Int, val weight: Long)
+import graphintro.*
+import shortests.*
+import java.math.BigInteger
 
-    private val adj = Array(n) { mutableListOf<Edge>() }
-
-    fun addEdge(from: Int, to: Int, weight: Long) {
-        adj[from].add(Edge(to, weight))
-    }
-
-    fun shortestPaths(source: Int): LongArray {
-        val dist = LongArray(n) { Long.MAX_VALUE }
-        dist[source] = 0
-
-        // Min-heap (приоритетная очередь) по расстоянию
-        // Всегда извлекаем вершину с минимальным dist — это оптимально!
-        val pq = PriorityQueue<Pair<Long, Int>>(compareBy { it.first })
-        pq.add(0L to source)
-
-        while (pq.isNotEmpty()) {
-            val (d, u) = pq.poll()
-
-            // ВАЖНО: пропускаем устаревшие записи!
-            // В очереди могут быть старые (d, u) с большим d.
-            // Если d > dist[u], значит мы уже нашли путь короче.
-            if (d > dist[u]) continue
-
-            for ((v, w) in adj[u]) {
-                // RELAXATION — ключевая операция Дейкстры
-                // Если через u путь до v короче — обновляем
-                if (dist[u] + w < dist[v]) {
-                    dist[v] = dist[u] + w
-                    pq.add(dist[v] to v)
-                }
-            }
-        }
-
-        return dist
-    }
-
-    /**
-     * Вариант с восстановлением пути
-     * Сохраняем parent[v] = откуда пришли в v
-     */
-    fun shortestPath(source: Int, target: Int): List<Int>? {
-        val dist = LongArray(n) { Long.MAX_VALUE }
-        val parent = IntArray(n) { -1 }
-        dist[source] = 0
-
-        val pq = PriorityQueue<Pair<Long, Int>>(compareBy { it.first })
-        pq.add(0L to source)
-
-        while (pq.isNotEmpty()) {
-            val (d, u) = pq.poll()
-            if (d > dist[u]) continue
-
-            // ОПТИМИЗАЦИЯ: если нашли цель — можно остановиться!
-            // Дейкстра гарантирует: когда вершина извлекается из pq,
-            // кратчайший путь до неё уже найден
-            if (u == target) break
-
-            for ((v, w) in adj[u]) {
-                if (dist[u] + w < dist[v]) {
-                    dist[v] = dist[u] + w
-                    parent[v] = u
-                    pq.add(dist[v] to v)
-                }
-            }
-        }
-
-        if (dist[target] == Long.MAX_VALUE) return null
-
-        // Восстанавливаем путь: идём от target к source по parent[]
-        // Путь получается "задом наперёд", поэтому reversed()
-        val path = mutableListOf<Int>()
-        var current = target
-        while (current != -1) {
-            path.add(current)
-            current = parent[current]
-        }
-        return path.reversed()
-    }
+fun main() {
+    fun e(u: Int, v: Int, w: Long) = Edge(u, v, BigInteger.valueOf(w))
+    val g = Graph(6, listOf(e(0,1,2), e(1,2,-2), e(2,1,1), e(2,3,7), e(0,4,8)), true)
+    check(bellmanFord(g, 0) == listOf(
+        Finite(BigInteger.ZERO), Unbounded, Unbounded, Unbounded,
+        Finite(BigInteger.valueOf(8)), Unreachable))
 }
 ```
 
-### Оптимизации
+A negative edge in an unreachable component must not fabricate source reachability. Likewise, a fixed number of scans does not literally return mathematical minus infinity by itself; its temporary numeric labels are simply not finite optima for affected vertices. Classification is an explicit algorithmic step.
 
-| Heap | Extract-min | Decrease-key | Total |
-|------|-------------|--------------|-------|
-| Binary | O(log V) | O(log V) | O(E log V) |
-| Fibonacci | O(log V) | O(1) amort | O(E + V log V) |
-| Bucket | O(1) | O(1) | O(V + E) * |
+The [Bellman–Ford explanation](https://cp-algorithms.com/graph/bellman_ford.html) discusses reachability guards, scans and negative cycles. [Princeton’s Bellman–Ford source](https://algs4.cs.princeton.edu/44sp/BellmanFordSP.java.html) uses a queue-based relaxation strategy and cycle detection; our complete fixed-scan implementation is a different execution policy with the same underlying relaxation principle.
 
-*Bucket queue работает только для ограниченных integer весов.
+### Bounded-edge walks require previous-layer snapshots
 
----
+For an “at most `k` edges” problem, every update in layer `k` must read layer `k - 1`, even if another edge has already updated the new layer. Otherwise a single layer can accidentally traverse a whole chain. Copying the previous distance array allows a route using fewer edges to survive; initializing a fresh unreachable array instead computes routes using exactly `k` edges.
 
-## 0-1 BFS
-
-### Когда использовать
-
-```
-Веса рёбер только 0 или 1.
-Пример: сетка где проход по пустой клетке = 0, через препятствие = 1.
-
-WHY быстрее Dijkstra?
-Используем deque вместо priority queue:
-- Вес 0 → добавляем в начало
-- Вес 1 → добавляем в конец
-
-Порядок обработки сохраняется без сортировки!
+```mermaid
+block-beta
+  columns 4
+  h["Edge budget"] a["Vertex 0"] b["Vertex 1"] c["Vertex 2"]
+  k0["At most 0"] v00["0"] v01["unreachable"] v02["unreachable"]
+  k1["At most 1"] v10["0"] v11["1"] v12["unreachable"]
+  k2["At most 2"] v20["0"] v21["1"] v22["2"]
 ```
 
-### Реализация (Kotlin)
+For edges `0→1` and `1→2`, each costing one, the one-edge layer must not reach vertex `2`. Reading the array being updated would violate that budget if the edges are scanned in chain order.
+
+```python
+from graph_models import Graph
+from shortest_models import edge_budget, finite, UNREACHABLE
+
+g = Graph(3, [(0, 1, 1), (1, 2, 1)], directed=True)
+assert edge_budget(g, 0, 1) == (finite(0), finite(1), UNREACHABLE)
+assert edge_budget(g, 0, 2) == (finite(0), finite(1), finite(2))
+assert edge_budget(g, 0, 2, exact=True) == (UNREACHABLE, UNREACHABLE, finite(2))
+assert edge_budget(Graph(1, [(0, 0, -2)], directed=True), 0, 5) == (finite(-10),)
+```
+
+Unlike an unconstrained distance table, the layer index is part of the state: two arrivals at the same airport with different remaining flight budgets cannot always be merged into one cheapest arrival.
+
+A bounded number of edges keeps the optimum finite even when a negative cycle exists: the budget prevents unlimited repetition. In a flight problem, at most `k` intermediate stops normally permits at most `k + 1` flight edges, so name the budget rather than treating stops and edges as interchangeable. The snapshot implementation takes `O(k(V + E))` time including array initialization/copying, with `O(V)` rolling distance state plus stored graph/incidence data.
 
 ```kotlin
-/**
- * 0-1 BFS — специальный случай для графов с весами 0 и 1
- *
- * Deque (двусторонняя очередь) вместо priority queue!
- * PriorityQueue даёт O(E log V), Deque даёт O(E) — намного быстрее.
- *
- * Почему работает?
- * - Рёбра с весом 0 НЕ УВЕЛИЧИВАЮТ расстояние → добавляем в НАЧАЛО
- * - Рёбра с весом 1 увеличивают на 1 → добавляем в КОНЕЦ
- * В итоге порядок обработки такой же, как у Дейкстры!
- */
-fun bfs01(n: Int, adj: Array<MutableList<Pair<Int, Int>>>, source: Int): IntArray {
-    val dist = IntArray(n) { Int.MAX_VALUE }
-    dist[source] = 0
+import graphintro.*
+import shortests.*
+import java.math.BigInteger
 
-    val deque = ArrayDeque<Int>()
-    deque.addFirst(source)
-
-    while (deque.isNotEmpty()) {
-        val u = deque.removeFirst()
-
-        for ((v, w) in adj[u]) {
-            if (dist[u] + w < dist[v]) {
-                dist[v] = dist[u] + w
-
-                // Ключевая идея: куда добавлять?
-                // w=0 → в НАЧАЛО (обработаем сразу, как продолжение текущего)
-                // w=1 → в КОНЕЦ (обработаем после всех с текущим расстоянием)
-                if (w == 0) {
-                    deque.addFirst(v)
-                } else {
-                    deque.addLast(v)
-                }
-            }
-        }
-    }
-
-    return dist
+fun main() {
+    val g = Graph(3, listOf(Edge(0,1), Edge(1,2)), true)
+    val one = Finite(BigInteger.ONE)
+    check(edgeBudget(g, 0, 1) == listOf(Finite(BigInteger.ZERO), one, Unreachable))
+    check(edgeBudget(g, 0, 2, true) == listOf(Unreachable, Unreachable, Finite(BigInteger.TWO)))
 }
 ```
 
-### Сложность
+## Floyd–Warshall: restrict permitted intermediate vertices
 
-- Time: **O(V + E)**
-- Space: O(V)
+For all-pairs distances, let `D[k][i][j]` be the minimum cost from `i` to `j` whose internal vertices belong to `{0, ..., k - 1}`. Endpoints are not restricted by that set. The next stage either avoids vertex `k` or joins a route from `i` to `k` with one from `k` to `j`:
 
----
+`D[k + 1][i][j] = min(D[k][i][j], D[k][i][k] + D[k][k][j])`.
 
-## Bellman-Ford Algorithm
+Initialize diagonal distances to zero for empty walks, preserve a negative self-loop by taking the minimum, and retain the minimum among parallel edges. Absent off-diagonal edges remain unreachable. Add two subroute costs only when both subroutes exist.
 
-### Когда использовать
+When finite optima are well defined, vertex `k` has zero self-distance, so its row and column do not improve by passing through itself. This permits in-place updates for a fixed outer `k`. The standard single-sweep triple loop therefore puts `k` outside `i` and `j`; the inner two loops may be interchanged. Other correct formulations exist, but an arbitrary permutation of this in-place loop is not automatically one of them.
 
-```
-1. Граф содержит отрицательные веса
-2. Нужно обнаружить negative cycle
-3. Ограничение на количество рёбер в пути
-
-Dijkstra не работает с negative weights!
+```mermaid
+flowchart LR
+  A["0"] -->|"1"| B["2"]
+  B -->|"1"| C["3"]
+  C -->|"1"| D["1"]
 ```
 
-### Ключевая идея
+In this chain, the correct distance from `0` to `1` is three. A single `i-j-k` sweep processes pair `(0,1)` before the necessary subroutes have been completed, so it can leave that pair unreachable. The executable checks run this wrong-order counterexample as well as the correct algorithm.
 
+```python
+from graph_models import Graph
+from shortest_models import floyd_warshall, finite, UNBOUNDED, UNREACHABLE
+
+g = Graph(4, [(0, 2, 1), (2, 3, 1), (3, 1, 1)], directed=True)
+assert floyd_warshall(g)[0][1] == finite(3)
+roads = Graph(4, [(0, 1, 2), (0, 2, 1), (1, 3, 3), (2, 3, 4)])
+assert floyd_warshall(roads)[0][3] == finite(5)
+cycle = Graph(4, [(0, 1, 1), (1, 1, -1), (1, 2, 3)], directed=True)
+r = floyd_warshall(cycle)
+assert r[0][0] == finite(0) and r[0][2] == UNBOUNDED
+assert r[2][1] == UNREACHABLE and r[3][3] == finite(0)
 ```
-Релаксация: dist[v] = min(dist[v], dist[u] + weight(u,v))
 
-После k итераций релаксации всех рёбер:
-dist[v] = кратчайший путь к v с ≤ k рёбрами
+The second graph has two equal-cost routes from `0` to `3`, each costing five. A matrix entry of four would describe no actual route. Keeping the expected numeric answer next to an executable input prevents a contradictory drawing or arithmetic trace from becoming teaching material.
 
-После V-1 итераций:
-Все кратчайшие пути найдены (путь имеет макс V-1 рёбер)
+After the numeric Floyd sweep, a negative diagonal identifies a vertex with a negative closed walk. Pair `(i,j)` is unbounded exactly when some such `k` is reachable from `i` and can reach `j`. Classify affected pairs using that reachability information; temporary finite numbers for those pairs are not valid optima. Other pairs can remain finite or unreachable.
 
-После V итераций:
-Если что-то улучшилось → negative cycle!
+The [authored Floyd–Warshall explanation](https://cp-algorithms.com/graph/all-pair-shortest-path-floyd-warshall.html) develops the intermediate-vertex invariant and affected-pair criterion. [Princeton’s implementation](https://algs4.cs.princeton.edu/44sp/FloydWarshall.java.html) has its own negative-cycle API and numeric domain. The companion computes explicit per-pair states with exact arithmetic; it does not treat a library’s global failure flag as the only possible contract.
+
+The triple loop costs `O(V³)` arithmetic/absence operations and stores `O(V²)` distances. The companion’s affected-pair classification also takes at most cubic work. A predecessor or next-hop matrix can reconstruct finite routes, but the current all-pairs API returns distance states only. Attempting route reconstruction for an unbounded pair would invent a minimum that does not exist.
+
+## Johnson reweighting: remove negative edges without changing route preference
+
+For sparse all-pairs problems without any negative cycle, Johnson computes a potential `h(v)` for each vertex. Conceptually add a new source with zero-cost edges to every vertex and run Bellman–Ford. The companion starts every potential at zero to implement the same initialization without a materialized extra vertex.
+
+The shortest-potential inequality `h(v) <= h(u) + w(u,v)` implies that the reweighted edge
+
+`w'(u,v) = w(u,v) + h(u) - h(v)`
+
+is nonnegative. Along a whole path, intermediate potential terms cancel, leaving `w'(P) = w(P) + h(s) - h(t)`. Every route between the same endpoints gains the same constant, so their relative order is unchanged. Dijkstra is now valid on the transformed graph, and the original distance is `d(s,t) = d'(s,t) - h(s) + h(t)`.
+
+```mermaid
+flowchart LR
+  A["0: h = 0"] -->|"original -4; reweighted 0"| B["1: h = -4"]
+  B -->|"original 1; reweighted 0"| C["2: h = -3"]
+  A -->|"original 9; reweighted 12"| C
 ```
 
-### Реализация (Kotlin)
+The transformed optimum from `0` to `2` is zero, while the restored original optimum is `0 - 0 + (-3) = -3`. The direct edge costs twelve after reweighting and nine before it; the cheaper two-edge route stays cheaper. Potential signs are part of the algorithm, not an arbitrary shift applied independently to each edge.
+
+```python
+from graph_models import Graph
+from shortest_models import johnson, floyd_warshall, finite
+
+g = Graph(3, [(0, 1, -4), (1, 2, 1), (0, 2, 9)], directed=True)
+assert johnson(g)[0] == (finite(0), finite(-4), finite(-3))
+assert johnson(g) == floyd_warshall(g)
+```
+
+Because the virtual source reaches every vertex, Johnson rejects a negative cycle anywhere, including a component unreachable from an individual original source. Floyd–Warshall can instead return partial finite/unreachable/unbounded pair results. These APIs answer different failure-policy questions; neither should be substituted blindly for the other.
+
+[NetworkX’s Johnson documentation](https://networkx.org/documentation/stable/reference/algorithms/generated/networkx.algorithms.shortest_paths.weighted.johnson.html) describes the transformation, while its [implementation](https://networkx.org/documentation/stable/_modules/networkx/algorithms/shortest_paths/weighted.html#johnson) exposes the potential formula and repeated Dijkstra calls. Inspect return semantics: NetworkX returns route lists, despite the documentation’s dictionary variable being named `distance`; our companion returns exact distance-state matrices.
 
 ```kotlin
-class BellmanFord(private val n: Int) {
-    data class Edge(val from: Int, val to: Int, val weight: Long)
+import graphintro.*
+import shortests.*
+import java.math.BigInteger
 
-    private val edges = mutableListOf<Edge>()
-
-    fun addEdge(from: Int, to: Int, weight: Long) {
-        edges.add(Edge(from, to, weight))
-    }
-
-    /**
-     * Возвращает кратчайшие расстояния или null если есть отрицательный цикл
-     */
-    fun shortestPaths(source: Int): LongArray? {
-        val dist = LongArray(n) { Long.MAX_VALUE / 2 }
-        dist[source] = 0
-
-        // V-1 итераций ГАРАНТИРОВАННО достаточно!
-        // Почему? Кратчайший путь содержит максимум V-1 рёбер
-        // (иначе есть цикл, а цикл либо положительный = не нужен,
-        // либо отрицательный = бесконечно улучшаем)
-        repeat(n - 1) {
-            var changed = false
-            for (e in edges) {
-                if (dist[e.from] + e.weight < dist[e.to]) {
-                    dist[e.to] = dist[e.from] + e.weight
-                    changed = true
-                }
-            }
-            // ОПТИМИЗАЦИЯ: если ничего не изменилось — все пути найдены
-            if (!changed) return dist
-        }
-
-        // V-я итерация: проверка на ОТРИЦАТЕЛЬНЫЙ ЦИКЛ
-        // Если после V-1 итераций ещё можно улучшить — есть neg cycle
-        for (e in edges) {
-            if (dist[e.from] + e.weight < dist[e.to]) {
-                return null  // Отрицательный цикл обнаружен!
-            }
-        }
-
-        return dist
-    }
-
-    /**
-     * Кратчайший путь с ОГРАНИЧЕНИЕМ на количество рёбер
-     *
-     * Классическая задача: "Cheapest Flight with K Stops" (LeetCode 787)
-     * Нужен путь не более чем с k пересадками (k+1 рёбер)
-     */
-    fun shortestPathWithKEdges(source: Int, k: Int): LongArray {
-        var dist = LongArray(n) { Long.MAX_VALUE / 2 }
-        dist[source] = 0
-
-        repeat(k) {
-            val newDist = dist.copyOf()
-            for (e in edges) {
-                if (dist[e.from] + e.weight < newDist[e.to]) {
-                    newDist[e.to] = dist[e.from] + e.weight
-                }
-            }
-            dist = newDist
-        }
-
-        return dist
-    }
+fun main() {
+    val g = Graph(3, listOf(
+        Edge(0,1,BigInteger.valueOf(-4)), Edge(1,2), Edge(0,2,BigInteger.valueOf(9))
+    ), true)
+    check(johnson(g)[0] == listOf(Finite(BigInteger.ZERO), Finite(BigInteger.valueOf(-4)), Finite(BigInteger.valueOf(-3))))
+    check(johnson(g) == floydWarshall(g))
 }
 ```
 
-### Сложность
+For the companion’s lazy binary heaps, a conservative operation bound is `O(V(V + E) + VE log(E + 1))`, including potential scans, per-source initialization and the all-pairs output. It stores `O(V² + V + E)` data including the returned matrix and reweighted graph. An indexed binary heap gives a different repeated-search bound; Fibonacci-heap amortization yields the familiar `O(VE + V² log V)` theoretical form. That form must not be copied onto every concrete implementation, especially one that also materializes every route’s full vertex sequence.
 
-- Time: **O(VE)**
-- Space: O(V)
+## Select by graph structure, output and numeric model
 
----
+| Input and query | Algorithm | Qualification |
+| --- | --- | --- |
+| Unit edge costs, one or several sources | BFS | Minimum hops, `O(V + E)` with adjacency lists |
+| Only zero/one weights | 0–1 BFS | Relaxation plus deque ordering, `O(V + E)` |
+| Weighted DAG, including negative edges | Topological relaxation | `O(V + E)`; acyclicity is required |
+| General nonnegative weights | Dijkstra | Queue-specific bounds; zero is allowed |
+| Negative weights, one source | Bellman–Ford | Classify source-reachable negative-cycle influence |
+| Edge-count budget | Snapshot layered relaxation | At most versus exactly edges must be explicit |
+| All pairs, matrix-friendly size | Floyd–Warshall | `O(V³)` time / `O(V²)` state, with per-pair cycle handling |
+| All pairs, sparse graph without negative cycles | Johnson | Potential computation plus repeated nonnegative search |
 
-## Floyd-Warshall Algorithm
+Bellman–Ford’s fixed-scan work is `O(VE)` edge relaxations, plus `O(V + E)` setup and downstream classification. This matters on edgeless or disconnected inputs. Copied incidence lists and Kotlin defensive neighbor snapshots add representation storage beyond the rolling `O(V)` distance state. Exact integer addition/comparison has a bit cost in addition to these graph-operation counts.
 
-### Когда использовать
+Density does not imply that a Fibonacci heap is the practical choice. A straightforward array-based Dijkstra takes `O(V² + E)` operations and can suit dense graphs; object overhead and locality matter. Bucket methods also need an explicit integer-weight/range assumption. Dial-style bounds depend on the maximum edge cost and distance range, so bounded integers alone do not establish a universal `O(V + E)` implementation.
 
-```
-1. Нужны расстояния между ВСЕМИ парами вершин
-2. Граф плотный (E ≈ V²)
-3. Возможны отрицательные веса (но не циклы)
-```
+SPFA schedules Bellman–Ford relaxations with a queue and an in-queue flag. Its worst case remains `O(VE)` under the usual implementation; an unspecified random-input assumption does not justify a general “average linear” promise. Negative-cycle detection requires a proved invariant for the chosen counters and queue policy. Copying a threshold onto arbitrary relaxation or enqueue events is not itself a proof.
 
-### Ключевая идея
+A* uses a target heuristic to prioritize `g + h`. Admissibility prevents overestimating remaining cost; consistency supports monotone priorities and settled-vertex reasoning, while inconsistent admissible heuristics can require reopening nodes. The trivial zero heuristic recovers Dijkstra-like behavior. [NetworkX’s A* API](https://networkx.org/documentation/stable/reference/algorithms/generated/networkx.algorithms.shortest_paths.astar.astar_path.html) warns about inadmissible estimates and caches a node’s first heuristic value. A learned estimate is not automatically admissible, and no universal linear bound follows from knowing the target.
 
-```
-DP: dp[k][i][j] = shortest i→j path using vertices {0..k-1} as intermediate
+Bidirectional search requires correct reverse edges and a stopping condition based on the best complete route and remaining frontier bounds. The first meeting vertex does not justify a generic weighted stopping rule. Follow [[graph-advanced]] for further search structure rather than applying a heuristic as an unexplained speed switch.
 
-Переход:
-dp[k][i][j] = min(dp[k-1][i][j],           // не через k
-                  dp[k-1][i][k] + dp[k-1][k][j])  // через k
+## Practice and deeper sources
 
-Оптимизация: dp[k-1] → dp[k] in-place
-```
+Use Network Delay Time to practice nonnegative relaxation, Cheapest Flights Within K Stops to separate stops from edge budgets, and Find the City With the Smallest Number of Neighbors to practice all-pairs distances. Reachable Nodes in Subdivided Graph additionally interprets distances inside subdivided edges. Check the objective before reusing additive code: Path With Minimum Effort minimizes the maximum edge effort, so its candidate is `max(currentEffort, edgeEffort)`, not their sum.
 
-### Реализация (Kotlin)
+Path with Maximum Probability multiplies edge probabilities under the model’s composition assumptions. For positive probabilities at most one, `-log(p)` converts products into nonnegative additive costs; a zero-probability edge needs an explicit policy. Correlated real-world risks do not automatically obey the same product model. These are useful extensions of the reasoning, rather than permission to change one operator without checking monotonicity and state meaning.
 
-```kotlin
-class FloydWarshall(private val n: Int) {
-    private val INF = Long.MAX_VALUE / 2
-    private val dist = Array(n) { i -> LongArray(n) { j -> if (i == j) 0 else INF } }
+Run `python3 100-foundations/cs-fundamentals/examples/check_shortest.py` from the vault root for the [complete checks](../examples/check_shortest.py). Individual Python fragments import the companion modules, so launch them from the examples directory or put that directory on the Python module path. Kotlin mains compile with the graph and shortest-path companions. The local checker uses the available cached compiler and executes each published main.
 
-    fun addEdge(from: Int, to: Int, weight: Long) {
-        dist[from][to] = minOf(dist[from][to], weight)
-    }
+Bounded tests enumerate simple paths and negative cycles independently of the relaxation implementations. They compare all three answer states, bounded walks, wrong-loop counterexamples, potential restoration and values beyond signed `Long`. Dijkstra/0–1 implementations remain reviewed prerequisites; they receive no repeated named-test credit here. The tests do not execute SPFA, A*, a Fibonacci heap or a routing service.
 
-    /**
-     * ПОРЯДОК ЦИКЛОВ K-I-J КРИТИЧЕН!
-     *
-     * k — внешний цикл, это "промежуточные вершины"
-     * На итерации k мы рассматриваем пути через вершины {0..k}
-     *
-     * Если поставить k внутрь — алгоритм СЛОМАЕТСЯ!
-     * Потому что dist[i][k] может быть ещё не вычислен
-     */
-    fun compute(): Boolean {
-        for (k in 0 until n) {
-            for (i in 0 until n) {
-                for (j in 0 until n) {
-                    if (dist[i][k] < INF && dist[k][j] < INF) {
-                        dist[i][j] = minOf(dist[i][j], dist[i][k] + dist[k][j])
-                    }
-                }
-            }
-        }
-
-        // Проверка на отрицательный цикл:
-        // Если dist[i][i] < 0, значит можно "удешевить" путь i→i
-        // Это возможно только при наличии отрицательного цикла
-        for (i in 0 until n) {
-            if (dist[i][i] < 0) return false
-        }
-        return true
-    }
-
-    fun getDistance(from: Int, to: Int): Long = dist[from][to]
-}
-```
-
-### Сложность
-
-- Time: **O(V³)**
-- Space: O(V²)
-
----
-
-## Выбор алгоритма
-
-### Decision Tree
-
-```
-                    Shortest Path Problem
-                           │
-              ┌────────────┴────────────┐
-              ▼                         ▼
-         Single-source              All-pairs
-              │                         │
-    ┌─────────┴─────────┐         ┌─────┴─────┐
-    ▼                   ▼         ▼           ▼
-Negative           Non-negative  Sparse      Dense
-weights?                        │           │
-    │                   │       ▼           ▼
-    ▼                   ▼    Johnson's   Floyd-Warshall
-Bellman-Ford      ┌─────┴─────┐
-                  ▼           ▼
-               Weights      Weights
-               0/1?         general?
-                  │           │
-                  ▼           ▼
-               0-1 BFS    Dijkstra
-```
-
-### Практические рекомендации
-
-| Ситуация | Рекомендация |
-|----------|--------------|
-| Unweighted graph | BFS |
-| Non-negative, sparse | Dijkstra (binary heap) |
-| Non-negative, dense | Dijkstra (Fibonacci heap) |
-| Negative weights | Bellman-Ford |
-| Negative, sparse, random | SPFA |
-| All-pairs, dense | Floyd-Warshall |
-| All-pairs, sparse | Johnson's |
-| Known target | A* |
-| Known both endpoints | Bidirectional |
-
----
-
-## Распространённые ошибки
-
-### 1. Dijkstra с negative weights
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: Dijkstra не работает с negative!
-val adj = mapOf(
-    0 to listOf(1 to 5, 2 to 2),
-    2 to listOf(1 to -10)  // Negative edge
-)
-dijkstra(adj, 0)  // WRONG ANSWER!
-
-// Путь 0→2→1 = 2 + (-10) = -8
-// Dijkstra найдёт 0→1 = 5 (неправильно!)
-```
-
-### 2. Integer overflow в расстояниях
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: INF + weight может overflow
-val INF = Int.MAX_VALUE
-if (dist[u] + weight < dist[v])  // Overflow если dist[u] = INF!
-
-// ✅ ПРАВИЛЬНО: используй INF/2 или проверяй
-val INF = Int.MAX_VALUE / 2
-// или
-if (dist[u] < INF && dist[u] + weight < dist[v])
-```
-
-### 3. Забыть пометить visited в Dijkstra
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: обрабатываем вершину много раз
-while (pq.isNotEmpty()) {
-    val (d, u) = pq.poll()
-    for ((v, w) in adj[u]) {
-        if (dist[u] + w < dist[v]) {
-            dist[v] = dist[u] + w
-            pq.add(dist[v] to v)
-        }
-    }
-}
-
-// ✅ ПРАВИЛЬНО: пропускаем устаревшие
-while (pq.isNotEmpty()) {
-    val (d, u) = pq.poll()
-    // Эта запись устарела: мы уже нашли путь короче!
-    // В очереди могут быть старые (d, u) — их нужно игнорировать
-    if (d > dist[u]) continue
-    // ...
-}
-```
-
-### 4. Floyd-Warshall: неправильный порядок циклов
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: i-j-k
-for (i in 0 until n)
-    for (j in 0 until n)
-        for (k in 0 until n)  // k должен быть ВНЕШНИМ!
-
-// ✅ ПРАВИЛЬНО: k-i-j
-for (k in 0 until n)
-    for (i in 0 until n)
-        for (j in 0 until n)
-```
-
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **Почему Dijkstra не работает с negative weights?**
-
-   Dijkstra полагается на инвариант: извлечённая вершина имеет финальное расстояние. Negative edge может улучшить путь к уже финализированной вершине.
-
-2. **Когда SPFA лучше Bellman-Ford?**
-
-   На sparse графах с random структурой. SPFA = O(E) average, но O(VE) worst case (специально сконструированные графы).
-
-3. **Почему Floyd-Warshall O(V³) а не O(V²E)?**
-
-   Мы итерируем по всем парам (i,j) для каждого k. Это V × V × V = V³ независимо от количества рёбер.
-
-### LeetCode задачи
-
-| # | Название | Сложность | Алгоритм |
-|---|----------|-----------|----------|
-| 743 | Network Delay Time | Medium | Dijkstra |
-| 787 | Cheapest Flights Within K Stops | Medium | Bellman-Ford |
-| 1334 | Find the City With the Smallest Number of Neighbors | Medium | Floyd-Warshall |
-| 1514 | Path with Maximum Probability | Medium | Modified Dijkstra |
-| 1631 | Path With Minimum Effort | Medium | Binary search + BFS / Dijkstra |
-| 882 | Reachable Nodes In Subdivided Graph | Hard | Dijkstra |
-
----
-
-## Связанные темы
-
-### Prerequisites
-- [Graphs](../data-structures/graphs.md)
-- [BFS/DFS Patterns](../patterns/dfs-bfs-patterns.md)
-
-### Unlocks
-- [Graph Advanced](./graph-advanced.md) — A*, Bidirectional
-- [Minimum Spanning Tree](./minimum-spanning-tree.md)
-- Network Flow
-
----
-
-## Источники
-
-### Теоретические основы
-
-- Dijkstra E.W. (1959). *A Note on Two Problems in Connexion with Graphs*. Numerische Mathematik. — алгоритм кратчайших путей из одного источника, O(V^2)
-- Bellman R. (1958). *On a Routing Problem*. Quarterly of Applied Mathematics. — алгоритм для графов с отрицательными весами, O(V*E)
-- Floyd R.W. (1962). *Algorithm 97: Shortest Path*. Communications of the ACM. — алгоритм кратчайших путей между всеми парами, O(V^3)
-- Johnson D.B. (1977). *Efficient Algorithms for Shortest Paths in Sparse Networks*. Journal of the ACM. — перевзвешивание для разреженных графов с отрицательными весами
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [CP-Algorithms: Dijkstra](https://cp-algorithms.com/graph/dijkstra.html) | Reference | Implementation |
-| 2 | [CP-Algorithms: Bellman-Ford](https://cp-algorithms.com/graph/bellman_ford.html) | Reference | Negative cycles |
-| 3 | [CP-Algorithms: Floyd-Warshall](https://cp-algorithms.com/graph/all-pair-shortest-path-floyd-warshall.html) | Reference | All-pairs |
-| 4 | [CP-Algorithms: 0-1 BFS](https://cp-algorithms.com/graph/01_bfs.html) | Reference | Special case |
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Dijkstra не работает с отрицательными весами?
-> Dijkstra помечает вершину как обработанную после извлечения из priority queue. С отрицательным ребром может существовать более дешёвый путь через ещё не обработанную вершину. Bellman-Ford решает это, делая V-1 проходов по всем рёбрам.
-
-> [!question]- Когда выбрать Dijkstra, а когда Bellman-Ford или Floyd-Warshall?
-> Dijkstra: один источник, неотрицательные веса, O((V+E)log V). Bellman-Ford: один источник, отрицательные веса, O(VE). Floyd-Warshall: все пары, O(V^3). Для разреженных графов Dijkstra быстрее всех.
-
-> [!question]- Как 0-1 BFS ускоряет Dijkstra для графов с весами 0 и 1?
-> Вместо priority queue используем deque: рёбра весом 0 добавляем в начало, весом 1 -- в конец. Это даёт O(V+E) вместо O((V+E)log V). Работает потому что в deque всегда не более двух различных расстояний.
-
----
-
-## Ключевые карточки
-
-Какие алгоритмы кратчайших путей существуют?
-?
-BFS: невзвешенный граф, O(V+E). Dijkstra: неотрицательные веса, O((V+E)log V). Bellman-Ford: отрицательные веса, O(VE). Floyd-Warshall: все пары, O(V^3). 0-1 BFS: веса 0/1, O(V+E). A*: с эвристикой.
-
-Как работает Dijkstra?
-?
-Priority queue с (distance, vertex). Извлекаем вершину с минимальным расстоянием, релаксируем её соседей. Помечаем как обработанную. Гарантирует оптимальность при неотрицательных весах. O((V+E)log V) с binary heap.
-
-Что такое relaxation?
-?
-Обновление расстояния: если dist[u] + weight(u,v) < dist[v], то dist[v] = dist[u] + weight(u,v). Ключевая операция всех алгоритмов кратчайших путей. Bellman-Ford делает V-1 раундов relaxation по всем рёбрам.
-
-Как обнаружить отрицательный цикл?
-?
-Bellman-Ford: после V-1 итераций, если ещё возможна relaxation -- есть отрицательный цикл. Floyd-Warshall: если dist[i][i] < 0. SPFA: если вершина попадает в очередь >= V раз.
-
-Что такое SPFA?
-?
-Shortest Path Faster Algorithm: оптимизация Bellman-Ford с очередью. Релаксируем только соседей обновлённых вершин. В среднем O(E), в худшем O(VE). Популярен в competitive programming, но Dijkstra надёжнее.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[algorithms/minimum-spanning-tree]] | MST алгоритмы |
-| Углубиться | [[algorithms/network-flow]] | Потоки и минимальные разрезы |
-| Смежная тема | [[data-structures/heaps-priority-queues]] | Priority Queue для Dijkstra |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-01-08 — добавлены педагогические секции (интуиция Dijkstra/Bellman-Ford/Floyd-Warshall, 6 типичных ошибок, 5 ментальных моделей)*
+For proofs, study *Introduction to Algorithms* by Cormen, Leiserson, Rivest and Stein alongside Sedgewick and Wayne’s [shortest-path treatment](https://algs4.cs.princeton.edu/44sp/). Bibliographic records identify [Dijkstra’s 1959 paper](https://api.crossref.org/works/10.1007/BF01386390), [Bellman’s 1958 routing paper](https://api.crossref.org/works/10.1090/qam/102435), [Floyd’s 1962 Algorithm 97](https://api.crossref.org/works/10.1145/367766.368168) and [Johnson’s 1977 sparse-network paper](https://api.crossref.org/works/10.1145/321992.321993). These records establish titles, authors and publication dates, not a claim to have read every original paper. Continue with [[minimum-spanning-tree]] to compare minimum route cost with minimum total network connection cost, then [[network-flow]] for capacity constraints.

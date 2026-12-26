@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="680" viewBox="0 0 1280 680">
+  <defs>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="680" fill="#FAF9F6"/>
+  <text x="36" y="42" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#0F172A">Quantitative System Laws: Tail Latency Amplification &amp; Queueing Collapse</text>
+  <text x="36" y="66" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" fill="#475569">Left: exact probability P(slow) = 1 - (1 - p)^N under parallel fan-out. Right: M/M/1 response time T / T_service = 1 / (1 - rho).</text>
+  <rect x="36" y="88" width="592" height="484" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="58" y="118" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0F172A">A. Tail Latency Amplification Under Fan-Out</text>
+  <text x="58" y="138" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">If each shard is slow with probability p, waiting for all N shards fails fast.</text>
+  <line x1="112" y1="494" x2="592" y2="494" stroke="#334155" stroke-width="1.8"/>
+  <line x1="112" y1="168" x2="112" y2="494" stroke="#334155" stroke-width="1.8"/>
+  <text x="102" y="498.0" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">0%</text>
+  <line x1="112" y1="428.8" x2="592" y2="428.8" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="102" y="432.8" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">20%</text>
+  <line x1="112" y1="363.6" x2="592" y2="363.6" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="102" y="367.6" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">40%</text>
+  <line x1="112" y1="298.4" x2="592" y2="298.4" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="102" y="302.4" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">60%</text>
+  <line x1="112" y1="233.2" x2="592" y2="233.2" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="102" y="237.2" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">80%</text>
+  <line x1="112" y1="168.0" x2="592" y2="168.0" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="102" y="172.0" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">100%</text>
+  <text x="116.8" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">1</text>
+  <line x1="208.0" y1="168" x2="208.0" y2="494" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="208.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">20</text>
+  <line x1="304.0" y1="168" x2="304.0" y2="494" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="304.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">40</text>
+  <line x1="400.0" y1="168" x2="400.0" y2="494" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="400.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">60</text>
+  <line x1="496.0" y1="168" x2="496.0" y2="494" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="496.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">80</text>
+  <line x1="592.0" y1="168" x2="592.0" y2="494" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="592.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">100</text>
+  <text x="352.0" y="540" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#0F172A">Parallel Backend Fan-Out (N Shards / Calls)</text>
+  <text x="64" y="331.0" text-anchor="middle" transform="rotate(-90 64 331.0)" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#0F172A">Probability User Sees Slow Request</text>
+  <polyline points="116.8,477.7 121.6,462.2 126.4,447.5 131.2,433.5 136.0,420.3 140.8,407.6 145.6,395.7 150.4,384.3 155.2,373.5 160.0,363.2 164.8,353.4 169.6,344.2 174.4,335.3 179.2,327.0 184.0,319.0 188.8,311.5 193.6,304.3 198.4,297.5 203.2,291.0 208.0,284.9 212.8,279.0 217.6,273.5 222.4,268.2 227.2,263.2 232.0,258.4 236.8,253.9 241.6,249.6 246.4,245.5 251.2,241.7 256.0,238.0 260.8,234.5 265.6,231.1 270.4,228.0 275.2,225.0 280.0,222.1 284.8,219.4 289.6,216.9 294.4,214.4 299.2,212.1 304.0,209.9 308.8,207.8 313.6,205.8 318.4,203.9 323.2,202.1 328.0,200.4 332.8,198.8 337.6,197.3 342.4,195.8 347.2,194.4 352.0,193.1 356.8,191.8 361.6,190.6 366.4,189.5 371.2,188.4 376.0,187.4 380.8,186.4 385.6,185.5 390.4,184.6 395.2,183.8 400.0,183.0 404.8,182.3 409.6,181.6 414.4,180.9 419.2,180.2 424.0,179.6 428.8,179.0 433.6,178.5 438.4,178.0 443.2,177.5 448.0,177.0 452.8,176.5 457.6,176.1 462.4,175.7 467.2,175.3 472.0,175.0 476.8,174.6 481.6,174.3 486.4,174.0 491.2,173.7 496.0,173.4 500.8,173.1 505.6,172.9 510.4,172.6 515.2,172.4 520.0,172.2 524.8,172.0 529.6,171.8 534.4,171.6 539.2,171.4 544.0,171.2 548.8,171.1 553.6,170.9 558.4,170.8 563.2,170.6 568.0,170.5 572.8,170.4 577.6,170.3 582.4,170.1 587.2,170.0 592.0,169.9" fill="none" stroke="#B91C1C" stroke-width="2.8"/>
+  <polyline points="116.8,490.7 121.6,487.5 126.4,484.3 131.2,481.2 136.0,478.0 140.8,474.9 145.6,471.9 150.4,468.8 155.2,465.8 160.0,462.8 164.8,459.9 169.6,457.0 174.4,454.1 179.2,451.2 184.0,448.4 188.8,445.6 193.6,442.8 198.4,440.1 203.2,437.3 208.0,434.6 212.8,432.0 217.6,429.3 222.4,426.7 227.2,424.1 232.0,421.6 236.8,419.0 241.6,416.5 246.4,414.0 251.2,411.6 256.0,409.1 260.8,406.7 265.6,404.3 270.4,402.0 275.2,399.6 280.0,397.3 284.8,395.0 289.6,392.8 294.4,390.5 299.2,388.3 304.0,386.1 308.8,383.9 313.6,381.7 318.4,379.6 323.2,377.5 328.0,375.4 332.8,373.3 337.6,371.3 342.4,369.2 347.2,367.2 352.0,365.2 356.8,363.3 361.6,361.3 366.4,359.4 371.2,357.5 376.0,355.6 380.8,353.7 385.6,351.8 390.4,350.0 395.2,348.2 400.0,346.4 404.8,344.6 409.6,342.8 414.4,341.1 419.2,339.3 424.0,337.6 428.8,335.9 433.6,334.3 438.4,332.6 443.2,330.9 448.0,329.3 452.8,327.7 457.6,326.1 462.4,324.5 467.2,323.0 472.0,321.4 476.8,319.9 481.6,318.4 486.4,316.9 491.2,315.4 496.0,313.9 500.8,312.4 505.6,311.0 510.4,309.6 515.2,308.1 520.0,306.7 524.8,305.4 529.6,304.0 534.4,302.6 539.2,301.3 544.0,299.9 548.8,298.6 553.6,297.3 558.4,296.0 563.2,294.7 568.0,293.5 572.8,292.2 577.6,291.0 582.4,289.7 587.2,288.5 592.0,287.3" fill="none" stroke="#1D4ED8" stroke-width="2.8"/>
+  <polyline points="116.8,493.7 121.6,493.3 126.4,493.0 131.2,492.7 136.0,492.4 140.8,492.0 145.6,491.7 150.4,491.4 155.2,491.1 160.0,490.8 164.8,490.4 169.6,490.1 174.4,489.8 179.2,489.5 184.0,489.1 188.8,488.8 193.6,488.5 198.4,488.2 203.2,487.9 208.0,487.5 212.8,487.2 217.6,486.9 222.4,486.6 227.2,486.3 232.0,485.9 236.8,485.6 241.6,485.3 246.4,485.0 251.2,484.7 256.0,484.4 260.8,484.0 265.6,483.7 270.4,483.4 275.2,483.1 280.0,482.8 284.8,482.5 289.6,482.2 294.4,481.8 299.2,481.5 304.0,481.2 308.8,480.9 313.6,480.6 318.4,480.3 323.2,480.0 328.0,479.6 332.8,479.3 337.6,479.0 342.4,478.7 347.2,478.4 352.0,478.1 356.8,477.8 361.6,477.5 366.4,477.2 371.2,476.9 376.0,476.5 380.8,476.2 385.6,475.9 390.4,475.6 395.2,475.3 400.0,475.0 404.8,474.7 409.6,474.4 414.4,474.1 419.2,473.8 424.0,473.5 428.8,473.2 433.6,472.9 438.4,472.6 443.2,472.3 448.0,471.9 452.8,471.6 457.6,471.3 462.4,471.0 467.2,470.7 472.0,470.4 476.8,470.1 481.6,469.8 486.4,469.5 491.2,469.2 496.0,468.9 500.8,468.6 505.6,468.3 510.4,468.0 515.2,467.7 520.0,467.4 524.8,467.1 529.6,466.8 534.4,466.5 539.2,466.2 544.0,465.9 548.8,465.6 553.6,465.3 558.4,465.0 563.2,464.7 568.0,464.4 572.8,464.1 577.6,463.8 582.4,463.6 587.2,463.3 592.0,463.0" fill="none" stroke="#047857" stroke-width="2.8"/>
+  <circle cx="352.0" cy="365.2" r="5.5" fill="#1D4ED8" stroke="#FFFFFF" stroke-width="1.8"/>
+  <text x="362.0" y="383.2" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1E3A8A">N=50: 39.5% slow</text>
+  <circle cx="592.0" cy="287.3" r="5.5" fill="#1D4ED8" stroke="#FFFFFF" stroke-width="1.8"/>
+  <text x="582.0" y="275.3" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1E3A8A">N=100: 63.4% slow</text>
+  <text x="308" y="246" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#7F1D1D">p = 5% (p95 per shard)</text>
+  <text x="412" y="446" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#064E3B">p = 0.1% (p99.9)</text>
+  <rect x="652" y="88" width="592" height="484" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="674" y="118" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0F172A">B. M/M/1 Queueing Hockey Stick &amp; Safe Headroom</text>
+  <text x="674" y="138" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Response time multiplier vs server utilization (rho = arrival / capacity).</text>
+  <rect x="728" y="168" width="312.0" height="326" fill="#ECFDF5" opacity="0.6"/>
+  <rect x="1040.0" y="168" width="96.0" height="326" fill="#FFFBEB" opacity="0.7"/>
+  <rect x="1136.0" y="168" width="72.0" height="326" fill="#FEF2F2" opacity="0.8"/>
+  <line x1="728" y1="494" x2="1208" y2="494" stroke="#334155" stroke-width="1.8"/>
+  <line x1="728" y1="168" x2="728" y2="494" stroke="#334155" stroke-width="1.8"/>
+  <text x="718" y="498.0" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">0x</text>
+  <line x1="728" y1="412.5" x2="1208" y2="412.5" stroke="#CBD5E1" stroke-width="0.9"/>
+  <text x="718" y="416.5" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">5x</text>
+  <line x1="728" y1="331.0" x2="1208" y2="331.0" stroke="#CBD5E1" stroke-width="0.9"/>
+  <text x="718" y="335.0" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">10x</text>
+  <line x1="728" y1="249.5" x2="1208" y2="249.5" stroke="#CBD5E1" stroke-width="0.9"/>
+  <text x="718" y="253.5" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">15x</text>
+  <line x1="728" y1="168.0" x2="1208" y2="168.0" stroke="#CBD5E1" stroke-width="0.9"/>
+  <text x="718" y="172.0" text-anchor="end" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">20x</text>
+  <text x="728.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">0%</text>
+  <text x="824.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">20%</text>
+  <text x="920.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">40%</text>
+  <text x="1016.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">60%</text>
+  <text x="1112.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">80%</text>
+  <text x="1208.0" y="514" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">100%</text>
+  <text x="968.0" y="540" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#0F172A">System Utilization rho (Arrival Rate / Capacity)</text>
+  <text x="680" y="331.0" text-anchor="middle" transform="rotate(-90 680 331.0)" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#0F172A">Latency Multiplier (T / T_service)</text>
+  <polyline points="728.0,477.7 732.8,477.5 737.6,477.4 742.4,477.2 747.2,477.0 752.0,476.8 756.8,476.7 761.6,476.5 766.4,476.3 771.2,476.1 776.0,475.9 780.8,475.7 785.6,475.5 790.4,475.3 795.2,475.0 800.0,474.8 804.8,474.6 809.6,474.4 814.4,474.1 819.2,473.9 824.0,473.6 828.8,473.4 833.6,473.1 838.4,472.8 843.2,472.6 848.0,472.3 852.8,472.0 857.6,471.7 862.4,471.4 867.2,471.0 872.0,470.7 876.8,470.4 881.6,470.0 886.4,469.7 891.2,469.3 896.0,468.9 900.8,468.5 905.6,468.1 910.4,467.7 915.2,467.3 920.0,466.8 924.8,466.4 929.6,465.9 934.4,465.4 939.2,464.9 944.0,464.4 948.8,463.8 953.6,463.2 958.4,462.7 963.2,462.0 968.0,461.4 972.8,460.7 977.6,460.0 982.4,459.3 987.2,458.6 992.0,457.8 996.8,457.0 1001.6,456.1 1006.4,455.2 1011.2,454.2 1016.0,453.2 1020.8,452.2 1025.6,451.1 1030.4,449.9 1035.2,448.7 1040.0,447.4 1044.8,446.1 1049.6,444.6 1054.4,443.1 1059.2,441.4 1064.0,439.7 1068.8,437.8 1073.6,435.8 1078.4,433.6 1083.2,431.3 1088.0,428.8 1092.8,426.1 1097.6,423.1 1102.4,419.9 1107.2,416.4 1112.0,412.5 1116.8,408.2 1121.6,403.4 1126.4,398.1 1131.2,392.1 1136.0,385.3 1140.8,377.6 1145.6,368.6 1150.4,358.2 1155.2,345.8 1160.0,331.0 1164.8,312.9 1169.6,290.2 1174.4,261.1 1179.2,222.3 1184.0,168.0" fill="none" stroke="#0F172A" stroke-width="3"/>
+  <circle cx="968.0" cy="461.4" r="5.5" fill="#B91C1C" stroke="#FFFFFF" stroke-width="1.8"/>
+  <text x="958.0" y="447.4" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7F1D1D">50%: 2x</text>
+  <circle cx="1112.0" cy="412.5" r="5.5" fill="#B91C1C" stroke="#FFFFFF" stroke-width="1.8"/>
+  <text x="1056.0" y="400.5" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7F1D1D">80%: 5x</text>
+  <circle cx="1184.0" cy="168.0" r="5.5" fill="#B91C1C" stroke="#FFFFFF" stroke-width="1.8"/>
+  <text x="1096.0" y="174.0" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7F1D1D">95%: 20x</text>
+  <text x="746" y="194" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#064E3B">Safe Operating Zone</text>
+  <text x="746" y="212" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#064E3B">(Target 50-65%)</text>
+  <text x="1044.8" y="194" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#78350F">Caution</text>
+  <text x="1145.6" y="443" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7F1D1D">Collapse</text>
+  <rect x="36" y="588" width="1208" height="76" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.4"/>
+  <text x="52" y="612" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">How to Read This Diagram</text>
+  <text x="52" y="633" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• Left: avoid wide synchronous fan-out; colocate data per shard key and use hedged reads for idempotent queries.</text>
+  <text x="52" y="652" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• Right: never size latency-sensitive pools to 90%+ utilization; cap queues and shed load early before queueing explodes.</text>
+</svg>

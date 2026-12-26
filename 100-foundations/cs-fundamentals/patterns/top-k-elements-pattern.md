@@ -1,7 +1,7 @@
 ---
-title: "Паттерн Top K элементов"
+title: "Top K Elements: Ranking, Selection and Streams"
 created: 2026-02-08
-modified: 2026-02-13
+modified: 2026-11-01
 type: deep-dive
 status: published
 difficulty: intermediate
@@ -28,1242 +28,381 @@ related:
   - "[[k-way-merge-pattern]]"
   - "[[hash-tables]]"
 reading_time: 52
-difficulty: 5
 ---
 
 # Top K Elements Pattern
 
-## Теоретические основы
+A top-k query retains the best candidates under a declared order, while a rank query asks for one boundary value. The distinction determines what must be stored, whether the result must be sorted and how ties count. Choosing a heap before defining “best” can reverse the answer: high scores are better, but low running times and short distances are better.
 
-> **Задача выбора (Selection Problem)** — нахождение `k`-го по порядку элемента в неотсортированном массиве. Фундаментальный результат: Blum, Floyd, Pratt, Rivest & Tarjan (1973) доказали существование детерминированного алгоритма со сложностью `O(n)`.
+Start with [[heaps-priority-queues]], [[sorting-algorithms]] and [[hash-tables]]. This chapter develops numeric ranks, frequency leaders, closest points, an append-only rank stream, frequency-grouped text and adjacency-constrained text. It then connects local selection to shard merging and retrieval pipelines.
 
-### Три подхода к Top K
+## Specify occurrences, cardinality and tie order
 
-| Подход | Время | Память | Когда использовать |
-|--------|-------|--------|--------------------|
-| **Сортировка** | `O(n log n)` | `O(1)`–`O(n)` | Нужен полный порядок; малые `n` |
-| **Min-Heap размера K** | `O(n log k)` | `O(k)` | Streaming данные; `k << n` |
-| **QuickSelect** | `O(n)` average, `O(n²)` worst | `O(1)` | Одноразовый запрос; модификация массива допустима |
+For `[5,5,4]`, the second-largest occurrence has value 5; the second-largest distinct value is 4. The implementations here count occurrences for numeric rank and return exactly k occurrences for numeric selection. They require `1<=k<=n` for a rank, while cardinality queries allow `0<=k<=n` and return an empty result for zero. Frequency queries rank distinct keys, so their upper bound is the number of distinct keys, not the number of observations.
 
-### Ключевой инсайт: Min-Heap для Top K наибольших
+When scores tie, numeric and point selection prefer earlier input positions. Frequency selection prefers the key encountered first. These policies make results reproducible, but a word-ranking task may instead require lexicographic ties under its own alphabet contract. Choosing all items tied at the boundary is another valid query, whose output can exceed k; it is not the fixed-size contract implemented here.
 
-Для `K` наибольших элементов используется **Min-Heap** размера `K` (не Max-Heap!). Логика: min-heap хранит `K` текущих кандидатов, и при добавлении нового элемента `> heap.peek()` минимальный кандидат вытесняется. После обработки всех `n` элементов в heap остаются ровно `K` наибольших.
+The [Counter documentation](https://docs.python.org/3/library/collections.html#collections.Counter) defines first-encounter order for equal counts. Kotlin’s [linked map](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/linked-map-of.html) preserves encounter order during counting, after which the code stores immutable count/order records. An API that deliberately clamps oversized k is also valid; the chapter’s checked APIs reject it so invalid ranks do not masquerade as real data values such as -1.
 
-### Median of Medians (Blum et al., 1973)
+## Keep the worst retained candidate at the root
 
-Детерминированный `O(n)` алгоритм выбора: разбивает массив на группы по 5, находит медиану каждой группы, рекурсивно находит медиану медиан, использует её как pivot для partition. Гарантирует, что не менее 30% элементов отсекается на каждом шаге — см. [[heaps-priority-queues]], [[sorting-algorithms]].
+For the k largest scores, a bounded min-heap exposes the smallest retained score. Before it is full, insert the arrival. Once full, reject an arrival no better than the root, or replace that root with a better arrival. An induction over the processed prefix proves the invariant: the heap contains the best min(k,seen) candidates, and every discarded candidate is no better than the current boundary.
 
----
-
-## TL;DR
-
-Top K Elements — паттерн для нахождения K наибольших, наименьших или наиболее частых элементов. Три основных подхода: **Сортировка O(n log n)**, **Heap O(n log k)**, **QuickSelect O(n) average**. Ключевой инсайт: для K наибольших используй **Min-Heap размера K** (минимум отсекается первым). Классические задачи: Kth Largest, Top K Frequent, K Closest Points. Один из самых частых паттернов на интервью!
-
----
-
-## Часть 1: Интуиция без кода
-
-> **Цель:** понять ИДЕЮ Top K Elements до любого кода.
-
-### Ты уже знаешь этот паттерн
-
-Этот паттерн встречается в повседневной жизни:
-
-| Ситуация | Как это работает | Паттерн |
-|----------|------------------|---------|
-| **Топ-10 песен** | Самые популярные треки | Top K by frequency |
-| **Лидерборд в игре** | Топ-100 игроков | Top K by score |
-| **Ближайшие рестораны** | K ближайших к тебе | K smallest by distance |
-| **Рейтинг фильмов** | Топ-250 IMDb | Top K by rating |
-
-### Аналогия 1: Выбор лучших спортсменов
-
-```
-Отбор на Олимпиаду: нужны 3 лучших бегуна из 1000.
-
-СПОСОБ 1 — Отсортировать всех:
-  Засечь время всех 1000 бегунов
-  Отсортировать по времени
-  Взять первых 3
-  → O(n log n) = 1000 × 10 = 10,000 операций
-
-СПОСОБ 2 — Держать "тройку лидеров" (Heap):
-  Начни с первых 3 бегунов → это текущие лидеры
-  Для каждого следующего бегуна:
-    Сравни с ХУДШИМ из тройки (Min-Heap!)
-    Если новый лучше — заменяй
-  → O(n log k) = 1000 × log(3) = 1,600 операций
-
-  Почему Min-Heap? Нас интересует ХУДШИЙ из лидеров,
-  чтобы знать, кого можно заменить!
-
-СПОСОБ 3 — QuickSelect:
-  Partition массив как в QuickSort
-  Но рекурсия ТОЛЬКО в нужную половину
-  → O(n) average = 1000 операций
+```mermaid
+flowchart TB
+ A["Scores 5,3,8,1,9,2,7; retain three"] --> B["Boundary 7: worst retained score"]
+ B --> C["Retained score 9"]
+ B --> D["Retained score 8"]
+ E["Valid heap array: [7,9,8]; not a sorted result"] -.-> B
 ```
 
-### Аналогия 2: Конкурс "Голос"
+For the k smallest running times, reverse the boundary: retain a max-heap so its root is the slowest retained runner. This is why applying a “min-heap for leaders” slogan directly to lower-is-better times is wrong. The same reversal handles closest points, whose farthest retained candidate is the one eligible for eviction.
 
-```
-100 участников, нужны топ-5.
-
-     ┌─────────────────────────────────────────────┐
-     │              ВСЕ УЧАСТНИКИ                  │
-     │   🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤🎤    │
-     └─────────────────────────────────────────────┘
-                          │
-                          ▼
-              ┌───────────────────────┐
-              │    Min-Heap (size 5)  │
-              │   ┌───┐               │
-              │   │ 5 │ ← MIN (худший)│
-              │   ├───┤               │
-              │   │7│8│               │
-              │   ├───┤               │
-              │   │9│10│              │
-              │   └───┘               │
-              └───────────────────────┘
-
-Новый участник с баллом 6:
-  6 > 5 (min)? ДА!
-  Удаляем 5, добавляем 6
-  Heap: [6, 7, 8, 9, 10]
-
-Новый участник с баллом 4:
-  4 > 6 (min)? НЕТ.
-  Не добавляем.
-
-В конце: топ-5 в heap!
+```mermaid
+flowchart LR
+ A["Larger score is better"] --> B["Bounded root: minimum score"] --> C["Replace only with a larger score"]
+ D["Smaller time is better"] --> E["Bounded root: maximum time"] --> F["Replace only with a smaller time"]
 ```
 
-### Аналогия 3: K ближайших ресторанов
+A full max-heap is still a valid way to obtain k largest values: heapify all n values and remove the maximum k times. Its state is O(n), while a bounded candidate heap uses O(k). Neither design is inherently incorrect. Python’s [heapq reference](https://docs.python.org/3/library/heapq.html) now includes public max-heap helpers added in 3.14; negated integer keys remain a portable alternative, while fixed-width negation must respect the minimum integer’s range.
 
-```
-Ты в точке (0, 0). 1000 ресторанов на карте.
-Найти 3 ближайших.
+Heap order is partial. Java’s [PriorityQueue contract](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/PriorityQueue.html) does not promise sorted iteration, so converting a heap to an array does not automatically produce ranked output. The numeric model returns sorted occurrence indices, while the kth-only routine reads the boundary without sorting all retained candidates.
 
-ХИТРОСТЬ: Используем Max-Heap размера K!
-
-Почему Max-Heap? Мы ищем БЛИЖАЙШИХ (минимальные расстояния).
-Храним K кандидатов, и САМЫЙ ДАЛЬНИЙ из них — на вершине.
-Если новый ближе — выбрасываем дальний.
-
-     Max-Heap (size 3): [distance]
-     ┌───────────────────────────┐
-     │       MAX = 15km         │ ← самый дальний кандидат
-     │      /        \          │
-     │   10km       12km        │
-     └───────────────────────────┘
-
-Новый ресторан на расстоянии 8km:
-  8 < 15? ДА!
-  Удаляем 15, добавляем 8
-  Heap: [12, 10, 8]
-
-В конце: 3 ближайших ресторана!
+```python
+from top_k_models import largest_indices, kth_heap, quickselect, select_deterministic
+values = [5, 3, 8, 1, 9, 2, 7]
+indices = largest_indices(values, 3)
+assert indices == [4, 2, 6]
+assert [values[i] for i in indices] == [9, 8, 7]
+assert kth_heap([3, 2, 1, 5, 6, 4], 2) == 5
+assert quickselect([3, 2, 1, 5, 6, 4], 2, mode='last').value == 5
+assert select_deterministic([3, 2, 1, 5, 6, 4], 2) == 5
 ```
 
-### Главный инсайт: Какой heap для чего?
+For `k>=1`, bounded selection takes O(n log(k+1)) comparison work in the usual word model. Sorted output can add O(k log(k+1)); a kth boundary does not need that ordering. The Python numeric heap bulk-builds its first k candidates, then only replaces the root for improving arrivals. Rejected arrivals still require inspection, so asymptotic formulas are not literal operation counts or measured speed ratios.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ВЫБОР ТИПА HEAP                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ИЩЕШЬ K НАИБОЛЬШИХ?  →  Min-Heap размера K                     │
-│    Почему? Храним K кандидатов.                                 │
-│    На вершине — МИНИМУМ (самый слабый кандидат).                │
-│    Новый элемент > min? Заменяем min.                           │
-│    В конце: все K элементов в heap — это топ K!                 │
-│                                                                 │
-│  ИЩЕШЬ K НАИМЕНЬШИХ?  →  Max-Heap размера K                     │
-│    Почему? Храним K кандидатов.                                 │
-│    На вершине — МАКСИМУМ (самый слабый кандидат).               │
-│    Новый элемент < max? Заменяем max.                           │
-│    В конце: все K элементов в heap — это топ K!                 │
-│                                                                 │
-│  ПАРАДОКС: Для K наибольших нужен MIN-Heap!                     │
-│           Для K наименьших нужен MAX-Heap!                      │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+## Partition finds a rank without sorting both sides
+
+The kth-largest occurrence occupies zero-based sorted index `n-k`. Quickselect partitions an active interval, then continues only in the side containing that target. The [quicksort exposition](https://algs4.cs.princeton.edu/23quicksort/) explains partitioning, while the [Quick.select source](https://algs4.cs.princeton.edu/23quicksort/Quick.java.html) shows why selection continues on only one side. The chapter uses three bands: values smaller than the pivot, values equal to it and values larger than it.
+
+```mermaid
+flowchart LR
+ A["Current interval: less | equal | unknown | greater"] --> B["Smaller arrival: swap into less; advance scan"]
+ A --> C["Equal arrival: advance scan"]
+ A --> D["Larger arrival: swap with unknown right edge; re-examine scan"]
+ B --> E["After completion: target left, inside equal band, or right"]
+ C --> E
+ D --> E
 ```
 
----
+A larger-than-pivot swap brings an unexamined value into the scan position, so that position must be examined again. When the target lies in the equal band, selection can finish immediately; otherwise the next interval excludes that entire band and strictly shrinks. On all-equal input, this implementation needs one partition pass, while a distinct increasing input with the last element always chosen as pivot still exhibits quadratic work for an extreme rank.
 
-## Часть 2: Почему Top K бывает сложен?
+Kotlin’s [Random.nextInt](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.random/-random/next-int.html) supplies uniformly distributed values in the requested half-open range. Random pivots give expected linear work under the usual randomized-pivot model, while the worst case remains quadratic. The original fixed-right-pivot loop cannot inherit that expectation merely because its name is Quickselect. Seeds make these examples reproducible in the checked runtime; they do not create a universal worst-case guarantee. The implementation is iterative, mutates its owned input and uses constant auxiliary words when diagnostic snapshots are disabled.
 
-> **Цель:** понять типичные трудности и как их избежать.
+Deterministic selection has a different proof. Split into groups of five, sort each small group, select the median of their medians and use it as a pivot. Enough full groups have at least three values on each relevant side of that pivot. Allowing for the pivot group, an incomplete group and rounding gives a conservative discard bound of `3n/10-6`, so the main recursive side has at most `7n/10+6` elements. It is not an exact thirty-percent guarantee at every small input size.
 
-### Три основных подхода
+```mermaid
+flowchart LR
+ A["Groups of five; small-group sorting is constant work each"] --> B["Select pivot from about n/5 medians"]
+ B --> C["Partition original values around that pivot"]
+ C --> D["Recurse into at most 7n/10 + O(1) values"]
+ D --> E["T(n) <= T(ceil(n/5)) + T(7n/10+O(1)) + O(n)"]
+```
 
-| Подход | Время | Память | Когда использовать |
-|--------|-------|--------|-------------------|
-| **Сортировка** | O(n log n) | O(1) или O(n) | Нужны все элементы отсортированы |
-| **Heap** | O(n log k) | O(k) | k << n, streaming |
-| **QuickSelect** | O(n) avg, O(n²) worst | O(1) | Только kth элемент |
+The [Rivest publication route](https://people.csail.mit.edu/rivest/pubs.html) links the [1973 Blum–Floyd–Pratt–Rivest–Tarjan paper](https://people.csail.mit.edu/rivest/pubs/BFPRT73.pdf), which establishes worst-case linear selection through PICK. The included Python teaching selector uses allocating group and partition lists, so its auxiliary space is O(n); it does not reproduce PICK’s optimized comparison constant or an in-place implementation.
 
-### Типичные трудности
+“Introselect” also needs an implementation-specific contract. A fallback label alone does not prove linear worst-case work: the fallback cost and the work spent before reaching it both matter. [NumPy partition](https://numpy.org/doc/stable/reference/generated/numpy.partition.html) documents its introselect guarantee, but `numpy.partition` returns a copy while `ndarray.partition` mutates its array. Its algorithm-workspace column is not the full public API’s allocation cost, and the unsorted partitions should not be presented as a fully sorted top-k result.
 
-#### 1. Перепутать Min и Max Heap
+## Frequency leaders require aggregation before selection
+
+Let n be observations and m distinct keys. Build the count map first, then rank its m entries by count and the chosen tie rule. A heap of k candidates does not eliminate that O(m) exact-count state. With expected constant-cost hashing, the heap route takes expected O(n + m log(k+1)) work, while an occurrence-frequency bucket route takes expected O(n+m) work and O(n+m) storage because positive counts cannot exceed n.
+
+```mermaid
+flowchart LR
+ A["Observations [1,1,1,2,2,3]; n = 6"] --> B["Counts: {1:3, 2:2, 3:1}; m = 3"]
+ B --> C["Candidate heap: two best count/order records"] --> E["Ordered result: 1,2"]
+ B --> D["Buckets: count 3 = [1], count 2 = [2], count 1 = [3]"] --> E
+```
+
+A bucket scan must handle k=0 before appending its first key. Iterating equal-count keys in first-encounter order makes the bucket and heap methods agree without sorting every bucket. Python uses n+1 buckets with an unused zero-count slot; Kotlin uses n buckets and stores frequency f at index f-1. Both charge their allocation explicitly rather than claiming O(k) total storage.
+
+A comparator that consults a count map is valid while those live priorities remain unchanged. The original batch map was frozen before heap construction, and its reorganization routine updated counts only for entries outside the heap. By contrast, changing a queued key’s count without repairing its position can invalidate the boundary. The new examples use immutable priority records and reinsert changed records explicitly. Approximate frequency summaries or mutable-key queues require their own contracts; they are not bounded exact counting merely because they expose a small result.
+
+```python
+from top_k_models import top_frequent_heap, top_frequent_bucket
+values = [1, 1, 1, 2, 2, 3]
+assert top_frequent_heap(values, 2) == [1, 2]
+assert top_frequent_bucket(values, 2) == [1, 2]
+assert top_frequent_bucket(values, 0) == []
+assert top_frequent_heap([9, 1], 1) == [9]  # First encounter wins this tie.
+```
+
+## Exact distance ordering needs adequate arithmetic
+
+For Euclidean distance to the origin, squaring preserves order on nonnegative distances, so comparing `x*x+y*y` avoids a square root. Computing a square root is not inherently incorrect. The dangerous case is overflowing the squares or their sum before the comparison, which can make a distant point appear close.
+
+```mermaid
+flowchart LR
+ A["x = y = Int.MIN_VALUE"] --> B["Each square is 2^62"] --> C["Sum is 2^63: exceeds signed Long maximum"]
+ C --> D["Use exact BigInteger distance before ordering"]
+ E["Point (1,0): distance squared 1"] --> D
+ D --> F["Nearest of these two is (1,0)"]
+```
+
+![[../figures/top-k-closest-points.png]]
+
+The declared two-dimensional example places squared distances 8 and 10 at or within the retained boundary, while distance 26 lies outside it. The circle visualizes Euclidean distance; selection still compares the exact integer squares.
+
+The [native integer ranges](https://kotlinlang.org/docs/numbers.html) make arithmetic width part of the contract. Even widening each coordinate before multiplication is insufficient for all native `Int` pairs: two minimum-int squares sum to `2^63`. The Kotlin program uses [BigInteger arithmetic](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/math/BigInteger.html), while Python integers retain the exact value. Arithmetic cost still depends on integer bit length for unbounded Python coordinates.
+
+The default `PriorityQueue<IntArray>()` expression can compile; inserting non-comparable arrays without a comparator is the runtime failure. The comparator must rank the actual quality, with a deterministic occurrence tie where required. Returned point coordinates are owned copies, and candidate records store immutable distances, so a later caller edit does not change an already returned point or a queued priority.
+
+```python
+from top_k_models import closest_points, closest_indices
+assert closest_points([(1, 3), (-2, 2), (5, -1)], 2) == [(-2, 2), (1, 3)]
+minimum = -(2**31)
+assert minimum*minimum + minimum*minimum == 2**63
+assert closest_indices([(minimum, minimum), (1, 0)], 1) == [1]
+assert closest_indices([(1, 0), (0, 1)], 1) == [0]
+```
+
+## An append-only rank stream has a warmup phase
+
+A positive fixed k and a bounded min-heap maintain the kth-largest observed value after every arrival. Before k observations, that rank does not exist, so the general API returns `None` or native `null`. Some task interfaces promise enough observations before every query; under that stronger promise, a nonnullable return can be appropriate. The distinction is the public contract rather than a special value of the input domain.
+
+```python
+from top_k_models import KthLargest
+stream = KthLargest(3)
+assert [stream.add(value) for value in [4, 5, 8, 2, 3, 10]] == [None, None, 4, 4, 4, 5]
+assert len(stream.heap) == 3
+```
+
+Rejected arrivals need not be inserted and immediately removed. Once ready, the kth-largest boundary cannot decrease in an append-only stream because no old candidate is deleted. This does not implement a rolling window: expiration can make a previously discarded observation relevant again, so [[sliding-window-pattern]] needs a different retention and removal policy. Concurrent updates to the stateful object also need serialized ownership.
+
+## Frequency groups and adjacency constraints use different schedules
+
+Frequency sorting counts each code point, then emits whole groups in descending frequency and first-encounter tie order. Reorganization instead emits one item at a time while keeping the last emitted item outside the eligible heap until another item has been chosen. Returning it only after that next choice prevents an immediate repeat, while reinserting its immutable remaining-count record repairs the priority correctly.
+
+```mermaid
+flowchart LR
+ A["Eligible counts: a:3, b:2, c:1"] --> B["Emit a; hold a:2 outside heap"] --> C["Eligible: b:2, c:1; choose b"]
+ C --> D["Return a:2; hold b:1 outside heap"] --> E["Next choice may use a, never the just-emitted b"]
+```
+
+For n code points and largest frequency M, separating the repeated item requires `M<=ceil(n/2)`. That bound is also sufficient: fill alternating positions with the largest group, then place the remaining groups in decreasing count across the remaining even positions and the odd positions. The held-item heap constructs its output one position at a time from those completed counts. With r positions remaining, the previously emitted symbol has at most floor(r/2) remaining copies, while every other symbol has at most ceil(r/2). Choosing a largest eligible count preserves this invariant. On even r, its count drops into the new forbidden limit and every other count already fits the new available limit. On odd r, at most one eligible symbol can reach the larger bound, so choosing a maximum removes that critical demand. An eligible symbol therefore remains until the output is complete, and the model checks its witnesses against independent finite-state search on small strings. Empty text is a valid empty result, while impossible input has explicit absence; the original empty-string failure convention remains available through a native adapter.
+
+Python strings iterate by code point. Kotlin’s [String.codePoints](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html#codePoints()) avoids splitting a valid supplementary character into UTF16 halves, and the native builder emits complete code points. The native code also materializes that code-point array, so its storage is not just the count map. These examples neither normalize text nor treat a combining sequence or joined emoji as one grapheme; well-formed Unicode input supplies the cross-language code-point comparison contract.
+
+```python
+from top_k_models import frequency_sort, reorganize
+from collections import Counter
+assert frequency_sort('K🙂K🙂a') == 'KK🙂🙂a'
+result = reorganize('aaabbc')
+assert result is not None and Counter(result) == Counter('aaabbc')
+assert all(a != b for a, b in zip(result, result[1:]))
+assert reorganize('aaaabc') is None and reorganize('') == ''
+```
+
+For m distinct code points, frequency grouping costs expected O(n + m log(m+1)) work plus emitted output, while reorganization performs up to n heap choices and costs expected O(n log(m+1)). Both retain their count and queue state, and the output has linear size. No comparison-only byte estimate or interview prevalence statistic follows from those bounds.
+
+## Local candidates compose only under the final ranking rule
+
+For fixed numeric scores under one consistent total order, any item discarded from a shard’s local top k has at least k local items ahead of it. Those items also compete globally, so the discarded item cannot enter the global top k. Merge the local candidate sets and select again; occurrence multiplicity and globally consistent tie identifiers must survive the merge.
+
+Frequency leaders behave differently because aggregation changes the score. One shard containing `a:10,x:9` and another containing `b:10,x:9` each discard x from their local top one, yet x is the global winner with count 18. Aggregate the relevant key counts before final truncation, or use a distributed summary with a separately justified guarantee.
+
+```mermaid
+flowchart LR
+ A["Shard A counts: a:10, x:9"] --> C["Local winners only: a,b; x discarded"]
+ B["Shard B counts: b:10, x:9"] --> C
+ A --> D["Aggregate counts first: x:18, a:10, b:10"]
+ B --> D
+ D --> E["Global frequency winner: x"]
+```
+
+The same condition matters in [[retrieval-and-rag-foundations]]: a later reranker can change the ordering, so first-stage truncation does not prove that every final winner survived. Candidate recall and final-score quality are separate properties. The local numerical and frequency models establish these ordering examples, rather than claiming execution of a distributed search service.
+
+## Complete native program and learning routes
+
+Save this program as `TopK.kt`, compile with `kotlinc TopK.kt -include-runtime -d topk.jar`, then run `java -jar topk.jar`. It includes all numeric, frequency, point, stream and text families with complete helpers. The three-way native selector is randomized Quickselect; the separately linked Python deterministic selector has its own allocation contract.
 
 ```kotlin
-// ЗАДАЧА: K наибольших элементов
+package topk
 
-// НЕПРАВИЛЬНО — Max-Heap:
-val maxHeap = PriorityQueue<Int>(reverseOrder())
-// Если добавляем все n элементов, heap растёт до O(n)!
-// И мы храним БОЛЬШИЕ, а надо отсекать МАЛЫЕ.
-
-// ПРАВИЛЬНО — Min-Heap размера K:
-val minHeap = PriorityQueue<Int>()  // Default = min-heap
-for (num in nums) {
-    minHeap.offer(num)
-    if (minHeap.size > k) {
-        minHeap.poll()  // Удаляем минимум (он точно не в топ-k)
-    }
-}
-// В heap остались K наибольших!
-```
-
-#### 2. Top K Frequent — не забыть подсчёт частот
-
-```kotlin
-// ЗАДАЧА: K самых частых элементов
-
-// ШАГ 1: Подсчитай частоты
-val freq = mutableMapOf<Int, Int>()
-for (num in nums) {
-    freq[num] = freq.getOrDefault(num, 0) + 1
-}
-
-// ШАГ 2: Min-Heap по частоте, размер K
-val heap = PriorityQueue<Int>(compareBy { freq[it] })
-for (key in freq.keys) {
-    heap.offer(key)
-    if (heap.size > k) {
-        heap.poll()
-    }
-}
-```
-
-#### 3. QuickSelect — обработка границ
-
-```kotlin
-// ОШИБКА: Бесконечная рекурсия при неправильном partition
-fun quickSelect(nums: IntArray, left: Int, right: Int, k: Int): Int {
-    if (left == right) return nums[left]  // Base case!
-
-    val pivotIndex = partition(nums, left, right)
-
-    return when {
-        pivotIndex == k -> nums[k]
-        pivotIndex > k -> quickSelect(nums, left, pivotIndex - 1, k)
-        else -> quickSelect(nums, pivotIndex + 1, right, k)
-    }
-}
-```
-
-#### 4. K Closest Points — правильный comparator
-
-```kotlin
-// ЗАДАЧА: K ближайших точек к origin (0, 0)
-
-// НЕПРАВИЛЬНО — сравнивать точки напрямую
-val heap = PriorityQueue<IntArray>()  // Не скомпилируется!
-
-// ПРАВИЛЬНО — сравнивать по расстоянию
-val heap = PriorityQueue<IntArray>(
-    compareByDescending { it[0] * it[0] + it[1] * it[1] }  // Max-heap по distance²
-)
-
-// Почему Max-Heap? Ищем K наименьших расстояний!
-// На вершине — САМЫЙ ДАЛЬНИЙ кандидат, его выбрасываем если найдём ближе.
-```
-
-### Что отличает новичка от эксперта
-
-| Новичок | Эксперт |
-|---------|---------|
-| Max-Heap для K наибольших | Min-Heap размера K |
-| Сортирует всё для K элементов | Использует heap или QuickSelect |
-| Забывает подсчёт частот | Сначала HashMap, потом heap |
-| Сравнивает без sqrt для расстояний | Использует distance² (быстрее) |
-| Не знает QuickSelect | Знает три подхода и когда какой |
-
----
-
-## Часть 3: Ментальные модели для Top K
-
-### Модель 1: "Отсечение лишних"
-
-**Идея:** Heap размера K автоматически отсекает элементы, не входящие в топ.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ОТСЕЧЕНИЕ ЛИШНИХ                             │
-│                                                                 │
-│   Задача: Top 3 наибольших из [5, 3, 8, 1, 9, 2, 7]            │
-│                                                                 │
-│   Min-Heap (max size = 3):                                     │
-│                                                                 │
-│   Add 5: [5]                                                   │
-│   Add 3: [3, 5]                                                │
-│   Add 8: [3, 5, 8]        ← heap полон                         │
-│   Add 1: 1 < 3? Не добавляем                                   │
-│   Add 9: 9 > 3? Удаляем 3, [5, 8, 9]                          │
-│   Add 2: 2 < 5? Не добавляем                                   │
-│   Add 7: 7 > 5? Удаляем 5, [7, 8, 9]                          │
-│                                                                 │
-│   Результат: [7, 8, 9] — топ 3!                                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 2: "Partition и выбор"
-
-**Идея:** QuickSelect — partition делит массив, выбираем нужную часть.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    QUICKSELECT                                  │
-│                                                                 │
-│   Задача: 3-й наибольший из [5, 3, 8, 1, 9, 2, 7]              │
-│           (индекс n-k = 7-3 = 4 в отсортированном)             │
-│                                                                 │
-│   Partition 1: pivot = 7                                       │
-│   [5, 3, 1, 2] < 7 < [8, 9]                                    │
-│              ↓                                                  │
-│   [5, 3, 1, 2, 7, 8, 9]                                        │
-│               ↑ pivot at index 4                                │
-│                                                                 │
-│   k = 4, pivot at 4 → НАЙДЕНО! Ответ = 7                       │
-│                                                                 │
-│   Сложность: O(n) average (без сортировки!)                    │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 3: "Bucket Sort для частот"
-
-**Идея:** Для Top K Frequent можно использовать bucket sort O(n).
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    BUCKET SORT FOR FREQUENCY                    │
-│                                                                 │
-│   Задача: Top 2 frequent из [1, 1, 1, 2, 2, 3]                 │
-│                                                                 │
-│   Шаг 1: Подсчитай частоты                                     │
-│   freq = {1: 3, 2: 2, 3: 1}                                    │
-│                                                                 │
-│   Шаг 2: Buckets по частоте (index = частота)                  │
-│   buckets[1] = [3]      (частота 1)                            │
-│   buckets[2] = [2]      (частота 2)                            │
-│   buckets[3] = [1]      (частота 3)                            │
-│                                                                 │
-│   Шаг 3: Собери с конца (от высоких частот)                    │
-│   bucket[3] → 1, bucket[2] → 2                                 │
-│                                                                 │
-│   Результат: [1, 2] — топ 2 по частоте!                        │
-│   Сложность: O(n)!                                             │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-У тебя 1 миллиард пользователей. Нужно показать топ-100 по активности.
-
-- **Сортировка:** O(n log n) = 30 миллиардов операций
-- **Heap размера 100:** O(n log k) = 7 миллиардов операций (в 4 раза быстрее!)
-
-**Где используется:**
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| **Рекомендации** | Топ-N похожих | Netflix, Spotify |
-| **Поиск** | Топ результатов | Google, Elasticsearch |
-| **Игры** | Лидерборды | Steam, Xbox Live |
-| **Мониторинг** | Топ ошибок | Sentry, Datadog |
-| **Финансы** | Топ акций | Trading platforms |
-| **Геолокация** | Ближайшие точки | Google Maps, Uber |
-
-**Статистика:**
-- Входит в "Grokking the Coding Interview" как Pattern #13
-- Один из TOP-5 самых частых паттернов на интервью
-- LeetCode: 30+ задач
-
----
-
-## Prerequisites (Что нужно знать)
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Heap / Priority Queue** | Основная структура | [[heaps-priority-queues]] |
-| **Hash Map** | Подсчёт частот | [[hash-tables]] |
-| **QuickSort** | Понимание partition | [[sorting-algorithms]] |
-| **Big O нотация** | Сравнение подходов | [[big-o-complexity]] |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь, что ты выбираешь 3 лучших торта на конкурсе из 100 тортов.
-
-Глупый способ: попробуй все 100, запомни оценки, отсортируй, возьми топ-3.
-
-Умный способ: держи в голове "тройку лидеров". Когда пробуешь новый торт:
-- Если он лучше ХУДШЕГО из тройки — заменяй!
-- Если хуже — забудь про него.
-
-В конце у тебя топ-3, и ты попробовал каждый торт только 1 раз!
-
-```
-Тройка лидеров: [7, 8, 9]
-                 ↑ худший
-
-Новый торт: 10 > 7? ДА! Заменяем!
-Тройка: [8, 9, 10]
-
-Новый торт: 6 > 8? НЕТ. Пропускаем.
-```
-
-### Формальное определение
-
-**Top K Elements** — паттерн для эффективного нахождения K наибольших, наименьших или наиболее частых элементов в коллекции, используя heap, quickselect или bucket sort.
-
-**Ключевые свойства:**
-- **Частичная сортировка:** не нужно сортировать всё
-- **Heap размера K:** автоматически отсекает лишние
-- **QuickSelect:** O(n) average для kth элемента
-- **Bucket Sort:** O(n) для Top K Frequent
-
-**Варианты задач:**
-
-```
-1. Kth Largest/Smallest Element
-   Найти k-й по величине элемент
-
-2. Top K Largest/Smallest
-   Найти K наибольших/наименьших элементов
-
-3. Top K Frequent
-   Найти K самых частых элементов
-
-4. K Closest Points
-   Найти K ближайших точек к origin
-
-5. Sort Characters by Frequency
-   Отсортировать символы по частоте
-
-6. Kth Largest in Stream
-   Поддерживать k-й наибольший в потоке
-```
-
----
-
-## Терминология
-
-| Термин | Определение | Пример |
-|--------|-------------|--------|
-| **Top K** | K элементов с наибольшим значением | Топ-10 результатов |
-| **Kth Largest** | Элемент на k-й позиции сверху | 3-й наибольший |
-| **Min-Heap** | Куча с минимумом на вершине | Для K наибольших |
-| **Max-Heap** | Куча с максимумом на вершине | Для K наименьших |
-| **QuickSelect** | O(n) алгоритм для kth элемента | Вариация QuickSort |
-| **Frequency** | Частота появления элемента | {a: 3, b: 2} |
-| **Bucket Sort** | Сортировка по "корзинам" | O(n) для частот |
-
----
-
-## Как это работает?
-
-### Задача 1: Kth Largest Element
-
-```
-Вход: nums = [3, 2, 1, 5, 6, 4], k = 2
-Выход: 5 (2-й наибольший)
-
-Подход 1: Min-Heap размера K
-
-  Проходим по массиву, поддерживая heap размера k:
-
-  Add 3: heap = [3]
-  Add 2: heap = [2, 3]      (size = k, heap полон)
-  Add 1: 1 < 2? Не добавляем
-  Add 5: 5 > 2? Удаляем 2, heap = [3, 5]
-  Add 6: 6 > 3? Удаляем 3, heap = [5, 6]
-  Add 4: 4 < 5? Не добавляем
-
-  Ответ: heap.peek() = 5
-
-Подход 2: QuickSelect
-
-  k-й наибольший = (n-k)-й индекс в отсортированном = индекс 4
-
-  Partition с pivot = 4:
-  [3, 2, 1] < 4 < [5, 6]
-  [3, 2, 1, 4, 5, 6]
-           ↑ pivot at index 3
-
-  3 < 4, рекурсия вправо
-  Partition [5, 6], pivot = 6:
-  [5] < 6
-  pivot at index 5, но нам нужен 4
-
-  Рекурсия влево...
-  Ответ: 5
-```
-
-### Задача 2: Top K Frequent Elements
-
-```
-Вход: nums = [1, 1, 1, 2, 2, 3], k = 2
-Выход: [1, 2] (два самых частых)
-
-Шаг 1: Подсчёт частот
-  freq = {1: 3, 2: 2, 3: 1}
-
-Шаг 2: Min-Heap по частоте, размер K
-
-  Add (1, freq=3): heap = [(1, 3)]
-  Add (2, freq=2): heap = [(2, 2), (1, 3)]  (size = k)
-  Add (3, freq=1): 1 < 2? Не добавляем
-
-  Результат: [1, 2]
-
-Альтернатива: Bucket Sort
-
-  buckets по частоте:
-  bucket[1] = [3]
-  bucket[2] = [2]
-  bucket[3] = [1]
-
-  Собираем с конца: [1, 2]
-```
-
-### Задача 3: K Closest Points to Origin
-
-```
-Вход: points = [[1,3], [-2,2], [5,-1]], k = 2
-Выход: [[1,3], [-2,2]] (два ближайших к (0,0))
-
-Расстояния²: [10, 8, 26]
-
-Max-Heap по расстоянию, размер K:
-
-  Add [1,3] (d²=10): heap = [[1,3]]
-  Add [-2,2] (d²=8): heap = [[-2,2], [1,3]]
-                             max = [1,3] с d²=10
-  Add [5,-1] (d²=26): 26 > 10? Не добавляем (дальше чем max)
-
-  Результат: [[-2,2], [1,3]]
-
-ВАЖНО: Max-Heap, потому что ищем K НАИМЕНЬШИХ!
-```
-
-### Задача 4: Kth Largest in Stream
-
-```
-Вход: k = 3, stream = [4, 5, 8, 2, 3, ...]
-После добавления: возвращай 3-й наибольший
-
-  Init: []
-  Add 4: [4] → return null (< k элементов)
-  Add 5: [4, 5] → return null
-  Add 8: [4, 5, 8] → return 4 (3-й наибольший)
-  Add 2: [4, 5, 8] (2 < 4, не добавляем) → return 4
-  Add 3: [4, 5, 8] (3 < 4, не добавляем) → return 4
-  Add 10: [5, 8, 10] (10 > 4, добавляем, удаляем 4) → return 5
-
-Структура: Min-Heap размера K
-  peek() всегда = K-й наибольший!
-```
-
----
-
-## Сложность операций
-
-| Подход | Время | Память | Когда использовать |
-|--------|-------|--------|-------------------|
-| Сортировка | O(n log n) | O(1) | Нужен весь отсортированный массив |
-| Min-Heap (size K) | O(n log k) | O(k) | k << n, streaming |
-| QuickSelect | O(n) avg | O(1) | Только kth элемент, можно изменять массив |
-| Bucket Sort | O(n) | O(n) | Top K Frequent |
-
-**Сравнение для n = 1,000,000, k = 100:**
-
-| Подход | Операций | Победитель |
-|--------|----------|------------|
-| Сортировка | 20,000,000 | |
-| Heap | 700,000 | ✓ Для streaming |
-| QuickSelect | 1,000,000 | ✓ Для одного запроса |
-
----
-
-## Реализация
-
-### Kotlin
-
-```kotlin
+import java.math.BigInteger
 import java.util.PriorityQueue
+import kotlin.random.Random
 
-// ═══════════════════════════════════════════════════════════════════════════
-// KTH LARGEST ELEMENT (LeetCode 215)
-// ═══════════════════════════════════════════════════════════════════════════
+private fun cardinality(k: Int, size: Int) { require(k >= 0 && k <= size) }
+private fun rank(k: Int, size: Int) { require(k >= 1 && k <= size) }
 
-/**
- * Подход 1: Min-Heap размера K
- * Время: O(n log k), Память: O(k)
- */
-fun findKthLargestHeap(nums: IntArray, k: Int): Int {
-    val minHeap = PriorityQueue<Int>()
-
-    for (num in nums) {
-        minHeap.offer(num)
-        if (minHeap.size > k) {
-            minHeap.poll()  // Удаляем минимум
-        }
+fun findKthLargestHeap(values: IntArray, k: Int): Int {
+    rank(k, values.size)
+    val heap = PriorityQueue<Int>()
+    for (value in values) {
+        if (heap.size < k) heap.offer(value)
+        else if (value > heap.peek()) { heap.poll(); heap.offer(value) }
     }
-
-    return minHeap.peek()  // k-й наибольший = минимум в heap
+    return heap.peek()
 }
 
-/**
- * Подход 2: QuickSelect
- * Время: O(n) average, O(n²) worst, Память: O(1)
- */
-fun findKthLargestQuickSelect(nums: IntArray, k: Int): Int {
-    val targetIndex = nums.size - k  // k-й наибольший = (n-k)-й индекс
-
-    fun partition(left: Int, right: Int): Int {
-        val pivot = nums[right]
+fun findKthLargestQuickSelect(values: IntArray, k: Int, seed: Int = 7): Int {
+    rank(k, values.size)
+    val random = Random(seed)
+    val target = values.size - k
+    var left = 0
+    var right = values.lastIndex
+    fun swap(i: Int, j: Int) {
+        val held = values[i]; values[i] = values[j]; values[j] = held
+    }
+    while (left <= right) {
+        val pivot = values[left + random.nextInt(right - left + 1)]
+        var lo = left
         var i = left
-
-        for (j in left until right) {
-            if (nums[j] <= pivot) {
-                nums.swap(i, j)
-                i++
+        var hi = right
+        while (i <= hi) {
+            when {
+                values[i] < pivot -> { swap(lo, i); lo++; i++ }
+                values[i] > pivot -> { swap(i, hi); hi-- }
+                else -> i++
             }
         }
-        nums.swap(i, right)
-        return i
-    }
-
-    var left = 0
-    var right = nums.lastIndex
-
-    while (left <= right) {
-        val pivotIndex = partition(left, right)
-
         when {
-            pivotIndex == targetIndex -> return nums[pivotIndex]
-            pivotIndex < targetIndex -> left = pivotIndex + 1
-            else -> right = pivotIndex - 1
+            target < lo -> right = lo - 1
+            target > hi -> left = hi + 1
+            else -> return values[target]
         }
     }
-
-    return -1  // Не должно случиться
+    error("partition invariant violated")
 }
 
-private fun IntArray.swap(i: Int, j: Int) {
-    val temp = this[i]
-    this[i] = this[j]
-    this[j] = temp
+private data class Frequency(val key: Int, val count: Int, val first: Int)
+private fun frequencies(values: IntArray): List<Frequency> {
+    val counts = linkedMapOf<Int, Int>()
+    for (value in values) counts[value] = (counts[value] ?: 0) + 1
+    return counts.entries.mapIndexed { first, item -> Frequency(item.key, item.value, first) }
 }
+private val frequencyBest = compareByDescending<Frequency> { it.count }.thenBy { it.first }
+private val frequencyWorst = compareBy<Frequency> { it.count }.thenByDescending { it.first }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// TOP K FREQUENT ELEMENTS (LeetCode 347)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Подход 1: Heap
- * Время: O(n log k), Память: O(n)
- */
-fun topKFrequentHeap(nums: IntArray, k: Int): IntArray {
-    // Шаг 1: Подсчёт частот
-    val freq = mutableMapOf<Int, Int>()
-    for (num in nums) {
-        freq[num] = freq.getOrDefault(num, 0) + 1
+fun topKFrequentHeap(values: IntArray, k: Int): IntArray {
+    val counts = frequencies(values)
+    cardinality(k, counts.size)
+    if (k == 0) return intArrayOf()
+    val heap = PriorityQueue(frequencyWorst)
+    for (entry in counts) {
+        heap.offer(entry)
+        if (heap.size > k) heap.poll()
     }
+    return heap.sortedWith(frequencyBest).map { it.key }.toIntArray()
+}
 
-    // Шаг 2: Min-Heap по частоте
-    val heap = PriorityQueue<Int>(compareBy { freq[it] })
-
-    for (key in freq.keys) {
-        heap.offer(key)
-        if (heap.size > k) {
-            heap.poll()
+fun topKFrequentBucket(values: IntArray, k: Int): IntArray {
+    val counts = frequencies(values)
+    cardinality(k, counts.size)
+    if (k == 0) return intArrayOf()
+    // Frequency f uses index f-1, avoiding an unused extra bucket.
+    val buckets = Array(values.size) { mutableListOf<Int>() }
+    for (entry in counts) buckets[entry.count - 1].add(entry.key)
+    val result = IntArray(k)
+    var size = 0
+    for (bucket in buckets.reversed()) {
+        for (key in bucket) {
+            result[size++] = key
+            if (size == k) return result
         }
     }
-
-    return heap.toIntArray()
+    error("frequency invariant violated")
 }
 
-/**
- * Подход 2: Bucket Sort
- * Время: O(n), Память: O(n)
- */
-fun topKFrequentBucket(nums: IntArray, k: Int): IntArray {
-    // Шаг 1: Подсчёт частот
-    val freq = mutableMapOf<Int, Int>()
-    for (num in nums) {
-        freq[num] = freq.getOrDefault(num, 0) + 1
-    }
+fun exactDistance(x: Int, y: Int): BigInteger =
+    BigInteger.valueOf(x.toLong()).pow(2).add(BigInteger.valueOf(y.toLong()).pow(2))
+private data class PointCandidate(val index: Int, val x: Int, val y: Int, val distance: BigInteger)
+private val pointBest = compareBy<PointCandidate> { it.distance }.thenBy { it.index }
+private val pointWorst = Comparator<PointCandidate> { a, b -> pointBest.compare(b, a) }
 
-    // Шаг 2: Bucket по частоте (index = частота)
-    val buckets = Array(nums.size + 1) { mutableListOf<Int>() }
-    for ((num, count) in freq) {
-        buckets[count].add(num)
-    }
-
-    // Шаг 3: Собираем с конца
-    val result = mutableListOf<Int>()
-    for (i in buckets.lastIndex downTo 0) {
-        for (num in buckets[i]) {
-            result.add(num)
-            if (result.size == k) return result.toIntArray()
-        }
-    }
-
-    return result.toIntArray()
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// K CLOSEST POINTS TO ORIGIN (LeetCode 973)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Max-Heap по расстоянию, размер K
- * Время: O(n log k), Память: O(k)
- */
 fun kClosest(points: Array<IntArray>, k: Int): Array<IntArray> {
-    // Max-Heap: на вершине САМЫЙ ДАЛЬНИЙ кандидат
-    val maxHeap = PriorityQueue<IntArray>(
-        compareByDescending { it[0] * it[0] + it[1] * it[1] }
-    )
-
-    for (point in points) {
-        maxHeap.offer(point)
-        if (maxHeap.size > k) {
-            maxHeap.poll()  // Удаляем самый дальний
-        }
+    require(points.all { it.size == 2 }) { "two coordinates required" }
+    cardinality(k, points.size)
+    if (k == 0) return emptyArray()
+    val heap = PriorityQueue(pointWorst)
+    for ((index, point) in points.withIndex()) {
+        val entry = PointCandidate(index, point[0], point[1], exactDistance(point[0], point[1]))
+        heap.offer(entry)
+        if (heap.size > k) heap.poll()
     }
-
-    return maxHeap.toTypedArray()
+    return heap.sortedWith(pointBest).map { intArrayOf(it.x, it.y) }.toTypedArray()
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// KTH LARGEST IN STREAM (LeetCode 703)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Min-Heap размера K для streaming
- */
-class KthLargest(private val k: Int, nums: IntArray) {
-    private val minHeap = PriorityQueue<Int>()
-
+class KthLargest(private val k: Int, values: IntArray = intArrayOf()) {
+    private val heap = PriorityQueue<Int>()
     init {
-        for (num in nums) {
-            add(num)
-        }
+        require(k > 0)
+        for (value in values) add(value)
     }
-
-    fun add(`val`: Int): Int {
-        minHeap.offer(`val`)
-        if (minHeap.size > k) {
-            minHeap.poll()
-        }
-        return minHeap.peek()
+    fun add(value: Int): Int? {
+        if (heap.size < k) heap.offer(value)
+        else if (value > heap.peek()) { heap.poll(); heap.offer(value) }
+        return if (heap.size == k) heap.peek() else null
     }
+    fun retained(): Int = heap.size
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SORT CHARACTERS BY FREQUENCY (LeetCode 451)
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun frequencySort(s: String): String {
-    // Подсчёт частот
-    val freq = mutableMapOf<Char, Int>()
-    for (c in s) {
-        freq[c] = freq.getOrDefault(c, 0) + 1
-    }
-
-    // Max-Heap по частоте
-    val maxHeap = PriorityQueue<Char>(compareByDescending { freq[it] })
-    maxHeap.addAll(freq.keys)
-
-    // Построение результата
+fun frequencySort(text: String): String {
+    val counts = frequencies(text.codePoints().toArray())
+    val heap = PriorityQueue(frequencyBest)
+    heap.addAll(counts)
     val result = StringBuilder()
-    while (maxHeap.isNotEmpty()) {
-        val c = maxHeap.poll()
-        repeat(freq[c]!!) { result.append(c) }
+    while (heap.isNotEmpty()) {
+        val entry = heap.poll()
+        repeat(entry.count) { result.appendCodePoint(entry.key) }
     }
-
     return result.toString()
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// REORGANIZE STRING (LeetCode 767)
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun reorganizeString(s: String): String {
-    val freq = mutableMapOf<Char, Int>()
-    for (c in s) {
-        freq[c] = freq.getOrDefault(c, 0) + 1
-    }
-
-    // Max-Heap по частоте
-    val maxHeap = PriorityQueue<Char>(compareByDescending { freq[it] })
-    maxHeap.addAll(freq.keys)
-
+fun reorganizeOrNull(text: String): String? {
+    val points = text.codePoints().toArray()
+    val counts = frequencies(points)
+    if ((counts.maxOfOrNull { it.count } ?: 0).toLong() > (points.size.toLong() + 1) / 2) return null
+    val heap = PriorityQueue(frequencyBest)
+    heap.addAll(counts)
+    var held: Frequency? = null
     val result = StringBuilder()
-    var prev: Char? = null
-
-    while (maxHeap.isNotEmpty()) {
-        val current = maxHeap.poll()
-        result.append(current)
-        freq[current] = freq[current]!! - 1
-
-        // Возвращаем предыдущий символ, если ещё есть
-        if (prev != null && freq[prev]!! > 0) {
-            maxHeap.offer(prev)
-        }
-
-        prev = current
+    var emitted = 0
+    while (heap.isNotEmpty()) {
+        val current = heap.poll()
+        result.appendCodePoint(current.key)
+        emitted++
+        val previous = held
+        if (previous != null && previous.count > 0) heap.offer(previous)
+        held = current.copy(count = current.count - 1)
     }
+    return if (emitted == points.size) result.toString() else null
+}
 
-    return if (result.length == s.length) result.toString() else ""
+// Legacy task adapter uses the same empty string for failure and valid empty input.
+fun reorganizeString(text: String): String = reorganizeOrNull(text).orEmpty()
+
+fun main() {
+    val values = intArrayOf(3, 2, 1, 5, 6, 4)
+    check(findKthLargestHeap(values, 2) == 5)
+    check(findKthLargestQuickSelect(values.copyOf(), 2) == 5)
+    check(topKFrequentHeap(intArrayOf(1, 1, 1, 2, 2, 3), 2).contentEquals(intArrayOf(1, 2)))
+    check(topKFrequentBucket(intArrayOf(1, 1, 1, 2, 2, 3), 2).contentEquals(intArrayOf(1, 2)))
+    check(kClosest(arrayOf(intArrayOf(1, 3), intArrayOf(-2, 2), intArrayOf(5, -1)), 2)[0].contentEquals(intArrayOf(-2, 2)))
+    val stream = KthLargest(3)
+    check(listOf(4, 5, 8, 2, 3, 10).map { stream.add(it) } == listOf(null, null, 4, 4, 4, 5))
+    check(frequencySort("K🙂K🙂a") == "KK🙂🙂a")
+    check(reorganizeOrNull("aaabc") != null && reorganizeOrNull("aaaabc") == null)
+    println("8 Kotlin top-k main assertions passed")
 }
 ```
 
-### Python
+Use Thomas Cormen’s [book and errata route](https://www.cs.dartmouth.edu/~thc/) for order-statistic background and Steven Skiena’s [Algorithm Design Manual site](https://www.algorist.com/) for design context. The [[../examples/top_k_models.py|complete Python models]] expose occurrence indices, partition certificates and the deterministic reference. Run `python3 check_top_k.py` from the examples directory for the model suite, five Python fragments and complete Kotlin program. The full standard-library check includes heapq’s public max-heap operations and therefore requires Python 3.14 or later. The separate [[../examples/check_top_k_numpy.py|NumPy contract check]] exercises its real copy/in-place API on owned arrays.
 
-```python
-import heapq
-from collections import Counter
-from typing import List
+Practise [215: Kth Largest](https://leetcode.com/problems/kth-largest-element-in-an-array/), [347: Top K Frequent](https://leetcode.com/problems/top-k-frequent-elements/), [973: Closest Points](https://leetcode.com/problems/k-closest-points-to-origin/), [703: Streaming Rank](https://leetcode.com/problems/kth-largest-element-in-a-stream/), [451: Frequency Sort](https://leetcode.com/problems/sort-characters-by-frequency/) and [767: Reorganize String](https://leetcode.com/problems/reorganize-string/). Then compare [692: Frequent Words](https://leetcode.com/problems/top-k-frequent-words/), whose tie rule matters, [658: Closest Elements](https://leetcode.com/problems/find-k-closest-elements/), whose sorted input admits a different search, and [895: Maximum Frequency Stack](https://leetcode.com/problems/maximum-frequency-stack/), whose recency tie is a separate stateful contract.
 
-# ═══════════════════════════════════════════════════════════════════════════
-# KTH LARGEST ELEMENT (LeetCode 215)
-# ═══════════════════════════════════════════════════════════════════════════
+> [!question]- What is the root allowed to prove?
+> It is the worst retained candidate under the chosen order, so it can certify replacement only while the live priorities and input contract remain valid. It does not prove sorted iteration, a completed warmup or correct aggregation across changed scores.
 
-def findKthLargest_heap(nums: List[int], k: int) -> int:
-    """
-    Min-Heap размера K.
-    Время: O(n log k), Память: O(k)
-    """
-    heap = []
-
-    for num in nums:
-        heapq.heappush(heap, num)
-        if len(heap) > k:
-            heapq.heappop(heap)
-
-    return heap[0]
-
-
-def findKthLargest_quickselect(nums: List[int], k: int) -> int:
-    """
-    QuickSelect.
-    Время: O(n) average, Память: O(1)
-    """
-    target = len(nums) - k
-
-    def partition(left: int, right: int) -> int:
-        pivot = nums[right]
-        i = left
-
-        for j in range(left, right):
-            if nums[j] <= pivot:
-                nums[i], nums[j] = nums[j], nums[i]
-                i += 1
-
-        nums[i], nums[right] = nums[right], nums[i]
-        return i
-
-    left, right = 0, len(nums) - 1
-
-    while left <= right:
-        pivot_idx = partition(left, right)
-
-        if pivot_idx == target:
-            return nums[pivot_idx]
-        elif pivot_idx < target:
-            left = pivot_idx + 1
-        else:
-            right = pivot_idx - 1
-
-    return -1
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# TOP K FREQUENT ELEMENTS (LeetCode 347)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def topKFrequent_heap(nums: List[int], k: int) -> List[int]:
-    """
-    Heap подход.
-    Время: O(n log k)
-    """
-    freq = Counter(nums)
-    heap = []
-
-    for num, count in freq.items():
-        heapq.heappush(heap, (count, num))
-        if len(heap) > k:
-            heapq.heappop(heap)
-
-    return [num for count, num in heap]
-
-
-def topKFrequent_bucket(nums: List[int], k: int) -> List[int]:
-    """
-    Bucket Sort.
-    Время: O(n)
-    """
-    freq = Counter(nums)
-    buckets = [[] for _ in range(len(nums) + 1)]
-
-    for num, count in freq.items():
-        buckets[count].append(num)
-
-    result = []
-    for i in range(len(buckets) - 1, -1, -1):
-        for num in buckets[i]:
-            result.append(num)
-            if len(result) == k:
-                return result
-
-    return result
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# K CLOSEST POINTS TO ORIGIN (LeetCode 973)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def kClosest(points: List[List[int]], k: int) -> List[List[int]]:
-    """
-    Max-Heap (через отрицательные расстояния).
-    Время: O(n log k)
-    """
-    heap = []
-
-    for x, y in points:
-        dist = -(x * x + y * y)  # Отрицательное для max-heap
-        heapq.heappush(heap, (dist, [x, y]))
-        if len(heap) > k:
-            heapq.heappop(heap)
-
-    return [point for dist, point in heap]
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# KTH LARGEST IN STREAM (LeetCode 703)
-# ═══════════════════════════════════════════════════════════════════════════
-
-class KthLargest:
-    """Min-Heap размера K для streaming."""
-
-    def __init__(self, k: int, nums: List[int]):
-        self.k = k
-        self.heap = []
-
-        for num in nums:
-            self.add(num)
-
-    def add(self, val: int) -> int:
-        heapq.heappush(self.heap, val)
-        if len(self.heap) > self.k:
-            heapq.heappop(self.heap)
-        return self.heap[0]
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SORT CHARACTERS BY FREQUENCY (LeetCode 451)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def frequencySort(s: str) -> str:
-    """Сортировка символов по частоте."""
-    freq = Counter(s)
-
-    # Max-Heap (отрицательные частоты)
-    heap = [(-count, char) for char, count in freq.items()]
-    heapq.heapify(heap)
-
-    result = []
-    while heap:
-        count, char = heapq.heappop(heap)
-        result.append(char * (-count))
-
-    return ''.join(result)
-```
-
----
-
-## Когда применять Top K?
-
-### Сигналы для распознавания
-
-```
-Используй Top K Elements, если:
-
-✅ "Найти K наибольших/наименьших"
-✅ "K-й наибольший/наименьший элемент"
-✅ "K самых частых"
-✅ "K ближайших точек"
-✅ "Сортировка по частоте"
-✅ "Лидерборд / рейтинг"
-✅ "Streaming данные, нужен top K"
-
-НЕ используй Top K, если:
-
-❌ Нужна медиана → Two Heaps
-❌ Merge K sorted lists → K-way Merge
-❌ Нужен весь отсортированный массив → просто сортируй
-```
-
-### Выбор подхода
-
-```
-                    Какая задача?
-                         │
-         ┌───────────────┼───────────────┐
-         │               │               │
-    k << n?         k ≈ n?          Streaming?
-         │               │               │
-         ↓               ↓               ↓
-    Heap или         Сортируй        Heap
-    QuickSelect                     размера K
-
-                    Нужен только
-                    kth элемент?
-                         │
-                  ┌──────┴──────┐
-                  │             │
-              Можно           Нельзя
-              изменять        изменять
-              массив?         массив?
-                  │             │
-                  ↓             ↓
-             QuickSelect      Heap
-```
-
----
-
-## Частые ошибки и как их избежать
-
-### Ошибка 1: Max-Heap для K наибольших
-
-```kotlin
-// НЕПРАВИЛЬНО:
-val maxHeap = PriorityQueue<Int>(reverseOrder())
-// Heap растёт до O(n)!
-
-// ПРАВИЛЬНО:
-val minHeap = PriorityQueue<Int>()  // size = K
-```
-
-### Ошибка 2: Забыть ограничить размер heap
-
-```kotlin
-// НЕПРАВИЛЬНО:
-for (num in nums) {
-    heap.offer(num)
-    // Heap растёт до n элементов!
-}
-
-// ПРАВИЛЬНО:
-for (num in nums) {
-    heap.offer(num)
-    if (heap.size > k) heap.poll()
-}
-```
-
-### Ошибка 3: sqrt для расстояний
-
-```kotlin
-// НЕПРАВИЛЬНО (медленно):
-val dist = sqrt((x*x + y*y).toDouble())
-
-// ПРАВИЛЬНО (быстрее, достаточно для сравнения):
-val distSquared = x*x + y*y
-```
-
----
-
-## Связанные паттерны
-
-| Паттерн | Связь | Когда использовать вместо Top K |
-|---------|-------|--------------------------------|
-| [[two-heaps-pattern]] | Оба используют heap | Медиана |
-| [[k-way-merge-pattern]] | Оба для K списков | Merge K sorted |
-| [[sorting-algorithms]] | Альтернатива | Нужен весь массив |
-| [[hash-tables]] | Для подсчёта частот | Часть решения |
-
----
-
-## Практические задачи
-
-### Уровень: Лёгкий
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 703 | [Kth Largest Element in Stream](https://leetcode.com/problems/kth-largest-element-in-a-stream/) | Min-Heap для streaming |
-
-### Уровень: Средний
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 215 | [Kth Largest Element](https://leetcode.com/problems/kth-largest-element-in-an-array/) | Heap или QuickSelect |
-| 347 | [Top K Frequent Elements](https://leetcode.com/problems/top-k-frequent-elements/) | Freq Map + Heap |
-| 973 | [K Closest Points](https://leetcode.com/problems/k-closest-points-to-origin/) | Max-Heap |
-| 451 | [Sort Characters by Frequency](https://leetcode.com/problems/sort-characters-by-frequency/) | Freq + Max-Heap |
-| 692 | [Top K Frequent Words](https://leetcode.com/problems/top-k-frequent-words/) | Custom comparator |
-| 767 | [Reorganize String](https://leetcode.com/problems/reorganize-string/) | Greedy + Heap |
-
-### Уровень: Сложный
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 658 | [Find K Closest Elements](https://leetcode.com/problems/find-k-closest-elements/) | Binary Search |
-| 895 | [Maximum Frequency Stack](https://leetcode.com/problems/maximum-frequency-stack/) | Freq Map + Stack |
-
----
-
-## Мифы и реальность
-
-### Миф 1: "Всегда используй Max-Heap для K наибольших"
-
-**Реальность:** Max-Heap вырастет до O(n). Используй Min-Heap размера K!
-
-### Миф 2: "QuickSelect всегда лучше Heap"
-
-**Реальность:**
-- QuickSelect: O(n) average, но O(n²) worst case
-- Heap: гарантированный O(n log k)
-- Для streaming: только Heap
-
-### Миф 3: "Bucket Sort работает только для частот"
-
-**Реальность:** Bucket Sort работает для любых значений в известном диапазоне, но особенно эффективен для частот, так как диапазон ограничен n.
-
----
-
-## Ключевые выводы
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    TOP K ELEMENTS PATTERN                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  КОГДА:                                                         │
-│  • K наибольших/наименьших                                      │
-│  • K самых частых                                               │
-│  • K ближайших                                                  │
-│  • Streaming top K                                              │
-│                                                                 │
-│  КАК:                                                           │
-│  • K наибольших → Min-Heap размера K                            │
-│  • K наименьших → Max-Heap размера K                            │
-│  • Только kth → QuickSelect O(n)                                │
-│  • K frequent → HashMap + Heap или Bucket Sort                  │
-│                                                                 │
-│  СЛОЖНОСТЬ:                                                     │
-│  • Heap: O(n log k) time, O(k) space                            │
-│  • QuickSelect: O(n) avg time, O(1) space                       │
-│  • Bucket Sort: O(n) time, O(n) space                           │
-│                                                                 │
-│  КЛЮЧЕВОЙ ПАРАДОКС:                                             │
-│  • Для K НАИБОЛЬШИХ → MIN-Heap!                                 │
-│  • Для K НАИМЕНЬШИХ → MAX-Heap!                                 │
-│                                                                 │
-│  ПРОВЕРКА ПОНИМАНИЯ:                                            │
-│  • Почему Min-Heap для K наибольших?                            │
-│  • Когда использовать QuickSelect vs Heap?                      │
-│  • Как применить Bucket Sort для Top K Frequent?                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Связь с другими темами
-
-### [[heaps-priority-queues]]
-Heap — основной инструмент паттерна Top K Elements. Min-Heap размера K позволяет находить K наибольших элементов за O(n log k), поддерживая инвариант: вершина heap — минимальный среди K кандидатов. Без понимания операций heap (insert, extractMin, peek) и свойства partial ordering невозможно реализовать паттерн эффективно. Heaps & Priority Queues объясняют, почему для K наибольших используется именно Min-Heap (а не Max-Heap) — это один из самых контринтуитивных моментов паттерна.
-
-### [[two-heaps-pattern]]
-Two Heaps — родственный паттерн, который использует пару heap для разделения данных на две половины. Если Top K находит K экстремальных элементов, то Two Heaps поддерживает медиану, разделяя все элементы на «меньшую» и «большую» половины. Оба паттерна показывают, как heap позволяет эффективно работать с потоковыми данными, не храня все элементы отсортированными.
-
-### [[k-way-merge-pattern]]
-K-way Merge и Top K Elements — два паттерна, построенных на heap размера K, но решающих разные классы задач. Top K работает с одним неупорядоченным набором, а K-way Merge — с K упорядоченными потоками. Объединяет их общая механика: heap хранит K элементов и за O(log K) поддерживает порядок. Понимание обоих паттернов формирует общую картину применения heap в алгоритмических задачах.
-
-### [[hash-tables]]
-Hash-таблицы часто используются совместно с Top K Elements для подсчёта частот. Классическая задача Top K Frequent Elements решается в два шага: HashMap для подсчёта частот за O(n), затем Min-Heap размера K для нахождения K наиболее частых за O(n log k). Без знания hash-таблиц невозможно эффективно преобразовать исходные данные в формат, пригодный для heap-обработки.
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему для Top K наибольших используется Min-Heap, а не Max-Heap?
-> Min-Heap размера K: вершина = наименьший из K наибольших. При добавлении нового элемента: если > вершины — удаляем вершину, добавляем новый. Так поддерживаем K наибольших. Max-Heap потребовал бы хранить все n элементов. Min-Heap: O(n log k) время, O(k) память.
-
-> [!question]- Когда QuickSelect лучше Heap для Top K и когда хуже?
-> QuickSelect: O(n) average, O(n^2) worst case, модифицирует массив. Heap: O(n log k) всегда, не модифицирует. QuickSelect лучше: k близко к n/2, все данные в памяти. Heap лучше: streaming данные, k << n, нужна стабильность. Introselect: QuickSelect + fallback на median-of-medians = O(n) worst case.
-
-> [!question]- Задача: Top K Frequent Elements. Почему Bucket Sort даёт O(n)?
-> Максимальная частота = n. Создаём массив buckets[0..n], где buckets[f] = список элементов с частотой f. HashMap для подсчёта частот O(n). Заполняем buckets O(n). Собираем от конца до K элементов O(n). Итого O(n), без log. Работает только когда диапазон частот ограничен.
-
-## Ключевые карточки
-
-Какие три подхода к Top K?
-?
-1) Sort: O(n log n), простейший. 2) Heap размера K: O(n log k), потоковый. 3) QuickSelect: O(n) average, in-place. Выбор: streaming -> Heap, все данные в памяти + k ~ n/2 -> QuickSelect, простота -> Sort.
-
-Как работает QuickSelect?
-?
-Partition (как в QuickSort): pivot на своё место, меньшие слева, большие справа. Если pivot на позиции k — нашли. Если позиция > k — ищем слева. Если < k — справа. Average O(n), worst O(n^2). Randomized pivot для защиты от worst case.
-
-Что такое Kth Largest Element?
-?
-Найти K-й по величине элемент. Approaches: Sort + index O(n log n). Min-Heap размера K + проход O(n log k). QuickSelect на n-k позицию O(n). Heap лучше для streaming, QuickSelect — для статических данных.
-
-Как решить K Closest Points to Origin?
-?
-Для каждой точки: distance^2 = x^2 + y^2. Top K ближайших = K наименьших distance. Max-Heap размера K: если новая точка ближе вершины — replace. Или QuickSelect по distance. O(n log k) или O(n).
-
-Когда использовать Bucket Sort для Top K Frequent?
-?
-Когда максимальная частота ограничена (обычно <= n). Создаём n+1 bucket, элемент с частотой f идёт в bucket[f]. Собираем K элементов от bucket[n] к bucket[0]. O(n). Не работает если частоты могут быть произвольно большими.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[patterns/k-way-merge-pattern]] | K-way Merge через Heap |
-| Углубиться | [[data-structures/heaps-priority-queues]] | Heap — основа паттерна |
-| Смежная тема | [[algorithms/sorting-algorithms]] | QuickSelect и QuickSort |
-| Обзор | [[patterns/patterns-overview]] | Вернуться к карте паттернов |
-
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- Cormen, Leiserson, Rivest & Stein (2009). *Introduction to Algorithms (CLRS).* — глава 9 (Medians and Order Statistics): формальный анализ selection algorithms, включая QuickSelect с доказательством ожидаемого O(n)
-- Blum, Floyd, Pratt, Rivest & Tarjan (1973). *Time bounds for selection.* — оригинальная статья, доказывающая существование детерминированного O(n) алгоритма выбора (Median of Medians)
-
-### Практические руководства
-
-- Skiena (2020). *The Algorithm Design Manual.* — практические рекомендации по выбору между сортировкой, heap и QuickSelect для задач Top K; раздел «War Stories» с реальными примерами применения
+Continue to [[k-way-merge-pattern]] for merging ordered sources, and compare [[two-heaps-pattern]] for a rank boundary whose position changes as the stream grows. Return to [[patterns-overview|the pattern map]] when choosing the result, ownership and memory contract.

@@ -1,11 +1,9 @@
 ---
 title: "gRPC: high-performance RPC framework"
 created: 2026-02-10
-modified: 2026-02-10
+modified: 2026-10-28
 type: deep-dive
 status: published
-confidence: high
-sources_verified: true
 tags:
   - topic/architecture
   - topic/networking
@@ -15,13 +13,13 @@ tags:
   - type/deep-dive
   - level/intermediate
 related:
-  - "[[api-design]]"
-  - "[[api-rest-deep-dive]]"
-  - "[[api-graphql-deep-dive]]"
-  - "[[api-modern-patterns]]"
-  - "[[network-http-evolution]]"
-  - "[[network-realtime-protocols]]"
-  - "[[architecture-distributed-systems]]"
+  - "api-design.md"
+  - "api-rest-deep-dive.md"
+  - "api-graphql-deep-dive.md"
+  - "api-modern-patterns.md"
+  - "../networking/02-protocols/network-http-evolution.md"
+  - "../networking/02-protocols/network-realtime-protocols.md"
+  - "architecture-distributed-systems.md"
 cs-foundations:
   - serialization
   - binary-protocols
@@ -29,1032 +27,254 @@ cs-foundations:
   - service-discovery
   - load-balancing
   - code-generation
-reading_time: 21
 difficulty: 7
+reviewed: 2026-10-28
+reading_time: 27
+lang: en
 ---
 
-# gRPC: high-performance RPC framework
+# gRPC: typed calls across an unreliable network
 
-Google отправляет 10 миллиардов внутренних RPC-вызовов в секунду. Не в день — в секунду. С 2001 года эту нагрузку обслуживала внутренняя система Stubby. В 2015 Google открыл её переработанную версию миру под названием gRPC. Буква «g» — не «Google»: она меняется с каждым релизом (good, green, groovy...). Сейчас gRPC — стандарт de facto для межсервисной коммуникации в Cloud Native.
+A local function either returns or raises an exception in the process that called it. A remote call has another outcome: the server may finish the operation while the client never receives the answer. gRPC makes remote calls convenient through generated interfaces, but it cannot remove this uncertainty. Understanding the boundary is more useful than memorizing that a binary protocol is “fast.”
 
----
+Imagine a pricing service that returns a quote, a reporting service that streams rows, and an agent runner that exchanges progress and control messages. These require different communication shapes. gRPC supplies unary calls and three streaming shapes, together with metadata, deadlines, cancellation, status codes, and pluggable infrastructure. Application code still owns permissions, transactions, idempotency, and recovery.
 
-## Теоретические основы
+Read [Api Design](api-design.md) for API contracts and [Network Http Evolution](../networking/02-protocols/network-http-evolution.md) for HTTP/2 streams before working through the transport sections. The early examples require basic Python and data structures; later sections connect to [Architecture Distributed Systems](architecture-distributed-systems.md) and [Databases Transactions Acid](../databases/databases-transactions-acid.md). The executable lab was checked on 2026-10-28 with Python 3.12.10, grpcio/grpcio-tools 1.85.0, and Protobuf 7.36.2. These are recorded test versions, not a requirement that every deployment update to them immediately.
 
-> **RPC (Remote Procedure Call)** — парадигма межпроцессного взаимодействия, при которой вызов удалённой процедуры синтаксически неотличим от локального вызова. Формализована Birrell & Nelson (1984) в работе "Implementing Remote Procedure Calls".
+## Separate the interface, message format, and transport
 
-### Формальная модель RPC
+Remote procedure call, or RPC, presents an operation on another process through a callable interface. A client stub encodes the arguments and invokes a method; the server decodes a request and dispatches it to an implementation. Interface definitions and generated code reduce repetitive serialization work. They do not establish that the remote service is available or that a retry is safe.
 
-Birrell & Nelson определили 5 компонентов RPC:
-1. **Caller** (client stub) — маршалинг аргументов
-2. **Communication module** — передача по сети
-3. **Callee** (server stub) — демаршалинг и вызов
-4. **Binding** — обнаружение сервера
-5. **Interface Definition** — контракт между сторонами
+The common gRPC stack uses a `.proto` file to describe services and messages, Protocol Buffers to encode messages, and the native gRPC HTTP/2 protocol to carry calls. Protobuf can be used without gRPC, for example to store messages. gRPC implementations can support other serializers, although the standard generated-code workflow and this chapter use Protobuf. A browser-compatible protocol such as gRPC-Web is a related adaptation, not an identical HTTP wire format.
 
-gRPC реализует эту модель с современными оптимизациями: Protocol Buffers как IDL + сериализация, HTTP/2 как транспорт, code generation для stubs.
+A channel is a logical client communication object. It can manage name resolution, connection state, and multiple underlying connections; it should not be defined as exactly one TCP socket. A stub uses that channel to make calls. Reusing channels usually avoids repeated setup costs, but pool size, concurrency, and load-balancing policy need measurement for the workload. The [core concepts guide](https://grpc.io/docs/what-is-grpc/core-concepts/) describes these abstractions across supported languages.
 
-### Историческая хронология
+## Write a small contract before writing a server
 
-| Год | Система | Вклад |
-|-----|---------|-------|
-| 1976 | RFC 707 | Первое описание RPC-концепции |
-| 1984 | Birrell & Nelson | Формальная модель RPC (Xerox PARC) |
-| 1988 | Sun RPC / ONC | Первая широко используемая реализация |
-| 1991 | CORBA | IDL + объектная модель, language-agnostic |
-| 1998 | XML-RPC → SOAP | RPC через HTTP + XML |
-| 2001 | Google Stubby | Внутренняя RPC-система Google (10B calls/sec) |
-| 2008 | Protocol Buffers | Open source (использовался в Google с 2001) |
-| 2015 | gRPC 1.0 | Open source переработка Stubby |
-| 2023 | Connect Protocol | Buf: gRPC + gRPC-Web + JSON в одном фреймворке |
-
-### Ключевые теоретические концепции
-
-| Концепция | Формальное определение | gRPC реализация |
-|-----------|----------------------|-----------------|
-| **IDL (Interface Definition Language)** | Формальный язык описания контракта, независимый от языка реализации | Protocol Buffers (.proto файлы) |
-| **Сериализация** | Преобразование структуры данных в последовательность байт (маршалинг) | Protobuf: TLV-encoding, varint, zigzag |
-| **Мультиплексирование** | Множество логических потоков в одном соединении | HTTP/2 streams |
-| **Contract-first** | API определяется контрактом до реализации | .proto → codegen → stubs |
-
-### Четыре паттерна коммуникации
-
-gRPC формализует 4 типа RPC, покрывающих все паттерны взаимодействия:
-
-```
-Unary:             Client ──req──▸ Server ──resp──▸ Client
-Server streaming:  Client ──req──▸ Server ══resp══▸ Client (N сообщений)
-Client streaming:  Client ══req══▸ Server ──resp──▸ Client (N сообщений)
-Bidirectional:     Client ══req══▸ Server ══resp══▸ Client (N × M)
-```
-
-### Восемь заблуждений распределённых систем (Deutsch 1994)
-
-gRPC проектировался с учётом **Fallacies of Distributed Computing**: сеть ненадёжна, латентность ненулевая, пропускная способность конечна. Поэтому: deadline propagation, retry policies, circuit breakers, load balancing — встроены в framework.
-
-> **См. также**: [[api-design]] — обзор парадигм API, [[api-rest-deep-dive]] — REST как альтернатива, [[ffi-foreign-function-interface]] — FFI как локальный аналог RPC
-
----
-
-
-
-| Тема | Зачем нужна | Где изучить |
-|------|-------------|-------------|
-| **HTTP/2** | gRPC работает поверх HTTP/2 (multiplexing, binary framing) | [[network-http-evolution]] |
-| **REST API** | Понимание request/response, чтобы сравнивать с RPC | [[api-rest-deep-dive]] |
-| **Сериализация** | Protocol Buffers — бинарный формат | Базовые знания JSON, XML |
-| **TCP** | gRPC использует TCP (через HTTP/2) | [[network-transport-layer]] |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **gRPC** | Google Remote Procedure Call — фреймворк для вызова функций на удалённом сервере | Телефонный звонок: вызываешь функцию «на другом конце провода» |
-| **Protocol Buffers (Protobuf)** | Бинарный формат сериализации от Google | Zip-архив для данных: компактно, быстро, но нечитаемо глазами |
-| **`.proto` file** | Описание сервиса и сообщений | Контракт/договор между клиентом и сервером |
-| **Stub** | Сгенерированный клиентский код | Пульт ДУ: нажимаешь кнопку — команда уходит на сервер |
-| **Channel** | Соединение с gRPC-сервером | Телефонная линия: один раз установил, используешь много раз |
-| **Unary RPC** | Один запрос → один ответ | Обычный телефонный звонок |
-| **Streaming** | Потоковая передача сообщений | Конференц-звонок: несколько сообщений в обе стороны |
-| **Metadata** | Заголовки (как HTTP headers) | Конверт письма: адрес, марка, пометки |
-| **Deadline** | Максимальное время ожидания ответа | «Если через 5 секунд не ответишь — вешаю трубку» |
-| **Interceptor** | Middleware для перехвата вызовов | Секретарь: фильтрует звонки, записывает, авторизует |
-| **Status Code** | Код результата операции (16 кодов) | Код ответа оператора: «выполнено», «не найдено», «занято» |
-
----
-
-## Зачем gRPC существует: от Stubby до CNCF
-
-### Google Stubby (2001): внутренняя система
-
-В начале 2000-х Google столкнулся с проблемой: тысячи микросервисов должны общаться друг с другом. REST ещё не стал стандартом (Филдинг только защитил диссертацию). SOAP — слишком тяжёлый. Google построил Stubby — внутреннюю RPC-систему с бинарной сериализацией и кодогенерацией.
-
-Stubby обслуживал всё: Search, Gmail, YouTube, Maps. Но он был привязан к внутренней инфраструктуре Google и не мог быть открыт миру.
-
-### gRPC (2015): open-source переосмысление
-
-В 2015 Google выпустил gRPC — новую версию, построенную на открытых стандартах:
-- **HTTP/2** вместо проприетарного транспорта
-- **Protocol Buffers 3** вместо внутреннего формата
-- **Открытая спецификация** вместо closed-source
-
-| Год | Событие |
-|-----|---------|
-| **2001** | Google создаёт Stubby |
-| **2008** | Protocol Buffers открыты (proto2) |
-| **2015** | gRPC выпущен как open source |
-| **2016** | gRPC 1.0 stable |
-| **2017** | gRPC принят в CNCF (Cloud Native Computing Foundation) |
-| **2019** | gRPC-Web стабилен (поддержка браузеров через прокси) |
-| **2023** | gRPC — стандарт в Kubernetes, Envoy, Istio |
-| **2025** | 10+ языков, используется Netflix, Uber, Dropbox, Square |
-
-### REST vs gRPC: не конкуренция, а разные ниши
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                    REST vs gRPC                               │
-├──────────────────────────────────────────────────────────────┤
-│                                                               │
-│  REST                              gRPC                       │
-│  ────                              ────                       │
-│  Текстовый (JSON)                  Бинарный (Protobuf)        │
-│  HTTP/1.1 или HTTP/2               HTTP/2 обязателен          │
-│  Человекочитаемый                  Машиночитаемый             │
-│  Браузер-friendly                  Нужен прокси для браузера  │
-│  curl для дебага                   grpcurl для дебага         │
-│  Кэширование из коробки            Кэширование руками         │
-│  Стандартов документации (OpenAPI)  .proto файл = документация │
-│  Любой язык, любой клиент          Кодогенерация обязательна  │
-│                                                               │
-│  КОГДА REST:                       КОГДА gRPC:                │
-│  • Public API                      • Микросервисы             │
-│  • Браузерные клиенты              • Межсервисная связь       │
-│  • Простой CRUD                    • Low-latency системы      │
-│  • Кэширование критично            • Streaming                │
-│  • Третьи разработчики             • Мобильные (low bandwidth)│
-│                                                               │
-│  БЕНЧМАРКИ:                                                   │
-│  Latency:  REST ~250ms  vs  gRPC ~25ms  (10x разница)        │
-│  Payload:  JSON 100%    vs  Protobuf 10-30%                   │
-│  CPU:      Baseline     vs  -40%                              │
-│                                                               │
-└──────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Protocol Buffers: бинарная сериализация
-
-### Что такое Protobuf
-
-Protocol Buffers — формат сериализации от Google. Данные описываются в `.proto` файле и компилируются в код на любом языке. Protobuf — не часть gRPC: его можно использовать отдельно для хранения, передачи, конфигурации.
-
-### .proto файл: язык определения
+The lab's complete [grpc_contract.proto](examples/grpc_contract.proto) defines a deliberately small ledger-like service:
 
 ```protobuf
-// Файл: user_service.proto
+syntax = "proto3";
+package encyclopedia.lab.v1;
 
-syntax = "proto3";           // Версия протокола (proto3 — текущая)
-
-package userservice;         // Пространство имён
-
-// Описание сервиса (какие RPC-методы доступны)
-service UserService {
-  // Unary: один запрос → один ответ
-  rpc GetUser(GetUserRequest) returns (User);
-
-  // Server streaming: один запрос → поток ответов
-  rpc ListUsers(ListUsersRequest) returns (stream User);
-
-  // Client streaming: поток запросов → один ответ
-  rpc UploadAvatar(stream AvatarChunk) returns (UploadResult);
-
-  // Bidirectional streaming: поток ↔ поток
-  rpc Chat(stream ChatMessage) returns (stream ChatMessage);
+service Ledger {
+  rpc Read(Request) returns (Reply);
+  rpc Watch(Request) returns (stream Reply);
+  rpc Sum(stream Request) returns (Reply);
+  rpc Exchange(stream Request) returns (stream Reply);
+  rpc SlowWrite(Request) returns (Reply);
 }
-
-// Описание сообщений (структура данных)
-message User {
-  int64 id = 1;              // Поле 1 (номер, не значение!)
-  string name = 2;           // Поле 2
-  string email = 3;          // Поле 3
-  Role role = 4;             // Enum
-  repeated string tags = 5;  // Массив строк
-  Address address = 6;       // Вложенное сообщение
-  optional string bio = 7;   // Опциональное поле (proto3)
+message Request {
+  optional int64 amount = 1;
+  string key = 2;
+  reserved 3;
+  reserved "legacy_note";
 }
-
-enum Role {
-  ROLE_UNSPECIFIED = 0;      // Обязательный 0 для default value
-  ADMIN = 1;
-  EDITOR = 2;
-  VIEWER = 3;
-}
-
-message Address {
-  string city = 1;
-  string street = 2;
-  int32 zip = 3;
-}
-
-message GetUserRequest {
-  int64 id = 1;
-}
-
-message ListUsersRequest {
-  int32 page_size = 1;
-  string page_token = 2;
-}
+message Reply { int64 amount = 1; }
 ```
 
-### Как Protobuf кодирует данные
+`amount = 1` assigns field number 1; it does not set the field's value to one. The package disambiguates names and becomes part of the fully qualified RPC path. The `stream` keyword describes which direction carries a sequence. A compiler generates message classes and client/server bindings, while the developer implements the service methods.
 
-```
-JSON (текстовый):
-{"id": 123, "name": "Иван", "email": "ivan@mail.com"}
-→ 52 байта (UTF-8 текст)
+The contract is intentionally small enough to inspect. A real ledger would also define currency, authorized account identity, permitted ranges, operation identifiers, and durability semantics. An `int64` field does not validate any of those business rules. A shared request message is convenient for this lab, whereas separate request types often allow production methods to evolve independently.
 
-Protobuf (бинарный):
-08 7b 12 08 d0 98 d0 b2 d0 b0 d0 bd 1a 0d 69 76...
-→ 30 байт (бинарные данные)
+`proto3` is a language syntax, not the version of the HTTP protocol or gRPC library. Protobuf also supports Editions, which separate language evolution into named editions and feature settings. The official [Editions overview](https://protobuf.dev/editions/overview/) lists Edition 2024 as the latest released edition at this review. Choose syntax and features supported by your compiler, plugins, and all target runtimes; do not describe proto3 as the only current choice.
 
-Экономия: ~42% для маленьких сообщений, до 90% для больших.
+## Understand the bytes you are sending
 
-КАК ЭТО РАБОТАЕТ:
-─────────────────
+Protobuf encodes fields using a tag and a value representation. The tag combines the field number and wire type: `(field_number << 3) | wire_type`. A varint uses seven payload bits per byte and a continuation bit. Field 1 with an integer value of 300 produces the bytes `08 ac 02`: `08` is the tag for field 1 with varint wire type, and `ac 02` represents 300.
 
-Каждое поле кодируется как: [tag] [value]
+To decode that value, take the seven low bits of `ac`, which are 44, then the seven low bits of `02`, which are 2. Shift the second group by seven bits: `44 + (2 × 128) = 300`. The continuation bit in the first byte says another byte follows; the second byte ends the varint. The lab checks these bytes against the actual generated message implementation.
 
-Tag = (field_number << 3) | wire_type
+Small positive integers use few bytes. Negative `int32` and `int64` values can require ten bytes because of their encoding, so `sint32` and `sint64` use ZigZag mapping when small negative values are common: 0 maps to 0, -1 to 1, 1 to 2, and -2 to 3. Fixed-width types have a different size tradeoff. Strings, byte arrays, nested messages, and packed repeated values use length-delimited encodings. See the [official encoding guide](https://protobuf.dev/programming-guides/encoding/) for the wire types and edge cases.
 
-Wire types:
-┌──────────┬────────────────┬───────────────────────────┐
-│ Wire Type│ Значение       │ Используется для          │
-├──────────┼────────────────┼───────────────────────────┤
-│    0     │ Varint         │ int32, int64, bool, enum  │
-│    1     │ 64-bit         │ fixed64, double           │
-│    2     │ Length-delimited│ string, bytes, message    │
-│    5     │ 32-bit         │ fixed32, float            │
-└──────────┴────────────────┴───────────────────────────┘
+Protobuf is not a ZIP archive. It is a structured encoding, and compression is a separate decision. It often saves repeated field names and textual number overhead compared with JSON, but no universal “70–90% smaller” or “five times faster” ratio follows. String-heavy payloads, transport compression, message sizes, runtime allocation, and network latency can dominate the comparison. Benchmark a representative schema and workload, including CPU cost and tail latency, before making capacity claims.
 
-ПРИМЕР: Кодирование id = 123
+## Presence and compatibility are part of the API
 
-Поле id: field_number = 1, тип int64 → wire_type = 0
-Tag = (1 << 3) | 0 = 0x08
+For a proto3 scalar without explicit presence, reading an unset integer produces its default value, zero. That can erase a useful distinction: “set the amount to zero” versus “the amount was not supplied.” The lab declares `optional int64 amount`, so generated Python exposes `HasField("amount")`. Its `Read` method accepts explicitly present zero and rejects an absent amount. The [field-presence guide](https://protobuf.dev/programming-guides/field_presence/) recommends explicit presence for proto3 basic types where appropriate and explains Editions behavior.
 
-Значение 123 → varint = 0x7b (один байт, т.к. < 128)
+Adding a new binary field is often compatible with older readers, but compatibility is a multidimensional promise. Older code may preserve unknown fields in a binary parse/serialize round trip while ignoring their meaning. Reconstructing a message field by field, explicitly discarding unknown fields, or converting through another format can lose that information. The lab appends a valid unknown field, confirms that a binary round trip retains it, and then confirms that `DiscardUnknownFields()` removes it.
 
-Результат: 08 7b (2 байта вместо "id": 123 = 8 байт)
-```
+Never reuse a deleted field number for a different meaning. Old code could interpret new data as the retired field without a decoding error. Reserve deleted numbers and names, as the contract does for field 3 and `legacy_note`. Do not assume that a change is safe merely because two types share a wire type: string and bytes, or differently interpreted integers, can have incompatible application semantics.
 
-### Varint: переменная длина
+Binary compatibility and JSON compatibility also differ. Protobuf's JSON mapping uses names and a defined representation for types. Its standard serializer emits 64-bit integers as decimal strings to preserve values beyond JavaScript's exact integer range. The lab checks `9007199254740993`, which must not silently become an imprecise browser number. [ProtoJSON documentation](https://protobuf.dev/programming-guides/json/) explains field names, enum handling, and changes that are safe or unsafe for JSON clients.
 
-```
-Varint = Variable-length Integer
-Алгоритм LEB128: маленькие числа = меньше байт
+An enum's zero value should describe an unspecified/default state rather than accidentally grant a privilege. Repeated fields, maps, and nested messages have their own presence and merge rules. Renaming a service or method changes the RPC path even if its message bytes are unchanged. Review stored messages, old clients, JSON bridges, code generation, and application behavior together when evolving a contract. Changing a singular field to repeated is not a blanket safe migration: packed numeric encoding and singular-reader behavior require type-specific checks, and the client's meaning changes even when some wire forms can be read.
 
-Число 1:     0x01           (1 байт)
-Число 127:   0x7f           (1 байт)
-Число 128:   0x80 0x01      (2 байта)
-Число 300:   0xac 0x02      (2 байта)
-Число 100000: 0xa0 0x8d 0x06 (3 байта)
+## Choose among the four call shapes
 
-MSB (старший бит) каждого байта:
-  1 = есть ещё байты
-  0 = последний байт
+| Shape | Request messages | Response messages | Example and design question |
+|---|---|---|---|
+| Unary | One | One | Read a quote: what deadline bounds the lookup? |
+| Server streaming | One | A sequence | Export rows: how does the client resume after failure? |
+| Client streaming | A sequence | One | Sum samples: what size or duration bounds the input? |
+| Bidirectional streaming | A sequence | A sequence | Exchange live commands and results: how are they correlated? |
 
-Пример: 300 (0x012c)
-  Байт 1: 10101100 → MSB=1 (продолжение), payload = 0101100
-  Байт 2: 00000010 → MSB=0 (конец),        payload = 0000010
+A bidirectional call does not require alternating request and response messages. Each side can produce its sequence independently, and ordering is preserved within each direction. There is no automatic total order across both directions. If messages acknowledge earlier commands, put the relevant identifiers and ordering rules in the application protocol.
 
-  Результат: 0000010 ++ 0101100 = 100101100 = 300
+In the lab, `Watch` yields three replies, `Sum` consumes three requests and returns their total, and `Exchange` returns twice each incoming amount. All sequences are finite, making completion and cleanup observable. A real export may need a snapshot identifier and continuation token; a file upload may need offsets, checksums, size limits, and finalization. A connection's lifetime is not a durable transaction or a resumable transfer protocol by itself.
 
-КОГДА VARINT НЕВЫГОДЕН:
-─────────────────────
-Отрицательные числа int32/int64 → 10 байт (two's complement)!
-Решение: sint32/sint64 → ZigZag encoding:
-  0 → 0, -1 → 1, 1 → 2, -2 → 3, 2 → 4...
-  Маленькие отрицательные = маленькие varints.
-```
+Streaming reduces the need to materialize an entire result at once, but the application can still defeat it by buffering every message in a list. HTTP/2 flow control and gRPC's flow-control facilities regulate transport progress; they do not bound arbitrary application queues. A write completing may mean that the runtime accepted a message into its buffers, not that the remote application processed it. The [flow-control guide](https://grpc.io/docs/guides/flow-control/) also warns that poorly coordinated synchronous reads and writes can deadlock.
 
-### Обратная совместимость: золотые правила
+For AI generation, streaming tokens gives the client early output, but the output remains provisional until the application defines completion. If a client disconnects, decide whether generation should stop, continue into a stored job, or become resumable. gRPC can transport that design; it does not decide whether partially produced content is a valid business result.
 
-Protobuf спроектирован для эволюции — старые клиенты читают новые сообщения (и наоборот). Но для этого нужно следовать правилам:
+## Map a call onto HTTP/2
 
-```
-✅ МОЖНО (обратно совместимо):
-─────────────────────────────
-1. Добавить новое поле (старые клиенты игнорируют неизвестные поля)
-2. Удалить поле (но ЗАРЕЗЕРВИРОВАТЬ номер!)
-3. Переименовать поле (важен номер, не имя)
-4. Изменить singular → repeated (для compatible типов)
+Native gRPC commonly sends a POST request to a path such as `/encyclopedia.lab.v1.Ledger/Read` with a gRPC content type. Each RPC occupies an HTTP/2 stream. Its data contains length-prefixed gRPC messages: a one-byte compression flag, a four-byte big-endian message length, then the message bytes. HTTP/2 DATA frame boundaries need not match gRPC message boundaries, so a receiver cannot decode one message per frame by assumption.
 
-❌ НЕЛЬЗЯ (ломает совместимость):
-──────────────────────────────
-1. Изменить номер поля (это ключ в бинарном формате!)
-2. Изменить тип поля на несовместимый (int32 → string)
-3. Переиспользовать номер удалённого поля
+Several RPC streams can share a TCP connection. HTTP/2 schedules their frames and maintains stream and connection flow-control windows. TCP loss can still delay delivery for all streams on that connection; multiplexing does not remove transport-level head-of-line blocking. HPACK compresses headers, while message compression is separately negotiated. HTTP/2 server push is not the mechanism for a gRPC server-streaming response.
 
-РЕЗЕРВИРОВАНИЕ (защита от переиспользования):
-─────────────────────────────────────────────
-message User {
-  reserved 2, 15, 9 to 11;     // Эти номера больше нельзя использовать
-  reserved "old_field", "temp"; // Эти имена тоже
+The RPC result is described by gRPC status, normally carried in trailers; a trailers-only response is also possible. An HTTP 200 therefore does not prove that the application call succeeded. A proxy or observer that records only HTTP status will miss failures such as `NOT_FOUND` or `RESOURCE_EXHAUSTED`. The [native HTTP/2 protocol document](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md) specifies paths, headers, framing, trailers, and handling of malformed responses.
 
-  int64 id = 1;    // Поле 1
-  // Поле 2 удалено, номер зарезервирован
-  string name = 3;  // Поле 3
-}
-```
+Metadata carries call-level values separately from message fields. Application metadata must not use the reserved `grpc-` prefix; binary metadata uses keys ending in `-bin`. Authentication metadata needs validation and size limits just like an HTTP header. The runtime represents the deadline through the protocol's `grpc-timeout` field rather than relying on synchronized wall clocks across machines.
 
----
+Intermediaries need actual support for the chosen gRPC traffic, including trailers, long-lived streams, message limits, and appropriate timeouts. “Supports HTTP/2” alone is insufficient deployment evidence. Validate the real ingress path and graceful shutdown behavior, not only a direct connection to a local server.
 
-## Четыре паттерна коммуникации
+## Read errors as instructions for recovery
 
-gRPC поддерживает четыре типа вызовов. Это одно из главных преимуществ перед REST (который ограничен request-response).
+The canonical status set contains 17 values, numbered 0 through 16; `OK` is success and the other 16 describe errors. Distinguish status from the optional message and richer structured details. The [status-code reference](https://grpc.io/docs/guides/status-codes/) defines when applications and libraries use each value.
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│               4 ПАТТЕРНА gRPC                                 │
-├──────────────────────────────────────────────────────────────┤
-│                                                               │
-│  1. UNARY (как REST)                                          │
-│  ────────────────────                                         │
-│  Client ──[request]──→ Server                                 │
-│  Client ←──[response]── Server                                │
-│                                                               │
-│  2. SERVER STREAMING                                          │
-│  ────────────────────                                         │
-│  Client ──[request]──→ Server                                 │
-│  Client ←──[response 1]── Server                              │
-│  Client ←──[response 2]── Server                              │
-│  Client ←──[response N]── Server                              │
-│  Client ←──[done]────── Server                                │
-│                                                               │
-│  3. CLIENT STREAMING                                          │
-│  ────────────────────                                         │
-│  Client ──[message 1]──→ Server                               │
-│  Client ──[message 2]──→ Server                               │
-│  Client ──[message N]──→ Server                               │
-│  Client ──[done]───────→ Server                               │
-│  Client ←──[response]─── Server                               │
-│                                                               │
-│  4. BIDIRECTIONAL STREAMING                                   │
-│  ────────────────────────                                     │
-│  Client ──[message]──→ Server                                 │
-│  Client ←──[message]── Server                                 │
-│  Client ──[message]──→ Server                                 │
-│  Client ←──[message]── Server                                 │
-│  (независимо друг от друга)                                   │
-│                                                               │
-└──────────────────────────────────────────────────────────────┘
-```
+| Status | Meaning for a client | A plausible response |
+|---|---|---|
+| `INVALID_ARGUMENT` | The argument is invalid independently of current system state | Fix the request |
+| `UNAUTHENTICATED` | Valid authentication is missing | Establish valid credentials |
+| `PERMISSION_DENIED` | The identified caller lacks permission | Do not blindly retry |
+| `NOT_FOUND` | A requested entity was not found under the API's visibility policy | Handle absence |
+| `FAILED_PRECONDITION` | Required state is not satisfied | Change or re-read the relevant state |
+| `ABORTED` | A concurrency conflict interrupted the operation | Retry the appropriate larger operation if its contract permits |
+| `RESOURCE_EXHAUSTED` | A quota or resource limit was reached | Respect backoff and capacity policy |
+| `UNAVAILABLE` | The service is currently unavailable | Retry only when operation semantics permit |
+| `DEADLINE_EXCEEDED` | The caller's time budget expired | Treat a write outcome as potentially uncertain |
+| `CANCELLED` | The call was cancelled | Release work and handle any earlier effects |
 
-### 1. Unary RPC
+The other codes are `UNKNOWN`, `ALREADY_EXISTS`, `OUT_OF_RANGE`, `UNIMPLEMENTED`, `INTERNAL`, and `DATA_LOSS`. Their distinction matters: requesting beyond an allowed range is not the same as losing stored data, and an unimplemented method may indicate a rollout mismatch. Avoid converting every domain error to `INTERNAL`, which prevents clients from choosing a meaningful recovery action.
 
-Классический request-response. Как REST, но бинарный и быстрее.
+Rich error details can carry field violations, quota information, or retry guidance through a structure such as `google.rpc.Status`. This requires compatible libraries and a bounded metadata budget; it is not automatically available to every client in the same form. Do not put secrets, SQL, or internal stack traces into public error details. Structured errors are part of the versioned contract just as much as successful messages.
+
+## Budget time across a chain of services
+
+A timeout is a duration; a deadline is the point after which the caller is unwilling to wait. In Python, passing `timeout=2.0` sets the call's time budget. Without an explicit bound, a call can wait much longer than the user or upstream service can tolerate. A deadline covers waiting and retries as well as useful server work.
+
+If service A spends 600 ms out of a two-second budget, it must not give service B another two seconds as if the clock restarted. Propagate the remaining budget, reserve time for local cleanup or response work, and recalculate it before each downstream call. Propagation support varies by language and configuration; it is not safe to claim that every gRPC runtime automatically propagates deadlines through every application call. The [deadline guide](https://grpc.io/docs/guides/deadlines/) describes language-specific behavior.
+
+A bounded Python service can make this decision explicitly:
 
 ```python
-# Python: Unary RPC (gRPC)
-
-# server.py
-class UserServiceServicer(user_pb2_grpc.UserServiceServicer):
-    def GetUser(self, request, context):
-        user = db.get_user(request.id)
-        if not user:
-            context.set_code(grpc.StatusCode.NOT_FOUND)
-            context.set_details(f"User {request.id} not found")
-            return user_pb2.User()
-
-        return user_pb2.User(
-            id=user.id,
-            name=user.name,
-            email=user.email
-        )
-
-# client.py
-channel = grpc.insecure_channel('localhost:50051')
-stub = user_pb2_grpc.UserServiceStub(channel)
-
-try:
-    user = stub.GetUser(user_pb2.GetUserRequest(id=123))
-    print(f"User: {user.name}")
-except grpc.RpcError as e:
-    if e.code() == grpc.StatusCode.NOT_FOUND:
-        print("Пользователь не найден")
-```
-
-### 2. Server Streaming
-
-Сервер отправляет поток сообщений. Использование: real-time данные, большие выборки, прогресс загрузки.
-
-```python
-# Пример: стриминг биржевых котировок
-
-# .proto
-# rpc StreamPrices(PriceRequest) returns (stream PriceUpdate);
-
-# server.py
-class MarketServiceServicer(market_pb2_grpc.MarketServiceServicer):
-    def StreamPrices(self, request, context):
-        while context.is_active():  # Пока клиент подключён
-            price = get_current_price(request.symbol)
-            yield market_pb2.PriceUpdate(
-                symbol=request.symbol,
-                price=price,
-                timestamp=int(time.time())
-            )
-            time.sleep(0.1)  # 10 обновлений в секунду
-
-# client.py
-for update in stub.StreamPrices(market_pb2.PriceRequest(symbol="AAPL")):
-    print(f"{update.symbol}: ${update.price}")
-    # Получаем обновления пока соединение активно
-```
-
-### 3. Client Streaming
-
-Клиент отправляет поток сообщений, сервер отвечает один раз. Использование: upload файлов, batch-вставка, агрегация данных.
-
-```python
-# Пример: загрузка файла чанками
-
-# .proto
-# rpc UploadFile(stream FileChunk) returns (UploadResult);
-
-# client.py
-def upload_chunks(filepath):
-    with open(filepath, 'rb') as f:
-        while True:
-            chunk = f.read(64 * 1024)  # 64KB чанки
-            if not chunk:
-                break
-            yield file_pb2.FileChunk(
-                data=chunk,
-                filename="report.pdf"
-            )
-
-result = stub.UploadFile(upload_chunks("report.pdf"))
-print(f"Uploaded: {result.bytes_received} bytes")
-```
-
-### 4. Bidirectional Streaming
-
-Оба отправляют сообщения независимо. Потоки не синхронизированы — клиент может отправить 3 сообщения, получить 1, отправить ещё 2. Использование: чат, интерактивные игры, collaborative editing.
-
-```python
-# Пример: чат
-
-# .proto
-# rpc Chat(stream ChatMessage) returns (stream ChatMessage);
-
-# client.py
-def send_messages():
-    while True:
-        text = input("> ")
-        yield chat_pb2.ChatMessage(
-            user="Alice",
-            text=text
-        )
-
-# Отправка и получение — в параллельных потоках
-responses = stub.Chat(send_messages())
-for response in responses:
-    print(f"{response.user}: {response.text}")
-```
-
----
-
-## gRPC поверх HTTP/2
-
-gRPC не изобретает свой транспорт — он использует HTTP/2 (подробнее: [[network-http-evolution]]). Это ключевое решение: HTTP/2 уже поддерживается прокси, load balancers, CDN.
-
-```
-КАК gRPC МАПИТСЯ НА HTTP/2:
-────────────────────────────
-
-gRPC Call = HTTP/2 request/response
-
-┌──────────────┬──────────────────────────────────────────┐
-│ gRPC         │ HTTP/2                                    │
-├──────────────┼──────────────────────────────────────────┤
-│ Сервис       │ :path = /package.Service/Method           │
-│ Метод        │ :method = POST                            │
-│ Metadata     │ HTTP/2 headers (custom headers с grpc-)   │
-│ Сообщение    │ HTTP/2 data frame (length-prefixed)       │
-│ Status       │ Trailers: grpc-status, grpc-message       │
-│ Deadline     │ Header: grpc-timeout                      │
-└──────────────┴──────────────────────────────────────────┘
-
-HTTP/2 фреймы для gRPC Unary Call:
-───────────────────────────────────
-
-Client → Server:
-  HEADERS frame:
-    :method = POST
-    :path = /userservice.UserService/GetUser
-    :scheme = https
-    content-type = application/grpc
-    grpc-timeout = 5S
-
-  DATA frame:
-    [5 bytes header: compressed? + length]
-    [Protobuf-encoded GetUserRequest]
-
-Server → Client:
-  HEADERS frame:
-    :status = 200
-    content-type = application/grpc
-
-  DATA frame:
-    [5 bytes header + Protobuf-encoded User]
-
-  TRAILERS frame:
-    grpc-status = 0          ← OK
-    grpc-message = ""
-```
-
-**Почему HTTP/2 идеален для gRPC:**
-- **Multiplexing:** множество RPC-вызовов через одно TCP-соединение
-- **Binary framing:** данные уже бинарные, как и Protobuf
-- **Header compression (HPACK):** повторяющиеся заголовки сжимаются
-- **Server push:** (не используется в gRPC, но доступен)
-- **Flow control:** встроенное управление потоком
-
----
-
-## Error Handling: gRPC Status Codes
-
-gRPC имеет свою систему status codes — 16 кодов, каждый с чётким значением. Не путать с HTTP status codes — gRPC-статус передаётся в trailers.
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                  gRPC STATUS CODES                            │
-├──────┬───────────────────┬───────────────────────────────────┤
-│ Code │ Название          │ Когда использовать                │
-├──────┼───────────────────┼───────────────────────────────────┤
-│  0   │ OK                │ Успех                             │
-│  1   │ CANCELLED         │ Клиент отменил запрос             │
-│  2   │ UNKNOWN           │ Неизвестная ошибка                │
-│  3   │ INVALID_ARGUMENT  │ Невалидные параметры (400 в REST) │
-│  4   │ DEADLINE_EXCEEDED │ Таймаут (504 в REST)              │
-│  5   │ NOT_FOUND         │ Ресурс не найден (404 в REST)     │
-│  6   │ ALREADY_EXISTS    │ Ресурс уже существует (409)       │
-│  7   │ PERMISSION_DENIED │ Нет прав (403 в REST)             │
-│  8   │ RESOURCE_EXHAUSTED│ Rate limit (429 в REST)           │
-│  9   │ FAILED_PRECONDIT. │ Предусловие не выполнено (412)    │
-│ 10   │ ABORTED           │ Операция прервана (конфликт)      │
-│ 11   │ OUT_OF_RANGE      │ Значение за пределами диапазона   │
-│ 12   │ UNIMPLEMENTED     │ Метод не реализован (501)         │
-│ 13   │ INTERNAL          │ Внутренняя ошибка (500)           │
-│ 14   │ UNAVAILABLE       │ Сервис недоступен (503). Retry!   │
-│ 15   │ DATA_LOSS         │ Потеря данных (неисправимая)      │
-│ 16   │ UNAUTHENTICATED   │ Не аутентифицирован (401)         │
-└──────┴───────────────────┴───────────────────────────────────┘
-```
-
-### Rich Error Model
-
-Базовый Status (code + message) часто недостаточен. Google предлагает Rich Error Model — дополнительные детали через `google.rpc.Status`:
-
-```protobuf
-// google/rpc/status.proto
-message Status {
-  int32 code = 1;
-  string message = 2;
-  repeated google.protobuf.Any details = 3;  // Произвольные детали
-}
-
-// Типы деталей (google/rpc/error_details.proto):
-// RetryInfo     → через сколько повторить
-// DebugInfo     → stack trace (только dev)
-// BadRequest    → какие поля невалидны
-// ResourceInfo  → какой ресурс не найден
-// QuotaFailure  → какая квота превышена
-```
-
-```python
-# Пример: Rich Error с деталями
-
-from grpc_status import rpc_status
-from google.protobuf import any_pb2
-from google.rpc import error_details_pb2, status_pb2
-
-def GetUser(self, request, context):
-    if not request.id:
-        # Создаём детальную ошибку
-        detail = error_details_pb2.BadRequest()
-        violation = detail.field_violations.add()
-        violation.field = "id"
-        violation.description = "ID is required and must be positive"
-
-        rich_status = status_pb2.Status(
-            code=grpc.StatusCode.INVALID_ARGUMENT.value[0],
-            message="Invalid request parameters"
-        )
-        detail_any = any_pb2.Any()
-        detail_any.Pack(detail)
-        rich_status.details.append(detail_any)
-
-        context.abort_with_status(rpc_status.to_status(rich_status))
-```
-
----
-
-## Deadlines и Timeouts
-
-### Deadline vs Timeout
-
-```
-TIMEOUT = "жди 5 секунд"
-DEADLINE = "ответь до 14:30:05.000"
-
-Разница критична в цепочке микросервисов:
-
-Client → Service A → Service B → Service C
-
-С TIMEOUT (каждый сервис ставит свой):
-  Client:    timeout 10s
-  Service A: timeout 10s (не знает сколько потратил Client)
-  Service B: timeout 10s
-
-  Client уже ждёт 10s, но Service C ещё работает.
-  Общее время: до 30 секунд! Client давно бросил ждать.
-
-С DEADLINE (gRPC передаёт deadline по цепочке):
-  Client:    deadline = now + 10s
-  Service A: получает deadline, тратит 2s → осталось 8s
-  Service B: получает deadline, тратит 3s → осталось 5s
-  Service C: получает deadline, тратит 4s → осталось 1s
-
-  Если Service C не успевает до deadline → DEADLINE_EXCEEDED.
-  Вся цепочка укладывается в 10 секунд.
-```
-
-**Deadline propagation** — killer-feature gRPC. Deadline автоматически передаётся через всю цепочку вызовов. Если начальный deadline истёк — все нижестоящие сервисы прекращают работу.
-
-```python
-# Клиент устанавливает deadline
-response = stub.GetUser(
-    request,
-    timeout=5.0  # 5 секунд deadline
-)
-
-# Сервер проверяет оставшееся время
-def GetUser(self, request, context):
+async def call_downstream(context, stub, request):
     remaining = context.time_remaining()
-    if remaining < 0.5:  # Осталось меньше 500ms
-        context.abort(grpc.StatusCode.DEADLINE_EXCEEDED,
-                      "Not enough time to process")
-
-    # Передаём deadline дальше (автоматически через metadata)
-    response = other_service_stub.GetData(
-        data_request,
-        timeout=remaining - 0.1  # Оставляем запас
-    )
+    budget = 2.0 if remaining is None else min(2.0, remaining - 0.05)
+    if budget <= 0:
+        await context.abort(grpc.StatusCode.DEADLINE_EXCEEDED, "No downstream budget")
+    return await stub.Read(request, timeout=budget)
 ```
 
----
+The 50 ms reserve is an illustrative policy, not a universal constant. Authentication metadata and cancellation linkage also need explicit handling in the surrounding application. Reusing an old `remaining` value for several sequential calls can accidentally extend the downstream work beyond the intended budget.
 
-## Interceptors: middleware для gRPC
+Cancellation signals that work is no longer wanted. Cooperative handlers should release streams, subscriptions, and other resources; CPU-bound loops and external database operations may require their own cancellation mechanisms. In an async Python handler, a blocking synchronous database call blocks the event loop, so other calls cannot progress as expected. Use an appropriate asynchronous driver or bounded offloading, then verify the downstream operation's cancellation behavior.
 
-Interceptors — аналог middleware в Express/Django. Они перехватывают вызовы для cross-cutting concerns: логирование, метрики, авторизация, трейсинг.
+## A cancelled write may already have happened
 
-```python
-# Серверный interceptor: логирование и метрики
+The crucial counterexample is a server that records a write and then waits before replying. The client's deadline expires during the wait. The server can stop that wait and release its resources, but the earlier effect remains. Both a client-side `DEADLINE_EXCEEDED` and a cancelled server handler are compatible with a completed business operation.
 
-class LoggingInterceptor(grpc.ServerInterceptor):
-    def intercept_service(self, continuation, handler_call_details):
-        method = handler_call_details.method  # Имя метода
-        start = time.time()
-
-        # Вызываем следующий interceptor или handler
-        response = continuation(handler_call_details)
-
-        duration = time.time() - start
-        print(f"[gRPC] {method} — {duration:.3f}s")
-
-        # Отправляем метрику в Prometheus
-        grpc_request_duration.labels(method=method).observe(duration)
-
-        return response
-
-# Клиентский interceptor: добавление auth-токена
-
-class AuthInterceptor(grpc.UnaryUnaryClientInterceptor):
-    def __init__(self, token):
-        self.token = token
-
-    def intercept_unary_unary(self, continuation, client_call_details, request):
-        # Добавляем токен в metadata
-        metadata = list(client_call_details.metadata or [])
-        metadata.append(("authorization", f"Bearer {self.token}"))
-
-        new_details = client_call_details._replace(metadata=metadata)
-        return continuation(new_details, request)
-
-# Подключение interceptors
-server = grpc.server(
-    futures.ThreadPoolExecutor(max_workers=10),
-    interceptors=[LoggingInterceptor(), AuthInterceptor()]
-)
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant S as Service
+  participant D as State
+  C->>S: Write with deadline and operation ID
+  S->>D: Commit effect and receipt
+  D-->>S: Committed
+  Note over C,S: Reply is delayed beyond the deadline
+  C--xS: Cancel waiting work
+  Note over D: Committed effect remains
+  C->>S: Look up the operation receipt
+  S-->>C: Return known outcome
 ```
 
-**Chaining:** Interceptors выполняются в порядке добавления. Логирование → Авторизация → Rate Limiting → Трейсинг → Handler.
+The diagram shows a production recovery pattern with a durable receipt. The lab uses an in-memory list instead, deliberately demonstrating only that cancellation is not rollback. It verifies the effect remains after both deadline expiry and explicit cancellation. It does not claim crash-safe storage or exactly-once execution.
 
----
+For a write, accept an operation identifier, bind it to the authenticated scope and request content, and atomically store the local effect and result where possible. A retry can return that result rather than repeat the effect. External effects still require coordination, such as an outbox and provider-specific idempotency. The executable order example in [Api Design](api-design.md) develops this boundary.
 
-## Load Balancing для gRPC
+Configured retries can replay calls after selected failures with bounded attempts and backoff. gRPC also has narrowly scoped transparent retry behavior even without an application retry policy. Neither makes every write safe. Once a call is committed in the retry machinery, further automatic retry is constrained; receiving response headers is an important boundary described in the [retry guide](https://grpc.io/docs/guides/retry/). An interrupted stream is not transparently rewound to the last application-processed message. Define resumption and deduplication above the transport when needed.
 
-### Проблема: HTTP/2 + multiplexing
+## Secure and observe the actual call lifecycle
 
-gRPC использует долгоживущие HTTP/2 соединения. Все запросы мультиплексируются через одно TCP-соединение. Стандартный L4 load balancer (Kubernetes Service) распределяет *соединения*, а не *запросы*. Результат: один сервер получает все запросы, остальные простаивают.
+Transport security authenticates the server and protects the connection when certificates and trust are correctly configured. Mutual TLS can additionally authenticate a client certificate. Application credentials carried in metadata identify or authorize a user or workload according to a separate policy. Valid TLS does not imply that a caller may read a particular tenant's record. The [authentication guide](https://grpc.io/docs/guides/auth/) distinguishes channel credentials and call credentials.
 
-```
-❌ L4 Load Balancing (Kubernetes default):
+The lab creates an ephemeral certificate with a loopback subject alternative name and explicitly trusts that certificate on its client. It also tries an unrelated trust root and confirms that the connection fails. Its fixed bearer string is a local test credential, not a JWT validator or production identity provider. No real token or persistent private key is required.
 
-Client ──[connection]──→ LB ──[connection]──→ Server A (100% нагрузки)
-                              ──[idle]──→     Server B (0%)
-                              ──[idle]──→     Server C (0%)
+Interceptors can centralize authentication, tracing, and metrics, but their APIs differ across languages and call shapes. A unary client interceptor does not intercept every streaming call, nor can it simply be inserted into a server interceptor list. In the Python server API, timing `continuation(handler_call_details)` alone measures handler lookup, not the full RPC. To measure a stream, wrap the handler and track the iterator's lifetime through completion, failure, and cancellation.
 
-Все RPC-вызовы идут через одно соединение к Server A.
+Record method, status, end-to-end latency, message counts, and relevant bounded labels. Avoid high-cardinality user IDs or raw payloads in metric labels. Trace downstream calls so a slow database or remote service is distinguishable from queueing at the gRPC server. A service mesh can observe transport behavior, but application instrumentation still knows domain outcomes and authorization decisions.
 
-✅ L7 Load Balancing:
+For interactive inspection, [grpcurl](https://github.com/fullstorydev/grpcurl) can construct requests from server reflection, local `.proto` files, or compiled descriptor sets. Reflection is an optional service that exposes interface metadata, not an automatic feature of every running gRPC server. If reflection is restricted, supplying a local contract can still support debugging. Test the same TLS trust and credentials as the application instead of disabling verification merely to make the tool connect.
 
-Client ──[RPC 1]──→ LB ──→ Server A
-Client ──[RPC 2]──→ LB ──→ Server B
-Client ──[RPC 3]──→ LB ──→ Server C
+## Distribute connections and requests deliberately
 
-LB «понимает» HTTP/2 и распределяет запросы, не соединения.
-```
+A layer-4 load balancer generally distributes connections. If one busy client keeps a single HTTP/2 connection open, many RPCs may remain on the same backend. This is a possible source of skew, not proof that every Kubernetes Service sends all traffic to one pod: multiple clients and connections can already distribute load.
 
-### Подходы к балансировке
+A client-side balancing policy can choose among resolved endpoints; it needs a resolver that actually exposes those endpoints and a supported policy. A headless service changes discovery but does not alone guarantee the client will use round-robin. A layer-7 proxy can route individual RPCs, adding another hop and operational component. xDS supplies dynamic configuration in supported implementations; a service mesh packages some of these capabilities but also adds its own failure and resource considerations. See the [gRPC load-balancing guide](https://grpc.io/docs/guides/custom-load-balancing/).
 
-| Подход | Как работает | Плюсы | Минусы |
-|--------|-------------|-------|--------|
-| **L7 Proxy** (Envoy, Nginx) | Прокси парсит HTTP/2, балансирует запросы | Прозрачно для клиента | Extra hop, latency |
-| **Client-side (DNS)** | Клиент получает список IP, балансирует сам | Нет extra hop | Stale DNS, нет health check |
-| **Client-side (xDS)** | Control plane (Envoy) сообщает endpoints | Dynamic, advanced routing | Сложная инфраструктура |
-| **Service Mesh** (Istio, Linkerd) | Sidecar proxy рядом с каждым pod | Прозрачно, language-agnostic | Sidecar overhead |
+An already established stream cannot be moved to a different backend just because a new pod appears. Drain existing calls during rollout, stop admitting new work to retiring instances, and set a bounded shutdown policy. For long-lived streams, design reconnect and resumption rather than assuming ordinary request balancing will migrate their state. Measure per-backend active streams as well as requests per second.
 
-**Для Kubernetes:** Два стандартных решения:
-1. **Headless Service** + client-side LB (клиент видит все pod IP)
-2. **Service Mesh** (Linkerd/Istio) — sidecar делает L7 балансировку
+## Reach browsers without inventing browser restrictions
 
----
+Browsers can send binary request bodies. The difficulty with native gRPC is the browser API's control over HTTP behavior and access to features such as trailers and full-duplex streaming, not an inability to send Protobuf bytes. gRPC-Web adapts the protocol to browser capabilities and can use a translating proxy or a server that supports it directly.
 
-## gRPC-Web: браузеры и Connect
+At this review, the official [grpc/grpc-web client](https://github.com/grpc/grpc-web) documents unary calls and server streaming, with server streaming supported in `grpcwebtext` mode; it does not support client or bidirectional streaming. Text mode uses base64 and adds encoding overhead. These are scoped implementation capabilities, not a timeless statement about every browser RPC library.
 
-### Почему gRPC не работает в браузерах
+[Connect](https://connectrpc.com/docs/introduction/) implementations support native gRPC, gRPC-Web, and the Connect protocol. A compatible server can accept the browser protocol directly without a separate Envoy translation proxy. The Connect protocol also supports HTTP-friendly JSON and binary Protobuf representations. Verify the selected language library and browser transport's call shapes; server support for a bidirectional protocol does not automatically make every browser client fully duplex.
 
-Браузерные API (fetch, XMLHttpRequest) не дают прямого доступа к HTTP/2 frames. Нельзя читать trailers (где gRPC-статус). Нельзя отправлять бинарные Protobuf напрямую.
+A JSON gateway is another option for existing public integrations, but translated errors, presence, field names, and integers need contract tests. Do not claim that `kubectl` uses gRPC to communicate with the Kubernetes API merely because some Kubernetes components use gRPC internally. Identify the actual client-to-service boundary before choosing examples or debugging tools.
 
-### gRPC-Web
+## Run the complete laboratory
 
-gRPC-Web — адаптированный протокол для браузеров. Нужен прокси (Envoy) между браузером и gRPC-сервером:
+[grpc_contract_lab.py](examples/grpc_contract_lab.py) generates Python bindings in a temporary directory, starts a TLS server on an operating-system-assigned loopback port, exercises the service, and closes the server and channels. The certificate and private key exist only for the run. The pinned [requirements file](examples/grpc_requirements.txt) records the libraries used for verification.
 
-```
-Browser ──[gRPC-Web/HTTP]──→ Envoy Proxy ──[gRPC/HTTP2]──→ gRPC Server
+From the vault root:
 
-Ограничения gRPC-Web:
-• Unary и Server Streaming — работают
-• Client Streaming и Bidirectional — НЕ работают
-• Base64 encoding для text mode (overhead ~33%)
+```bash
+python3.12 -m venv /tmp/tech-grpc-learning
+/tmp/tech-grpc-learning/bin/python -m pip install -r 300-systems/architecture/examples/grpc_requirements.txt
+/tmp/tech-grpc-learning/bin/python 300-systems/architecture/examples/grpc_contract_lab.py
 ```
 
-### Connect Protocol (Buf)
+Expect twelve `PASS` lines: three Protobuf checks and nine RPC/security/lifecycle checks. The negative trust-root test can emit an expected certificate-verification diagnostic. Its success is the rejection, not a successful second connection. The deadline example uses a short timeout only to make the failure observable locally; it is not a production latency recommendation.
 
-Альтернатива gRPC-Web от компании Buf. Connect поддерживает:
-- Нативный gRPC
-- gRPC-Web
-- Простой HTTP JSON (для curl/browser)
+The lab's streams are finite and its writes are in memory. It does not test an ingress proxy, mobile reconnection, load balancing, retries, a real identity provider, or durable storage. To extend it, add a persistent operation receipt and restart the server after recording an effect but before delivering the response. A successful recovery should return the same result without a second effect.
 
-Один сервер, три протокола. Без Envoy-прокси.
+<details>
+<summary>A caller receives `DEADLINE_EXCEEDED` after requesting a payment. Should it immediately retry with a new identifier?</summary>
 
-```
-// Connect: один handler, три протокола
+No. The payment may already have happened. Reuse the operation's identity or query its receipt under the service's recovery contract; a new identifier can authorize a second effect.
 
-// gRPC client:      → binary protobuf over HTTP/2
-// gRPC-Web client:  → binary protobuf over HTTP/1.1
-// curl/browser:     → JSON over HTTP/1.1
+</details>
 
-curl https://api.example.com/userservice.UserService/GetUser \
-  -H "Content-Type: application/json" \
-  -d '{"id": 123}'
-```
+<details>
+<summary>A schema change decodes correctly in binary tests. Is the migration complete?</summary>
 
----
+Check old clients, JSON mappings, field presence, semantic interpretation, stored messages, and service paths. Successful decoding is one compatibility dimension.
 
-## Мифы и заблуждения
+</details>
 
-| Миф | Реальность |
-|-----|------------|
-| **«gRPC только для микросервисов»** | gRPC используется для мобильных приложений (меньше трафика), CLI-инструментов (kubectl использует gRPC к Kubernetes API), IoT (компактные сообщения). Не только server-to-server |
-| **«Protocol Buffers = gRPC»** | Protobuf — формат сериализации. gRPC — RPC-фреймворк. Protobuf можно использовать без gRPC (для хранения, конфигов). gRPC можно использовать без Protobuf (с JSON, FlatBuffers) |
-| **«gRPC не работает с браузерами»** | gRPC-Web работает через Envoy proxy. Connect Protocol позволяет обращаться к gRPC-сервисам через обычный HTTP/JSON. Ограничение: no bidirectional streaming |
-| **«gRPC заменяет REST»** | REST лучше для публичных API (кэширование, curl-friendly, стандарты). gRPC лучше для внутренней связи (скорость, типизация, streaming). Netflix, Uber — используют оба |
-| **«gRPC сложно дебажить»** | Бинарный формат нечитаем, да. Но: `grpcurl` (как curl для gRPC), `grpc-web-devtools`, Postman поддерживает gRPC, server reflection для discovery |
-| **«Protobuf несовместим с JSON»** | Protobuf имеет стандартный JSON mapping. `google.protobuf.util.JsonFormat` конвертирует в обе стороны. gRPC gateway (grpc-ecosystem/grpc-gateway) — REST/JSON прокси перед gRPC |
-| **«Streaming = WebSocket»** | gRPC streaming работает поверх HTTP/2, не WebSocket. HTTP/2 multiplexing эффективнее: множество стримов через одно TCP-соединение без отдельного upgrade |
-| **«Нужен отдельный port для gRPC»** | gRPC можно запустить на стандартных портах. В Kubernetes — через один Service. Envoy и многие прокси различают gRPC и HTTP по content-type |
+<details>
+<summary>A long stream still reaches an old pod after a deployment. Has balancing failed?</summary>
 
----
+An established stream remains attached to its backend. New-call routing and existing-stream draining are different jobs; define bounded draining and resumption.
 
-## Подводные камни
+</details>
 
-### Камень 1: Нет deadline propagation
+<details>
+<summary>Why does the test accept zero but reject an absent amount?</summary>
 
-```
-❌ ПЛОХО:
-def GetOrder(self, request, context):
-    user = user_stub.GetUser(user_request)      # Нет deadline!
-    products = product_stub.GetProducts(prod_req) # Нет deadline!
-    # Если user_stub зависнет — весь запрос зависнет
+Explicit presence preserves an application distinction that the scalar's default value alone cannot represent. The business contract decides whether absence is valid.
 
-✅ ХОРОШО:
-def GetOrder(self, request, context):
-    remaining = context.time_remaining()
-    user = user_stub.GetUser(
-        user_request,
-        timeout=min(remaining * 0.4, 5.0)  # 40% бюджета или 5s
-    )
-    products = product_stub.GetProducts(
-        prod_req,
-        timeout=min(remaining * 0.4, 5.0)
-    )
-```
+</details>
 
-### Камень 2: Нарушение backward compatibility в .proto
+Continue with [Api Graphql Deep Dive](api-graphql-deep-dive.md) to compare client-selected data graphs with named RPC operations, and [Api Modern Patterns](api-modern-patterns.md) for gateways and backend-for-frontend services. [Event Driven Architecture](event-driven-architecture.md) explains when durable messages suit a workflow better than an open RPC stream. [Architecture Distributed Systems](architecture-distributed-systems.md) develops the failure, consistency, and coordination problems that remain regardless of serialization format.
 
-```
-❌ НЕЛЬЗЯ: Переиспользовать номер удалённого поля
+## Sources and verification boundary
 
-// Версия 1:
-message User {
-  string name = 1;
-  string old_field = 2;  // ← потом удалили
-}
+Andrew D. Birrell and Bruce Jay Nelson's [*Implementing Remote Procedure Calls* (1984)](https://doi.org/10.1145/2080.357392) provides historical grounding for the stub, binding, and remote-call model. Its bibliographic identity was checked; contemporary gRPC behavior is established by the implementation guides and lab, not inferred from that paper.
 
-// Версия 2:
-message User {
-  string name = 1;
-  string new_field = 2;  // ← номер 2 переиспользован!
-  // Старый клиент с версией 1 будет парсить new_field
-  // как old_field. Данные испортятся!
-}
-
-✅ ПРАВИЛЬНО:
-message User {
-  reserved 2;
-  reserved "old_field";
-  string name = 1;
-  string new_field = 3;  // ← НОВЫЙ номер
-}
-```
-
-### Камень 3: L4 load balancing для gRPC
-
-Стандартный Kubernetes Service (ClusterIP) — L4 балансировка. Для gRPC все запросы уходят на один pod. Решение: Headless Service + client-side LB или Service Mesh.
-
-### Камень 4: Блокирующие вызовы в async gRPC
-
-```python
-# ❌ ПЛОХО: Блокирующий вызов в async-контексте
-async def GetUser(self, request, context):
-    user = db.get_user_sync(request.id)  # Блокирует event loop!
-    return user_pb2.User(name=user.name)
-
-# ✅ ХОРОШО: Async вызовы
-async def GetUser(self, request, context):
-    user = await db.get_user_async(request.id)  # Не блокирует
-    return user_pb2.User(name=user.name)
-```
-
----
-
-## CS-фундамент
-
-| Концепция | Применение в gRPC |
-|-----------|-------------------|
-| **Serialization** | Protobuf: binary encoding (varint, length-delimited). 10-30% размера JSON. Trade-off: нечитаемость ↔ компактность и скорость |
-| **Binary Protocols** | Wire types, tag-length-value (TLV) кодирование. Парсер не знает имён полей — только номера и типы |
-| **Code Generation** | protoc компилирует .proto в stubs на 10+ языках. Типобезопасность на этапе компиляции, как в статически типизированных языках |
-| **Streaming** | HTTP/2 multiplexing: множество потоков через одно TCP-соединение. Flow control на уровне stream'а |
-| **Service Discovery** | DNS SRV records, Consul, etcd для client-side LB. xDS protocol для dynamic endpoint discovery |
-| **Load Balancing** | L4 (connection) vs L7 (request). gRPC требует L7 из-за HTTP/2 multiplexing. Client-side vs proxy vs mesh |
-| **Backward Compatibility** | Protobuf schema evolution: добавление полей, reserved номера. Forward + backward compatible by design |
-| **Deadline Propagation** | Deadline (абсолютное время) вместо timeout (относительного). Автоматическая передача по цепочке вызовов |
-
----
-
-## Куда дальше
-
-Если начинаешь с API:
-→ [[api-design]] — обзор REST, GraphQL, gRPC: когда что выбрать
-
-Если хочешь понять альтернативы:
-→ [[api-rest-deep-dive]] — REST для публичных API: constraints Филдинга, идемпотентность
-→ [[api-graphql-deep-dive]] — GraphQL для сложных клиентских данных: schema, federation, caching
-
-Современные паттерны:
-→ [[api-modern-patterns]] — tRPC, Webhooks, API Gateway, BFF
-
-HTTP/2, на котором построен gRPC:
-→ [[network-http-evolution]] — multiplexing, binary framing, HPACK, QUIC
-
-Real-time протоколы:
-→ [[network-realtime-protocols]] — WebSocket, SSE, gRPC streaming — сравнение подходов
-
-Распределённые системы:
-→ [[architecture-distributed-systems]] — паттерны для систем, где gRPC используется как клей
-
----
-
-## Источники
-
-### Теоретические основы
-- **Birrell A., Nelson B. (1984). Implementing Remote Procedure Calls. ACM TOCS.** — фундаментальная работа по RPC: 5-компонентная модель, stub generation, binding
-- **Slee M., Agarwal A., Kwiatkowski M. (2007). Thrift: Scalable Cross-Language Services Implementation. Facebook.** — предшественник gRPC, IDL + binary serialization
-- **RFC 707 (1976). A High-Level Framework for Network-Based Resource Sharing.** — первое описание RPC-концепции
-- **Deutsch P. (1994). The Eight Fallacies of Distributed Computing.** — фундаментальные ограничения, которые gRPC учитывает в дизайне
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [gRPC Official Documentation](https://grpc.io/docs/) | Документация | Concepts, guides, tutorials |
-| 2 | [Protocol Buffers: Encoding](https://protobuf.dev/programming-guides/encoding/) | Документация | Varint, wire types, TLV |
-| 3 | [Protocol Buffers: Language Guide (proto3)](https://protobuf.dev/programming-guides/proto3/) | Документация | SDL, types, default values |
-| 4 | [gRPC Load Balancing — grpc.io](https://grpc.io/blog/grpc-load-balancing/) | Блог | Client-side vs proxy, L4 vs L7 |
-| 5 | [gRPC Custom Load Balancing](https://grpc.io/docs/guides/custom-load-balancing/) | Документация | xDS, custom policies |
-| 6 | [Kubernetes: gRPC Load Balancing Without Tears](https://kubernetes.io/blog/2018/11/07/grpc-load-balancing-on-kubernetes-without-tears/) | Блог | Headless services, Linkerd |
-| 7 | [Microsoft: gRPC Client-Side Load Balancing](https://learn.microsoft.com/en-us/aspnet/core/grpc/loadbalancing) | Документация | .NET gRPC, DNS resolver |
-| 8 | [gRPC-Web Protocol](https://github.com/nicholasgasior/gRPC-Web-compatibility) | GitHub | Browser compatibility |
-| 9 | [Connect Protocol — Buf](https://connectrpc.com/) | Документация | gRPC + gRPC-Web + JSON в одном сервере |
-| 10 | [gRPC Status Codes](https://grpc.io/docs/guides/status-codes/) | Документация | 16 status codes, when to use |
-| 11 | [Google Cloud: Proxyless gRPC with xDS](https://docs.google.com/service-mesh/docs/service-routing/proxyless-overview) | Документация | xDS protocol, control plane |
-| 12 | [Protobuf Wire Format — Kreya](https://kreya.app/blog/protocolbuffers-wire-format/) | Блог | Visual explanation of encoding |
-| 13 | [gRPC From Scratch: Protobuf Encoding](https://kmcd.dev/posts/grpc-from-scratch-part-3/) | Блог | Hands-on varint encoding |
-| 14 | [Exploring gRPC Load Balancing — Medium](https://phuc-ch.medium.com/exploring-grpc-load-balancing-gateway-service-mesh-and-xds-with-go-a527ab0e7ce8) | Статья | Go examples, xDS, service mesh |
-| 15 | [gRPC Load Balancing in K8s and Istio](https://shahbhat.medium.com/the-complete-guide-to-grpc-load-balancing-in-kubernetes-and-istio-01ac506f6d7f) | Статья | Service mesh approach |
-| 16 | [gRPC Ecosystem: grpc-gateway](https://github.com/grpc-ecosystem/grpc-gateway) | GitHub | REST/JSON прокси для gRPC |
-| 17 | [Protocol Buffers — Wikipedia](https://en.wikipedia.org/wiki/Protocol_Buffers) | Энциклопедия | История, хронология |
-| 18 | [gRPC: Motivation and Design Principles](https://grpc.io/blog/principles/) | Блог | Философия дизайна от авторов |
-
----
-
-**Последняя верификация**: 2026-02-10
-**Уровень достоверности**: high
-
----
-
-*Проверено: 2026-02-10*
-
----
-
-## Проверь себя
-
-> [!question]- Почему Protobuf даёт выигрыш в 70-90% по размеру payload по сравнению с JSON, но при этом проигрывает в удобстве отладки? Какие архитектурные trade-offs это создаёт при выборе формата для публичного API vs внутренней межсервисной связи?
-> Protobuf использует бинарное кодирование (varint, TLV), где передаются только номера полей и значения — без имён, без пробелов, без кавычек. JSON передаёт имена полей текстом, плюс синтаксический overhead (скобки, двоеточия). Для публичных API это проблема: разработчики не могут прочитать payload в DevTools, нужен protoc или grpcurl. Для внутренней связи — нечитаемость не проблема, зато экономия трафика и CPU критична при тысячах RPC/секунду. Поэтому на практике используют оба: REST/JSON снаружи, gRPC/Protobuf внутри.
-
-> [!question]- Мобильное приложение должно получать обновления цен в реальном времени. Сравните три подхода: REST polling, WebSocket и gRPC Server Streaming. Какой выберете для условий нестабильной мобильной сети и почему?
-> REST polling создаёт избыточный трафик (заголовки каждого запроса, пустые ответы), что критично на мобильной сети. WebSocket работает, но использует отдельное TCP-соединение и не имеет встроенного сжатия заголовков. gRPC Server Streaming оптимален: HTTP/2 multiplexing через одно TCP-соединение, HPACK-сжатие заголовков, Protobuf для компактных сообщений (до 90% экономии), встроенные deadline для контроля зависших соединений. На нестабильной сети gRPC также выигрывает за счёт меньшего объёма передаваемых данных при переподключениях.
-
-> [!question]- В Kubernetes кластере с 3 pod'ами gRPC-сервиса один pod обрабатывает 95% запросов, два других простаивают. Что происходит и как это исправить?
-> Стандартный Kubernetes Service (ClusterIP) выполняет L4-балансировку — распределяет TCP-соединения, а не запросы. Поскольку gRPC использует HTTP/2 с мультиплексированием, все RPC-вызовы идут через одно долгоживущее соединение к одному pod'у. Решения: (1) Headless Service + client-side LB — клиент получает IP всех pod'ов через DNS и балансирует сам; (2) Service Mesh (Istio/Linkerd) — sidecar-прокси рядом с каждым pod'ом выполняет L7-балансировку на уровне запросов; (3) L7-прокси (Envoy) — парсит HTTP/2 фреймы и распределяет отдельные RPC-вызовы.
-
-> [!question]- Команда развернула Istio service mesh и все gRPC-сервисы работают через Envoy sidecar. Как interceptors на уровне приложения и Envoy-фильтры дополняют друг друга? Может ли service mesh полностью заменить application-level interceptors?
-> Service mesh (Envoy sidecar) обеспечивает инфраструктурные concerns: mTLS-шифрование, L7-балансировку, retry-политики, circuit breaker, distributed tracing (заголовки), метрики (latency, error rate). Это прозрачно для приложения и language-agnostic. Но application-level interceptors незаменимы для бизнес-логики: валидация авторизации с проверкой ролей, обогащение metadata бизнес-контекстом, кастомное логирование с business-метриками, трансформация запросов. Полная замена невозможна — mesh отвечает за «как доставить», interceptors — за «что проверить/добавить на уровне домена».
-
----
-
-## Ключевые карточки
-
-gRPC использует HTTP/1.1 или HTTP/2?
-?
-Только HTTP/2. Это обязательное требование, так как gRPC использует multiplexing, binary framing и trailers из HTTP/2.
-
-Какие 4 типа RPC поддерживает gRPC?
-?
-Unary (запрос-ответ), Server Streaming (один запрос → поток ответов), Client Streaming (поток запросов → один ответ), Bidirectional Streaming (потоки в обе стороны независимо).
-
-Чем deadline отличается от timeout в gRPC?
-?
-Timeout — относительное время ожидания («жди 5 секунд»). Deadline — абсолютное время («ответь до 14:30:05»). Deadline автоматически propagates по цепочке микросервисов, уменьшаясь с каждым hop'ом.
-
-Почему L4 load balancer не работает для gRPC?
-?
-gRPC использует долгоживущие HTTP/2 соединения с мультиплексированием. L4 балансирует TCP-соединения, а не запросы. Все RPC-вызовы уходят через одно соединение на один сервер. Нужен L7 балансировщик или service mesh.
-
-Что такое wire type в Protobuf и зачем он нужен?
-?
-Wire type определяет способ кодирования значения поля: 0 — varint (int, bool, enum), 1 — 64-bit fixed, 2 — length-delimited (string, bytes, вложенные message), 5 — 32-bit fixed. Парсер использует wire type для определения длины поля без знания схемы.
-
-Почему нельзя переиспользовать номер удалённого поля в .proto?
-?
-Номер поля — это ключ в бинарном формате. Старый клиент с предыдущей версией .proto будет парсить новое поле как старое, получая повреждённые данные. Удалённые номера нужно помечать как reserved.
-
-Какие ограничения имеет gRPC-Web по сравнению с нативным gRPC?
-?
-gRPC-Web поддерживает только Unary и Server Streaming. Client Streaming и Bidirectional Streaming не работают. Требуется прокси (Envoy) между браузером и сервером. В text mode используется Base64 с overhead ~33%.
-
-Чем Connect Protocol от Buf отличается от gRPC-Web?
-?
-Connect поддерживает три протокола на одном сервере: нативный gRPC, gRPC-Web и простой HTTP/JSON. Не требует Envoy-прокси. Позволяет обращаться к gRPC-сервисам через curl с обычным JSON.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[api-modern-patterns]] | tRPC, Webhooks, API Gateway, BFF — современные паттерны поверх gRPC/REST |
-| Альтернатива | [[api-rest-deep-dive]] | REST constraints Филдинга, идемпотентность — для сравнения подходов |
-| Альтернатива | [[api-graphql-deep-dive]] | GraphQL schema, federation, caching — другая модель запросов |
-| Вглубь | [[architecture-distributed-systems]] | Паттерны распределённых систем, где gRPC выступает транспортом |
-| Вглубь | [[network-http-evolution]] | HTTP/2 multiplexing, HPACK, QUIC — транспорт, на котором построен gRPC |
-| Смежная тема | [[event-driven-architecture]] | Когда streaming недостаточно: events, message brokers, CQRS |
-| Обзор | [[architecture-overview]] | Карта всех архитектурных тем и связей между ними |
+The linked gRPC and Protobuf specifications and maintainer guides support the protocol and library claims. The [Python basics tutorial](https://grpc.io/docs/languages/python/basics/) connects generated definitions to service implementations. Primary sources were retrieved locally on 2026-10-28; the executable fixture validates the named runtime behavior on this machine. Claims about deployment capacity, universal speed ratios, guaranteed rollback, and automatic end-to-end propagation have been replaced with mechanisms and testable conditions.

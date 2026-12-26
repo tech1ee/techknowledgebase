@@ -307,7 +307,7 @@ void main() {
 
 ### Infinite far reverse-Z
 
-Объединяя projections-perspective-orthographic#Infinite far plane и reverse-Z:
+Combining [[projections-perspective-orthographic#Infinite far is a limit, not an unchecked infinity argument|an infinite-far projection]] with reversed Z:
 
 ```
 | f/aspect  0  0   0     |

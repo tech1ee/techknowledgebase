@@ -23,8 +23,8 @@ related:
   - "[[kotlin-coroutines]]"
   - "[[kotlin-testing]]"
 status: published
+type: concept
 ---
-
 # Kotlin Best Practices: идиоматичный код
 
 > **TL;DR:** Идиоматичный Kotlin: `val` по умолчанию, `data class` для моделей, `?.let {}` вместо if-null, `when` вместо if-else. Scope functions: `apply` для конфигурации, `let` для null-safety, `also` для логирования. Избегай `!!`, используй `?: return` для раннего выхода. Для коллекций: `map/filter` вместо циклов, `Sequence` для больших данных.

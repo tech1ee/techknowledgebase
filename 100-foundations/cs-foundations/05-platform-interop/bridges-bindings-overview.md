@@ -1,9 +1,9 @@
 ---
-title: "Bridges и Bindings: автоматизация interop"
+title: "Bridges and Bindings: Generated Declarations and Semantic Adapters"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: overview
-reading_time: 19
+reading_time: 25
 difficulty: 7
 status: published
 tags:
@@ -14,633 +14,147 @@ related:
   - "[[ffi-foreign-function-interface]]"
   - "[[abi-calling-conventions]]"
   - "[[memory-layout-marshalling]]"
+prerequisites:
+  - "[[ffi-foreign-function-interface]]"
+  - "[[abi-calling-conventions]]"
+  - "[[memory-layout-marshalling]]"
 ---
 
-# Bridges и Bindings: автоматизация interop
+# Bridges and Bindings: Generated Declarations and Semantic Adapters
 
-> **TL;DR:** Language bindings — автоматически сгенерированные обёртки для FFI. Основные инструменты: SWIG (C/C++ → Python/Java/etc.), jextract (C → Java FFM), cinterop (C/Obj-C → Kotlin/Native). Kotlin→Swift: SKIE добавляет exhaustive enums, Flows→AsyncSequence, suspend→async. Swift Export (Kotlin 2.2+) — direct Swift interop, но пока experimental. Автоматическая генерация экономит тысячи строк boilerplate.
+A binding generator can correctly expose `int bridge_scale(int value, int factor, int *output)` and still leave its caller unsure what a nonzero result means. It can describe the pointer without knowing whether native code retains it. Even a compiled declaration does not decide whether Python's `True` should count as a valid application input.
 
----
+A **language binding** exposes a foreign API through another language. It may be generated, handwritten or assembled from both. A **bridge** is the broader adapter that connects the two interfaces or runtimes; the term does not imply that every operation uses dynamic dispatch. Good bindings combine mechanically checked declarations with explicit policies for values, ownership, errors, concurrency and deployment.
 
-## Prerequisites
+This chapter completes the interop sequence. [[abi-calling-conventions]] explains the binary contract, [[ffi-foreign-function-interface]] supplies ownership and callback protocols, and [[memory-layout-marshalling]] separates native layout from external encoding. We now ask which parts tools can derive, which need human decisions, and what evidence makes the result maintainable.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **FFI** | Как языки вызывают друг друга | [[ffi-foreign-function-interface]] |
-| **ABI** | Бинарный интерфейс | [[abi-calling-conventions]] |
-| **Memory Layout** | Как данные хранятся | [[memory-layout-marshalling]] |
+## Generation moves work to another stage
 
----
+A header supplies names and types. A generator can parse those declarations, map supported shapes and emit target-language or native wrapper code. Compiling the output against the real header checks some agreements that a handwritten runtime declaration might leave unchecked. Runtime loading still has to find the right library, and the adapter still has to obey the API's semantic contract.
 
-## Терминология
-
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **Binding** | Обёртка для вызова чужого кода | Переводчик документа |
-| **Bridge** | Слой между двумя языками/системами | Мост между берегами |
-| **Wrapper** | Код, оборачивающий другой код | Адаптер для розетки |
-| **Binding Generator** | Инструмент автогенерации bindings | Автоматический переводчик |
-
----
-
-## Теоретические основы
-
-### Формальное определение
-
-> **Language Binding** — программный слой, который адаптирует API одного языка для использования из другого, обеспечивая корректный type mapping, memory management и calling convention translation.
-
-> **Bridge** — runtime-компонент, который обеспечивает двунаправленное взаимодействие между двумя языковыми средами (например, JVM ↔ Native).
-
-### Классификация подходов к interop
-
-| Подход | Механизм | Генерация | Примеры |
-|--------|----------|-----------|---------|
-| **Manual bindings** | Ручной FFI код | Нет | JNI headers вручную |
-| **Generated bindings** | Автогенерация из header/IDL | Compile-time | SWIG, cinterop, jextract |
-| **Runtime bridge** | Динамический dispatch через bridge | Runtime | ObjC-Swift bridge, Kotlin-ObjC bridge |
-| **Shared IR** | Общее промежуточное представление | Compile-time | WASM, LLVM bitcode |
-| **Protocol-based** | Сериализация + IPC/RPC | Compile-time + Runtime | gRPC, JSON-RPC, Binder (Android) |
-
-### Проблема M×N и решение через lingua franca
-
-Без общего языка interop между `M` языками требует `M×(M-1)/2` мостов. Решение — lingua franca:
-
-```
-Kotlin ──┐                    Kotlin ── ObjC bridge ──┐
-Swift  ──┤── ? (M×N мостов)   Swift  ── ObjC native ──┤── Objective-C (lingua franca)
-C++    ──┘                    C++    ── ObjC++ ────────┘
+```mermaid
+flowchart LR
+  H["Pinned headers and target options"] --> G["Binding generator"]
+  G --> D["Generated declarations or wrapper C"]
+  H --> C["Native compiler"]
+  D --> C
+  C --> B["Compiled binding artifact"]
+  B --> A["Handwritten semantic adapter"]
+  P["Ownership, errors and application rules"] --> A
+  A --> U["Application API"]
 ```
 
-В экосистеме Apple **Objective-C runtime** — lingua franca. В экосистеме JVM — **JNI/C ABI**. В Web — **JavaScript/WASM**.
+A shared intermediate representation does not eliminate these stages. Two LLVM-producing languages can disagree about runtime objects, exceptions and ownership. Wasm modules similarly need compatible exports, imports and data contracts. Reusing an instruction or IR format is useful infrastructure, not proof of an interoperable API. The compilation and virtual-machine chapters provide the lower-level context.
 
----
+A common boundary can reduce the number of adapters, although the often-used graph argument is only an architectural model. Connecting every pair of `n` languages with one bidirectional adapter needs `n*(n-1)/2` pairwise connections; targeting one common interface needs roughly `n` language-facing adapters. Actual work depends on direction, features and semantics. A plain C interface can simplify the shared surface while moving richer constructs into explicit handles, records and status protocols.
 
-## ПОЧЕМУ нужны binding generators
+## Generate the declared shape, then implement the meaning
 
-### Проблема: ручное написание bindings
+The [lab's C header](examples/bridge_api.h) exposes a deliberately narrow API:
 
-Для каждой функции библиотеки нужно:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│               РУЧНЫЕ BINDINGS: БОЛЬ                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   C библиотека с 100 функциями:                            │
-│                                                             │
-│   Для КАЖДОЙ функции написать:                             │
-│   1. Native объявление в host языке                        │
-│   2. Marshalling для каждого параметра                     │
-│   3. Marshalling для return value                          │
-│   4. Error handling                                         │
-│   5. Memory management                                      │
-│   6. Документацию                                           │
-│                                                             │
-│   100 функций × ~50 строк = 5000 строк boilerplate         │
-│                                                             │
-│   И при обновлении библиотеки:                             │
-│   → Найти изменения                                         │
-│   → Обновить bindings                                       │
-│   → Протестировать                                          │
-│   → Повторить для каждой платформы                         │
-│                                                             │
-│   Это безумие. Нужна автоматизация.                        │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+```c
+int bridge_scale(int value, int factor, int *output);
+int bridge_api_version(void);
 ```
 
-### Решение: автоматическая генерация
+The documented contract requires a 32-bit C `int`, enforced by a compiler assertion. Status zero means success, one means overflow, and two means a null output pointer. Native code borrows output only during the call and leaves it unchanged on failure. It multiplies through a wider intermediate and checks bounds before converting back to the result type.
 
-Binding generator анализирует header файлы и генерирует весь boilerplate:
+The [CFFI builder](examples/build_bridge.py) declares these signatures in `cdef`, emits wrapper C that includes the real header, and compiles an extension for the running Python interpreter. This is **out-of-line API mode**: generated native code is compiled against C declarations. CFFI's **ABI mode** instead calls through runtime declarations and a loaded library. The latter avoids building an API wrapper but places more responsibility on accurate declarations; neither mode infers the library's intended ownership or domain rules. [CFFI's overview](https://cffi.readthedocs.io/en/latest/overview.html) explains the modes.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│               АВТОМАТИЧЕСКАЯ ГЕНЕРАЦИЯ                      │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   INPUT:                          OUTPUT:                   │
-│   ┌────────────────┐              ┌────────────────┐       │
-│   │ mylib.h        │    SWIG/     │ mylib.py       │       │
-│   │ ────────────── │   jextract/  │ mylib.java     │       │
-│   │ int add(int,   │   cinterop   │ mylib.klib     │       │
-│   │        int);   │ ──────────▶  │ ────────────── │       │
-│   │ char* greet    │              │ def add(a, b)  │       │
-│   │   (char*);     │              │ fun greet(s)   │       │
-│   └────────────────┘              └────────────────┘       │
-│                                                             │
-│   Генератор делает:                                         │
-│   ✓ Парсинг header файлов                                  │
-│   ✓ Маппинг типов (int → Int, char* → String)              │
-│   ✓ Генерация wrapper функций                              │
-│   ✓ Marshalling кода                                        │
-│   ✓ Обработка указателей и структур                        │
-│                                                             │
-│   При обновлении: просто перегенерировать                  │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+The public `emit_c_code` method allows the generated C to enter an existing build system. Our runner uses that route with the installed Python headers, extension suffix, platform SDK and compiler. It does not install a build helper or copy declarations from an unrelated runtime. The [CFFI build API](https://cffi.readthedocs.io/en/latest/cdef.html) documents both normal compilation and emitted-C integration.
 
----
+A deliberately incorrect declaration adds a fourth argument to `bridge_scale`. CFFI emits code for that declaration, but compiling it against the actual three-argument C header fails with “too many arguments to function call.” This is one real compiler refusal, not a simulated string comparison. It establishes that this mismatch is caught in this build. Other disagreements can remain valid C through conversions or compatible-looking types, so successful compilation is not a complete semantic proof.
 
-## Основные Binding Generators
+The [handwritten `ScaleBridge`](examples/bridge_adapter.py) adds the application-facing policy. It accepts actual Python integers rather than implicit conversions or booleans, checks the chosen ABI range, allocates an output cell whose lifetime covers the call, and converts the native overflow status into `OverflowError`. The generated low-level interface remains available for testing, but ordinary application code receives a result or a documented exception instead of a writable pointer and numeric status.
 
-### Обзор инструментов
+| Concern | Generated/compiled layer | Semantic adapter |
+|---|---|---|
+| Function declaration | Emits calls and checks supported C signatures | Selects which functions form the public application API |
+| Integer representation | Uses the compiled C type | Enforces application inputs and accepted range |
+| Output pointer | Describes its pointer type | Keeps storage alive and knows that C does not retain it |
+| Failure | Returns the native status | Maps that status to the documented exception or result |
+| Compatibility | Builds for a selected target and interpreter | Checks supported API version and controls migration |
 
-| Инструмент | Source | Target | Особенности |
-|------------|--------|--------|-------------|
-| **SWIG** | C/C++ | Python, Java, C#, Ruby, Go, Lua... | Универсальный, 20+ языков |
-| **jextract** | C | Java (FFM API) | Project Panama, JDK 22+ |
-| **cinterop** | C/Obj-C | Kotlin/Native | Часть Kotlin toolchain |
-| **pybind11** | C++ | Python | Современный, C++11+ |
-| **bindgen** | C | Rust | Для Rust FFI |
-| **SKIE** | Kotlin→Obj-C | Swift | Улучшает Swift interop |
+Version one is a feature-contract check, not proof that an arbitrary library reporting one has the correct ABI. Build identity, target, headers and library provenance remain part of the deployment contract. A generator cannot verify those facts by reading a function named `version`.
 
----
+## Use the real generated module
 
-## SWIG: универсальный генератор
+Run `python3 check_bridge_contracts.py` from this chapter's `examples` directory. The fixture requires macOS ARM64, Xcode tools, Python and CFFI; this machine runs Python 3.14.4 and CFFI 2.0.0. It generates and compiles the extension, executes a client in a child process, checks the bad declaration's actual compiler diagnostic, and removes its temporary outputs after the child exits. No other generator's execution is implied.
 
-### Как работает SWIG
+To try the facade independently, first run `python3 build_bridge.py /absolute/path/to/your-owned-build-directory`, then save the following as a script and pass that build directory as its argument. The script also needs this chapter's `examples` directory on its import path, most simply by saving it there.
 
-**Simplified Wrapper and Interface Generator:**
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    SWIG WORKFLOW                            │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   1. INTERFACE FILE (.i)                                   │
-│      ┌─────────────────────────────┐                       │
-│      │ %module mylib               │                       │
-│      │ %{                          │                       │
-│      │ #include "mylib.h"          │                       │
-│      │ %}                          │                       │
-│      │ %include "mylib.h"          │                       │
-│      └─────────────────────────────┘                       │
-│                    │                                        │
-│                    ▼                                        │
-│   2. SWIG PROCESSING                                       │
-│      swig -python mylib.i                                  │
-│                    │                                        │
-│                    ▼                                        │
-│   3. OUTPUT                                                │
-│      ┌─────────────────┐  ┌─────────────────┐             │
-│      │ mylib_wrap.c    │  │ mylib.py        │             │
-│      │ (C wrapper)     │  │ (Python module) │             │
-│      └─────────────────┘  └─────────────────┘             │
-│                    │                                        │
-│                    ▼                                        │
-│   4. COMPILE                                               │
-│      gcc -shared mylib_wrap.c -o _mylib.so                 │
-│                    │                                        │
-│                    ▼                                        │
-│   5. USE IN PYTHON                                         │
-│      import mylib                                          │
-│      result = mylib.add(10, 20)                            │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+```python
+import sys
+sys.path.insert(0, sys.argv[1])
+import _tech_scale as generated
+from bridge_adapter import ScaleBridge
+bridge = ScaleBridge(generated)
+assert bridge.scale(6, 7) == 42
+assert bridge.scale(-6, 7) == -42
+for arguments, expected in [((True, 2), TypeError),
+                            ((2**31 - 1, 2), OverflowError)]:
+    try:
+        bridge.scale(*arguments)
+    except expected:
+        pass
+    else:
+        raise AssertionError("adapter must reject this input")
+assert bridge.scale(7, 6) == 42
+print("Generated calls and application policies agree")
 ```
 
-### Поддерживаемые языки
+The [full client](examples/bridge_client.py) also exercises integer boundaries, native status codes, unchanged output on overflow, null output, rejected coercions and recovery after errors. A generated namespace exposing only declared functions is checked too. This small interface has no retained callback or native-owned allocation; those protocols need the separate lifecycle examples in the FFI chapter.
 
-SWIG поддерживает 20+ целевых языков:
-- Python, Perl, Ruby, Tcl
-- Java, C#, Go
-- Lua, JavaScript
-- PHP, R, Octave
+## Choose tools by the interface they actually support
 
-### Когда использовать SWIG
+Tool choice begins with the source interface, target language, ownership model and distribution requirements. A generator for C functions does not automatically understand C++ templates or another language's managed object model. A wrapper library that makes C++ convenient from Python may require explicit binding declarations rather than parsing an arbitrary header into a complete API.
 
-**Подходит для:**
-- Большие C/C++ библиотеки
-- Многоязычные bindings из одного источника
-- Стабильные, хорошо документированные API
+| Tool or route | Suitable starting surface | Decisions still required |
+|---|---|---|
+| CFFI | C-shaped APIs used from Python | API versus ABI mode, lifetime and error policy |
+| SWIG | Supported C/C++ declarations exposed to supported target languages | Typemaps, ownership, naming and supported constructs |
+| pybind11 | Explicit Python bindings for C++ functions/classes | Return policies, object lifetimes, exceptions and module design |
+| `jextract` | C headers exposed through Java FFM | Matching tool/JDK build, layouts, arenas and safe facade |
+| Rust `bindgen` | Supported C/C++ headers translated to Rust declarations | Build configuration and a safe wrapper around foreign obligations |
+| Kotlin/Native `cinterop` | Supported C/Objective-C APIs for a selected Kotlin target | Definition file, framework linkage and runtime/lifetime contracts |
 
-**Не подходит для:**
-- Сложные C++ templates (partial support)
-- Kotlin/Swift (нет прямой поддержки)
+[SWIG's current documentation index](https://www.swig.org/doc.html) offers the 4.5 manual family alongside earlier versions. Its [manual](https://www.swig.org/Doc4.5/SWIGDocumentation.html) covers interface files, typemaps and ownership policies; an interface file may add decisions beyond the original header. Generating many wrappers does not mean every pointer's ownership has been inferred correctly. Only selected manual sections are used here, and SWIG is not installed or executed in this fixture.
 
----
+[pybind11 return-value policies](https://pybind11.readthedocs.io/en/stable/advanced/functions.html) make a concrete risk visible: a pointer to static storage must not be exposed with an ownership-taking policy that later deletes it. Parent/child lifetimes can also require a relationship such as `reference_internal`. Its [exception translation](https://pybind11.readthedocs.io/en/stable/advanced/exceptions.html) supplies defined mappings for supported C++ exceptions; it does not justify arbitrary unwinding through unrelated foreign frames. Installed package availability is separate from having compiled and tested a pybind11 binding.
 
-## jextract: Java FFM bindings
+The [`jextract` project guide](https://raw.githubusercontent.com/openjdk/jextract/master/doc/GUIDE.md) targets C headers and Java FFM declarations; it does not parse arbitrary C++ APIs as if they were C. Match the generator build and generated API to the intended JDK. The [published early-access page](https://jdk.java.net/jextract/) checked on October 30, 2026 advertises build `25-jextract+2-4`, dated November 25, 2025, and links older builds separately. A broad “JDK 22 or later” label is insufficient to select a compatible distribution. This machine's Java 17 JNI tests do not execute that tool.
 
-### Project Panama и jextract
+The [bindgen guide](https://rust-lang.github.io/rust-bindgen/) illustrates generated Rust declarations for foreign types and functions. A safe public Rust abstraction must still establish pointer validity, ownership, thread access and failure rules. Likewise, Kotlin's [`cinterop` guide](https://kotlinlang.org/docs/native-c-interop.html) and [definition-file guide](https://kotlinlang.org/docs/native-definition-file.html) describe target-specific declarations and configuration. Generated C values do not make an arbitrary Kotlin data class's layout match a native structure.
 
-jextract — инструмент из Project Panama для генерации Java bindings через Foreign Function & Memory API:
+## Kotlin-to-Swift adaptation needs feature-level promises
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                  JEXTRACT WORKFLOW                          │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   INPUT: C Header                                           │
-│   ┌─────────────────────────────────┐                      │
-│   │ // mylib.h                      │                      │
-│   │ int calculate(int a, int b);    │                      │
-│   │ typedef struct {                │                      │
-│   │     int x, y;                   │                      │
-│   │ } Point;                        │                      │
-│   └─────────────────────────────────┘                      │
-│                    │                                        │
-│                    ▼                                        │
-│   jextract --source -t com.example mylib.h                 │
-│                    │                                        │
-│                    ▼                                        │
-│   OUTPUT: Java Classes (FFM API)                           │
-│   ┌─────────────────────────────────┐                      │
-│   │ // com/example/mylib_h.java     │                      │
-│   │ public class mylib_h {          │                      │
-│   │   static int calculate(int a,   │                      │
-│   │                        int b);  │                      │
-│   │ }                               │                      │
-│   │                                 │                      │
-│   │ // com/example/Point.java       │                      │
-│   │ public class Point {            │                      │
-│   │   MemoryLayout layout();        │                      │
-│   │   int x$get(MemorySegment);     │                      │
-│   │   int y$get(MemorySegment);     │                      │
-│   │ }                               │                      │
-│   └─────────────────────────────────┘                      │
-│                                                             │
-│   Преимущества над JNI:                                    │
-│   - Нет native кода                                        │
-│   - Type-safe Java API                                     │
-│   - Автоматический memory management                       │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+Objective-C interoperability can expose a useful common surface while losing distinctions that richer Kotlin or Swift APIs can express directly. That motivates additional adapters, but “native-looking syntax” does not establish complete semantic equivalence. Examine nullability, generics, exceptions, exhaustiveness, cancellation and execution isolation independently.
+
+[SKIE's feature documentation](https://skie.touchlab.co/features/) describes generated Swift-facing adaptations for Kotlin APIs, including enums and sealed hierarchies. A Swift enum wrapper can support exhaustive switching over a translated closed hierarchy; it is not evidence that every foreign class hierarchy becomes closed. [Suspend adaptations](https://skie.touchlab.co/features/suspend) include documented cancellation support and limitations for generic members and overriding. [Flow adaptations](https://skie.touchlab.co/features/flows) expose supported flows through `AsyncSequence`, with their own mapping and migration constraints. Test cancellation, completion and failure in both directions for the features your API uses.
+
+Default arguments are a particularly clear counterexample to the old blanket feature table. The [published default-arguments page](https://skie.touchlab.co/features/default-arguments) describes generated Kotlin overloads, not simply identical native Swift default expressions. It marks that implementation deprecated and disabled by default, and explains overload growth and caching limitations. The page itself carries an older update date, so verify the selected plugin version and compatibility documentation rather than copying an old configuration block into a current project. This chapter includes no speculative plugin version or untested Gradle option.
+
+Kotlin's [Swift export](https://kotlinlang.org/docs/native-swift-export.html) remains documented as **Alpha** and has a different export pipeline and supported feature surface from the [Objective-C route](https://kotlinlang.org/docs/native-objc-interop.html). Evaluate the exact language/compiler/plugin combination and the API you need to expose. Exporting Kotlin APIs for Swift does not automatically provide unrestricted import of every Swift-only type into Kotlin.
+
+Thread and actor guarantees deserve their own test. An `async` spelling does not prove which actor owns an object, which executor performs work, or whether cancellation has reached a native operation. Source descriptions based on one Swift version's execution defaults should not be generalized to every Swift 6 isolation configuration. [[async-models-overview]] and [[processes-threads-fundamentals]] explain the underlying distinctions; no SKIE, Kotlin/Native or device execution is claimed by the CFFI lab.
+
+## Treat generated bindings as reproducible build artifacts
+
+Keep the declarations, generator configuration and semantic adapter under review. Record the header/library version, target triple, relevant preprocessor definitions, generator version and target-runtime compatibility. Regenerate when those inputs change, inspect the diff and run the calling and lifecycle tests. A generated file that compiles against yesterday's header does not certify today's dynamically loaded library.
+
+```mermaid
+flowchart TD
+  I["Pinned header and generated declarations"] --> C{"Compiled calls agree with header?"}
+  C -->|No| F["Fix declarations or unsupported mapping"]
+  C -->|Yes| B["Compiled binding artifact"]
+  B --> L{"Matching artifact actually loaded?"}
+  L -->|No| D["Correct packaging or library resolution"]
+  L -->|Yes| T["Test values, errors and lifetime contracts"]
+  T --> U["Evidence for the application-facing API"]
 ```
 
-### Пример использования
+Distribution adds another compatibility surface: a compiled Python extension needs a suitable interpreter/ABI and platform, a Java FFM wrapper needs the matching Java API level, and an Apple framework needs appropriate target slices and deployment support. A source binding and a binary package are different deliverables. Preserve that distinction in CI and release checks; [[ci-cd-pipelines]] develops artifact provenance and deployment validation.
 
-```java
-// Сгенерированный jextract код
-import com.example.mylib_h;
+The [execution record](../../../900-system/_audits/bridges-bindings-checks-2026-10-30.json) retains 23 native/client conditions, the real declaration-mismatch compiler refusal, stable source hashes, generated-artifact evidence and the standalone example. It also separates the installed CFFI execution from documentation-only comparisons. The useful question is not how many lines a generator emitted, but which obligations are now mechanically checked and which remain the adapter's responsibility.
 
-try (Arena arena = Arena.ofConfined()) {
-    int result = mylib_h.calculate(10, 20);
-    System.out.println("Result: " + result);  // 30
-}
-```
-
----
-
-## cinterop: Kotlin/Native bindings
-
-### Как работает cinterop
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 CINTEROP WORKFLOW                           │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   1. DEFINITION FILE (.def)                                │
-│      ┌─────────────────────────────┐                       │
-│      │ headers = mylib.h           │                       │
-│      │ package = com.example       │                       │
-│      │ compilerOpts = -I/usr/...   │                       │
-│      │ linkerOpts = -L/usr/...     │                       │
-│      └─────────────────────────────┘                       │
-│                    │                                        │
-│                    ▼                                        │
-│   2. CINTEROP TOOL                                         │
-│      Парсит C/Objective-C headers                          │
-│      Генерирует Kotlin types                               │
-│                    │                                        │
-│                    ▼                                        │
-│   3. OUTPUT (.klib)                                        │
-│      ┌─────────────────────────────┐                       │
-│      │ // Kotlin bindings          │                       │
-│      │ external fun calculate(     │                       │
-│      │     a: Int, b: Int          │                       │
-│      │ ): Int                      │                       │
-│      │                             │                       │
-│      │ class Point : CStructVar {  │                       │
-│      │     var x: Int              │                       │
-│      │     var y: Int              │                       │
-│      │ }                           │                       │
-│      └─────────────────────────────┘                       │
-│                                                             │
-│   4. USAGE                                                 │
-│      val result = calculate(10, 20)                        │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Маппинг типов
-
-| C тип | Kotlin тип |
-|-------|------------|
-| `int`, `int32_t` | `Int` |
-| `long long`, `int64_t` | `Long` |
-| `float` | `Float` |
-| `double` | `Double` |
-| `char*` | `CPointer<ByteVar>` |
-| `void*` | `COpaquePointer` |
-| `struct X` | `CValue<X>` |
-| `struct X*` | `CPointer<X>` |
-
-### Работа с Objective-C
-
-```
-// ios.def
-language = Objective-C
-package = platform.UIKit
-modules = UIKit
-```
-
-cinterop автоматически генерирует Kotlin bindings для iOS frameworks.
-
----
-
-## SKIE: улучшенный Kotlin→Swift
-
-### Проблема: Objective-C bridge теряет фичи
-
-Kotlin компилирует для iOS через Objective-C header. При этом теряются:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│          ЧТО ТЕРЯЕТСЯ В OBJ-C BRIDGE                        │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   KOTLIN                   OBJ-C                SWIFT       │
-│   ───────                  ─────                ─────       │
-│                                                             │
-│   sealed class Result {    @interface...        class...    │
-│     Success, Error         (no sealed)          (no exhaust)│
-│   }                                                         │
-│   ↳ exhaustive switch     ↳ потеряно           ↳ default   │
-│                                                             │
-│   suspend fun fetch()      callback-based       callback    │
-│   ↳ async/await           ↳ потеряно           ↳ нет async │
-│                                                             │
-│   Flow<T>                  ???                  ???         │
-│   ↳ reactive stream       ↳ нет аналога       ↳ нет analog │
-│                                                             │
-│   Default params           all overloads       все overloads│
-│   fun greet(name = "")    ↳ explosion         ↳ неудобно   │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Как SKIE решает проблему
-
-**Swift Kotlin Interface Enhancer:**
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    SKIE MAGIC                               │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   KOTLIN                   С SKIE                SWIFT      │
-│   ───────                  ──────                ─────      │
-│                                                             │
-│   sealed class State {     generates Swift       enum State │
-│     Loading                wrappers              case load  │
-│     Success(data)          ─────────▶           case succ  │
-│     Error(msg)                                   case err   │
-│   }                                              // exhaust!│
-│                                                             │
-│   suspend fun fetch():     Swift async           async func │
-│     Result                 ─────────▶           fetch() -> │
-│                                                  Result     │
-│                                                             │
-│   fun items(): Flow<T>     AsyncSequence         for await  │
-│                            ─────────▶           item in    │
-│                                                  items()    │
-│                                                             │
-│   Результат: Swift код выглядит нативно                    │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Ключевые фичи SKIE
-
-| Kotlin | Без SKIE | С SKIE |
-|--------|----------|--------|
-| `sealed class` | Non-exhaustive switch | Exhaustive Swift enum |
-| `suspend fun` | Callbacks | `async func` |
-| `Flow<T>` | Нет аналога | `AsyncSequence` |
-| Default params | Много overloads | Нативные defaults |
-| `enum class` | @objc enum | Swift enum с extensions |
-
-### Подключение SKIE
-
-```kotlin
-// build.gradle.kts
-plugins {
-    id("co.touchlab.skie") version "0.6.0"
-}
-
-skie {
-    features {
-        enableSwiftUIObservingPreview = true
-    }
-}
-```
-
----
-
-## Swift Export: будущее Kotlin→Swift
-
-### Что такое Swift Export
-
-**Official Kotlin feature (Experimental, Kotlin 2.2+):**
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│              SWIFT EXPORT vs OBJ-C BRIDGE                   │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   ТЕКУЩИЙ ПОДХОД (Obj-C Bridge):                           │
-│   Kotlin ──▶ Obj-C Header ──▶ Swift                        │
-│              (потери фич)                                   │
-│                                                             │
-│   SWIFT EXPORT:                                             │
-│   Kotlin ──────────────────▶ Swift Module                  │
-│              (direct interop)                               │
-│                                                             │
-│   Преимущества:                                             │
-│   - Нативный Swift синтаксис                               │
-│   - Нет потерь при трансляции                              │
-│   - Лучшая интеграция с Swift tooling                      │
-│                                                             │
-│   Статус (2026):                                            │
-│   - Experimental                                            │
-│   - Не production-ready                                     │
-│   - Нет migration path от Obj-C interop                    │
-│   - Нельзя смешивать с SKIE                                │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Текущие ограничения
-
-| Аспект | Swift Export | Obj-C Bridge + SKIE |
-|--------|--------------|---------------------|
-| Статус | Experimental | Production-ready |
-| Migration | Нет пути | Постепенный |
-| Structs | Не поддерживает | Через workarounds |
-| Bidirectional | Kotlin→Swift | Оба направления |
-
-### Когда использовать что
-
-**Сейчас (2026):**
-- Production: Obj-C Bridge + SKIE
-- Эксперименты: Swift Export
-
-**Будущее:**
-- Swift Export станет основным способом
-
----
-
-## Практика: выбор инструмента
-
-### Decision Tree
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│               КАКОЙ ИНСТРУМЕНТ ВЫБРАТЬ?                     │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Нужны bindings для C/C++?                                │
-│   ├── Да, в Python/Java/Ruby → SWIG                        │
-│   ├── Да, в Java 22+ → jextract                            │
-│   ├── Да, в Kotlin/Native → cinterop                       │
-│   └── Да, в Rust → bindgen                                 │
-│                                                             │
-│   Kotlin→Swift interop?                                     │
-│   ├── Production сейчас → SKIE                             │
-│   └── Эксперименты → Swift Export                          │
-│                                                             │
-│   Многоязычные bindings из одного источника?               │
-│   └── SWIG (20+ языков)                                    │
-│                                                             │
-│   Максимальный контроль и производительность?              │
-│   └── Ручные bindings (JNI, cinterop)                      │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Подводные камни
-
-### Распространённые ошибки
-
-| Ошибка | Последствие | Решение |
-|--------|-------------|---------|
-| Генерация без понимания FFI | Сложная отладка | Изучить основы FFI |
-| SKIE + Swift Export | Несовместимы | Выбрать одно |
-| Platform-specific bindings | Несовместимость | Регенерировать для каждой платформы |
-| Игнорирование memory management | Leaks, crashes | Понять ownership |
-
-### Мифы и заблуждения
-
-**Миф:** "Binding generators решают все проблемы interop"
-**Реальность:** Они автоматизируют boilerplate, но требуют понимания FFI, типов и memory management.
-
-**Миф:** "Swift Export заменит всё"
-**Реальность:** Пока experimental, нет migration path, много ограничений. SKIE — production-ready решение сейчас.
-
-**Миф:** "cinterop работает с любым Swift кодом"
-**Реальность:** Только через Objective-C. Swift-only типы (structs, enums с associated values) требуют @objc wrappers.
-
----
-
-## Куда дальше
-
-**Если здесь впервые:**
-→ Попробуй cinterop с простой C библиотекой
-
-**Если понял и хочешь глубже:**
-→ SKIE документация для реальных iOS проектов
-
-**Практическое применение:**
-→ Kotlin Multiplatform iOS integration
-
----
-
-## Связь с другими темами
-
-### [[ffi-foreign-function-interface]]
-Bridges и bindings — это автоматизация FFI. Без понимания того, как языки вызывают функции друг друга через foreign function interface (конвенции вызова, передача аргументов, возврат значений), невозможно понять, что именно автоматизируют генераторы bindings. FFI определяет "что нужно сделать", а binding generators определяют "как это сделать автоматически".
-
-### [[abi-calling-conventions]]
-ABI (Application Binary Interface) определяет binary-level контракт между скомпилированным кодом: как передаются аргументы, кто очищает стек, как возвращаются значения. Binding generators должны генерировать код, совместимый с ABI целевой платформы. Понимание calling conventions объясняет, почему cinterop генерирует разные обёртки для arm64 и x86_64.
-
-### [[memory-layout-marshalling]]
-Marshalling — ключевая задача любого binding generator. Когда Kotlin `String` нужно передать в C-функцию как `char*`, происходит преобразование memory layout: из объекта на managed heap в null-terminated byte array. Понимание memory layout объясняет, почему некоторые типы передаются "by value" (простые struct), а другие требуют аллокации и копирования (complex objects).
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Beazley, D. (2003). "Automated Scientific Software Scripting with SWIG" — принципы автоматической генерации bindings
-- Appel, A. (1998). *Modern Compiler Implementation in ML* — runtime-системы и interop
-
-### Практические руководства
-- Aho, A. et al. (2006). *Dragon Book* — генерация кода и linking
-- [SWIG](https://www.swig.org/) — official site
-- [Kotlin cinterop](https://kotlinlang.org/docs/native-c-interop.html) — official docs
-- [SKIE](https://skie.touchlab.co/) — Touchlab official
-
----
-
-## Проверь себя
-
-> [!question]- Kotlin sealed class экспортируется в Swift как обычный класс без exhaustive switch. Как SKIE решает эту проблему?
-> SKIE (Swift Kotlin Interface Enhancer) от Touchlab генерирует дополнительный Swift-код: для sealed class создаёт Swift enum с associated values, маппящийся на Kotlin-подклассы. В результате Swift-код получает exhaustive switch с проверкой всех case compile-time. Без SKIE: sealed class -> обычный ObjC class, switch требует default case, компилятор не проверяет полноту. SKIE также конвертирует Kotlin Flow -> Swift AsyncSequence, suspend -> async.
-
-> [!question]- Почему Kotlin/Native экспортирует API через Objective-C framework, а не Swift package, и как Swift Export это изменит?
-> Kotlin/Native использует ObjC interop, потому что ObjC имеет стабильный ABI и C-compatible runtime (objc_msgSend). Результат: .framework с ObjC headers. Swift-код видит ObjC-стиль API (NSObject наследование, @objc annotations). Swift Export (Kotlin 2.2+) — прямая генерация Swift-совместимого кода без ObjC промежуточного слоя. Это даст: нативные Swift типы, Swift concurrency support, лучшую IDE-интеграцию. Пока experimental.
-
-> [!question]- В чём разница между bridge и binding, и когда что используется в KMP?
-> Binding — автоматически сгенерированная обёртка для FFI-вызовов (cinterop генерирует Kotlin bindings для C/ObjC headers). Bridge — runtime-компонент, обеспечивающий взаимодействие двух runtime'ов (Kotlin/Native bridge для передачи данных между Kotlin и Swift runtime). Binding — compile-time артефакт (код), bridge — runtime-механизм (маршаллинг, memory management). В KMP: cinterop создаёт bindings, runtime bridge управляет объектами.
-
----
-
-## Ключевые карточки
-
-Что такое SWIG и для чего он используется?
-?
-SWIG (Simplified Wrapper and Interface Generator) — инструмент для автоматической генерации bindings из C/C++ в другие языки (Python, Java, C#, Ruby, Go). Читает C/C++ headers, генерирует wrapper-код для целевого языка. Экономит тысячи строк boilerplate FFI-кода. Используется для подключения native-библиотек к managed-языкам.
-
----
-
-Как работает cinterop в Kotlin/Native?
-?
-1) Создать .def файл: указать headers, libraryPaths, compilerOpts. 2) Gradle task cinterop генерирует .klib с Kotlin-обёртками. 3) В коде: import и вызов как обычных Kotlin-функций. Для ObjC frameworks: автоматический маппинг классов, протоколов, blocks. Типы: CPointer, CValue, memScoped для управления native-памятью.
-
----
-
-Что делает SKIE и какие проблемы решает?
-?
-SKIE (Swift Kotlin Interface Enhancer) от Touchlab улучшает Swift API экспортированных Kotlin-классов: sealed class -> Swift enum с exhaustive switch, Kotlin Flow -> Swift AsyncSequence, suspend fun -> Swift async, default параметры доступны в Swift. Без SKIE: sealed class = обычный ObjC class, Flow не маппится, suspend вызовы через completion handlers.
-
----
-
-Что такое Swift Export в Kotlin 2.2+?
-?
-Swift Export — прямая генерация Swift-совместимого API без промежуточного ObjC слоя. Вместо: Kotlin -> ObjC headers -> Swift, будет: Kotlin -> Swift types напрямую. Обещает: нативные Swift типы (struct, enum, protocol), Swift concurrency support, лучшую IDE-интеграцию. Статус: experimental. Решает главную боль KMP на iOS — неидиоматичность Kotlin API в Swift.
-
----
-
-Чем jextract отличается от JNI?
-?
-JNI: вручную писать C/C++ boilerplate, JNIEnv API, маршаллинг, сборка native-библиотеки. jextract (Project Panama): автоматически генерирует Java bindings из C headers, использует Foreign Function & Memory API, type-safe, без C-кода. jextract -> binding code -> Java вызывает C напрямую. Значительно проще и безопаснее чем JNI.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[kmp-interop-deep-dive]] | Практическое применение interop в Kotlin Multiplatform |
-| Углубиться | [[ffi-foreign-function-interface]] | Понять низкоуровневые механизмы, на которых строятся bridges |
-| Смежная тема | [[memory-layout-marshalling]] | Как данные конвертируются при использовании bridges |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+The four interop chapters form one route: agree on the ABI, define pointer and callback lifetimes, specify representation and encoding, then generate and test the interface. Continue into [[3d-graphics-math-overview]] for another application of representations and transformations, or return to [[cs-foundations-overview]] to choose a related systems topic.

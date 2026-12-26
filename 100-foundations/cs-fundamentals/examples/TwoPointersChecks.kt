@@ -1,0 +1,42 @@
+package pointerpatterns
+fun main() {
+    val names = mutableListOf<String>()
+    fun verify(name: String, condition: Boolean) { check(condition) { name }; names.add(name) }
+    fun pair(a: IntArray?, i: Int, j: Int): Boolean = a?.contentEquals(intArrayOf(i, j)) == true
+    fun rejected(block: () -> Unit): Boolean = try { block(); false } catch (_: IllegalArgumentException) { true }
+    verify("age witness", pair(pairSorted(intArrayOf(18,22,25,30,35,40,45),60),2,4))
+    verify("one based adapter", twoSum(intArrayOf(2,7,11,15),9).contentEquals(intArrayOf(1,2)))
+    verify("distinct positions", pairSorted(intArrayOf(2),4)==null)
+    verify("duplicate positions", pair(pairSorted(intArrayOf(2,2),4),0,1))
+    verify("no wrapped false pair", pairSorted(intArrayOf(Int.MAX_VALUE,Int.MAX_VALUE),-2)==null)
+    verify("wide true pair", pair(pairSorted(intArrayOf(Int.MAX_VALUE,Int.MAX_VALUE),4294967294),0,1))
+    verify("unsorted original positions", pair(pairUnsorted(intArrayOf(7,2),9),0,1)&&pair(pairUnsorted(intArrayOf(3,2,4),6),1,2))
+    verify("lookup before insert", pairUnsorted(intArrayOf(2),4)==null)
+    verify("full Long target guard", pairUnsorted(intArrayOf(-1,0),Long.MIN_VALUE)==null)
+    val data=intArrayOf(-1,0,1,2,-1,-4);val before=data.copyOf()
+    verify("triplets",threeSum(data)==listOf(listOf(-1,-1,2),listOf(-1,0,1)))
+    verify("triplet input preserved",data.contentEquals(before))
+    verify("triplet zero duplicates",threeSum(intArrayOf(0,0,0,0))==listOf(listOf(0,0,0)))
+    verify("triplet MIN negation regression",threeSum(intArrayOf(Int.MIN_VALUE,1,Int.MAX_VALUE))==listOf(listOf(Int.MIN_VALUE,1,Int.MAX_VALUE)))
+    verify("empty triples",threeSum(intArrayOf()).isEmpty()&&threeSum(intArrayOf(Int.MIN_VALUE,Int.MIN_VALUE,0)).isEmpty())
+    verify("container original",maxArea(intArrayOf(1,8,6,2,5,4,8,3,7))==49L)
+    verify("container wide area",maxArea(intArrayOf(Int.MAX_VALUE,0,Int.MAX_VALUE))==4294967294L)
+    verify("water original",trap(intArrayOf(0,1,0,2,1,0,1,3,2,1,2,1))==6L)
+    verify("water wide volume",trap(intArrayOf(Int.MAX_VALUE,0,0,Int.MAX_VALUE))==4294967294L)
+    verify("height domain",rejected{trap(intArrayOf(-1))}&&rejected{maxArea(intArrayOf(-1))})
+    verify("empty compaction",removeDuplicates(intArrayOf())==0)
+    val a=intArrayOf(1,1,2,2,3);verify("unique prefix",removeDuplicates(a)==3&&a.take(3)==listOf(1,2,3))
+    val b=intArrayOf(1,1,1,2,2);verify("two copies",removeDuplicates(b,2)==4&&b.take(4)==listOf(1,1,2,2))
+    verify("zero copies",removeDuplicates(intArrayOf(1,1),0)==0)
+    val z=intArrayOf(0,1,0,3,12);moveZeroes(z);verify("stable zero fill",z.contentEquals(intArrayOf(1,3,12,0,0)))
+    val s=intArrayOf(0,1,0,3,12);moveZeroesOnePass(s);verify("stable zero swap",s.contentEquals(z))
+    verify("ASCII contract",asciiPalindrome("A man, a plan, a canal: Panama")&&!asciiPalindrome("ßaSS"))
+    val self=Node(7);self.next=self;verify("self cycle identity",cycleEntry(self)===self)
+    val linear=Node(7,Node(7));verify("equal payload not cycle",!hasCycle(linear))
+    val middle=Node(2,Node(3,Node(4)));val head=Node(1,middle);verify("second middle",middleNode(head)===middle.next)
+    val p=Node(1,Node(2,Node(2,Node(1))));val saved=p.next;val saved2=saved?.next;val saved3=saved2?.next;verify("palindrome restore success",palindromeList(p)&&p.next===saved&&saved?.next===saved2&&saved2?.next===saved3&&saved3?.next==null)
+    val q=Node(1,Node(2,Node(3,Node(1))));val q2=q.next;val q3=q2?.next;val q4=q3?.next
+    verify("palindrome restore failure",!palindromeList(q)&&q.next===q2&&q2?.next===q3&&q3?.next===q4&&q4?.next==null)
+    verify("cyclic list guards",rejected{middleNode(self)}&&rejected{palindromeList(self)}&&self.next===self)
+    println("{\"named_Kotlin_conditions\":"+names.size+",\"names\":["+names.joinToString(","){"\"$it\""}+"]}")
+}

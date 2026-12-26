@@ -1,989 +1,216 @@
 ---
-title: "Ландшафт LLM моделей: архивный срез 2024–2025"
+title: "The LLM Landscape in 2024–2025: A Historical Guide"
 type: concept
 status: archived
+created: 2026-07-25
+created_basis: first_git_commit
+modified: 2026-12-26
+lang: en
+sources_checked: 2026-10-28
 tags:
   - topic/ai-ml
   - type/concept
   - level/intermediate
-reading_time: 53
+reading_time: 25
 difficulty: 5
 related:
-  - "[[llm-fundamentals]]"
-  - "[[reasoning-models-guide]]"
-  - "[[ai-api-integration]]"
+  - "llm-fundamentals.md"
+  - "../03-advanced/reasoning-models-guide.md"
+  - "../02-core-skills/ai-api-integration.md"
 ---
 
-# Ландшафт LLM моделей: архивный срез 2024–2025
-
-> [!warning] Исторический документ. Не использовать для решений.
-> Этот материал больше не поддерживается. Он сохранён как срез того, как рынок
-> выглядел и как о нём рассуждали в 2024–2025, — не как справочник по актуальным
-> моделям и ценам.
->
-> **Что с ним не так, если читать его как актуальный:**
-> - Внутренняя дата — «Декабрь 2024», но по тексту рассыпаны модели более поздних
->   поколений. Прайс-таблица смешивает эпохи, и две модели одновременно помечены
->   «Flagship». Такой таблице нельзя доверять ни в одной строке.
-> - Рекомендации по выбору («Кодинг сложный → …») отражают расстановку сил того
->   момента и с тех пор устарели.
->
-> **Куда идти вместо этого:** [[models-landscape]] — как выбирать модель
-> (устойчивый метод), плюс ссылки на живые страницы цен вендоров.
-
----
-
-## Prerequisites
+# The LLM Landscape in 2024–2025: A Historical Guide
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Базовое понимание LLM** | Что такое токены, контекст, inference | [[llm-fundamentals]] |
-| **Терминология AI** | Понимание benchmark'ов, метрик | [[ai-ml-overview-v2]] |
-
-### Для кого этот материал
-
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок в AI** | ✅ Да | Отличный обзор для понимания рынка |
-| **AI Engineer** | ✅ Да | Выбор модели под конкретные задачи |
-| **Tech Lead** | ✅ Да | Стратегическое планирование |
-| **Product Manager** | ✅ Да | Понимание возможностей и ограничений |
-
-### Терминология для новичков
-
-> 💡 **LLM Landscape** = обзор всех доступных AI-моделей и их возможностей
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **Closed-source** | Модель доступна только через API | **Аренда** — пользуешься, но не владеешь |
-| **Open-weight** | Веса модели открыты для скачивания | **Покупка** — можешь запустить сам |
-| **Benchmark** | Тест для сравнения моделей | **Экзамен** — кто лучше справляется с задачами |
-| **Context Window** | Сколько текста модель "видит" | **Рабочая память** — чем больше, тем больше контекста |
-| **MMLU** | Massive Multitask Language Understanding | **Универсальный тест знаний** — от математики до истории |
-| **SWE-bench** | Benchmark по программированию | **Экзамен для программистов** — решение реальных issue |
-| **MoE** | Mixture of Experts | **Консилиум** — разные эксперты для разных задач |
-| **tok/s** | Токенов в секунду | **Скорость печати** — сколько слов генерирует за секунду |
-| **Input/Output pricing** | Цена за входящие/исходящие токены | **Тариф** — платишь за вопросы и ответы отдельно |
+> **Info: Historical scope**
+> This chapter explains developments across **2024 and 2025**. It was translated and substantively corrected on October 28, 2026, but remains an archive. Model availability, prices, and recommended deployments should be checked through [Choosing a Model](models-landscape.md) and current provider documentation. The original article mixed several release periods under one date; this version separates them.
 
----
+The important story of this period is broader than a succession of benchmark winners. Multimodal interfaces became more practical, smaller models became more capable, reasoning-oriented models made inference-time computation more visible, and downloadable weights expanded the range of deployment choices. Each development changed what an application could attempt. None eliminated the need to evaluate the complete application.
 
-## Зачем это нужно
+Read [How an LLM Works](llm-fundamentals.md) before the model families below. In particular, distinguish a token from a word, a parameter from a context token, and training from inference. Then use the historical examples to practice reading a model announcement: identify what was released, what was measured, what remained a preview, and which conclusions the evidence actually supports.
 
-### Проблема: выбор модели критичен для успеха проекта
+## What a model family name does and does not identify
 
-| Симптом | Причина | Последствия |
-|---------|---------|-------------|
-| Расходы на API в 10x выше чем нужно | Неправильный выбор модели для задачи | Проект нерентабелен |
-| Качество ответов неудовлетворительное | Модель не подходит для use case | Плохой UX, жалобы пользователей |
-| Latency >5 секунд | Overkill reasoning model для простой задачи | Пользователи уходят |
-| Код с багами, галлюцинации | Устаревшая или слабая модель | Technical debt, потеря доверия |
+A foundation model is trained on broad data and can be adapted to many downstream tasks. The term emphasizes this reuse and the consequences of deploying a shared foundation across applications. It does not mean that the model is trained only once, that every task uses the same checkpoint, or that the training data and process are public. The [Stanford report by Bommasani and colleagues](https://arxiv.org/abs/2108.07258) is the conceptual starting point.
 
-### Как правильный выбор модели решает проблемы
+A model family may contain base models, instruction-tuned models, reasoning variants, different sizes, and specialized versions. A commercial product can route requests between models or surround them with retrieval and tools. A downloadable checkpoint, an API identifier, and a chat product subscription are therefore different things. A result observed in one does not automatically transfer to the others.
 
-| Сценарий | Неправильный выбор | Правильный выбор |
-|----------|-------------------|------------------|
-| **Классификация чата** | GPT-4o ($2.50/M) | GPT-4o mini ($0.15/M) — 16x экономия |
-| **Сложный coding** | Claude Haiku | Claude Sonnet — 77% SWE-bench |
-| **Математика/reasoning** | GPT-4o | o1/o3 или DeepSeek R1 |
-| **Длинные документы** | Модель с 8K context | Gemini/Claude с 1M+ context |
-| **Budget-sensitive** | Закрытые API | Llama/Qwen self-hosted — 86% экономия |
+For example, “supports images” can mean that a particular API accepts image inputs. It does not necessarily mean that it generates images, accepts live video, or exposes the same audio interface as a consumer application. Likewise, “supports tools” normally means the model can produce a structured tool request; the application still executes the tool and controls its authority.
 
----
+This distinction explains many apparently contradictory comparisons. Two reviewers may both say they tested the same family while using different snapshots, prompts, tools, and output budgets. A historical account must retain those details where they are available and acknowledge their absence where they are not.
 
-## Оглавление
+## Three changes in the economics of capability
 
-1. [Введение](#введение)
-2. [OpenAI](#openai)
-3. [Anthropic](#anthropic)
-4. [Google DeepMind](#google-deepmind)
-5. [Meta AI](#meta-ai)
-6. [DeepSeek](#deepseek)
-7. [Mistral AI](#mistral-ai)
-8. [Alibaba Qwen](#alibaba-qwen)
-9. [Сравнительные таблицы](#сравнительные-таблицы)
-10. [Когда какую модель использовать](#когда-какую-модель-использовать)
-11. [Источники](#источники)
+The first change was continued improvement in pretrained models and post-training. Pretraining supplies broad statistical structure; supervised examples, preference optimization, and reinforcement learning can alter how that capability is expressed. A coding-oriented or instruction-following model is not simply a larger copy of a base model.
 
----
+The second change was greater attention to the balance between model size and training data. Hoffmann and colleagues' [compute-optimal training research](https://arxiv.org/abs/2203.15556), often associated with Chinchilla, studied how to allocate a fixed training-compute budget. The frequently repeated token-to-parameter heuristic is not a universal prescription. A model intended to serve enormous inference volume may justify more training to make a smaller deployed model competitive. Data quality, architecture, and the objective also matter.
 
-## Теоретические основы
+The third change was inference-time computation. Reasoning-oriented systems can spend more computation on a difficult request through longer generation, search, checking, or multiple attempts. More computation can improve some outcomes, but it adds latency and cost and may still produce an incorrect answer. It complements training; it does not make training scale irrelevant. [Reasoning Models](../03-advanced/reasoning-models-guide.md) examines the mechanisms and limits.
 
-### Определение Foundation Model
+These changes help explain why “largest model” and “best application” diverged. A smaller model with appropriate evidence and a reliable tool can outperform a larger model asked to guess. Conversely, a cheap model that triggers repeated retries and human repair may be the expensive choice for a difficult task.
 
-> **Foundation Model** — предобученная на масштабных данных модель, которая может быть адаптирована к широкому спектру задач (Bommasani et al., 2021, Stanford CRFM). В отличие от task-specific моделей, foundation models обучаются один раз, а затем используются через fine-tuning, prompting или RAG.
+## Dense models, experts, and the memory they require
 
-### Таксономия архитектур LLM
+In a dense model, the main parameter blocks participate in each token's computation. A mixture-of-experts model routes tokens through selected expert blocks while other components remain shared. The number of parameters activated for a token can therefore be much smaller than the total parameter count.
 
-| Архитектура | Примеры | Принцип | Применение |
-|-------------|---------|---------|------------|
-| **Dense Transformer** | GPT-4o, Claude Sonnet | Все параметры активны на каждом токене | Универсальные задачи |
-| **Mixture of Experts (MoE)** | DeepSeek V3, Llama 4, Mixtral | Только часть параметров активна (sparse) | Масштаб при контроле стоимости |
-| **Encoder-only** | BERT, RoBERTa | Bidirectional attention | Классификация, NER |
-| **Encoder-Decoder** | T5, BART | Cross-attention | Перевод, суммаризация |
-| **Decoder-only** | GPT, Claude, Llama | Causal (autoregressive) attention | Генерация текста |
+That reduces some computation relative to using all experts for every token. It does not mean that the unused experts cease to exist. Deployment still needs a strategy for storing, distributing, or loading the model's weights. Routing, communication, batching, and memory bandwidth affect practical throughput. Active parameters alone are not a hardware specification.
 
-### Эволюция законов масштабирования
+Also avoid filling gaps in public disclosures. Closed model providers do not necessarily publish enough architecture detail to classify a released model as dense or MoE. The absence of a public expert count is not evidence of a dense architecture. Historical tables should say “not publicly specified” rather than inventing comparable numbers.
 
-Развитие подходов к масштабированию моделей прошло три ключевых этапа:
+## Reading the chronology without mixing eras
 
-1. **Kaplan Scaling Laws** (2020, OpenAI) — потери модели снижаются по степенному закону при увеличении параметров, данных или вычислений. Приоритет отдавался увеличению числа параметров.
-2. **Chinchilla Scaling** (Hoffmann et al., 2022, DeepMind) — показал, что оптимально увеличивать данные и параметры пропорционально (~20 токенов на параметр). Это привело к пересмотру подходов к обучению.
-3. **Test-Time Compute Scaling** (2024, OpenAI o1) — новая парадигма: вместо масштабирования модели при обучении, масштабируется вычисление при [[reasoning-models-guide|inference через reasoning tokens]].
+The following milestones are anchors for the narrative, not an exhaustive release calendar. Model snapshots and announcement dates are different kinds of evidence; where a snapshot is used, it is labeled as such.
 
-### Open Source vs Closed Source: теоретические trade-offs
+| Period | Evidence-backed milestone | What it illustrates |
+|---|---|---|
+| May–July 2024 | GPT-4o has a May 13 snapshot; GPT-4o mini has a July 18 snapshot | General multimodal interfaces and a smaller cost-oriented model line |
+| June and October 2024 | Claude 3.5 Sonnet announcement and later model/computer-use announcement | Same family name can span materially different releases |
+| July 2024 | Mistral Large 2 and Mistral NeMo announcements | Different sizes and licenses within one vendor's portfolio |
+| September–December 2024 | Qwen2.5, Llama 3.3, and DeepSeek-V3 releases | Downloadable model families with distinct architecture and deployment choices |
+| January–April 2025 | DeepSeek-R1, Claude 3.7 Sonnet, Gemini 2.5 Pro, Llama 4, and Qwen3 | Reasoning, hybrid modes, multimodality, and expert architectures developed along different paths |
+| August–November 2025 | GPT-5's August 7 snapshot and Claude Opus 4.5's November 24 announcement | Later releases cannot be placed in a “December 2024” comparison |
 
-> Дебат open vs closed source моделей имеет глубокие корни в теории инноваций. Согласно модели Раймонда (*"The Cathedral and the Bazaar"*, 1999), открытая разработка ускоряет инновации через crowdsourced improvements. В контексте LLM это проявляется: DeepSeek V3 (MIT license) обучен за $5.6M vs $100M+ для закрытых аналогов.
+The linked model documentation and announcements in the sections below support these distinctions. A current documentation page can establish a snapshot identifier or a lifecycle status, but it is not automatically a preserved copy of the API behavior at launch. For a reproducible historical benchmark, archive the actual configuration and documentation version used in the experiment.
 
-| Аспект | Closed Source | Open Weight | Теоретическое основание |
-|--------|---------------|-------------|------------------------|
-| **Безопасность** | Контролируемое alignment | Community audit | Linus's Law: "given enough eyes, all bugs are shallow" |
-| **Стоимость** | API pricing | Self-hosting | Теория TCO: capex vs opex |
-| **Кастомизация** | Ограничена API | Fine-tuning, merge | Гибкость vs vendor lock-in |
-| **Приватность** | Данные уходят к провайдеру | Данные остаются локально | Data sovereignty requirements |
-| **Воспроизводимость** | Невозможна | Полная | Научный метод |
+## OpenAI: model capabilities and product surfaces
 
-### Бенчмарки: критический анализ
+GPT-4o's significance was its multimodal direction. The [GPT-4o system card](https://arxiv.org/abs/2410.21276) describes an autoregressive model capable of accepting combinations of text, audio, images, and video and producing text, audio, and images. That architectural description should not be read as a claim that every public endpoint exposed every modality on release day. Product rollout, API access, and evaluated model capability are separate layers.
 
-По данным Stanford HAI Report (2025), традиционные бенчмарки (MMLU, HumanEval) достигли "saturated" состояния — топовые модели показывают >90%, что затрудняет дифференциацию. Новое поколение бенчмарков:
-- **GPQA** (graduate-level questions) — вопросы, сложные даже для экспертов
-- **SWE-bench** — решение реальных GitHub issues
-- **Humanity's Last Exam** — задачи, составленные экспертами специально для frontier моделей
-- **LMArena (Chatbot Arena)** — Elo-рейтинг на основе human preferences (Zheng et al., 2023)
+The [GPT-4o API model page](https://developers.openai.com/api/docs/models/gpt-4o.md) records named snapshots, including `gpt-4o-2024-05-13`, and a 128,000-token context window for the documented API model. The page is live and now includes lifecycle information. It should be consulted for current availability rather than assuming that a historical identifier remains usable.
 
----
+GPT-4o mini extended the smaller-model line. Its [model page](https://developers.openai.com/api/docs/models/gpt-4o-mini.md) identifies the July 18, 2024 snapshot and a 128,000-token context window. The pedagogical point is not that “mini” is always sufficient. It is that routine extraction or classification may need a different quality/cost tradeoff from a difficult programming task. Evaluate both on the same acceptance criteria before routing requests by complexity.
 
-## Введение
+The o-series made reasoning-oriented behavior a prominent API choice. The [o1 documentation](https://developers.openai.com/api/docs/models/o1.md) describes the model's reasoning role, but its currently documented features should not be retroactively assigned to an earlier preview. Restrictions and capabilities can change between preview and released snapshots. The same caution applies to o3: an announcement, a preview evaluation, and a generally available API are different events.
 
-2024-2025 годы стали переломными для индустрии больших языковых моделей. Мы наблюдаем несколько ключевых трендов:
+GPT-5 belongs to the later part of the historical period. The [model documentation](https://developers.openai.com/api/docs/models/gpt-5.md) records `gpt-5-2025-08-07`; it is therefore not a 2024 baseline. Do not carry its documented context or output budget into a table for an earlier GPT model. Family labels make a useful index, but exact identifiers are the unit for experiments and migrations.
 
-**Конвергенция качества**: Разрыв между лидерами рынка стремительно сокращается. По данным Chatbot Arena, разница в Elo-рейтинге между топ-10 моделями сократилась с 11.9% в 2023 до 5.4% в начале 2025 года. К февралю 2025 разрыв между американскими и китайскими моделями сократился до 1.70%.
+Across these lines, the surrounding ecosystem mattered: structured outputs, tool invocation, multimodal input, and different API execution patterns shaped what developers could build. An application should test those interfaces directly. A provider's output schema support is useful for parsing; it does not prove the truth of the values inside the schema. [Integrating LLM APIs](../02-core-skills/ai-api-integration.md) demonstrates this separation.
 
-**Reasoning-модели**: Появился новый класс моделей с "цепочкой рассуждений" (chain-of-thought) - OpenAI o1/o3, Gemini Flash Thinking, DeepSeek R1. Они тратят больше времени на "размышления" перед ответом, используя "simulated reasoning".
+## Anthropic: Sonnet revisions, reasoning, and computer use
 
-**Открытый исходный код догоняет**: Open-source модели (DeepSeek, Llama, Qwen) достигли паритета с закрытыми моделями по многим бенчмаркам, предлагая 86% экономии на затратах и 7.3x лучшую ценовую эффективность.
+Anthropic's [June 2024 Claude 3.5 Sonnet announcement](https://www.anthropic.com/news/claude-3-5-sonnet) and [October 2024 announcement](https://www.anthropic.com/news/3-5-models-and-computer-use) are distinct historical sources. Referring only to “3.5 Sonnet” can hide the revision being discussed. The October announcement also introduced computer use in beta, making interaction with a desktop an explicit tool-mediated workflow.
 
-**Взрывной рост контекстных окон**: От 4K токенов ChatGPT в 2022 до 10M токенов Llama 4 Scout в 2025. Рост примерно 30x в год. Эффективное использование контекста улучшилось ещё быстрее - 250x за 9 месяцев.
+Computer use should be understood as perception and action through a provided interface. The model can interpret a screenshot and request a click or keyboard action; the surrounding system determines which environment it can affect. A successful demonstration does not prove reliable behavior across arbitrary websites or permission to perform every available action. Prompt injection, ambiguous UI state, and irreversible operations remain application concerns.
 
----
+[Claude 3.7 Sonnet](https://www.anthropic.com/news/claude-3-7-sonnet), announced on February 24, 2025, emphasized hybrid reasoning and introduced Claude Code as a limited research preview. This is a useful example of a model release and a coding-tool release occurring together without becoming the same product. Claude Code's current capabilities belong in [AI Engineering Tools](../06-specialized/ai-tools-ecosystem-2025.md), not in an unchanged description of its first preview.
 
-## OpenAI
+Extended thinking adds an inference budget and an interface contract. It should not be described as guaranteed access to a faithful transcript of every internal operation. Exposed reasoning content, summaries, and budgets depend on the model and API version. A plausible explanation is not itself a verification of the result; calculations and code should still be checked with appropriate tools.
 
-### История компании
+[Claude Opus 4.5](https://www.anthropic.com/news/claude-opus-4-5) was announced on November 24, 2025. The announcement quoted $5 per million input tokens and $25 per million output tokens. These are historical launch figures for that release, not a current price promise or a price for every Claude product. Its presence in the old article was one reason a single “December 2024” heading was misleading.
 
-OpenAI была основана в 2015 году как некоммерческая исследовательская лаборатория Сэмом Альтманом, Илоном Маском и другими. Первоначальная миссия - обеспечить, чтобы AGI приносила пользу всему человечеству.
+The Haiku, Sonnet, and Opus names identify different product lines, but they are not timeless rankings for every task. A later smaller model may differ substantially from an earlier larger one. Nor should a long-context option offered for one release or endpoint be assigned to all Claude models. Record the exact snapshot and enabled features when comparing them.
 
-**Ключевые вехи:**
-- **2018**: GPT-1 - первая модель серии
-- **2020**: GPT-3 с 175B параметров произвел фурор
-- **2022**: ChatGPT - самое быстрорастущее приложение в истории
-- **2023**: GPT-4 - мультимодальная модель
-- **2024**: GPT-4o (omni) в мае, o1-preview в сентябре, o3 в декабре
-- **2025**: GPT-5, o3, GPT-4.1
+## Google: long context, multimodal input, and thinking models
 
-### Линейка моделей
+Gemini's historical importance includes long context and multimodal input. These capabilities invite applications that examine a large document collection, a video, or a repository. They also make evaluation more demanding. Accepting a large input is not equivalent to reliably identifying the relevant evidence in it.
 
-#### GPT-4o ("Omni")
+The [March 25, 2025 Gemini 2.5 announcement](https://blog.google/technology/google-deepmind/gemini-model-thinking-updates-march-2025/) introduced Gemini 2.5 Pro as a thinking model. It stated that the model shipped with a one-million-token context window and that two million was “coming soon.” The second number was a roadmap statement at that time. Historical comparisons must not turn a promised future capacity into an available launch capability.
 
-**Релиз**: Май 2024, обновление декабрь 2024
+A context budget is also shared with the rest of the request according to the endpoint's rules. Tokenization, media accounting, output limits, and billing may differ. A million-token capacity does not imply that inserting a million tokens is economical or that every position receives equal practical attention. For a policy question, a short current authoritative passage may outperform a large bundle containing obsolete contradictions.
 
-**Характер модели**: Универсальный мультимодальный ассистент. GPT-4o - это "швейцарский нож" среди LLM: понимает текст, изображения, аудио и может генерировать ответы во всех этих модальностях. Ощущается как быстрый, уверенный собеседник.
+The Gemini 2.0 Flash and Flash Thinking labels in older material need the same release discipline: experimental variants, stable models, and product integrations are separate artifacts. Google AI Studio is a development surface; Vertex AI is a broader cloud platform. Deep Research or a coding agent can use models and tools together, so their end-to-end results should not be attributed to a bare model endpoint without examining the harness.
 
-**Ключевые характеристики**:
-- Context window: 128K токенов
-- Скорость: ~110 токенов/сек (в 3x быстрее GPT-4 Turbo)
-- Время отклика на аудио: 232-320 мс (как у человека)
-- Knowledge cutoff: Июнь 2024
+For application design, the useful historical lesson is to test both evidence location and evidence conflict. Put the relevant fact at different positions, add a newer contradictory policy, and ask for a source. A long-context model that repeats the older policy has accepted the input but failed the task. [Advanced RAG](../02-core-skills/rag-advanced-techniques.md) connects this problem to retrieval and evidence selection.
 
-**Benchmark достижения**:
-- 88.7% на MMLU (улучшение на 2.2% vs GPT-4 Turbo)
-- Значительные улучшения на GPQA (биология, физика, химия)
-- Превосходит GPT-4 Turbo на non-English текстах
+## Meta: downloadable models and the meaning of “17B active”
 
-**Сильные стороны**:
-- Нативная мультимодальность (текст + изображения + аудио + видео)
-- Отличное следование инструкциям
-- Real-time voice conversations
-- Генерация изображений
-- Очищенный frontend-код
+[Llama 3.3's model card](https://github.com/meta-llama/llama-models/blob/main/models/llama3_3/MODEL_CARD.md) describes a 70-billion-parameter text model. [Llama 4's model card](https://github.com/meta-llama/llama-models/blob/main/models/llama4/MODEL_CARD.md) describes expert models with a different accounting structure. Scout has approximately 109 billion total parameters and 17 billion active parameters; Maverick has approximately 400 billion total and 17 billion active. Their documented expert counts and context capacities also differ.
 
-**Слабые стороны**:
-- На DROP benchmark (complex reasoning, arithmetic) GPT-4 Turbo всё ещё лучше
-- Некоторые пользователи отмечают проблемы со следованием инструкциям vs GPT-4 Turbo
-- Характерные фразы-маркеры AI-текста ("in today's ever-changing landscape", "let's dive in")
+The Llama 4 card lists 16 experts and a ten-million-token context capacity for Scout, versus 128 experts and one million for Maverick. Those figures belong to those models; they do not establish equal latency, memory use, or effective retrieval quality. The same active count does not make the two checkpoints equivalent deployment objects.
 
-**API Pricing (за 1M токенов)**:
-| Тип | Цена |
-|-----|------|
-| Input | $2.50 |
-| Output | $10.00 |
-| Cached Input | $1.25 |
+A rough weight-only estimate shows why. Four bits per parameter is half a byte, so Scout's 109 billion parameters correspond to about 54.5 GB of raw four-bit payload; Maverick's 400 billion correspond to about 200 GB. These are decimal gigabytes before quantization metadata, unquantized components, runtime allocations, caches, and serving overhead. They are arithmetic lower-level estimates, not claims that a particular quantized release runs in that memory.
 
-#### GPT-4o mini
+```python
+for name, parameters in [("Scout", 109_000_000_000),
+                         ("Maverick", 400_000_000_000)]:
+    payload_bytes = parameters * 4 // 8
+    print(name, payload_bytes / 10**9, "decimal GB of 4-bit payload")
+```
 
-**Характер**: Быстрая и дешевая версия для простых задач. Идеальна для классификации, чат-ботов поддержки, простой генерации текста.
+An efficient routing scheme can reduce per-token computation while the full model remains large. Offloading and expert distribution introduce further tradeoffs. Calling Scout a “17B phone model” from its active count alone confuses computation with storage. [Local LLMs and self-hosting](../05-production/local-llms-self-hosting.md) and [LLM Inference Optimization](../05-production/llm-inference-optimization.md) develop the capacity model.
 
-**API Pricing**:
-| Тип | Цена |
-|-----|------|
-| Input | $0.15 |
-| Output | $0.60 |
+Llama's community license and associated conditions also need to be read for the exact release. Downloadable weights do not make the license Apache 2.0. Research announcements about an unreleased model such as Behemoth should not appear as deployable options merely because benchmark results were discussed. A usable artifact requires an actual checkpoint or service and applicable terms.
 
-#### Серия o1/o3 (Reasoning Models)
+## DeepSeek: efficiency claims need a defined boundary
 
-**Релиз**: o1-preview сентябрь 2024, o1 GA декабрь 2024, o3 preview декабрь 2024, o3 GA апрель 2025
+DeepSeek-V3 is a strong case study because its public [technical report](https://arxiv.org/html/2412.19437v1) explains architecture and training accounting in detail. It describes 671 billion total parameters, 37 billion activated per token, and pretraining on 14.8 trillion tokens. These figures help explain the system, but none alone predicts the cost of serving a particular application.
 
-**Характер модели**: "Мыслители". Эти модели не спешат с ответом - они буквально "думают" от 5 секунд до нескольких минут, разбивая задачу на шаги, проверяя себя, меняя подходы. Это не баг, а фича.
+The report's efficiency story also involves mechanisms, not just parameter counts. Multi-head Latent Attention compresses the key/value representation used during attention, reducing cache requirements under its design. Expert routing activates a subset of the network, while load balancing prevents a few experts from becoming overloaded. The headline “auxiliary-loss-free” balancing method should be read alongside the report's separately described complementary sequence-wise auxiliary loss; it does not mean that the entire training objective contains no auxiliary terms.
 
-**Как это работает**: Модели используют "reasoning tokens" помимо input/output токенов. После получения промпта модель переспрашивает себя, разбивает проблему на шаги. Этот процесс называется "simulated reasoning" или "chain-of-thought", но более продвинутый - с self-analysis и reflection.
+FP8 mixed-precision training reduces the precision of selected computation and storage, with higher-precision handling where the design needs it. It is not the same as converting every training tensor to eight bits. Multi-token prediction adds a training objective for future tokens and can support inference techniques discussed in the report. These choices interact with kernels, communication, and hardware. Reproducing a low compute figure requires the whole implementation context, not merely selecting an MoE checkpoint.
 
-**Ключевые достижения o3**:
-- 87.7% на GPQA Diamond (экспертные вопросы по науке)
-- 71.7% на SWE-bench Verified (решение реальных GitHub issues) vs 48.9% у o1
-- 2727 Elo на Codeforces (o1 имел 1891)
-- Первая модель, преодолевшая 85% на ARC AGI тесте
+The often-quoted $5.576 million figure is a scoped calculation. The report gives 2.664 million H800 GPU-hours for pretraining, 119,000 for context extension, and 5,000 for post-training. At an assumed $2 per GPU-hour, the sum is $5.576 million. The report explicitly excludes earlier research and ablation experiments involving architecture, algorithms, and data.
 
-**Deliberative Alignment**: OpenAI использовала новый подход к безопасности - модели o1 и o3 "думают" о safety policy OpenAI во время inference.
+```python
+from decimal import Decimal
 
-**Когда использовать**:
-- Сложные математические задачи
-- Научный анализ
-- Multi-step coding problems
-- Планирование агентных workflow
+hours = 2_664_000 + 119_000 + 5_000
+estimated_compute_cost = Decimal(hours) * Decimal("2")
+assert hours == 2_788_000
+assert estimated_compute_cost == Decimal("5576000")
+print(estimated_compute_cost)
+```
 
-**API Pricing (o1)**:
-| Тип | Цена |
-|-----|------|
-| Input | $15.00 |
-| Output | $60.00 |
+This is not the total cost of the organization, the complete research program, or a guaranteed rental invoice available to another team. It also does not imply that the model was trained in 3.7 days. The report's 3.7-day figure refers to processing one trillion tokens on 2,048 H800 GPUs; pretraining covered substantially more tokens. The denominator changes the meaning of the headline.
 
-#### GPT-5
+The V3 repository distinguishes its MIT code license from its [model license](https://github.com/deepseek-ai/DeepSeek-V3#7-license). Do not transfer a license claim from another DeepSeek release to V3. Commercial use and unrestricted open-source status are not synonyms.
 
-**Релиз**: 2025
+[DeepSeek-R1](https://github.com/deepseek-ai/DeepSeek-R1) supplies another important distinction. R1-Zero explored reinforcement learning without a preliminary supervised fine-tuning stage. R1 incorporated cold-start data before reinforcement learning and additional training stages. Describing the released R1 simply as “pure RL without supervised data” erases the difference the authors explicitly studied.
 
-**Характер**: Новый флагман для сложных reasoning-задач и агентных workflow. Рекомендуется для high-accuracy reasoning, coding, и agentic workflows.
+The repository also provides distilled models based on Qwen and Llama families. A distilled model is a separately trained artifact that learns from another model's outputs; it is not just a smaller file containing the original expert model. Base-model licenses remain relevant. The R1 repository and weights being MIT-licensed does not mean every underlying model family has identical terms.
 
-**API Pricing**:
-| Тип | Цена |
-|-----|------|
-| Input | $1.25 |
-| Output | $10.00 |
+Its benchmark table illustrates the need for narrow interpretation. The authors report 79.8 on AIME 2024 pass@1 for R1 and 79.2 for the compared o1 configuration. That is evidence about one evaluation setup, not proof of universal superiority, equal latency, or a statistically decisive difference. Read the sampling protocol and compare complete task costs before drawing an application conclusion.
 
-### Особенности экосистемы OpenAI
+## Mistral: one vendor, several licensing and deployment stories
 
-- **ChatGPT Plus**: $20/месяц - доступ к GPT-4o, o1, DALL-E, браузинг
-- **API**: Pay-as-you-go, Batch API со скидкой 50%
-- **Custom GPTs**: Создание специализированных ассистентов
-- **Assistants API**: Function calling, file search, code interpreter
-- **Realtime API**: Для голосовых приложений (8 голосов: alloy, ash, ballad, coral, echo, sage, shimmer, verse)
-- **Web Search Tool**: Отдельная тарификация per 1000 calls + search content tokens
+[Mistral Large 2](https://mistral.ai/news/mistral-large-2407) was announced as a 123-billion-parameter model with a 128,000-token context window. Its release used the Mistral Research License for research and noncommercial use, with a separate commercial licensing path for self-deployment. A description of the company as an “open-source vendor” cannot substitute for this model-specific distinction.
 
----
+[Mistral NeMo](https://mistral.ai/news/mistral-nemo) was a different offering: a 12-billion-parameter model with a 128,000-token context window, released under Apache 2.0. This made the choice about more than quality. Model size, hardware fit, deployment rights, and required operational effort could change the feasible application architecture.
 
-## Anthropic
+The broader portfolio also included specialized names such as Codestral, Pixtral, Mathstral, and Mamba-based work. Treat these as pointers to distinct objectives and architectures, not interchangeable quality tiers. Coding, visual understanding, mathematical reasoning, and alternative sequence architectures require different evaluations. Check each artifact's model card, license, and supported runtime rather than extending Large or NeMo's properties to the whole portfolio.
 
-### История компании
+A useful selection exercise is to compare a smaller model that fits your deployment constraints with a larger hosted alternative on your actual task. The smaller model may be sufficient for extraction with reliable validation; the larger model may reduce failures on ambiguous documents. The outcome depends on evidence, acceptance rules, and cost, not on whether the model comes from a particular region or carries a favorable label.
 
-Anthropic была основана в 2021 году бывшими сотрудниками OpenAI, включая Дарио и Даниэлу Амодей. Компания позиционирует себя как "AI safety company" - они верят, что безопасность должна быть встроена в модели с самого начала.
+## Qwen: family breadth and hybrid reasoning
 
-Ключевой подход - Constitutional AI: модель обучается следовать набору принципов (конституции), что снижает необходимость в человеческой разметке и делает поведение более предсказуемым. Модели проходят независимую оценку UK AISI (Artificial Intelligence Safety Institute) перед релизом.
+The [Qwen2.5 announcement](https://qwenlm.github.io/blog/qwen2.5/) describes a family spanning 0.5, 1.5, 3, 7, 14, 32, and 72 billion parameters. The breadth made it possible to explore deployment tradeoffs within a related family. It did not mean that all variants had identical context limits, performance, or licenses.
 
-### Линейка моделей Claude
+The announcement explicitly excepted the 3B and 72B variants from its general Apache 2.0 statement. This is exactly the detail lost when a comparison table puts one license beside an entire family. Read the license in the repository for the exact artifact. Similarly, a context-extension configuration or instruction variant should not be treated as the default for every base model.
 
-#### Claude 3.5 Sonnet
+Qwen2.5-Coder and hosted offerings such as Qwen-Max occupy different places in the ecosystem. A specialized checkpoint can be downloaded and evaluated under its own terms; a hosted product is an API contract whose architecture and revision may not be fully disclosed. Comparing them requires identifying the actual endpoint or weight revision.
 
-**Релиз**: Июнь 2024 (первая версия), Октябрь 2024 (обновление)
+[Qwen3's April 29, 2025 release](https://qwenlm.github.io/blog/qwen3/) combined dense and expert models. Its announced MoE models included Qwen3-235B-A22B and Qwen3-30B-A3B, where the active parameter count is much smaller than the total. The release also emphasized thinking and non-thinking modes, allowing an application to vary reasoning effort by task.
 
-**Характер модели**: Если GPT-4o - это энергичный универсал, то Claude 3.5 Sonnet - вдумчивый эксперт. Он пишет более естественным языком, лучше понимает нюансы и юмор, реже использует клише. Особенно хорош для длинных текстов и кода.
+A hybrid mode is a control surface, not an automatic optimizer for your workload. If a quick mode misses a critical condition, escalating after failure may cost more than selecting the stronger configuration initially. If long reasoning adds nothing to a simple classification task, it wastes time. Evaluate the routing policy as a system, including the cost of detecting when escalation is needed.
 
-**Ключевые характеристики**:
-- Context window: 200K токенов (до 1M в long-context mode)
-- Скорость: 2x быстрее Claude 3 Opus
-- Лучшая vision-модель в линейке
+## How to compare historical results without inventing a league table
 
-**Benchmark достижения**:
-- 64% на agentic coding evaluation (Opus - 38%)
-- 49% на SWE-bench Verified (обновленная версия, ранее 33.4%)
-- Превосходит Claude 3 Opus на GPQA (graduate-level reasoning)
-- Лидер по MMLU, HumanEval
+A benchmark name identifies only part of an experiment. MMLU and MMLU-Pro are different evaluations. HumanEval-style function completion and SWE-bench-style repository issue resolution test different behaviors. A percentage from one cannot be placed beside a percentage from another as a common measure of intelligence.
 
-**Computer Use (октябрь 2024)**: Первая frontier-модель с публичным бета-доступом к "использованию компьютера" - Claude может смотреть на экран, двигать курсор, кликать, печатать. Направлять модель можно через API.
+Even within one benchmark, the harness matters. File retrieval, available tools, retry limits, sampled attempts, context preparation, and test execution can change the result. A coding agent with access to an efficient repository search system is a different evaluated system from a model given a fixed prompt. The harness is part of the claim.
 
-**Artifacts**: Динамическое рабочее пространство на claude.ai - код, документы, дизайны появляются в отдельном окне рядом с чатом. Можно редактировать и развивать в реальном времени.
+```mermaid
+flowchart LR
+    D[Dataset and split] --> H[Prompt tools and harness]
+    C[Model snapshot and configuration] --> H
+    H --> R[Attempts outputs and resource use]
+    R --> J[Acceptance rule and evaluator]
+    J --> O[Score with scope and uncertainty]
+```
 
-**API Pricing (за 1M токенов)**:
-| Тип | Цена |
-|-----|------|
-| Input | $3.00 |
-| Output | $15.00 |
-| Long-context (>200K) Input | $6.00 |
-| Long-context Output | $22.50 |
+Pass@1 estimates success for one sampled attempt under the stated protocol. Pass@k concerns success among multiple attempts and depends on how the evaluation is calculated. Majority voting, best-of-N selection, and agent retries add resources and selection mechanisms. Their results should not be labeled as the same cost or interaction pattern as one response.
 
-#### Claude Opus 4.5
+Preference-based rankings answer another question: which response a judge or user prefers in a comparison. Style, length, and the task distribution can influence those preferences. A rating is not a percentage of all tasks solved. Contamination, benchmark saturation, and uncertainty further limit broad conclusions. [Evaluating AI Systems](ai-evaluation-foundations.md) explains how to build a useful application evaluation instead.
 
-**Релиз**: 2025
+For a historical result, record the model identifier, date, dataset version, task count, prompt, tools, sampling settings, reasoning/output budget, evaluator, and cost boundary. If the original source omits one of these, say so. Missing detail is not an invitation to reconstruct an apparently precise number from memory.
 
-**Характер**: Самая умная модель Anthropic. Для задач, где качество важнее скорости и стоимости.
+## What the archive teaches an application builder
 
-**API Pricing**:
-| Тип | Цена |
-|-----|------|
-| Input | $5.00 |
-| Output | $25.00 |
+Long context changed what could be supplied, not what was necessarily understood. Reasoning changed how much work a model could perform before answering, not whether the answer was guaranteed. Open weights changed deployment control, not whether the full training process was reproducible. Lower token prices changed one cost component, not the total cost of an accepted outcome.
 
-#### Claude 4.1 Opus (Flagship)
+The [Open Source Initiative's Open Source AI Definition](https://opensource.org/ai/open-source-ai-definition) makes clear why access to weights alone is not the whole open-source question. In practical engineering, separately record access to weights, source code, training information, modification rights, redistribution rights, and service restrictions. A single “open/closed” column hides decisions that affect reproducibility and deployment.
 
-**API Pricing**:
-| Тип | Цена |
-|-----|------|
-| Input | $20.00 |
-| Output | $80.00 |
-| Thinking | $40.00 |
+A useful final exercise is to reconstruct one narrow comparison from the sources above. Choose two actual artifacts, define a task, and explain why they are comparable. Calculate a memory or cost estimate with units. Then list what the estimate excludes. Finally, identify a counterexample where the apparent winner would be unsuitable: a licensing constraint, unsupported modality, unacceptable latency, or failure on a critical task slice.
 
-#### Claude Haiku
+You should now be able to explain why Scout's active parameter count does not determine its weight memory, why R1 and R1-Zero have different training stories, why “two million coming soon” is not a launch capability, and why DeepSeek's reported compute estimate is not a complete research budget. These distinctions remain useful after every model name in this archive becomes historical.
 
-**Характер**: Самая быстрая и дешевая. Для высоконагруженных приложений, классификации, простых чат-ботов.
-
-**API Pricing**:
-| Тип | Цена |
-|-----|------|
-| Input | $0.25 |
-| Output | $1.25 |
-
-### Extended Thinking
-
-**Что это**: Аналог o1 reasoning от Anthropic, доступный в Claude 3.7 Sonnet и Claude 4.
-
-**Как работает**:
-- Включается через `thinking` object с параметром `budget_tokens`
-- Минимум 1024 токенов, рекомендуется начинать с минимума и увеличивать
-- Claude генерирует hidden chain-of-thought (scratchpad), затем использует его для финального ответа
-- Это НЕ отдельная модель - та же модель Claude просто может "думать дольше"
-- Hybrid режим: модель может переключаться между быстрыми ответами и extended thinking в рамках одного разговора
-
-**Результаты**:
-- 80% на AIME 2024 (при 64K thinking budget, parallel mode)
-- 96.2% на MATH 500
-- 84.8% на GPQA overall, 96.5% на GPQA Physics
-- Точность растёт логарифмически с увеличением thinking budget
-
-**Важно**: Thinking-токены видны пользователю в сыром виде - это повышает доверие и помогает понять логику модели. Не summaries, а реальный internal reasoning.
-
-### Особенности Anthropic
-
-- **Нет бесплатного API** - только платный доступ
-- **Batch API**: Скидка 50% для асинхронной обработки
-- **Code Execution Tool**: 1,550 бесплатных часов/месяц, затем $0.05/час
-- **Доступ через**: Anthropic API, Amazon Bedrock, Google Vertex AI
-- **Claude.ai**: Бесплатный веб-интерфейс с лимитами, Claude Pro и Team для higher rate limits
-- **Usage tiers**: Caps на monthly spend, rate limits на requests/minute и tokens/day
-
----
-
-## Google DeepMind
-
-### История
-
-Google DeepMind образовался в 2023 году из слияния Google Brain и DeepMind. Компания имеет огромные вычислительные ресурсы и доступ к данным всего интернета через поиск Google. Transformer architecture, на которой построены ВСЕ современные LLM, была изобретена в Google.
-
-После неудачного старта с Bard, Google нанёс ответный удар с Gemini 2.0 и 2.5, которые возглавили LMArena leaderboard.
-
-### Линейка Gemini
-
-#### Gemini 2.0 Flash
-
-**Релиз**: Декабрь 2024 (experimental), Февраль 2025 (GA)
-
-**Характер модели**: Быстрый и универсальный. Gemini 2.0 Flash создан для "agentic era" - он умеет не просто отвечать, а выполнять multi-step задачи автономно.
-
-**Ключевые характеристики**:
-- Context window: 1M токенов
-- Outperforms Gemini 1.5 Pro на key benchmarks при 2x скорости
-- Нативная мультимодальность: текст, изображения, видео, аудио на входе И выходе
-- Встроенные инструменты: Google Search, Maps, code execution
-
-**Уникальные возможности**:
-- **Multimodal Live API**: Real-time аудио и видео взаимодействие
-- **Native image generation**: Генерация изображений прямо в ответе с watermarking
-- **Text-to-speech**: Контролируемая многоязычная озвучка (steerable TTS)
-- **Deep Research**: AI-ассистент для исследований, создающий отчеты используя advanced reasoning и long context
-- **Jules**: Экспериментальный AI coding agent для GitHub
-
-#### Gemini 2.0 Flash Thinking
-
-**Релиз**: Декабрь 2024
-
-**Характер**: Reasoning-версия Flash с advanced reasoning capabilities. Анализирует задачи, думает на несколько шагов вперед. Превосходит OpenAI o1 на некоторых бенчмарках при меньших затратах.
-
-#### Gemini 2.5 Pro
-
-**Релиз**: 2025
-
-**Характер**: Thinking-модель с лучшим балансом качества и стоимости. Изначально designed как thinking model.
-
-**Ключевые достижения**:
-- #1 на LMArena leaderboard (с значительным отрывом)
-- 18.8% на Humanity's Last Exam
-- 63.8% на SWE-bench Verified
-- Context window: 1M токенов (2M в планах)
-- Knowledge cutoff: Январь 2025 (на 7 месяцев свежее GPT-4o)
-
-**Преимущества над GPT-4o**:
-- Лучше с видео, документами и длинным контекстом
-- Нативная интеграция с Google Workspace
-- Дешевле при сравнимом качестве
-
-**API Pricing (Gemini 2.5 Pro)**:
-| Контекст | Input | Output |
-|----------|-------|--------|
-| До 128K | $1.25 | $5.00 |
-| Более 128K | $2.50 | $10.00 |
-
-### Google AI Studio
-
-**Бесплатный tier**: Полноценная песочница для экспериментов. Важно: данные используются для обучения моделей на бесплатном плане.
-
-**Pay-as-you-go**: Подключение Cloud Billing для production-использования. Данные НЕ используются для обучения.
-
-**Tiering system**: Free -> Tier 1 -> Tier 2 -> Tier 3 (based on cumulative spending)
-
-**Особенности**:
-- Screen sharing с AI в реальном времени
-- Генерация изображений бесплатно
-- Возможность отключения safety filters
-- Gemini 3 Flash доступен для бесплатного тестирования
-
-**Image Output Pricing**:
-- $120 / 1M tokens
-- 1024x1024px (1K) to 2048x2048px (2K): ~$0.134/image
-- Up to 4096x4096px (4K): ~$0.24/image
-
-**Подписки для пользователей**:
-- **Google AI Pro**: Доступ к 3 Pro, Deep Research, 1M context
-- **Google AI Ultra**: Максимальные возможности + Veo 3.1 Fast video
-
----
-
-## Meta AI
-
-### История и философия
-
-Meta (бывший Facebook) выбрала уникальную стратегию - open-source. Марк Цукерберг сравнивает это с тем, как Linux стал стандартом для cloud и mobile.
-
-**Выгода для Meta:**
-1. Сообщество улучшает модели бесплатно
-2. Индустрия стандартизируется вокруг архитектуры Llama
-3. Снижение затрат через экономию масштаба - inference на Llama 3.1 примерно 50% дешевле closed моделей типа GPT-4o
-4. По словам Цукерберга, open-source позволяет "incorporate improvements back into Llama and products"
-
-**Масштаб**: 650+ миллионов скачиваний Llama, ~1 миллион скачиваний в день. Meta AI на пути стать самым используемым AI-ассистентом с почти 600 миллионами MAU к концу 2024.
-
-### Линейка Llama
-
-#### Llama 3.3 70B
-
-**Релиз**: Декабрь 2024
-
-**Характер модели**: Лучшее соотношение качества и размера. Производительность сравнимая с Llama 3.1 405B при ~17% параметров.
-
-**Ключевые характеристики**:
-- Параметры: 70B
-- Context window: 128K токенов
-- Лицензия: Llama 3.3 Community License
-
-**Benchmark результаты**:
-- 92.1 на IFEval (следование инструкциям) - лучше Llama 3.1 405B (88.6), GPT-4o (84.6), близко к Claude 3.5 Sonnet (89.3)
-- 86.0 на MMLU (0-shot, CoT)
-- 88.4 на HumanEval (код)
-- 77.0 на MATH (0-shot, CoT) - значительное улучшение vs Llama 3.1 70B (67.8)
-- 91.1 на MGSM (мультиязычность) - близко к Claude 3.5 Sonnet (92.8)
-- 50.5 на GPQA Diamond - немного позади Claude 3.5 Sonnet (65.0)
-
-**Инференс**: До 276 токенов/сек на Groq - самый быстрый провайдер.
-
-**Стоимость**: 88% дешевле в развертывании чем Llama 3.1 405B.
-
-#### Llama 4 Scout
-
-**Релиз**: Апрель 2025
-
-**Характер**: Эффективная мультимодальная модель для edge-развертывания. Первая open-weight natively multimodal модель.
-
-**Архитектура**:
-- MoE (Mixture of Experts): 109B total / 17B active параметров
-- 16 экспертов, 1 эксперт активен на токен
-- Early fusion multimodality
-- Interleaved global attention (без RoPE) и chunked local attention (с RoPE) в соотношении 1:3
-- Запускается на одном H100 GPU (Int4)
-
-**Революционный context window**: 10 миллионов токенов - industry-leading.
-
-**Training**: До 40 триллионов токенов, 200 языков, fine-tuning на 12 языках включая арабский, испанский, немецкий, хинди.
-
-**Результаты**: Превосходит Gemma 3, Gemini 2.0 Flash-Lite, Mistral 3.1.
-
-#### Llama 4 Maverick
-
-**Релиз**: Апрель 2025
-
-**Характер**: Флагман для максимальной производительности. Generalist для chat, reasoning, image understanding, code.
-
-**Архитектура**:
-- MoE: 400B total / 17B active параметров
-- 128 экспертов, 1 активен на токен
-- Context window: 1M токенов
-
-**Benchmark результаты**:
-- 80.5% на MMLU Pro
-- 69.8% на GPQA Diamond
-- Превосходит GPT-4o и Gemini 2.0 Flash
-- Сравним с DeepSeek V3 на reasoning и coding при менее чем половине активных параметров
-
-**Pricing через провайдеров**: $0.19-0.49 / 1M токенов
-
-#### Llama 4 Behemoth (в разработке)
-
-**Статус**: В процессе обучения, teacher-модель для Scout и Maverick.
-
-**Архитектура**:
-- ~2 триллиона total параметров
-- 288B активных параметров
-- 16 экспертов
-
-### Llama Impact
-
-Meta запустила программы поддержки социально значимых проектов:
-- **Llama Impact Hackathon (London)**: 200+ разработчиков, 56 команд, здравоохранение, clean energy, social mobility
-- **Llama Impact Grants** (сентябрь 2024): Гранты для healthcare, agriculture, education
-
-### Enterprise Adoption
-
-- **Arcee AI**: 47% снижение TCO vs closed LLMs через fine-tuning
-- **Block (Cash App)**: Интеграция в customer support с сохранением data privacy
-- **Accenture**: Chatbot для intergovernmental body на AWS
-- **Spotify**: Contextualized recommendations, artist discovery
-- **LinkedIn**: Comparable или лучше качество vs commercial models при значительно меньших costs и latencies
-
-### Где запускать Llama
-
-- **Hugging Face**: Скачивание весов
-- **Ollama**: Локальный запуск
-- **Together AI, Groq, Fireworks**: API-провайдеры
-- **AWS, Azure, GCP**: Облачные развертывания
-- **vLLM**: Для production inference
-
----
-
-## DeepSeek
-
-### История компании
-
-DeepSeek - китайский стартап, ставший сенсацией 2024-2025 годов. Основан в 2023, привлёк внимание когда DeepSeek R1 показал 96.3% на AIME (олимпиадная математика) против 79.2% у OpenAI o1.
-
-**Прорыв в эффективности**: Модели мирового уровня обучены за $5-6 миллионов - в 100 раз меньше конкурентов. DeepSeek V3 требует только 2.788M H800 GPU-часов для полного обучения, pre-training на 1T токенов занимает всего 3.7 дня на кластере из 2048 H800.
-
-### Линейка моделей
-
-#### DeepSeek-V3
-
-**Релиз**: Декабрь 2024
-
-**Характер модели**: Экстремально эффективный универсал. Доказал, что можно достичь топового качества с меньшими ресурсами.
-
-**Архитектура**:
-- MoE: 671B total / 37B active параметров
-- Multi-head Latent Attention (MLA)
-- DeepSeekMoE architecture
-- Context window: 128K токенов
-
-**Benchmark результаты**:
-- 88.5 на MMLU (лучше всех open-source)
-- 75.9 на MMLU-Pro
-- 59.1 на GPQA
-- State-of-the-art на MATH-500 среди non-long-CoT моделей, даже превосходит o1-preview
-- Top performance на LiveCodeBench (coding competition)
-- Сравним с GPT-4o и Claude-3.5-Sonnet
-
-**Лицензия**: MIT (fully open-source)
-
-#### DeepSeek-R1
-
-**Релиз**: Январь 2025
-
-**Характер модели**: Reasoning-модель, обученная преимущественно через Reinforcement Learning без supervised fine-tuning (первый такой подход в индустрии).
-
-**Ключевое открытие**: DeepSeek-R1-Zero показал, что reasoning capabilities (self-verification, reflection, long CoT) могут "эмергентно" появиться из pure RL без human-labelled reasoning trajectories.
-
-**Архитектура**:
-- 671B total / 37B active параметров
-- Context window: 164K токенов
-- Проблемы R1-Zero (endless repetition, poor readability, language mixing) решены добавлением cold-start data
-
-**Training**: GRPO (Group Relative Policy Optimization) вместо традиционного PPO.
-
-**Benchmark результаты**:
-- ~90-91% на MMLU
-- 97.3% на MATH-500
-- ~79.8% на AIME
-- 2029 Elo на Codeforces
-
-**Дистилляция**: Доступны distilled-версии: 1.5B, 7B, 8B, 14B, 32B, 70B на базе Qwen2.5 и Llama3. Distilled 14B превосходит QwQ-32B-Preview.
-
-**Обновление R1-0528** (май 2025):
-- Reasoning tokens выросли с 12K до 23K на вопрос AIME
-- Приближается к OpenAI o3 и Gemini 2.5 Pro
-
-**DeepSeek-V3.1** (август 2025): Hybrid модель, объединяющая V3 и R1, 671B параметров (37B active), context до 128K.
-
-### Преимущество в стоимости
-
-| Метрика | DeepSeek | OpenAI |
-|---------|----------|--------|
-| Стоимость 100M токенов | ~$274 | ~$1,300 (GPT-4o) |
-| Та же нагрузка | $10 | $270 |
-| Обучение модели | $5-6M | $100M+ |
-
-**27x дешевле** при сравнимом качестве! Processing times 0.5 sec vs 2 sec у OpenAI, 4x faster.
-
-**Context caching**: Механизм кэширования для повторяющихся запросов - уникальная особенность, еще больше снижающая затраты.
-
-### API Pricing
-
-| Модель | Input | Output |
-|--------|-------|--------|
-| DeepSeek V3 | $0.27 | $1.10 |
-| DeepSeek R1 | $0.55 | $2.19 |
-
-### Ограничения
-
-- **Text-only**: Нет vision, audio, video
-- **Китайские сервера**: Возможные задержки, геополитические риски
-- **Alignment**: Менее "осторожный" чем западные модели
-- **Цензура**: Определённые политические темы обрабатываются иначе
-
----
-
-## Mistral AI
-
-### История компании
-
-Французский стартап, основанный в 2023 году бывшими сотрудниками Meta и Google DeepMind. За год стал самым ценным AI-стартапом Европы. Философия: высокопроизводительные модели с открытыми весами, ориентация на enterprise.
-
-### Линейка моделей
-
-#### Mistral Large 2
-
-**Релиз**: Июль 2024
-
-**Характер модели**: Enterprise-класс для сложных задач. Позиционируется как европейская альтернатива GPT-4.
-
-**Ключевые характеристики**:
-- Параметры: 123B
-- Context window: 128K токенов
-- Single-node inference
-
-**Возможности**:
-- 80+ языков программирования
-- Поддержка дюжины естественных языков (французский, немецкий, испанский, итальянский, португальский, арабский, хинди, русский, китайский, японский, корейский)
-- Advanced function calling
-- Значительно лучше в code generation, mathematics, reasoning vs predecessor
-
-#### Mistral NeMo
-
-**Релиз**: Июль 2024 (совместно с NVIDIA)
-
-**Характер модели**: Лучшее в своем размере. Drop-in replacement для Mistral 7B с кардинальными улучшениями.
-
-**Ключевые характеристики**:
-- Параметры: 12B
-- Context window: 128K токенов
-- Лицензия: Apache 2.0
-
-**Преимущества**:
-- Обучена с quantization awareness - FP8 без потери качества
-- Новый токенизатор Tekken на базе Tiktoken (100+ языков)
-- 30% эффективнее на сжатии кода и европейских языков
-- SOTA в своем размерном классе по reasoning, world knowledge, coding accuracy
-- Лучше на multi-turn conversations vs Mistral 7B
-
-#### Специализированные модели
-
-- **Codestral** (январь 2025): Оптимизирована для кода
-- **Pixtral** (сентябрь 2024): 12B мультимодальная модель, image understanding + text
-- **Codestral Mamba** (июль 2024): Первая open-source Mamba 2 architecture
-- **Mathstral 7B** (июль 2024): Для математических вычислений
-- **Frontier multimodal** (май 2025): Новейшая frontier-class модель
-
-### Рекомендации по выбору от Mistral
-
-| Задача | Рекомендуемая модель |
-|--------|---------------------|
-| Простые (классификация, поддержка, text gen) | Mistral NeMo |
-| Средние (извлечение данных, саммаризация, emails) | Mistral Small |
-| Сложные (RAG, агенты, code gen, synthetic text) | Mistral Large |
-
----
-
-## Alibaba Qwen
-
-### История
-
-Qwen (Tongyi Qianwen) - линейка LLM от Alibaba Cloud. Активно инвестирует в AI, Qwen стал одним из сильнейших open-source решений с 300+ миллионами скачиваний.
-
-### Линейка моделей
-
-#### Qwen 2.5
-
-**Релиз**: Сентябрь 2024
-
-**Характер серии**: Комплексное решение на любой размер. От 0.5B до 72B параметров, плюс специализированные версии для кода (Qwen2.5-Coder) и математики (Qwen2.5-Math).
-
-**Данные обучения**: 18 триллионов токенов.
-
-**Размерный ряд**: 0.5B, 1.5B, 3B, 7B, 14B, 32B, 72B
-
-**Context window**: 128K токенов (генерация до 8K)
-
-#### Qwen 2.5-72B-Instruct
-
-**Характер**: Флагман серии, конкурент GPT-4.
-
-**Benchmark результаты**:
-- Превосходит Llama-3.1-405B на MMLU-redux, MATH, MBPP, MultiPL-E, LiveCodeBench, Arena-Hard, MTBench
-- 5x меньше параметров при сравнимом качестве
-- 83.1% на MATH (vs 69% у Qwen2)
-- 81.2 Arena-Hard (vs 48.1 у Qwen2)
-- 9.35 MT-Bench (vs 9.12 у Qwen2)
-- 55.5 на LiveCodeBench, 75.1 на MultiPL-E, 88.2 на MBPP
-
-#### Qwen 2.5 Coder
-
-**Характер**: SOTA open-source модель для кода.
-
-**Qwen 2.5-Coder-32B достижения**:
-- Сравним с GPT-4o по качеству кода
-- 73.7% на Aider code editing benchmark (#4 общий рейтинг, после Claude 3.5 Sonnet)
-- Лучший среди open-source на EvalPlus, LiveCodeBench, BigCodeBench
-- Работает на Mac локально
-
-#### Qwen 2.5 Max
-
-**Релиз**: Январь 2025
-
-**Архитектура**: Масштабная MoE модель, 20T+ токенов обучения, SFT + RLHF post-training.
-
-**Результаты**: Превосходит DeepSeek V3 на Arena-Hard, LiveBench, LiveCodeBench, GPQA-Diamond. Competitive на MMLU-Pro.
-
-#### Qwen3
-
-**Qwen3-235B-A22B** (flagship):
-- 235B total, 22B active (MoE)
-- Apache 2.0 (fully open-weight!)
-- Сравним с GPT-5, DeepSeek-V3, Claude Opus 4
-
----
-
-## Сравнительные таблицы
-
-### Стоимость API (за 1M токенов, декабрь 2024)
-
-| Модель | Input | Output | Примечание |
-|--------|-------|--------|------------|
-| **OpenAI** |
-| GPT-4o | $2.50 | $10.00 | Универсал |
-| GPT-4o mini | $0.15 | $0.60 | Для простых задач |
-| o1 | $15.00 | $60.00 | Reasoning |
-| GPT-5 | $1.25 | $10.00 | 2025 flagship |
-| **Anthropic** |
-| Claude Opus 4.5 | $5.00 | $25.00 | Максимум качества |
-| Claude Sonnet 3.5 | $3.00 | $15.00 | Лучший баланс |
-| Claude Haiku | $0.25 | $1.25 | Скорость |
-| Claude 4.1 Opus | $20.00 | $80.00 | Flagship |
-| **Google** |
-| Gemini 2.5 Pro (<128K) | $1.25 | $5.00 | Выгодный |
-| Gemini 2.5 Pro (>128K) | $2.50 | $10.00 | Long context |
-| Gemini Flash-Lite | $0.075 | $0.30 | Ultra-budget |
-| **DeepSeek** |
-| DeepSeek V3 | $0.27 | $1.10 | Best value |
-| DeepSeek R1 | $0.55 | $2.19 | Reasoning |
-| **Meta Llama** |
-| Llama 4 Maverick | $0.19 | $0.49 | Через провайдеров |
-
-### Context Window
-
-| Модель | Context Window |
-|--------|---------------|
-| Llama 4 Scout | 10M токенов |
-| Magic LTM-2-Mini | 100M токенов |
-| Gemini 2.5 Pro | 1M-2M токенов |
-| Claude Sonnet (long) | 1M токенов |
-| GPT-4.1 | 1M токенов |
-| Llama 4 Maverick | 1M токенов |
-| GPT-4o | 128K токенов |
-| Llama 3.3 70B | 128K токенов |
-| DeepSeek V3 | 128K токенов |
-| Mistral Large 2 | 128K токенов |
-| Qwen 2.5 | 128K токенов |
-
-### Benchmark сравнение (примерные значения)
-
-| Модель | MMLU | GPQA | HumanEval | MATH | SWE-bench |
-|--------|------|------|-----------|------|-----------|
-| GPT-4o | 88.7 | 53.6 | 90.2 | 76.6 | ~60% |
-| o3 | - | 87.7 | - | - | 71.7% |
-| Claude 3.5 Sonnet | 88.9 | 65.0 | 92.0 | 78.3 | 49% |
-| Gemini 2.5 Pro | 89.2 | 67.0 | 90.0 | 82.0 | 63.8% |
-| DeepSeek V3 | 88.5 | 59.1 | 89.0 | 84.0 | ~65% |
-| DeepSeek R1 | 90-91 | - | - | 97.3 | - |
-| Llama 3.3 70B | 86.0 | 50.5 | 88.4 | 77.0 | - |
-| Llama 4 Maverick | 80.5 (Pro) | 69.8 | - | - | ~60% |
-| Qwen 2.5-72B | 86.1 | - | 88.0 | 83.1 | - |
-
-**Примечание**: MMLU и HumanEval уже считаются "saturated" бенчмарками. Новые бенчмарки (GPQA, SWE-bench, Humanity's Last Exam) более показательны.
-
----
-
-## Когда какую модель использовать
-
-### По задаче
-
-| Задача | Лучший выбор | Альтернатива |
-|--------|--------------|--------------|
-| **Кодинг (сложный)** | Claude 3.5 Sonnet | DeepSeek V3, Qwen Coder |
-| **Кодинг (простой)** | GPT-4o mini | Claude Haiku |
-| **Математика/Наука** | DeepSeek R1, o1/o3 | Gemini 2.5 Pro |
-| **Креативное письмо** | Claude Sonnet | GPT-4o |
-| **Анализ документов** | Gemini 2.5 Pro | Claude Sonnet |
-| **Мультимодал (видео)** | Gemini 2.0 Flash | Llama 4 Maverick |
-| **Real-time voice** | GPT-4o Realtime | Gemini Live API |
-| **RAG/Enterprise** | Mistral Large | GPT-4o |
-| **Edge/Mobile** | Llama 4 Scout | Qwen 2.5 (small sizes) |
-| **Бюджетные задачи** | DeepSeek V3 | Gemini Flash-Lite |
-| **Multilingual (119 языков)** | Qwen3 | Llama 4 |
-
-### По бюджету
-
-| Бюджет | Модели |
-|--------|--------|
-| **Минимум затрат** | DeepSeek V3, Gemini Flash-Lite, self-hosted Llama |
-| **Оптимальный баланс** | Claude Sonnet, GPT-4o, Gemini 2.5 Pro |
-| **Максимум качества** | Claude Opus, o1/o3, Gemini 2.5 Pro |
-
-### По требованиям
-
-| Требование | Рекомендация |
-|------------|--------------|
-| **Приватность данных** | Self-hosted Llama, DeepSeek, Qwen |
-| **Европейские данные** | Mistral (французская юрисдикция) |
-| **Интеграция с Google** | Gemini |
-| **Максимальный контекст** | Llama 4 Scout (10M), Gemini (2M) |
-| **Safety-critical** | Claude (Constitutional AI) |
-| **True open-source (Apache 2.0)** | Qwen3, Mistral NeMo |
-
-### Характеры моделей (субъективно)
-
-| Модель | "Личность" |
-|--------|------------|
-| **GPT-4o** | Энергичный универсал, любит буллет-поинты, иногда overconfident |
-| **Claude Sonnet** | Вдумчивый эксперт, естественный язык, признаёт ограничения |
-| **Gemini Pro** | Эрудированный, фактологичный, более "сухой" |
-| **DeepSeek** | Прямолинейный, эффективный, дерзкий оптимизатор |
-| **Llama** | Гибкий, настраиваемый, демократизатор |
-
----
-
-## Источники
-
-### Теоретические основы
-- Bommasani, R. et al. (2021). *On the Opportunities and Risks of Foundation Models*. arXiv:2108.07258.
-- Kaplan, J. et al. (2020). *Scaling Laws for Neural Language Models*. arXiv:2001.08361.
-- Hoffmann, J. et al. (2022). *Training Compute-Optimal Large Language Models* (Chinchilla). arXiv:2203.15556.
-- Zheng, L. et al. (2023). *Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena*. arXiv:2306.05685.
-- DeepSeek-AI (2025). *DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via RL*. arXiv:2501.12948.
-- DeepSeek-AI (2024). *DeepSeek-V3 Technical Report*. arXiv:2412.19437.
-- Raymond, E. S. (1999). *The Cathedral and the Bazaar*. O'Reilly Media.
-
-### Практические руководства
-- [OpenAI Models Docs](https://platform.openai.com/docs/models)
-- [Anthropic Claude 3.5](https://www.anthropic.com/news/claude-3-5-sonnet)
-- [Google Gemini 2.0](https://blog.google/technology/google-deepmind/google-gemini-ai-update-december-2024/)
-- [Meta Llama 4](https://ai.meta.com/blog/llama-4-multimodal-intelligence/)
-- [Qwen 2.5 Blog](https://qwenlm.github.io/blog/qwen2.5-llm/)
-- [Mistral Docs](https://docs.mistral.ai/getting-started/models)
-- [Artificial Analysis Leaderboard](https://artificialanalysis.ai/leaderboards/models)
-- [Stanford HAI 2025 Report](https://hai.stanford.edu/ai-index/2025-ai-index-report/technical-performance)
-- [HuggingFace Open LLM Leaderboard](https://huggingface.co/spaces/open-llm-leaderboard/open_llm_leaderboard)
-
----
-
-*Последнее обновление: 2024-12-28*
-
----
-
-[[ai-engineering-moc|← AI Engineering MOC]] | [[llm-fundamentals|← LLM Fundamentals]] | [[prompt-engineering-masterclass|Prompts →]]
-
----
-
-## Связь с другими темами
-
-**[[llm-fundamentals]]** — Фундаменты LLM объясняют архитектурные различия между моделями, описанными в данном ландшафте. Почему DeepSeek использует MoE с 671B/37B параметрами? Чем GQA в Llama отличается от стандартного MHA? Зачем нужен RoPE вместо абсолютного позиционного кодирования? Без понимания этих концепций сравнение моделей сводится к сопоставлению бенчмарков без осознания причин различий.
-
-**[[reasoning-models-guide]]** — Reasoning-модели (o1, o3, DeepSeek R1, Claude Extended Thinking) — один из ключевых трендов 2024-2025, упомянутых в данном обзоре. Гайд по reasoning моделям углубляется в механику test-time compute, GRPO, self-correction и объясняет, почему эти модели в 10-100x дороже стандартных, но дают качественный скачок на задачах математики, кодинга и научного анализа.
-
-**[[ai-api-integration]]** — Практическая интеграция с моделями через API — следующий шаг после выбора модели. Гайд по API-интеграции описывает форматы запросов, обработку streaming-ответов, retry-логику, управление rate limits и стоимостью для каждого провайдера (OpenAI, Anthropic, Google, DeepSeek), упомянутого в данном ландшафте.
-
----
-
-## Проверь себя
-
-> [!question]- Ваш проект требует обработки документов на 5 языках с бюджетом $500/месяц на API. Какую модель выберете и почему?
-> DeepSeek V3 ($0.27/1M input) или Gemini 2.5 Pro ($1.25/1M input). DeepSeek дает наилучшее соотношение цена/качество (27x дешевле GPT-4o при сопоставимом качестве). Для мультиязычности также подойдет self-hosted Qwen 2.5-72B. Gemini 2.5 Pro -- если нужен 1M контекст для длинных документов.
-
-> [!question]- Почему reasoning-модели (o1, o3, DeepSeek R1) значительно дороже стандартных и когда их использование оправдано?
-> Reasoning-модели используют "reasoning tokens" -- дополнительные вычисления на "размышления" перед ответом (5 секунд до нескольких минут). o1 стоит $15/$60 за 1M input/output vs $2.50/$10 у GPT-4o. Оправдано для сложной математики, научного анализа, multi-step coding, где стандартные модели дают ошибки.
-
-> [!question]- Чем объясняется прорыв DeepSeek -- обучение модели мирового уровня за $5-6M вместо $100M+?
-> Архитектурные инновации: MoE с 671B total / 37B active параметров, Multi-head Latent Attention (MLA), эффективное использование H800 GPU. Pre-training на 1T токенов за 3.7 дня на кластере из 2048 GPU. Также MIT лицензия позволяет community-оптимизации.
-
-> [!question]- В каких сценариях open-source модели уже конкурируют с закрытыми, а в каких пока нет?
-> Конкурируют: general reasoning (DeepSeek R1 vs o1), coding (Qwen Coder vs GPT-4o), multilingual (Llama 3.3 70B). Пока уступают: real-time voice (GPT-4o Realtime), computer use (Claude), native multimodal output (Gemini 2.0 Flash), максимальный уровень safety (Claude Constitutional AI).
-
----
-
-## Ключевые карточки
-
-Какие модели выбрать для coding задач?
-?
-Сложный coding: Claude 3.5 Sonnet (77% SWE-bench) или DeepSeek V3. Простой coding: GPT-4o mini или Claude Haiku. Open-source: Qwen 2.5-Coder-32B (73.7% Aider benchmark, сравним с GPT-4o).
-
-Какова стоимость основных моделей за 1M токенов (input/output)?
-?
-GPT-4o: $2.50/$10. Claude Sonnet: $3/$15. Gemini 2.5 Pro: $1.25/$5. DeepSeek V3: $0.27/$1.10. GPT-4o mini: $0.15/$0.60. o1: $15/$60. DeepSeek R1: $0.55/$2.19.
-
-Что такое context window и как он изменился?
-?
-Максимальное количество токенов, которые модель обрабатывает за раз. Рост ~30x в год: GPT-3.5 (4K, 2022) -> GPT-4o (128K) -> Gemini 2.5 Pro (1-2M) -> Llama 4 Scout (10M, 2025). Длинный контекст дороже из-за O(n^2) сложности attention.
-
-Чем MoE модели отличаются от dense?
-?
-MoE (Mixture of Experts) активирует только часть параметров на каждый токен. Пример: DeepSeek V3 -- 671B total, но 37B active. Преимущества: качество большой модели при стоимости маленькой. Недостаток: все параметры должны быть в RAM.
-
-Какие тренды определяют ландшафт LLM в 2024-2025?
-?
-Конвергенция качества (разрыв Elo топ-10 с 11.9% до 5.4%), reasoning-модели (o1, o3, R1), open-source паритет (DeepSeek, Llama, Qwen конкурируют с закрытыми), взрывной рост context window (30x/год), MoE архитектуры.
-
-Когда выбрать Claude вместо GPT-4o?
-?
-Claude лучше для: coding (77% SWE-bench), длинных документов (200K-1M контекст), автономных агентов (Computer Use), safety-critical приложений (Constitutional AI). GPT-4o лучше для: мультимодальности (аудио, real-time voice), экосистемы (plugins, custom GPTs), скорости (110 tok/s).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[ai-api-integration]] | Научиться практически интегрировать выбранную модель через API |
-| Углубиться | [[reasoning-models-guide]] | Детальное понимание reasoning-моделей -- ключевого тренда 2024-2025 |
-| Смежная тема | [[ai-cost-optimization]] | Оптимизация затрат при работе с LLM API в production |
-| Обзор | [[ai-engineering-moc]] | Вернуться к карте раздела AI Engineering |
-
-*Проверено: 2026-01-09*
+Continue with [Choosing a Model](models-landscape.md) for current selection, [AI Engineering Tools](../06-specialized/ai-tools-ecosystem-2025.md) for the surrounding stack, [AI Cost Engineering](../05-production/ai-cost-optimization.md) for accounting, and [Evaluating AI Systems](ai-evaluation-foundations.md) for experimental design. The enduring skill is reading evidence precisely enough to build and operate a system whose behavior you can explain.

@@ -1,0 +1,21 @@
+groups:
+  - name: owned-network-observation
+    rules:
+      - record: lesson:bad_fraction:rate5m
+        expr: sum(rate(lesson_requests_total{outcome="bad"}[5m])) / sum(rate(lesson_requests_total[5m]))
+      - record: lesson:p99_seconds:rate5m
+        expr: histogram_quantile(0.99, sum by (le) (rate(lesson_duration_seconds_bucket[5m])))
+      - alert: OwnedProbeFailed
+        expr: probe_success{job="owned-probe"} == 0 and on (instance) up{job="owned-probe"} == 1
+        for: 2m
+        labels:
+          severity: lesson
+        annotations:
+          summary: The owned target probe failed while its probe scrape succeeded
+      - alert: OwnedProbeTelemetryUnavailable
+        expr: up{job="owned-probe"} == 0
+        for: 1m
+        labels:
+          severity: lesson
+        annotations:
+          summary: The probe scrape is unavailable; target state is unknown here

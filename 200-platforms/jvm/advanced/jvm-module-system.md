@@ -19,8 +19,8 @@ prerequisites:
   - "[[jvm-basics-history]]"
   - "[[jvm-class-loader-deep-dive]]"
 sources:
-  - "The Java Module System" by Nicolai Parlog (2019)
-  - "Java 9 Modularity" by Sander Mak & Paul Bakker (2017)
+  - "\"The Java Module System\" by Nicolai Parlog (2019)"
+  - "\"Java 9 Modularity\" by Sander Mak & Paul Bakker (2017)"
   - "JEP 261: Module System"
   - Oracle Java Platform Module System Documentation
 related:

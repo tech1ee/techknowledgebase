@@ -1,0 +1,7 @@
+# This is a Gradle generated file for dependency locking.
+# Manual edits can break the build and are not advised.
+# This file is expected to be part of source control.
+org.example:alpha:1.0=runtimeClasspath
+org.example:beta:1.0=runtimeClasspath
+org.example:shared:2.0=runtimeClasspath
+empty=

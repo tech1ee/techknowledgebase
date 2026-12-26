@@ -1,435 +1,107 @@
 ---
-title: "AI Engineering MOC: карта AI инженера"
+title: "AI Engineering: From Modern AI Tools to Production Systems"
 created: 2026-01-09
-modified: 2026-01-09
+modified: 2026-12-26
 type: moc
 status: published
-confidence: high
+lang: en
+sources_checked: 2026-12-26
 tags:
   - topic/ai-ml
-  - rag
-  - agents
   - type/moc
 related:
-  - "[[ai-ml-overview-v2]]"
-  - "[[llm-fundamentals]]"
-  - "[[rag-advanced-techniques]]"
-  - "[[ai-agents-advanced]]"
-reading_time: 7
-difficulty: 3
+  - "00-start-here/how-modern-ai-tools-work.md"
+  - "ai-glossary.md"
+  - "04-agents/coding-agent-harnesses.md"
+  - "01-foundations/llm-fundamentals.md"
+  - "05-production/ai-service-boundaries.md"
 ---
 
-# AI Engineering MOC: карта AI инженера
+# AI Engineering: From Modern AI Tools to Production Systems
 
-> **TL;DR:** AI Engineering — это дисциплина создания production-ready AI систем. Не путать с ML Engineering (обучение моделей) или Data Science (анализ данных). AI инженер интегрирует LLM в приложения, строит RAG системы, создаёт агентов и оптимизирует inference.
+This curriculum takes you from **zero to professional AI Engineer** by peeling back the real AI systems you already use—**ChatGPT**, **OpenAI Codex**, **Claude Code**, and **Grok Build (formerly Cursor)**—layer by layer, all the way down to Transformer math, GPU memory, and production reliability.
 
----
+Keep the **[AI Engineering Glossary](ai-glossary.md)** open alongside any chapter: every technical term across the track links directly to a plain-English definition and its deeper mechanism.
 
-## Теоретические основы
-
-> **AI Engineering** — инженерная дисциплина, возникшая в 2023-2024 годах на стыке Software Engineering и Machine Learning, фокусирующаяся на создании production-ready приложений на базе foundation models (Bommasani et al., 2021). Ключевое отличие от ML Engineering: AI Engineer использует предобученные модели как building blocks, а не обучает их с нуля.
-
-### Теоретический фундамент дисциплины
-
-| Область | Ключевые работы | Вклад в AI Engineering |
-|---------|----------------|----------------------|
-| **Transformer architecture** | Vaswani et al. (2017) | Основа всех современных LLM |
-| **Foundation models** | Bommasani et al. (2021) | Концепция универсальных моделей |
-| **Scaling laws** | Kaplan et al. (2020) | Предсказуемость качества от размера |
-| **In-context learning** | Brown et al. (2020) | Few-shot без обучения |
-| **RLHF** | Ouyang et al. (2022) | Alignment моделей с намерениями |
-| **RAG** | Lewis et al. (2020) | Retrieval + Generation |
-
-### Иерархия навыков AI инженера
-
-```
-УРОВЕНЬ 4: Production & Operations
-   Observability, Cost optimization, Security, Deployment
-         │
-УРОВЕНЬ 3: Advanced Patterns
-   Agents (ReAct, BDI), Multi-agent, Fine-tuning (LoRA), Reasoning
-         │
-УРОВЕНЬ 2: Core Skills
-   RAG, Embeddings, Vector DB, Prompt Engineering, Structured Outputs
-         │
-УРОВЕНЬ 1: Foundations
-   LLM fundamentals, API integration, Tokenization, Context windows
-```
-
-> **Принцип минимального вмешательства** (Karpathy, 2023): в AI Engineering оптимальная стратегия — начинать с наименее инвазивного подхода. Prompt Engineering решает ~70% задач, RAG добавляет ~20%, и только оставшиеся ~10% требуют fine-tuning или pre-training.
-
-**Связи:** [[ai-ml-overview-v2]] (обзор AI/ML), [[llm-fundamentals]] (как работают LLM), [[ai-engineering-intro]] (введение)
+![The 7-Layer Modern AI Stack: From Product Surface to Silicon](figures/modern-ai-stack-architecture.svg)
 
 ---
 
-## Что такое AI Engineering?
+## Choose Your Entry Point
 
-```
-DATA SCIENCE          ML ENGINEERING          AI ENGINEERING
-     │                      │                       │
- Анализ данных         Обучение моделей      Интеграция LLM
- Статистика            MLOps, pipelines      RAG, Agents
- Визуализация          Feature engineering   Prompt engineering
- Гипотезы              Training infra        API интеграция
-     │                      │                       │
-     └──────────────────────┴───────────────────────┘
-                            │
-                    Все нужны для AI продукта
-```
-
-### AI Engineer отвечает за:
-
-- Интеграцию LLM (OpenAI, Claude, Gemini) в приложения
-- Построение RAG систем (retrieval-augmented generation)
-- Создание AI агентов с инструментами
-- Prompt engineering и оптимизация
-- Мониторинг и observability AI систем
-- Cost optimization (LLM дорогие!)
+- **Starting from zero (no ML or backend background yet):** Start at **Stage 0** ([How Modern AI Tools Work](00-start-here/how-modern-ai-tools-work.md)), then follow the sequence table top to bottom.
+- **Software / backend engineer new to AI:** Skim Stage 0, jump straight into [Coding Agent Harnesses](04-agents/coding-agent-harnesses.md), [How an LLM Works](01-foundations/llm-fundamentals.md), [AI Evaluation Foundations](01-foundations/ai-evaluation-foundations.md), and [Retrieval & RAG Foundations](02-core-skills/retrieval-and-rag-foundations.md).
+- **Looking up a term quickly:** Open [AI Engineering Glossary](ai-glossary.md).
 
 ---
 
-## Quick Navigation
+## Eight-Stage Learning Path & Observable Outcomes
 
-| Вопрос | Куда идти |
-|--------|-----------|
-| Как работают LLM? | [[llm-fundamentals]] |
-| Как писать промпты? | [[prompt-engineering-masterclass]] |
-| Что такое RAG? | [[rag-advanced-techniques]] |
-| Как подготовить данные? | [[ai-data-preparation]] |
-| Как делать embeddings? | [[embeddings-complete-guide]] |
-| Какую vector DB выбрать? | [[vector-databases-guide]] |
-| Как создать агента? | [[ai-agents-advanced]] → [[tutorial-ai-agent]] |
-| Как отлаживать агента? | [[agent-debugging-troubleshooting]] |
-| Как тестировать агента? | [[agent-evaluation-testing]] |
-| Как деплоить агента? | [[agent-production-deployment]] |
-| Как оптимизировать стоимость агента? | [[agent-cost-optimization]] |
-| RAG + Agents? | [[agentic-rag]] |
-| Как защитить AI систему? | [[ai-security-safety]] |
-| Как дообучить модель? | [[ai-fine-tuning-guide]] |
-| Как интегрировать API? | [[ai-api-integration]] |
-| Какие модели выбрать? | [[models-landscape]] |
-| Как оптимизировать стоимость? | [[ai-cost-optimization]] |
-| Как мониторить AI систему? | [[ai-observability-monitoring]] |
+*(The 7-Layer Stack above describes software architecture; the **8 Learning Stages** below describe the recommended study order.)*
+
+| Stage | Read in This Order | Demonstrate Before Moving On |
+|---|---|---|
+| **Stage 0. Popular AI Products** | [How Modern AI Tools Work](00-start-here/how-modern-ai-tools-work.md) → [AI Engineering Intro](01-foundations/ai-engineering-intro.md) → [AI & ML Overview](01-foundations/ai-ml-overview-v2.md) | Trace one prompt across all 7 layers of ChatGPT and a coding agent; separate rules, data, model predictions, and external actions |
+| **Stage 1. Python, Math & Model Internals** | [Python for AI Engineering](01-foundations/python-for-ai-engineering.md) → [Math & Neural Intuition](01-foundations/math-and-neural-intuition.md) → [How an LLM Works](01-foundations/llm-fundamentals.md) | Run a gradient step and [Micro-Transformer Lab](examples/micro_transformer_lab.py); prove KV-cache decode equivalence; distinguish tokens, parameters, attention, RoPE, MoE, and RLVR/GRPO |
+| **Stage 2. Harnesses, Tools & MCP** | [Coding Agent Harnesses](04-agents/coding-agent-harnesses.md) → [Structured Outputs & Tools](03-advanced/structured-outputs-tools.md) → [Model Context Protocol (MCP)](03-advanced/mcp-model-context-protocol.md) | Explain `CLAUDE.md`/`AGENTS.md`, lazy skills, `PreToolUse` exit-2 hooks, approval policies vs OS sandboxes; run the [Mini Harness Lab](examples/harness_lab/mini_harness.py) |
+| **Stage 3. Evaluation & Selection** | [AI Evaluation Foundations](01-foundations/ai-evaluation-foundations.md) → [Choosing a Model](01-foundations/models-landscape.md) → [Prompt & Context Engineering](02-core-skills/prompt-engineering-masterclass.md) | Build normal, edge, and missing-data test cases; compute cost per accepted task; explain KV-cache prefix stability |
+| **Stage 4. Retrieval & Knowledge (RAG)** | [Retrieval & RAG Foundations](02-core-skills/retrieval-and-rag-foundations.md) → [Embeddings Complete Guide](02-core-skills/embeddings-complete-guide.md) → [Vector Databases Guide](02-core-skills/vector-databases-guide.md) → [RAG Advanced Techniques](02-core-skills/rag-advanced-techniques.md) → [Agentic RAG](04-agents/agentic-rag.md) → [AI Data Preparation](06-specialized/ai-data-preparation.md) | Reproduce a lexical miss, a cosine-vs-dot ranking reversal, tenant isolation, and hybrid RRF + reranking |
+| **Stage 5. APIs, Agents & Backend State** | [Databases & SQL](../300-systems/databases/databases-sql-fundamentals.md) → [ACID Transactions](../300-systems/databases/databases-transactions-acid.md) → [AI API Integration](02-core-skills/ai-api-integration.md) → [AI Agents](03-advanced/ai-agents-advanced.md) → [AI Service Boundaries](05-production/ai-service-boundaries.md) | Handle completed, incomplete, refused, and timed-out responses; bound an agent loop; explain retries, idempotency, and durable state |
+| **Stage 6. Training, Reasoning, Multimodal & Inference** | [Fine-Tuning Guide](05-production/ai-fine-tuning-guide.md) → [Reasoning Models Guide](03-advanced/reasoning-models-guide.md) → [Multimodal AI Guide](03-advanced/multimodal-ai-guide.md) → [Local LLMs & Self-Hosting](05-production/local-llms-self-hosting.md) → [LLM Inference Optimization](05-production/llm-inference-optimization.md) → [Mobile AI & ML Guide](06-specialized/mobile-ai-ml-guide.md) | Verify LoRA adapter math, explain RLVR/GRPO and test-time compute, calculate KV-cache GiB, and run a local inference smoke check |
+| **Stage 7. Production Operations, Security, Blueprints & Tutorials** | [AI Security & Safety](05-production/ai-security-safety.md) → [Agent Evaluation & Testing](04-agents/agent-evaluation-testing.md) → [Agent Debugging](04-agents/agent-debugging-troubleshooting.md) → [AI Observability](05-production/ai-observability-monitoring.md) → [AI Cost Optimization](05-production/ai-cost-optimization.md) → [Agent Cost Optimization](04-agents/agent-cost-optimization.md) → [Agent Production Deployment](04-agents/agent-production-deployment.md) → [AI DevOps & Deployment](05-production/ai-devops-deployment.md) → [AI System Design Blueprints](05-production/ai-system-design-blueprints.md) | Enforce trust boundaries (OWASP 2026), emit `gen_ai.*` traces, design 4 end-to-end AI systems, and ship eval-gated rollouts |
+
+```mermaid
+flowchart TD
+    S0["Stage 0: Modern AI Products<br/>ChatGPT · Codex · Claude Code · Grok Build"] --> S1["Stage 1: Python, Math & LLM Internals"]
+    S0 --> S2["Stage 2: Harnesses, Tools & MCP"]
+    S1 --> S2
+    S1 --> S3["Stage 3: Evals, Models & Context"]
+    S2 --> S3
+    S3 --> S4["Stage 4: Retrieval, Embeddings & RAG"]
+    S3 --> S5["Stage 5: APIs, Agents & Transactions"]
+    S4 --> S5
+    S1 --> S6["Stage 6: Fine-Tuning, Reasoning,<br/>Multimodal & Inference"]
+    S5 --> S7["Stage 7: Security, Ops, Cost & DevOps"]
+    S6 --> S7
+```
+
+**How to read this diagram:** Arrows indicate prerequisite dependencies (a later layer builds on mental models and verification skills from earlier layers). Real engineering teams iterate continuously between evaluation, retrieval, and operations.
 
 ---
 
-## Learning Path: от новичка до эксперта
+## Reference Catalogs & Hands-On Tutorials
 
-```
-                    УРОВЕНЬ 1: Основы
-                    ┌─────────────────┐
-                    │ LLM Fundamentals│
-                    │ Prompt Basics   │
-                    │ API Integration │
-                    └────────┬────────┘
-                             │
-                    УРОВЕНЬ 2: RAG
-          ┌──────────────────┼──────────────────┐
-          │                  │                  │
-    ┌─────▼─────┐     ┌──────▼──────┐    ┌──────▼──────┐
-    │ Embeddings│     │  Vector DBs │    │  Chunking   │
-    │           │     │             │    │  Strategies │
-    └─────┬─────┘     └──────┬──────┘    └──────┬──────┘
-          │                  │                  │
-                    УРОВЕНЬ 3: Advanced
-          ┌──────────────────┼──────────────────┐
-          │                  │                  │
-    ┌─────▼─────┐     ┌──────▼──────┐    ┌──────▼──────┐
-    │   Agents  │     │  Structured │    │  Fine-tuning│
-    │   & Tools │     │   Outputs   │    │             │
-    └─────┬─────┘     └──────┬──────┘    └──────┬──────┘
-          │                  │                  │
-                    УРОВЕНЬ 4: Production
-                    ┌─────────────────┐
-                    │  Observability  │
-                    │  Cost Optim.    │
-                    │  Evaluation     │
-                    │  Deployment     │
-                    └─────────────────┘
-```
+### Ecosystem & Historical References
+- [AI Engineering Tools: Choosing and Operating a Stack](06-specialized/ai-tools-ecosystem-2025.md) — Responsibility map and Pareto stack comparison across coding tools, gateways, retrieval engines, frameworks, tracing, and inference servers.
+- [Agent Frameworks Comparison](04-agents/agent-frameworks-comparison.md) — Comparing raw SDKs, LangGraph, Pydantic AI, OpenAI Agents SDK, Claude Agent SDK, and durable runtimes.
+- [The LLM Landscape in 2024–2025 (Archive)](01-foundations/models-landscape-2024-2025.md) — Dated historical account of the 2024–2025 transition (use [Choosing a Model](01-foundations/models-landscape.md) for current late-2026 lineups).
 
-### Рекомендуемый порядок изучения
+### Practical Tutorials & Executable Labs
+- [Tutorial: Document Q&A](07-tutorials/tutorial-document-qa.md) — PDF extraction, page citations, tenant filtering, revisions, conflicting evidence, and pluggable live/local/`--provider mock` LLM synthesis.
+- [Tutorial: Conversational RAG Chatbot](07-tutorials/tutorial-rag-chatbot.md) — Session ownership, query rewriting, Qdrant hybrid-query contracts, pluggable LLM generation, and Streamlit UI (Python 3.11+ for UI).
+- [Tutorial: Bounded AI Agent](07-tutorials/tutorial-ai-agent.md) — Bounded AST calculator, retrieval controller, pluggable model adapter, and cross-process LangGraph pause/resume approval with SQLite checkpoints.
+- **Executable test suite:** Install `numpy` (`python -m pip install numpy` for `test_micro_transformer_lab.py`), then run all offline unit tests from the repository root:
 
-| # | Тема | Статья | Время |
-|---|------|--------|-------|
-| 1 | Основы LLM | [[llm-fundamentals]] | 1 день |
-| 2 | Prompt Engineering | [[prompt-engineering-masterclass]] | 2-3 дня |
-| 3 | API интеграция | [[ai-api-integration]] | 1 день |
-| 4 | Embeddings | [[embeddings-complete-guide]] | 1 день |
-| 5 | Vector Databases | [[vector-databases-guide]] | 1-2 дня |
-| 6 | RAG системы | [[rag-advanced-techniques]] | 3-4 дня |
-| 7 | Structured Outputs | [[structured-outputs-tools]] | 1 день |
-| 8 | AI Agents | [[ai-agents-advanced]] | 3-4 дня |
-| 9 | Observability | [[ai-observability-monitoring]] | 1-2 дня |
-| 10 | Cost Optimization | [[ai-cost-optimization]] | 1 день |
-
-**Общее время:** ~2-3 недели интенсивного изучения
-
----
-
-## Все материалы по категориям
-
-### Fundamentals
-
-| Статья | Описание | Уровень |
-|--------|----------|---------|
-| [[llm-fundamentals]] | Как работают LLM, токенизация, context window | L1 |
-| [[models-landscape]] | Обзор моделей: GPT-4, Claude, Gemini, открытые | L1 |
-| [[prompt-engineering-masterclass]] | Техники промптинга: few-shot, CoT, ReAct | L2 |
-| [[ai-api-integration]] | Интеграция OpenAI, Anthropic, Google AI APIs | L1 |
-
-### RAG (Retrieval-Augmented Generation)
-
-| Статья | Описание | Уровень |
-|--------|----------|---------|
-| [[embeddings-complete-guide]] | Векторные представления текста | L2 |
-| [[vector-databases-guide]] | Pinecone, Weaviate, Qdrant, pgvector | L2 |
-| [[ai-data-preparation]] | **NEW** Chunking, синтетические данные, quality | L2 |
-| [[rag-advanced-techniques]] | Chunking, reranking, hybrid search | L3 |
-| [[tutorial-rag-chatbot]] | Практика: RAG чатбот | L2 |
-| [[tutorial-document-qa]] | Практика: Q&A по документам | L2 |
-
-### Agents & Tools
-
-| Статья | Описание | Уровень |
-|--------|----------|---------|
-| [[ai-agents-advanced]] | Архитектуры агентов, ReAct, планирование | L3 |
-| [[structured-outputs-tools]] | JSON mode, function calling, tool use | L2 |
-| [[mcp-model-context-protocol]] | Anthropic MCP для интеграции инструментов | L3 |
-| [[agent-frameworks-comparison]] | LangChain vs LlamaIndex vs Semantic Kernel | L2 |
-| [[agentic-rag]] | **NEW** Agentic RAG: Self-RAG, CRAG, Adaptive | L3 |
-| [[agent-debugging-troubleshooting]] | **NEW** Debugging и troubleshooting агентов | L3 |
-| [[agent-evaluation-testing]] | **NEW** Тестирование и evaluation агентов | L3 |
-| [[agent-cost-optimization]] | **NEW** Оптимизация стоимости агентов | L3 |
-| [[agent-production-deployment]] | **NEW** Production deployment агентов | L4 |
-| [[tutorial-ai-agent]] | Практика: создание агента | L3 |
-
-### Production & Operations
-
-| Статья | Описание | Уровень |
-|--------|----------|---------|
-| [[ai-security-safety]] | **NEW** Prompt injection, guardrails, DLP | L3 |
-| [[ai-cost-optimization]] | Оптимизация стоимости LLM вызовов | L3 |
-| [[ai-observability-monitoring]] | Мониторинг, трейсинг, логирование | L3 |
-| [[ai-devops-deployment]] | Деплой AI систем, CI/CD | L3 |
-| [[llm-inference-optimization]] | Latency, throughput, кэширование | L4 |
-
-### Fine-tuning & Adaptation
-
-| Статья | Описание | Уровень |
-|--------|----------|---------|
-| [[ai-fine-tuning-guide]] | **NEW** LoRA, QLoRA, DPO, ORPO | L3 |
-| [[ai-data-preparation]] | Подготовка данных для fine-tuning | L2 |
-
-### Specialized
-
-| Статья | Описание | Уровень |
-|--------|----------|---------|
-| [[multimodal-ai-guide]] | Vision, Audio, Video с LLM | L3 |
-| [[reasoning-models-guide]] | o1, DeepSeek R1, reasoning модели | L3 |
-| [[local-llms-self-hosting]] | Ollama, llama.cpp, self-hosted LLM | L3 |
-| [[mobile-ai-ml-guide]] | AI на мобильных устройствах | L3 |
-| [[ai-tools-ecosystem-2025]] | Обзор инструментов и фреймворков | L1 |
-
----
-
-## Ключевые концепции
-
-### RAG Pipeline
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                    RAG PIPELINE                          │
-│                                                          │
-│  Документы ──► Chunking ──► Embedding ──► Vector DB     │
-│                                              │           │
-│                                              ▼           │
-│  Query ──► Embedding ──► Semantic Search ──► Retrieve    │
-│                                              │           │
-│                                              ▼           │
-│  Retrieved Context + Query ──► LLM ──► Response         │
-│                                                          │
-└─────────────────────────────────────────────────────────┘
-```
-
-### Agent Loop
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                    AGENT LOOP                            │
-│                                                          │
-│  User Query                                              │
-│       │                                                  │
-│       ▼                                                  │
-│  ┌─────────┐                                            │
-│  │  Think  │ ◄────────────────────────────┐             │
-│  └────┬────┘                              │             │
-│       │                                   │             │
-│       ▼                                   │             │
-│  ┌─────────┐    ┌─────────┐    ┌─────────┤             │
-│  │   Act   │───►│  Tool   │───►│ Observe │             │
-│  └─────────┘    └─────────┘    └─────────┘             │
-│                                                          │
-│  Loop until: Answer ready or max iterations              │
-│                                                          │
-└─────────────────────────────────────────────────────────┘
+```sh
+python3 -m unittest discover -s 400-ai-ml/examples -p 'test_*.py' -v
+python3 -m unittest discover -s 400-ai-ml/examples/harness_lab -p 'test_*.py' -v
 ```
 
 ---
 
-## Стек технологий 2025
+## Connecting AI Engineering to Computer Science & Systems Foundations
 
-### LLM Providers
+You do not need to finish all of computer science before building AI software. Follow these direct links whenever a production failure or bottleneck points to the layer underneath:
 
-| Provider | Модели | Сильные стороны |
-|----------|--------|-----------------|
-| **OpenAI** | GPT-4o, o1 | Лучший general-purpose |
-| **Anthropic** | Claude 3.5 Sonnet | Coding, длинный контекст |
-| **Google** | Gemini 2.0 | Multimodal, цена |
-| **Meta** | Llama 3.3 | Open source |
-| **Mistral** | Mixtral, Mistral Large | EU compliance |
+| Engineering Question in an AI System | Underlying Foundation Chapter |
+|---|---|
+| How do indexing and search costs scale? | [Big-O Complexity](../100-foundations/cs-fundamentals/big-o-complexity.md) · [Hash Tables](../100-foundations/cs-fundamentals/data-structures/hash-tables.md) · [Search Systems](../300-systems/architecture/architecture-search-systems.md) |
+| Why did a streaming request drop or arrive twice? | [HTTP Evolution](../300-systems/networking/02-protocols/network-http-evolution.md) · [Real-Time Protocols (SSE/WS/WebRTC)](../300-systems/networking/02-protocols/network-realtime-protocols.md) · [Distributed Systems](../300-systems/architecture/architecture-distributed-systems.md) |
+| How do we prevent duplicate refunds or stale worker writes? | [ACID Transactions](../300-systems/databases/databases-transactions-acid.md) · [2PC & Saga Recovery](../300-systems/architecture/distributed-transactions-2pc-saga.md) · [Event-Driven Architecture](../300-systems/architecture/event-driven-architecture.md) |
+| Who is allowed to read a chunk or run a tool? | [Authentication & Authorization](../300-systems/security/authentication-authorization.md) · [Authorization Models](../300-systems/security/auth-authorization-models.md) |
+| How do we design contracts, rate limits, and caches? | [API Design](../300-systems/architecture/api-design.md) · [REST Deep Dive](../300-systems/architecture/api-rest-deep-dive.md) · [Rate Limiting](../300-systems/architecture/architecture-rate-limiting.md) · [Caching Strategies](../300-systems/architecture/caching-strategies.md) |
+| How do we ship, containerize, and observe services? | [Docker for Developers](../300-systems/devops/docker-for-developers.md) · [Kubernetes Basics](../300-systems/devops/kubernetes-basics.md) · [CI/CD Pipelines](../300-systems/devops/ci-cd-pipelines.md) · [Observability](../300-systems/devops/observability.md) |
+| How do hardware memory & concurrency constrain inference? | [CPU Architecture Basics](../100-foundations/cs-foundations/06-appendix/cpu-architecture-basics.md) · [Memory Model Fundamentals](../100-foundations/cs-foundations/01-memory/memory-model-fundamentals.md) · [Concurrency vs Parallelism](../100-foundations/cs-foundations/03-concurrency/concurrency-vs-parallelism.md) |
+| How do we write tests that actually catch regressions? | [Testing Fundamentals](../100-foundations/programming/04-testing/testing-fundamentals.md) · [Resilience Patterns](../300-systems/architecture/architecture-resilience-patterns.md) |
 
-### Frameworks
-
-| Framework | Для чего | Когда использовать |
-|-----------|----------|-------------------|
-| **LangChain** | RAG, Agents | Сложные пайплайны |
-| **LlamaIndex** | RAG | Фокус на retrieval |
-| **Semantic Kernel** | Agents | Microsoft стек |
-| **Haystack** | RAG | Production focus |
-| **DSPy** | Prompt optimization | Автоматизация промптов |
-
-### Vector Databases
-
-| Database | Тип | Особенности |
-|----------|-----|-------------|
-| **Pinecone** | Managed | Простота, масштаб |
-| **Weaviate** | Open source | Hybrid search |
-| **Qdrant** | Open source | Performance |
-| **pgvector** | PostgreSQL extension | Если уже есть PG |
-| **Chroma** | Embedded | Для прототипов |
-
----
-
-## Связи с другими разделами
-
-- [[ai-ml-overview-v2]] — основной обзор AI/ML
-- [[architecture-overview]] — архитектура AI систем
-- [[databases-overview]] — vector databases
-- [[devops-overview]] — деплой AI систем
-- [[programming-overview]] — Python для AI
-
----
-
-## Ресурсы
-
-| Ресурс | Тип | Описание |
-|--------|-----|----------|
-| [LangChain Docs](https://python.langchain.com/) | Docs | Framework documentation |
-| [OpenAI Cookbook](https://cookbook.openai.com/) | Tutorials | Примеры и best practices |
-| [Anthropic Docs](https://docs.anthropic.com/) | Docs | Claude API и техники |
-| [Pinecone Learning](https://www.pinecone.io/learn/) | Course | RAG и vector search |
-
----
-
-## Статистика раздела
-
-| Метрика | Значение |
-|---------|----------|
-| Всего статей | 35+ |
-| Категорий | 6 |
-| Tutorials | 3 |
-| Agent Guides | 10 |
-| Последнее обновление | 2026-01-11 |
-
----
-
-*Проверено: 2026-01-11*
-
----
-
-## Проверь себя
-
-> [!question]- Почему AI Engineering выделяют в отдельную дисциплину, а не считают частью ML Engineering?
-> Потому что задачи принципиально разные. ML Engineer обучает модели (тренировочные пайплайны, feature engineering, MLOps), а AI Engineer интегрирует уже готовые LLM в продукты: строит RAG-системы, проектирует агентов, оптимизирует промпты и управляет стоимостью inference. AI Engineer может вообще не обучать ни одной модели — он работает поверх API провайдеров (OpenAI, Anthropic, Google). Это разделение аналогично тому, как frontend-разработчик отличается от разработчика браузерного движка.
-
-> [!question]- Компания хочет внедрить AI-поиск по внутренней документации (50 000 документов). Какой подход вы предложите и из каких этапов будет состоять пайплайн?
-> Оптимальный подход — RAG (Retrieval-Augmented Generation). Пайплайн: (1) Chunking — разбить документы на фрагменты оптимального размера (500-1000 токенов) с перекрытием; (2) Embedding — превратить чанки в векторные представления через модель эмбеддингов; (3) Indexing — загрузить векторы в vector database (Qdrant, Pinecone, pgvector); (4) Retrieval — при запросе пользователя найти top-K релевантных чанков через semantic search; (5) Generation — передать найденный контекст вместе с запросом в LLM для генерации ответа. Для 50K документов важно также добавить hybrid search (семантический + keyword) и reranking для повышения точности.
-
-> [!question]- В чём ключевое отличие ReAct-агента от простого цепочечного (chain) вызова LLM? В каком случае агент избыточен?
-> ReAct-агент работает в цикле Think → Act → Observe: он сам решает, какой инструмент вызвать, анализирует результат и решает, продолжать или дать ответ. Chain — это жёстко заданная последовательность шагов без ветвления. Агент избыточен, когда задача полностью предсказуема и не требует адаптивных решений — например, простая классификация текста или извлечение данных по фиксированной схеме. В таких случаях chain дешевле, быстрее и надёжнее.
-
-> [!question]- Вы запустили RAG-систему в production, и пользователи жалуются на неточные ответы. Какие три метрики вы будете отслеживать и почему?
-> (1) Retrieval Precision/Recall — измеряет, насколько релевантные документы находит retrieval-этап. Если precision низкий, LLM получает мусорный контекст. (2) Faithfulness (groundedness) — проверяет, основан ли ответ LLM на найденном контексте или модель «галлюцинирует». (3) Answer Relevance — оценивает, насколько ответ соответствует вопросу пользователя. Проблема может быть на любом этапе: плохой chunking, слабая модель эмбеддингов, неоптимальный промпт для генерации — метрики помогают локализовать узкое место.
-
----
-
-## Ключевые карточки
-
-AI Engineering vs ML Engineering — в чём разница?
-?
-AI Engineer интегрирует готовые LLM в продукты (RAG, агенты, промпты, API). ML Engineer обучает модели (training pipelines, feature engineering, MLOps). AI Engineer может не обучать моделей вообще.
-
-Из каких этапов состоит RAG pipeline?
-?
-Документы → Chunking → Embedding → Vector DB → (запрос) → Embedding запроса → Semantic Search → Retrieve top-K → Context + Query → LLM → Response.
-
-Что такое ReAct паттерн в AI агентах?
-?
-Цикл Reasoning + Acting: агент думает (Think), выполняет действие через инструмент (Act), наблюдает результат (Observe), и повторяет до получения финального ответа или достижения лимита итераций.
-
-Назови 5 категорий vector databases и примеры
-?
-Managed SaaS (Pinecone), Open-source standalone (Qdrant, Weaviate), PostgreSQL-расширение (pgvector), Embedded/in-memory (Chroma), Cloud-native (Zilliz/Milvus). Выбор зависит от масштаба, инфраструктуры и бюджета.
-
-Когда fine-tuning предпочтительнее RAG?
-?
-Когда нужно изменить стиль/формат ответов модели, обучить специфичной терминологии или снизить latency (не нужен retrieval-этап). RAG лучше, когда данные часто обновляются или нужна атрибуция источников.
-
-Четыре уровня AI Engineering learning path?
-?
-L1: Основы (LLM fundamentals, промпты, API). L2: RAG (embeddings, vector DB, chunking). L3: Advanced (агенты, structured outputs, fine-tuning). L4: Production (observability, cost optimization, deployment, evaluation).
-
-Почему cost optimization критична для AI систем?
-?
-LLM-вызовы стоят денег за каждый токен. Без оптимизации затраты растут линейно с трафиком. Методы: кэширование ответов, выбор меньших моделей для простых задач, сокращение контекста, batching запросов, semantic caching.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Первый шаг | [[llm-fundamentals]] | Понять как работают LLM изнутри: токенизация, attention, context window |
-| Практика RAG | [[tutorial-rag-chatbot]] | Построить RAG-чатбот руками — закрепить теорию пайплайна |
-| Глубже в агентов | [[ai-agents-advanced]] | Архитектуры агентов: ReAct, планирование, multi-agent systems |
-| Безопасность AI | [[ai-security-safety]] | Prompt injection, guardrails, DLP — критично для production |
-| Кросс-домен: базы данных | [[databases-overview]] | Vector databases — часть экосистемы БД, полезно понимать контекст |
-| Кросс-домен: DevOps | [[ai-devops-deployment]] | CI/CD для AI систем, контейнеризация моделей, инфраструктура |
-| Кросс-домен: архитектура | [[clean-code]] | Принципы чистого кода применимы и к AI-пайплайнам |
-
----
-
-## Источники
-
-### Теоретические основы
-
-- Vaswani A. et al. (2017). *Attention Is All You Need*. NeurIPS
-- Bommasani R. et al. (2021). *On the Opportunities and Risks of Foundation Models*. arXiv:2108.07258
-- Kaplan J. et al. (2020). *Scaling Laws for Neural Language Models*. arXiv:2001.08361
-- Brown T. et al. (2020). *Language Models are Few-Shot Learners (GPT-3)*. NeurIPS
-- Lewis P. et al. (2020). *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks*. NeurIPS
-- Ouyang L. et al. (2022). *Training Language Models to Follow Instructions with Human Feedback*. NeurIPS
-- Russell S., Norvig P. (2020). *Artificial Intelligence: A Modern Approach*. 4th edition. Pearson
-
-### Практические руководства
-
-- [Anthropic Docs](https://docs.anthropic.com/) — Claude API и техники
-- [OpenAI Cookbook](https://cookbook.openai.com/) — примеры и best practices
-- [LangChain Docs](https://python.langchain.com/) — framework documentation
-- [Pinecone Learning](https://www.pinecone.io/learn/) — RAG и vector search
-- [Huyen C. (2022). Designing Machine Learning Systems. O'Reilly](https://www.oreilly.com/library/view/designing-machine-learning/9781098107956/) — практическое руководство
-
----
-
-[[ai-ml-overview-v2|← AI/ML Overview]] | [[llm-fundamentals|LLM Fundamentals →]]
+*(Broader cross-zone roadmaps—[CS Foundations Learning Path](../900-system/_plans/learning-paths/cs-foundations-learning-path.md) and [Interleaved Backend Engineer](../900-system/_plans/learning-paths/interleaved-backend-engineer.md)—are currently in Russian and scheduled for English migration in a later wave.)*

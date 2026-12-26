@@ -17,15 +17,15 @@ prerequisites:
   - "[[kmp-ktor-networking]]"
 cs-foundations:
 related:
-  - [kmp-testing-strategies]]
+  - "[[kmp-testing-strategies]]"
   - "[[kmp-unit-testing]]"
   - "[[kmp-ktor-networking]]"
-  - "[[kmp-sqldelight-database]"
+  - "[[kmp-sqldelight-database]]"
 status: published
 reading_time: 55
 difficulty: 6
+type: concept
 ---
-
 # KMP Integration Testing
 
 > **TL;DR:** Integration тесты в KMP проверяют взаимодействие между слоями: API (Ktor MockEngine), Database (SQLDelight in-memory drivers), Repository + DataSource. Используй in-memory SQLite драйверы для каждой платформы, MockEngine для сетевых запросов. Fakes предпочтительнее mocks из-за ограничений Native. Тесты в commonTest + platform-specific драйверы через expect/actual.

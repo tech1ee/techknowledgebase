@@ -1,703 +1,244 @@
 ---
-title: "Аутентификация API и сервисов: от API keys до Zero Trust"
+title: "API and Service Identity: Credentials, Signed Requests, and mTLS"
 created: 2026-02-11
-modified: 2026-02-11
+modified: 2026-10-28
 type: deep-dive
 status: published
 confidence: high
+lang: en
 tags:
   - topic/security
   - type/deep-dive
   - level/intermediate
 related:
-  - "[[authentication-authorization]]"
-  - "[[auth-sessions-jwt-tokens]]"
-  - "[[auth-oauth2-oidc]]"
-  - "[[security-https-tls]]"
-  - "[[security-api-protection]]"
+  - "authentication-authorization.md"
+  - "auth-sessions-jwt-tokens.md"
+  - "auth-oauth2-oidc.md"
+  - "auth-authorization-models.md"
+  - "security-https-tls.md"
+  - "security-api-protection.md"
+  - "../architecture/event-driven-architecture.md"
 prerequisites:
-  - "[[authentication-authorization]]"
-  - "[[auth-sessions-jwt-tokens]]"
-  - "[[security-https-tls]]"
-reading_time: 28
+  - "authentication-authorization.md"
+  - "auth-sessions-jwt-tokens.md"
+  - "security-https-tls.md"
+reading_time: 40
 difficulty: 7
 ---
 
-# Аутентификация API и сервисов: от API keys до Zero Trust
+# API and Service Identity: Credentials, Signed Requests, and mTLS
 
-API -- это граница доверия. Каждый endpoint -- потенциальная поверхность атаки, и browser-based аутентификация (cookies, sessions) здесь не работает: машины не открывают вкладки, не вводят пароли, не кликают "Войти через Google". Machine-to-machine коммуникация требует собственных паттернов аутентификации -- от простейших API keys до Zero Trust архитектуры с взаимной верификацией на каждом шаге. Этот материал разбирает каждый паттерн до уровня конкретных механизмов, объясняя не только "как", но и "когда" и "почему".
+A report worker presents a valid client certificate and asks the billing service to delete an account. The TLS handshake can succeed while the operation must still be refused. Transport authentication establishes one identity boundary; business authorization decides which actions that workload may perform, on whose behalf, and against which resources.
 
----
+An API is not inherently machine-only or incompatible with cookies. Browser applications call APIs, native applications call APIs, and workloads call APIs. Choose credentials and transport for the actual caller and trust boundary. A signed-in human, an application installation, a project credential, and a workload principal are different subjects that may participate in the same request chain.
 
-## Теоретические основы
+Read [Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md) for artifact validation and storage, [Auth Oauth2 Oidc](auth-oauth2-oidc.md) for delegated grants, and [Auth Authorization Models](auth-authorization-models.md) for object/action scope. This chapter follows possession credentials, request proofs, certificates, gateway context, and platform signals through their actual verification and lifecycle boundaries.
 
-> **Определение.** Аутентификация API — процесс верификации идентичности вызывающей стороны (клиента, сервиса, внешней системы) при машинном взаимодействии, где невозможно использование интерактивных методов (браузер, форма логина). Спектр механизмов определяется уровнем доверия между сторонами и моделью угроз.
+## State what identity and authority each mechanism supplies
 
-### Таксономия паттернов аутентификации API
+| Mechanism | Evidence it can supply under its protocol | Decision still required |
+|---|---|---|
+| Managed API credential | Possession of a credential associated with a configured principal | Current status, expiry, audience/resource scope, action, quota, and audit attribution |
+| OAuth access token | Grant assertions or authority resolution for an intended resource | Token validity, scope and object authorization, freshness, and sender binding if required |
+| Request MAC/signature | Possession of a signing key and integrity of covered components | Key authority, replay policy, uncovered data, and application effect handling |
+| Mutual TLS | Peer key possession and accepted certificate identity at the transport boundary | Workload identity mapping and operation/resource permission |
+| DPoP or certificate-bound token | A token's use constrained to an accepted key/proof protocol | Complete token validation, request/replay checks, and resource policy |
+| Attestation signal | Platform-defined evidence about an app/device/request | Correct verification/binding, user and workload authority, policy, and failure handling |
 
-| Паттерн | Тип секрета | Идентифицирует | Уровень безопасности | Типичное применение |
-|---------|-------------|---------------|---------------------|---------------------|
-| API Key | Статическая строка | Приложение / проект | Низкий | Публичные API, rate limiting |
-| Bearer Token (OAuth 2.0) | Динамический токен | Пользователя или сервис | Средний–высокий | Пользовательские API, SPA, мобильные |
-| HMAC-подпись | Shared secret + подпись запроса | Сервис | Высокий | Webhooks, AWS Signature V4 |
-| mTLS | X.509 сертификаты обеих сторон | Оба конца соединения | Очень высокий | Service mesh, inter-service |
-| DPoP (RFC 9449) | Bearer token + proof-of-possession | Пользователя + привязка к ключу | Очень высокий | Мобильные/SPA с защитой от кражи токенов |
+There is no universal low-to-high security ranking across these rows. A well-scoped, expiring managed key can be appropriate for a workload, while an mTLS connection with an overly broad application allowlist can expose the whole service. Compare trust, theft/forgery exposure, operational lifecycle, and enforcement rather than the perceived modernity of a mechanism's name.
 
-### Zero Trust как архитектурная модель (NIST SP 800-207)
+## API keys can have lifecycle and scope
 
-> **Принцип Zero Trust.** «Never trust, always verify» — доверие не наследуется из сетевого расположения. Каждый запрос аутентифицируется и авторизуется независимо, независимо от того, находится ли вызывающая сторона «внутри» или «снаружи» сетевого периметра.
+An API key is a provider-defined credential or identifier. Some keys are intentionally publishable project identifiers; others are secret bearer credentials that authorize sensitive operations. A secret key can identify an application, a workload, or an account under its server-side record. The term does not intrinsically prohibit expiration, scopes, user association, or revocation.
 
-Формальные положения NIST SP 800-207 (Rose S. et al., 2020):
-- **Все источники данных и сервисы — ресурсы.** Нет «доверенной сети».
-- **Коммуникация защищена независимо от расположения.** mTLS и шифрование даже внутри data center.
-- **Доступ к ресурсам — per-session.** Каждый запрос верифицируется; нет долгоживущих implicit trust.
-- **Политики — динамические.** Учитывают идентичность, состояние устройства, поведение, context.
+For example, Stripe documents [restricted API keys](https://docs.stripe.com/keys) with permissions; provider-specific API-key semantics must be read as their actual contract. A managed key record can include a nonsecret selector, a high-entropy secret digest, principal, permitted services/actions, expiration, status, and creation/last-use information. The selector helps locate the record without logging the bearer secret. When possession alone authenticates, protect the secret in transit and storage and apply the record's current policy; calling it “only a project ID” does not remove the authority it actually grants.
 
-### Модели service-to-service аутентификации
+The [credential exercise](examples/service_credentials_lab.py) generates an unpredictable secret, stores its digest, and enforces expiration, service/action scope, and active status before returning a workload principal. Its in-memory records make the policy visible; they do not implement a production key-management service, persistent store, or commercial quota ledger.
 
-| Модель | Механизм | Преимущества | Недостатки |
-|--------|----------|-------------|------------|
-| Shared secret | Общий ключ для HMAC-подписи | Простота, нет PKI | Ротация, «blast radius» при утечке |
-| mTLS (mutual TLS) | X.509 сертификаты | Идентификация на транспортном уровне | Сложность PKI, certificate rotation |
-| Service mesh sidecar | Автоматический mTLS через Istio/Linkerd | Прозрачно для приложений | Overhead, vendor lock-in |
-| JWT с audience restriction | Token с `aud` claim для конкретного сервиса | Защита от confused deputy | Требует централизованного token issuer |
-| SPIFFE/SPIRE | Workload identity через SVIDs | Cloud-native, автоматическая ротация | Сложность развёртывания |
+```python
+from service_credentials_lab import Keys
 
-**См. также:** [[security-https-tls]] — TLS и PKI как фундамент для mTLS; [[auth-oauth2-oidc]] — OAuth 2.0 flows для API; [[auth-sessions-jwt-tokens]] — внутреннее устройство JWT.
-
----
-
-## Зачем это знать
-
-Современные системы -- API-first. Мобильное приложение общается с backend через REST или gRPC. Микросервисы вызывают друг друга десятки раз на один пользовательский запрос. Третьи стороны подключаются через публичные API. Webhooks доставляют события между системами. Каждый из этих вызовов должен быть аутентифицирован -- но каждый требует своего подхода.
-
-Неправильный выбор паттерна аутентификации -- это либо уязвимость, либо операционный кошмар. API key для пользовательских данных -- нет изоляции прав. mTLS для публичного API -- клиенты не справятся с сертификатами. Bearer tokens без audience validation -- confused deputy attack. Знание спектра паттернов и их trade-offs позволяет выбрать минимально сложное решение, достаточное для конкретного уровня риска.
-
-> **Ключевая идея:** Аутентификация API -- это не один универсальный механизм, а набор инструментов. Выбор определяется тем, КТО вызывает API (человек, сервис, внешняя система) и КАКОЙ уровень доверия между сторонами.
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия из реальной жизни |
-|--------|---------|---------------------------|
-| **API Key** | Статическая строка, идентифицирующая приложение/проект | Номер читательского билета: идентифицирует, но не даёт особых прав |
-| **Bearer Token** | Динамический токен, дающий доступ предъявителю | Билет на концерт: кто держит -- тот проходит |
-| **HMAC Signature** | Подпись запроса общим секретом для подтверждения подлинности | Сургучная печать на письме: получатель знает форму печати отправителя |
-| **mTLS** | Mutual TLS -- обоюдная проверка сертификатов клиента и сервера | Два человека показывают паспорта друг другу на границе |
-| **Service Account** | Управляемая платформой идентичность для сервиса | Служебное удостоверение сотрудника: выдаётся организацией, а не человеком |
-| **Service Mesh** | Инфраструктурный слой для управления сетевым взаимодействием сервисов | Внутренняя почтовая служба компании: проверяет отправителя автоматически |
-| **Sidecar Proxy** | Прокси-контейнер рядом с сервисом, обрабатывающий сетевой трафик | Личный секретарь: фильтрует звонки и проверяет визитки за вас |
-| **Zero Trust** | Архитектурный подход: никакого неявного доверия, проверка каждого запроса | Аэропорт: проверка на каждом этапе -- регистрация, досмотр, гейт, паспортный контроль |
-| **Token Propagation** | Передача токена пользователя через цепочку микросервисов | Передача эстафетной палочки: каждый бегун несёт тот же предмет |
-| **Token Exchange** | Обмен одного токена на другой с другим audience/scope (RFC 8693) | Обмен валюты: доллары превращаются в евро, но покупательная способность сохраняется |
-| **Audience (aud)** | Claim в JWT, указывающий для какого сервиса предназначен токен | Адрес на конверте: письмо для конкретного получателя |
-| **DPoP** | Demonstration of Proof-of-Possession -- привязка токена к ключу клиента (RFC 9449) | Именной билет с фотографией: работает только для владельца |
-| **App Attestation** | Аппаратное подтверждение, что запрос исходит от легитимного приложения на неповреждённом устройстве | Заводская пломба на приборе: доказывает, что никто не вскрывал корпус |
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужна | Ссылка |
-|------|-------------|--------|
-| AuthN vs AuthZ | Базовое понимание аутентификации и авторизации, роли, scopes | [[authentication-authorization]] |
-| Sessions, JWT, токены | Механика JWT (header, payload, signature), refresh tokens, opaque tokens | [[auth-sessions-jwt-tokens]] |
-| TLS/HTTPS | Транспортная безопасность, сертификаты, PKI | [[security-https-tls]] |
-
----
-
-## Историческая справка
-
-История API-аутентификации -- это история усложнения угроз. Каждый новый паттерн появлялся как ответ на ограничения предыдущего, когда масштаб и критичность API-взаимодействий перерастали возможности существующих механизмов.
-
-**1996 -- HTTP Basic Auth для API.** Первые веб-API использовали тот же механизм, что и браузеры: `Authorization: Basic base64(user:pass)`. Пароль в каждом запросе. Без HTTPS -- катастрофа. С HTTPS -- терпимо, но хранение пароля на стороне клиента и отсутствие возможности ограничить права делали подход хрупким.
-
-**2006 -- API Keys (Amazon S3).** Amazon запустил S3 -- первый массовый облачный API. Для идентификации клиентов использовались API keys: статические строки, привязанные к аккаунту. Это был переломный момент: API key -- не пароль пользователя, а идентификатор приложения. Его можно отозвать, не меняя пароль. Но API key не имел expiration и scope -- утечка ключа означала полный доступ.
-
-**2005-2013 -- AWS Signature v2 → v4.** Amazon понял, что bearer-подход (отправка секрета в каждом запросе) ненадёжен. Вместо этого: каждый запрос подписывается производным ключом. Signature v4 (2013) -- четыре раунда HMAC, привязка к дате/региону/сервису. Стандарт, используемый по сей день.
-
-**2012 -- OAuth 2.0 Bearer tokens для API.** RFC 6749 стандартизировал bearer tokens: динамические, scoped, с expiration. Идеально для третьесторонних интеграций. Но bearer token -- "токен на предъявителя": кто украл -- тот и использует.
-
-**2017 -- Istio 0.1 (service mesh с mTLS).** Google, IBM и Lyft выпустили Istio -- service mesh, автоматизирующий mTLS между сервисами в Kubernetes. Аутентификация стала задачей инфраструктуры, а не приложения.
-
-**2020 -- NIST SP 800-207 Zero Trust Architecture.** Формализация принципа "never trust, always verify". Не технология, а архитектурная парадигма: каждый запрос проверяется независимо от сетевого расположения.
-
-**2024 -- DPoP (RFC 9449).** Proof-of-Possession для bearer tokens: токен привязан к криптографическому ключу клиента. Украденный токен бесполезен без ключа.
-
-```
-Эволюция API-аутентификации:
-
-1996    2006     2013      2012     2017     2020     2024
- │       │        │         │        │        │        │
- ▼       ▼        ▼         ▼        ▼        ▼        ▼
-Basic   API     AWS Sig   OAuth   Service   Zero    DPoP
-Auth    Keys    v4        2.0     Mesh      Trust   (PoP)
- │       │        │         │     (mTLS)    (NIST)    │
- │       │        │         │        │        │        │
- ▼       ▼        ▼         ▼        ▼        ▼        ▼
-Пароль  Статич.  Подпись   Динамич. Инфра-   Архи-   Привязка
-в каждом ключ    запроса   токен    структ.  тектура токена
-запросе  без     без       со       авто-    без     к ключу
-         scope   передачи  scoped   mTLS     implicit клиента
-                 секрета   + exp             trust
-
-Тренд: от "доверяй по умолчанию" → к "проверяй всегда"
+keys = Keys()
+kid, secret = keys.issue("report-worker", {"reports"}, {"read"}, expires=10)
+assert keys.use(kid, secret, 1, "reports", "read") == "report-worker"
+assert keys.use(kid, secret, 1, "payments", "delete") is None
+keys.revoke(kid)
+assert keys.use(kid, secret, 2, "reports", "read") is None
 ```
 
-Мы разобрали, КАК эволюционировали подходы. Теперь разберём каждый паттерн детально, начиная с простейшего.
+Run with `300-systems/security/examples` on `PYTHONPATH`. The refusal cases demonstrate why identity and scope are both needed. A real API also needs resource/tenant checks; a `reports:read` action does not mean every report in every account is readable.
 
----
+Use the provider's defined credential header or authorization scheme and avoid ordinary bearer secrets in URLs, where routing infrastructure, logs, history, and analytics can expose them. A signed pre-authorized URL is a distinct scoped protocol, not evidence that putting an arbitrary API secret into a query is safe. Redact credentials from traces and errors and bound body/header sizes before expensive processing.
 
-## API Keys: простейший метод
+### Rotation needs an overlap policy and evidence
 
-### Механизм работы
+A controlled overlap can issue a new credential, deploy consumers, confirm use through nonsecret key identifiers, then retire the old credential. That supports continuity when consumers update successfully. It does not mathematically guarantee zero downtime or justify keeping a compromised old key active indefinitely.
 
-API key -- это статическая строка (обычно 32-64 символа), которую клиент отправляет с каждым запросом. Сервер сверяет ключ с хранилищем и определяет, какому приложению/проекту принадлежит запрос. Есть два способа передачи: заголовок `X-API-Key: <key>` (предпочтительно) или query-параметр `?api_key=<key>` (опасно -- попадает в логи, Referer, историю браузера).
+Define the maximum overlap, emergency revocation, fallback, and stale-consumer handling. Track which consumer is still using the retiring key without recording the secret. In a leak, containment may take priority over uninterrupted access. Cached key records and authorization decisions also need a freshness contract so retiring the authority record has the intended effect at recipients.
 
-API key -- это не токен аутентификации в строгом смысле. Это идентификатор проекта, аналог номера читательского билета в библиотеке. Библиотекарь знает, что билет 4217 принадлежит отделу физики, но не знает, КТО конкретно пришёл с этим билетом. API key идентифицирует приложение, но не пользователя.
+The model tests both credentials during an overlap and then proves the retired credential is refused while the new one remains valid. A future production integration must additionally test distribution, cache invalidation, persistence, and partial deployment; those are not properties supplied by a dictionary or a token's name.
 
-**Аналогия: ключ-карта от парковки.** У каждого арендатора офисного здания есть ключ-карта от парковки. Карта открывает шлагбаум, но охранник не знает, кто именно сидит за рулём. Если карту потеряли -- любой может въехать. Если карту нужно заблокировать -- охранник вычёркивает номер из списка. Карта не ограничивает, на какие этажи парковки можно заезжать (нет scope).
+## Bearer access and delegated service authority
 
-### Когда API keys достаточны
+A bearer credential can be used by a holder under the receiving service's rules. It need not be short-lived, JWT-encoded, or human-associated merely because it is sent with `Authorization: Bearer`. OAuth adds a defined grant and token protocol, while the resource server validates recipient, scope, lifetime, and any current authority requirements.
 
-API keys оправданы в трёх сценариях. Первый: публичные API с rate limiting, где данные не чувствительны. Google Maps API, погодные API, геокодирование -- ключ нужен для учёта потребления и защиты от злоупотреблений, не для защиты данных. Второй: внутренние инструменты с низкими требованиями к безопасности, где сложность OAuth неоправданна. Третий: когда "пользователь" -- это проект или приложение, а не человек, и пользовательский контекст не нужен.
+Local JWT verification can avoid a per-token authority lookup, but it must validate the configured algorithm/key, issuer, audience, time/profile claims, and token purpose. Reading a decoded audience string alone is not signature validation. [Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md) provides actual JOSE negative cases; the old example that accepted a `DecodedJWT` and compared two fields did not establish that trust boundary.
 
-### Свойства безопасности
+An opaque credential can be resolved directly or through introspection under the authority's contract. JWTs can also be introspected or checked against current session/grant state. Caching changes freshness in either case, so “opaque means immediate revocation” and “JWT means impossible revocation” are not complete deployment descriptions.
 
-API key не имеет встроенного механизма expiration -- ключ действует, пока его не отзовут вручную. У ключа нет scope -- он даёт доступ ко всему, что определено сервером для данного проекта (если сервер не реализует custom scope logic). API key -- это shared secret: если он утёк, злоумышленник получает полный доступ до момента ротации. И главное: API key передаётся в каждом запросе -- это значит, что компрометация одного запроса (перехват, логирование) раскрывает ключ навсегда.
+For a workload's own authority, client credentials can use a supported confidential-client authentication method. A workload acting for a user may instead need a delegated token or [RFC 8693 token exchange](https://www.rfc-editor.org/rfc/rfc8693.html) with an explicitly narrowed audience/scope policy. Preserve both actor and subject meaning for audit. Token exchange is not an automatic permission to impersonate any user or call any downstream service.
 
-### Стратегия ротации: dual-key
+Audience restriction helps prevent a credential intended for one resource from being accepted at another. It is one part of the trust boundary, alongside issuer/key/profile validation and operation authorization. The service must not obtain its expected audience from the untrusted token itself.
 
-Ротация API key без даунтайма -- задача нетривиальная. Если у приложения один ключ, момент замены -- окно, в которое либо старый ключ уже не работает, либо новый ещё не развёрнут. Решение: dual-key (два активных ключа одновременно).
+## Signed requests protect selected components
 
-Алгоритм: приложение хранит два ключа -- primary и secondary. Оба валидны на сервере одновременно. При ротации: (1) создать новый ключ → (2) переключить приложение на новый ключ → (3) убедиться, что трафик идёт по новому ключу → (4) удалить старый ключ. В любой момент времени хотя бы один ключ валиден. Даунтайм -- ноль.
+A MAC or signature can prove key possession without sending the signing secret in each request. The receiver still needs to know which key and principal it trusts, exactly which bytes/components were covered, how freshness/replay works, and what operation the signer may request. A signature is not encryption and does not automatically cover every HTTP field.
 
-> **Ключевая идея:** Dual-key -- это паттерн, применимый не только к API keys. Та же логика используется для ротации TLS-сертификатов, database credentials, signing keys. Принцип: новое валидно ДО того, как старое становится невалидным.
+For webhooks, follow the sender's actual protocol. The receiver may have provisioned a bearer credential, a shared MAC key, or an asymmetric verification key; bearer authentication is not inherently impossible merely because the sender initiates delivery. Different providers sign different material. Do not give Stripe, GitHub, and a custom scheme one invented universal signature format.
 
-### Мониторинг и anomaly detection
+[Stripe's signature guide](https://docs.stripe.com/webhooks/signature) requires its defined header and raw request payload behavior. Decoding and reserializing JSON can change bytes while preserving the parsed meaning, invalidating a correct signature. The receiver should bound the raw body, verify under the appropriate endpoint secret/key set, and only then interpret and authorize the event as required.
 
-API key без мониторинга -- это ключ от квартиры, оставленный под ковриком. Даже если ключ не украден, вы не узнаете об этом без наблюдения. Минимальный набор сигналов для мониторинга: необычный географический источник (ключ всегда использовался из eu-west-1, а сейчас пришёл запрос из ap-southeast-1), аномальный объём запросов (обычно 100 req/min, внезапно 10,000 req/min), доступ к неожиданным endpoints (ключ использовался для `/api/maps`, а сейчас вызывает `/api/billing`).
+### Freshness is not complete replay prevention
 
-Rate limiting per key -- первая линия обороны. Если ключ скомпрометирован и используется для DDoS, rate limiter ограничивает ущерб. Но rate limiting не заменяет ротацию: скомпрометированный ключ нужно отозвать, а не просто замедлить.
+A signed timestamp can reject messages outside an allowed past/future window. If only old timestamps are rejected, far-future timestamps may remain acceptable. Parsing failures, units, overflow/nonfinite values, and clock assumptions also need defined handling. Use a constant-time comparison primitive for secret-dependent tag comparison instead of ordinary early-exit comparison.
 
-### Когда API key НЕ достаточен
+An attacker can replay the same captured message inside an allowed time window unless another mechanism prevents duplicate consumption. A unique nonce or stable delivery identifier can support replay checks, but its scope, retention, concurrency, and retry meaning must be defined. A process-local set does not prevent another replica from accepting the same proof.
 
-Если нужны пользовательские permissions (не app-level, а user-level) -- API key не работает. Если нужен token expiration -- API key не имеет встроенного механизма. Если нужен scope-based access control -- API key не поддерживает scopes. Если нужна привязка к конкретному пользователю для audit trail -- API key идентифицирует приложение, а не человека. Во всех этих случаях правильный выбор -- OAuth 2.0 (→ [[auth-oauth2-oidc]]).
-
----
-
-## Bearer Tokens: OAuth 2.0 для API
-
-От статических ключей перейдём к динамическим токенам. Bearer token -- следующая ступень: он скоупирован, ограничен по времени и привязан к конкретному контексту (пользователь + приложение + права).
-
-### Механизм
-
-Клиент отправляет токен в заголовке `Authorization: Bearer <token>`. Сервер валидирует: подпись (если JWT), expiration, audience, scope. Если всё корректно -- запрос авторизован. Bearer означает "на предъявителя": кто владеет токеном -- тот имеет доступ. Никаких дополнительных проверок личности предъявителя (в отличие от DPoP, который мы разберём позже).
-
-### JWT как Bearer Token
-
-Наиболее распространённый формат bearer token -- JWT. Сервер валидирует JWT локально: проверяет подпись публичным ключом, читает claims (exp, aud, scope), принимает решение. Не нужно обращаться к auth-серверу -- это ключевое преимущество для микросервисов, где каждый лишний сетевой вызов -- латентность. Но у JWT есть фундаментальный trade-off: выданный токен нельзя отозвать до истечения (подробности -- в [[auth-sessions-jwt-tokens]]).
-
-### Opaque Bearer Token
-
-Альтернатива: opaque token -- случайная строка без встроенных данных. Сервер обязан вызвать introspection endpoint auth-сервера (`POST /introspect`) для валидации. Плюс: можно мгновенно отозвать (удалить из хранилища). Минус: каждый запрос -- сетевой вызов к auth-серверу, что создаёт latency и single point of failure.
-
-### DPoP: Proof-of-Possession (RFC 9449)
-
-Классический bearer token -- "токен на предъявителя": кто украл токен, тот и пользуется. DPoP (Demonstration of Proof-of-Possession) решает эту проблему, привязывая токен к криптографическому ключу клиента. При запросе токена клиент генерирует ключевую пару (в идеале -- в аппаратном модуле: Secure Enclave на iOS, StrongBox на Android). Auth-сервер выдаёт токен, привязанный к публичному ключу клиента (thumbprint ключа включён в token binding). При каждом API-запросе клиент подписывает proof (DPoP proof JWT) своим приватным ключом и отправляет вместе с access token.
-
-Сервер проверяет: (1) access token валиден, (2) DPoP proof подписан ключом, к которому привязан токен. Если злоумышленник перехватил access token, но не имеет приватного ключа клиента -- токен бесполезен. Это как именной билет с фотографией: недостаточно просто иметь билет -- нужно соответствовать фотографии.
-
-DPoP стандартизирован в RFC 9449 (сентябрь 2023) и рекомендован FAPI 2.0 для финансовых API. OAuth 2.1 включает DPoP как рекомендованный механизм для повышения безопасности bearer tokens.
-
-### Отличие Bearer Token от API Key
-
-| Свойство | API Key | Bearer Token |
-|----------|---------|-------------|
-| Тип | Статический | Динамический |
-| Уровень | Приложение | Пользователь + приложение |
-| Expiration | Нет (ручная ротация) | Встроенный (exp claim) |
-| Scope | Нет (all-or-nothing) | Да (read, write, admin) |
-| Выдача | Вручную через консоль | Программно через OAuth flow |
-| Стандарт | Нет единого стандарта | OAuth 2.0 (RFC 6749) |
-| Proof-of-Possession | Нет | Возможно (DPoP, RFC 9449) |
-
----
-
-## HMAC Signatures: верификация webhooks
-
-### Проблема
-
-Webhooks -- это server-to-server callbacks: когда событие происходит в системе A, она отправляет HTTP POST в систему B. Но как система B узнает, что запрос пришёл от легитимной системы A, а не от злоумышленника? Bearer tokens здесь не работают -- получатель не инициирует запрос и не может предоставить токен отправителю.
-
-**Аналогия: сургучная печать.** В средневековой дипломатии отправитель запечатывал письмо сургучной печатью с уникальным оттиском перстня. Получатель знал форму печати отправителя. Если печать совпадала -- письмо подлинное. Если нет -- подделка. HMAC работает по тому же принципу: общий секрет (форма печати) известен обеим сторонам, но не передаётся по сети.
-
-### Механизм HMAC
-
-Отправитель и получатель предварительно обмениваются секретом (signing secret). При отправке webhook отправитель вычисляет `HMAC-SHA256(secret, request_body)` и включает результат в заголовок. Получатель вычисляет тот же HMAC с тем же секретом и телом запроса. Если подписи совпадают -- запрос подлинный: только обладатель секрета мог создать такую подпись.
-
-Критический нюанс: сравнение подписей должно быть constant-time (одинаковое время выполнения независимо от того, совпадают строки или нет). Обычное `==` сравнение прерывается при первом несовпадающем символе, что позволяет timing attack -- злоумышленник побайтово подбирает подпись, замеряя время ответа.
-
-Следующий пример демонстрирует серверную верификацию webhook с использованием HMAC и защитой от timing attack.
-
-```kotlin
-// Верификация webhook: HMAC + защита от replay
-fun verifyWebhook(
-    payload: ByteArray,
-    signature: String,   // Из заголовка X-Signature
-    timestamp: String,   // Из заголовка X-Timestamp
-    secret: ByteArray
-): Boolean {
-    // Защита от replay: отклоняем старые запросы
-    val age = System.currentTimeMillis() / 1000 - timestamp.toLong()
-    if (age > 300) return false  // Старше 5 минут
-
-    // HMAC включает timestamp для уникальности
-    val message = "$timestamp.${String(payload)}"
-    val expected = hmacSha256(secret, message.toByteArray())
-
-    // Constant-time сравнение: защита от timing attack
-    return MessageDigest.isEqual(expected, signature.decodeHex())
-}
+```mermaid
+flowchart LR
+    R[Bounded raw request] --> S[Verify covered bytes and trusted key]
+    S --> F[Check time and replay or delivery identity]
+    F --> A[Authorize event and operation]
+    A --> T[Persist receipt and effect under a defined transaction]
+    T --> O[Acknowledge durable outcome]
 ```
 
-Этот код иллюстрирует три уровня защиты: (1) HMAC подтверждает подлинность отправителя, (2) timestamp предотвращает replay-атаки -- злоумышленник не может переиграть перехваченный запрос через час, (3) constant-time сравнение закрывает timing side-channel. Именно этот трёхслойный паттерн используют Stripe, GitHub, Shopify и другие крупные платформы.
+A valid signature does not persist an effect or a durable receipt. Recording “seen” before a handler that then fails can suppress useful retries; recording after an effect without atomicity can duplicate it after acknowledgement loss. The durable webhook inbox and receipt/effect cases in [Event Driven Architecture](../architecture/event-driven-architecture.md) are the next layer. Authentication and delivery idempotency solve different problems.
 
-### Паттерн Stripe
+### A custom fixture makes the covered data explicit
 
-Stripe включает в заголовок `Stripe-Signature` и timestamp, и подпись: `t=1614556828,v1=HMAC-SHA256(timestamp.payload, signing_secret)`. Timestamp -- защита от replay. Получатель проверяет: (1) timestamp не старше 5 минут, (2) подпись совпадает. Если сменить signing secret -- все старые подписи мгновенно становятся невалидными.
+The [signed-request exercise](examples/service_credentials_lab.py) defines an educational canonical message covering a version, method, raw target including query, normalized host, timestamp, nonce, and SHA-256 body digest. It rejects invalid component syntax and compares the HMAC tag under the chosen sender key. It is not wire-compatible with Stripe, AWS SigV4, or HTTP Message Signatures.
 
-### AWS Signature v4: золотой стандарт
+```python
+from dataclasses import replace
+from service_credentials_lab import Request, Verify, sign
 
-AWS пошёл дальше простого HMAC body. Signature v4 подписывает не только тело, но и метод, URL, query-параметры, выбранные заголовки. Это означает: подпись привязана к конкретному запросу. Перехваченную подпись нельзя использовать для другого URL или с другими параметрами.
-
-```
-Цепочка подписи AWS Signature v4:
-
-┌──────────────┐
-│ Secret Key   │ "AWS4" + SecretAccessKey
-└──────┬───────┘
-       ▼
-  HMAC(secret, date)          ← Привязка к дате
-       ▼
-  HMAC(dateKey, region)       ← Привязка к региону
-       ▼
-  HMAC(regionKey, service)    ← Привязка к сервису
-       ▼
-  HMAC(serviceKey, "aws4_request")  ← Контекст
-       ▼
-  signingKey
-       ▼
-  HMAC(signingKey, stringToSign)    ← Финальная подпись
-       │
-       │  stringToSign включает:
-       │  - Алгоритм (AWS4-HMAC-SHA256)
-       │  - Timestamp (ISO 8601)
-       │  - Credential scope (date/region/service)
-       │  - Hash канонического запроса:
-       │      METHOD + URI + Query + Headers + PayloadHash
-       │
-       ▼
-  Authorization: AWS4-HMAC-SHA256
-    Credential=AKID/date/region/service/aws4_request,
-    SignedHeaders=host;x-amz-date,
-    Signature=<hex-signature>
+secret = b"fixture-key-not-for-deployment"
+request = Request("POST", "/events?mode=1", "api.example", 100,
+                  "nonce-1234", b'{"event":"created"}')
+receiver = Verify({"sender-A": secret})
+tag = sign(request, secret)
+assert not receiver.accept("sender-A", replace(request, body=b'{}'), tag, 100)
+assert receiver.accept("sender-A", request, tag, 100)
+assert not receiver.accept("sender-A", request, tag, 101)
 ```
 
-Почему не просто bearer tokens? Подпись доказывает владение секретом без его передачи. Каждый запрос подписан независимо -- нет "сессии". Signing keys действительны 7 дней (привязка к дате). Подпись покрывает конкретный URL, заголовки и тело -- перехваченный запрос нельзя переиграть для другого endpoint.
+The [eighteen credential/signature tests](examples/test_service_credentials_lab.py) cover valid scope, expiry, unknown/incorrect secrets, revocation, digest storage, overlap rotation, invalid time, raw binary payloads, changed signed components, both clock directions, malformed tags/components, duplicate nonces, independent-worker replay gaps, and a new nonce carrying the same business-event bytes. The last case is accepted under this transport policy, showing why nonce protection does not automatically deduplicate the business event.
 
----
+For a real signed-request design, prefer the established protocol and SDK of the communicating parties. [HTTP Message Signatures, RFC 9421](https://www.rfc-editor.org/rfc/rfc9421.html), defines structured component coverage and verification rules. Its signature-input and component-selection semantics differ from this teaching format. Canonicalization choices around paths, percent encoding, query parameters, headers, proxies, and payload handling are protocol decisions that need interoperability tests.
 
-## mTLS: Mutual TLS
+### AWS SigV4 is a specific canonicalization and key protocol
 
-### Концепция
+For the HMAC-based [AWS SigV4 signing process](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html), the signer derives a scoped signing key and signs a string incorporating the canonical request and credential scope. Method, target, selected headers, payload treatment, timestamp, and temporary-credential information must follow the service's rules. Unsigned or streaming payload modes and the distinct SigV4a design require their actual documented behavior.
 
-Обычный TLS -- односторонний: клиент проверяет сертификат сервера ("я точно общаюсь с google.com, а не с фишинговым сайтом"). Сервер не проверяет клиента -- любой может подключиться. mTLS (mutual TLS) -- двусторонний: и клиент, и сервер предъявляют сертификаты друг другу. Оба подтверждают свою идентичность до начала обмена данными.
+A seven-day limit associated with some presigned URL cases is not a generic lifetime for every SigV4 signing key or signature. Use the service's documented validity, temporary-credential lifetime, and SDK behavior. The fixture here deliberately does not claim AWS compatibility, make an AWS call, or prove that its own newline format implements SigV4.
 
-**Аналогия: пограничный переход между двумя странами.** На границе между Швейцарией и Австрией оба путешественника показывают паспорта пограничникам обеих сторон. Не только вы подтверждаете, что вы -- это вы. Страна, в которую вы въезжаете, тоже подтверждает, что она -- легитимная страна, а не декорация мошенников. В mTLS обе стороны "показывают паспорта" -- сертификаты, подписанные доверенным Certificate Authority.
+## Mutual TLS authenticates a transport peer
 
-### PKI-инфраструктура
+With mTLS, the parties establish key possession and certificate validity under their configured trust and endpoint rules. The server requests and validates a client certificate, while the client validates the server. Merely checking that “a certificate is signed by our CA” is not the entire configuration: validity, constraints/usages, endpoint names where applicable, and workload identity mapping matter.
 
-В основе mTLS лежит PKI (Public Key Infrastructure). Certificate Authority (CA) -- корневой центр доверия, аналог государства, выдающего паспорта. Каждый сервис получает сертификат, подписанный CA. Процесс handshake при mTLS:
+A certificate can carry a workload identifier such as an accepted URI SAN. The application or its trusted proxy maps that identity to permitted actions. Any certificate under a broad trusted CA should not automatically become a billing administrator. Caller-supplied headers must not override the identity derived from the verified transport.
 
-```
-mTLS Handshake:
-
-  Service A (клиент)                Service B (сервер)
-       │                                  │
-       │  1. ClientHello                   │
-       │─────────────────────────────────▶│
-       │                                  │
-       │  2. ServerHello + сертификат B   │
-       │     + запрос сертификата клиента │
-       │◀─────────────────────────────────│
-       │                                  │
-       │  3. Проверить серт. B            │
-       │     (подписан нашим CA?)         │
-       │     ✓ Да → доверяем              │
-       │                                  │
-       │  4. Сертификат A                  │
-       │─────────────────────────────────▶│
-       │                                  │
-       │     5. Проверить серт. A          │
-       │        (подписан нашим CA?)       │
-       │        ✓ Да → доверяем            │
-       │                                  │
-       │  6. Обе стороны верифицированы   │
-       │     → TLS-канал установлен       │
-       │◀════════════════════════════════▶│
-       │     Зашифрованное соединение     │
+```mermaid
+flowchart LR
+    C[Client validates server trust and endpoint name] --> T[Mutually authenticated TLS channel]
+    S[Server validates client certificate and key proof] --> T
+    T --> I[Map verified certificate identity]
+    I --> P[Authorize action and resource]
+    P -->|Permit| O[Perform protected operation]
+    P -->|Deny| D[Refuse even though TLS succeeded]
 ```
 
-Service A предъявляет сертификат -- Service B проверяет его против CA. Service B предъявляет сертификат -- Service A проверяет. Обе стороны подтверждены -- устанавливается зашифрованный канал. Идентичность встроена в транспортный уровень: приложению не нужно обрабатывать токены или ключи.
+The [mTLS contract](examples/mtls_workload_contract.py) generates disposable CAs and server/client certificates with OpenSSL, starts owned loopback HTTPS servers, and keeps trust and endpoint-name verification enabled. One accepted URI principal can read a route; another valid certificate under the same CA cannot. A spoofed workload header does not change that decision.
 
-### Жизненный цикл сертификатов
-
-Главная операционная сложность mTLS -- управление сертификатами. Жизненный цикл сертификата состоит из пяти фаз, каждая из которых может стать источником проблем.
-
-**Создание:** сервис генерирует ключевую пару и Certificate Signing Request (CSR). CSR отправляется в CA (внутренний или внешний). CA подписывает CSR и возвращает сертификат. Важно: приватный ключ никогда не покидает сервис -- CA подписывает только публичную часть.
-
-**Распространение:** сертификат и приватный ключ должны быть доступны сервису при запуске. Варианты: Kubernetes Secrets (просто, но secrets хранятся в etcd в base64, не зашифрованы по умолчанию), HashiCorp Vault (безопасно, но дополнительная зависимость), AWS ACM / GCP Certificate Manager (для облачных load balancer).
-
-**Использование:** сервис загружает сертификат при старте и использует для TLS handshake. Hot reload (перезагрузка сертификата без перезапуска сервиса) -- желательная, но не всегда реализованная функция.
-
-**Ротация:** самая критичная фаза. Сертификаты имеют срок действия (обычно 90 дней для Let's Encrypt, 1 год для внутренних CA). Забытая ротация = истёкший сертификат = каскадный отказ сервисов в 3 часа ночи. Автоматизация обязательна.
-
-**Отзыв:** если приватный ключ скомпрометирован, сертификат нужно отозвать до истечения. Механизмы: CRL (Certificate Revocation List) -- список отозванных сертификатов, скачиваемый периодически; OCSP (Online Certificate Status Protocol) -- проверка статуса в реальном времени. На практике оба механизма ненадёжны: CRL обновляется с задержкой, OCSP -- дополнительная точка отказа.
-
-В Kubernetes эту проблему решает cert-manager: автоматическая выдача и ротация сертификатов через Let's Encrypt или внутренний CA. Istio service mesh идёт дальше -- генерирует short-lived сертификаты (24 часа) для каждого pod автоматически. Короткий срок жизни сертификата снимает проблему отзыва: даже если ключ скомпрометирован, сертификат истечёт через сутки. Приложение вообще не знает про сертификаты -- sidecar proxy (Envoy) обрабатывает mTLS прозрачно.
-
-### Когда использовать mTLS
-
-mTLS оправдан в четырёх сценариях: service-to-service коммуникация внутри доверенной инфраструктуры, Zero Trust сети (каждый вызов аутентифицирован на транспортном уровне), финансовые API с высокими требованиями compliance (FAPI), и IoT-устройства с аппаратными сертификатами (TPM). Для публичных API mTLS не подходит: клиенты (мобильные приложения, браузеры) не могут управлять сертификатами.
-
----
-
-## Service-to-Service Auth Patterns
-
-Мы разобрали отдельные механизмы. Теперь посмотрим, как они комбинируются в конкретных архитектурных паттернах для межсервисной аутентификации.
-
-### Client Credentials (OAuth 2.0)
-
-Сервис аутентифицируется в auth-сервере с помощью `client_id` + `client_secret`, получает access token (обычно JWT). Использует токен для вызовов других сервисов. Это OAuth 2.0 Client Credentials Grant (→ [[auth-oauth2-oidc]]). Подходит, когда сервису нужна идентичность (для permissions и audit trail), но нет пользовательского контекста.
-
-### Service Mesh (Istio/Linkerd)
-
-Sidecar proxy (Envoy в Istio, linkerd-proxy в Linkerd) перехватывает весь сетевой трафик сервиса. Proxy автоматически устанавливает mTLS с proxy другого сервиса. Приложение отправляет обычный HTTP-запрос на `http://service-b:8080` -- sidecar прозрачно оборачивает его в mTLS. Код приложения не содержит ни одной строки, связанной с аутентификацией.
-
-### Service Accounts
-
-Платформенные идентичности: GCP Service Accounts, AWS IAM Roles for Services, Kubernetes ServiceAccounts. Платформа управляет credentials -- никаких статических секретов в конфигурации. GCP Workload Identity автоматически ассоциирует Kubernetes ServiceAccount с GCP Service Account. AWS IRSA (IAM Roles for Service Accounts) делает то же для EKS. Результат: pod получает temporary credentials без static secrets.
-
-### Матрица решений
-
-| Паттерн | Сложность | Безопасность | Когда использовать |
-|---------|-----------|-------------|-------------------|
-| Client Credentials | Низкая | Средняя | Стандартный service-to-service с OAuth |
-| mTLS (ручной) | Высокая | Очень высокая | Regulated industries, без service mesh |
-| Service Mesh | Средняя (ops) | Высокая | Kubernetes environments |
-| Service Accounts | Низкая | Высокая | Cloud-native платформы (GCP, AWS, Azure) |
-
----
-
-## Auth в микросервисах
-
-### Token Propagation
-
-Пользователь логинится, получает JWT. Frontend отправляет JWT в API Gateway. Gateway валидирует токен и передаёт его downstream-сервисам. Каждый сервис либо доверяет валидации gateway (проще, но gateway = single point of trust), либо валидирует JWT самостоятельно (безопаснее, но каждому сервису нужен публичный ключ auth-сервера).
-
-Два подхода к propagation: **pass-through** -- тот же токен передаётся по цепочке без изменений; **token exchange** (RFC 8693) -- сервис обменивает полученный токен на новый с другим audience и/или scope. Exchange безопаснее: если Service A получил токен с `aud: service-a`, он обменивает его на токен с `aud: service-b` перед вызовом Service B. Service B принимает только токены со своим audience.
-
-### Audience Restriction
-
-Каждый сервис проверяет claim `aud` в JWT. Токен с `aud: payment-service` отклоняется `user-service`. Это предотвращает confused deputy attack: злоумышленник не может использовать токен, полученный от одного сервиса, для доступа к другому.
-
-Следующий пример показывает middleware проверки audience в Kotlin-сервисе.
-
-```kotlin
-// Middleware: проверка audience в JWT
-fun validateTokenForService(
-    token: DecodedJWT,
-    expectedAudience: String  // Идентификатор этого сервиса
-): Boolean {
-    val audiences = token.audience  // ["payment-service"]
-
-    // Токен ДОЛЖЕН быть адресован именно этому сервису
-    if (expectedAudience !in audiences) {
-        log.warn("Rejected: aud=${audiences}, expected=$expectedAudience")
-        return false  // Confused deputy prevention
-    }
-
-    // Дополнительно: проверить issuer
-    if (token.issuer != TRUSTED_ISSUER) return false
-
-    return true
-}
+```bash
+python3 300-systems/security/examples/mtls_workload_contract.py
 ```
 
-Без этой проверки возникает confused deputy: сервис A получает токен от пользователя, вызывает сервис B с тем же токеном. Сервис B видит валидный JWT и выполняет запрос, хотя токен предназначался для сервиса A. Audience restriction разрывает эту цепочку.
+Nine actual checks cover permitted workload access, forbidden operation, valid-but-unauthorized workload, spoofed identity header, missing and untrusted client certificates, untrusted server chain, wrong server endpoint name, and a new key/certificate carrying the same mapped workload identity. Python **3.14.4** uses OpenSSL **3.6.4** in the recorded run. The initial fixture lacked a leaf Authority Key Identifier and failed strict verification; the certificates were corrected with the appropriate SKI/AKI and usage/constraint extensions, rather than disabling verification.
 
-### API Gateway как точка терминации auth
+The URI format illustrates workload mapping; this is not a SPIFFE/SPIRE conformance test. It also does not exercise certificate expiry injection, online revocation, hot reload, a service mesh, or production PKI. Every server is stopped and temporary private files are removed after the run.
 
-Gateway обрабатывает всю аутентификацию: валидация токенов, rate limiting, проверка scopes. Backend-сервисы получают pre-validated запросы с контекстом пользователя в headers (`X-User-Id`, `X-User-Role`). Сервисы проще: нет JWT-библиотек, нет ключей, нет логики валидации.
+### Certificate lifecycle remains an operational contract
 
-| Подход | Плюсы | Минусы |
-|--------|-------|--------|
-| Centralized (gateway) | Простые backend-сервисы, единая точка настройки auth policy | Gateway = single point of failure, доверие внутренним заголовкам |
-| Distributed (каждый сервис) | Defense in depth, независимость сервисов | Дублирование логики, управление ключами |
-| Гибрид | Gateway валидирует + сервисы проверяют audience | Баланс безопасности и сложности |
+Define issuance identity proof, key generation and custody, certificate distribution, trust-bundle updates, overlap, and retirement. A private key generated on a workload can stay there during CSR signing, but other provisioning systems have different custody paths. Do not assume every CA workflow has the same key-export boundary.
 
----
+Short-lived certificates bound one exposure window under their verification rules; they do not eliminate active compromise or every need for revocation. Existing connections, session resumption, authorization caches, and missed rotations affect the practical boundary. A certificate expiring in a day is not a promise that an attacker loses every previously admitted capability at that instant.
 
-## Zero Trust Architecture
+Automate rotation and verify recovery, including trust-bundle changes and stale consumers. The fixture proves that another valid certificate for the same identity can be accepted; it does not demonstrate a running process hot-reloading credentials. Service identity should normally be mapped to the intended workload identifier, not accidentally tied forever to one key serial number.
 
-### "Never Trust, Always Verify"
+Public-facing clients can technically use certificates; mTLS is not categorically unavailable to browsers, native apps, or CLIs. Provisioning and user experience can make it unsuitable for a particular product. [OAuth mTLS, RFC 8705](https://www.rfc-editor.org/rfc/rfc8705.html), also distinguishes client authentication at the authorization server from certificate-bound access tokens at the resource server. Deploying ordinary mTLS on one hop does not automatically implement both.
 
-Традиционная модель -- castle-and-moat: внутренняя сеть = доверенная. VPN = ты внутри замка. Всё внутри -- безопасно. Эта модель рушится, когда злоумышленник проникает внутрь (фишинг, скомпрометированный ноутбук) -- он получает доступ ко всему.
+## Workload identity and service meshes
 
-**Аналогия: аэропорт.** В аэропорту вас проверяют на каждом этапе. Регистрация -- паспорт + билет. Досмотр -- личные вещи. Паспортный контроль -- виза. Гейт -- посадочный талон. Вы не "доверенный" после первой проверки -- каждый этап верифицирует заново. Даже если вы прошли досмотр, это не означает, что вас пропустят на гейт другого рейса. Zero Trust работает так же: каждый запрос проверяется независимо от того, откуда он пришёл.
+[SPIFFE concepts](https://spiffe.io/docs/latest/spiffe-about/spiffe-concepts/) distinguish workload identities, trust domains, and identity documents. SPIRE can support attestation and issuance under its configuration. An identity document still needs trusted issuance, audience/recipient rules where applicable, rotation, and operation authorization. Naming an identity `spiffe://...` does not itself establish that provenance.
 
-### Принципы NIST SP 800-207
+A [Kubernetes ServiceAccount](https://kubernetes.io/docs/concepts/security/service-accounts/) identifies a workload under cluster rules. Projected service-account tokens can have intended audiences and bounded lifetime; legacy credentials and external federation configurations have different behavior. A cloud role binding requires a deliberate trust relationship and least-privilege policy, not merely the existence of a ServiceAccount object.
 
-NIST формализовал Zero Trust в пять ключевых принципов. (1) Все источники данных и вычислительные сервисы -- ресурсы, требующие защиты. (2) Вся коммуникация защищена независимо от сетевого расположения -- "внутренний" не значит "безопасный". (3) Доступ к ресурсам предоставляется per-session -- нет постоянного доступа. (4) Доступ определяется динамической политикой: идентичность, состояние устройства, поведение, время. (5) Организация мониторит и измеряет security posture всех активов.
+A service mesh can automate transport protection and enforce infrastructure policies, but not every mesh uses the same sidecar-only architecture or covers every bypass path automatically. [Istio's security documentation](https://istio.io/latest/docs/concepts/security/) describes its identity, authentication, and authorization mechanisms. Verify the actual data plane, policy mode, ingress/egress paths, and enforcement points. Missing or permissive policy can leave an authenticated connection with excessive authority.
 
-На практике Zero Trust для API реализуется комбинацией: mTLS (transport-level identity) + JWT с audience restriction (application-level authorization) + device posture check (is the device managed? patched? encrypted?) + microsegmentation (service A может вызывать только service B и C, не D).
+A mesh can apply L7 policies when the relevant component sees the request. It is therefore too broad to say it can never restrict methods or paths. It still does not automatically understand every business rule, such as a tenant member's ownership of a particular invoice. Network policies, mesh authorization, and application/database checks protect different parts of the path and can be combined.
 
-### Device Posture Check
+## Gateway context and downstream credentials
 
-Zero Trust не ограничивается проверкой идентичности вызывающего. Он проверяет контекст запроса: устройство, с которого сделан запрос. Управляемое ли устройство (corporate-managed)? Установлены ли последние патчи безопасности? Включено ли шифрование диска? Не рутовано ли / не jailbroken? Ответы на эти вопросы влияют на решение о доступе.
+A gateway can validate an external token and pass trusted identity context inward only if the backend has a reliable way to authenticate that context and the hop that supplied it. Strip conflicting caller-supplied fields, restrict direct backend access as appropriate, and bind any signed internal assertion to its intended recipient, lifetime, and meaning. An internal `X-User-Role` header is not trustworthy merely because it has an internal-looking name.
 
-Инструменты: Google BeyondCorp Enterprise проверяет Chrome browser posture (extensions, версия, OS patches). CrowdStrike и Microsoft Defender for Endpoint предоставляют device health signals. Zscaler Private Access обеспечивает Zero Trust доступ с проверкой устройства. Результат: даже если credentials валидны, запрос с скомпрометированного устройства отклоняется.
+Alternatively, a backend can validate an appropriately addressed credential itself. Both designs need the final object/action check. A hybrid that only compares a decoded audience but does not establish the signature, issuer, time, and purpose has not recreated the original validation boundary.
 
-### Microsegmentation
+Keep actor and delegated user authority distinct. A gateway's workload identity is not automatically proof that every request it forwards is authorized for a user. A service's own client-credentials token can prove its service grant without granting the user's personal permissions. The downstream contract should state which identities and policies contribute to the decision.
 
-Вместо плоской сети, где каждый сервис может общаться с любым другим, -- гранулярные правила. Это принцип наименьших привилегий (least privilege), применённый к сетевому уровню. В Kubernetes: NetworkPolicies (L3/L4) ограничивают, какие pods могут общаться друг с другом на уровне IP и портов. Istio AuthorizationPolicies (L7) добавляют гранулярность: Service A может вызывать только `GET /api/users` у Service B, но не `DELETE /api/users`.
+The actual mTLS fixture's spoofed-header case is a small concrete example of preserving identity provenance. The full gateway/token-exchange/mesh deployment is not exercised by that one test; it requires controlled end-to-end tests of direct routes, forwarded context, user/object scope, and failure behavior.
 
-Если Service A скомпрометирован -- blast radius ограничен только разрешёнными вызовами. Без microsegmentation компрометация одного сервиса даёт доступ ко всей внутренней сети. С microsegmentation злоумышленник видит только те сервисы, с которыми скомпрометированный сервис имел право общаться.
+## Zero trust is an architecture, not a mandatory stack
 
----
+[NIST SP 800-207](https://csrc.nist.gov/pubs/sp/800/207/final) develops a resource-focused architecture that avoids granting implicit trust solely from network location or ownership. It considers identities, policy, communication protection, context, and posture. It does not mandate one universal bundle of mTLS, JWT, a named mesh, device agent, and a new handshake for every HTTP request.
 
-## App Attestation
+Choose explicit trust and least authority even in a small service. The useful design question is whether the operation has an adequate identity, policy, freshness, and enforcement boundary. A small team may use simpler implementations without declaring all private-network traffic trusted. Conversely, buying a “zero trust” product does not prove that a forgotten application route is protected.
 
-### Проблема мобильных API
+Device posture and segmentation are inputs and controls with limited scope. A network segment can restrict reachability while a permitted route remains overprivileged. A posture signal may be stale, unavailable, incomplete, or reflect only a platform-defined property. Log the policy decision and its evidence version so a later incident can distinguish current authority from cached assumptions.
 
-Мобильные API имеют уникальную проблему: как убедиться, что запрос пришёл от вашего легитимного приложения на неповреждённом устройстве, а не от бота, скрипта или модифицированного клиента? API key можно извлечь из APK за 5 минут. Bearer token можно украсть на рутованном устройстве. Нужен механизм, привязанный к аппаратному обеспечению.
+## Attestation adds a platform signal, not user intent
 
-### iOS: App Attest
+App/device attestation can provide evidence about a platform-specific key, application, device, or request. It does not establish every user's intent, prove all future runtime behavior, or replace token and resource authorization. A valid user credential from an unrecognized client and a valid attestation without a user grant are different situations that the product must handle intentionally.
 
-Apple App Attest использует Secure Enclave -- аппаратный модуль, изолированный от основной операционной системы. При первом запуске приложение генерирует ключевую пару в Secure Enclave. Apple подтверждает (attests), что ключ создан легитимным приложением на легитимном устройстве. Сервер верифицирует attestation через Apple's servers. При каждом критическом запросе приложение подписывает данные приватным ключом из Secure Enclave. Сервер проверяет подпись -- подтверждение, что запрос исходит от подлинного приложения.
+Apple's [App Attest validation guide](https://developer.apple.com/documentation/devicecheck/validating-apps-that-connect-to-your-server) describes a server challenge, attestation validation, stored key association, and later assertion checks. The verified key is used for later assertions; the protocol is not simply “call Apple's servers to authenticate every request.” Check the relevant certificate/nonce/application binding and assertion counter rules under the actual API. The current guide's machine-readable documentation was inspected because its HTML shell alone did not contain the guidance.
 
-### Android: Play Integrity
+For Android, [standard Play Integrity requests](https://developer.android.com/google/play/integrity/standard) use a `requestHash` binding and documented replay protections; classic requests use different nonce behavior. The [verdict documentation](https://developer.android.com/google/play/integrity/verdicts) defines app, licensing/account, device, and other configured signals. A licensing verdict is not a blanket claim that a Google account is in “good standing,” and one device label is not a general proof of every security property.
 
-Google Play Integrity API (замена deprecated SafetyNet) возвращает три вердикта: device integrity (устройство не рутовано, bootloader заблокирован), app integrity (приложение установлено из Play Store, не модифицировано), account integrity (аккаунт Google в хорошем состоянии). Сервер получает подписанный Google verdict и принимает решение о доверии.
+Bind platform evidence to the intended request/account transaction and verify it on the trusted backend under its supported flow. Do not trust client-decoded verdict JSON. Also define recovery and degraded behavior for unsupported devices, platform outages, quotas, and privacy/product constraints. An automatic maximum-security checklist can lock out legitimate users without proving the operation safer.
 
-### Интеграция с серверной частью
+No App Attest, Play Integrity, hardware keystore, or live device was exercised in the local contracts here. Their semantics are sourced separately from the executed credential, proof, and transport tests. Platform verification should be tested with actual supported devices and the intended backend before making device-level claims.
 
-App Attestation -- не замена user authentication, а дополнительный слой. Типичный flow для мобильного приложения: (1) пользователь аутентифицируется через OAuth 2.0 + PKCE, получает access token; (2) при критических операциях (платёж, смена пароля) приложение запрашивает attestation у платформы (App Attest на iOS, Play Integrity на Android); (3) сервер верифицирует и attestation, и access token; (4) если хотя бы одна проверка не прошла -- операция отклонена.
+## Observe identity without exposing credentials
 
-Следующий пример демонстрирует серверную проверку attestation-токена от Android Play Integrity API.
+Record bounded principal/key selectors, issuer/trust domain, intended recipient, action/resource scope, decision, policy version, and relevant error class. Keep raw API secrets, access/refresh tokens, private keys, and reusable request proofs out of ordinary logs. A trace should help distinguish failed identity, valid-but-forbidden access, replay, an expired credential, and an unavailable authority.
 
-```kotlin
-// Серверная верификация Play Integrity verdict
-suspend fun verifyPlayIntegrity(
-    integrityToken: String,
-    expectedNonce: String
-): IntegrityVerdict {
-    // Декодирование через Google API (не локально!)
-    val verdict = playIntegrityClient
-        .decodeIntegrityToken(integrityToken)
+Monitor rotation progress, stale consumers, unexpected operations, and aggregate workload cost. A per-key rate limit can constrain a leak's traffic without revoking the leaked authority. Follow the revocation and incident policy rather than merely slowing an attacker. [Architecture Rate Limiting](../architecture/architecture-rate-limiting.md) explains why a per-credential limit also needs an account/fleet scope when credentials can be created or rotated.
 
-    // Три уровня проверки
-    val deviceOk = verdict.deviceIntegrity
-        .contains("MEETS_DEVICE_INTEGRITY")  // Не рутован
-    val appOk = verdict.appIntegrity
-        .appRecognitionVerdict == "PLAY_RECOGNIZED"  // Из Play Store
-    val nonceOk = verdict.requestDetails
-        .nonce == expectedNonce  // Защита от replay
+Test the boundary at the real adapter. Unit tests of a signature function do not prove HTTP raw-body handling; a certificate handshake does not prove object authorization; and an accepted attestation does not prove user intent. Include invalid credentials, wrong recipients, changed signed bytes, clock/replay cases, identity-header spoofing, key retirement, and authority failures under a controlled environment.
 
-    return IntegrityVerdict(deviceOk, appOk, nonceOk)
-}
-```
+## Exercises and reading path
 
-Этот код проверяет три аспекта: целостность устройства (не рутовано, bootloader заблокирован), целостность приложения (установлено из Play Store, не модифицировано), и nonce (одноразовый токен, предотвращающий replay). Важно: декодирование integrity token происходит через Google API, а не локально -- это предотвращает подделку verdict на стороне клиента.
+1. Give a credential read access to reports and attempt a payment deletion. Separate possession validation from service/action and object checks in the result.
+2. Rotate a key while one consumer remains stale. Define observation, overlap deadline, retirement, and emergency compromise behavior instead of promising automatic zero downtime.
+3. Change JSON whitespace, a query value, a timestamp, and the host in a signed request. Predict which covered components make each signature fail under the fixture, then compare with the real provider's protocol.
+4. Deliver the same business event under two valid nonces. Explain why a signature/replay policy can accept both and where the durable event receipt belongs.
+5. Present a valid client certificate for the wrong workload, then add a forged identity header. Explain why TLS success and an HTTP header do not grant the requested operation.
+6. Terminate external authentication at a gateway and expose a direct backend route. Identify the bypass and specify how the backend authenticates both context provenance and resource authority.
+7. Compare standard and classic integrity requests and App Attest assertions. Identify each request-binding value and distinguish sourced platform behavior from your actual device-test evidence.
 
-### Ограничения
+The [credential/signature tests](examples/test_service_credentials_lab.py), [mTLS runner](examples/mtls_workload_contract.py), and [DPoP contract](examples/dpop_contract.mjs) are runnable companions. Their scopes are explicit: in-memory policy/replay models, a local proof profile, and owned loopback PKI/transport checks. For production interoperability use the sender's protocol and supported SDK, [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421.html), [RFC 8705](https://www.rfc-editor.org/rfc/rfc8705.html), and the actual platform/workload documentation at the relevant boundary.
 
-Attestation подтверждает легитимность устройства и приложения в момент проверки. Оно не защищает от runtime-атак (инъекция кода в работающий процесс через Frida hooks, Xposed framework). Оно не гарантирует, что данные не будут перехвачены на скомпрометированном устройстве после attestation. Attestation -- один слой в defense-in-depth, не единственная защита.
+Neil Madden's [*API Security in Action*](https://www.manning.com/books/api-security-in-action) supplies a longer treatment of credentials and API boundaries; pair its design reasoning with the current protocol and platform references above.
 
-Рекомендуемая комбинация для максимальной защиты мобильного API: OAuth 2.0 + PKCE (user auth) + App Attestation (app/device auth) + certificate pinning (transport security) + DPoP (token binding). Каждый слой защищает от конкретного вектора атаки, и компрометация одного слоя не означает полный доступ.
-
----
-
-## Decision Matrix: какой паттерн выбрать
-
-```
-Какой API auth для вашего сценария?
-
-Публичный API для разработчиков?
-├── Только rate limiting           → API Key
-└── Доступ к данным пользователя   → OAuth 2.0 + API Key (для идентификации app)
-
-Внутренний microservice-to-service?
-├── Kubernetes с mesh              → Service Mesh (автоматический mTLS)
-├── Cloud-native (GCP/AWS)         → Service Accounts + Client Credentials
-└── Regulated / финансы            → mTLS + Client Credentials + audit trail
-
-Мобильное приложение → Backend?
-├── Аутентификация пользователя    → OAuth 2.0 + PKCE
-├── Верификация приложения         → App Attestation + Bearer Token
-└── Максимальная защита            → OAuth 2.0 + PKCE + App Attestation + DPoP
-
-Webhook receiver?
-└── HMAC Signature Verification (Stripe/GitHub pattern)
-
-Третьесторонняя интеграция?
-├── Доступ от имени пользователя   → OAuth 2.0 Authorization Code
-└── Без пользовательского контекста→ OAuth 2.0 Client Credentials
-```
-
----
-
-## Распространённые заблуждения
-
-**"API keys -- это токены."** Нет. API key -- статический идентификатор приложения. Токен -- динамический, scoped, time-limited credential. API key не имеет expiration, не имеет scope, не привязан к пользователю. Путаница приводит к использованию API keys там, где нужен OAuth.
-
-**"HTTPS достаточно для безопасности API."** HTTPS защищает транспорт (данные в пути зашифрованы), но не решает вопрос авторизации. HTTPS не проверяет, имеет ли вызывающий право на этот endpoint. HTTPS не ограничивает scope. HTTPS -- необходимое, но не достаточное условие.
-
-**"Service mesh заменяет application-level auth."** Service mesh (Istio, Linkerd) обеспечивает transport-level security: mTLS, идентификация сервисов. Но mesh не знает бизнес-логику: "может ли Service A вызвать DELETE /users/42". Application-level authorization (RBAC, ABAC) по-прежнему необходим.
-
-**"Zero Trust означает отсутствие доверия."** Нет. Zero Trust означает отсутствие неявного (implicit) доверия. Доверие есть, но оно явное, проверяемое, ограниченное по времени. Каждый запрос верифицируется -- это не "нет доверия", а "доверяй, но проверяй на каждом шаге".
-
----
-
-## Подводные камни
-
-**API key в URL query params.** Ключ попадает в серверные access logs, в Referer header при переходе на другой сайт, в историю браузера, в кэш прокси-серверов. Всегда передавайте API key в заголовке `X-API-Key`.
-
-**Token propagation без audience validation.** Классический confused deputy: Service A передаёт токен Service B, Service B передаёт его Service C. Service C выполняет действие, думая, что запрос от пользователя напрямую. Audience restriction разрывает цепочку.
-
-**Истечение mTLS-сертификатов.** Самая коварная ошибка в production: сертификат истекает, TLS handshake начинает отклоняться, сервисы теряют связь. Ошибка каскадно распространяется. TLS error messages криптичны ("handshake failure" без указания причины). Автоматическая ротация (cert-manager, Istio) -- обязательна.
-
-**Service-to-service auth без audit trail.** Если сервисы аутентифицируют друг друга, но не логируют KTO вызвал ЧТО -- невозможно расследовать инциденты. Каждый межсервисный вызов должен логировать: source service identity, destination, action, timestamp.
-
----
-
-## Когда НЕ применяется
-
-**mTLS для публичных API.** Клиенты (мобильные приложения, браузеры, CLI-инструменты) не могут управлять сертификатами. PKI-инфраструктура для миллионов клиентов -- нереалистично. Для публичных API используйте OAuth 2.0 + bearer tokens.
-
-**API keys для пользовательского access control.** API key не имеет понятия "пользователь". Он идентифицирует приложение, а не человека. Если нужны пользовательские permissions -- OAuth 2.0 с scopes.
-
-**Zero Trust для маленькой команды с одним сервисом.** Полноценный Zero Trust (device posture, microsegmentation, continuous verification) -- значительные операционные затраты. Для монолита с одним сервисом за Nginx достаточно HTTPS + OAuth 2.0 + правильные CORS headers. Zero Trust оправдан при масштабе десятков сервисов и распределённой команды.
-
----
-
-## Связь с другими темами
-
-**[[authentication-authorization]]** -- обзорный хаб: AuthN vs AuthZ, OAuth flows, RBAC/ABAC. Текущий файл углубляет конкретные паттерны API auth, которые в обзоре упомянуты кратко.
-
-**[[auth-sessions-jwt-tokens]]** -- механика JWT (header, payload, signature), sessions, opaque tokens, refresh tokens. Текущий файл опирается на эти знания, не повторяя их. Порядок чтения: sessions/JWT → текущий файл.
-
-**[[auth-oauth2-oidc]]** -- OAuth 2.0 flows (Authorization Code, Client Credentials, PKCE). Текущий файл ссылается на Client Credentials для service-to-service и PKCE для мобильных API. Порядок чтения: OAuth → текущий файл.
-
-**[[security-https-tls]]** -- TLS mechanics, certificate chain, PKI. Фундамент для понимания mTLS. Текущий файл не дублирует TLS-механику, а строит на ней.
-
-**[[security-api-protection]]** -- rate limiting, input validation, API gateway patterns. Дополняет текущий файл: auth -- КТО может вызвать API, protection -- КАК защитить API от злоупотреблений.
-
-**[[auth-authorization-models]]** -- RBAC/ABAC, применяемые к API endpoints. После аутентификации (текущий файл) следует авторизация (модели доступа).
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- **Rose, S. et al. (2020).** NIST SP 800-207: Zero Trust Architecture. NIST. -- Формальное определение Zero Trust. Не привязан к конкретным технологиям, описывает архитектурные принципы. Обязателен для тех, кто проектирует security architecture для крупных систем.
-
-- **Li, L. et al. (2021).** "A Systematic Study of the Consistency of Two-Factor Authentication User Journeys on Top-Ranked Websites." USENIX Security. -- Исследование реальных реализаций аутентификации на крупных сайтах. Показывает разрыв между спецификацией и практикой.
-
-- **Fett, D., Küsters, R. & Schmitz, G. (2019).** "An Extensive Formal Security Analysis of the OpenID Financial-grade API." IEEE S&P. -- Формальный анализ безопасности FAPI, включая DPoP и mTLS token binding. Применим к любой high-security API-аутентификации.
-
-- **SPIFFE (Secure Production Identity Framework For Everyone).** spiffe.io. -- Спецификация workload identity для cloud-native сред. Определяет SVIDs (SPIFFE Verifiable Identity Documents) и API для выпуска и верификации.
-
-### Практические руководства
-
-- **Madden, N. (2020).** API Security in Action. Manning. -- Практическое руководство от основ (HTTPS, tokens) до продвинутых тем (capability-based security, mTLS). Каждая глава содержит код и реальные сценарии.
-
-- **Richer, J. & Sanso, A. (2017).** OAuth 2 in Action. Manning. -- Глубокое погружение в OAuth 2.0: не только flows, но и security considerations, token introspection, динамическая регистрация клиентов.
-
-- **AWS Documentation.** Signature Version 4 Signing Process. -- Эталонная документация по HMAC-подписи запросов. Подробно описывает canonical request, string-to-sign, signing key derivation. Пример промышленного стандарта подписи API-запросов.
-
----
-
-*Создано: 2026-02-11*
-
----
-
-## Проверь себя
-
-> [!question]- Почему для верификации webhook используется HMAC-подпись, а не Bearer Token?
-> Bearer token предполагает, что получатель предоставляет токен отправителю. Но в webhook-модели инициатор запроса -- отправитель (Stripe, GitHub), а не получатель. Получатель не контролирует, когда придёт запрос, и не может "выдать" токен отправителю в рамках стандартного OAuth-flow. HMAC решает эту проблему через shared secret: обе стороны знают секрет заранее, отправитель подписывает тело запроса, получатель проверяет подпись. Секрет при этом не передаётся по сети -- передаётся только производная (подпись).
-
-> [!question]- Компания переносит монолит на микросервисную архитектуру в Kubernetes. Сервис заказов вызывает сервис платежей. Какую комбинацию паттернов аутентификации вы бы применили и почему?
-> Оптимальная комбинация: Service Mesh (Istio/Linkerd) для автоматического mTLS на транспортном уровне + JWT с audience restriction на уровне приложения. mTLS обеспечивает идентификацию сервисов без изменения кода (sidecar proxy обрабатывает прозрачно). JWT с `aud: payment-service` предотвращает confused deputy attack -- токен, предназначенный сервису заказов, не будет принят сервисом платежей. Для Kubernetes-среды дополнительно стоит использовать Service Accounts (IRSA/Workload Identity) для доступа к облачным ресурсам без static secrets.
-
-> [!question]- Как связаны механизм DPoP (RFC 9449) и концепция App Attestation на мобильных устройствах? Можно ли одно заменить другим?
-> DPoP и App Attestation решают разные задачи и работают на разных уровнях. DPoP привязывает access token к криптографическому ключу клиента -- украденный токен бесполезен без приватного ключа. App Attestation подтверждает, что запрос исходит от легитимного приложения на неповреждённом устройстве. Одно не заменяет другое: DPoP защищает от кражи токена, а Attestation -- от модифицированного клиента или бота. Максимальная защита мобильного API требует обоих механизмов одновременно (OAuth 2.0 + PKCE + DPoP + App Attestation).
-
-> [!question]- Сервис использует API key для публичного геокодирования API. Ключ утёк в публичный GitHub-репозиторий. Какие конкретные шаги нужно предпринять, используя паттерн dual-key ротации, и какие сигналы мониторинга проверить?
-> Шаги: (1) немедленно создать новый API key (secondary) на стороне провайдера, (2) развернуть приложение с новым ключом, (3) через мониторинг убедиться, что трафик идёт по новому ключу, (4) отозвать скомпрометированный ключ. Параллельно проверить сигналы аномалий: появились ли запросы из нетипичных географических регионов, был ли аномальный всплеск объёма запросов, обращался ли ключ к неожиданным endpoints (например, billing вместо geocoding). Rate limiting per key ограничивает ущерб до момента отзыва.
-
----
-
-## Ключевые карточки
-
-API Key -- это идентификатор чего?
-?
-API Key идентифицирует приложение или проект, но не конкретного пользователя. Это статическая строка без встроенного expiration и scope. Аналогия -- номер читательского билета: библиотекарь знает отдел, но не знает, кто именно пришёл.
-
-Что такое DPoP и какую проблему он решает?
-?
-DPoP (Demonstration of Proof-of-Possession, RFC 9449) привязывает bearer token к криптографическому ключу клиента. Украденный токен бесполезен без приватного ключа. Клиент при каждом запросе подписывает proof своим приватным ключом, а сервер проверяет соответствие.
-
-Как работает dual-key ротация API key без даунтайма?
-?
-Приложение хранит два ключа (primary и secondary), оба одновременно валидны на сервере. При ротации: создать новый ключ, переключить приложение, убедиться в переключении трафика, удалить старый. В любой момент хотя бы один ключ валиден.
-
-Почему при проверке HMAC-подписи webhook нужно constant-time сравнение?
-?
-Обычное `==` прерывается при первом несовпадающем символе. Злоумышленник может замерять время ответа и побайтово подбирать подпись (timing attack). Constant-time сравнение (`MessageDigest.isEqual`) выполняется одинаковое время независимо от совпадения.
-
-Что такое confused deputy attack и как audience restriction её предотвращает?
-?
-Confused deputy -- атака, при которой токен, предназначенный сервису A, используется для доступа к сервису B. Audience restriction (`aud` claim в JWT) заставляет каждый сервис принимать только токены, адресованные именно ему, разрывая цепочку несанкционированной передачи.
-
-Чем mTLS отличается от обычного TLS?
-?
-В обычном TLS только клиент проверяет сертификат сервера. В mTLS (mutual TLS) обе стороны предъявляют и проверяют сертификаты друг друга. Идентичность встроена в транспортный уровень -- приложению не нужно обрабатывать токены.
-
-Какие три вердикта возвращает Android Play Integrity API?
-?
-Device integrity (устройство не рутовано, bootloader заблокирован), app integrity (приложение установлено из Play Store, не модифицировано), account integrity (аккаунт Google в хорошем состоянии). Сервер получает подписанный Google verdict и решает, доверять ли запросу.
-
-Что означает Zero Trust и чем отличается от "отсутствия доверия"?
-?
-Zero Trust означает отсутствие неявного (implicit) доверия, а не полное отсутствие доверия. Доверие есть, но оно явное, проверяемое и ограниченное по времени. Каждый запрос верифицируется независимо от сетевого расположения -- принцип "never trust, always verify" (NIST SP 800-207).
-
-Почему Service Mesh не заменяет application-level авторизацию?
-?
-Service Mesh обеспечивает transport-level security (mTLS, идентификация сервисов), но не знает бизнес-логику. Mesh не может решить, "может ли Service A вызвать DELETE /users/42". Application-level авторизация (RBAC, ABAC) по-прежнему необходима поверх mesh.
-
----
-
-## Куда дальше
-
-| Направление | Файл | Зачем |
-|-------------|------|-------|
-| Фундамент аутентификации | [[authentication-authorization]] | Разобраться в базовых понятиях AuthN vs AuthZ, ролях и scopes перед углублением в API-паттерны |
-| Механика токенов | [[auth-sessions-jwt-tokens]] | Понять внутреннее устройство JWT, sessions и refresh tokens, на которые опираются bearer-паттерны |
-| OAuth 2.0 потоки | [[auth-oauth2-oidc]] | Изучить Authorization Code, Client Credentials и PKCE -- flows, используемые в API-аутентификации |
-| Транспортная безопасность | [[security-https-tls]] | Углубить понимание TLS, сертификатов и PKI -- фундамент для mTLS |
-| Защита API от злоупотреблений | [[security-api-protection]] | Дополнить аутентификацию защитой: rate limiting, input validation, API gateway patterns |
-| Модели авторизации | [[auth-authorization-models]] | После аутентификации (кто вызывает?) перейти к авторизации (что разрешено?) -- RBAC, ABAC для API endpoints |
+Continue with [Event Driven Architecture](../architecture/event-driven-architecture.md) for durable webhook effects, [Auth Authorization Models](auth-authorization-models.md) for current object policy, [Security Https Tls](security-https-tls.md) for certificate/transport foundations, and [Auth Oauth2 Oidc](auth-oauth2-oidc.md) for grants and delegation. Technical sources and runtime behavior were reviewed on **October 28, 2026**.

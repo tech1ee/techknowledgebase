@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [director, vpe, cto]
 teaches:
   - incident response
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 12
 difficulty: 7
 ---
-
 # Кризисный менеджмент
 
 > **TL;DR:** Crisis reveals leadership. Key: быстро assess, clear communication, decisive action. During crisis — solve, not blame. After — blameless postmortem. Preparation: runbooks, war games, clear escalation. Your calm = team's calm.

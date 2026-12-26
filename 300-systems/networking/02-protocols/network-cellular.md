@@ -1,7 +1,7 @@
 ---
-title: "Сотовые сети: от GSM до 5G"
+title: "Cellular networks: from GSM to 5G-Advanced"
 created: 2025-12-18
-modified: 2026-02-13
+modified: 2026-10-30
 type: concept
 status: published
 confidence: high
@@ -13,2004 +13,297 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[network-wireless-iot]]"
-  - "[[network-physical-layer]]"
+  - "network-wireless-iot.md"
+  - "../01-fundamentals/network-physical-layer.md"
 prerequisites:
-  - "[[network-physical-layer]]"
-  - "[[network-fundamentals-for-developers]]"
+  - "../01-fundamentals/network-physical-layer.md"
+  - "../01-fundamentals/network-fundamentals-for-developers.md"
 reading_time: 113
 difficulty: 6
+lang: en
 ---
 
-# Сотовые сети: от GSM до 5G
+# Cellular networks: from GSM to 5G-Advanced
 
-## Теоретические основы
+A sensor wakes in a basement, registers with an operator, opens a connection and sends a reading. The modem reports success, but the dashboard still shows yesterday's value. Nothing in that sequence is contradictory. Registration concerns access to a mobile network; sending concerns a particular interface or protocol; updating the dashboard requires an application to accept and commit the reading. Learning cellular networking means understanding how these promises fit together.
 
-> **Сотовая сеть** — телекоммуникационная сеть, покрывающая территорию **сотами** (cells) — зонами обслуживания базовых станций. Принцип пространственного переиспользования частот позволяет обслуживать миллионы абонентов ограниченным спектром.
+Start with [Network Physical Layer](../01-fundamentals/network-physical-layer.md) for spectrum, signal and interference, then [Network Fundamentals For Developers](../01-fundamentals/network-fundamentals-for-developers.md) for addressing and transport. The opening sections explain the mobile system without assuming familiarity with its acronyms. The later sections connect its architecture to Android clients, low-power devices, server transactions, operational diagnosis and migration decisions. [Network Wireless Iot](network-wireless-iot.md) supplies the comparison with locally operated wireless networks.
 
-### Эволюция поколений
+## What makes a network cellular
 
-| Поколение | Год | Технология | Пиковая скорость | Ключевое нововведение |
-|-----------|-----|-----------|------------------|----------------------|
-| **1G** | 1979 | AMPS (аналоговый) | 2.4 Kbps | Первая мобильная связь |
-| **2G** | 1991 | GSM (цифровой) | 14.4 Kbps (GPRS: 171) | SMS, цифровое шифрование |
-| **3G** | 2001 | UMTS/CDMA2000 | 2 Mbps (HSPA: 42) | Мобильный интернет |
-| **4G LTE** | 2009 | OFDMA | 100 Mbps (LTE-A: 1 Gbps) | Полностью IP-сеть, VoLTE |
-| **5G** | 2019 | NR (OFDMA + mmWave) | 10 Gbps (теория) | URLLC, mMTC, network slicing |
+A cellular system divides radio coverage into cells. A base station serves devices in a coverage area, schedules their access to shared radio resources and connects them to the operator's wider network. A cell is a logical radio coverage unit, not necessarily a tower: one physical site can host multiple sectors, frequencies and technologies. Reusing spectrum across suitably separated cells makes a large network possible without assigning every subscriber a permanent frequency.
 
-### Три сценария 5G (ITU IMT-2020)
+A device, called user equipment or **UE**, needs more than a strong signal. It must support the relevant radio bands and procedures, have an eligible subscription and satisfy the serving network's access rules. The radio access network (**RAN**) connects it to a **core network**, which authenticates subscriptions, manages mobility and sessions, applies policy and forwards traffic to data networks. A data network might be the public Internet, an enterprise network or an operator service.
 
-| Сценарий | Фокус | Пример |
-|----------|-------|--------|
-| **eMBB** (Enhanced Mobile Broadband) | Скорость | 4K видео, VR/AR |
-| **URLLC** (Ultra-Reliable Low-Latency) | Задержка < 1 мс | Автономные автомобили, удалённая хирургия |
-| **mMTC** (massive Machine-Type Communications) | 1M устройств/км² | IoT, smart city |
+This division explains a common failure. A phone can detect a nearby cell yet be unable to register, because hearing the broadcast is easier than completing an authorized two-way exchange. It can also register successfully while lacking a usable data session. Even with an IP address, a private access point or firewall may permit only selected destinations. Treat each observation as evidence about its own boundary.
 
-> **Network Slicing** — виртуальное разделение физической 5G-сети на изолированные логические сети, каждая оптимизированная под свой сценарий (eMBB/URLLC/mMTC).
-
-> **См. также**: [[network-wireless-iot]] — IoT-протоколы (NB-IoT, LTE-M), [[network-physical-layer]] — физический уровень
-
----
-
-## Prerequisites
-
-Прежде чем изучать сотовые сети, рекомендуется понимать:
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Радиоволны и частоты** | Понимание спектра, MHz/GHz, как распространяется сигнал | Базовая физика |
-| **Модуляция** | QAM, OFDM — как биты кодируются в радиосигнал | [[network-physical-layer]] |
-| **IP-сети** | LTE/5G — полностью IP-based, VoLTE работает через IP | [[networking-overview]] |
-| **IoT протоколы** | NB-IoT/LTE-M часто сравнивают с LoRa, Zigbee | [[network-wireless-iot]] |
-
-### Для кого этот материал
-
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок** | ✅ Да | Обзорное понимание |
-| **Intermediate** | ✅ Да | Мобильная разработка |
-| **Advanced** | ✅ Да | 5G, network slicing |
-
-### Терминология для новичков
-
-> 💡 **Сотовая сеть** = радиосеть для телефонов. "Соты" — это зоны покрытия от вышек. Телефон переключается между сотами автоматически.
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **GSM/2G** | Первая цифровая связь | **Первые мобильники** — звонки и SMS |
-| **3G** | Мобильный интернет | **Интернет в кармане** — YouTube на телефоне |
-| **4G/LTE** | Быстрый мобильный интернет | **Домашний интернет на телефоне** |
-| **5G** | Сверхбыстрый с низкой задержкой | **Будущее** — VR, автономные машины |
-| **Cell/Сота** | Зона покрытия одной вышки | **Район одной вышки** |
-| **Handover** | Переключение между вышками | **Передача эстафеты** — без разрыва |
-| **SIM** | Идентификатор абонента | **Паспорт в сети** — кто ты |
-| **Roaming** | Работа в другой сети | **Гость в чужой стране** |
-| **NB-IoT** | IoT через сотовую сеть | **SMS для датчиков** |
-| **Latency** | Задержка сигнала | **Время отклика** — 4G: 30ms, 5G: 1ms |
-
----
-
-## Часть 1: Интуиция без кода
-
-> 🎯 **Цель секции:** Понять сотовые сети через знакомые аналогии, прежде чем погружаться в технические детали поколений.
-
-### Аналогия 1: Поколения как Эволюция Транспорта
-
-**Путаница:** "Зачем мне 5G если 4G работает нормально?"
-
-```
-ЭВОЛЮЦИЯ СОТОВЫХ СЕТЕЙ
-
-Generation │ Аналогия          │ Скорость    │ Latency  │ Главная фича
-───────────┼───────────────────┼─────────────┼──────────┼─────────────────
-1G (1980)  │ 🐴 Лошадь        │ 2.4 kbps    │ N/A      │ Первый мобильный
-           │                   │             │          │ голос
-
-2G (1991)  │ 🚗 Первый авто   │ 14 kbps     │ 300-600ms│ SMS, шифрование
-           │                   │ (GPRS)      │          │
-
-3G (2001)  │ 🚌 Автобус       │ 2-14 Mbps   │ 100-500ms│ Мобильный интернет
-           │                   │             │          │ YouTube на телефоне
-
-4G (2010)  │ 🚄 Скоростной    │ 50-150 Mbps │ 20-50ms  │ HD видео, VoLTE
-           │    поезд         │             │          │ Полностью IP
-
-5G (2020)  │ 🚀 3 в 1:        │ 1-10 Gbps   │ 1-10ms   │ eMBB + URLLC + mMTC
-           │ Ракета + Метро   │             │          │ VR/AR, IoT, автопилот
-           │ + Почтовые дроны │             │          │
-───────────┴───────────────────┴─────────────┴──────────┴─────────────────
-
-ЗАЧЕМ НУЖНЫ РАЗНЫЕ ПОКОЛЕНИЯ:
-
-1G → 2G: Аналог → Цифра (безопасность, SMS)
-2G → 3G: Голос → Данные (интернет на телефоне)
-3G → 4G: Узкая полоса → Широкая (HD видео)
-4G → 5G: Одна задача → Три сценария (скорость + задержка + IoT)
-```
-
-**Ключевой инсайт:**
-> "Каждое поколение решало ОДНУ главную проблему предыдущего. 5G — первое поколение, которое решает ТРИ разные задачи одновременно."
-
----
-
-### Аналогия 2: Соты как Районы города
-
-**Проблема:** Почему сеть называется "сотовой"?
-
-```
-ПОЧЕМУ СОТЫ, А НЕ ОДНА БОЛЬШАЯ ВЫШКА?
-
-ПЛОХО: Одна мощная вышка на город
-┌─────────────────────────────────────────────────────────────┐
-│                                                              │
-│                          📡                                  │
-│                    (одна вышка)                              │
-│                      /   |   \                               │
-│                    /     |     \                             │
-│                  📱    📱    📱                             │
-│                  📱    📱    📱   ← Все толкутся на одной   │
-│                  📱    📱    📱      частоте → ПЕРЕГРУЗКА!  │
-│                                                              │
-│  • 100 пользователей = 100 на одной частоте                 │
-│  • Далеко от вышки = слабый сигнал                          │
-│  • Одна вышка сломалась = город без связи                   │
-└─────────────────────────────────────────────────────────────┘
-
-ХОРОШО: Много маленьких сот
-┌─────────────────────────────────────────────────────────────┐
-│                                                              │
-│    ┌──────┐     ┌──────┐     ┌──────┐                       │
-│    │  📡  │     │  📡  │     │  📡  │                       │
-│    │Сота 1│     │Сота 2│     │Сота 3│                       │
-│    │freq A│     │freq B│     │freq A│  ← Частота A снова!   │
-│    │ 📱📱 │     │ 📱📱 │     │ 📱📱 │                       │
-│    └──────┘     └──────┘     └──────┘                       │
-│                                                              │
-│  • Частоты ПЕРЕИСПОЛЬЗУЮТСЯ в несмежных сотах               │
-│  • Близко к вышке = сильный сигнал везде                    │
-│  • Одна сота сломалась = соседние подхватят                 │
-│                                                              │
-│  100 пользователей × 10 сот = по 10 на частоту!             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Почему соты шестиугольные в теории, но не на практике:**
-> На бумаге соты рисуют как пчелиные соты (шестиугольники), потому что они идеально покрывают плоскость. В реальности сигнал распространяется неравномерно из-за зданий, рельефа, помех — соты имеют неправильную форму.
-
----
-
-### Аналогия 3: Handover — Эстафетная палочка
-
-**Проблема:** Почему звонок не обрывается когда я еду в машине?
-
-```
-HANDOVER: Передача соединения между сотами
-
-Ты едешь на машине и разговариваешь:
-
-  t=0s        t=5s        t=10s       t=15s
-    │           │           │           │
-    ▼           ▼           ▼           ▼
-┌───────┐   ┌───────┐   ┌───────┐   ┌───────┐
-│Сота 1 │   │Сота 1 │   │Сота 2 │   │Сота 2 │
-│ 📡    │   │ 📡    │   │ 📡    │   │ 📡    │
-│  📱→  │   │   📱→ │   │→📱   │   │  →📱  │
-│ 100%  │   │  60%  │   │  70%  │   │  100% │
-│сигнал │   │сигнал │   │сигнал │   │сигнал │
-└───────┘   └───────┘   └───────┘   └───────┘
-            ▲                   ▲
-            │                   │
-    Телефон измеряет    Сеть переключает
-    сигнал соседних     на Соту 2 (handover)
-    сот и сообщает
-
-ЧТО ПРОИСХОДИТ ПОД КАПОТОМ:
-
-1. Телефон постоянно "слушает" соседние соты
-2. Когда сигнал Соты 2 > Соты 1, телефон сообщает сети
-3. Сеть решает: "Пора переключать!"
-4. Сеть готовит Соту 2: "Сейчас к тебе придёт этот абонент"
-5. Соединение переключается за ~50ms (ты не замечаешь)
-6. Сота 1 освобождает ресурсы
-```
-
-**Типы handover:**
-| Тип | Когда происходит | Пример |
-|-----|-----------------|--------|
-| **Intra-frequency** | Между сотами на одной частоте | Едешь по городу |
-| **Inter-frequency** | Между разными частотами | Из центра в пригород |
-| **Inter-RAT** | Между поколениями (4G→3G) | Потеря 4G покрытия |
-
----
-
-### Аналогия 4: 5G три сценария — Три типа транспорта
-
-**Проблема:** "5G просто быстрее 4G?" — Нет, это фундаментально другая архитектура!
-
-```
-5G = ТРИ РАЗНЫХ СЕТИ В ОДНОЙ
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                          5G SCENARIOS                                │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  1. eMBB (Enhanced Mobile Broadband) — 🚀 РАКЕТА                    │
-│     ────────────────────────────────────────────                    │
-│     • До 10 Gbps скорость                                           │
-│     • 4K/8K видеостриминг                                           │
-│     • VR/AR приложения                                              │
-│     • Загрузка фильма за секунды                                    │
-│                                                                      │
-│     Аналогия: Грузовой самолёт — много груза, быстро                │
-│                                                                      │
-│  2. URLLC (Ultra-Reliable Low-Latency) — 🏎️ ФОРМУЛА-1              │
-│     ────────────────────────────────────────────                    │
-│     • Latency < 1ms                                                  │
-│     • 99.999% надёжность                                            │
-│     • Автопилот                                                      │
-│     • Удалённая хирургия                                            │
-│     • Промышленные роботы                                           │
-│                                                                      │
-│     Аналогия: Скорая помощь — мало груза, но МГНОВЕННО              │
-│                                                                      │
-│  3. mMTC (Massive Machine-Type Communications) — 📬 ПОЧТОВЫЕ ДРОНЫ │
-│     ────────────────────────────────────────────                    │
-│     • До 1 млн устройств на км²                                     │
-│     • Минимальное энергопотребление                                 │
-│     • IoT датчики                                                    │
-│     • Умный город                                                    │
-│     • 10 лет на батарейке                                           │
-│                                                                      │
-│     Аналогия: Почтовые голуби — крошечные сообщения, миллионы       │
-│                                                                      │
-└─────────────────────────────────────────────────────────────────────┘
-
-НЕЛЬЗЯ ИМЕТЬ ВСЁ СРАЗУ:
-
-              Скорость
-                 ▲
-                 │      eMBB
-                 │      ●
-                 │
-                 │
-    Latency ◄────┼────► Плотность
-         URLLC  │       mMTC
-           ●    │         ●
-                │
-```
-
-**Ключевой инсайт:**
-> "5G — это не просто '4G быстрее'. Это три разных сети, оптимизированных под три противоположных требования: много данных (eMBB), мгновенный отклик (URLLC), миллионы устройств (mMTC)."
-
----
-
-### Аналогия 5: Network Slicing — Выделенные полосы на шоссе
-
-**Проблема:** Как одна сеть может обслуживать и VR-игры и кардиостимуляторы?
-
-```
-NETWORK SLICING: Виртуальные сети внутри одной физической
-
-БЕЗ SLICING (4G):
-┌─────────────────────────────────────────────────────────────┐
-│                    ОДНА СЕТЬ ДЛЯ ВСЕХ                        │
-│                                                              │
-│  🎮 Gamer      🏥 Кардио     📱 Телефон    🚗 Автопилот     │
-│     │              │             │              │            │
-│     └──────────────┴─────────────┴──────────────┘            │
-│                         │                                    │
-│                  Общая очередь                               │
-│                  Общие ресурсы                               │
-│                                                              │
-│  Проблема: Загрузка видео может задержать сигнал автопилота!│
-└─────────────────────────────────────────────────────────────┘
-
-С NETWORK SLICING (5G):
-┌─────────────────────────────────────────────────────────────┐
-│                    ВИРТУАЛЬНЫЕ СЕТИ                          │
-│                                                              │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │ SLICE 1: eMBB (best effort)                          │   │
-│  │ 🎮 Gaming    📱 Streaming    📷 Social media         │   │
-│  └──────────────────────────────────────────────────────┘   │
-│                                                              │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │ SLICE 2: URLLC (guaranteed latency <1ms)             │   │
-│  │ 🏥 Medical    🚗 Automotive    🏭 Industrial         │   │
-│  └──────────────────────────────────────────────────────┘   │
-│                                                              │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │ SLICE 3: mMTC (massive IoT)                          │   │
-│  │ 🌡️ Sensors    📍 Trackers    🔔 Alarms               │   │
-│  └──────────────────────────────────────────────────────┘   │
-│                                                              │
-│  Каждый slice = своя виртуальная сеть с гарантиями!         │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 2: Почему это сложно
-
-> ⚠️ **Цель секции:** Разобрать типичные проблемы и ошибки при работе с сотовыми сетями.
-
-### Ошибка 1: "5G покрытие = 5G скорость"
-
-**СИМПТОМ:**
-```
-Телефон показывает "5G", но speedtest даёт 50 Mbps (как 4G)
-```
-
-**Проблема:**
-```
-5G бывает РАЗНЫЙ:
-
-┌─────────────────────────────────────────────────────────────┐
-│  Тип 5G      │ Частота      │ Скорость  │ Покрытие         │
-├──────────────┼──────────────┼───────────┼──────────────────┤
-│ 5G Low-band  │ 600-900 MHz  │ 30-250    │ Широкое          │
-│ (DSS)        │              │ Mbps      │ (как 4G)         │
-├──────────────┼──────────────┼───────────┼──────────────────┤
-│ 5G Mid-band  │ 2.5-3.7 GHz  │ 100-900   │ Среднее          │
-│ (Sub-6)      │              │ Mbps      │ (город)          │
-├──────────────┼──────────────┼───────────┼──────────────────┤
-│ 5G mmWave    │ 24-47 GHz    │ 1-4 Gbps  │ Узкое            │
-│              │              │           │ (стадионы,вокзалы)│
-└──────────────┴──────────────┴───────────┴──────────────────┘
-
-"5G" на телефоне может быть:
-• DSS (Dynamic Spectrum Sharing) — 4G частоты с 5G протоколом
-• Реальный Mid-band — хорошая скорость
-• mmWave — космическая скорость, но редко
-```
-
-**РЕШЕНИЕ:**
-```
-Как проверить реальный 5G:
-
-1. Посмотреть частоту в Field Test Mode:
-   • iPhone: *3001#12345#* → LTE → Serving Cell Info → freq_band_ind
-   • Android: *#*#4636#*#* → Phone Information → Band
-
-2. Интерпретация:
-   • Band n71, n5 = Low-band (похоже на 4G)
-   • Band n41, n77, n78 = Mid-band (реальный 5G)
-   • Band n260, n261 = mmWave (сверхбыстрый)
-
-3. Speedtest в разных местах:
-   • На улице рядом с вышкой vs в помещении
-   • Разница > 3x = вероятно mid-band или mmWave
-```
-
----
-
-### Ошибка 2: Игнорирование разницы 4G и VoLTE
-
-**СИМПТОМ:**
-```
-"Выключил VoLTE — звонки стали хуже и 4G пропадает во время звонка"
-```
-
-**Проблема:**
-```
-ДО VoLTE (CSFB — Circuit Switched Fallback):
-
-  📱 4G ─────┬───── Звонок приходит!
-             │
-             ▼
-  📱 3G ─────┬───── Голос по 3G (circuit switched)
-             │
-          (звонок)
-             │
-             ▼
-  📱 4G ─────────── Звонок закончился, возврат на 4G
-
-Проблема:
-• Переключение 4G→3G→4G = 2-5 секунд
-• Потеря данных во время звонка
-• Хуже качество голоса
-
-С VoLTE (Voice over LTE):
-
-  📱 4G ─────┬───── Звонок приходит!
-             │
-             ▼
-  📱 4G ─────┬───── Голос как IP-пакеты (VoIP)
-             │      + Данные продолжают работать!
-          (звонок)
-             │
-             ▼
-  📱 4G ─────────── Звонок закончился
-
-Преимущества:
-• HD Voice (16 kHz vs 8 kHz)
-• Мгновенное соединение
-• Данные работают во время звонка
-```
-
-**РЕШЕНИЕ:**
-```
-Всегда включайте VoLTE если доступно:
-• iPhone: Настройки → Сотовая связь → Параметры данных → Голос и данные → LTE, VoLTE вкл.
-• Android: Настройки → Сеть → Мобильная сеть → VoLTE → Включить
-
-Если VoLTE недоступен:
-• Проверьте поддержку оператором
-• Убедитесь что SIM активирована для VoLTE
-• Обновите прошивку телефона
-```
-
----
-
-### Ошибка 3: NB-IoT/LTE-M вместо LoRa "потому что сотовое"
-
-**СИМПТОМ:**
-```
-"Сотовый IoT надёжнее, везде покрытие!"
-Через год: SIM-карты стоят $2000/год на 100 датчиков.
-```
-
-**Проблема:**
-```
-СРАВНЕНИЕ IoT ПРОТОКОЛОВ:
-
-                │ NB-IoT / LTE-M  │ LoRa
-────────────────┼─────────────────┼──────────────────
-Покрытие        │ Где есть сотовая│ Где поставил gateway
-                │ сеть оператора  │
-────────────────┼─────────────────┼──────────────────
-Стоимость SIM   │ $1-5/мес/устр.  │ $0 (своя сеть)
-                │                 │ <$1/год (TTN)
-────────────────┼─────────────────┼──────────────────
-За 100 устройств│ $1200-6000/год  │ $300 gateway один раз
-/год            │                 │
-────────────────┼─────────────────┼──────────────────
-Батарея         │ 5-10 лет        │ 10+ лет
-────────────────┼─────────────────┼──────────────────
-Дальность       │ Зависит от соты │ 2-15 км от gateway
-────────────────┼─────────────────┼──────────────────
-Контроль        │ Оператор        │ Свой
-```
-
-**РЕШЕНИЕ:**
-```
-МАТРИЦА ВЫБОРА:
-
-Используйте NB-IoT/LTE-M если:
-✅ Устройства разбросаны по большой территории (страна/мир)
-✅ Нужна гарантия покрытия без своей инфраструктуры
-✅ Малое количество устройств (< 50)
-✅ Готовы платить за надёжность
-
-Используйте LoRa если:
-✅ Устройства локализованы (ферма, завод, кампус)
-✅ Много устройств (> 100)
-✅ Хотите контроль и экономию
-✅ Можете поставить свой gateway
-```
-
----
-
-### Ошибка 4: Недооценка latency для реал-тайм приложений
-
-**СИМПТОМ:**
-```
-"4G достаточно быстрый для нашей игры/VR"
-Результат: 50-100ms latency → игра "лагает"
-```
-
-**Проблема:**
-```
-LATENCY BREAKDOWN (типичный 4G запрос):
-
-┌─────────────────────────────────────────────────────────────┐
-│                  LATENCY КОМПОНЕНТЫ                          │
-├─────────────────────────────────────────────────────────────┤
-│                                                              │
-│  Телефон → eNodeB (вышка):                                  │
-│  • Radio Frame: 10ms                                         │
-│  • HARQ retransmission: 8ms (если нужен)                    │
-│  • Scheduling delay: 5-15ms                                  │
-│                                      Subtotal: 20-35ms      │
-│                                                              │
-│  eNodeB → EPC (Core Network):                               │
-│  • Backhaul: 5-20ms (зависит от оператора)                  │
-│                                      Subtotal: 5-20ms       │
-│                                                              │
-│  EPC → Internet → Server:                                   │
-│  • Routing: 10-50ms                                          │
-│                                      Subtotal: 10-50ms      │
-│                                                              │
-│  ИТОГО RTT: 70-200ms (4G)                                   │
-│  ИТОГО RTT: 10-30ms (5G URLLC)                              │
-│                                                              │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```
-ДЛЯ LATENCY-КРИТИЧНЫХ ПРИЛОЖЕНИЙ:
-
-1. Используйте 5G URLLC где доступно
-   • Требуйте slice с гарантией latency
-   • Проверяйте поддержку устройством
-
-2. Минимизируйте расстояние до сервера
-   • Edge Computing: сервер рядом с вышкой
-   • CDN для статики
-
-3. Оптимизируйте протокол
-   • UDP вместо TCP где возможно
-   • QUIC для мультиплексирования
-   • Compression для уменьшения payload
-
-4. Планируйте на худший случай
-   • 4G P99 latency: до 200ms
-   • Буферизация, интерполяция на клиенте
-```
-
----
-
-### Ошибка 5: Roaming как "автоматически работает"
-
-**СИМПТОМ:**
-```
-Приехал в другую страну, включил телефон — счёт $500 за день
-```
-
-**Проблема:**
-```
-ROAMING: Что происходит на самом деле
-
-Дома:
-  📱 ──► 🏠 Домашний оператор ──► Интернет
-          (тариф: безлимит)
-
-В роуминге:
-  📱 ──► 🌍 Визитный оператор ──► 🏠 Домашний ──► Интернет
-          (оптовая цена)           (+ маржа)
-
-                                 ↑
-            Цена = Визитный × Маржа × Конвертация
-
-Типичные тарифы роуминга (без пакета):
-• Данные: $5-20 за MB (!!)
-• Звонки: $1-5 за минуту
-• SMS: $0.5-1 за сообщение
-
-100 MB фото в Instagram = $500-2000 💀
-```
-
-**РЕШЕНИЕ:**
-```
-ЧЕКЛИСТ ПЕРЕД ПОЕЗДКОЙ:
-
-1. ПЕРЕД выездом:
-   ☐ Купить роуминг-пакет у оператора
-   ☐ Или: купить eSIM/локальную SIM
-   ☐ Отключить "Данные в роуминге" по умолчанию
-   ☐ Отключить автозагрузку фото в облако
-
-2. В АЭРОПОРТУ назначения:
-   ☐ WiFi для срочного
-   ☐ Купить локальную SIM если нужно много данных
-
-3. ПРОВЕРИТЬ настройки:
-   • iPhone: Настройки → Сотовая связь → Параметры данных → Роуминг данных → ВЫКЛ
-   • Android: Настройки → Сеть → Мобильная сеть → Роуминг данных → ВЫКЛ
-
-4. Современные альтернативы:
-   • eSIM операторы (Airalo, Holafly)
-   • Google Fi (автоматический роуминг)
-   • WiFi + VoIP (WhatsApp, Telegram)
-```
-
----
-
-### Ошибка 6: Band compatibility "телефон работает везде"
-
-**СИМПТОМ:**
-```
-Купил телефон из Китая, в России 4G не работает или работает плохо
-```
-
-**Проблема:**
-```
-LTE BANDS ПО РЕГИОНАМ:
-
-Регион      │ Основные LTE Bands
-────────────┼────────────────────────────────────────
-США         │ B2, B4, B12, B13, B66, B71
-Европа      │ B1, B3, B7, B20, B28
-Китай       │ B1, B3, B38, B39, B40, B41
-Россия      │ B3, B7, B20, B38
-Япония      │ B1, B3, B8, B11, B18, B19, B21, B28
-
-Китайский телефон может НЕ поддерживать:
-• B20 (800 MHz) — основной для покрытия в РФ
-• B7 (2600 MHz) — основной для скорости в РФ
-
-Результат:
-• 4G только в центре города
-• Частые переключения на 3G
-• Худшее время работы батареи
-```
-
-**РЕШЕНИЕ:**
-```
-ПЕРЕД ПОКУПКОЙ ТЕЛЕФОНА:
-
-1. Узнать bands своего оператора:
-   • МТС: B3, B7, B20, B38
-   • МегаФон: B3, B7, B20, B38
-   • Билайн: B3, B7, B20
-   • Теле2: B3, B7, B38
-
-2. Проверить specs телефона:
-   • GSMArena → Model → Network → LTE bands
-   • Должны быть ВСЕ bands вашего оператора
-
-3. Глобальные модели безопаснее:
-   • iPhone (global) — обычно все bands
-   • Samsung Galaxy (международные) — обычно все bands
-   • Xiaomi Global — проверять!
-   • Китайские версии — часто не хватает bands
-```
-
----
-
-## Часть 3: Ментальные модели
-
-> 🧠 **Цель секции:** Дать системные способы думать о сотовых сетях.
-
-### Модель 1: Эволюция = Решение главной боли
-
-**Принцип:** Каждое поколение решало ОДНУ критическую проблему предыдущего.
-
+```mermaid
+flowchart LR
+    A["Radio coverage<br/>Can the device exchange signals?"] --> B["Registration<br/>Is this subscription admitted?"]
+    B --> C["Data session<br/>Address, route and policy"]
+    C --> D["Application exchange<br/>TLS, authorization and response"]
+    D --> E["Committed result<br/>Receipt for the intended operation"]
 ```
-ЭВОЛЮЦИОННАЯ ЦЕПОЧКА:
-
-1G → 2G: ПРОБЛЕМА = Безопасность и качество
-         РЕШЕНИЕ = Цифровая передача, шифрование
 
-2G → 3G: ПРОБЛЕМА = Невозможно передавать данные (только голос)
-         РЕШЕНИЕ = Packet data, мобильный интернет
+The arrows represent dependencies rather than a permanent guarantee. A device can lose coverage after registration, or an application token can expire while the data session remains healthy. This is why an application needs deadlines and recovery even on a network described as reliable.
 
-3G → 4G: ПРОБЛЕМА = Недостаточная скорость для видео
-         РЕШЕНИЕ = All-IP архитектура, OFDM, 100+ Mbps
+## Generations describe architectural changes
 
-4G → 5G: ПРОБЛЕМА = Одна сеть не может обслужить разные требования
-         РЕШЕНИЕ = Три сценария (eMBB, URLLC, mMTC), network slicing
+Early analog mobile systems primarily carried voice. Digital second-generation systems, including GSM, improved spectrum use and introduced digital services such as SMS; GPRS and EDGE added packet-data capabilities to the GSM family. Third-generation systems made mobile packet services more capable. These transitions explain the historical vocabulary, but a table assigning one speed and one latency to each generation hides the distinctions that matter to a developer.
 
-ПРЕДСКАЗАНИЕ 6G (2030):
+LTE brought a radio access network and an Evolved Packet Core built around packet connectivity. **VoLTE** carries operator voice through the IP Multimedia Subsystem, or IMS. LTE data service alone does not establish that a device has a provisioned, supported VoLTE service. Older deployments could use circuit-switched fallback to another access technology. A shutdown of that fallback network can therefore break calls even when a device still transfers LTE data. The service, subscription and device's IMS support must be checked together.
 
-5G → 6G: ПРОБЛЕМА = ?
-         Вероятные направления:
-         • AI-native сеть (self-optimizing)
-         • Terahertz частоты (100+ GHz)
-         • Holographic communication
-         • Подводная/космическая связь
-```
-
----
-
-### Модель 2: Частота как компромисс
-
-**Принцип:** Высокая частота = больше скорость, меньше дальность.
-
-```
-СПЕКТР КОМПРОМИССОВ:
-
-Частота (MHz/GHz)
-     │
-     │                                    mmWave
-     │                                    24-100 GHz
- 100 ┤                                    • 1-10 Gbps
-     │                                    • 100-500 м
-     │                                    • Не проходит сквозь стены
-     │
-  10 ┤                        Mid-band
-     │                        2-6 GHz
-     │                        • 100-900 Mbps
-     │                        • 1-5 км
-     │                        • Частично проходит сквозь стены
-   1 ┤
-     │            Low-band
-     │            600-900 MHz
-     │            • 30-250 Mbps
-     │            • 10-30 км
-     │            • Хорошо проходит сквозь стены
- 0.1 ┤
-     └────────────────────────────────────────────────►
-              Дальность / Проникновение
-
-ПРАВИЛО:
-• Хочешь скорость? → Высокие частоты (mmWave, но близко к вышке)
-• Хочешь покрытие? → Низкие частоты (медленнее, но везде)
-• Хочешь баланс? → Mid-band (5G Sub-6)
-```
+5G introduces **New Radio**, or NR, and the **5G Core**, or 5GC. They are distinct components. In a common non-standalone deployment, EN-DC or Option 3, NR supplements LTE radio while the core remains EPC. Standalone NR connects to 5GC. A 5G indicator consequently cannot establish that an application is using a standalone core, a local edge server or a particular quality of service. [3GPP's system overview](https://www.3gpp.org/technologies/5g-system-overview) explains these deployment options and their interfaces.
 
----
+As checked on **October 30, 2026**, Release 18 is the first 5G-Advanced release; Release 19 is the second. The [Release 19 page](https://www.3gpp.org/specifications-technologies/releases/release-19) says fully implementable specifications were available at the end of December 2025. This is a statement about specifications, not universal operator deployment or every optional feature in a modem.
 
-### Модель 3: Архитектура поколений
+The [Release 20 work plan](https://www.3gpp.org/specifications-technologies/releases/release-20) combines continuing 5G-Advanced work with 6G studies. Its published 5G-Advanced protocol freeze target is March 2027, followed by ASN.1/OpenAPI in June 2027. The [Release 21 schedule](https://www.3gpp.org/specifications-technologies/releases/release-21), agreed in June 2026, targets normative 6G work alongside 5G-Advanced, with Stage 3 in December 2028 and ASN.1/OpenAPI in March 2029. These are dated planning milestones. They do not make a 2026 product a deployed, standardized 6G network.
 
-**Принцип:** Каждое поколение упрощало и переходило на IP.
+### Why a generation is not a performance measurement
 
-```
-ЭВОЛЮЦИЯ АРХИТЕКТУРЫ:
-
-2G/3G: Разделённые миры
-┌──────────────────────────────────────────────────────────┐
-│                                                           │
-│  Голос (Circuit Switched)    Данные (Packet Switched)    │
-│  ┌─────────────────────┐     ┌─────────────────────┐    │
-│  │  MSC (Mobile        │     │  SGSN/GGSN          │    │
-│  │  Switching Center)  │     │  (GPRS core)        │    │
-│  └─────────────────────┘     └─────────────────────┘    │
-│           │                           │                  │
-│           ▼                           ▼                  │
-│       PSTN (телефонная сеть)      Internet              │
-│                                                           │
-│  Проблема: Две отдельные инфраструктуры!                │
-└──────────────────────────────────────────────────────────┘
-
-4G LTE: Всё через IP
-┌──────────────────────────────────────────────────────────┐
-│                                                           │
-│  ┌───────────────────────────────────────────────────┐  │
-│  │            EPC (Evolved Packet Core)               │  │
-│  │                                                    │  │
-│  │   MME (Mobility) + SGW (Serving) + PGW (PDN)      │  │
-│  └───────────────────────────────────────────────────┘  │
-│                          │                               │
-│                          ▼                               │
-│                      Internet                            │
-│                    (всё IP-пакеты!)                      │
-│                                                           │
-│  VoLTE = голос как VoIP пакеты через ту же сеть         │
-└──────────────────────────────────────────────────────────┘
-
-5G: Service-Based Architecture
-┌──────────────────────────────────────────────────────────┐
-│                                                           │
-│  ┌───────────────────────────────────────────────────┐  │
-│  │      5GC (5G Core) — микросервисы!                │  │
-│  │                                                    │  │
-│  │   AMF  SMF  UPF  AUSF  UDM  PCF  NRF  NSSF       │  │
-│  │   │    │    │    │     │    │    │    │          │  │
-│  │   └────┴────┴────┴─────┴────┴────┴────┘          │  │
-│  │              API-based (HTTP/2, JSON)             │  │
-│  └───────────────────────────────────────────────────┘  │
-│                          │                               │
-│            Network Slices (виртуальные сети)            │
-│            ┌──────┬──────┬──────┐                       │
-│            │eMBB  │URLLC │mMTC  │                       │
-│            └──────┴──────┴──────┘                       │
-└──────────────────────────────────────────────────────────┘
-```
+An advertised peak data rate assumes particular spectrum, bandwidth, modulation, spatial layers, device capability and scheduling conditions. The user shares resources with other traffic and may be limited by transport, backhaul, a remote server or a subscription policy. More radio bandwidth cannot accelerate a database query whose lock wait dominates the request.
 
----
+The familiar service families—enhanced mobile broadband (**eMBB**), ultra-reliable low-latency communications (**URLLC**) and massive machine-type communications (**mMTC**)—describe different demands. They do not promise that every connection maximizes throughput, minimizes delay and supports enormous device density simultaneously. A claim of “1 ms” requires endpoints, direction, payload, load, reliability criterion and percentile. It cannot be substituted for an application's Internet request deadline. The 3GPP overview itself discusses distinct service requirements with different end-to-end budgets.
 
-### Модель 4: Latency Budget для мобильных приложений
+For an interactive request, include the wait to activate radio resources, uplink scheduling and transmission, transport to the core, any external network path, server processing and the return path. DNS and connection establishment add work when needed. Some stages overlap and some are absent on a reused connection; blindly adding unrelated round-trip measurements double-counts work. [Network Latency Optimization](../04-operations/network-latency-optimization.md) develops the critical-path method, while [Network Performance Optimization](../04-operations/network-performance-optimization.md) separates latency from throughput and capacity.
 
-**Принцип:** Знай бюджет latency и планируй под него.
+## Following control and user traffic
 
-```
-LATENCY TARGETS ПО ПРИМЕНЕНИЮ:
-
-┌────────────────────────────────────────────────────────────┐
-│ Применение          │ Max Latency │ Требуемая сеть        │
-├─────────────────────┼─────────────┼───────────────────────┤
-│ Веб-сёрфинг         │ 100-300ms   │ 3G достаточно         │
-│ Видеозвонок         │ 150-400ms   │ 4G комфортно          │
-│ VoIP голос          │ 150ms       │ 4G VoLTE              │
-│ Онлайн-игры casual  │ 100-150ms   │ 4G                    │
-│ Онлайн-игры FPS     │ 20-50ms     │ 5G или WiFi           │
-│ VR/AR               │ 10-20ms     │ 5G eMBB               │
-│ Автопилот           │ 1-10ms      │ 5G URLLC обязательно  │
-│ Удалённая хирургия  │ 1ms         │ 5G URLLC + edge       │
-│ Промышленные роботы │ 1-5ms       │ 5G URLLC private      │
-└─────────────────────┴─────────────┴───────────────────────┘
-
-ФОРМУЛА ПЛАНИРОВАНИЯ:
-
-Total Latency = Radio + Backhaul + Core + Internet + Server + Обратно
-
-Пример для игры (target: 50ms RTT):
-• Radio (4G): 20ms × 2 = 40ms ← Уже почти бюджет!
-• Backhaul: 10ms × 2 = 20ms ← Превысили!
-
-Вывод: 4G НЕ подходит для 50ms RTT без edge computing
-```
+### LTE: the radio and Evolved Packet Core
 
----
+The LTE base station, **eNodeB** or eNB, performs radio scheduling, link adaptation and radio mobility functions. On the core side, the **Mobility Management Entity** or MME handles control procedures such as attachment and mobility management. The **Home Subscriber Server** or HSS supplies subscriber and authentication-related information. Neither is a mandatory forwarding hop for every application payload.
 
-### Модель 5: Когда какую технологию использовать
+The **Serving Gateway** or S-GW and **Packet Data Network Gateway** or P-GW carry user traffic in the traditional EPC architecture. They support forwarding and anchoring functions; the P-GW provides connectivity toward packet data networks and participates in policy and charging enforcement. The **Policy and Charging Rules Function**, PCRF, supplies policy decisions. Real deployments can separate control and user components or combine functions in products. The architectural names describe responsibilities, not a required number of physical boxes.
 
-**Принцип:** Дерево решений для выбора сотовой технологии.
+This separation helps diagnose a partial failure. A subscriber database problem can prevent new access procedures while already established traffic continues for some time. A forwarding fault can stop packets even when authentication succeeds. Inspect the failing procedure and path instead of treating “the core” as one undifferentiated service.
 
-```
-ДЕРЕВО ВЫБОРА ТЕХНОЛОГИИ:
-
-                        Начало
-                           │
-                           ▼
-               ┌───────────────────────┐
-               │ Нужна мобильность?    │
-               └───────────┬───────────┘
-                    │             │
-                   ДА           НЕТ
-                    │             │
-                    ▼             ▼
-         ┌──────────────┐    Рассмотри WiFi
-         │ IoT или      │    или проводную
-         │ смартфон?    │    связь
-         └──────┬───────┘
-           │         │
-          IoT     Смартфон
-           │         │
-           ▼         ▼
-    ┌────────────┐  ┌────────────────────┐
-    │Батарея     │  │Latency критичен?   │
-    │важна?      │  └─────────┬──────────┘
-    └─────┬──────┘       │          │
-      │       │         ДА        НЕТ
-     ДА      НЕТ        │          │
-      │       │         ▼          ▼
-      ▼       ▼      5G URLLC   4G/5G eMBB
-   NB-IoT   LTE-M
-```
+### 5GC: services coordinate a packet path
 
----
+The 5GC uses a service-based architecture for interactions among many control functions. Its modular interfaces do not turn every Internet packet into a request through all those services. The main responsibilities are:
 
-## Аналогия: Сотовые сети как транспортная система города
+| Function | Responsibility that explains its place in the system |
+|---|---|
+| AMF, Access and Mobility Management Function | Access and mobility control; the UE's core-side control relationship |
+| SMF, Session Management Function | Establishing and managing PDU sessions, including control of user-plane behavior |
+| UPF, User Plane Function | Forwarding user traffic toward data networks and applying relevant forwarding policy |
+| AUSF and UDM | Authentication services and subscriber-related data management |
+| PCF | Policy decisions affecting access and sessions |
+| NRF | Registration and discovery of network-function services |
+| NEF | Controlled exposure of network capabilities to permitted consumers |
 
-Представьте город с разными видами транспорта. Каждое поколение мобильной связи — это новый тип транспорта:
+A **PDU session** provides connectivity between a UE and a data network. In a simplified IP example, application bytes pass through the radio access network and UPF toward the destination. The AMF and SMF coordinate the conditions under which that path exists. [The system overview](https://www.3gpp.org/technologies/5g-system-overview) describes the N2 control and N3 user-plane interfaces and the distinction between network functions and user traffic.
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│           СОТОВЫЕ ПОКОЛЕНИЯ КАК ТРАНСПОРТ                               │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│  📞 1G = Лошадь с повозкой (1980-е)                                     │
-│     Первый личный транспорт. Медленно, ненадёжно, только для богатых.   │
-│     Может "подслушать" любой проходящий (аналоговая, без шифрования).   │
-│                                                                          │
-│  📱 2G = Первые автомобили (1990-е)                                     │
-│     Быстрее, комфортнее, есть "замок" (шифрование).                     │
-│     Можно отправить записку (SMS) и небольшую посылку (GPRS данные).   │
-│                                                                          │
-│  🚗 3G = Автобан (2000-е)                                               │
-│     Можно везти большие грузы (видео, музыка).                          │
-│     Но если много машин — пробки (перегруженные соты).                  │
-│                                                                          │
-│  🚄 4G LTE = Скоростной поезд (2010-е)                                  │
-│     Отдельная инфраструктура (all-IP), высокая скорость, надёжно.       │
-│     Можно смотреть HD-видео на ходу!                                    │
-│                                                                          │
-│  ✈️ 5G = Персональный дрон + метро + гиперлуп (2020-е)                 │
-│     Три типа маршрутов под разные задачи:                               │
-│     • eMBB = Гиперлуп (очень быстро, для VR/AR)                         │
-│     • URLLC = Экстренная скорая (мгновенно, для хирургии/автопилота)   │
-│     • mMTC = Почтовые дроны (миллионы посылок, для IoT)                 │
-│                                                                          │
-└─────────────────────────────────────────────────────────────────────────┘
-
-ГЛАВНЫЙ ПРИНЦИП: Соты = Районы города
-
-┌─────────────────────────────────────────────────────────────────────────┐
-│                                                                          │
-│     Город разделён на районы (соты). В каждом районе — своя            │
-│     "автобусная станция" (базовая станция). Когда вы едете из          │
-│     района в район, вас "передают" следующей станции (handover).       │
-│                                                                          │
-│     ┌─────┐   ┌─────┐   ┌─────┐                                        │
-│     │ 📡  │───│ 📡  │───│ 📡  │   ← Базовые станции                    │
-│     └──┬──┘   └──┬──┘   └──┬──┘                                        │
-│        │         │         │                                            │
-│     ┌──▼──┐   ┌──▼──┐   ┌──▼──┐                                        │
-│     │Сота │   │Сота │   │Сота │   ← Зоны покрытия                      │
-│     │  1  │   │  2  │   │  3  │                                        │
-│     └─────┘   └─────┘   └─────┘                                        │
-│                                                                          │
-│     Телефон → → → → → → → → →   Переезжает из соты в соту              │
-│               ↑                                                          │
-│          Handover: "передаём" ваш звонок следующей станции             │
-│                                                                          │
-└─────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    UE["UE"] --> RAN["gNB<br/>radio access"] --> UPF["UPF<br/>user traffic"] --> DN["Data network<br/>application server"]
+    RAN -. "access control" .-> AMF["AMF"]
+    AMF -. "session coordination" .-> SMF["SMF"]
+    SMF -. "forwarding control" .-> UPF
 ```
-
----
-
-## ПОЧЕМУ: История и эволюция мобильных сетей
-
-### Предпосылки создания сотовых сетей
-
-До появления сотовых сетей радиотелефония использовала централизованные базовые станции с большой зоной покрытия. Такая архитектура имела критические ограничения:
-
-- **Ограниченная емкость**: одна базовая станция могла обслуживать только несколько одновременных вызовов
-- **Неэффективное использование спектра**: частоты не могли переиспользоваться
-- **Отсутствие масштабируемости**: невозможность обслуживать растущее число абонентов
-
-Концепция **сотовой архитектуры** решила эти проблемы через разделение территории на небольшие зоны (соты), каждая со своей базовой станцией. Частоты могли переиспользоваться в несмежных сотах, многократно увеличивая емкость сети.
-
-### Эволюция поколений: решаемые проблемы
-
-#### 1G (1980-е годы): Аналоговая связь
-**Проблема**: отсутствие мобильной голосовой связи для массового рынка.
-
-**Решение**: первые аналоговые системы (AMPS, NMT, TACS) обеспечили базовую мобильную голосовую связь.
-
-**Ограничения**:
-- Только голос, никаких данных
-- Отсутствие шифрования (легко перехватывались)
-- Низкое качество связи
-- Отсутствие роуминга между странами
-
-#### 2G (1990-е годы): Цифровая революция
-**Проблема**: низкое качество, безопасность и эффективность использования спектра в 1G.
-
-**Решение**: переход на цифровую передачу (GSM, CDMA).
-
-**Ключевые достижения**:
-- Шифрование и аутентификация (защита от клонирования)
-- SMS и базовые данные (9.6-14.4 kbps)
-- Международный роуминг
-- Эффективное использование спектра через TDMA/CDMA
-
-**Промежуточные этапы**:
-- **2.5G (GPRS)**: пакетная передача данных до 114 kbps, концепция "always-on"
-- **2.75G (EDGE)**: до 384 kbps, улучшенная модуляция (8-PSK)
-
-#### 3G (2000-е годы): Эра мобильного интернета
-**Проблема**: растущий спрос на мобильный интернет и мультимедиа, ограниченная пропускная способность 2G.
-
-**Решение**: технологии UMTS/WCDMA и CDMA2000.
-
-**Ключевые возможности**:
-- Скорость до 384 kbps (базовый 3G), до 2 Mbps (UMTS)
-- Видеозвонки и мобильное ТВ
-- Мобильный интернет для браузинга
 
-**Улучшения**:
-- **3.5G (HSPA)**: до 14 Mbps downlink / 5.76 Mbps uplink
-- **3.75G (HSPA+)**: до 42 Mbps downlink через MIMO и 64-QAM
+Placing a UPF and application near a factory can shorten the external path. **Multi-access edge computing**, or MEC, only helps if the session actually reaches the intended edge service and the remaining radio, scheduling and application delays fit the budget. A nearby compute node with overloaded application workers is still slow. Private 5G similarly gives an organization different control over deployment and policy; it still needs spectrum arrangements, supported devices, operations and a working application architecture.
 
-#### 4G LTE (2010-е годы): Полностью IP-сеть
-**Проблема**: недостаточная пропускная способность для HD-видео, игр и растущего числа подключенных устройств.
+### Network slicing and its limits
 
-**Решение**: LTE (Long Term Evolution) - полностью пакетная архитектура.
+A slice provides a logical network arrangement with selected capabilities and characteristics. [3GPP's slicing description](https://www.3gpp.org/technologies/network-slicing) explains how different needs can share infrastructure. A deployment may use dedicated or shared functions and resources. Naming something a slice does not by itself demonstrate reserved radio capacity, independent fault domains or resistance to contention elsewhere in the path.
 
-**Революционные изменения**:
-- All-IP архитектура (даже голос через VoLTE)
-- Скорости до 100 Mbps (мобильные) / 1 Gbps (стационарные)
-- Низкая задержка (~50 мс)
-- OFDMA для эффективного использования спектра
-- Упрощенная архитектура (eNodeB вместо NodeB + RNC)
+For a factory control service, ask which resources are isolated, which are shared, how admission works, where the latency is measured and what happens during overload or failure. The answer must cover the RAN, transport, core and application. Three marketing labels for eMBB, URLLC and mMTC do not imply that every deployment contains exactly three slices or a complete end-to-end guarantee. The same reasoning connects to [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md): a logical boundary needs an implementation and a tested failure behavior.
 
-**LTE-Advanced (4.5G)**:
-- Carrier Aggregation: объединение нескольких несущих
-- MIMO до 8x8
-- Скорости до 3 Gbps
+## Spectrum, coverage and compatibility
 
-#### 5G (2020-е годы): Сеть для всего
-**Проблема**: недостаточная скорость, задержка и емкость для Industry 4.0, автономных машин, массового IoT.
+A radio **band** identifies an operating allocation and associated parameters. A device supporting one band does not thereby support every band in the same broad frequency range. Carrier aggregation and dual connectivity also require supported combinations. A phone can work on an operator's basic service yet lack combinations needed for its highest rates or particular coverage layers.
 
-**Решение**: 5G NR (New Radio) с тремя основными сценариями использования.
+The current retrieved UE radio specifications define **FR1 as 410–7125 MHz**, **FR2-1 as 24,250–52,600 MHz**, and **FR2-2 as 52,600–71,000 MHz**. See [TS 38.101-1 v19.7.0](https://www.etsi.org/deliver/etsi_ts/138100_138199/13810101/19.07.00_60/ts_13810101v190700p.pdf) and [TS 38.101-2 v19.5.0](https://www.etsi.org/deliver/etsi_ts/138100_138199/13810102/19.05.00_60/ts_13810102v190500p.pdf), section 5.1. “Sub-6 GHz” is therefore an imperfect shorthand for current FR1. These definitions neither allocate every frequency to every operator nor guarantee that a product supports the entire range.
 
-**Три столпа 5G**:
-1. **eMBB (Enhanced Mobile Broadband)**: до 20 Gbps downlink
-2. **URLLC (Ultra-Reliable Low-Latency)**: задержка <1 мс, надежность 99.999%
-3. **mMTC (Massive Machine-Type Communications)**: до 1 млн устройств на км²
+Lower frequencies often help coverage and building penetration under comparable conditions. Higher-frequency deployments can have wider channels but face different blockage, antenna and link-budget constraints. Frequency alone does not set range or speed: transmit power limits, antenna design, bandwidth, interference, building materials and deployment geometry matter. Beamforming and MIMO improve particular aspects of the link; they do not remove obstruction or shared capacity.
 
-**Ключевые технологии**:
-- Network slicing: виртуальные изолированные сети на одной инфраструктуре
-- Edge computing: обработка данных на краю сети
-- Beam forming и massive MIMO
+**FDD** separates uplink and downlink by frequency, while **TDD** separates their transmissions in time. TDD configuration can affect available uplink capacity, an important consideration for cameras and telemetry gateways. OFDM organizes radio resources across subcarriers and time, allowing scheduling and adaptation to channel conditions. It is a resource mechanism, not a promise that every user owns all subcarriers. [Network Physical Layer](../01-fundamentals/network-physical-layer.md) explains the underlying modulation and propagation tradeoffs.
 
----
+Licensed and unlicensed operation also have different access rules. LTE LAA and NR-U should not be described as ordinary cellular service automatically available on any Wi-Fi channel. The specified band, device support and regional conditions control what can operate. A product decision needs the actual deployment's approved bands and modes, rather than an international generation label.
 
-## ЧТО: Технологии и архитектура поколений
+## Mobility, identity and application continuity
 
-### Терминология сотовых сетей
+A connected device can transfer its serving radio relationship between cells through **handover**. An idle device can perform **cell reselection** without the same connected-mode procedure. These are different mechanisms. A moving sensor is not necessarily performing a continuous stream of connected handovers, and a stationary device may still reselect after network conditions change.
 
-| Термин | Определение | Применение |
-|--------|-------------|------------|
-| **Cell** | Географическая область покрытия одной базовой станции | Базовая единица сотовой сети |
-| **Handover/Handoff** | Передача соединения между сотами при перемещении | Обеспечение непрерывности связи |
-| **eNodeB (eNB)** | Evolved Node B - базовая станция LTE | 4G LTE |
-| **gNodeB (gNB)** | Next Generation Node B - базовая станция 5G | 5G NR |
-| **EPC** | Evolved Packet Core - ядро сети LTE | 4G LTE |
-| **5GC** | 5G Core - ядро сети 5G | 5G NR |
-| **MIMO** | Multiple Input Multiple Output - множественные антенны | Увеличение пропускной способности |
-| **Carrier Aggregation** | Объединение нескольких частотных диапазонов | Увеличение скорости передачи |
-| **QAM** | Quadrature Amplitude Modulation - квадратурная модуляция | Кодирование данных |
-| **OFDMA** | Orthogonal Frequency-Division Multiple Access | Множественный доступ в LTE/5G |
-| **Beamforming** | Направленная передача сигнала | Улучшение покрытия и емкости |
-| **Network Slicing** | Виртуализация сети для разных сервисов | 5G |
-| **MEC** | Multi-access Edge Computing - периферийные вычисления | Снижение задержек |
-| **VoLTE** | Voice over LTE - голос через LTE | 4G голосовая связь |
-| **VoNR** | Voice over New Radio - голос через 5G | 5G голосовая связь |
+The network can preserve an IP session across a radio handover. The application might observe a short delay or loss burst without seeing a new IP address or operating-system network object. Conversely, changing from Wi-Fi to cellular can change addressing, routing and transport viability. TCP may need a new connection; QUIC has migration mechanisms, but their availability and success depend on endpoint support and path validation. [Network Http Evolution](network-http-evolution.md) explains why a protocol capability is not universal seamless continuity.
 
-### Сравнительная таблица поколений (2G-5G)
+A SIM or eSIM profile holds credentials and subscription information used in the operator's authentication system. A **PLMN** identifies a public land mobile network; an **APN** in EPC, or **DNN** in 5GC, identifies the requested data-network arrangement. These identifiers do not authenticate the human using an application. Cellular access security also does not replace TLS identity verification, application authorization or protection of data at rest.
 
-| Параметр | 2G (GSM/CDMA) | 3G (UMTS/WCDMA) | 4G LTE | 5G NR |
-|----------|---------------|-----------------|---------|--------|
-| **Год внедрения** | 1991 | 2001 | 2009 | 2019 |
-| **Технология доступа** | TDMA/CDMA | WCDMA/CDMA2000 | OFDMA/SC-FDMA | OFDMA/CP-OFDM |
-| **Пиковая скорость DL** | 14.4 kbps (GPRS: 114 kbps) | 384 kbps (HSPA+: 42 Mbps) | 100 Mbps (LTE-A: 3 Gbps) | 20 Gbps |
-| **Пиковая скорость UL** | 9.6 kbps | 128 kbps (HSPA+: 5.76 Mbps) | 50 Mbps (LTE-A: 1.5 Gbps) | 10 Gbps |
-| **Задержка (latency)** | 300-1000 мс | 100-500 мс | 30-50 мс | 1-10 мс |
-| **Ширина канала** | 200 кГц | 5 МГц | 1.4-20 МГц | 5-100 МГц (до 400 МГц mmWave) |
-| **Частотные диапазоны** | 850/900/1800/1900 МГц | 850/900/1900/2100 МГц | 700-2600 МГц | 600 МГц - 71 ГГц (FR1/FR2) |
-| **Архитектура ядра** | Circuit-switched | Circuit + Packet | All-IP (EPC) | Service-based (5GC) |
-| **Модуляция** | GMSK | QPSK | QPSK/16QAM/64QAM | QPSK до 256QAM |
-| **MIMO** | Нет | Нет | 2x2, 4x4, 8x8 | Massive MIMO (64/128/256 антенн) |
-| **Основное применение** | Голос, SMS | Голос, базовый интернет | Мобильный широкополосный интернет | eMBB, URLLC, mMTC |
-| **Плотность устройств** | ~1000/км² | ~5000/км² | ~100,000/км² | ~1,000,000/км² |
-| **Спектральная эффективность** | 0.3 bps/Hz | 1 bps/Hz | 5 bps/Hz | 30 bps/Hz |
-| **Энергоэффективность** | Базовая | Улучшенная | 100x vs 3G | 100x vs 4G |
-| **Мобильность** | До 250 км/ч | До 350 км/ч | До 350 км/ч | До 500 км/ч |
+Roaming requires more than a modem that can hear another operator. Check the subscription's permitted networks, supported bands and access technologies, service agreements, data routing, voice and IoT capabilities, and commercial restrictions. A consumer phone's successful roaming test is insufficient evidence for an NB-IoT fleet. An eSIM can simplify profile provisioning; switching or downloading a profile still requires the relevant platform, connectivity, credentials and supported provisioning workflow. It does not create an unrestricted worldwide subscription.
 
-### Архитектура LTE (4G)
+## Android clients should react to capabilities
 
-#### Компоненты E-UTRAN (Access Network)
+Android's default network is the route selected for ordinary application traffic. It is a software connectivity abstraction rather than a cell-tower identifier. Its transports can include cellular, Wi-Fi and VPN arrangements. Use capabilities to decide whether an operation is eligible; a transport label alone does not establish validated Internet access or whether bytes are metered.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    LTE Network Architecture                  │
-│                                                              │
-│  ┌─────┐        ┌──────────┐                                │
-│  │ UE  │◄──Uu──►│  eNodeB  │                                │
-│  └─────┘        │  (eNB)   │                                │
-│                 └────┬─────┘                                │
-│                      │ X2 (между eNB)                       │
-│                      │ S1 (к EPC)                           │
-│                 ┌────▼─────────────────────────────┐        │
-│                 │   Evolved Packet Core (EPC)      │        │
-│                 │                                  │        │
-│                 │  ┌─────┐  ┌─────┐  ┌─────┐     │        │
-│                 │  │ MME │  │S-GW │  │P-GW │     │        │
-│                 │  └──┬──┘  └──┬──┘  └──┬──┘     │        │
-│                 │     │        │        │         │        │
-│                 │  ┌──▼────────▼────────▼───┐    │        │
-│                 │  │   HSS    PCRF          │    │        │
-│                 │  └────────────────────────┘    │        │
-│                 └──────────────────┬──────────────┘        │
-│                                    │                        │
-│                                    ▼                        │
-│                              ┌──────────┐                   │
-│                              │ Internet │                   │
-│                              └──────────┘                   │
-└─────────────────────────────────────────────────────────────┘
-```
-
-#### eNodeB (Evolved Node B)
-Базовая станция LTE, выполняющая функции:
-
-**Радиоинтерфейс**:
-- Управление радиоресурсами (Radio Resource Management)
-- Планирование восходящего и нисходящего каналов
-- Управление мощностью и адаптивная модуляция
-- Beamforming и MIMO
-
-**Мобильность**:
-- Измерения качества сигнала
-- Принятие решений о handover
-- Координация с соседними eNodeB через X2
-
-**Обработка данных**:
-- Сжатие заголовков IP
-- Шифрование данных пользователя
-- Планирование QoS
-
-**Интерфейсы**:
-- **Uu**: к пользовательскому оборудованию (UE)
-- **X2**: к другим eNodeB (для handover и координации интерференции)
-- **S1-MME**: к MME (сигнализация)
-- **S1-U**: к S-GW (пользовательские данные)
-
-#### EPC (Evolved Packet Core) - Ядро сети
-
-**MME (Mobility Management Entity)** - управление мобильностью:
-- Аутентификация абонентов (через HSS)
-- Управление сеансами (bearer management)
-- Управление мобильностью (tracking area updates, handover)
-- Выбор S-GW и P-GW
-- Управление роумингом
-
-**S-GW (Serving Gateway)** - шлюз обслуживания:
-- Точка привязки для мобильности между eNodeB
-- Маршрутизация пакетов пользователя
-- Буферизация пакетов при пейджинге
-- Сбор данных для тарификации
-
-**P-GW (PDN Gateway)** - шлюз к внешним сетям:
-- Выделение IP-адресов UE
-- Фильтрация пакетов и QoS
-- Точка подключения к интернету/внешним PDN
-- Тарификация на основе правил (PCRF)
-- Anchor point для handover между 3GPP и non-3GPP
-
-**HSS (Home Subscriber Server)** - база данных абонентов:
-- Профили абонентов (IMSI, аутентификационные данные)
-- Информация о подписках (разрешенные сервисы, QoS)
-- Местоположение абонента (текущая MME)
-
-**PCRF (Policy and Charging Rules Function)** - правила и тарификация:
-- Управление QoS на основе политик
-- Динамические правила тарификации
-- Управление полосой пропускания
-
-### Архитектура 5G NR
-
-#### Спектральные диапазоны 5G
-
-**FR1 (Frequency Range 1): Sub-6 GHz**
-
-Частоты: 450 МГц - 6 ГГц
-
-**Характеристики**:
-- Ширина покрытия: несколько километров
-- Проникновение: отличное (через стены и препятствия)
-- Скорость: 100-400 Mbps (типичная), до 5 Gbps (пиковая с carrier aggregation)
-- Задержка: 10-20 мс
-
-**Применение**:
-- Основное покрытие для городских и сельских районов
-- Замена существующим LTE-сетям
-- Базовая мобильная широкополосная связь
-- IoT и mMTC сценарии
-
-**Популярные band'ы**:
-- n78 (3.5 ГГц): основной диапазон в Европе и Азии
-- n77 (3.3-4.2 ГГц): C-band, широко используется
-- n41 (2.5 ГГц): TDD диапазон
-- n71 (600 МГц): низкочастотный, отличное покрытие
-
-**FR2 (Frequency Range 2): mmWave (миллиметровые волны)**
-
-Частоты: 24 ГГц - 71 ГГц (типично 24-40 ГГц)
-
-**Характеристики**:
-- Ширина покрытия: 100-500 метров
-- Проникновение: очень слабое (блокируется стенами, деревьями, дождем)
-- Скорость: до 10 Gbps и выше
-- Задержка: 1-5 мс
-- Пропускная способность канала: до 400 МГц
-
-**Применение**:
-- Плотные городские районы (стадионы, аэропорты, торговые центры)
-- Fixed Wireless Access (FWA) - домашний интернет
-- Промышленные предприятия (smart factories)
-- AR/VR приложения
-- Enterprise IoT с высокими требованиями к скорости
-
-**Популярные band'ы**:
-- n260 (39 ГГц)
-- n261 (28 ГГц)
-- n257 (28 ГГц): основной в США
-- n258 (26 ГГц): Европа
-
-**Тренды 2025**:
-- mmWave теряет популярность из-за высокой стоимости развертывания
-- Apple убрала поддержку mmWave из iPhone 16e и iPad
-- T-Mobile вернула лицензии mmWave обратно в FCC
-- Фокус на Sub-6 GHz как основе глобального 5G
-- mmWave остается нишевым решением для специфических применений
-
-#### 5G Core (5GC) - Сервис-ориентированная архитектура
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                    5G Network Architecture                    │
-│                                                               │
-│  ┌─────┐        ┌──────────┐                                 │
-│  │ UE  │◄──NR──►│  gNodeB  │                                 │
-│  └─────┘        │  (gNB)   │                                 │
-│                 └────┬─────┘                                 │
-│                      │ N2 (control) / N3 (data)             │
-│                 ┌────▼──────────────────────────┐            │
-│                 │   5G Core (5GC) - SBA         │            │
-│                 │                               │            │
-│                 │  ┌─────┐  ┌─────┐  ┌─────┐  │            │
-│                 │  │ AMF │  │ SMF │  │ UPF │  │            │
-│                 │  └─────┘  └─────┘  └──┬──┘  │            │
-│                 │                       │      │            │
-│                 │  ┌─────┐  ┌─────┐  ┌─▼───┐ │            │
-│                 │  │ AUSF│  │ UDM │  │ PCF │ │            │
-│                 │  └─────┘  └─────┘  └─────┘ │            │
-│                 │                               │            │
-│                 │  ┌──────────────────────┐   │            │
-│                 │  │  Network Slicing     │   │            │
-│                 │  └──────────────────────┘   │            │
-│                 └──────────────┬───────────────┘            │
-│                                │                             │
-│                                ▼                             │
-│                          ┌──────────┐                        │
-│                          │ Internet │                        │
-│                          │   /DN    │                        │
-│                          └──────────┘                        │
-└──────────────────────────────────────────────────────────────┘
-```
-
-**Ключевые отличия от EPC**:
-
-1. **Service-Based Architecture (SBA)**:
-   - Функции сети взаимодействуют через HTTP/2 REST API
-   - Микросервисная архитектура
-   - Динамическое обнаружение сервисов
-
-2. **Разделение Control и User Plane**:
-   - UPF может размещаться на краю сети (MEC)
-   - Независимое масштабирование
-
-3. **Network Slicing**:
-   - Изолированные виртуальные сети на одной инфраструктуре
-   - Разные SLA для разных сервисов
-
-**Компоненты 5GC**:
-
-- **AMF (Access and Mobility Management Function)**: управление доступом и мобильностью
-- **SMF (Session Management Function)**: управление сеансами PDU
-- **UPF (User Plane Function)**: маршрутизация пакетов (аналог S-GW/P-GW)
-- **AUSF (Authentication Server Function)**: аутентификация
-- **UDM (Unified Data Management)**: управление данными абонентов (аналог HSS)
-- **PCF (Policy Control Function)**: управление политиками (аналог PCRF)
-- **NRF (NF Repository Function)**: реестр сетевых функций
-- **NEF (Network Exposure Function)**: экспозиция API для третьих сторон
+[Android's connectivity guide](https://developer.android.com/develop/connectivity/network-ops/reading-network-state) says to consume `onCapabilitiesChanged` and `onLinkPropertiesChanged` after `onAvailable`. Synchronous property lookups inside `onAvailable` can race. For a default-network callback, `onLost` means loss of default status; the network might still be connected. Such callbacks are not a reliable observer for every radio handover.
 
-#### Network Slicing - ключевая возможность 5G
+The [complete default-route example](../examples/cellular-client-demo/AndroidDefaultRoute.java) uses one owner `Handler` and a shared [policy controller](../examples/cellular-client-demo/NetworkGate.java). It waits for `INTERNET` and `VALIDATED`; its bulk-transfer policy also requires `NOT_METERED`. A capability transition can invalidate a previously acquired operation lease. A late loss callback for an old network cannot discard the replacement. An interactive request can use a different, explicit metering policy.
 
-**Концепция**: создание множественных виртуальных сетей на одной физической инфраструктуре, каждая с уникальными характеристиками.
-
-**Типы слайсов**:
-
-1. **eMBB Slice** (Enhanced Mobile Broadband):
-   - Высокая пропускная способность
-   - Умеренная задержка
-   - Для видео 4K/8K, AR/VR
-
-2. **URLLC Slice** (Ultra-Reliable Low-Latency):
-   - Минимальная задержка (<1 мс)
-   - Максимальная надежность (99.999%)
-   - Для автономных машин, хирургии
-
-3. **mMTC Slice** (Massive Machine-Type Communications):
-   - Огромное количество устройств
-   - Низкое энергопотребление
-   - Для IoT сенсоров
-
-**Реализация**:
-- Изоляция на уровне RAN, Transport, Core
-- Отдельные экземпляры AMF, SMF, UPF для каждого слайса
-- SLA гарантии для каждого слайса
-
-### Частоты и спектр
-
-#### Лицензируемый спектр
-
-| Диапазон | Частоты | Технологии | Характеристики |
-|----------|---------|------------|----------------|
-| Low-band | 600-900 МГц | 2G/3G/4G/5G | Отличное покрытие, низкая скорость |
-| Mid-band | 1.8-2.6 ГГц | 3G/4G/5G | Баланс покрытия и скорости |
-| C-band | 3.3-4.2 ГГц | 5G | Высокая скорость, хорошее покрытие |
-| mmWave | 24-71 ГГц | 5G | Максимальная скорость, очень малое покрытие |
-
-#### Нелицензируемый спектр
-
-- **LTE-U/LAA (License Assisted Access)**: использование 5 ГГц Wi-Fi спектра для LTE
-- **NR-U (5G NR Unlicensed)**: 5G в нелицензируемом спектре
-
----
-
-## КАК: Практическое применение и IoT
-
-### Cellular IoT: NB-IoT и LTE-M
-
-#### Обзор LPWAN технологий для IoT
-
-**LPWAN (Low Power Wide Area Network)** - технологии для IoT с низким энергопотреблением и большим покрытием:
-
-- **Cellular**: NB-IoT, LTE-M (лицензируемый спектр)
-- **Non-cellular**: LoRaWAN, Sigfox (нелицензируемый спектр)
-
-**Преимущества Cellular IoT**:
-- Использование существующей инфраструктуры операторов
-- Встроенная безопасность и шифрование
-- Надежность и QoS гарантии
-- Международный роуминг (особенно LTE-M)
-- Интеграция с 5G (coexist)
-
-#### NB-IoT (Narrowband IoT)
-
-**Технические характеристики**:
-- **Стандарт**: 3GPP Release 13 (2016), улучшения в Release 14-17
-- **Полоса частот**: 180 кГц (один PRB LTE)
-- **Скорость данных**:
-  - Downlink: до 250 kbps (Release 14)
-  - Uplink: до 250 kbps (Release 14) / 1 Mbps (Release 17)
-- **Задержка**: 1.6-10 секунд (в зависимости от режима)
-- **MCL (Maximum Coupling Loss)**: 164 дБ - отличное проникновение
-- **Батарея**: до 10 лет на одной батарейке
-- **Плотность устройств**: до 1 млн устройств на км²
-
-**Режимы развертывания**:
-1. **Stand-alone**: в выделенном GSM диапазоне
-2. **Guard band**: в защитной полосе LTE
-3. **In-band**: внутри LTE диапазона (переиспользование PRB)
-
-**Технологии энергосбережения**:
-- **PSM (Power Saving Mode)**: глубокий сон с отключением радио
-- **eDRX (Extended Discontinuous Reception)**: расширенные интервалы приема
-- **Release Assistance Indication**: уведомление сети о завершении передачи
-
-**Применение**:
-- Умные счетчики (electricity, water, gas metering)
-- Умные здания (HVAC, освещение, замки)
-- Умные города (мониторинг парковок, мусорных баков)
-- Сельское хозяйство (мониторинг почвы, скота)
-- Логистика (отслеживание грузов)
-
-**Ограничения**:
-- Нет поддержки handover (только стационарные/медленные устройства)
-- Высокая задержка (не для real-time)
-- Ограниченный роуминг (по сравнению с LTE-M)
-
-**Статистика 2025**:
-- **137 операторских сетей** NB-IoT по всему миру
-- **84% подключений** в Китае
-- **20-23%** доля вне Китая (растет)
-- Интеграция с сателлитами (Release 17): единое устройство для cellular + satellite
-
-#### LTE-M (LTE for Machines / Cat-M1)
-
-**Технические характеристики**:
-- **Стандарт**: 3GPP Release 13 (2016)
-- **Полоса частот**: 1.4 МГц (6 PRB LTE)
-- **Скорость данных**:
-  - Downlink: до 1 Mbps (Release 13) / 4 Mbps (5G)
-  - Uplink: до 1 Mbps (Release 13)
-- **Задержка**: 10-15 мс (low-latency)
-- **MCL**: 160.7 дБ (4G) / 164 дБ (5G)
-- **Батарея**: до 10 лет
-- **Мобильность**: полная поддержка handover
-
-**Ключевые возможности**:
-- **VoLTE support**: голосовые вызовы (emergency calls, wearables)
-- **Full mobility**: поддержка движущихся устройств
-- **Роуминг**: широкая поддержка международного роуминга
-- **Half-duplex**: упрощенная реализация для снижения стоимости
-
-**Применение**:
-- Носимые устройства (smartwatches, fitness trackers, медицинские устройства)
-- Трекинг активов в движении (транспорт, контейнеры)
-- Системы безопасности (сигнализации с голосовой связью)
-- Connected vehicles (телематика, диагностика)
-- Healthcare IoT (мониторинг пациентов, emergency buttons)
-
-**Преимущества над NB-IoT**:
-- Более высокая скорость (лучше для firmware updates)
-- Низкая задержка (подходит для интерактивных приложений)
-- Мобильность (для движущихся устройств)
-- Широкий роуминг
-
-**Ограничения**:
-- Выше энергопотребление чем NB-IoT (но все равно low-power)
-- Более узкий спектр deployment (особенно вне США/Европы)
-
-**Статистика 2025**:
-- **115 операторских сетей** LTE-M по всему миру
-- Доминирование в **Северной Америке, Европе, Австралии**
-- Прогноз: рост с 436 млн соединений (2023) до **3.6 млрд к 2032**
-
-#### NB-IoT vs LTE-M: Когда что использовать
-
-| Критерий | NB-IoT | LTE-M |
-|----------|--------|-------|
-| **Скорость данных** | 200 kbps | 1 Mbps (4G), 4 Mbps (5G) |
-| **Задержка** | 1.6-10 с | 10-15 мс |
-| **Мобильность** | Нет (stationary) | Да (full handover) |
-| **Голосовая связь** | Нет | Да (VoLTE) |
-| **Энергопотребление** | Ниже | Выше (но все равно low) |
-| **Проникновение сигнала** | Лучше (164 дБ) | Хорошее (160.7-164 дБ) |
-| **Роуминг** | Ограниченный | Широкий |
-| **Стоимость модуля** | Ниже | Немного выше |
-| **География** | Глобальная (особенно Азия) | США, Европа, Австралия |
-
-**Выбор технологии**:
-
-**Используйте NB-IoT если**:
-- Стационарные устройства (smart meters, sensors)
-- Редкая передача малых объемов данных
-- Требуется максимальное время работы от батареи
-- Нужно глубокое проникновение (подвалы, подземные счетчики)
-- Не критична задержка
-- Развертывание в Азии/Китае
-
-**Используйте LTE-M если**:
-- Мобильные устройства (asset tracking, wearables)
-- Нужна голосовая связь
-- Требуется низкая задержка
-- Периодические firmware updates (большие объемы данных)
-- Нужен международный роуминг
-- Развертывание в США/Европе
-
-### Практические сценарии применения
-
-#### 1. Smart Metering (Умные счетчики)
-**Технология**: NB-IoT
-
-**Требования**:
-- Передача показаний 1-4 раза в день
-- 100-1000 байт на передачу
-- Работа от батареи 10+ лет
-- Установка в подвалах/за толстыми стенами
-
-**Реализация**:
-```
-Device → NB-IoT Module → Base Station → Core Network → Application Server
-                                                          ↓
-                                                    Utility Company
-```
-
-**Конфигурация**:
-- PSM: устройство спит 23+ часа в сутки
-- eDRX: проверка сети раз в несколько часов
-- Scheduled transmission: передача в определенное время
-- Store and forward: буферизация данных при отсутствии связи
-
-#### 2. Asset Tracking (Отслеживание активов)
-**Технология**: LTE-M
-
-**Требования**:
-- GPS координаты каждые 5-60 минут
-- Мобильность (handover между сотами)
-- Geofencing alerts (real-time)
-- Международный роуминг
-
-**Реализация**:
-```
-GPS Module ───┐
-              ├─→ LTE-M Module → Network → Cloud Platform
-Sensors ──────┘                              ↓
-                                      Dashboard / Alerts
+```java
+// On the controller's owner Handler, after capability callbacks:
+NetworkGate.Lease<Network> lease = route.acquire();
+if (lease != null) {
+    // Give lease.network to an owned worker if explicit per-network I/O is needed.
+    // Post the result back;call route.accepts(lease) before accepting it.
+}
 ```
 
-**Оптимизация**:
-- Adaptive reporting: частота передачи зависит от движения
-- Assisted GPS: ускорение позиционирования
-- Roaming profiles: автоматическое переключение операторов
-
-#### 3. Wearable Health Devices (Носимые медицинские устройства)
-**Технология**: LTE-M
-
-**Требования**:
-- Непрерывный мониторинг (ЭКГ, SpO2, температура)
-- Emergency call capability (VoLTE)
-- Низкая задержка для алертов (<1 секунды)
-- 1-2 дня работы от батареи
-
-**Реализация**:
-- Continuous monitoring с eDRX
-- Instant alert mode при критических показателях
-- Fall detection с автоматическим вызовом
-
-#### 4. Smart City (Умный город)
-**Технология**: Hybrid (NB-IoT + LTE-M)
-
-**NB-IoT для**:
-- Мониторинг парковочных мест
-- Управление уличным освещением
-- Мониторинг качества воздуха
-- Управление мусорными баками (fill level sensors)
-
-**LTE-M для**:
-- Камеры видеонаблюдения (low-resolution streaming)
-- Трафик мониторинг
-- Emergency buttons
-
-### 5G IoT и будущее
-
-#### RedCap (Reduced Capability) 5G
-**3GPP Release 17 (2022)**
-
-**Позиционирование**: средний уровень между NB-IoT/LTE-M и полноценным 5G.
-
-**Характеристики**:
-- Скорость: до 150 Mbps downlink / 50 Mbps uplink
-- Задержка: 5-10 мс
-- Пропускная способность: 20 МГц (vs 100 МГц в 5G)
-- Количество антенн: 1-2 (vs 4 в 5G)
-- Стоимость модуля: ~50% от полноценного 5G
-
-**Применение**:
-- Промышленные сенсоры и актуаторы
-- Видеонаблюдение средней четкости
-- Носимые устройства нового поколения
-- AR/VR glasses
-
-#### 5G mMTC (Massive Machine-Type Communications)
-**Для массового IoT**:
-- До 1 млн устройств на км²
-- Использование network slicing для изоляции IoT трафика
-- Ultra-low power consumption
-
-#### Edge Computing для IoT
-**MEC (Multi-access Edge Computing)**:
-- Обработка данных на краю сети (у базовой станции)
-- Снижение задержки до <10 мс
-- Локальная аналитика (без отправки в облако)
-
-**Применение**:
-- Промышленная автоматика (Industry 4.0)
-- Автономные машины и роботы
-- Real-time video analytics
-
-### Практическая настройка: пример подключения IoT устройства
-
-#### Hardware Setup
-```
-Microcontroller (STM32, ESP32, Nordic nRF9160)
-    ↓
-NB-IoT/LTE-M Module (Quectel BG96, u-blox SARA-R5, Simcom SIM7070)
-    ↓
-SIM Card (with IoT data plan)
-    ↓
-External Antenna (optional, но рекомендуется)
-```
-
-#### Software Flow (AT Commands)
-```bash
-# 1. Проверка модуля
-AT
-# Ответ: OK
+The policy gate does not perform the request or cancel its worker. The caller must own the connection, deadline and cancellation lifecycle. The [Network API](https://developer.android.com/reference/android/net/Network) provides per-network connection operations when explicit routing is needed; normal hostname verification and application authorization still apply. Binding the entire process to a network has wider effects and is unnecessary for this example.
 
-# 2. Проверка SIM карты
-AT+CPIN?
-# Ответ: +CPIN: READY
+`VALIDATED` means Android's validation succeeded, not that a particular backend is authorized, healthy or returning the required data. It is also intentionally a public-Internet eligibility policy: a private industrial endpoint may be useful without public Internet validation and needs a different readiness test. [NetworkCapabilities](https://developer.android.com/reference/android/net/NetworkCapabilities) defines these signals. Android's [5G guidance](https://developer.android.com/develop/connectivity/5g) similarly treats metering and bandwidth information separately from the network label.
 
-# 3. Регистрация в сети (NB-IoT)
-AT+COPS=1,2,"26201",9  # 9 = NB-IoT, operator code 26201
-# Ожидание: +CEREG: 1 (зарегистрирован)
+The example requires `ACCESS_NETWORK_STATE`; requests also need `INTERNET`. The Handler overload used here is available from API 26. The runner compiles the actual adapter against the installed API 37 jar and executes **27 pure JVM controller checks**. It does not build an APK, deliver Android callbacks, access SIM identifiers, request cellular service or change radio settings. Closing unregisters its own callback; if unregistering throws, the retained registration flag allows an explicit cleanup retry.
 
-# 4. Настройка APN
-AT+CGDCONT=1,"IP","iot.apn.provider.com"
+## Choosing a cellular IoT service
 
-# 5. Активация контекста
-AT+CGACT=1,1
+A meter reporting a few bytes daily, a moving tracker and a camera have different requirements. Define the useful payload, reporting interval, freshness deadline, acceptable gaps, mobility, downlink availability, update size and expected service lifetime before choosing a radio. The power budget must include access attempts and failures as well as successful uploads.
 
-# 6. Открытие UDP сокета
-AT+QIOPEN=1,0,"UDP","server.example.com",5683
+| Candidate | Why it may fit | What must be established for the actual fleet |
+|---|---|---|
+| NB-IoT | Small, intermittent data with low-complexity devices and coverage-oriented operation | Operator deployment, bands, mobility behavior, downlink latency and update feasibility |
+| LTE-M, including Cat-M devices | Telemetry and mobile devices needing capabilities between narrowband service and broadband | Supported categories, handover and roaming service; voice only where device and network support it |
+| NR RedCap | Reduced-capability NR devices between low-complexity IoT and high-performance broadband | Actual modem, network features, bands, power behavior and service availability |
+| Broadband LTE or NR | Larger uploads, gateways and richer interactive traffic | Uplink performance, antenna and thermal design, energy, data plan and supported combinations |
+| Locally operated wireless with a gateway | A site can supply coverage and own the gateway/backhaul | Local coverage, gateway availability and operations; see [Network Wireless Iot](network-wireless-iot.md) |
 
-# 7. Отправка данных
-AT+QISEND=0,10
-# Вводим 10 байт данных
-# Ответ: SEND OK
+NB-IoT is not restricted to physically immobile objects. Distinguish idle reselection and re-establishment from connected-mode handover support and its evolution. A tracker that tolerates gaps may work where a continuous interactive session would not. Do not select it from a slogan such as “no mobility,” or select LTE-M from an assumed universal roaming footprint. The modem category, release features and deployed service must match the experiment.
 
-# 8. PSM настройка (для энергосбережения)
-AT+CPSMS=1,,,"10000010","00000001"
-# T3412: 1 час, T3324: 2 секунды
+[3GPP's RedCap work map](https://www.3gpp.org/technologies/redcap) identifies the Release 17 foundation and Release 18 enhancements. RedCap reduces selected UE capabilities and complexity; it is not a software setting that turns an arbitrary NB-IoT modem into NR. Fixed claims such as “half the cost” or one universal downlink rate require a named product and configuration. Standard support does not establish a local commercial service.
 
-# 9. eDRX настройка
-AT+CEDRXS=1,5,"0101"
-# eDRX cycle: 81.92 секунды
-```
+[3GPP's NTN overview](https://www.3gpp.org/technologies/ntn-overview) describes non-terrestrial work across releases, including NR and NB-IoT/eMTC developments. “Direct to device” can refer to materially different spectrum, payload and device arrangements. Satellite visibility, service timing, supported hardware and subscription conditions still govern availability. A satellite fallback is not interchangeable with a terrestrial data session merely because both are described as cellular.
 
-#### CoAP Protocol для IoT
-**Почему CoAP (Constrained Application Protocol)**:
-- Легковесный (UDP-based)
-- Низкие overhead (4 байта заголовок vs 20+ TCP/IP)
-- Встроенная поддержка в NB-IoT/LTE-M
+### Power saving trades immediate availability for energy
 
-**Пример CoAP запроса**:
-```python
-from coapthon.client.helperclient import HelperClient
+In **Power Saving Mode**, or PSM, a registered device can become unreachable for normal paging while preserving its registration context under the applicable procedures. It can wake for mobile-originated work and periodic updates. **Extended discontinuous reception**, or eDRX, changes paging observation cycles and windows. Neither should be taught as keeping the application continuously reachable at negligible power.
 
-client = HelperClient(server=('iot.server.com', 5683))
+For a meter that uploads once daily, accepting delayed downlink can be reasonable. For a valve that must react to a remote command within seconds, long sleep intervals can violate the requirement even if the uplink battery estimate looks excellent. MQTT keepalive values cannot force a sleeping radio to receive packets; a server or middlebox may time out the idle connection. After waking, the device may need to reconnect, restore protocol state and reconcile outstanding work.
 
-# POST sensor data
-payload = '{"temp": 22.5, "humidity": 65}'
-response = client.post('sensors/temp1', payload)
-print(response.pretty_print())
-
-client.stop()
-```
+Requested settings and granted behavior are distinct. `AT+CPSMS` asks for parameters for the applicable GERAN/UTRAN/E-UTRAN procedures; the retrieved TS 27.007 explicitly says this command is not applicable to NG-RAN UEs in that release. For its supported access modes, the operator may grant different values or not enable the requested mode. `AT+CEDRXS` also has access-technology-specific parameters. Inspect the applicable readback, registration information and real current trace. A successful `OK` does not prove that the requested sleep schedule was accepted by the serving network.
 
-#### MQTT over NB-IoT/LTE-M
-**Для более сложных сценариев**:
+The timer fields illustrate why binary examples need an explanation. [TS 24.008 v19.5.0](https://www.etsi.org/deliver/etsi_ts/124000_124099/124008/19.05.00_60/ts_124008v190500p.pdf), sections 10.5.7.3–10.5.7.4a, defines several timer encodings. The same eight bits need not represent the same duration in Timer 2 and Timer 3. In the Timer 3 encoding used for the requested extended periodic update value, `10000010` has a 30-second multiplier and value two: **60 seconds**. It is not one hour.
 
 ```python
-import paho.mqtt.client as mqtt
+import sys
+sys.path.insert(0, "300-systems/networking/examples")
+from cellular_models import timer_seconds
 
-def on_connect(client, userdata, flags, rc):
-    print("Connected with result code "+str(rc))
-    client.subscribe("commands/device001")
-
-def on_message(client, userdata, msg):
-    print(msg.topic+" "+str(msg.payload))
-
-client = mqtt.Client()
-client.on_connect = on_connect
-client.on_message = on_message
-
-# TLS для безопасности
-client.tls_set(ca_certs="ca.crt")
-
-client.connect("mqtt.iot-platform.com", 8883, 60)
-client.loop_start()
-
-# Публикация данных
-client.publish("data/device001", '{"value": 100}')
+assert timer_seconds("10000010", "timer3") == 60
+assert timer_seconds("00100001", "timer3") == 3600
+assert timer_seconds("00000001", "timer2") == 2
+assert timer_seconds("00100001", "timer2") == 60
 ```
 
-### Network Performance Testing
+The [decoder](../examples/cellular_models.py) is an octet model, not a complete NAS implementation. Timer 3's `110` unit has message/timer applicability and integrity/S1-mode conditions: the specified extended case means 320 hours, while other cases fall back to one hour. The caller must establish that context before selecting `extended_320_hours=True`. The raw `111` marker also has timer-specific rules; for T3412 extended, the specification says to treat that information element as absent. A generic “deactivated” result cannot be blindly applied to every timer.
 
-#### Тестирование скорости и задержки
+Battery life needs measured charge per activity and a workload model. If registration takes longer in weak coverage or repeated transmission is needed, the radio can dominate consumption despite a tiny payload. Include sensor, MCU, regulator, leakage, battery temperature and usable capacity. [Network Wireless Iot](network-wireless-iot.md) provides a supplied-current calculation and explains why it does not certify a ten-year lifetime.
+
+## From AT response to a committed reading
+
+AT commands form an interface between an application and a modem. [TS 27.007 v19.6.0](https://www.etsi.org/deliver/etsi_ts/127000_127099/127007/19.06.00_60/ts_127007v190600p.pdf) standardizes many commands; vendors add their own socket, TLS and filesystem interfaces. A `Q...` command from one vendor is not a portable cellular networking API. Its required parameters and behavior depend on the particular module firmware. Keep command echo, solicited replies and unsolicited result codes separate in the serial dispatcher.
+
+A diagnostic session might check command responsiveness with `AT`, SIM readiness with `AT+CPIN?`, and EPS registration with `AT+CEREG?`. These are illustrative observations, not a script that selects an operator or changes a data plan. The complete connection procedure additionally needs the authorized APN/DNN, session configuration, network acceptance and the modem's documented data interface. A socket-open indication is still earlier than an authenticated application exchange.
+
+```python
+import sys
+sys.path.insert(0, "300-systems/networking/examples")
+from cellular_models import cereg_query
+
+state = cereg_query('+CEREG: 2,1,"ABCD","00001234",9')
+assert state["registered_home_or_roaming"]
+assert state["optional"][-1] == "9"
+# This establishes a parsed registration status;it does not test DNS or the server.
+```
+
+The example deliberately parses a **query response** with `n,stat` fields. An unsolicited registration notification has a different context, so a single `+CEREG: 1` must not be fed into a parser expecting the query form. The current specification also includes restricted and disaster-related registration states; the example recognizes only home/roaming status 1 or 5 as that named observation, without inferring general data access. The bounded parser preserves optional fields rather than pretending to interpret every release-specific extension. Inspect the [published TS 27.007 v19.6.0](https://www.etsi.org/deliver/etsi_ts/127000_127099/127007/19.06.00_60/ts_127007v190600p.pdf) and the module's matching command manual before extending it.
+
+### Protocol acknowledgements have different meanings
+
+CoAP's base header is four bytes, followed as needed by tokens, options and payload. UDP, IP and security protection add their own overhead. Comparing that header alone with a whole TCP/IP exchange mixes layers. CoAP's confirmable messaging supports retransmission and duplicate handling, but an empty ACK is not an application result; a response may arrive separately. [RFC 7252](https://www.rfc-editor.org/rfc/rfc7252.html) defines these distinctions. A modem may expose only sockets, leaving the application to implement CoAP and its security profile.
+
+MQTT is useful when publish/subscribe delivery and broker-managed sessions fit the product. The broker's receipt, subscriber receipt and subscriber's durable business effect remain separate events. QoS applies to the protocol exchange and session rules; it does not make a payment, actuator action or database transaction happen exactly once across arbitrary crashes. PSM, reconnection, session expiry and retained messages affect what the application sees. The [Paho client documentation](https://eclipse.dev/paho/files/paho.mqtt.python/html/client.html) explains its network loop and completion APIs; a returned publish handle alone is not a committed remote effect.
+
+Consider a server that commits sample `meter-17/0042`, then loses the connection before returning its receipt. The device cannot infer whether the operation happened from the timeout. A retry must preserve the identity of that sample. Allocating a fresh identifier for each attempt turns transport recovery into duplicate business operations.
+
+```python
+import sys
+import tempfile
+from pathlib import Path
+sys.path.insert(0, "300-systems/networking/examples")
+from cellular_models import ReceiptStore
+
+with tempfile.TemporaryDirectory() as owned:
+    store = ReceiptStore(Path(owned) / "readings.sqlite")
+    try:
+        store.commit("meter-17/0042", {"litres": 125})  # response is lost
+        assert store.commit("meter-17/0042", {"litres": 125}) == "already committed"
+        assert store.count() == 1
+    finally:
+        store.close()
+```
+
+Here the reading row is both the example's effect and its receipt, so one SQLite transaction can make them durable together. Reusing the same identifier for different data is rejected. Tests close and reopen the database before retrying to demonstrate persistence beyond an in-memory set. A production service must also define authenticated identity scope, concurrent access, key retention and expiry. An external physical actuator cannot be made atomic by inserting a local row. See [Distributed Transactions 2Pc Saga](../../architecture/distributed-transactions-2pc-saga.md) for boundaries involving several systems.
+
+The runnable suite exercises **36 standard-library tests**, including real SQLite commits and reopen/retry behavior. The timer and AT cases are constructed offline models. No modem, SIM, operator, broker or carrier billing system participates. Run the checks from the vault root:
+
 ```bash
-# Speedtest через iperf3
-iperf3 -c speedtest.server.com -p 5201 -t 60 -i 1
-
-# Ping тест
-ping -c 100 -i 0.2 8.8.8.8
-
-# Анализ задержки
-mtr --report --report-cycles 100 target-server.com
+python3 -m unittest discover -s 300-systems/networking/examples -p test_cellular_models.py -v
+python3 300-systems/networking/examples/check_cellular_java.py \
+  --android-jar /path/to/installed/android-37/android.jar
 ```
 
-#### Мониторинг сигнала (Linux с модемом)
-```bash
-# AT команды для проверки качества сигнала
-AT+CSQ  # Signal Quality (0-31, 99=unknown)
-AT+CESQ # Extended signal quality
+The second command requires an installed JDK and an explicit SDK jar; omitting `--android-jar` runs only the native JVM controller checks. Neither command requests a mobile connection.
 
-# Для Quectel модулей
-AT+QENG="servingcell"  # Детальная информация о соте
-# Возвращает: RSRP, RSRQ, SINR, Band, PCI
+## Designing and operating a fleet
+
+### Measure the stage that is failing
+
+Record enough context to distinguish registration, session setup, name resolution, transport, TLS and application behavior. Useful radio measurements include **RSRP**, reference-signal received power; **RSRQ**, a quality measure involving received power and total received strength; and **SINR**, signal relative to interference and noise. Their interpretation depends on technology, measurement procedure and modem reporting. A single RSSI value is insufficient to distinguish weak coverage from interference or congestion.
+
+A strong downlink measurement can coexist with a weak uplink, overloaded scheduling, unavailable backhaul or a failing server. Correlate radio and session changes with application deadlines, retry counts, payload sizes and server receipts. Avoid storing permanent subscriber or device identifiers when an appropriately scoped fleet identifier is sufficient. [Network Observability](../04-operations/network-observability.md) explains why a healthy exporter and a successful target request are different observations.
+
+```mermaid
+flowchart TB
+    A["Reading is late"] --> B["Registration/session failed?<br/>Check modem and operator evidence"]
+    A --> C["Session exists, request failed?<br/>Check DNS, transport, TLS and policy"]
+    A --> D["Request accepted, result missing?<br/>Check receipt, commit and freshness"]
 ```
 
-#### Анализ пакетов (на шлюзе)
-```bash
-# Захват UDP трафика от IoT устройств
-tcpdump -i eth0 -n udp port 5683 -w iot-traffic.pcap
-
-# Анализ в Wireshark с CoAP dissector
-wireshark iot-traffic.pcap
-```
-
----
-
-## Подводные камни и best practices
-
-### 1. Покрытие и проникновение сигнала
-
-**Проблема**: NB-IoT/LTE-M обещают отличное проникновение, но реальность сложнее.
-
-**Подводные камни**:
-- **Подземные установки**: даже с 164 дБ MCL, некоторые подвалы недоступны
-- **Металлические конструкции**: лифты, контейнеры блокируют сигнал
-- **Плотная застройка**: интерференция и многолучевое распространение
-
-**Best Practices**:
-- Всегда проводить site survey перед массовым развертыванием
-- Использовать внешние антенны для устройств в сложных условиях
-- Планировать fallback: dual-mode (NB-IoT + LTE-M) или hybrid (cellular + LoRaWAN)
-- Тестировать в worst-case локациях (угловые помещения, подвалы)
-- Учитывать сезонные изменения (листва деревьев летом ухудшает сигнал)
-
-### 2. Энергопотребление: теория vs практика
-
-**Проблема**: обещанные 10 лет работы от батареи достижимы только в идеальных условиях.
-
-**Факторы, убивающие батарею**:
-- **Частые передачи**: каждая передача = пробуждение радио (большой ток)
-- **Плохое покрытие**: повторные попытки и максимальная мощность
-- **Неправильная конфигурация PSM/eDRX**: частые пробуждения
-- **Firmware updates**: могут разрядить батарею за один сеанс
-
-**Best Practices**:
-- Измерять реальное потребление с power profiler (не верить datasheet)
-- Оптимизировать duty cycle: минимум передач
-- Использовать батарейные буферы (supercapacitors) для пиковых токов
-- Передавать данные пакетами (batch), а не по одному значению
-- Выбирать режим:
-  - PSM для редких передач (раз в сутки)
-  - eDRX для умеренных (раз в час)
-  - Always-on только если критична задержка
-- Мониторить уровень сигнала: переключаться в low-power mode при плохом сигнале
-
-**Формула оценки времени работы**:
-```
-Battery Life (days) = Battery Capacity (mAh) /
-                      (Daily Transmissions × Avg Current per TX (mA) × TX Duration (hours))
-```
-
-### 3. Роуминг и multi-operator connectivity
-
-**Проблема**: теоретически есть роуминг, практически - ограничения и высокие цены.
-
-**Подводные камни**:
-- **NB-IoT роуминг ограничен**: многие операторы не имеют соглашений
-- **LTE-M лучше, но не везде**: в Азии покрытие слабое
-- **Стоимость**: роуминг может быть в 10-100 раз дороже
-- **SIM lock**: некоторые SIM привязаны к оператору
-
-**Best Practices**:
-- Использовать **multi-IMSI SIM** или **eUICC (eSIM)**: переключение между операторами
-- Провайдеры как **1NCE, Onomondo, Wireless Logic**: глобальные тарифы
-- Для критичных применений: dual-SIM с разными операторами
-- Тестировать роуминг в целевых странах до массового развертывания
-- Предусмотреть fallback на Wi-Fi/LoRaWAN в регионах без покрытия
-
-### 4. Firmware Updates Over-The-Air (FOTA)
-
-**Проблема**: обновление тысяч устройств "в поле" - сложная задача.
-
-**Вызовы**:
-- **Размер firmware**: может быть сотни KB до MB
-- **Время передачи**: на NB-IoT (200 kbps) = десятки минут
-- **Прерывания**: потеря связи во время обновления = brick device
-- **Энергопотребление**: может разрядить батарею
-
-**Best Practices**:
-- **Delta updates**: передавать только изменения (BSDiff, Google Courgette)
-- **Chunked transfer**: разбивать на маленькие блоки с checksums
-- **Resume capability**: возможность продолжить прерванную загрузку
-- **Bootloader защита**: dual-bank flash, rollback при ошибке
-- **Staged rollout**: обновлять по группам (5% → 20% → 100%)
-- **Использовать LTE-M для FOTA**: выше скорость чем NB-IoT
-- **Mains-powered devices first**: начинать с устройств на постоянном питании
-
-### 5. Network Congestion и скорость
-
-**Проблема**: shared spectrum означает, что скорость может сильно варьироваться.
-
-**Сценарии перегрузки**:
-- **Массовое событие**: тысячи устройств передают одновременно (smart meters в 00:00)
-- **Dense deployments**: сотни устройств на одной соте
-- **Network slicing conflicts**: приоритет у eMBB может забить mMTC
-
-**Best Practices**:
-- **Randomize transmission times**: случайная задержка для распределения нагрузки
-- **Exponential backoff**: при неудаче увеличивать интервал повтора
-- **Priority management**: критичные алерты с высоким приоритетом
-- **Rate limiting**: ограничение частоты передач на device level
-- **Network slicing**: использовать dedicated slice для критичных IoT
-- **Monitoring**: отслеживать latency и packet loss
-
-### 6. Безопасность Cellular IoT
-
-**Проблема**: встроенная безопасность cellular - это хорошо, но недостаточно.
-
-**Векторы атак**:
-- **SIM cloning**: копирование SIM карты
-- **Eavesdropping**: перехват трафика (особенно без шифрования end-to-end)
-- **Rogue devices**: несанкционированные устройства в сети
-- **DDoS**: ботнет из IoT устройств
-
-**Best Practices**:
-- **End-to-end encryption**: DTLS для CoAP, TLS для MQTT (не полагаться только на cellular security)
-- **Device authentication**: x.509 certificates, не только SIM authentication
-- **Secure boot**: криптографическая проверка firmware
-- **Over-the-air key rotation**: периодическое обновление ключей
-- **Anomaly detection**: мониторинг необычного поведения (частота, объем данных)
-- **Network-level security**: firewall на IoT gateway, VPN туннели
-- **Physical security**: защита от извлечения SIM, tamper detection
-
-### 7. Debugging и мониторинг в production
-
-**Проблема**: отладка тысяч устройств "в поле" без физического доступа.
-
-**Вызовы**:
-- Нет serial console
-- Ограниченное логирование (память, батарея)
-- Задержка получения логов (энергосбережение)
-- Разные версии firmware
-
-**Best Practices**:
-- **Remote logging**: периодическая отправка критичных логов
-- **Health check messages**: регулярные "heartbeat" с метриками (RSSI, battery, uptime)
-- **Over-the-air diagnostics**: команды для запроса детальной информации
-- **Device shadows/digital twins**: сохранение состояния в облаке
-- **Automated alerts**: мониторинг отсутствия связи, аномальных значений
-- **Fleet management platform**: централизованное управление (AWS IoT, Azure IoT Hub)
-- **A/B firmware testing**: тестирование обновлений на подмножестве устройств
-
-### 8. Cost Management
-
-**Проблема**: стоимость cellular IoT может быть обманчивой.
-
-**Скрытые расходы**:
-- **Data overage**: превышение лимита данных (особенно при debug режиме)
-- **Roaming charges**: непредвиденный роуминг
-- **SMS для конфигурации**: каждое SMS стоит денег
-- **Activation fees**: стоимость активации SIM
-- **Monthly minimum**: минимальная ежемесячная плата даже без использования
-
-**Best Practices**:
-- **Prepaid IoT plans**: фиксированная стоимость на период (1NCE: €10 за 10 лет)
-- **Data compression**: сжатие передаваемых данных
-- **Efficient protocols**: CoAP вместо HTTP, binary вместо JSON
-- **Monitoring usage**: alerts при превышении лимитов
-- **Dormant device management**: деактивация неиспользуемых SIM
-- **Negotiate bulk pricing**: скидки при большом объеме
-
-### 9. 5G Migration Path
-
-**Проблема**: как мигрировать с LTE на 5G без замены миллионов устройств.
-
-**Вызовы**:
-- NB-IoT/LTE-M модули 4G не поддерживают 5G NR
-- Операторы планируют sunset 2G/3G, 4G еще долго будет
-- 5G RedCap - новый стандарт, limited device availability
-
-**Best Practices**:
-- **Long-term 4G**: 4G LTE будет поддерживаться до 2030-2035+
-- **NB-IoT/LTE-M совместимы с 5G**: будут работать в 5G networks (coexist)
-- **Plan for 10+ year lifecycle**: выбирать технологии с долгой поддержкой
-- **Future-proof hardware**: по возможности 5G-ready модули для новых deployments
-- **Hybrid approach**: новые устройства на 5G, существующие на 4G
-
-### 10. Regulatory и сертификация
-
-**Проблема**: cellular устройства требуют сертификации, это долго и дорого.
-
-**Требования**:
-- **CE/FCC**: радио сертификация
-- **PTCRB/GCF**: cellular сертификация
-- **Operator certification**: специфичные требования операторов
-- **Country-specific**: разные требования в разных странах
+For controlled network tests, specify payload, direction, duration, rate, location and server. A broadband `iperf3` run can consume significant data and wake a low-power device; it is not a routine health check for every narrowband sensor. ICMP may be filtered or treated differently from the application protocol. Packet capture can reveal retransmissions and protocol timing at its observation point, but a gateway capture is not a complete view of radio scheduling. [Network Tcpdump Wireshark](../04-operations/network-tcpdump-wireshark.md) explains capture omissions and inference limits.
 
-**Best Practices**:
-- **Использовать pre-certified модули**: Quectel, u-blox, Simcom уже сертифицированы
-- **Не модифицировать RF часть**: изменения требуют повторной сертификации
-- **Plan 6-12 месяцев** на полную сертификацию
-- **Budget $10-50K** на сертификацию (зависит от регионов)
-- **Консультироваться с операторами**: early engagement для понимания требований
+### Make retries bounded and useful
 
----
+Persist an outbox entry before transmitting important data. Keep the same intent identifier across attempts, attach acquisition time and sequence information, and remove or mark the entry only after the relevant application receipt. After reconnection, reconcile outstanding work rather than assuming every prior send failed. A later reading may supersede a stale dashboard update, while a billing event may require durable delivery even when old; define that policy explicitly.
 
-## Итоговые рекомендации
+Use exponential backoff with jitter and a total retry or energy budget. A large fleet waking and reconnecting on the same second can overload access procedures and application services. Outages should spread recovery over time. Backoff also needs a freshness deadline: delivering a temperature alarm tomorrow is not a successful implementation of a requirement to alert within a minute. [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md) connects retry policy to admission and failure containment.
 
-### Архитектурный выбор
+### Plan firmware updates as a recovery workflow
 
-**Для массового IoT (>100K устройств)**:
-- NB-IoT для stationary (smart meters, sensors)
-- LTE-M для mobile (asset tracking)
-- Dual-mode modules для flexibility
-- Edge computing для локальной обработки
+A firmware update needs an authenticated manifest or equivalent policy, image verification, compatible bootloader behavior and a recovery path. A successful download does not prove successful installation or a healthy boot. [RFC 9019](https://www.rfc-editor.org/rfc/rfc9019.html) describes the architecture and roles of firmware updates for constrained devices. Define rollback and anti-rollback policies together: recovering from an interrupted update and refusing an unauthorized downgrade solve different problems.
 
-**Для критичных применений**:
-- LTE-M или 5G для низкой задержки
-- Dedicated network slicing
-- Redundant connectivity (multi-operator)
+Support interrupted-transfer recovery where appropriate, bound retries, check available storage and power, and stage deployment across a small cohort before a fleet rollout. Delta updates may reduce transferred bytes but require the correct base image and a verified reconstruction process. A bandwidth calculation must include failed downloads, repeated handshakes and any billing granularity. PSM and eDRX must leave a feasible maintenance window; an unreachable sleeping device cannot receive an immediate rescue command.
 
-**Для глобальных deployments**:
-- Multi-IMSI SIM или eSIM
-- LTE-M предпочтительнее (лучше роуминг)
-- Cloud IoT платформы с глобальным присутствием
+### Model costs from an explicit workload
 
-### Roadmap технологий
+Separate module, antenna and integration costs from recurring subscription and data costs. Add certification, manufacturing tests, provisioning, support, fleet observability and service migration. Prices depend on provider, country, term, fleet size, roaming rules and billing units. A technology name cannot establish a monthly price or a universal project budget.
 
-**2025-2027**:
-- **Mainstream 5G**: Sub-6 GHz как основа, mmWave для niche
-- **5G Advanced (Release 18-19)**: AI-driven optimization
-- **RedCap 5G**: для промышленного IoT и wearables
-- **NB-IoT/LTE-M**: продолжат coexist с 5G для LPWAN
+For a first application-byte model, let a reading contain 20 payload bytes and 80 bytes of caller-supplied application overhead. Three attempts transfer 300 bytes under that model. This excludes network/security overhead, access signaling, downlink traffic and the provider's accounting rules. Multiplying only the 20-byte sensor value by reports per month substantially understates even this simple workload. The supplied `upload_bytes` function makes those assumptions visible; it does not calculate a carrier bill.
 
-**2027-2030**:
-- **5G-Advanced Phase 3 (Release 20)**: groundwork для 6G
-- **Satellite IoT integration**: seamless terrestrial-satellite
-- **AI-native networking**: автоматическая оптимизация
+Compare candidate services using a representative trace: successful reports, reconnects, outages, roaming, provisioning and firmware updates. Record the operator's rounding and charging rules beside the estimate. A cheap subscription with unsuitable roaming or downlink behavior can create more operational cost than it saves. [Network Cloud Modern](../03-infrastructure/network-cloud-modern.md) applies the same method to cloud paths, gateways and traffic charges.
 
-**Post-2030**:
-- **6G research**: THz frequencies, holographic communications
-- **Ambient IoT**: energy harvesting, battery-free devices
+### Certify the actual product and migration path
 
----
+A certified modem can reduce integration work, but its certification scope is not automatically the scope of the finished product. Antennas, bands, firmware, enclosure and target networks can matter. [GCF](https://www.globalcertificationforum.org/) describes industry certification and interoperability programs; operators and target markets impose their own applicable acceptance and approval processes. Obtain the actual requirements before estimating cost and schedule. A universal “six months and a fixed dollar amount” is not a reliable engineering plan.
 
-## Источники
+For long-lived products, track operator-specific shutdown notices, module firmware support, SIM/profile lifecycle, available replacement modules and remote-update capability. Do not assume that LTE, NB-IoT or any other service has one worldwide retirement date. Nor does a specification roadmap establish when a particular country or operator will deploy a successor. Plan a migration experiment that covers antennas, power, session behavior, backend compatibility and recovery before committing a fleet.
 
-**Теоретические основы:**
-- ITU-R M.2083 (2015). *IMT Vision — Framework and Overall Objectives of the Future Development of IMT for 2020 and Beyond*. — Формальное определение 5G сценариев (eMBB, URLLC, mMTC)
-- Shannon C.E. (1948). *A Mathematical Theory of Communication*. — Теоретический предел пропускной способности канала
+## Practice the distinctions
 
-**5G и mmWave (проверено 2025-12-18)**:
-- [5G mmWave vs Sub-6GHz | Cavli Wireless](https://www.cavliwireless.com/blog/not-mini/5g-mmwave-vs-sub-6ghz)
-- [Leveraging the potential of 5G millimeter wave - Ericsson](https://www.ericsson.com/en/reports-and-papers/further-insights/leveraging-the-potential-of-5g-millimeter-wave)
-- [5G NR Spectrum Explained: Sub-6 GHz vs. mmWave Bands - Telecom Trainer](https://www.telecomtrainer.com/5g-nr-spectrum-explained-sub-6-ghz-vs-mmwave-bands/)
-- [2025 Cellular Mobile Internet Update - Mobile Internet Resource Center](https://www.rvmobileinternet.com/2025-cellular-mobile-internet-update-5g-is-mainstream-x65-modems-coming-to-routers-5g-advanced-evolves-towards-6g/)
-- [Why mmWave Still Matters in 2025 - Medium](https://medium.com/@NextGen_Signal_Lab/why-mmwave-still-matters-in-2025-6e1cc6f9ffbf)
+A tracker works on a desk but fails after several kilometres. First distinguish connected handover from idle reselection and access re-establishment; collect registration and application timestamps before concluding that mobility is unsupported. A meter wakes every hour but misses server commands: inspect the granted power-saving behavior and downlink requirement, rather than increasing an MQTT keepalive blindly.
 
-**NB-IoT и LTE-M (проверено 2025-12-18)**:
-- [NB-IoT vs LTE-M: A comparison - Onomondo](https://onomondo.com/blog/nb-iot-vs-lte-m-a-comparison-of-the-two-iot-technology-standards/)
-- [NB-IoT vs. LTE-M: Which Cellular IoT Technology - Zipit Wireless](https://www.zipitwireless.com/blog/nb-iot-vs.-lte-m-which-cellular-iot-technology-is-right-for-you)
-- [Cellular IoT: NB IoT vs LTE-M - AVSystem](https://avsystem.com/blog/iot/cellular-iot)
-- [LPWAN in 2025: LTE-M vs NB-IoT vs LoRaWAN - DFRobot](https://www.dfrobot.com/blog-17238.html)
-- [LTE-M vs NB-IoT: Key differences - Ignion](https://ignion.io/blog/lte-m-vs-nb-iot/)
+A phone reports 5G while an upload stalls. Identify the actual endpoint, uplink direction, session state, loss and server delay. Neither an NSA/SA label nor a good RSRP isolates the bottleneck. If a bulk Android download pauses despite a usable connection, inspect its metering policy and capability lease; the gate may be enforcing the user's data policy correctly.
 
-**LTE Architecture (проверено 2025-12-18)**:
-- [LTE Network Architecture - Tutorials Point](https://www.tutorialspoint.com/lte/lte_network_architecture.htm)
-- [Full LTE architecture and components - YateBTS](https://yatebts.com/documentation/concepts/lte-concepts/)
-- [4G Architecture: LTE Network Elements - RF Wireless World](https://www.rfwireless-world.com/Tutorials/LTE-network-architecture.html)
-- [eNodeB - Wikipedia](https://en.wikipedia.org/wiki/ENodeB)
-- [LTE Architecture - InterviewBit](https://www.interviewbit.com/blog/lte-architecture/)
+A server shows duplicate readings after an outage. Replay one sample identifier after a deliberately lost response using the SQLite exercise, then try the same identifier with different content. Explain why one case is a retry and the other is a conflict. Finally, specify what would change if the effect were an external valve action rather than the reading row itself.
 
-**Дополнительные ресурсы**:
-- 3GPP Specifications: [https://www.3gpp.org/specifications](https://www.3gpp.org/specifications)
-- GSMA Mobile IoT: [https://www.gsma.com/iot/mobile-iot/](https://www.gsma.com/iot/mobile-iot/)
-- Qualcomm 5G Technologies: [https://www.qualcomm.com/5g](https://www.qualcomm.com/5g)
+For broader grounding, [Kurose and Ross's *Computer Networking: A Top-Down Approach* companion site](https://gaia.cs.umass.edu/kurose_ross/index.php) connects mobile access to the Internet's layers, transport and applications. Use versioned 3GPP/ETSI specifications for exact procedures and current platform documentation for client APIs. The October 2026 release discussion is a dated source check; the architectural reasoning and runnable models remain useful when those schedules change.
 
----
-
-## Связь с другими темами
-
-[[network-wireless-iot]] — сотовые технологии NB-IoT и LTE-M напрямую конкурируют с IoT-протоколами LoRa, Zigbee и Thread. Понимание сотовых сетей позволяет правильно выбрать между лицензируемым спектром (NB-IoT/LTE-M с гарантированным QoS) и нелицензируемым (LoRa/Zigbee с нулевой абонентской платой). Рекомендуется изучить оба материала для принятия архитектурных решений в IoT-проектах.
-
-[[network-physical-layer]] — сотовые сети используют сложные схемы модуляции (OFDMA, QAM-256, MIMO), которые объясняются на физическом уровне. Понимание того, как радиоволны несут данные, почему mmWave даёт гигабитные скорости на коротких расстояниях, а Sub-6 GHz обеспечивает покрытие — всё это фундамент для осмысленного сравнения поколений. Физический уровень рекомендуется изучить первым.
-
-[[network-transport-layer]] — LTE и 5G являются полностью IP-based сетями, где TCP/UDP/QUIC работают поверх сотового канала. Высокая latency 4G (20-50ms) и jitter влияют на TCP congestion control, а connection migration в QUIC особенно важна при handover между сотами. Понимание транспортного уровня помогает оптимизировать мобильные приложения под реалии сотовых сетей.
-
----
-
-## Источники и дальнейшее чтение
-
-- **Gupta A. (2013). Inside 3G/4G/LTE: From GSM to LTE-Advanced Pro and 5G.** — Комплексный разбор эволюции сотовых сетей с техническими деталями архитектуры каждого поколения. Книга объясняет переход от circuit-switched к packet-switched сетям и даёт фундамент для понимания 5G.
-
-- **Tanenbaum A., Wetherall D. (2011). Computer Networks, 5th Edition.** — Академический учебник с главами о беспроводных и сотовых сетях, который помещает сотовые технологии в контекст общей сетевой архитектуры. Полезен для понимания как GSM/LTE вписываются в модель OSI/TCP-IP.
-
-- **Kurose J., Ross K. (2021). Computer Networking: A Top-Down Approach, 8th Edition.** — Раздел о беспроводных сетях объясняет принципы сотовой связи, handover и мобильность IP с академической точки зрения, дополняя практические знания из спецификаций 3GPP.
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему 5G mmWave обеспечивает гигабитные скорости, но практически бесполезен внутри зданий?
-> mmWave работает на частотах 24-100 GHz. Высокая частота означает огромную полосу пропускания (скорость), но крайне малую дальность (сотни метров) и неспособность проникать через стены, стекло и даже листву. Для помещений используют Sub-6 GHz (3.5 GHz) или LTE, которые проникают лучше, но медленнее.
-
-> [!question]- Мобильное приложение работает хорошо на WiFi, но тормозит на 4G. Latency 4G --- 30-50ms. В чём может быть проблема?
-> Вероятнее всего, проблема в "chatty" протоколе --- множество последовательных запросов. Каждый запрос добавляет RTT (30-50ms), и 10 последовательных запросов = 300-500ms. Решение: батчить запросы, использовать HTTP/2 multiplexing, предзагружать данные, реализовать оффлайн-кэш.
-
-> [!question]- Что такое Network Slicing в 5G и почему это меняет правила игры для IoT и автомобильной индустрии?
-> Network Slicing позволяет на одной физической инфраструктуре 5G создавать виртуальные сети с разными характеристиками. Для IoT --- slice с mMTC (миллионы устройств, низкая скорость). Для автопилота --- slice с URLLC (ультра-низкая задержка <1ms). Для видео --- slice с eMBB (высокая пропускная способность). Каждый slice изолирован и гарантирует SLA.
-
----
-
-## Ключевые карточки
-
-Чем отличаются поколения 3G, 4G LTE и 5G NR?
-?
-3G --- первый мобильный интернет (~2 Mbps), circuit-switched. 4G LTE --- полностью IP-based (~100 Mbps), flat architecture. 5G NR --- три сценария: eMBB (до 20 Gbps), URLLC (<1ms latency), mMTC (1M устройств/км2). Service-based architecture.
-
-Что такое handover и почему он важен?
-?
-Handover --- переключение мобильного устройства между базовыми станциями (сотами) при движении. Без handover звонок или сессия данных обрывались бы при выходе из зоны покрытия. 4G/5G поддерживают seamless handover с буферизацией данных.
-
-В чём разница между 5G NSA и 5G SA?
-?
-NSA (Non-Standalone) --- 5G радио использует 4G core network. Быстро развернуть, но нет новых функций (slicing, URLLC). SA (Standalone) --- полностью новая 5G core (5GC). Поддерживает все сценарии 5G, но требует инвестиций в инфраструктуру.
-
-Что такое три сценария 5G: eMBB, URLLC, mMTC?
-?
-eMBB (enhanced Mobile Broadband) --- высокая скорость для видео, AR/VR. URLLC (Ultra-Reliable Low-Latency) --- <1ms для автопилота, хирургии. mMTC (massive Machine Type Communication) --- миллионы IoT-устройств на км2 с минимальным энергопотреблением.
-
-Почему LTE band compatibility важна для мобильных устройств?
-?
-Разные страны и операторы используют разные LTE-частоты (bands). Телефон, поддерживающий bands одного региона, может не работать в другом. При выборе устройства для международного использования нужно проверять поддержку нужных bands.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[network-wireless-iot]] | IoT-протоколы: NB-IoT, LoRa, Zigbee |
-| Углубиться | [[network-latency-optimization]] | Оптимизация latency для мобильных сетей |
-| Смежная тема | [[network-bluetooth]] | BLE как локальная беспроводная альтернатива |
-| Обзор | [[networking-overview]] | Вернуться к карте раздела |
-
----
-
-*Последнее обновление: 2026-01-09 --- Добавлены педагогические секции: 5 аналогий (поколения как эволюция транспорта 1G-5G, соты как районы города, handover как эстафетная палочка, 5G три сценария, network slicing как выделенные полосы), 6 типичных ошибок с СИМПТОМ/РЕШЕНИЕ, 5 ментальных моделей*
+Continue to [Network Security Fundamentals](../04-operations/network-security-fundamentals.md) for trust boundaries, [Network Latency Optimization](../04-operations/network-latency-optimization.md) for application budgets and [Network Wireless Iot](network-wireless-iot.md) for alternative device networks. These connections turn a modem selection into a complete system design: useful data, a feasible path, an owned recovery process and evidence that the intended result happened.

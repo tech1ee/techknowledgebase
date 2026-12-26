@@ -23,8 +23,8 @@ cs-foundations:
 status: published
 reading_time: 47
 difficulty: 5
+type: concept
 ---
-
 # SQLDelight в Kotlin Multiplatform
 
 > **TL;DR:** SQLDelight 2.x генерирует типобезопасные Kotlin API из SQL-запросов. Compile-time verification схемы и запросов. Multiplatform: Android, iOS, JVM, JS, Native. Drivers: AndroidSqliteDriver, NativeSqliteDriver, JdbcSqliteDriver. Flow extensions для реактивных запросов. Миграции через .sqm файлы. Создан Cash App (Block), используется в production Netflix, McDonald's.

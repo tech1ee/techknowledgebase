@@ -1,7 +1,9 @@
 ---
-title: "Шаблон обучающего материала (Deep-Dive)"
+title: "Writing a Technical Chapter That Teaches"
+aliases:
+  - "Шаблон обучающего материала (Deep-Dive)"
 created: 2026-02-09
-modified: 2026-02-09
+modified: 2026-11-01
 type: reference
 status: published
 tags:
@@ -10,529 +12,202 @@ tags:
   - level/beginner
 related:
   - "[[cs-fundamentals-overview]]"
-  - "[[learning-path]]"
-reading_time: 7
+  - "[[100-foundations/cs-fundamentals/_meta/learning-path]]"
+reading_time: 15
 difficulty: 2
 ---
 
-# Шаблон обучающего материала (Deep-Dive)
+# Writing a Technical Chapter That Teaches
 
-> **Этот шаблон обязателен для КАЖДОГО материала в cs-fundamentals.**
-> Порядок секций фиксирован — не пропускать и не менять местами.
+Build a chapter around a question the reader will be able to answer. Develop the idea through a concrete case, establish the conditions that make it correct, and give the reader a way to use and challenge it, with examples, code, visuals and references that contribute to the same learning objective.
 
----
+This guide defines coverage obligations and a practical authoring process. Choose headings and paragraph order to suit the subject and its prerequisites. A short runnable program can introduce an unfamiliar mechanism, while a mathematical definition may be the clearest starting point for a reader who already has the necessary vocabulary.
 
-## Теоретические основы
+## Begin with the reader and the required result
 
-> **Instructional design** (проектирование обучения) — системный подход к созданию учебных материалов, основанный на теориях обучения, когнитивной психологии и эмпирических исследованиях эффективности.
+State the intended reader's starting knowledge and the change in capability the chapter should produce. “Understand hash tables” is too broad to assess. “Explain why equal bucket numbers do not establish key equality, and preserve two colliding keys in a map” identifies an observable task. Link a prerequisite when the explanation actually uses it, with a short reason for following the link.
 
-**Теоретические основы шаблона:**
+Introduce a concrete problem before expanding the vocabulary. Specify the input and output, including duplicates, empty cases, ownership and any relevant numerical domain. A lookup might need a Boolean, a stored value, every matching record or the original position. Those outputs require different information and sometimes different resource bounds.
 
-| Теория | Автор | Влияние на шаблон |
-|--------|-------|-------------------|
-| **Feynman Technique** | Richard Feynman | 4 принципа: объясни просто → найди пробелы → аналогии → от простого к сложному |
-| **Cognitive Load Theory** | Sweller, 1988 | Порядок секций: сначала интуиция, потом формализация — снижение extraneous load |
-| **Multimedia Learning** | Mayer, 2001 | ASCII-визуализации + текст: dual coding (Paivio 1971) |
-| **Scaffolding** | Vygotsky, 1978 | 3 уровня объяснения: 5-летний → абстракция → формальное определение |
-| **Desirable Difficulties** | Bjork, 1994 | Секция "Распространённые ошибки" — learning from errors |
-| **Constructive Alignment** | Biggs, 1996 | Цели обучения → содержание → практика → оценка выровнены |
+Use a familiar comparison when it helps the reader construct the right model. A stack of plates can illustrate last-in-first-out access, but the stack interface defines which operations are available; physical plates do not prove a complexity bound. Explain where an analogy stops and introduce the actual representation and operations before relying on them.
 
-**Структура шаблона как модель ADDIE** (Branson et al. 1975):
-- **A**nalysis → секция "Зачем это нужно?" (проблема)
-- **D**esign → секция "Что это такое?" (концепция)
-- **D**evelopment → секция "Код" (реализация)
-- **I**mplementation → секция "Практика" (задачи)
-- **E**valuation → секция "Проверь себя" + чеклист качества
+Plain language should preserve necessary distinctions. Keep a technical term when it names an important idea, define it at the point of use, and show the behavior it describes. Requiring every subject to sound suitable for a five-year-old would conceal prerequisites and make some precise explanations worse.
 
-Связанные материалы: [[learning-complex-things]], [[cognitive-load-theory]], [[deliberate-practice]], [[cs-fundamentals-overview]]
+## Develop an explanatory thread
 
----
+A useful chapter connects motivation, definition, mechanism, correctness, cost and application. It can interleave these elements. For example, trace one insertion, name the collision that appears, explain the stored-key comparison, and then derive the consequences for lookup. This keeps the formal vocabulary attached to an event the reader can inspect.
 
-## Принципы (Feynman Technique)
+The following diagram describes relationships in an explanation, rather than prescribing a heading for every box. The worked state makes the contract concrete; the argument explains why the state supports the answer; a changed task tests whether the reader can transfer that argument.
 
-1. **Объясни как 5-летнему** — если не можешь, значит сам не понял
-2. **Найди пробелы** — где объяснение "магия"? Разбери глубже
-3. **Используй аналогии** — связь с реальным миром = понимание
-4. **От простого к сложному** — каждый шаг опирается на предыдущий
+```mermaid
+flowchart LR
+  A[Reader question and prerequisites] --> B[Precise input and output contract]
+  B --> C[Worked state and executable example]
+  C --> D[Correctness and resource argument]
+  D --> E[Counterexample and changed task]
+```
 
----
+Use descriptive headings that help someone find the relevant reasoning. Keep paragraphs focused on one developing point, with transitions that explain why the next point matters. A glossary or comparison table is useful when it lets the reader compare genuinely parallel items; a sequence of labels and isolated facts can obscure the argument.
 
-## Обязательные метаданные
+A short opening summary can help returning readers orient themselves. Add one when it states the mechanism and its important conditions accurately. It should not promise a universal complexity bound or repeat the same summary under several different headings.
+
+## Record metadata without inventing review status
+
+Follow [[frontmatter-standard]] and [[english-language-standard]]. Use a real selected status, a numeric difficulty within the vault's level convention, and quoted internal links. Obsidian documents that internal links in text and list properties need surrounding quotes. A bare double-bracket expression can instead be interpreted as a YAML collection. [Official properties documentation](https://help.obsidian.md/properties)
+
+This is a valid example for the worked topic below. Set dates from the actual file history when creating another chapter; keep the material as a draft until its review is complete.
 
 ```yaml
 ---
-title: "Название темы"
-created: YYYY-MM-DD
-modified: YYYY-MM-DD
+title: "Hash Buckets and Exact Keys"
+created: "2026-11-01"
+modified: "2026-11-01"
 type: deep-dive
-status: draft | review | complete
-difficulty: beginner | intermediate | advanced | expert
+status: draft
+lang: en
+tags:
+  - topic/cs-fundamentals
+  - type/deep-dive
+  - level/beginner
 prerequisites:
-  - [[материал-1]]
-  - [[материал-2]]
+  - "[[arrays-strings]]"
+related:
+  - "[[hash-tables]]"
+difficulty: 3
 teaches:
-  - концепция-1
-  - концепция-2
+  - "A shared bucket does not establish key equality."
 unlocks:
-  - [[следующий-материал-1]]
-  - [[следующий-материал-2]]
-tags: [cs-fundamentals, ...]
+  - "[[hash-tables]]"
 ---
 ```
 
----
+Language, factual review, executable verification and publication status describe different work. Updating the prose changes `modified`; it does not automatically refresh a source access date or verify a product's current capability. Record what was actually checked and preserve the date and scope of historical examples.
 
-## Структура материала (ПОРЯДОК ОБЯЗАТЕЛЕН)
+Keep the metadata useful for navigation. A prerequisite should explain knowledge needed here, while a forward connection should explain what the reader can do next. Avoid generating links to nonexistent topic placeholders merely to populate a field.
 
-### 1. TL;DR (2-3 предложения)
+## A complete worked passage
 
-Краткая суть для тех, кто уже знает тему и хочет освежить.
+The copyable Markdown example below combines a small scenario, a complete program, a boundary condition and an explanation of the result. Its outer fence uses four backticks because the contained Python block uses three. This preserves the literal example when the guide itself is rendered. [Obsidian code-block guidance](https://help.obsidian.md/syntax), [CommonMark fenced blocks](https://spec.commonmark.org/0.31.2/#fenced-code-blocks)
 
-```markdown
-> **TL;DR:** [Что это] решает [какую проблему] за [сложность].
-> Ключевая идея: [одно предложение].
-> Применяется в: [2-3 примера].
-```
+````markdown
+# Hash Buckets and Exact Keys
 
----
+Suppose we want to retrieve a value using its string key. A bucket number
+can identify a place to look, but the lookup must still distinguish keys
+that share that place. This classroom function makes such a collision
+visible using the sum of Unicode code points.
 
-### 2. Зачем это нужно? (Мотивация)
-
-**Цель:** Показать ПРОБЛЕМУ, которую решает концепция.
-
-**Формат:**
-```markdown
-## Зачем это нужно?
-
-### Представьте ситуацию
-
-[Конкретный сценарий из реальной жизни или разработки]
-
-**Без [концепции]:**
-[Что происходит — неэффективно, медленно, невозможно]
-
-**С [концепцией]:**
-[Как решается — быстро, элегантно, возможно]
-
-### Проблема в числах
-
-[Конкретные цифры, сравнение]
-```
-
-**Пример (Hash Table):**
-```markdown
-### Представьте ситуацию
-
-Вы библиотекарь с миллионом книг. Посетитель спрашивает:
-"Есть ли у вас 'Война и мир'?"
-
-**Без каталога (Hash Table):**
-Проверяете КАЖДУЮ полку. 1,000,000 книг × 1 сек = **11 дней**.
-
-**С каталогом:**
-Смотрите "Толстой → Полка 47". Время: **5 секунд**.
-
-### Проблема в числах
-| Подход | Операций | Время |
-|--------|----------|-------|
-| Перебор массива | 1,000,000 | 1 сек |
-| Hash Table | 1 | 0.000001 сек |
-
-Разница: **в миллион раз быстрее!**
-```
-
----
-
-### 3. Что это такое? (Определение через аналогии)
-
-**Цель:** Объяснить концепцию БЕЗ кода, через понятные образы.
-
-**Формат:**
-```markdown
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-[Простая аналогия с игрушками/едой/играми]
-
-### Постепенное усложнение
-
-**Уровень 1 (интуиция):**
-[Аналогия чуть сложнее]
-
-**Уровень 2 (абстракция):**
-[Переход к программированию]
-
-**Уровень 3 (формальное определение):**
-[Техническое определение]
-```
-
-**Пример (Stack):**
-```markdown
-### Объяснение для 5-летнего
-
-Представь стопку тарелок на кухне:
-- Кладёшь новую тарелку — она сверху
-- Берёшь тарелку — берёшь верхнюю
-- Нельзя взять нижнюю, не убрав верхние!
-
-Это и есть Stack: **последний пришёл — первый ушёл** (LIFO).
-
-### Постепенное усложнение
-
-**Уровень 1:** Кнопка "Отменить" (Ctrl+Z) — это Stack действий.
-
-**Уровень 2:** Когда вызываешь функцию, она "кладётся" в stack.
-Когда завершается — "снимается" сверху.
-
-**Уровень 3:** Stack — линейная структура данных с операциями
-push (добавить сверху) и pop (удалить сверху) за O(1).
-```
-
----
-
-### 4. Терминология (только после объяснения!)
-
-**Цель:** Формализовать термины, которые УЖЕ понятны из объяснений выше.
-
-```markdown
-## Терминология
-
-| Термин | Что это (простыми словами) | Формальное определение |
-|--------|---------------------------|------------------------|
-| **[Term]** | [Аналогия/пример] | [Техническое определение] |
-```
-
-**ВАЖНО:** Каждый термин должен ССЫЛАТЬСЯ на объяснение выше или на отдельный материал `[[term]]`.
-
----
-
-### 5. Как это работает? (Визуализация + пошаговый разбор)
-
-**Цель:** Показать механику работы шаг за шагом.
-
-**Формат:**
-```markdown
-## Как это работает?
-
-### ASCII-визуализация
-
-[Диаграмма структуры данных или алгоритма]
-
-### Пошаговый разбор
-
-**Начальное состояние:**
-[Визуализация]
-
-**Шаг 1: [Действие]**
-[Что происходит + визуализация]
-[Почему именно так]
-
-**Шаг 2: [Действие]**
-...
-
-**Финальное состояние:**
-[Визуализация + что получили]
-```
-
-**Пример (вставка в Hash Table):**
-```markdown
-### ASCII-визуализация
-
-```
-Hash Table (размер 10):
-┌───┬───┬───┬───┬───┬───┬───┬───┬───┬───┐
-│ 0 │ 1 │ 2 │ 3 │ 4 │ 5 │ 6 │ 7 │ 8 │ 9 │
-└───┴───┴───┴───┴───┴───┴───┴───┴───┴───┘
-```
-
-### Пошаговый разбор: вставка "apple" → 42
-
-**Шаг 1: Вычисляем хеш**
-hash("apple") = 97 + 112 + 112 + 108 + 101 = 530
-index = 530 % 10 = 0
-
-**Шаг 2: Вставляем в bucket[0]**
-```
-┌─────────┬───┬───┬───┬───┬───┬───┬───┬───┬───┐
-│apple:42 │   │   │   │   │   │   │   │   │   │
-└─────────┴───┴───┴───┴───┴───┴───┴───┴───┴───┘
-     0      1   2   3   4   5   6   7   8   9
-```
-```
-
----
-
-### 6. Сложность операций
-
-**Формат:**
-```markdown
-## Сложность операций
-
-| Операция | Лучший | Средний | Худший | Условия худшего |
-|----------|--------|---------|--------|-----------------|
-| [Op 1]   | O(?)   | O(?)    | O(?)   | [Когда]         |
-| [Op 2]   | O(?)   | O(?)    | O(?)   | [Когда]         |
-
-### Почему такая сложность?
-
-**[Операция 1]:**
-[Объяснение, почему именно такая сложность]
-
-**[Операция 2]:**
-[Объяснение]
-```
-
----
-
-### 7. Код (ТОЛЬКО после полного понимания)
-
-**Принципы:**
-- Каждая строка имеет комментарий "ПОЧЕМУ", не "ЧТО"
-- Сначала простейшая версия, потом оптимизированная
-- Три языка: Kotlin, Java, Python
-
-**Формат:**
-```markdown
-## Реализация
-
-### Базовая версия (для понимания)
-
-#### Kotlin
-```kotlin
-// Почему массив: O(1) доступ по индексу
-// Почему размер степень 2: быстрый % через &
-class SimpleHashTable<K, V>(private val size: Int = 16) {
-    // Почему Array<MutableList>: chaining для коллизий
-    private val buckets = Array(size) { mutableListOf<Pair<K, V>>() }
-
-    // Почему % size: преобразуем любой хеш в валидный индекс
-    private fun getBucketIndex(key: K): Int =
-        (key.hashCode() and 0x7FFFFFFF) % size
-
-    // ...
-}
-```
-
-#### Java
-```java
-// Та же логика с Java-синтаксисом
-```
-
-#### Python
 ```python
-# Та же логика с Python-синтаксисом
+def classroom_bucket(key, capacity):
+    if not isinstance(key, str):
+        raise TypeError("key must be a string")
+    if type(capacity) is not int or capacity <= 0:
+        raise ValueError("capacity must be a positive integer")
+    return sum(ord(character) for character in key) % capacity
+
+assert classroom_bucket("apple", 10) == 0
+assert classroom_bucket("ab", 10) == classroom_bucket("ba", 10) == 5
+assert "ab" != "ba"
+assert classroom_bucket("", 10) == 0
+
+values = {"ab": 42, "ba": 99}
+assert values["ab"] == 42
+assert values["ba"] == 99
+
+try:
+    classroom_bucket("ab", 0)
+except ValueError:
+    pass
+else:
+    raise AssertionError("zero capacity was accepted")
 ```
 
-### Оптимизированная версия
+The two unequal keys have the same code-point sum, so they reach the same
+classroom bucket. A map that retained only the bucket number would lose
+the distinction between their values. A correct map preserves the key
+information needed to resolve that collision.
 
-[С объяснением каждой оптимизации]
+The function above is independent of Python's runtime string hash. The
+dictionary demonstrates retaining both complete keys; the fixed bucket
+numbers do not describe its internal layout. The classroom function visits
+every code point in the key, so that work grows with key length. Hash
+construction, key equality and collision handling all belong in the cost
+model. See [[hash-tables]] for complete implementation and analysis.
+````
+
+Here is the exact collision in the classroom calculation. The diagram shows a many-to-one mapping, without pretending to reveal a runtime dictionary's internal storage.
+
+```mermaid
+flowchart LR
+  A[Key ab] --> B[Code-point sum 195]
+  C[Key ba] --> B
+  B --> D[Modulo capacity 10]
+  D --> E[Bucket number 5]
 ```
 
----
+Ask the reader to predict what a map keyed only by bucket number would retain after the second insertion. Then require an explanation of the information needed to retrieve both original values. The counterexample exposes a plausible wrong generalization and connects it to the correct representation.
 
-### 8. Распространённые ошибки
+## Explain the mechanism, proof and cost together
 
-**Цель:** Предупредить о типичных заблуждениях.
+Name the state that survives each operation and the invariant it maintains. For a scan, explain which elements have been processed and which candidates remain. For a recurrence, define the state and evaluation order. For a mutable index, distinguish the underlying data, the mapping into its representation and the state owned by its query engine.
 
-```markdown
-## Распространённые ошибки
+Show a representative transition in enough detail to justify the next state. Include a boundary case that would invalidate a tempting shortcut: equal hashes, touching interval endpoints, an absent path, duplicate identities or a value outside a native integer range. A trace illustrates the argument; the proof must still explain all permitted inputs.
 
-### Ошибка 1: [Название]
+State the cost model before presenting a table of bounds. Distinguish expected cost under stated assumptions, amortized cost across an operation sequence, and worst-case cost over permitted inputs. For instance, a dynamic-array-backed stack can have amortized constant push cost while an individual resize performs linear work. [[stacks-queues]] develops the representation-specific reasoning.
 
-**Неправильно:**
-[Код или описание ошибки]
+Count preprocessing, predicate evaluation, allocation, retained state and materialized output when they matter. In a hash-table example, a single bucket calculation is not the entire lookup, and long-key hashing or equality may add work. A classroom hash designed to expose collisions does not establish a good distribution for expected constant lookup.
 
-**Почему это неправильно:**
-[Объяснение]
+Use numerical comparisons only with a declared basis. An operation-count model can compare visits or comparisons without assigning seconds to them. A measured benchmark needs the input distribution, environment, method and limitations that let another reader interpret the result. Avoid converting an asymptotic difference into an invented wall-clock speedup.
 
-**Правильно:**
-[Исправленный код/подход]
+## Make code independently usable
 
-### Ошибка 2: [Название]
-...
-```
+Include the imports, definitions, inputs, output or assertions, and invocation context required to run a published example. Label a partial fragment explicitly and link to its complete implementation. A class declaration with omitted operations cannot demonstrate insertion or lookup, and a comment-only language block adds no runnable behavior.
 
----
+Choose a language because it clarifies the mechanism or an important semantic difference. When offering Kotlin, Java and Python versions, check each version's equality, arithmetic, indexing, ownership and library behavior independently. Equivalent goals can require different implementations; changing syntax alone does not establish equivalent contracts.
 
-### 9. Когда использовать (и когда НЕ использовать)
+If your example uses a native integer type, include an input whose intermediate arithmetic reaches its limit, explain how that limit affects comparison or reconstruction, and show why the corrected representation preserves the intended result even when the final answer would fit.
 
-```markdown
-## Когда использовать
+Comments should explain a nonobvious choice, invariant or representation constraint. Ordinary names and straightforward statements can explain themselves. A comment on every line often hides the few decisions that need attention, while an incorrect “why” comment can make valid code harder to understand.
 
-### Используй [концепцию], когда:
-- [Условие 1] — потому что [причина]
-- [Условие 2] — потому что [причина]
+Show the baseline and optimized approach when the comparison teaches a real tradeoff. Explain which work is removed, what extra state is retained and which assumptions enable the change. Run the exact published program and compare small results with a suitable independent reference; checking a different file does not validate a copied example whose arithmetic or boundaries have changed.
 
-### НЕ используй [концепцию], когда:
-- [Условие 1] — лучше использовать [[альтернатива]]
-- [Условие 2] — потому что [причина]
+## Use Markdown and visuals for specific learning tasks
 
-### Сравнение с альтернативами
+Choose a visual because it clarifies a relationship that prose alone makes difficult to follow. A state diagram can distinguish current state from pending work; a sequence diagram can show responsibility and order; a tree can expose parent-child dependencies. Label the entities, direction, units and endpoint conventions needed to interpret it. If colors distinguish states, preserve that distinction with labels or shapes as well, so the argument still makes sense when a reader prints the page in grayscale, has difficulty distinguishing the colors, or uses another theme.
 
-| Критерий | [Это] | [[Альтернатива 1]] | [[Альтернатива 2]] |
-|----------|-------|-------------------|-------------------|
-| [Критерий 1] | ... | ... | ... |
-```
+Mermaid diagrams belong in `mermaid` fences, and Obsidian also supports mathematical expressions through MathJax. Use a formula when it states the invariant or bound more precisely, then explain its symbols and consequences. An equation or a diagram should participate in the reasoning. [Official advanced syntax](https://help.obsidian.md/advanced-syntax)
 
----
+For quantitative figures, retain the data or generator, label axes and units, and distinguish model counts from measured runtime. For every visual, check the actual rendered result for missing labels, crossed responsibilities, clipping and legibility. A source parser can confirm syntax without establishing that the picture teaches the right relationship.
 
-### 10. Практические задачи
+A foldable question callout can keep an answer available while giving the reader room to make a prediction. The minus sign below collapses the answer by default in Obsidian. [Official callout syntax](https://help.obsidian.md/callouts)
 
-**Формат:**
-```markdown
-## Практика
+> [!question]- Why does a successful render leave work to do?
+> Rendering checks the presentation. The invariant, implementation, examples and stated assumptions still need their own checks. Inspect the picture and test the behavior it claims to represent.
 
-### Вопросы на понимание (без кода)
+Keep ordinary explanatory prose visible. Reserve callouts for material whose distinct role helps the reader, rather than putting every paragraph in a colored box. When exporting, inspect the target renderer: wiki links, callouts, mathematics and diagrams depend on the supported Markdown dialect and extensions.
 
-1. [Вопрос на концепцию]
-   <details><summary>Ответ</summary>[Ответ с объяснением]</details>
+## Align practice with the promised capability
 
-2. [Вопрос]
-   ...
+Check the fit between the promised capability and the actual task. Biggs describes constructive alignment through objectives, teaching activities and assessment; here, that means the practice should require the reasoning or behavior the chapter promises to develop. A recall question alone cannot establish that someone can repair an implementation. [Original article abstract](https://link.springer.com/article/10.1007/BF00138871)
 
-### Задачи для закрепления
+Give each exercise a learning purpose. A prediction question can test a state model, a repair task can expose a boundary error, and a changed requirement can test transfer. Include an answer or verification route that explains the relevant reasoning, so the learner can diagnose a mistake.
 
-| # | Задача | Сложность | Цель обучения | Ссылка |
-|---|--------|-----------|---------------|--------|
-| 1 | [Название] | Easy | [Что отрабатывает] | [LeetCode](url) |
-| 2 | [Название] | Medium | [Что отрабатывает] | [LeetCode](url) |
+For the worked example, begin with the two colliding keys, then ask how a bucket-only mapping fails. Next compare retaining complete keys with retaining only fingerprints. A later task can choose a better classroom hash and investigate its distribution on a declared input family, without mistaking a small experiment for a universal guarantee.
 
-### Порядок решения
+Select counterexamples carefully. An incorrect variant should fail for the reason the chapter discusses, and the correction should address that reason. Do not make an exercise difficult by omitting an essential precondition or withholding the information needed to interpret the result.
 
-1. **Сначала:** [Задача] — закрепляет [концепция]
-2. **Затем:** [Задача] — добавляет [усложнение]
-3. **Продвинутый:** [Задача] — комбинирует с [[другая тема]]
-```
+Connect the exercise to another chapter with an explanation of the relationship. [[hash-tables]] deepens collision resolution; [[arrays-strings]] supports the representation; [[problem-solving-framework]] develops the reasoning process. [[100-foundations/cs-fundamentals/_meta/learning-path]] helps select the next prerequisite or application.
 
----
+## Research, review and revise
 
-### 11. Связанные темы
+Start by identifying the reader, the required capability and the claims that need evidence. Design a coherent explanation, develop its examples, use them with a learner or an independent review process, then evaluate the result and revise it. These activities form an iterative authoring workflow; they need not become a fixed sequence of reader-facing sections or require one particular research tool.
 
-```markdown
-## Связанные темы
+Use official documentation for current interfaces and capabilities, original papers for research claims, and author or publisher records for publication identity. A catalogue can identify a book without verifying its argument. A successful HTTP response can contain only a loading shell or an unrelated destination; read the relevant content before using it as evidence.
 
-### Prerequisites (изучить ДО этого материала)
-- [[тема-1]] — нужно для понимания [чего именно]
-- [[тема-2]] — нужно для [чего]
+Place a source near the claim it supports and record the version, date and relevant scope when those affect interpretation. If a source only establishes identity or a selected passage was read, retain that distinction in the audit. Feynman's [*Cargo Cult Science*](https://calteches.library.caltech.edu/51/2/CargoCult.htm) provides a useful reminder to make the evidence available for scrutiny, including details that could undermine an interpretation.
 
-### Эта тема открывает (изучить ПОСЛЕ)
-- [[тема-3]] — использует [что из этого материала]
-- [[тема-4]] — расширяет [какой аспект]
+Research can inform a design choice without proving that every topic needs the same heading order, analogy or picture. Richard E. Mayer's [*Multimedia Learning*](https://doi.org/10.1017/CBO9781139164603) is a further reading route; publication identity alone is not a review of the book's findings. [[cognitive-load-theory]], [[learning-complex-things]] and [[deliberate-practice]] connect related learning questions.
 
-### Связанные паттерны
-- [[паттерн-1]] — применяет [концепцию] для [чего]
-```
+Before marking the chapter ready, assess four things together: whether its prose develops the promised explanation, whether its claims have suitable evidence, whether its actual examples work under their stated contracts, and whether its rendered structure supports understanding. Update the navigation and exact review record to reflect completed work. Preserve unresolved questions as questions, and use feedback to improve the next revision.
 
----
-
-### 12. Источники
-
-```markdown
-## Источники
-
-| # | Источник | Тип | Что взято |
-|---|----------|-----|-----------|
-| 1 | [Название](URL) | Official Doc | [Что именно] |
-| 2 | [Название](URL) | Tutorial | [Что именно] |
-
-*Исследование проведено: YYYY-MM-DD*
-*Отчёт: [[docs/research/YYYY-MM-DD-topic.md]]*
-```
-
----
-
-## Чеклист качества материала
-
-Перед публикацией проверить:
-
-- [ ] **TL;DR** есть и понятен без контекста
-- [ ] **"Зачем это нужно?"** содержит реальную проблему с числами
-- [ ] **"Объяснение для 5-летнего"** действительно простое
-- [ ] **Визуализация** есть (ASCII или ссылка на картинку)
-- [ ] **Пошаговый разбор** показывает каждое изменение состояния
-- [ ] **Prerequisites** указаны как `[[ссылки]]`
-- [ ] **Unlocks** указаны как `[[ссылки]]`
-- [ ] **Код** имеет комментарии "ПОЧЕМУ", не "ЧТО"
-- [ ] **Три языка** представлены (Kotlin, Java, Python)
-- [ ] **Ошибки** описаны с примерами
-- [ ] **Вопросы на понимание** не требуют кода
-- [ ] **Задачи** имеют цели обучения
-- [ ] **deep-researcher** выполнен ДО написания
-
----
-
-## Workflow создания материала
-
-```
-1. /deep-researcher "[тема] complete guide tutorial"
-   ↓
-2. Прочитать отчёт, выписать ключевые концепции
-   ↓
-3. Для КАЖДОЙ концепции придумать аналогию
-   ↓
-4. Создать ASCII-визуализации
-   ↓
-5. Написать пошаговые разборы (БЕЗ кода!)
-   ↓
-6. Только теперь написать код с комментариями
-   ↓
-7. Добавить ошибки, практику, связи
-   ↓
-8. Проверить по чеклисту
-   ↓
-9. Обновить MOC и связанные материалы
-```
-
----
-
-*Последнее обновление: 2026-01-09 — Проверено, соответствует педагогическому стандарту*
-
----
-
-## Проверь себя
-
-> [!question]- Почему в шаблоне секция «Код» стоит на 7-й позиции, а не на 1-й? Какой педагогический принцип это отражает?
-> Это отражает принцип Feynman Technique и подход «от понимания к реализации». Код — это формализация уже понятой концепции, а не способ её изучения. Если начать с кода, студент запоминает синтаксис, но не понимает «почему». Сначала нужно: 1) понять проблему (секция «Зачем»), 2) объяснить простым языком (аналогии), 3) визуализировать механику (ASCII-диаграммы), 4) разобрать по шагам. Только после этого код становится естественным выражением уже сформированной ментальной модели, а не «магией».
-
-> [!question]- Зачем в шаблоне требуется раздел «Распространённые ошибки», если уже есть «Как это работает»? Разве правильного объяснения недостаточно?
-> Недостаточно, потому что знание «как правильно» не защищает от типичных заблуждений. Мозг строит ментальные модели по аналогии с уже известным, и эти модели часто ошибочны. Раздел ошибок явно показывает: «вот так думают многие — и вот почему это неправильно». Это использует принцип desirable difficulties: столкновение с ошибкой и её разбор укрепляет правильное понимание сильнее, чем просто чтение верного объяснения. Кроме того, на собеседованиях именно ошибки (off-by-one, неправильный base case, мутирование при итерации) — главная причина провалов.
-
-> [!question]- Почему шаблон требует три уровня объяснения («для 5-летнего» → «абстракция» → «формальное определение»), а не сразу формальное определение?
-> Потому что формальное определение работает только для тех, кто уже понимает концепцию. Для тех, кто учит впервые, абстрактные определения — это «шум». Три уровня реализуют scaffolding: аналогия создаёт интуитивную модель → абстракция связывает её с программированием → формальное определение фиксирует точный смысл. На каждом уровне мозг «закрепляет крюк», на который вешается следующий уровень. Это также учитывает разные стили обучения и позволяет опытным разработчикам сразу перейти к нужному уровню.
-
----
-
-## Ключевые карточки
-
-Из каких 12 обязательных секций состоит шаблон deep-dive (в фиксированном порядке)?
-?
-1) TL;DR, 2) Зачем это нужно (мотивация), 3) Что это такое (аналогии), 4) Терминология, 5) Как это работает (визуализация), 6) Сложность операций, 7) Код (реализация), 8) Распространённые ошибки, 9) Когда использовать, 10) Практические задачи, 11) Связанные темы, 12) Источники.
-
-Какие четыре принципа Feynman Technique заложены в основу шаблона?
-?
-1) Объясни как 5-летнему — если не можешь, значит сам не понял. 2) Найди пробелы — где объяснение «магия», разбери глубже. 3) Используй аналогии — связь с реальным миром = понимание. 4) От простого к сложному — каждый шаг опирается на предыдущий.
-
-Какой формат комментариев в коде требует шаблон и почему?
-?
-Комментарии должны объяснять «ПОЧЕМУ» (причину решения), а не «ЧТО» (описание действия). Например, вместо `// создаём массив` нужно `// Почему массив: O(1) доступ по индексу`. Это заставляет автора и читателя понимать обоснование каждого решения, а не просто следовать коду.
-
-Каков workflow создания материала по шаблону (9 шагов)?
-?
-1) Запустить deep-researcher по теме → 2) Прочитать отчёт, выписать ключевые концепции → 3) Для каждой концепции придумать аналогию → 4) Создать ASCII-визуализации → 5) Написать пошаговые разборы без кода → 6) Написать код с комментариями → 7) Добавить ошибки, практику, связи → 8) Проверить по чеклисту → 9) Обновить MOC и связанные материалы.
-
-На каких трёх языках программирования должен быть представлен код в каждом материале?
-?
-Kotlin, Java и Python. Логика во всех трёх реализациях одинаковая — меняется только синтаксис. Сначала пишется базовая версия (для понимания), затем оптимизированная (с объяснением каждой оптимизации).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| План обучения | [[learning-path]] | Увидеть порядок изучения всех тем и зависимости между ними |
-| Обзор области | [[cs-fundamentals-overview]] | MOC с навигацией по всем материалам CS Fundamentals |
-| Пример материала | [[arrays-strings]] | Реальный deep-dive по шаблону — массивы и строки |
-| Паттерны задач | [[patterns-overview]] | Каталог всех паттернов решения алгоритмических задач |
-| Типичные ошибки | [[common-mistakes]] | Разбор частых ошибок на интервью — применение секции 8 шаблона |
+[[cs-fundamentals-overview|← CS Fundamentals]] · [[100-foundations/cs-fundamentals/_meta/learning-path|Learning route →]]

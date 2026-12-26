@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: beginner
 teaches:
   - barrier-types
   - noise-identification
@@ -21,7 +20,6 @@ related:
 reading_time: 14
 difficulty: 4
 ---
-
 # Communication Barriers: почему сообщение не доходит
 
 > **TL;DR:** Барьеры коммуникации — это помехи между отправителем и получателем: physical, semantic, psychological, cultural. Miscommunication стоит US бизнесу $1.2 trillion ежегодно (Grammarly 2024). Ключевая идея: большинство барьеров преодолимы, если их осознаёшь. Применяется в: remote collaboration, code review, cross-team communication, stakeholder meetings.

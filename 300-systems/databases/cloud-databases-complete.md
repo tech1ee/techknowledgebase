@@ -1,2408 +1,353 @@
 ---
-title: "Cloud Databases: Complete Guide"
+title: "Cloud Databases: Contracts, Operations, and Selection"
+created: 2025-12-30
+modified: 2026-10-29
+technical_review: 2026-10-29
 type: guide
 status: published
+lang: en
 tags:
   - topic/databases
   - type/guide
   - level/intermediate
 related:
-  - "[[cloud-platforms-essentials]]"
-  - "[[databases-replication-sharding]]"
-  - "[[cloud-aws-core-services]]"
-modified: 2026-02-13
+  - "../cloud/cloud-platforms-essentials.md"
+  - "databases-replication-sharding.md"
+  - "../cloud/cloud-aws-core-services.md"
 prerequisites:
-  - "[[databases-replication-sharding]]"
-  - "[[cloud-platforms-essentials]]"
-reading_time: 41
+  - "databases-fundamentals-complete.md"
+  - "databases-transactions-acid.md"
+  - "databases-replication-sharding.md"
+  - "../cloud/cloud-platforms-essentials.md"
 difficulty: 5
 ---
 
-# Cloud Databases: Complete Guide
+# Cloud Databases: Contracts, Operations, and Selection
 
-> Managed database services от AWS, GCP, Azure — от basics до production best practices
+A managed database changes who operates the machinery. It does not remove the need to understand the machinery's contract. An order can commit just before a connection breaks; a healthy reader can return an older order; a regional failover can restore availability while losing recent writes. Each outcome is compatible with some cloud configurations. The useful question is which configurations your application can tolerate and how it will recognize them.
 
----
+Begin with [Databases Fundamentals Complete](databases-fundamentals-complete.md) for data models, [Databases Transactions Acid](databases-transactions-acid.md) for transaction boundaries, and [Databases Replication Sharding](databases-replication-sharding.md) for replica visibility. [Cloud Platforms Essentials](../cloud/cloud-platforms-essentials.md) supplies the vocabulary of regions, availability zones, networks, and identities. This chapter connects those ideas to service selection, client behavior, recovery, migration, and cost. The concrete setting is an order service whose stock changes must remain correct while its infrastructure changes around it.
 
-## Теоретические основы
+> **Review date and executable evidence:**
+> Product behavior was checked against primary documentation on October 29, 2026. The linked local exercises run without cloud accounts. They test actual SQLite persistence and actual DynamoDB SDK request construction; they do not provision cloud resources or certify vendor failover behavior. Prices in the arithmetic exercise are explicitly invented inputs, not current vendor quotations.
 
-> **Cloud Database (DBaaS)** — управляемый сервис базы данных, где облачный провайдер берёт на себя инфраструктуру (provisioning, patching, backup, HA, scaling), а пользователь управляет данными и запросами.
+## What the provider manages, and what you still own
 
-### Модели ответственности
+A **database as a service** exposes a data interface while the provider operates some combination of machines, storage, replication, patching, and recovery tooling. The boundary varies. A managed PostgreSQL instance, an automatically scaled document service, and a backend platform that exposes authorized database operations directly to mobile clients are different products. “Managed” is a responsibility boundary, not an isolation level.
 
-| Уровень | Self-hosted | Managed (RDS) | Serverless (Aurora SL) |
-|---------|-------------|---------------|----------------------|
-| Hardware | Вы | Провайдер | Провайдер |
-| OS / Patching | Вы | Провайдер | Провайдер |
-| DB Installation | Вы | Провайдер | Провайдер |
-| HA / Replication | Вы | Полуавтоматически | Автоматически |
-| Backup | Вы | Автоматически | Автоматически |
-| Scaling | Вы | Ручное / полуавто | Автоматически |
-| Schema design | Вы | Вы | Вы |
-| Query optimization | Вы | Вы | Вы |
+You still choose the data model, indexes, permissions, retention policy, recovery objectives, and application response to errors. You must enable and configure features that are optional, verify the resulting deployment, and exercise restoration. A provider's ability to create a backup does not prove that your application can restore its data, keys, roles, and dependencies in time. A managed service can reduce operational work substantially; its benefit is workload- and team-dependent rather than a universal percentage saving.
 
-### Классификация cloud databases
+| Responsibility | Typical provider contribution | Application team's remaining decision |
+|---|---|---|
+| Patching | Supported releases, maintenance mechanisms, host operations | Upgrade compatibility, maintenance policy, client behavior during interruption |
+| Availability | Replicas, failure detection, replacement or promotion | Deployment topology, write authority, connection recovery, acceptable data loss |
+| Backup | Snapshot and log-retention mechanisms | Retention, access, key survival, independent restoration and validation |
+| Scaling | Larger compute, replicas, partitions, or automatic capacity | Hot keys, query shape, connection budget, quotas, cost ceiling |
+| Security | Network and identity integrations, encryption mechanisms | Grants, tenant scope, credential lifecycle, safe logs and client trust |
 
-| Тип | AWS | GCP | Azure | Модель данных |
-|-----|-----|-----|-------|--------------|
-| **Relational (managed)** | RDS, Aurora | Cloud SQL | Azure SQL DB | SQL, ACID |
-| **Relational (global)** | Aurora Global | Cloud Spanner | Cosmos DB (SQL) | SQL, strong consistency |
-| **Document** | DocumentDB | Firestore | Cosmos DB | JSON/BSON |
-| **Key-Value** | DynamoDB | Bigtable | Table Storage | Key → Value |
-| **In-Memory** | ElastiCache | Memorystore | Cache for Redis | Key → Value (RAM) |
-| **Graph** | Neptune | — | Cosmos DB (Gremlin) | Nodes + Edges |
-| **Time-series** | Timestream | — | ADX | Time + Value |
-| **Serverless** | Aurora Serverless, DynamoDB | Firestore, Spanner | Cosmos DB (serverless) | Varies |
+A serverless service moves more capacity management to the provider. It can still have a capacity floor, maximum throughput, connection limit, warm-up delay, and storage bill while compute is paused. An open-source engine can also create migration costs through extensions, collations, identity integrations, or provider-specific networking. Conversely, a proprietary key-value service can be a sensible choice when its access patterns and operational contract fit the workload. Assess the actual exit path instead of labeling all SQL portable and all managed services locked in.
 
-### Ключевые trade-offs
+## Start with an operation, then choose a service family
 
-| Фактор | Self-hosted | Managed |
-|--------|------------|---------|
-| **Стоимость при стабильной нагрузке** | Ниже (reserved instances) | Выше (managed premium) |
-| **Стоимость при переменной нагрузке** | Выше (overprovisioning) | Ниже (auto-scaling) |
-| **Ops-нагрузка** | Высокая (вы — DBA) | Низкая (провайдер) |
-| **Контроль** | Полный (superuser) | Ограниченный |
-| **Vendor lock-in** | Нет | Высокий (proprietary APIs) |
+For the order service, write down a conditional stock decrement, a retry after an unknown commit, an order-history query, and a recovery from regional loss. Specify the scope of atomicity and freshness for each. “We need ACID” omits whether the transaction spans two rows, two partition keys, or two regions. “We need global” omits where writes originate and how much latency a commit can incur.
 
-> **См. также**: [[cloud-platforms-essentials]] — основы облачных платформ, [[databases-replication-sharding]] — масштабирование
+| Family | Representative services | Question that distinguishes a suitable deployment |
+|---|---|---|
+| Managed familiar relational engines | RDS, Cloud SQL, Azure SQL Database, managed PostgreSQL offerings | Are the required SQL dialect, extensions, roles, and maintenance operations supported? |
+| Distributed relational systems | Spanner, Aurora DSQL | What isolation, key distribution, regional topology, SQL subset, and retry contract apply? |
+| Key-value or document systems | DynamoDB, Firestore, Cosmos DB, MongoDB Atlas | Can partition-key access and transaction scope express the invariant without scans? |
+| Cache or durable in-memory systems | ElastiCache, Memorystore, MemoryDB | Can the data be rebuilt, or must acknowledged writes survive a failure? |
+| Specialized and analytical systems | Bigtable, Neptune, time-series services, Redshift, BigQuery | Is the workload a keyed operation, traversal, time-window analysis, or large scan? |
+| Integrated application backends | Supabase, Firebase services | Which server-side mechanism authorizes each client operation, and where does business logic run? |
 
----
+These rows overlap: serverless is a capacity model, not a separate data model; geographic distribution is a topology, not a query language. Cosmos DB's SQL-like document query surface does not make it interchangeable with a relational SQL server. A warehouse's large-scan economics do not establish its suitability for an interactive stock reservation. Use [Databases Nosql Comparison](databases-nosql-comparison.md) to turn these categories into operation-based evidence.
 
-## Prerequisites
+## AWS relational services: distinguish the deployment shapes
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **SQL и NoSQL основы** | Понимание типов БД | [[databases-fundamentals-complete]] |
-| **Cloud basics** | AWS/GCP/Azure основы | [[cloud-overview]] |
-| **Networking** | VPC, subnets, security groups | networking-basics |
-| **DevOps basics** | IaC, CI/CD, мониторинг | [[devops-overview]] |
+### RDS and the two meanings of Multi-AZ
 
-### Для кого этот материал
+[RDS's overview](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Welcome.html) lists familiar engines including PostgreSQL, MySQL, MariaDB, Oracle, SQL Server, and IBM Db2. Availability, versions, licensing, and custom-deployment options depend on the engine and region. RDS Custom is a particular operating model; it is not a promise that any arbitrary engine can be uploaded to ordinary RDS.
 
-| Уровень | Что получите |
-|---------|--------------|
-| **Backend разработчик** | Выбор managed DB, настройка, использование |
-| **DevOps/SRE** | High Availability, backup, monitoring, security |
-| **Архитектор** | Multi-region, cost optimization, migration |
+A **Multi-AZ DB instance deployment** has a primary and a standby that supports failover but does not serve application reads. A **Multi-AZ DB cluster deployment** has a writer and two readable standby instances. These are explicitly different [RDS deployment types](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html). A rule that “Multi-AZ never serves reads” describes the first and misdescribes the second. Separate read replicas are another mechanism, with their own engine-specific replication and promotion behavior.
 
----
+Choose a shape from failure and access requirements. A single instance might be acceptable for a disposable development database. A production order system may require a multi-zone configuration and a tested client reconnect path. A remote read replica may reduce geographic read latency, yet expose older stock. Route reservation decisions through the authoritative transaction rather than make a purchase decision from a nearby stale cache or replica.
 
-## Терминология
+Failover replaces a database role; it does not continue an arbitrary in-flight application transaction. Pools must discard broken connections, resolve the current endpoint, and retry only when the operation permits it. The client that loses a commit response needs a business receipt or other reconciliation mechanism. Blindly retrying the entire checkout can charge twice even if the database's own failover preserves every committed row. [Api Design](../architecture/api-design.md) and [Distributed Transactions 2Pc Saga](../architecture/distributed-transactions-2pc-saga.md) develop that distinction.
 
-> 💡 **Главная аналогия:**
->
-> **Self-managed БД** = своя квартира (сам чинишь, сам убираешь)
-> **Managed БД** = отель (персонал всё делает, ты только пользуешься)
-> **Serverless БД** = Airbnb (платишь только когда живёшь)
+### Aurora: shared storage does not eliminate reader lag
 
-| Термин | Значение | Аналогия |
-|--------|----------|----------|
-| **RDS** | Relational Database Service (AWS) | **Отель для SQL** — PostgreSQL/MySQL как сервис |
-| **Aurora** | AWS cloud-native SQL, совместим с MySQL/PostgreSQL | **5-звёздочный отель** — быстрее, надёжнее RDS |
-| **DynamoDB** | AWS NoSQL, key-value + document | **Автоматический склад** — масштабируется сам |
-| **Serverless** | Автоскейлинг, платишь за использование | **Такси** — платишь только когда едешь |
-| **Multi-AZ** | Реплика в другой зоне доступности | **Запасной ключ у соседа** — сгорела квартира, ключ у соседа |
-| **Read Replica** | Копия для чтения | **Ксерокопия документа** — оригинал для записи, копии для чтения |
-| **Connection Pooling** | Переиспользование соединений | **Общий телефон в офисе** — один на всех |
-| **RCU/WCU** | Read/Write Capacity Units (DynamoDB) | **Билеты на чтение/запись** — сколько операций в секунду |
-| **Spanner** | Google globally distributed SQL | **Всемирная библиотека** — consistent везде |
-| **Cosmos DB** | Azure multi-model, global distribution | **Швейцарский нож Azure** — SQL, MongoDB, Cassandra API |
+Aurora separates compute instances from its distributed cluster volume. Its [high-availability documentation](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Concepts.AuroraHighAvailability.html) describes storage copies across three availability zones and six storage nodes, while reader instances use asynchronous replication. The [storage guide](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Overview.StorageReliability.html) explains the cluster volume. This is a different architecture from independently copying a full disk for every reader, but shared durable storage does not imply that every reader has already applied every writer change.
 
----
+For example, a writer commits order 42 and the application immediately sends the confirmation query to a reader. That query can lag the writer. Reading from the writer for that workflow, or using a documented freshness mechanism, addresses the requirement; asserting that shared storage means “no replication lag” does not. [Reader endpoints](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Endpoints.Reader.html) distribute connections rather than magically rebalance every query in an existing connection pool. Monitor the replica and application behavior you actually use.
 
-## Table of Contents
+The historical Aurora paper explains storage-level quorum choices and reduced log-processing work. Those mechanisms do not establish that your current query will run five times faster, that two lost zones leave all operations available, or that a particular failover always completes within a fixed number of seconds. Benchmark equivalent schemas, datasets, durability settings, instance shapes, and concurrency. Record query latency and total cost together. A result that holds for one workload is evidence for that workload.
 
-1. [Overview: Why Cloud Databases](#overview)
-2. [AWS Databases](#aws-databases)
-3. [Google Cloud Databases](#google-cloud-databases)
-4. [Azure Databases](#azure-databases)
-5. [Serverless Databases](#serverless-databases)
-6. [Multi-Region & High Availability](#multi-region-ha)
-7. [Migration Strategies](#migration-strategies)
-8. [Security Best Practices](#security-best-practices)
-9. [Cost Optimization](#cost-optimization)
-10. [Monitoring & Performance](#monitoring-performance)
-11. [Decision Framework](#decision-framework)
-12. [Practical Examples](#practical-examples)
+### Aurora DSQL: PostgreSQL interfaces with a different transaction contract
 
----
+Aurora DSQL is distinct from an Aurora PostgreSQL cluster with reader instances. Its [concurrency guide](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html) describes optimistic concurrency control and **snapshot isolation**; its [compatibility guide](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql-compatibility-unsupported-features.html) identifies the isolation level as PostgreSQL Repeatable Read. A `40001` serialization-failure response for an OCC conflict does not mean that successful transactions ran at serializable isolation.
 
-## Overview: Why Cloud Databases {#overview}
+Consider two doctors who each read a snapshot in which both are on call and then update different rows to mark themselves off call. A system that detects only their conflicting row writes need not reject either update: each changes a different row. The cross-row rule “someone remains on call” needs an implementation that the chosen isolation and constraint mechanisms actually protect. [Databases Transactions Acid](databases-transactions-acid.md) explains this write-skew counterexample. Do not infer a successful DSQL reproduction from that general example; test the chosen schema and current service contract.
 
-### Managed vs Self-Managed
+Compatibility evolves. The current DSQL guide documents foreign-key support and other differences from conventional PostgreSQL; old lists claiming that DSQL categorically lacks foreign keys are stale. Audit your exact types, DDL, indexes, extensions, permissions, transaction sizes, and connection lifetime using the [SQL compatibility entry point](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql-compatibility.html) and its linked feature pages. PostgreSQL wire compatibility alone does not certify application compatibility. For conflicts, retry the entire database transaction with a bounded budget, and keep external effects out of any callback that can be re-entered.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    Responsibility Matrix                         │
-├─────────────────────┬──────────────────┬───────────────────────┤
-│                     │   Self-Managed   │      Managed          │
-├─────────────────────┼──────────────────┼───────────────────────┤
-│ Hardware            │      You         │      Provider         │
-│ OS Patching         │      You         │      Provider         │
-│ DB Installation     │      You         │      Provider         │
-│ Backups             │      You         │      Provider         │
-│ High Availability   │      You         │      Provider         │
-│ Scaling             │      You         │      Provider/You     │
-│ Security Patching   │      You         │      Provider         │
-│ Schema Design       │      You         │      You              │
-│ Query Optimization  │      You         │      You              │
-│ Application Code    │      You         │      You              │
-└─────────────────────┴──────────────────┴───────────────────────┘
-```
+## DynamoDB: make the access path and transaction visible
 
-### Cloud Database Categories
+DynamoDB stores items addressed by a partition key and, when configured, a sort key. Model the queries before choosing their encoding. A user history sorted by `ORDER#<timestamp>#<id>` has a chronological component and a tie-breaker. Sorting arbitrary order IDs descending only gives reverse key order; it is not necessarily “latest first.” Tenant identifiers belong in every relevant primary and secondary access path, with authorization enforced before the query.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                   Cloud Database Types                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Relational (SQL)          NoSQL                                │
-│  ├── AWS RDS               ├── DynamoDB (Key-Value/Document)    │
-│  ├── AWS Aurora            ├── Cosmos DB (Multi-model)          │
-│  ├── Cloud SQL             ├── Firestore (Document)             │
-│  ├── Cloud Spanner         ├── MongoDB Atlas (Document)         │
-│  ├── Azure SQL             └── Bigtable (Wide-column)           │
-│  └── AlloyDB                                                    │
-│                                                                  │
-│  In-Memory                 Time-Series                          │
-│  ├── ElastiCache           ├── Timestream                       │
-│  ├── MemoryDB              ├── InfluxDB Cloud                   │
-│  └── Cloud Memorystore     └── TimescaleDB Cloud                │
-│                                                                  │
-│  Serverless                Analytics                            │
-│  ├── Neon                  ├── Redshift                         │
-│  ├── PlanetScale           ├── BigQuery                         │
-│  ├── Aurora Serverless     └── Synapse                          │
-│  └── Cosmos DB Serverless                                       │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+An order header and its item rows must be readable through the path you describe. If the header exists only under a user's partition while line items exist under the order partition, querying the order partition cannot retrieve that header. Either store a header there, explicitly fetch the separate item, or maintain a deliberate projection. Similarly, one index attribute cannot simultaneously encode both “lookup by order” and “lookup by status” for the same item. A second index or a projection item is a real design choice, with write and consistency costs.
 
----
+The low-level Boto3 client expects DynamoDB attribute-value dictionaries such as `{"N": "12.30"}`. The higher-level resource layer performs conversion; copying its Python values directly into a low-level transaction is an interface mismatch. Use the SDK serializer, retain decimal amounts, and validate the exact request. The [request fixture](examples/dynamodb_request_contract.py) includes a two-item transaction: a conditionally created order record and a conditional stock decrement, both tenant-scoped. It demonstrates request construction rather than a complete order schema.
 
-## AWS Databases {#aws-databases}
+[Transactional writes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html) are atomic within their documented account/region scope and limits. The same item cannot be targeted by two separate actions in one transaction. Combine repeated product quantities before constructing a cart transaction, or the same stock item can appear twice. Conditions must reject duplicate business creation and overselling. A successful SDK call is not a substitute for checking those service-side conditions against a real table.
 
-### RDS (Relational Database Service)
+A stable `ClientRequestToken` provides a documented ten-minute idempotency window after the request finishes. Reusing it with changed parameters within that window is an error; using the same token later is not an indefinite business deduplication guarantee. Maintain a durable order identity and receipt for a longer retry lifecycle. The local SDK fixture confirms that identical retries construct the same request, not that AWS executed deduplication.
 
-**Supported Engines:**
-- MySQL, PostgreSQL, MariaDB
-- Oracle, SQL Server
-- Custom (bring your own)
+### Freshness, pagination, and capacity are separate concerns
 
-**Architecture:**
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        RDS Architecture                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌─────────────┐           ┌─────────────┐                     │
-│   │   Primary   │◄─────────►│   Standby   │  Multi-AZ           │
-│   │  Instance   │  Sync     │  Instance   │  (Failover)         │
-│   └──────┬──────┘  Repl     └─────────────┘                     │
-│          │                                                       │
-│          ▼                                                       │
-│   ┌─────────────┐                                               │
-│   │ EBS Volume  │  Storage (gp3, io1, io2)                      │
-│   │   (Data)    │                                               │
-│   └─────────────┘                                               │
-│                                                                  │
-│   ┌─────────────┐  ┌─────────────┐  ┌─────────────┐            │
-│   │ Read Replica│  │ Read Replica│  │ Read Replica│  Up to 15   │
-│   │    (AZ1)    │  │    (AZ2)    │  │   (Region2) │            │
-│   └─────────────┘  └─────────────┘  └─────────────┘            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+[DynamoDB read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html) distinguishes base-table and local-secondary-index reads from global-secondary-index and stream reads. Request strong reads only where supported. A stale status index should not decide whether a stock transaction committed. Global tables also require a choice between the documented [multi-region eventual and strong modes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html); do not project one mode's semantics or regional support onto the other.
+
+A query's `Limit` bounds evaluated items rather than guaranteeing that many matching items. Filtering happens after the query reads its candidate page, so a page can be empty and still have a `LastEvaluatedKey`. Continue using that key. The [Query reference](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html) documents these boundaries and the page-size limit. The SDK exercise stubs an empty first page with a continuation and verifies that the second page is fetched and decoded.
+
+Capacity units depend on item bytes, consistency, transaction mode, and operation type. They are not a universal “one request equals one unit” counter. A filter that discards most rows does not retroactively make their reads free, and an on-demand billing mode does not remove per-partition pressure or account quotas. Model the expensive access path, including index writes, before comparing a service bill with a fixed-size relational instance.
+
+[DynamoDB TTL](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html) removes expired items asynchronously. Enabling it is useful for cleanup, but an expired session or invitation can remain physically present while deletion is pending. Authorization must check its expiry at use time. Treat physical cleanup, business validity, and replicated deletion cost as distinct issues.
+
+## Cache services and durable in-memory databases
+
+A cache can lose all its data if the authoritative store can regenerate it within the application's operating budget. A primary database cannot casually make that assumption. [MemoryDB](https://docs.aws.amazon.com/memorydb/latest/devguide/what-is-memorydb-for-redis.html) describes Valkey/Redis OSS compatibility and a multi-zone transactional log supporting recovery. [ElastiCache](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/WhatIs.html) provides managed caching options whose engines and deployment choices have their own durability and replication behavior.
+
+Do not transfer every self-hosted Redis persistence option to every managed offering, label an availability percentage as “durability,” or quote an unverified fixed price premium. For a cached order summary, ask what happens on a miss or stale refill. For a cart or balance stored as primary data, ask what acknowledges a write and what recovery can lose. A financial use case is not validated by the presence of an in-memory API and a log. [Nosql Databases Complete](nosql-databases-complete.md) supplies executable lease, stream, and cache-race counterexamples.
+
+## Google Cloud: local engine familiarity or distributed relational semantics
+
+### Cloud SQL and AlloyDB
+
+Cloud SQL is a managed familiar-engine route; AlloyDB is a PostgreSQL-compatible service with separated storage/compute and additional execution capabilities, including a columnar engine. [AlloyDB's overview](https://cloud.google.com/alloydb/docs/overview) describes its architecture. A provider benchmark for a selected analytical workload is not a general speed multiplier for all PostgreSQL applications, and an assumed “twice the price” is not a substitute for a regional configuration quote.
+
+Compare a representative transaction workload, analytical queries, supported extensions, connectivity, operational limits, and restoration. A small CRUD system may value familiar operations and a smaller deployment. A mixed workload may benefit from specialized execution or read pools. Neither conclusion follows from whether the application happens to use AI: vector search, embeddings, or model calls introduce specific requirements, not a generic entitlement to one product.
+
+[Cloud SQL HA](https://cloud.google.com/sql/docs/postgres/high-availability) concerns a particular regional deployment and failover behavior. A read replica, a standby, and a cross-region disaster-recovery target serve different purposes. Maintain the same distinction used for RDS: serving old data quickly, preserving committed data, and restoring writes are separate objectives.
+
+### Spanner, external consistency, and key distribution
+
+Spanner combines distributed relational transactions with [external consistency and TrueTime](https://cloud.google.com/spanner/docs/true-time-external-consistency). TrueTime represents time with an uncertainty interval; the system's transaction protocol uses that information together with replication and commit ordering. It is not an ordinary wall-clock timestamp that independently creates consensus. External consistency means that transaction order respects the real-time order of non-overlapping completed transactions, not that every possible operation can succeed during every partition.
+
+A strong transaction can require communication with the relevant replicas. Where those replicas and leaders reside affects write latency. Stale read options deliberately choose a different freshness contract. A regional deployment's availability and failure coverage differ from those of a multi-region configuration. Avoid turning a particular SLA into an unconditional property of the product name, or a historical uncertainty measurement into a permanent API latency bound.
+
+[Spanner schema design](https://cloud.google.com/spanner/docs/schema-design) connects ordered primary keys to data placement. A monotonically increasing leading timestamp can direct new traffic into one key range and create a hotspot. Interleaving related rows can improve locality for some access patterns, but is a schema and placement decision rather than a general replacement for indexes. Randomized leading keys spread writes at the cost of some natural range locality; inspect the actual query and distribution before choosing them.
+
+Transaction callbacks can be retried. Keep email, payment, and other nontransactional effects outside a retryable callback; commit an outbox intent instead. Use exact numeric representations for prices rather than assume a floating-point demonstration is an accounting implementation. [Event Driven Architecture](../architecture/event-driven-architecture.md) connects that outbox to downstream delivery, while [Distributed Systems Cap Consistency](../architecture/distributed-systems-cap-consistency.md) explains why geographic replication never abolishes partition tradeoffs.
+
+## Azure: consistency level, transaction scope, and current SDK strategy
+
+Azure SQL Database is a [managed relational service](https://learn.microsoft.com/en-us/azure/azure-sql/database/sql-database-paas-overview?view=azuresql). Cosmos DB is a different family with partitioning, request-unit accounting, and API-specific behavior. A SQL-like Cosmos query does not provide arbitrary relational joins and transactions across every partition. Compare the operation contract rather than list the two products as interchangeable alternatives for a “standard web app.”
+
+Cosmos DB documents [five consistency levels](https://learn.microsoft.com/en-us/azure/cosmos-db/consistency-levels): strong, bounded staleness, session, consistent prefix, and eventual. Bounded staleness uses configured version/time bounds. Session guarantees depend on the session token's scope and propagation; a new SDK client on another application server does not automatically inherit the previous client's session. Pass the relevant session state through the documented mechanism when a load balancer moves subsequent reads.
+
+The traditional `ConsistencyLevel` request override can relax the account default. Setting `ConsistencyLevel.Strong` on a weaker account is not a general upgrade mechanism. Current [consistency-management documentation](https://learn.microsoft.com/en-us/azure/cosmos-db/how-to-manage-consistency) also describes a **preview** `ReadConsistencyStrategy` feature in Java SDK v4.69+ and .NET SDK v3.46+, supported in direct mode rather than gateway mode. It allows stronger per-read strategies. This newer facility must not be confused with the older property or assumed present in all SDKs.
+
+The strategy distinction matters: `LATEST_COMMITTED` uses a local-region quorum and barriers to read locally committed data; it does not create a cross-region staleness or recovery-point bound while replication remains asynchronous. The documentation separately names `GLOBAL_STRONG`. Treat preview status, SDK version, transport mode, and the requested strategy as part of the configuration under review. The chapter's local fixtures do not execute Cosmos requests.
+
+The classic strong and bounded-staleness read costs should not be summarized as arbitrary 2× and 1.5× multipliers respectively. The consistency documentation describes the additional replica-read work for both. Actual request charges also depend on operation shape and data. Record the returned charge, throttling, retries, and end-to-end latency instead of promising one universal ratio for a whole workload.
+
+A [transactional batch](https://learn.microsoft.com/en-us/azure/cosmos-db/transactional-batch) groups operations within the same logical partition key. That can be a good fit for an order aggregate; it does not atomically transfer stock from unrelated partitions merely because all operations were sent by one client. Partition selection is therefore both a scale decision and a business-invariant decision. Queries need parameters and continuation handling. Reuse a properly scoped client rather than construct a fresh one per operation and silently discard its pooling and session state.
+
+## Serverless compute, branches, and application-backend platforms
+
+### Scale to zero is a configured lifecycle
+
+Aurora Serverless auto-pause supports a zero minimum on eligible engine versions and configurations. Its [current guide](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html) describes pausing after an eligible period without user connections and resuming on demand. Thus “Aurora Serverless always has a 0.5-ACU minimum” is stale. Conversely, “serverless always costs zero when idle” is also wrong: feature compatibility, connections, minimum settings, storage, backups, and resume behavior matter.
+
+[Neon scale to zero](https://neon.com/docs/introduction/scale-to-zero) suspends inactive compute and distinguishes fixed free-plan behavior from paid-plan configuration. [Branching](https://neon.com/docs/introduction/branching) creates a data timeline derived from another point; it can be valuable for preview environments and migration rehearsal. Shared history does not mean unlimited free storage, automatic sanitization of copied production data, or a Git-style merge of every row back into production.
+
+A warm connection pool may keep a service active; a paused service may add latency to the first request. Test the actual driver and pool configuration. [Neon's pooling guide](https://neon.com/docs/connect/connection-pooling) also describes the implications of transaction pooling. Session-level state, long transactions, migration tools, and driver features must be checked against the chosen endpoint. Pooling multiplexes connections; it does not create unlimited simultaneous database execution capacity.
+
+[PlanetScale's current platform](https://planetscale.com/docs) includes Vitess, Neki, and PostgreSQL offerings. The old description “serverless MySQL with a free tier and unlimited scale” loses both current product scope and meaningful limits. The [PostgreSQL route](https://planetscale.com/docs/postgres) and the [Vitess deploy-request workflow](https://planetscale.com/docs/vitess/schema-changes/deploy-requests) are distinct. Do not assume a Vitess schema workflow describes every engine or copies development data into production.
+
+A deploy request can review and execute supported schema changes. It cannot establish application compatibility merely by finishing its DDL. Old clients may still require a removed column; a data backfill may still be incomplete; reverting a schema may discard or orphan data under particular changes. Use the expand/backfill/contract method in [Database Design Optimization](database-design-optimization.md) and test both old and new application versions during the transition.
+
+### Supabase and Firebase: direct clients still need server-side authority
+
+Supabase combines PostgreSQL with application-facing services. Its [RLS guide](https://supabase.com/docs/guides/database/postgres/row-level-security) explains database policies for exposed data, while [Postgres Changes](https://supabase.com/docs/guides/realtime/postgres-changes) uses replication/publication mechanisms rather than being merely `LISTEN/NOTIFY`. A browser subscription is useful for updating a screen; it is not an independently durable business-processing queue. Reconnect and reconcile from authoritative state.
+
+Client-readable keys do not replace row authorization. Separate SELECT, INSERT, UPDATE, and DELETE policy requirements, including checks on the proposed new row. In PostgreSQL, permissive policies can combine with OR, so a public-published SELECT policy changes the effective visibility of the table. A service credential with elevated access belongs on a trusted server. [Databases Monitoring Security](databases-monitoring-security.md) demonstrates the distinction between table privileges, RLS, owners, and bypass roles.
+
+Firebase is not synonymous with one document database. Firestore and Realtime Database address document/tree synchronization use cases; the [current SQL Connect guide](https://firebase.google.com/docs/sql-connect) describes a PostgreSQL-backed managed GraphQL service, currently named Firebase SQL Connect in the documentation reached from the earlier Data Connect URL. Its client operations are predefined and deployed, with generated SDKs; they are not arbitrary client-submitted GraphQL executed without a server-side operation definition. Check the actual product, client behavior, authorization, offline model, and billing components.
+
+For a mobile order screen, a direct SDK can remove backend boilerplate while increasing the importance of data-access rules. A checkout that touches payments, stock, and compliance rules may still need a server-owned workflow. “Backend as a service” describes integrated capabilities; it does not make untrusted device code authoritative over money or inventory. [Mobile Databases Complete](mobile-databases-complete.md) follows local edits through pending state, server acceptance, and conflict recovery.
+
+## Regional recovery: the database and application recover together
+
+**RPO** states how much recent data loss is acceptable; **RTO** states how long the application may remain unavailable. They are objectives to validate against a failure scenario, not fixed durations assigned to a diagram. Backup/restore, pilot light, warm standby, and active-active describe broad recovery strategies. Their actual objectives depend on retained data, capacity, dependencies, routing, and write protocols.
+
+[Aurora Global Database recovery](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database-disaster-recovery.html) distinguishes a planned switchover from an unplanned failover. Asynchronous cross-region replication can leave a promoted target missing recent commits. A planned coordinated transition can wait for synchronization; a disaster may remove the ability to wait. Forwarding a remote write to one primary is different from accepting independent regional writes with a multi-writer conflict protocol.
+
+```mermaid
+sequenceDiagram
+    participant C as Order client
+    participant A as Primary region
+    participant B as Async recovery region
+    C->>A: Commit operation 42
+    A-->>C: Accepted with receipt 42
+    Note over A,B: Replication has reached only receipt 41
+    Note over A: Primary becomes unreachable
+    B-->>C: Recovered service is available
+    Note over C,B: Receipt 42 may require reconciliation
 ```
 
-**Key Features:**
+“Active-active” alone does not prove zero RPO or linearizable transactions. It can describe independent regional writers with conflict resolution, synchronous distributed commits, or different per-key ownership arrangements. The chosen mechanism determines what an acknowledgement means and which failures prevent progress. [Distributed Systems Quorum Conflicts](../architecture/distributed-systems-quorum-conflicts.md) connects those mechanisms to concrete ordering and merge counterexamples.
+
+A recovery drill should include connection renewal, current DNS and endpoint resolution, credentials and key access in the recovery region, service quotas, application capacity, and downstream effects. Measure time until a representative user operation works correctly, not just time until the provider marks the database healthy. Reconcile previously acknowledged operations, establish a single permitted write authority, and define how the old primary rejoins. Removing one unhealthy endpoint from a load balancer does not fence every old writer.
+
+## Migration: prove the boundary before switching traffic
+
+A migration has at least three independently testable parts: schema/application compatibility, data transfer, and transfer of write authority. A full load copies existing data; change-data capture follows ongoing mutations. The transfer tool's successful status is useful evidence about that transfer, not proof that every function, grant, sequence, extension, trigger, and business invariant migrated correctly.
+
+[AWS DMS validation](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Validating.html) documents supported validation and its limitations. Assess conversion and validation capabilities for the actual source/target pair. A schema-conversion assessment can identify work; it does not finish application semantics. The previous example's `DROP_AND_CREATE` preparation could destroy a deliberately prepared target schema, and limited LOB mode with a small maximum could truncate data. [DMS LOB documentation](https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Tasks.LOBSupport.html) explicitly describes truncation beyond the limited size. Choose a mode from actual data measurements and verify large values.
+
+A safe cutover rehearses the following transition. First, create and validate the compatible target, including roles, constraints, sequences, and application queries. Copy data and apply ordered changes while the old database remains authoritative. Then stop and fence source writes, capture a final source position, and wait until the target has applied that position without gaps. Compare contents and invariants at that stable boundary before granting the new write authority and moving clients.
+
+```mermaid
+flowchart LR
+    subgraph Prepare[Prepare final state]
+        direction TB
+        A[Source remains write authority] --> B[Full copy and ordered changes]
+        B --> C[Fence source writes and capture final position]
+    end
+    subgraph Validate[Keep target closed to application writes]
+        direction TB
+        D{Position and contents verified?} -->|No| E[Repair transfer and validate again]
+        E --> D
+    end
+    subgraph Activate[Activate target]
+        direction TB
+        F[Verify compatibility and recovery dependencies] --> G[Transfer write authority and route clients]
+        G --> H[Monitor and reconcile outcomes]
+    end
+    Prepare --> Validate
+    Validate -->|Yes| Activate
+```
+
+A dashboard reporting zero lag can be stale, sampled, or measuring the wrong queue. A matching row count can hide different keys or truncated values. A target at position 90 is not ready when the frozen source ends at 91. After the target begins accepting writes, pointing traffic back to the old source without synchronizing those new writes can lose data. “Keep a rollback plan” must specify this point of no return and the mechanism for returning safely.
+
+The [local migration lab](examples/cloud_migration_lab.py) uses separate SQLite source and target files. Each source change is recorded with its row update. Target application commits the row change and applied position together, refuses gaps and conflicting duplicates, and preserves deletions across retries. A persisted freeze flag fences writes in this fixture. It is deliberately a small CDC/data-readiness model: it does not implement DMS, a consistent initial snapshot, distributed credential fencing, application routing, schema conversion, or target-to-source rollback.
+
+From the vault root, run the example below. The compatibility flag represents a separately completed assessment; setting it in code is not a real compatibility test. The exercise exposes the independent gates instead of certifying a live migration.
+
 ```python
-# Terraform example: RDS PostgreSQL
-resource "aws_db_instance" "main" {
-  identifier           = "production-db"
-  engine              = "postgres"
-  engine_version      = "15.4"
-  instance_class      = "db.r6g.xlarge"
-  allocated_storage   = 100
-  storage_type        = "gp3"
-  storage_encrypted   = true
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from sys import path
+path.insert(0, "300-systems/databases/examples")
+from cloud_migration_lab import Source, Target, cutover_problem
 
-  # High Availability
-  multi_az            = true
-
-  # Networking
-  db_subnet_group_name   = aws_db_subnet_group.main.name
-  vpc_security_group_ids = [aws_security_group.db.id]
-  publicly_accessible    = false
-
-  # Backup
-  backup_retention_period = 7
-  backup_window          = "03:00-04:00"
-  maintenance_window     = "Mon:04:00-Mon:05:00"
-
-  # Performance
-  performance_insights_enabled = true
-
-  # Parameters
-  parameter_group_name = aws_db_parameter_group.main.name
-
-  # Deletion protection
-  deletion_protection = true
-
-  tags = {
-    Environment = "production"
-  }
-}
-
-# Parameter Group for tuning
-resource "aws_db_parameter_group" "main" {
-  family = "postgres15"
-  name   = "production-params"
-
-  parameter {
-    name  = "shared_preload_libraries"
-    value = "pg_stat_statements"
-  }
-
-  parameter {
-    name  = "log_min_duration_statement"
-    value = "1000"  # Log queries > 1s
-  }
-}
+with TemporaryDirectory() as directory:
+    source = Source(Path(directory) / "source.db")
+    target = Target(Path(directory) / "target.db")
+    change = source.write("tenant-a", "order-42", "accepted")
+    barrier = source.freeze()
+    assert barrier == 1
+    assert cutover_problem(source, target, compatibility_checked=True) == "position_mismatch"
+    target.apply(change)
+    target.apply(change)  # Redelivery is safe for this unchanged position and payload.
+    assert cutover_problem(source, target, compatibility_checked=True) is None
 ```
 
-### Aurora
+Run `python3 -m unittest discover -s 300-systems/databases/examples -p 'test_cloud_migration_lab.py'` from the vault root for this exercise. For the SDK fixture, create a private virtual environment, install [the pinned requirements](examples/cloud_sdk_requirements.txt), and run `python 300-systems/databases/examples/dynamodb_request_contract.py` with that environment. The fixture supplies dummy credentials and Stubber responses; it does not read a cloud profile or send AWS requests.
 
-**Architecture (Distributed Storage):**
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                      Aurora Architecture                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Compute Layer (Instances)                                     │
-│   ┌─────────────┐  ┌─────────────┐  ┌─────────────┐            │
-│   │   Writer    │  │   Reader    │  │   Reader    │            │
-│   │  Instance   │  │  Instance   │  │  Instance   │            │
-│   └──────┬──────┘  └──────┬──────┘  └──────┬──────┘            │
-│          │                │                │                     │
-│          └────────────────┼────────────────┘                     │
-│                           │                                      │
-│   ────────────────────────┼────────────────────────────────────  │
-│                           ▼                                      │
-│   Storage Layer (Shared, Distributed)                           │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                                                          │   │
-│   │   ┌─────┐ ┌─────┐ ┌─────┐ ┌─────┐ ┌─────┐ ┌─────┐      │   │
-│   │   │ 10GB│ │ 10GB│ │ 10GB│ │ 10GB│ │ 10GB│ │ 10GB│      │   │
-│   │   │Segm1│ │Segm2│ │Segm3│ │Segm4│ │Segm5│ │Segm6│      │   │
-│   │   └─────┘ └─────┘ └─────┘ └─────┘ └─────┘ └─────┘      │   │
-│   │      │       │       │       │       │       │          │   │
-│   │   ┌──┴──┐ ┌──┴──┐ ┌──┴──┐ ┌──┴──┐ ┌──┴──┐ ┌──┴──┐     │   │
-│   │   │6copy│ │6copy│ │6copy│ │6copy│ │6copy│ │6copy│     │   │
-│   │   │3 AZs│ │3 AZs│ │3 AZs│ │3 AZs│ │3 AZs│ │3 AZs│     │   │
-│   │   └─────┘ └─────┘ └─────┘ └─────┘ └─────┘ └─────┘     │   │
-│   │                                                          │   │
-│   │   Quorum: 4/6 for writes, 3/6 for reads                 │   │
-│   │   Automatic repair, no data loss with 2 AZ failure      │   │
-│   │                                                          │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+The [22 tests](examples/test_cloud_migration_lab.py) also cover interrupted target application, reopening, equal counts with wrong contents, missing final changes, deleted rows, tenant identity, and the independent compatibility gate. These are causal counterexamples, not assertions that one locally simulated schedule proves every cloud migration safe.
 
-**Aurora vs RDS Performance:**
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    Performance Comparison                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Throughput (TPS)                                               │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │ RDS MySQL:    ████████████████████ 50,000                  │ │
-│  │ Aurora MySQL: ████████████████████████████████████ 250,000 │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  Failover Time                                                  │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │ RDS:    ████████████████████████████████████ 60-120 sec    │ │
-│  │ Aurora: ████████ <30 sec                                   │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  Replication Lag                                                │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │ RDS:    Seconds to minutes (async)                         │ │
-│  │ Aurora: <100ms (shared storage)                            │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+## Security: identify the caller and authorize the data operation
 
-**Aurora Terraform:**
+Start with private network paths where appropriate and a narrowly allowed application source. Then verify the server's TLS certificate and hostname, authenticate a workload identity, and authorize its database operations. A private subnet alone does not prevent an authorized-but-compromised workload from reading every table. A cloud identity allowed to configure an instance is not automatically the SQL role that should read tenant data.
+
+[RDS IAM database authentication](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html) uses an authentication token with a fifteen-minute lifetime; the token's expiry does not terminate an already-established session. Generate tokens for connection establishment, configure the appropriate database role and `rds-db:connect` scope, and plan pool turnover and revocation. This is separate from a short-lived transaction and from per-row authorization. A connection pool can outlive a token or application request.
+
+For PostgreSQL, follow the [RDS TLS guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/PostgreSQL.Concepts.General.SSL.html). Configure certificate and hostname verification, typically `sslmode=verify-full` with the appropriate current CA bundle. Merely requesting encrypted transport with `require` should not be presented as equivalent identity verification. Keep CA rotation and certificate expiry in the operating procedure; do not copy an old fixed-year CA filename indefinitely.
+
+Use provider-managed secrets or short-lived workload credentials through their documented lifecycle. Do not expose master credentials to an application browser, commit them in Terraform variables, or assume marking a value “sensitive” encrypts all state. Terraform state, logs, backups, database exports, and preview branches can all carry sensitive material. Encryption at rest depends on key availability during recovery, while client-side encryption can also change query and indexing capabilities. Test restoration with the recovery identity and key policy.
+
+Audit control-plane changes and data-plane access through the mechanisms that actually cover them. CloudTrail events about instance configuration are not a full SQL audit trail. Query logs can leak parameters; unrestricted debug logging can create a second sensitive datastore. [Authentication Authorization](../security/authentication-authorization.md) and [Databases Monitoring Security](databases-monitoring-security.md) connect credential lifecycle, grants, RLS, audit scope, and restricted-role verification.
+
+## Capacity and cost: compare the full operating scenario
+
+Replace unscoped price tables with a dated, reproducible quote. Record provider, region, engine/version, compute shape, availability topology, storage and I/O assumptions, backup retention, read traffic, cross-region transfer, support, and contractual commitments. [RDS PostgreSQL pricing](https://aws.amazon.com/rds/postgresql/pricing/) illustrates why compute is only one line item. [Cosmos serverless](https://learn.microsoft.com/en-us/azure/cosmos-db/serverless) is consumption-based; a provisioned RU/s reservation is a different billing model. Neither should be labeled as the other to make a comparison look inexpensive.
+
+Integrate billed capacity over time. If a unit costs an **invented** $0.12 per unit-hour, two units for half an hour cost $0.12. Zero billed compute for the next half hour adds nothing to that line item, but storage and other charges can remain. If an idle service instead holds a 0.5-unit floor for that half hour, it adds $0.03. An idle request counter is not evidence that the billed capacity was zero.
+
 ```python
-resource "aws_rds_cluster" "aurora" {
-  cluster_identifier     = "production-aurora"
-  engine                = "aurora-postgresql"
-  engine_version        = "15.4"
-  database_name         = "myapp"
-  master_username       = "admin"
-  master_password       = var.db_password
-
-  # Storage
-  storage_encrypted     = true
-  kms_key_id           = aws_kms_key.db.arn
-
-  # Backup
-  backup_retention_period = 7
-  preferred_backup_window = "03:00-04:00"
-
-  # Networking
-  db_subnet_group_name   = aws_db_subnet_group.main.name
-  vpc_security_group_ids = [aws_security_group.aurora.id]
-
-  # Performance
-  enabled_cloudwatch_logs_exports = ["postgresql"]
-
-  # Deletion protection
-  deletion_protection = true
-  skip_final_snapshot = false
-  final_snapshot_identifier = "production-aurora-final"
-}
-
-resource "aws_rds_cluster_instance" "aurora_instances" {
-  count              = 3  # 1 writer + 2 readers
-  identifier         = "production-aurora-${count.index}"
-  cluster_identifier = aws_rds_cluster.aurora.id
-  instance_class     = "db.r6g.xlarge"
-  engine            = aws_rds_cluster.aurora.engine
-  engine_version    = aws_rds_cluster.aurora.engine_version
-
-  performance_insights_enabled = true
-}
-```
-
-### Aurora DSQL (December 2024)
-
-**Revolutionary Features:**
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     Aurora DSQL Architecture                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Region A                    Region B                          │
-│   ┌──────────────────┐       ┌──────────────────┐              │
-│   │  ┌────────────┐  │       │  ┌────────────┐  │              │
-│   │  │   Writer   │◄─┼───────┼─►│   Writer   │  │              │
-│   │  │  (Active)  │  │       │  │  (Active)  │  │              │
-│   │  └────────────┘  │       │  └────────────┘  │              │
-│   │        │         │       │        │         │              │
-│   │  ┌─────┴─────┐   │       │  ┌─────┴─────┐   │              │
-│   │  │  Storage  │   │       │  │  Storage  │   │              │
-│   │  └───────────┘   │       │  └───────────┘   │              │
-│   └──────────────────┘       └──────────────────┘              │
-│                                                                  │
-│   Key Features:                                                 │
-│   - Active-Active Multi-Region Writes                           │
-│   - Serializable Isolation (Strong Consistency)                 │
-│   - Unlimited Horizontal Scaling                                │
-│   - Zero Operational Overhead                                   │
-│   - PostgreSQL Compatible                                       │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### DynamoDB
-
-**Single-Table Design Pattern:**
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  DynamoDB Single-Table Design                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Table: EcommerceApp                                            │
-│  ┌─────────────────┬─────────────────┬───────────────────────┐  │
-│  │       PK        │       SK        │     Attributes        │  │
-│  ├─────────────────┼─────────────────┼───────────────────────┤  │
-│  │ USER#u123       │ PROFILE         │ name, email, created  │  │
-│  │ USER#u123       │ ORDER#o001      │ total, status, date   │  │
-│  │ USER#u123       │ ORDER#o002      │ total, status, date   │  │
-│  │ ORDER#o001      │ ITEM#i001       │ product, qty, price   │  │
-│  │ ORDER#o001      │ ITEM#i002       │ product, qty, price   │  │
-│  │ PRODUCT#p001    │ PRODUCT#p001    │ name, price, stock    │  │
-│  │ PRODUCT#p001    │ REVIEW#r001     │ user, rating, text    │  │
-│  └─────────────────┴─────────────────┴───────────────────────┘  │
-│                                                                  │
-│  GSI1 (Inverted Index):                                         │
-│  ┌─────────────────┬─────────────────┐                          │
-│  │    GSI1PK       │    GSI1SK       │  Access Pattern          │
-│  ├─────────────────┼─────────────────┼────────────────────────  │
-│  │ ORDER#o001      │ USER#u123       │  Get order by ID         │
-│  │ STATUS#pending  │ 2024-01-15#o001 │  Orders by status+date   │
-│  │ PRODUCT#p001    │ RATING#5#r001   │  Reviews by product      │
-│  └─────────────────┴─────────────────┘                          │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**DynamoDB with AWS SDK:**
-```python
-import boto3
-from boto3.dynamodb.conditions import Key, Attr
+from sys import path
 from decimal import Decimal
-import json
+path.insert(0, "300-systems/databases/examples")
+from cloud_migration_lab import compute_cost
 
-# Initialize
-dynamodb = boto3.resource('dynamodb')
-table = dynamodb.Table('EcommerceApp')
-
-# ============================================
-# Access Pattern 1: Get User Profile
-# ============================================
-def get_user_profile(user_id: str):
-    response = table.get_item(
-        Key={
-            'PK': f'USER#{user_id}',
-            'SK': 'PROFILE'
-        }
-    )
-    return response.get('Item')
-
-# ============================================
-# Access Pattern 2: Get User's Orders
-# ============================================
-def get_user_orders(user_id: str, limit: int = 20):
-    response = table.query(
-        KeyConditionExpression=Key('PK').eq(f'USER#{user_id}') &
-                              Key('SK').begins_with('ORDER#'),
-        ScanIndexForward=False,  # Latest first
-        Limit=limit
-    )
-    return response['Items']
-
-# ============================================
-# Access Pattern 3: Get Order with Items
-# ============================================
-def get_order_with_items(order_id: str):
-    response = table.query(
-        KeyConditionExpression=Key('PK').eq(f'ORDER#{order_id}')
-    )
-    items = response['Items']
-
-    # Separate order metadata from items
-    order = next((i for i in items if i['SK'].startswith('ORDER#')), None)
-    order_items = [i for i in items if i['SK'].startswith('ITEM#')]
-
-    return {'order': order, 'items': order_items}
-
-# ============================================
-# Access Pattern 4: Create Order (Transaction)
-# ============================================
-def create_order(user_id: str, order_id: str, items: list, total: Decimal):
-    transaction_items = [
-        # Order metadata under user
-        {
-            'Put': {
-                'TableName': 'EcommerceApp',
-                'Item': {
-                    'PK': f'USER#{user_id}',
-                    'SK': f'ORDER#{order_id}',
-                    'GSI1PK': f'ORDER#{order_id}',
-                    'GSI1SK': f'USER#{user_id}',
-                    'total': total,
-                    'status': 'pending',
-                    'created_at': '2024-01-15T10:30:00Z'
-                }
-            }
-        }
-    ]
-
-    # Add each item
-    for idx, item in enumerate(items):
-        transaction_items.append({
-            'Put': {
-                'TableName': 'EcommerceApp',
-                'Item': {
-                    'PK': f'ORDER#{order_id}',
-                    'SK': f'ITEM#{idx:04d}',
-                    'product_id': item['product_id'],
-                    'quantity': item['quantity'],
-                    'price': item['price']
-                }
-            }
-        })
-
-        # Update product stock (conditional)
-        transaction_items.append({
-            'Update': {
-                'TableName': 'EcommerceApp',
-                'Key': {
-                    'PK': f"PRODUCT#{item['product_id']}",
-                    'SK': f"PRODUCT#{item['product_id']}"
-                },
-                'UpdateExpression': 'SET stock = stock - :qty',
-                'ConditionExpression': 'stock >= :qty',
-                'ExpressionAttributeValues': {
-                    ':qty': item['quantity']
-                }
-            }
-        })
-
-    client = boto3.client('dynamodb')
-    client.transact_write_items(TransactItems=transaction_items)
-
-# ============================================
-# Access Pattern 5: Query by Status (GSI)
-# ============================================
-def get_orders_by_status(status: str, date_from: str = None):
-    key_condition = Key('GSI1PK').eq(f'STATUS#{status}')
-
-    if date_from:
-        key_condition = key_condition & Key('GSI1SK').gte(date_from)
-
-    response = table.query(
-        IndexName='GSI1',
-        KeyConditionExpression=key_condition
-    )
-    return response['Items']
+paused = compute_cost([("0", "1800", "2"), ("1800", "3600", "0")], "0.12")
+warm = compute_cost([("0", "1800", "2"), ("1800", "3600", "0.5")], "0.12")
+assert paused == Decimal("0.12")
+assert warm == Decimal("0.15")
 ```
 
-**DynamoDB Terraform:**
-```python
-resource "aws_dynamodb_table" "main" {
-  name           = "EcommerceApp"
-  billing_mode   = "PAY_PER_REQUEST"  # On-demand
-  hash_key       = "PK"
-  range_key      = "SK"
+The calculator uses actual billed units supplied by the caller, decimal arithmetic, and contiguous time intervals; it rejects gaps and nonfinite values. It does not infer a vendor's rounding, minimum charge, paused state, currency conversion, or discounts. Add storage, backup, I/O, data transfer, proxy/pooling, observability, and recovery infrastructure separately. For branch environments, include data-retention and compute-lifetime policies as well as creation speed.
 
-  # Primary key
-  attribute {
-    name = "PK"
-    type = "S"
-  }
+Commitment discounts can help a known baseline but can also create unused commitments. Serverless capacity can help variable demand but can be more expensive at steady high use. Read replicas can reduce writer work, yet each adds cost and may change freshness. Archiving data can reduce one storage bill while introducing retrieval latency and costs. Evaluate the complete scenario, including operator time and recovery, without inventing universal savings percentages.
 
-  attribute {
-    name = "SK"
-    type = "S"
-  }
-
-  # GSI attributes
-  attribute {
-    name = "GSI1PK"
-    type = "S"
-  }
-
-  attribute {
-    name = "GSI1SK"
-    type = "S"
-  }
-
-  # Global Secondary Index
-  global_secondary_index {
-    name               = "GSI1"
-    hash_key           = "GSI1PK"
-    range_key          = "GSI1SK"
-    projection_type    = "ALL"
-  }
-
-  # Encryption
-  server_side_encryption {
-    enabled = true
-  }
-
-  # Point-in-time recovery
-  point_in_time_recovery {
-    enabled = true
-  }
-
-  # TTL for automatic deletion
-  ttl {
-    attribute_name = "expires_at"
-    enabled        = true
-  }
-
-  tags = {
-    Environment = "production"
-  }
-}
-```
-
-### ElastiCache vs MemoryDB
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ElastiCache vs MemoryDB Comparison                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ElastiCache (Redis)           MemoryDB for Redis               │
-│  ┌───────────────────┐        ┌───────────────────┐            │
-│  │                   │        │                   │            │
-│  │   Caching Layer   │        │  Primary Database │            │
-│  │   Session Store   │        │  Durable Storage  │            │
-│  │   Leaderboards    │        │  Transaction Log  │            │
-│  │                   │        │                   │            │
-│  └───────────────────┘        └───────────────────┘            │
-│                                                                  │
-│  Durability:                  Durability:                       │
-│  - Optional AOF               - Multi-AZ Transaction Log        │
-│  - Async replication          - Synchronous replication         │
-│  - Data loss possible         - 99.99% durability               │
-│                                                                  │
-│  Use Cases:                   Use Cases:                        │
-│  - Cache in front of DB       - Primary datastore               │
-│  - Session management         - Financial applications          │
-│  - Real-time analytics        - Shopping carts                  │
-│  - Pub/Sub messaging          - Leaderboards (durable)          │
-│                                                                  │
-│  Price: Lower                 Price: ~25% more                  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Google Cloud Databases {#google-cloud-databases}
-
-### Cloud Spanner
-
-**Global Distribution with TrueTime:**
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  Cloud Spanner Architecture                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                      TrueTime API                        │   │
-│   │   GPS Receivers + Atomic Clocks in every datacenter     │   │
-│   │   Returns: [earliest_time, latest_time] interval        │   │
-│   │   Uncertainty: typically < 7ms                          │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   US-East              Europe              Asia-Pacific          │
-│   ┌────────┐          ┌────────┐          ┌────────┐            │
-│   │ Node 1 │◄────────►│ Node 1 │◄────────►│ Node 1 │            │
-│   │ Node 2 │          │ Node 2 │          │ Node 2 │            │
-│   │ Node 3 │          │ Node 3 │          │ Node 3 │            │
-│   └────────┘          └────────┘          └────────┘            │
-│       │                   │                   │                  │
-│       ▼                   ▼                   ▼                  │
-│   ┌────────┐          ┌────────┐          ┌────────┐            │
-│   │ Splits │          │ Splits │          │ Splits │            │
-│   │(Shards)│          │(Shards)│          │(Shards)│            │
-│   └────────┘          └────────┘          └────────┘            │
-│                                                                  │
-│   Guarantees:                                                   │
-│   - External Consistency (strongest possible)                   │
-│   - 99.999% availability (5 nines)                             │
-│   - Automatic resharding                                        │
-│   - ACID transactions across regions                            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Spanner Schema Design:**
-```sql
--- Interleaved tables for co-location
-CREATE TABLE Users (
-    UserId    INT64 NOT NULL,
-    Email     STRING(255) NOT NULL,
-    Name      STRING(100),
-    CreatedAt TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp=true),
-) PRIMARY KEY (UserId);
-
--- Orders interleaved in Users (co-located for efficient joins)
-CREATE TABLE Orders (
-    UserId    INT64 NOT NULL,
-    OrderId   INT64 NOT NULL,
-    Total     NUMERIC,
-    Status    STRING(20),
-    CreatedAt TIMESTAMP NOT NULL OPTIONS (allow_commit_timestamp=true),
-) PRIMARY KEY (UserId, OrderId),
-  INTERLEAVE IN PARENT Users ON DELETE CASCADE;
-
--- Order items interleaved in Orders
-CREATE TABLE OrderItems (
-    UserId    INT64 NOT NULL,
-    OrderId   INT64 NOT NULL,
-    ItemId    INT64 NOT NULL,
-    ProductId INT64 NOT NULL,
-    Quantity  INT64,
-    Price     NUMERIC,
-) PRIMARY KEY (UserId, OrderId, ItemId),
-  INTERLEAVE IN PARENT Orders ON DELETE CASCADE;
-
--- Secondary index for queries by status
-CREATE INDEX OrdersByStatus ON Orders(Status, CreatedAt DESC);
-
--- Read-optimized index with additional columns
-CREATE INDEX OrdersByStatusWithTotal ON Orders(Status) STORING (Total);
-```
-
-**Spanner with Go:**
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "time"
-
-    "cloud.google.com/go/spanner"
-    "google.golang.org/api/iterator"
-)
-
-func main() {
-    ctx := context.Background()
-    client, err := spanner.NewClient(ctx, "projects/my-project/instances/my-instance/databases/my-db")
-    if err != nil {
-        panic(err)
-    }
-    defer client.Close()
-
-    // Read with strong consistency
-    readUser(ctx, client, 123)
-
-    // Write with transaction
-    createOrder(ctx, client, 123, 456, []OrderItem{
-        {ProductId: 1, Quantity: 2, Price: 29.99},
-        {ProductId: 2, Quantity: 1, Price: 49.99},
-    })
-}
-
-func readUser(ctx context.Context, client *spanner.Client, userId int64) {
-    row, err := client.Single().ReadRow(ctx, "Users",
-        spanner.Key{userId},
-        []string{"UserId", "Email", "Name"})
-    if err != nil {
-        panic(err)
-    }
-
-    var user User
-    if err := row.ToStruct(&user); err != nil {
-        panic(err)
-    }
-    fmt.Printf("User: %+v\n", user)
-}
-
-type OrderItem struct {
-    ProductId int64
-    Quantity  int64
-    Price     float64
-}
-
-func createOrder(ctx context.Context, client *spanner.Client,
-                 userId, orderId int64, items []OrderItem) {
-
-    _, err := client.ReadWriteTransaction(ctx,
-        func(ctx context.Context, txn *spanner.ReadWriteTransaction) error {
-
-            // Insert order
-            orderMutation := spanner.InsertOrUpdate("Orders",
-                []string{"UserId", "OrderId", "Status", "CreatedAt"},
-                []interface{}{userId, orderId, "pending", spanner.CommitTimestamp})
-
-            mutations := []*spanner.Mutation{orderMutation}
-
-            // Insert items
-            for i, item := range items {
-                itemMutation := spanner.InsertOrUpdate("OrderItems",
-                    []string{"UserId", "OrderId", "ItemId", "ProductId", "Quantity", "Price"},
-                    []interface{}{userId, orderId, int64(i), item.ProductId, item.Quantity, item.Price})
-                mutations = append(mutations, itemMutation)
-            }
-
-            return txn.BufferWrite(mutations)
-        })
-
-    if err != nil {
-        panic(err)
-    }
-}
-```
-
-### AlloyDB
-
-**Architecture:**
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     AlloyDB Architecture                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌────────────────┐    ┌────────────────┐                      │
-│   │    Primary     │    │  Read Pools    │                      │
-│   │   Instance     │    │  (Up to 20)    │                      │
-│   └───────┬────────┘    └───────┬────────┘                      │
-│           │                     │                                │
-│           └──────────┬──────────┘                                │
-│                      │                                           │
-│   ─────────────────────────────────────────────────────────────  │
-│                      │                                           │
-│   ┌──────────────────┴─────────────────────────────────────┐    │
-│   │              Intelligent Storage                         │    │
-│   │  ┌─────────────────────────────────────────────────┐   │    │
-│   │  │           Log Processing Service                 │   │    │
-│   │  │   - Converts WAL to storage pages               │   │    │
-│   │  │   - Parallel processing                         │   │    │
-│   │  └─────────────────────────────────────────────────┘   │    │
-│   │  ┌────────────┐  ┌────────────┐  ┌────────────┐       │    │
-│   │  │  Block     │  │  Block     │  │  Block     │       │    │
-│   │  │  Server 1  │  │  Server 2  │  │  Server 3  │       │    │
-│   │  └────────────┘  └────────────┘  └────────────┘       │    │
-│   └────────────────────────────────────────────────────────┘    │
-│                                                                  │
-│   Performance vs Cloud SQL:                                     │
-│   - 4x faster OLTP                                              │
-│   - 100x faster analytical queries                              │
-│   - Columnar engine for analytics                               │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Cloud SQL vs AlloyDB Decision
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 Cloud SQL vs AlloyDB Decision                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Choose Cloud SQL when:                                         │
-│  ✓ Standard PostgreSQL/MySQL workloads                          │
-│  ✓ Cost-sensitive (AlloyDB ~2x price)                           │
-│  ✓ Need MySQL or SQL Server                                     │
-│  ✓ Simple CRUD applications                                     │
-│                                                                  │
-│  Choose AlloyDB when:                                           │
-│  ✓ High-performance PostgreSQL required                         │
-│  ✓ Mixed OLTP + analytics workloads                             │
-│  ✓ Need AI/ML integration                                       │
-│  ✓ Large-scale enterprise apps                                  │
-│  ✓ Require columnar analytics                                   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Azure Databases {#azure-databases}
-
-### Cosmos DB Consistency Levels
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                Cosmos DB Consistency Spectrum                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Strong ◄───────────────────────────────────────► Eventual     │
-│                                                                  │
-│   ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐  │
-│   │ STRONG  │ │ BOUNDED │ │ SESSION │ │CONSISTENT│ │EVENTUAL │  │
-│   │         │ │STALENESS│ │         │ │ PREFIX  │ │         │  │
-│   └────┬────┘ └────┬────┘ └────┬────┘ └────┬────┘ └────┬────┘  │
-│        │          │          │          │          │           │
-│   ┌────┴────┐┌────┴────┐┌────┴────┐┌────┴────┐┌────┴────┐     │
-│   │Linearize││ K vers  ││Read your││ In-order ││ No order│     │
-│   │ability  ││ or T    ││  writes ││ reads    ││guarantee│     │
-│   │         ││ behind  ││         ││          ││         │     │
-│   └────┬────┘└────┬────┘└────┬────┘└────┬────┘└────┬────┘     │
-│        │          │          │          │          │           │
-│   High ◄────────────────────────────────────────► Low          │
-│   Latency                                      Latency          │
-│                                                                  │
-│   Low ◄─────────────────────────────────────────► High          │
-│   Availability                              Availability         │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**When to Use Each Level:**
-
-| Level | Guarantee | Use Case | RU Cost |
-|-------|-----------|----------|---------|
-| Strong | Linearizable | Financial transactions | 2x |
-| Bounded Staleness | Max K versions behind | Gaming leaderboards | 1.5x |
-| Session (Default) | Read-your-writes | User sessions, shopping carts | 1x |
-| Consistent Prefix | Ordered reads | Social feeds, timelines | 1x |
-| Eventual | No ordering | Analytics, logs | 1x |
-
-**Cosmos DB with .NET:**
-```csharp
-using Microsoft.Azure.Cosmos;
-
-public class CosmosDbService
-{
-    private readonly Container _container;
-
-    public CosmosDbService(string connectionString, string databaseId, string containerId)
-    {
-        var client = new CosmosClient(connectionString, new CosmosClientOptions
-        {
-            ConsistencyLevel = ConsistencyLevel.Session,
-            ApplicationRegion = Regions.EastUS
-        });
-
-        _container = client.GetContainer(databaseId, containerId);
-    }
-
-    // Create item
-    public async Task<T> CreateAsync<T>(T item, string partitionKey)
-    {
-        var response = await _container.CreateItemAsync(
-            item,
-            new PartitionKey(partitionKey));
-
-        Console.WriteLine($"Request charge: {response.RequestCharge} RUs");
-        return response.Resource;
-    }
-
-    // Read with strong consistency override
-    public async Task<T> ReadStrongAsync<T>(string id, string partitionKey)
-    {
-        var response = await _container.ReadItemAsync<T>(
-            id,
-            new PartitionKey(partitionKey),
-            new ItemRequestOptions
-            {
-                ConsistencyLevel = ConsistencyLevel.Strong
-            });
-
-        return response.Resource;
-    }
-
-    // Query with continuation
-    public async Task<(List<T> Items, string ContinuationToken)> QueryAsync<T>(
-        string query,
-        string continuationToken = null)
-    {
-        var queryDefinition = new QueryDefinition(query);
-        var items = new List<T>();
-
-        using var iterator = _container.GetItemQueryIterator<T>(
-            queryDefinition,
-            continuationToken,
-            new QueryRequestOptions { MaxItemCount = 100 });
-
-        while (iterator.HasMoreResults)
-        {
-            var response = await iterator.ReadNextAsync();
-            items.AddRange(response);
-
-            if (items.Count >= 100)
-            {
-                return (items, response.ContinuationToken);
-            }
-        }
-
-        return (items, null);
-    }
-
-    // Transactional batch
-    public async Task ExecuteBatchAsync(string partitionKey, List<(string id, object item)> operations)
-    {
-        var batch = _container.CreateTransactionalBatch(new PartitionKey(partitionKey));
-
-        foreach (var (id, item) in operations)
-        {
-            batch.UpsertItem(item);
-        }
-
-        using var response = await batch.ExecuteAsync();
-
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new Exception($"Batch failed: {response.StatusCode}");
-        }
-    }
-}
-```
-
----
-
-## Serverless Databases {#serverless-databases}
-
-### Comparison Matrix
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│               Serverless Database Comparison                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│                  Aurora         Neon      PlanetScale            │
-│                 Serverless                                       │
-│  ────────────────────────────────────────────────────────────   │
-│  Engine         MySQL/PG      PostgreSQL    MySQL                │
-│  ────────────────────────────────────────────────────────────   │
-│  Scale to 0     No (0.5 ACU)    Yes          Yes                 │
-│  ────────────────────────────────────────────────────────────   │
-│  Branching      No              Yes          Yes                 │
-│  ────────────────────────────────────────────────────────────   │
-│  Min Price      ~$43/mo        Free tier    Free tier            │
-│  ────────────────────────────────────────────────────────────   │
-│  Cold Start     N/A             ~500ms       ~1s                 │
-│  ────────────────────────────────────────────────────────────   │
-│  Max Scale      128 ACU         8 CU         Unlimited*          │
-│  ────────────────────────────────────────────────────────────   │
-│  Best For       Enterprise    Startups/Dev  Startups/Dev         │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Neon (Serverless PostgreSQL)
-
-**Key Features:**
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     Neon Architecture                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                    Compute Nodes                         │   │
-│   │   Scale: 0.25 CU to 8 CU                                │   │
-│   │   Autoscaling: Based on load                            │   │
-│   │   Scale to Zero: After 5 min inactivity                 │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                    Pageserver                            │   │
-│   │   - On-demand page loading                              │   │
-│   │   - Copy-on-write branching                             │   │
-│   │   - WAL processing                                      │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                   Object Storage (S3)                    │   │
-│   │   - Durable storage                                     │   │
-│   │   - Unlimited capacity                                  │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   Branching:                                                    │
-│   main ─────●─────●─────●─────●                                 │
-│              \                                                   │
-│               └──► feature-1 (instant copy, shared storage)     │
-│                     \                                            │
-│                      └──► preview-pr-123                        │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Neon with Prisma:**
-```typescript
-// schema.prisma
-generator client {
-  provider = "prisma-client-js"
-}
-
-datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
-}
-
-model User {
-  id        Int      @id @default(autoincrement())
-  email     String   @unique
-  name      String?
-  posts     Post[]
-  createdAt DateTime @default(now())
-}
-
-model Post {
-  id        Int      @id @default(autoincrement())
-  title     String
-  content   String?
-  published Boolean  @default(false)
-  author    User     @relation(fields: [authorId], references: [id])
-  authorId  Int
-  createdAt DateTime @default(now())
-}
-
-// Application code
-import { PrismaClient } from '@prisma/client'
-
-const prisma = new PrismaClient()
-
-async function main() {
-  // Create user with posts
-  const user = await prisma.user.create({
-    data: {
-      email: 'alice@example.com',
-      name: 'Alice',
-      posts: {
-        create: [
-          { title: 'Hello World', content: 'My first post' },
-          { title: 'Second Post', published: true }
-        ]
-      }
-    },
-    include: { posts: true }
-  })
-
-  console.log('Created user:', user)
-
-  // Query with filtering
-  const publishedPosts = await prisma.post.findMany({
-    where: { published: true },
-    include: { author: true },
-    orderBy: { createdAt: 'desc' }
-  })
-
-  console.log('Published posts:', publishedPosts)
-}
-
-main()
-  .catch(console.error)
-  .finally(() => prisma.$disconnect())
-```
-
-### PlanetScale (Serverless MySQL)
-
-**Branching Workflow:**
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                PlanetScale Branch Workflow                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Production (main)                                             │
-│   ─────●─────●─────●─────●─────●─────●─────●                    │
-│                     \           \                                │
-│                      \           └─► Deploy Request              │
-│                       \              (Review changes)            │
-│                        \                    │                    │
-│                         \                   ▼                    │
-│                          └─► feature-branch                     │
-│                               ─────●─────●                      │
-│                                     │                            │
-│                               Schema changes                     │
-│                               (Non-blocking DDL)                 │
-│                                                                  │
-│   Deploy Request:                                               │
-│   1. Create PR-like review                                      │
-│   2. Show schema diff                                           │
-│   3. Analyze for compatibility                                  │
-│   4. Deploy with zero downtime                                  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**PlanetScale CLI Workflow:**
-```bash
-# Create development branch
-pscale branch create mydb feature-auth
-
-# Connect to branch (local development)
-pscale connect mydb feature-auth --port 3309
-
-# Make schema changes
-mysql -h 127.0.0.1 -P 3309 -u root << EOF
-ALTER TABLE users ADD COLUMN avatar_url VARCHAR(255);
-CREATE INDEX idx_users_email ON users(email);
-EOF
-
-# Create deploy request
-pscale deploy-request create mydb feature-auth
-
-# Deploy to production (after review)
-pscale deploy-request deploy mydb 1
-
-# Delete branch after merge
-pscale branch delete mydb feature-auth
-```
-
-### Supabase vs Firebase
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  Supabase vs Firebase                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│                     Supabase              Firebase               │
-│  ─────────────────────────────────────────────────────────────  │
-│  Database         PostgreSQL          Firestore (NoSQL)         │
-│  ─────────────────────────────────────────────────────────────  │
-│  Query Language   SQL                 Document queries          │
-│  ─────────────────────────────────────────────────────────────  │
-│  Self-Host        Yes (open source)   No                        │
-│  ─────────────────────────────────────────────────────────────  │
-│  Auth             Built-in            Firebase Auth             │
-│  ─────────────────────────────────────────────────────────────  │
-│  Real-time        PostgreSQL LISTEN   Native real-time          │
-│  ─────────────────────────────────────────────────────────────  │
-│  Storage          S3-compatible       Firebase Storage          │
-│  ─────────────────────────────────────────────────────────────  │
-│  Functions        Edge (Deno)         Cloud Functions           │
-│  ─────────────────────────────────────────────────────────────  │
-│  Lock-in          Low                 High                      │
-│  ─────────────────────────────────────────────────────────────  │
-│  Best For         SQL lovers,         Mobile apps,              │
-│                   open source fans    Google ecosystem          │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Supabase with JavaScript:**
-```typescript
-import { createClient } from '@supabase/supabase-js'
-
-const supabase = createClient(
-  process.env.SUPABASE_URL!,
-  process.env.SUPABASE_ANON_KEY!
-)
-
-// ============================================
-// CRUD Operations
-// ============================================
-
-// Create
-async function createUser(email: string, name: string) {
-  const { data, error } = await supabase
-    .from('users')
-    .insert({ email, name })
-    .select()
-    .single()
-
-  if (error) throw error
-  return data
-}
-
-// Read with filtering
-async function getPublishedPosts(limit = 10) {
-  const { data, error } = await supabase
-    .from('posts')
-    .select(`
-      id,
-      title,
-      content,
-      created_at,
-      author:users(id, name, email)
-    `)
-    .eq('published', true)
-    .order('created_at', { ascending: false })
-    .limit(limit)
-
-  if (error) throw error
-  return data
-}
-
-// Update
-async function updatePost(id: number, updates: Partial<Post>) {
-  const { data, error } = await supabase
-    .from('posts')
-    .update(updates)
-    .eq('id', id)
-    .select()
-    .single()
-
-  if (error) throw error
-  return data
-}
-
-// Delete
-async function deletePost(id: number) {
-  const { error } = await supabase
-    .from('posts')
-    .delete()
-    .eq('id', id)
-
-  if (error) throw error
-}
-
-// ============================================
-// Real-time Subscriptions
-// ============================================
-
-function subscribeToNewPosts(callback: (post: Post) => void) {
-  const subscription = supabase
-    .channel('posts')
-    .on(
-      'postgres_changes',
-      { event: 'INSERT', schema: 'public', table: 'posts' },
-      (payload) => callback(payload.new as Post)
-    )
-    .subscribe()
-
-  return () => subscription.unsubscribe()
-}
-
-// ============================================
-// Row Level Security (RLS)
-// ============================================
-
-// SQL for RLS policies
-/*
--- Enable RLS
-ALTER TABLE posts ENABLE ROW LEVEL SECURITY;
-
--- Users can only see their own posts
-CREATE POLICY "Users can view own posts" ON posts
-  FOR SELECT
-  USING (auth.uid() = author_id);
-
--- Users can only update their own posts
-CREATE POLICY "Users can update own posts" ON posts
-  FOR UPDATE
-  USING (auth.uid() = author_id);
-
--- Anyone can view published posts
-CREATE POLICY "Anyone can view published posts" ON posts
-  FOR SELECT
-  USING (published = true);
-*/
-
-// ============================================
-// Auth Integration
-// ============================================
-
-async function signUp(email: string, password: string) {
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password
-  })
-
-  if (error) throw error
-  return data
-}
-
-async function signIn(email: string, password: string) {
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email,
-    password
-  })
-
-  if (error) throw error
-  return data
-}
-```
-
----
-
-## Multi-Region & High Availability {#multi-region-ha}
-
-### DR Patterns
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    DR Pattern Comparison                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Pattern           RTO        RPO       Cost      Complexity    │
-│  ────────────────────────────────────────────────────────────   │
-│  Backup/Restore    Hours      Hours     $         Low           │
-│  ────────────────────────────────────────────────────────────   │
-│  Pilot Light       10-30 min  Minutes   $$        Medium        │
-│  ────────────────────────────────────────────────────────────   │
-│  Warm Standby      Minutes    Seconds   $$$       High          │
-│  ────────────────────────────────────────────────────────────   │
-│  Active-Active     Seconds    Zero      $$$$      Very High     │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────┐
-│                   Active-Active Architecture                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│        Region A                        Region B                  │
-│   ┌─────────────────┐            ┌─────────────────┐            │
-│   │   Application   │            │   Application   │            │
-│   │    Servers      │            │    Servers      │            │
-│   └────────┬────────┘            └────────┬────────┘            │
-│            │                              │                      │
-│            ▼                              ▼                      │
-│   ┌─────────────────┐            ┌─────────────────┐            │
-│   │    Database     │◄──────────►│    Database     │            │
-│   │    (Writer)     │  Bi-dir    │    (Writer)     │            │
-│   │                 │  Repl      │                 │            │
-│   └─────────────────┘            └─────────────────┘            │
-│                                                                  │
-│   Services:                                                     │
-│   - DynamoDB Global Tables                                      │
-│   - Cosmos DB Multi-region Writes                               │
-│   - Cloud Spanner Multi-region                                  │
-│   - Aurora DSQL (Dec 2024)                                      │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Aurora Global Database
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  Aurora Global Database                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Primary Region (us-east-1)                                    │
-│   ┌───────────────────────────────────────────────────────────┐ │
-│   │  ┌─────────┐  ┌─────────┐  ┌─────────┐                   │ │
-│   │  │ Writer  │  │ Reader  │  │ Reader  │                   │ │
-│   │  └────┬────┘  └─────────┘  └─────────┘                   │ │
-│   │       │                                                   │ │
-│   │  ┌────┴────────────────────────────────────────────────┐ │ │
-│   │  │              Aurora Storage (6 copies)               │ │ │
-│   │  └──────────────────────────┬──────────────────────────┘ │ │
-│   └─────────────────────────────┼─────────────────────────────┘ │
-│                                 │                                │
-│                    <1 second replication                        │
-│                                 │                                │
-│   Secondary Region (eu-west-1)  ▼                               │
-│   ┌───────────────────────────────────────────────────────────┐ │
-│   │  ┌─────────┐  ┌─────────┐  ┌─────────┐                   │ │
-│   │  │ Reader  │  │ Reader  │  │ Reader  │  (Promote to      │ │
-│   │  │(Headless│  └─────────┘  └─────────┘   Writer on       │ │
-│   │  │ Writer) │                             failover)        │ │
-│   │  └────┬────┘                                              │ │
-│   │       │                                                   │ │
-│   │  ┌────┴────────────────────────────────────────────────┐ │ │
-│   │  │              Aurora Storage (6 copies)               │ │ │
-│   │  └─────────────────────────────────────────────────────┘ │ │
-│   └───────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│   Failover: <1 minute RTO, <1 second RPO                        │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Terraform for Aurora Global:**
-```python
-# Primary cluster
-resource "aws_rds_global_cluster" "global" {
-  global_cluster_identifier = "global-production"
-  engine                    = "aurora-postgresql"
-  engine_version           = "15.4"
-  database_name            = "myapp"
-}
-
-resource "aws_rds_cluster" "primary" {
-  provider                  = aws.us_east_1
-  cluster_identifier        = "primary-cluster"
-  engine                   = aws_rds_global_cluster.global.engine
-  engine_version           = aws_rds_global_cluster.global.engine_version
-  global_cluster_identifier = aws_rds_global_cluster.global.id
-  master_username          = "admin"
-  master_password          = var.db_password
-
-  # ... other settings
-}
-
-# Secondary cluster
-resource "aws_rds_cluster" "secondary" {
-  provider                  = aws.eu_west_1
-  cluster_identifier        = "secondary-cluster"
-  engine                   = aws_rds_global_cluster.global.engine
-  engine_version           = aws_rds_global_cluster.global.engine_version
-  global_cluster_identifier = aws_rds_global_cluster.global.id
-
-  # Secondary doesn't need master credentials
-  # It replicates from primary
-
-  depends_on = [aws_rds_cluster.primary]
-}
-```
-
----
-
-## Migration Strategies {#migration-strategies}
-
-### AWS DMS Workflow
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    DMS Migration Workflow                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Phase 1: Assessment                                           │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  AWS Schema Conversion Tool (SCT)                        │   │
-│   │  - Analyze source schema                                 │   │
-│   │  - Generate compatibility report                         │   │
-│   │  - Identify manual conversion needs                      │   │
-│   │  - Convert schema to target dialect                      │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   Phase 2: Schema Migration                                     │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  Deploy converted schema to target database              │   │
-│   │  - Tables, indexes, constraints                         │   │
-│   │  - Stored procedures (may need manual conversion)       │   │
-│   │  - Triggers, views                                      │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   Phase 3: Data Migration (DMS)                                 │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                                                          │   │
-│   │   Source DB ──► Replication Instance ──► Target DB      │   │
-│   │                                                          │   │
-│   │   Step 1: Full Load                                     │   │
-│   │   - Bulk copy all existing data                         │   │
-│   │   - Can run while source is live                        │   │
-│   │                                                          │   │
-│   │   Step 2: Change Data Capture (CDC)                     │   │
-│   │   - Replicate ongoing changes                           │   │
-│   │   - Keep target in sync                                 │   │
-│   │   - Continue until cutover                              │   │
-│   │                                                          │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   Phase 4: Validation & Cutover                                 │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  - DMS Data Validation                                  │   │
-│   │  - Application testing against target                   │   │
-│   │  - Stop source writes                                   │   │
-│   │  - Final CDC sync                                       │   │
-│   │  - Switch application connection strings                │   │
-│   │  - Monitor and verify                                   │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**DMS Terraform Configuration:**
-```python
-# Replication instance
-resource "aws_dms_replication_instance" "main" {
-  replication_instance_id     = "migration-instance"
-  replication_instance_class  = "dms.r5.xlarge"
-  allocated_storage          = 100
-
-  vpc_security_group_ids     = [aws_security_group.dms.id]
-  replication_subnet_group_id = aws_dms_replication_subnet_group.main.id
-
-  publicly_accessible        = false
-  multi_az                   = true
-
-  tags = {
-    Name = "migration-instance"
-  }
-}
-
-# Source endpoint (Oracle)
-resource "aws_dms_endpoint" "source" {
-  endpoint_id   = "oracle-source"
-  endpoint_type = "source"
-  engine_name   = "oracle"
-
-  server_name   = var.oracle_host
-  port          = 1521
-  database_name = var.oracle_sid
-  username      = var.oracle_user
-  password      = var.oracle_password
-
-  extra_connection_attributes = "addSupplementalLogging=Y"
-}
-
-# Target endpoint (Aurora PostgreSQL)
-resource "aws_dms_endpoint" "target" {
-  endpoint_id   = "aurora-target"
-  endpoint_type = "target"
-  engine_name   = "aurora-postgresql"
-
-  server_name   = aws_rds_cluster.aurora.endpoint
-  port          = 5432
-  database_name = "myapp"
-  username      = var.aurora_user
-  password      = var.aurora_password
-}
-
-# Replication task
-resource "aws_dms_replication_task" "main" {
-  replication_task_id      = "oracle-to-aurora"
-  migration_type           = "full-load-and-cdc"
-  replication_instance_arn = aws_dms_replication_instance.main.replication_instance_arn
-  source_endpoint_arn      = aws_dms_endpoint.source.endpoint_arn
-  target_endpoint_arn      = aws_dms_endpoint.target.endpoint_arn
-
-  table_mappings = jsonencode({
-    rules = [
-      {
-        rule-type = "selection"
-        rule-id   = "1"
-        rule-name = "include-all"
-        object-locator = {
-          schema-name = "MYSCHEMA"
-          table-name  = "%"
-        }
-        rule-action = "include"
-      }
-    ]
-  })
-
-  replication_task_settings = jsonencode({
-    TargetMetadata = {
-      TargetSchema         = ""
-      SupportLobs          = true
-      FullLobMode          = false
-      LobChunkSize         = 64
-      LimitedSizeLobMode   = true
-      LobMaxSize           = 32
-    }
-    FullLoadSettings = {
-      TargetTablePrepMode = "DROP_AND_CREATE"
-    }
-    Logging = {
-      EnableLogging = true
-    }
-  })
-}
-```
-
----
-
-## Security Best Practices {#security-best-practices}
-
-### Defense in Depth
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                   Security Layers                                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Layer 1: Network Security                                     │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  - VPC isolation (private subnets only)                 │   │
-│   │  - Security Groups (least privilege)                    │   │
-│   │  - VPC Endpoints (no internet exposure)                 │   │
-│   │  - Network ACLs                                         │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   Layer 2: Authentication                                       │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  - IAM Database Authentication                          │   │
-│   │  - Secrets Manager for credentials                      │   │
-│   │  - Automatic credential rotation                        │   │
-│   │  - MFA for admin access                                 │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   Layer 3: Encryption                                           │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  - At Rest: KMS (AES-256)                               │   │
-│   │  - In Transit: TLS 1.2/1.3                              │   │
-│   │  - Client-side encryption (optional)                    │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   Layer 4: Audit & Monitoring                                   │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  - CloudTrail for API calls                             │   │
-│   │  - Database Activity Streams                            │   │
-│   │  - CloudWatch Logs for queries                          │   │
-│   │  - GuardDuty for threat detection                       │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**IAM Database Authentication (Aurora/RDS):**
-```python
-import boto3
-import psycopg2
-
-def get_db_connection():
-    # Generate IAM auth token
-    client = boto3.client('rds')
-    token = client.generate_db_auth_token(
-        DBHostname='mydb.cluster-xxx.us-east-1.rds.amazonaws.com',
-        Port=5432,
-        DBUsername='iam_user',
-        Region='us-east-1'
-    )
-
-    # Connect using token as password
-    conn = psycopg2.connect(
-        host='mydb.cluster-xxx.us-east-1.rds.amazonaws.com',
-        port=5432,
-        database='myapp',
-        user='iam_user',
-        password=token,
-        sslmode='require',
-        sslrootcert='/path/to/rds-ca-2019-root.pem'
-    )
-
-    return conn
-
-# IAM policy for database access
-"""
-{
-    "Version": "2012-10-17",
-    "Statement": [
-        {
-            "Effect": "Allow",
-            "Action": "rds-db:connect",
-            "Resource": "arn:aws:rds-db:us-east-1:123456789012:dbuser:cluster-xxx/iam_user"
-        }
-    ]
-}
-"""
-```
-
-**Secrets Manager Rotation:**
-```python
-resource "aws_secretsmanager_secret" "db_password" {
-  name = "production/database/master"
-
-  tags = {
-    Environment = "production"
-  }
-}
-
-resource "aws_secretsmanager_secret_rotation" "db_rotation" {
-  secret_id           = aws_secretsmanager_secret.db_password.id
-  rotation_lambda_arn = aws_lambda_function.secret_rotation.arn
-
-  rotation_rules {
-    automatically_after_days = 30
-  }
-}
-
-# Application retrieves secret
-import boto3
-import json
-
-def get_db_credentials():
-    client = boto3.client('secretsmanager')
-    response = client.get_secret_value(
-        SecretId='production/database/master'
-    )
-    return json.loads(response['SecretString'])
-```
-
----
-
-## Cost Optimization {#cost-optimization}
-
-### Pricing Comparison
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              Monthly Cost Comparison (Production)                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Database                 Instance         Monthly Cost          │
-│  ────────────────────────────────────────────────────────────   │
-│  RDS PostgreSQL          db.r6g.xlarge     ~$550                │
-│  Aurora PostgreSQL       db.r6g.xlarge     ~$660 (+20%)         │
-│  ────────────────────────────────────────────────────────────   │
-│  Cloud SQL PostgreSQL    db-custom-4-16384 ~$450                │
-│  AlloyDB                 4 vCPU, 32 GB     ~$900                │
-│  Cloud Spanner           3 nodes           ~$2,000              │
-│  ────────────────────────────────────────────────────────────   │
-│  Azure SQL Database      S3 (100 DTU)      ~$150                │
-│  Cosmos DB               400 RU/s          ~$24 (serverless)    │
-│  ────────────────────────────────────────────────────────────   │
-│  Neon                    Scale to zero     ~$19 (Pro tier)      │
-│  PlanetScale             Scaler            ~$29                 │
-│                                                                  │
-│  Note: Prices are approximate, vary by region and usage         │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Savings Strategies
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  Cost Optimization Strategies                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  1. Reserved Instances / Commitments                            │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │  Commitment     Savings    Best For                        │ │
-│  │  ─────────────────────────────────────────────────────────│ │
-│  │  1-yr No Upfront  ~30%    Uncertain growth                 │ │
-│  │  1-yr All Upfront ~40%    Stable workloads                 │ │
-│  │  3-yr All Upfront ~60-72% Long-term production             │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  2. Right-Sizing                                                │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │  - Monitor CPU/Memory utilization                          │ │
-│  │  - Use Performance Insights                                │ │
-│  │  - Target 60-70% utilization                               │ │
-│  │  - Downsize over-provisioned instances                     │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  3. Serverless for Variable Workloads                          │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │  - Dev/Test: Aurora Serverless, Neon                       │ │
-│  │  - Preview environments: Branch databases                  │ │
-│  │  - Infrequent access: Scale to zero                        │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  4. Read Replicas Strategy                                      │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │  - Offload reads to replicas                               │ │
-│  │  - Use smaller primary instance                            │ │
-│  │  - Replicas can be different instance class                │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  5. Storage Optimization                                        │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │  - gp3 instead of io1 for most workloads                   │ │
-│  │  - Archive old data to S3                                  │ │
-│  │  - Use TTL for automatic cleanup (DynamoDB)                │ │
-│  │  - Compress large text/JSON fields                         │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Monitoring & Performance {#monitoring-performance}
-
-### RDS Performance Insights
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              Performance Insights Dashboard                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Database Load (Active Sessions)                                │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │ 10│                    ████                                │ │
-│  │   │                   █████                                │ │
-│  │  8│         ████     ██████                                │ │
-│  │   │        █████    ███████                                │ │
-│  │  6│  ███  ██████   ████████ ───── vCPU limit (4)          │ │
-│  │   │ ████ ███████  █████████                                │ │
-│  │  4│█████████████ ██████████                                │ │
-│  │   │██████████████████████████                              │ │
-│  │  2│██████████████████████████████                          │ │
-│  │   │████████████████████████████████                        │ │
-│  │  0└────────────────────────────────                        │ │
-│  │    09:00  10:00  11:00  12:00  13:00                       │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  Wait Events Breakdown:                                         │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │ CPU             ████████████████████████████████ 45%       │ │
-│  │ I/O:wait        ████████████████ 25%                       │ │
-│  │ Lock:wait       ████████ 15%                               │ │
-│  │ LWLock:wait     ████ 10%                                   │ │
-│  │ Client:wait     ██ 5%                                      │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│  Top SQL by Load:                                               │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │ 1. SELECT * FROM orders WHERE status = 'pending'  (45%)    │ │
-│  │ 2. UPDATE users SET last_login = NOW() WHERE...   (20%)    │ │
-│  │ 3. INSERT INTO audit_log VALUES...                (15%)    │ │
-│  └────────────────────────────────────────────────────────────┘ │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**CloudWatch Alarms:**
-```python
-resource "aws_cloudwatch_metric_alarm" "db_cpu" {
-  alarm_name          = "rds-high-cpu"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  metric_name         = "CPUUtilization"
-  namespace           = "AWS/RDS"
-  period              = 300
-  statistic           = "Average"
-  threshold           = 80
-  alarm_description   = "Database CPU > 80%"
-
-  dimensions = {
-    DBInstanceIdentifier = aws_db_instance.main.id
-  }
-
-  alarm_actions = [aws_sns_topic.alerts.arn]
-}
-
-resource "aws_cloudwatch_metric_alarm" "db_connections" {
-  alarm_name          = "rds-connection-limit"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  metric_name         = "DatabaseConnections"
-  namespace           = "AWS/RDS"
-  period              = 300
-  statistic           = "Average"
-  threshold           = 150  # e.g., 75% of max_connections
-  alarm_description   = "Database connections approaching limit"
-
-  dimensions = {
-    DBInstanceIdentifier = aws_db_instance.main.id
-  }
-
-  alarm_actions = [aws_sns_topic.alerts.arn]
-}
-
-resource "aws_cloudwatch_metric_alarm" "db_storage" {
-  alarm_name          = "rds-low-storage"
-  comparison_operator = "LessThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "FreeStorageSpace"
-  namespace           = "AWS/RDS"
-  period              = 300
-  statistic           = "Average"
-  threshold           = 10737418240  # 10 GB in bytes
-  alarm_description   = "Database storage < 10 GB"
-
-  dimensions = {
-    DBInstanceIdentifier = aws_db_instance.main.id
-  }
-
-  alarm_actions = [aws_sns_topic.alerts.arn]
-}
-```
-
----
-
-## Decision Framework {#decision-framework}
-
-### Database Selection Flowchart
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  Cloud Database Decision Tree                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Start: What's your primary requirement?                       │
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ Relational (SQL)?                                        │   │
-│   │   │                                                      │   │
-│   │   ├─► Need global distribution?                          │   │
-│   │   │     ├─► Yes ──► Cloud Spanner or Aurora DSQL        │   │
-│   │   │     └─► No ──► Aurora/RDS, Cloud SQL, Azure SQL     │   │
-│   │   │                                                      │   │
-│   │   ├─► Need serverless/branching?                         │   │
-│   │   │     └─► Yes ──► Neon (PG), PlanetScale (MySQL)      │   │
-│   │   │                                                      │   │
-│   │   └─► High analytics needs?                              │   │
-│   │         └─► Yes ──► AlloyDB or Aurora with Redshift     │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ NoSQL (Key-Value/Document)?                              │   │
-│   │   │                                                      │   │
-│   │   ├─► AWS ecosystem?                                     │   │
-│   │   │     └─► DynamoDB                                    │   │
-│   │   │                                                      │   │
-│   │   ├─► Multi-cloud/Flexible consistency?                  │   │
-│   │   │     └─► Cosmos DB                                   │   │
-│   │   │                                                      │   │
-│   │   └─► Full MongoDB features?                             │   │
-│   │         └─► MongoDB Atlas                               │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ Caching/In-Memory?                                       │   │
-│   │   │                                                      │   │
-│   │   ├─► Caching layer only?                                │   │
-│   │   │     └─► ElastiCache                                 │   │
-│   │   │                                                      │   │
-│   │   └─► Durable in-memory DB?                              │   │
-│   │         └─► MemoryDB                                    │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ Full-stack (backend as service)?                         │   │
-│   │   │                                                      │   │
-│   │   ├─► Open source preference?                            │   │
-│   │   │     └─► Supabase                                    │   │
-│   │   │                                                      │   │
-│   │   └─► Google ecosystem?                                  │   │
-│   │         └─► Firebase                                    │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Quick Reference: When to Use What
-
-| Scenario | Recommended | Alternative |
-|----------|-------------|-------------|
-| Standard web app (AWS) | Aurora PostgreSQL | RDS PostgreSQL |
-| Standard web app (GCP) | Cloud SQL | AlloyDB (high perf) |
-| Standard web app (Azure) | Azure SQL | Cosmos DB |
-| Global app, strong consistency | Cloud Spanner | Aurora DSQL |
-| High-scale key-value | DynamoDB | Cosmos DB |
-| Startup, fast iteration | Neon/PlanetScale | Supabase |
-| Mobile app backend | Firebase | Supabase |
-| Caching layer | ElastiCache | MemoryDB |
-| Time-series/IoT | Timestream | InfluxDB Cloud |
-| Analytics/OLAP | Redshift | BigQuery |
-
----
-
-## Practical Examples {#practical-examples}
-
-### Complete Production Setup (AWS)
+Application scaling also multiplies connection demand. Ten processes with eight connections each consume a possible eighty slots; eleven processes consume eighty-eight. With a server limit of 100 and 20 slots reserved for administration and maintenance, the latter exceeds the application's budget. A proxy can multiplex some workloads, but session pinning, long transactions, and query concurrency still matter. [RDS Proxy](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-proxy.html) documents its service behavior.
 
 ```python
-# main.tf - Production Aurora PostgreSQL Setup
+from sys import path
+path.insert(0, "300-systems/databases/examples")
+from cloud_migration_lab import connection_budget
 
-terraform {
-  required_providers {
-    aws = {
-      source  = "hashicorp/aws"
-      version = "~> 5.0"
-    }
-  }
-}
-
-# VPC & Networking
-module "vpc" {
-  source = "terraform-aws-modules/vpc/aws"
-
-  name = "production-vpc"
-  cidr = "10.0.0.0/16"
-
-  azs             = ["us-east-1a", "us-east-1b", "us-east-1c"]
-  private_subnets = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
-  public_subnets  = ["10.0.101.0/24", "10.0.102.0/24", "10.0.103.0/24"]
-
-  enable_nat_gateway = true
-  single_nat_gateway = false
-
-  tags = {
-    Environment = "production"
-  }
-}
-
-# Security Group
-resource "aws_security_group" "aurora" {
-  name        = "aurora-sg"
-  description = "Security group for Aurora cluster"
-  vpc_id      = module.vpc.vpc_id
-
-  ingress {
-    from_port       = 5432
-    to_port         = 5432
-    protocol        = "tcp"
-    security_groups = [aws_security_group.app.id]
-  }
-
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-}
-
-# KMS Key for encryption
-resource "aws_kms_key" "aurora" {
-  description             = "KMS key for Aurora encryption"
-  deletion_window_in_days = 30
-  enable_key_rotation     = true
-}
-
-# Subnet Group
-resource "aws_db_subnet_group" "aurora" {
-  name       = "aurora-subnet-group"
-  subnet_ids = module.vpc.private_subnets
-}
-
-# Parameter Group
-resource "aws_rds_cluster_parameter_group" "aurora" {
-  family = "aurora-postgresql15"
-  name   = "aurora-production-params"
-
-  parameter {
-    name  = "shared_preload_libraries"
-    value = "pg_stat_statements,auto_explain"
-  }
-
-  parameter {
-    name  = "log_min_duration_statement"
-    value = "1000"
-  }
-
-  parameter {
-    name  = "auto_explain.log_min_duration"
-    value = "1000"
-  }
-}
-
-# Aurora Cluster
-resource "aws_rds_cluster" "main" {
-  cluster_identifier = "production-aurora"
-  engine            = "aurora-postgresql"
-  engine_version    = "15.4"
-  database_name     = "myapp"
-
-  master_username                     = "admin"
-  manage_master_user_password         = true
-  master_user_secret_kms_key_id      = aws_kms_key.aurora.id
-
-  db_subnet_group_name               = aws_db_subnet_group.aurora.name
-  vpc_security_group_ids             = [aws_security_group.aurora.id]
-  db_cluster_parameter_group_name    = aws_rds_cluster_parameter_group.aurora.name
-
-  storage_encrypted = true
-  kms_key_id       = aws_kms_key.aurora.arn
-
-  backup_retention_period = 7
-  preferred_backup_window = "03:00-04:00"
-  preferred_maintenance_window = "Mon:04:00-Mon:05:00"
-
-  enabled_cloudwatch_logs_exports = ["postgresql"]
-
-  deletion_protection = true
-  skip_final_snapshot = false
-  final_snapshot_identifier = "production-aurora-final-${formatdate("YYYY-MM-DD", timestamp())}"
-
-  tags = {
-    Environment = "production"
-  }
-}
-
-# Writer Instance
-resource "aws_rds_cluster_instance" "writer" {
-  identifier         = "production-aurora-writer"
-  cluster_identifier = aws_rds_cluster.main.id
-  instance_class     = "db.r6g.xlarge"
-  engine            = aws_rds_cluster.main.engine
-  engine_version    = aws_rds_cluster.main.engine_version
-
-  performance_insights_enabled    = true
-  performance_insights_kms_key_id = aws_kms_key.aurora.arn
-
-  monitoring_interval = 60
-  monitoring_role_arn = aws_iam_role.rds_monitoring.arn
-
-  tags = {
-    Role = "writer"
-  }
-}
-
-# Reader Instances
-resource "aws_rds_cluster_instance" "readers" {
-  count              = 2
-  identifier         = "production-aurora-reader-${count.index}"
-  cluster_identifier = aws_rds_cluster.main.id
-  instance_class     = "db.r6g.large"
-  engine            = aws_rds_cluster.main.engine
-  engine_version    = aws_rds_cluster.main.engine_version
-
-  performance_insights_enabled    = true
-  performance_insights_kms_key_id = aws_kms_key.aurora.arn
-
-  monitoring_interval = 60
-  monitoring_role_arn = aws_iam_role.rds_monitoring.arn
-
-  tags = {
-    Role = "reader"
-  }
-}
-
-# Enhanced Monitoring IAM Role
-resource "aws_iam_role" "rds_monitoring" {
-  name = "rds-monitoring-role"
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Action = "sts:AssumeRole"
-      Effect = "Allow"
-      Principal = {
-        Service = "monitoring.rds.amazonaws.com"
-      }
-    }]
-  })
-}
-
-resource "aws_iam_role_policy_attachment" "rds_monitoring" {
-  role       = aws_iam_role.rds_monitoring.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"
-}
-
-# CloudWatch Alarms
-resource "aws_cloudwatch_metric_alarm" "cpu_high" {
-  alarm_name          = "aurora-cpu-high"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  metric_name         = "CPUUtilization"
-  namespace           = "AWS/RDS"
-  period              = 300
-  statistic           = "Average"
-  threshold           = 80
-
-  dimensions = {
-    DBClusterIdentifier = aws_rds_cluster.main.cluster_identifier
-  }
-
-  alarm_actions = [aws_sns_topic.alerts.arn]
-}
-
-resource "aws_cloudwatch_metric_alarm" "freeable_memory" {
-  alarm_name          = "aurora-memory-low"
-  comparison_operator = "LessThanThreshold"
-  evaluation_periods  = 2
-  metric_name         = "FreeableMemory"
-  namespace           = "AWS/RDS"
-  period              = 300
-  statistic           = "Average"
-  threshold           = 1073741824  # 1 GB
-
-  dimensions = {
-    DBClusterIdentifier = aws_rds_cluster.main.cluster_identifier
-  }
-
-  alarm_actions = [aws_sns_topic.alerts.arn]
-}
-
-# Outputs
-output "cluster_endpoint" {
-  value = aws_rds_cluster.main.endpoint
-}
-
-output "reader_endpoint" {
-  value = aws_rds_cluster.main.reader_endpoint
-}
-
-output "secret_arn" {
-  value = aws_rds_cluster.main.master_user_secret[0].secret_arn
-}
+assert connection_budget(10, 8, 100, 20)
+assert not connection_budget(11, 8, 100, 20)
 ```
 
----
+## Observe the workload, and make infrastructure reviewable
 
-## Summary
+Begin with end-to-end success, tail latency, timeout rate, throttling, and retry amplification. Connect those to database waits, query plans, active sessions, connection saturation, replica visibility, capacity limits, storage growth, and restore evidence. A high CPU value can reflect real useful work or an inefficient plan; a low CPU value can coexist with lock waits and terrible latency. Average active sessions above the vCPU count do not automatically prove CPU overload when many sessions are waiting for locks or I/O.
 
-### Key Takeaways
+The current [RDS monitoring route is CloudWatch Database Insights](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_DatabaseInsights.html), with Standard and Advanced capabilities and service-specific support. Older examples that merely enable a Performance Insights flag are not a complete current monitoring design. Verify the supported mode, retention, cost, and metric dimensions for the actual instance or cluster. An alarm with the wrong dimensions can watch no useful time series. Tie thresholds to workload objectives and recovery headroom rather than assume every database should run at 70% CPU.
 
-1. **Choose Based on Requirements:**
-   - Global consistency → Cloud Spanner, Aurora DSQL
-   - Standard workloads → Aurora, RDS, Cloud SQL
-   - Serverless/Dev → Neon, PlanetScale
-   - Key-Value scale → DynamoDB
+Make an infrastructure change reviewable before deployment. Pin the provider and module versions, select a currently supported engine minor version and parameter-group family together, and retain the dependency lock. Specify network exposure, application source rules, encryption/key policy, secret ownership, backup retention, deletion behavior, and recovery topology explicitly. A cluster resource alone may not create the required compute instances; global-cluster membership alone does not configure every regional network and key dependency.
 
-2. **Cost Optimization:**
-   - Reserved Instances: 40-72% savings
-   - Serverless for variable workloads
-   - Right-size using Performance Insights
-   - Read replicas to offload primary
+A production example must also define every referenced resource and separate its engine-specific parameter settings. Some changes require a reboot or rolling maintenance. Avoid mixing HCL, Python, Prisma schemas, and application code into one code fence and calling it runnable. Validate formatting and provider schema, inspect a plan with the intended account and region, then execute and verify in an authorized environment. This chapter intentionally provides local executable contract examples rather than an untested “complete production” deployment with missing security groups, alert destinations, and stale version pins.
 
-3. **Security First:**
-   - VPC isolation (private subnets only)
-   - IAM database authentication
-   - Encryption at rest and in transit
-   - Secrets Manager with rotation
+Read-only service inspection belongs in that same identity discipline: first verify the intended local profile, account, project, subscription, and region. Then inspect the deployment, metrics, recent events, and backup state. Creating snapshots, changing retention, promoting replicas, or deploying schema changes are mutations with cost and operational consequences. A copied command list is less useful than a runbook that states the expected state and explains how to validate the result.
 
-4. **High Availability:**
-   - Multi-AZ for production
-   - Aurora Global Database for DR
-   - Regular backup testing
-   - Document RTO/RPO requirements
+## Selection exercise and further study
 
-5. **Migration Strategy:**
-   - Assessment first (SCT)
-   - Full load + CDC for minimal downtime
-   - Validate before cutover
-   - Keep rollback plan ready
+For the order service, compare at least two plausible deployments against the same operations. Ask each to show a conditional reservation, retry after a lost response, user history with stable pagination, a reader immediately after a write, and a recovery drill. Record observed behavior and the source contract separately. Include a load spike, a hot customer key, an unavailable region, and a migration boundary. Reject an unsupported claim rather than fill its cell with a marketing adjective.
 
----
+A familiar managed relational engine is a reasonable candidate when the application already relies on its SQL and operations. A distributed relational system deserves investigation when its placement and transaction model meet a real geographic or scale requirement. A keyed service deserves investigation when its access paths and transaction scope fit the invariant. An integrated backend deserves investigation when its client and authorization model fit the product. None is selected solely because the application is a startup, financial, mobile, or AI project.
 
-## Quick Commands Reference
+<details>
+<summary>A target has the same row count as the source and its CDC chart shows zero lag. Can traffic switch safely?</summary>
 
-```bash
-# AWS CLI
-aws rds describe-db-clusters --query 'DBClusters[*].[DBClusterIdentifier,Status]'
-aws rds create-db-cluster-snapshot --db-cluster-identifier my-cluster --db-cluster-snapshot-identifier my-snapshot
-aws rds describe-events --source-type db-cluster --duration 1440
+Establish a stable final source position after fencing writes, confirm contiguous target application, compare keys and values or equivalent trustworthy validation, and verify schema/application compatibility. Then transfer write authority and update clients. Counts and sampled lag alone do not prove these conditions.
 
-# GCP gcloud
-gcloud sql instances list
-gcloud spanner instances list
-gcloud sql operations list --instance=my-instance
+</details>
 
-# Azure CLI
-az sql server list
-az cosmosdb list
-az sql db show-connection-string --server my-server --name my-db
+<details>
+<summary>Does a successful managed failover make retrying checkout safe?</summary>
 
-# PlanetScale CLI
-pscale branch list mydb
-pscale connect mydb main --port 3309
-pscale deploy-request create mydb feature-branch
+It restores a database role under a particular durability contract. The client can still have an unknown earlier result, and payments or emails can already have happened. Reconcile stable business receipts and retry only the safe part of the workflow.
 
-# Neon CLI
-neon branches list
-neon connection-string
-```
+</details>
 
----
+<details>
+<summary>Does a stronger per-read option improve the durability of writes already acknowledged asynchronously in another region?</summary>
 
-## Связь с другими темами
+A read strategy changes how data is observed under its documented scope. It does not retroactively replicate a missing write. Cosmos's preview local latest-committed strategy explicitly lacks a cross-region staleness/RPO bound; traditional consistency overrides and the newer strategy API must be distinguished.
 
-[[cloud-platforms-essentials]] — Основы облачных платформ (AWS, GCP, Azure) дают контекст для понимания managed database сервисов: VPC, IAM, регионы, зоны доступности. Без этого фундамента сложно настроить безопасный доступ к cloud-базам и правильно выбрать конфигурацию Multi-AZ. Рекомендуется изучить до перехода к конкретным database-сервисам.
+</details>
 
-[[databases-replication-sharding]] — Репликация и шардинг являются ключевыми механизмами, которые cloud databases реализуют «под капотом»: Aurora использует shared storage с 6 копиями, DynamoDB автоматически шардирует по partition key, Spanner реплицирует глобально. Понимание этих концепций помогает правильно интерпретировать cloud-настройки и диагностировать проблемы производительности.
+<details>
+<summary>Is a preview database branch a complete staging environment?</summary>
 
-[[cloud-aws-core-services]] — Основные сервисы AWS (EC2, S3, VPC, IAM) формируют экосистему вокруг managed databases: RDS работает в VPC, Aurora интегрируется с S3 для backup, DynamoDB Streams подключается к Lambda. Знание этих сервисов необходимо для построения полноценной cloud-архитектуры с базами данных. Рекомендуется как параллельный материал.
+It supplies a database timeline or schema branch under a particular product's semantics. Data privacy, secrets, downstream services, schema compatibility, branch cleanup, and billing still need explicit configuration. A branch is not automatic production-data sanitization or an arbitrary data merge.
 
-[[databases-fundamentals-complete]] — Фундаментальные концепции баз данных (ACID, индексы, нормализация, CAP-теорема) остаются актуальными и для cloud databases. Managed-сервисы автоматизируют операционные задачи, но разработчик по-прежнему отвечает за schema design, query optimization и выбор isolation level. Это обязательный пререквизит для данного материала.
+</details>
 
-## Источники и дальнейшее чтение
+For mechanisms, read James Corbett and colleagues' [*Spanner: Google's Globally-Distributed Database* (2012)](https://research.google/pubs/spanner-googles-globally-distributed-database/) alongside the current service documentation. The paper develops TrueTime and externally consistent transactions; the current docs establish supported configurations and limits. Anurag Verbitski and colleagues' [*Amazon Aurora: Design Considerations for High Throughput Cloud-Native Relational Databases* (2017)](https://www.amazon.science/publications/amazon-aurora-design-considerations-for-high-throughput-cloud-native-relational-databases) explains the storage/compute architecture rather than serving as a present-day price or performance guarantee.
 
-### Теоретические основы
-- Corbett J. et al. (2012). *Spanner: Google's Globally-Distributed Database*. — TrueTime, globally consistent reads, externally consistent transactions
-- Verbitski A. et al. (2017). *Amazon Aurora: Design Considerations for High Throughput Cloud-Native Relational Databases*. — Разделение compute/storage, 6-way replication
-- Brewer E. (2012). *CAP Twelve Years Later*. — CAP в контексте cloud databases
-
-### Практические руководства
-- Kleppmann M. (2017). *Designing Data-Intensive Applications*. — Trade-offs репликации и партиционирования в Aurora, Spanner, Cosmos DB
-- Petrov A. (2019). *Database Internals*. — Distributed storage, consensus (Paxos, Raft) для globally distributed databases
-- Ramakrishnan R., Gehrke J. (2002). *Database Management Systems*. — Фундамент concurrency control, recovery, query processing
-
----
-
-## Проверь себя
-
-> [!question]- Почему Aurora может быть дешевле обычного RDS PostgreSQL при высокой нагрузке?
-> Aurora разделяет compute и storage: storage автоматически масштабируется (до 128 TB), данные реплицируются 6 раз через 3 AZ автоматически, read replicas используют тот же storage (нет задержки репликации данных). При высокой нагрузке RDS требует overprovisioning дисков и ручной настройки реплик, что дороже. Aurora Serverless v2 масштабирует compute автоматически — платишь только за реальное использование.
-
-> [!question]- Когда выбрать DynamoDB вместо Aurora, и наоборот?
-> DynamoDB: serverless, key-value/document с предсказуемой single-digit ms latency, автомасштабирование, pay-per-request. Идеален для простых access patterns (get by key, query by partition+sort). Aurora: полный SQL, сложные JOIN, транзакции, гибкие запросы. Нужен когда access patterns сложные или непредсказуемые. DynamoDB не подходит для ad-hoc аналитики и сложных связей.
-
-> [!question]- Почему Google Spanner уникален с точки зрения CAP-теоремы?
-> Spanner обеспечивает CP с высокой доступностью через TrueTime (атомные часы + GPS) для глобального ordering транзакций. Это позволяет strong consistency при глобальной репликации без классических компромиссов CP-систем (блокировка при partition). Цена: latency writes (cross-region consensus) и стоимость. Формально CAP не нарушается — Spanner жертвует доступностью при достаточно масштабных partition.
-
-> [!question]- Какие риски при миграции с self-hosted PostgreSQL на managed RDS?
-> Vendor lock-in (расширения могут быть недоступны), ограниченный доступ к серверу (нет superuser, нет filesystem), стоимость может превысить self-hosted при стабильной нагрузке, зависимость от maintenance windows провайдера. Преимущества: автоматические бэкапы, patching, replication, monitoring. Баланс: managed экономит ops-время, но теряешь контроль.
-
----
-
-## Ключевые карточки
-
-Чем AWS Aurora отличается от обычного RDS?
-?
-Aurora разделяет compute и storage. Storage — distributed, 6 копий по 3 AZ, автомасштабирование до 128 TB. Read replicas используют тот же storage (нет replication lag для данных). В 5x быстрее MySQL, 3x быстрее PostgreSQL по бенчмаркам AWS.
-
-Что такое DynamoDB и его модель данных?
-?
-Serverless key-value/document DB от AWS. Partition key (обязательный) + sort key (опциональный). Single-digit millisecond latency при любом масштабе. Pay-per-request или provisioned capacity. Global Tables для multi-region. Ограничение: item size max 400 KB.
-
-Что такое Google Cloud Spanner?
-?
-Globally distributed relational DB с strong consistency. Использует TrueTime (атомные часы) для глобального ordering. Horizontal scaling SQL. Дорого ($0.90/node/hour), но уникально: SQL + global distribution + strong consistency одновременно.
-
-Чем отличается Multi-AZ от Read Replica в RDS?
-?
-Multi-AZ: synchronous standby в другой AZ для failover (HA), не принимает read-трафик. Read Replica: async replica для масштабирования чтения, может быть в другом регионе. Multi-AZ — для доступности, Read Replica — для производительности.
-
-Что такое Aurora Serverless v2?
-?
-Aurora с автоматическим масштабированием compute (0.5 - 128 ACU). Не нужно выбирать instance type. Реагирует на нагрузку за секунды. Идеален для переменной нагрузки. Минимальная стоимость: 0.5 ACU * $0.12/hour.
-
-Что такое Neon и его преимущество?
-?
-Serverless PostgreSQL с separation of compute и storage. Branching — создание копии БД за миллисекунды (как git branch). Scale to zero (платишь 0 при простое). Полная совместимость с PostgreSQL. Идеален для dev/staging и serverless-приложений.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[databases-monitoring-security]] | Мониторинг и безопасность managed databases |
-| Углубиться | [[databases-replication-sharding]] | Внутренние механизмы репликации и шардинга |
-| Смежная тема | [[cloud-platforms-essentials]] | VPC, IAM, регионы — основа cloud архитектуры |
-| Смежная тема | [[cloud-aws-core-services]] | Экосистема AWS вокруг managed databases |
-| Обзор | [[databases-overview]] | Вернуться к карте раздела |
+Martin Kleppmann's *Designing Data-Intensive Applications* (2017) provides a foundation for reasoning about replication, transactions, and dataflow; Alex Petrov's *Database Internals* (2019) develops storage and distributed-system mechanisms. Use them to ask sharper questions of product documentation, then reproduce the behavior that matters. Continue to [Aiml Databases Complete](aiml-databases-complete.md) for AI-specific data systems, [Databases Backup Recovery](databases-backup-recovery.md) for restoration, [Database Design Optimization](database-design-optimization.md) for schema evolution, and [Cloud Aws Core Services](../cloud/cloud-aws-core-services.md) for surrounding infrastructure. [Databases Overview](databases-overview.md) connects this route to the rest of the database curriculum.

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="690" viewBox="0 0 1280 690">
+  <defs>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="690" fill="#FAF9F6"/>
+  <text x="36" y="42" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#0F172A">Caching Patterns &amp; Stampede (Thundering Herd) Defense</text>
+  <text x="36" y="66" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" fill="#475569">Preventing a single expired hot key from multiplying into 10,000 simultaneous origin database queries.</text>
+  <rect x="36" y="88" width="592" height="492" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="58" y="118" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0F172A">A. Three Core Read/Write Caching Topologies</text>
+  <rect x="58" y="142" width="548" height="124" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+  <text x="72" y="166" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1E3A8A">1. Cache-Aside (Lazy Loading — Most Common)</text>
+  <text x="72" y="186" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Read: App checks Redis -&gt; Hit returns in 1 ms; Miss reads DB -&gt; writes Redis + TTL.</text>
+  <text x="72" y="203" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Write: App updates DB first, then DELETES cache key (safer than blind overwrite race).</text>
+  <text x="72" y="220" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Trade-off: Resilient to Redis failure, but cold keys and expiry spikes hit origin DB.</text>
+  <rect x="58" y="286" width="548" height="124" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+  <text x="72" y="310" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#064E3B">2. Write-Through (Synchronous Freshness)</text>
+  <text x="72" y="330" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Write updates Cache AND DB before acknowledging caller (or via cache proxy).</text>
+  <text x="72" y="347" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Reads almost always hit fresh data; zero stale read window on single cache cluster.</text>
+  <text x="72" y="364" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Trade-off: Higher write latency; caches rarely-read items unless paired with LRU eviction.</text>
+  <rect x="58" y="430" width="548" height="128" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+  <text x="72" y="454" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#78350F">3. Write-Behind / Write-Back (Batched Coalescing)</text>
+  <text x="72" y="474" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">App writes to fast cache / buffer and returns immediately; worker flushes to DB in batches.</text>
+  <text x="72" y="491" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Absorbs extreme write spikes (view counters, gaming leaderboards, metrics).</text>
+  <text x="72" y="508" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Trade-off: Cache crash before flush LOSES recent writes — never use for payment ledgers.</text>
+  <rect x="652" y="88" width="592" height="492" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="674" y="118" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#7F1D1D">B. Defeating Cache Stampede with Singleflight + Jitter</text>
+  <rect x="674" y="142" width="548" height="108" rx="10" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1.8"/>
+  <text x="688" y="166" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#7F1D1D">WITHOUT Defense: Hot Key Expires at t = 00:00</text>
+  <text x="688" y="186" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">5,000 concurrent requests miss Redis simultaneously -&gt; 5,000 identical SQL queries</text>
+  <text x="688" y="203" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">DB CPU pegs at 100% -&gt; connection pool exhausts -&gt; full site outage.</text>
+  <rect x="674" y="272" width="152" height="114" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+  <text x="688" y="296" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">5,000 Callers</text>
+  <text x="688" y="316" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">All ask for</text>
+  <text x="688" y="333" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">product:991</text>
+  <text x="688" y="350" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">at once</text>
+  <rect x="866" y="272" width="174" height="114" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+  <text x="880" y="296" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#4C1D95">Singleflight Gate</text>
+  <text x="880" y="316" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Coalesces in-flight</text>
+  <text x="880" y="333" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">lookups per key;</text>
+  <text x="880" y="350" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">1 leader, 4,999 wait</text>
+  <rect x="1080" y="272" width="142" height="114" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+  <text x="1094" y="296" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#064E3B">Origin DB</text>
+  <text x="1094" y="316" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Receives ONLY</text>
+  <text x="1094" y="333" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">1 SQL query!</text>
+  <text x="1094" y="350" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Repopulates cache</text>
+  <line x1="826.0" y1="329.0" x2="864.0" y2="329.0" stroke="#6D28D9" stroke-width="2" marker-end="url(#arr-purple)"/>
+  <line x1="1040.0" y1="329.0" x2="1078.0" y2="329.0" stroke="#047857" stroke-width="2" marker-end="url(#arr-green)"/>
+  <rect x="674" y="412" width="548" height="146" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+  <text x="688" y="436" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1E3A8A">Layered Production Cache Defenses</text>
+  <text x="688" y="456" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">1. TTL Jitter: set TTL = base + random(0, 20%) so batch-loaded keys do not expire together.</text>
+  <text x="688" y="473" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">2. Probabilistic Early Refresh (XFetch): refresh hot keys in background slightly before expiry.</text>
+  <text x="688" y="490" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">3. Serve-Stale-While-Revalidate: return slightly stale entry while 1 worker refreshes async.</text>
+  <text x="688" y="507" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">4. Negative Caching / Bloom Filter: cache missing-key 404s briefly to stop penetration attacks.</text>
+  <rect x="36" y="598" width="1208" height="76" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.4"/>
+  <text x="52" y="622" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">How to Read This Diagram</text>
+  <text x="52" y="643" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• Never treat a cache as authoritative storage; design every read path so the origin survives cold restarts and cache evictions.</text>
+  <text x="52" y="662" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• Always bind cache keys to tenant_id and authorization scope so one user never receives another tenant&#x27;s cached payload.</text>
+</svg>

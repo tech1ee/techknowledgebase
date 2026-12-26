@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="622" viewBox="0 0 1140 622">
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#16202A"/></marker>
+  <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+  <marker id="arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/></marker>
+  <marker id="arrow-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/></marker>
+  <marker id="arrow-ctx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/></marker>
+  <marker id="arrow-api" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/></marker>
+  <marker id="arrow-obs" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/></marker>
+</defs>
+<rect x="0" y="0" width="1140" height="622" rx="12" fill="#FCFBF8" stroke="#E2E8F0" stroke-width="1"/>
+<text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="700" fill="#16202A">Modern LLM Post-Training Lifecycle: SFT, LoRA/QLoRA, DPO, and GRPO + RLVR</text>
+<text x="32" y="61" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#475569">From pretrained base weights to instruction following, preference alignment, and verifiable reasoning post-training.</text>
+<rect x="32" y="88" width="240" height="188" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="46" y="111" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">1. Pretrained Base Model</text>
+<text x="46.0" y="131.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Next-token cross-entropy on</text>
+<text x="59.0" y="148.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">trillions of tokens</text>
+<text x="46.0" y="165.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Learns language, world facts,</text>
+<text x="59.0" y="182.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">code patterns &amp; math syntax</text>
+<text x="46.0" y="199.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Raw base model completes text;</text>
+<text x="59.0" y="216.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">not yet a reliable assistant</text>
+<text x="46.0" y="233.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Weights: W (frozen in LoRA)</text>
+<rect x="304" y="88" width="250" height="188" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+<text x="318" y="111" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">2. SFT (+ LoRA / QLoRA)</text>
+<text x="318.0" y="131.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Curated (prompt, answer) demos</text>
+<text x="318.0" y="148.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Loss masked strictly to</text>
+<text x="331.0" y="165.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">assistant target tokens</text>
+<text x="318.0" y="182.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">LoRA adapts W + (α/r)·B·A</text>
+<text x="331.0" y="199.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">(QLoRA uses 4-bit NF4 base)</text>
+<text x="318.0" y="216.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Teaches format, chat template,</text>
+<text x="331.0" y="233.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">tool schemas &amp; refusals</text>
+<rect x="586" y="88" width="246" height="188" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+<text x="600" y="111" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">3. Preference Alignment</text>
+<text x="600.0" y="131.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Paired (chosen, rejected) data</text>
+<text x="600.0" y="148.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">DPO optimizes log-ratio margin</text>
+<text x="613.0" y="165.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">vs frozen reference policy</text>
+<text x="613.0" y="182.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">(no separate reward model)</text>
+<text x="600.0" y="199.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">OR classic RLHF (Reward + PPO)</text>
+<text x="600.0" y="216.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Shapes helpfulness, concision,</text>
+<text x="613.0" y="233.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">&amp; refusal calibration</text>
+<rect x="864" y="88" width="244" height="188" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+<text x="878" y="111" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">4. Reasoning RL (GRPO/RLVR)</text>
+<text x="878.0" y="131.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Samples group of G rollouts</text>
+<text x="891.0" y="148.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">per prompt (e.g. G = 8..64)</text>
+<text x="878.0" y="165.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Scores via programmatic verifier</text>
+<text x="891.0" y="182.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">(unit tests, math, SQL)</text>
+<text x="878.0" y="199.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Group-relative advantage A_i</text>
+<text x="891.0" y="216.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">removes PPO critic network!</text>
+<text x="878.0" y="233.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Watch for weak-verifier gaming</text>
+<line x1="272" y1="182" x2="304" y2="182" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="554" y1="182" x2="586" y2="182" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="832" y1="182" x2="864" y2="182" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<rect x="32" y="302" width="1076" height="214" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="48" y="328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">Zoom-In: How One GRPO + RLVR Training Step Works (No Critic Model Needed)</text>
+<rect x="48" y="346" width="200" height="148" rx="10" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.8"/>
+<text x="62" y="369" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">Prompt + Ground Truth</text>
+<text x="62.0" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Coding or math task x</text>
+<text x="62.0" y="405.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Hidden unit tests or</text>
+<text x="75.0" y="422.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">exact verifier check</text>
+<text x="62.0" y="438.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Never leak held-out</text>
+<text x="75.0" y="455.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">eval tasks into train!</text>
+<rect x="282" y="346" width="242" height="148" rx="10" fill="#EEF2FF" stroke="#3730A3" stroke-width="1.8"/>
+<text x="296" y="369" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">Group Rollout (vLLM / TRL)</text>
+<text x="296.0" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Sample G candidate outputs:</text>
+<text x="309.0" y="405.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">y_1: passes tests (r_1 = 1.0)</text>
+<text x="309.0" y="422.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">y_2: wrong edge case (r_2 = 0.0)</text>
+<text x="309.0" y="438.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">y_3: passes tests (r_3 = 1.0)</text>
+<text x="309.0" y="455.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">y_4: syntax error (r_4 = 0.0)</text>
+<rect x="558" y="346" width="252" height="148" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+<text x="572" y="369" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">Deterministic Verifiers</text>
+<text x="572.0" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Run sandboxed pytest / math</text>
+<text x="585.0" y="405.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">equivalence / format check</text>
+<text x="572.0" y="422.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Compute group mean r̄ = 0.50</text>
+<text x="572.0" y="438.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Advantage A_i = (r_i - r̄) / s_r</text>
+<text x="585.0" y="455.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">y_1, y_3 get +A; y_2, y_4 get -A</text>
+<rect x="844" y="346" width="248" height="148" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+<text x="858" y="369" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">Clipped Policy Update</text>
+<text x="858.0" y="389.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Increase probability of +A</text>
+<text x="871.0" y="405.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">traces; decrease -A traces</text>
+<text x="858.0" y="422.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">KL penalty keeps policy near</text>
+<text x="871.0" y="438.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">reference checkpoint</text>
+<text x="858.0" y="455.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">Zero-variance groups (all 0 or</text>
+<text x="871.0" y="471.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" fill="#475569">all 1) give zero gradient!</text>
+<line x1="248" y1="420" x2="282" y2="420" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="524" y1="420" x2="558" y2="420" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="810" y1="420" x2="844" y2="420" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<rect x="32" y="532" width="1076" height="74" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="46" y="555" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#16202A">How to Read This Diagram</text>
+<text x="46.0" y="575.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">• Top row shows the full post-training progression (modern labs iterate SFT, preference alignment, and RLVR across multiple rounds rather than one rigid pass).</text>
+<text x="46.0" y="592.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">• Bottom zoom-in shows why GRPO cuts RL memory vs PPO: group-relative reward normalization supplies the baseline without training a separate critic network.</text>
+</svg>

@@ -1,1121 +1,215 @@
 ---
-title: "AI Tools Ecosystem 2025: Полный справочник"
+title: "AI Engineering Tools: Choosing and Operating a Stack"
 tags:
   - topic/ai-ml
   - tools
   - ecosystem
   - infrastructure
-  - 2025
   - type/concept
   - level/intermediate
-modified: 2026-02-13
-reading_time: 53
+modified: 2026-12-26
+lang: en
+sources_checked: 2026-12-26
+review_date: 2027-03-26
+reading_time: 24
 difficulty: 4
 category: ai-engineering
 created: 2025-12-24
 status: published
 related:
-  - "[[agent-frameworks-comparison]]"
-  - "[[ai-observability-monitoring]]"
+  - "../04-agents/agent-frameworks-comparison.md"
+  - "../05-production/ai-observability-monitoring.md"
+type: concept
 ---
 
-# AI Tools Ecosystem 2025: Полный справочник
+# AI Engineering Tools: Choosing and Operating a Stack
 
-> **TL;DR**: Структурированный каталог всех ключевых инструментов для AI-разработки в 2025 году. От AI coding assistants и LLM API до vector databases, agent frameworks и observability. Актуальные цены, детальные сравнения, рекомендации по выбору.
+An AI stack is a collection of responsibilities: obtaining evidence, producing an answer, authorizing actions, storing state, measuring outcomes, and recovering from failure. A product may cover several responsibilities, but buying that product does not make the responsibilities disappear. This chapter explains where the major tools fit and how to decide whether they improve a particular system.
 
----
+The product descriptions below were verified against primary documentation on **December 26, 2026**. Historical model comparisons live in [The LLM Landscape in 2024–2025](../01-foundations/models-landscape-2024-2025.md); current model selection lives in [Choosing a Model](../01-foundations/models-landscape.md). Prices, availability, regions, and plan entitlements need a fresh check before purchase or deployment.
 
-## Prerequisites
+Read [AI Engineering](../01-foundations/ai-engineering-intro.md) and [Integrating LLM APIs](../02-core-skills/ai-api-integration.md) first. You should understand an HTTP request, a Python function, and the difference between a model and the application calling it. Then work through the stack from a single request to an operated service. Experienced readers can start with the comparison experiment near the end.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Базовое понимание AI/LLM** | Понимание терминологии | [[ai-ml-overview-v2]] |
-| **Python** | Большинство инструментов на Python | Любой курс Python |
-| **REST API** | Интеграция с сервисами | [[api-design]] |
+## Start with a responsibility map
 
-### Для кого этот материал
+Suppose a support assistant answers questions about invoices. It retrieves documents, asks a model to explain a charge, and sometimes offers to open a dispute. Three different forms of correctness matter. Retrieval must select the right customer's documents. The explanation must follow those documents. Opening the dispute must obey the customer's authority and the business rules. A stronger model can help with the explanation; it cannot substitute for the tenant filter or the authorization check.
 
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок в AI** | ✅ Да | Отличный обзор экосистемы |
-| **Разработчик, выбирающий стек** | ✅ Да | Сравнительные таблицы помогут выбрать |
-| **Tech Lead / Architect** | ✅ Да | Стратегический обзор рынка |
-| **Менеджер продукта** | ✅ Да | Понимание возможностей |
-
-### Терминология для новичков
-
-> 💡 **AI Stack** = набор инструментов для создания AI-приложений (от кода до production)
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **AI Coding Assistant** | Инструмент, помогающий писать код | **Умный автокомплит** — подсказывает не только слова, но и целые функции |
-| **LLM API** | Сервис для доступа к AI-моделям | **Облачный сервис** — платишь за использование, не за железо |
-| **Vector Database** | БД для хранения embeddings | **Умный поиск** — находит похожее по смыслу, а не по ключевым словам |
-| **Agent Framework** | Библиотека для создания AI-агентов | **Конструктор роботов** — собираешь агента из готовых блоков |
-| **Observability** | Мониторинг AI-систем | **Приборная панель** — видишь что происходит, ловишь ошибки |
-| **Guardrails** | Защита от нежелательного поведения | **Ограждения на дороге** — модель не уедет в опасную зону |
-| **Inference** | Процесс получения ответа от модели | **Консультация** — задал вопрос, получил ответ |
-| **Serving** | Инфраструктура для запуска моделей | **Хостинг** — где живёт и работает модель |
-
----
-
-## Теоретические основы
-
-> **AI Technology Stack** — многослойная архитектура инструментов и сервисов для разработки, деплоя и эксплуатации AI-приложений. Аналогично классическому LAMP/MEAN стеку в веб-разработке, AI stack стандартизирует выбор компонентов на каждом уровне.
-
-Формирование AI-стека следует паттернам, наблюдаемым в предыдущих технологических циклах:
-
-| Фаза | Характеристика | Пример из web | AI (2025) |
-|------|---------------|--------------|-----------|
-| **Fragmentation** | Множество конкурирующих решений | 2000-е: CGI, PHP, ASP, JSP | 2023: десятки agent frameworks |
-| **Consolidation** | Выделение лидеров | 2010-е: React, Vue, Angular | 2025: LangGraph, OpenAI SDK, CrewAI |
-| **Standardization** | Открытые протоколы | HTTP, REST, GraphQL | MCP, A2A, OpenTelemetry для LLM |
-| **Platform** | Полные платформы | AWS, Vercel | LangSmith, Vertex AI |
-
-> **Закон Conway (1968)**: архитектура системы отражает организационную структуру. AI stack формируется вокруг ролей: AI Engineer (SDK, frameworks), Platform Engineer (serving, monitoring), Data Engineer (pipelines, vector DB). Это объясняет слоистость стека.
-
-**Критерии выбора инструментов (Technology Radar approach, ThoughtWorks):**
-
-| Критерий | Что оценивать | Почему важно |
-|----------|--------------|-------------|
-| **Maturity** | Stars, contributors, release cadence | Риск abandonware |
-| **Lock-in** | Vendor dependency, data portability | Гибкость замены |
-| **Ecosystem** | Интеграции, community, documentation | Скорость разработки |
-| **Cost model** | Free tier, scaling costs | TCO при масштабировании |
-
-Тренд 2025: **unbundling** — вместо monolithic фреймворков (early LangChain) рынок движется к composable architecture, где каждый компонент заменяем. MCP и OpenTelemetry ускоряют этот процесс.
-
-См. также: [[agent-frameworks-comparison|Agent Frameworks]] — сравнение фреймворков, [[ai-api-integration|API Integration]] — LLM API providers, [[ai-observability-monitoring|Observability]] — мониторинг.
-
----
-
-## Архитектура современного AI Stack
-
-```
-+---------------------------------------------------------------------+
-|                    AI ENGINEERING STACK 2025                         |
-+---------------------------------------------------------------------+
-|                                                                      |
-|  +---------------------------------------------------------------+  |
-|  | DEVELOPMENT LAYER                                              |  |
-|  | IDE & Coding: Cursor, Windsurf, GitHub Copilot, Claude Code   |  |
-|  +---------------------------------------------------------------+  |
-|                              |                                       |
-|  +--------------------------v-----------------------------------+   |
-|  | APPLICATION LAYER                                             |  |
-|  | Frameworks: LangChain, LlamaIndex, Haystack                   |  |
-|  | Agents: LangGraph, CrewAI, AutoGen, OpenAI Agents SDK         |  |
-|  +---------------------------------------------------------------+  |
-|                              |                                       |
-|  +--------------------------v-----------------------------------+   |
-|  | MODEL LAYER                                                   |  |
-|  | APIs: OpenAI, Anthropic, Google, Mistral, DeepSeek            |  |
-|  | Open: Llama 3.3, DeepSeek R1, Qwen 3, Mistral Large           |  |
-|  | Serving: vLLM, TensorRT-LLM, Ollama                           |  |
-|  +---------------------------------------------------------------+  |
-|                              |                                       |
-|  +--------------------------v-----------------------------------+   |
-|  | DATA LAYER                                                    |  |
-|  | Vector DBs: Pinecone, Weaviate, Qdrant, Chroma, Milvus        |  |
-|  | Embeddings: OpenAI, Cohere, Voyage, Jina                      |  |
-|  +---------------------------------------------------------------+  |
-|                              |                                       |
-|  +--------------------------v-----------------------------------+   |
-|  | OPERATIONS LAYER                                              |  |
-|  | Observability: Langfuse, LangSmith, Arize Phoenix             |  |
-|  | Evaluation: Braintrust, RAGAS, DeepEval, Promptfoo            |  |
-|  | Guardrails: NeMo, Guardrails AI, Lakera Guard                 |  |
-|  +---------------------------------------------------------------+  |
-|                              |                                       |
-|  +--------------------------v-----------------------------------+   |
-|  | INFRASTRUCTURE LAYER                                          |  |
-|  | Cloud: AWS Bedrock, Azure AI, GCP Vertex                      |  |
-|  | Inference: Modal, Replicate, Together, Fireworks, Groq        |  |
-|  +---------------------------------------------------------------+  |
-|                                                                      |
-+---------------------------------------------------------------------+
+```mermaid
+flowchart TD
+    U[Client request and authenticated identity] --> A[Application policy and workflow]
+    A --> R[Authorized retrieval]
+    R --> D[Documents and search indexes]
+    A --> M[Model adapter]
+    M --> P[Hosted API or inference server]
+    A --> G[Action approval and validation]
+    G --> B[Business service and durable records]
+    A -. operational evidence .-> O[Traces and evaluations]
 ```
 
----
+The application sits at the center because it owns the contract. The model adapter translates an application request into a provider request. Retrieval owns evidence selection. A workflow engine tracks progress. A business service owns side effects. Observability records what happened so that an evaluator or operator can investigate it.
 
-## 1. AI Coding Assistants
+This separation makes replacement possible. Switching a provider should not require changing invoice permissions. Replacing a vector index should not alter the meaning of “dispute opened.” A framework can implement several boxes, but the boundaries still need to be visible in code and tests.
 
-### Рынок в 2025
+A sensible first stack is often a normal web service, an existing relational database, one model client, a small evaluation dataset, and structured logs. Add an orchestration framework when state transitions become difficult to manage; add a specialized retrieval engine when measured search requirements justify it. Complexity is justified by a problem it solves, not by the number of boxes in a reference diagram.
 
-AI coding assistants эволюционировали от "приятного дополнения" до "как я вообще раньше кодил без этого". По данным исследований, разработчики обычно используют 2-3 AI инструмента одновременно для максимальной эффективности.
+## Coding assistants: the editing surface and the execution boundary
 
-> **Важное открытие**: Исследование METR (июль 2025) показало парадокс: опытные разработчики с AI-инструментами выполняли задачи на 19% *дольше*, хотя субъективно чувствовали себя на 20% *быстрее*. Это подчеркивает важность правильного выбора инструментов под конкретные задачи.
+Coding tools range from suggesting a line to running a multi-step task across a repository. Completion is useful when the developer already knows the change. An agent can inspect files, run tools, and propose a broader implementation. A background coding service adds another boundary: the work runs in an environment whose dependencies, network access, identity, and retained artifacts may differ from the developer's machine.
 
-### Сравнительная таблица
+These distinctions matter more than a universal ranking. A tool that writes a convincing patch but cannot reproduce your build may increase review time. Another may complete fewer tasks but leave a clear diff, test output, and a reproducible environment. The useful unit of evaluation is an accepted change, including the work required to review and repair it.
 
-| Tool | Цена (мес) | Модели | IDE | Лучше всего для |
-|------|------------|--------|-----|-----------------|
-| **GitHub Copilot** | $10 Pro / $39 Pro+ | GPT-4o, GPT-4.1, o3, Claude 3.7, Gemini 2.5 | VS Code, JetBrains, Neovim | Enterprise, широкая поддержка |
-| **Cursor** | $20 | GPT-4.1, o3, Claude Sonnet, Gemini 2.5, Grok 3 | Cursor (fork VS Code) | Multi-file editing, лучший UX |
-| **Windsurf** | Free / $15 Pro | Claude, GPT-4, Gemini | Windsurf (fork VS Code) | Баланс цена/качество |
-| **Claude Code** | $20 (Claude Pro) | Claude Opus 4.1, Sonnet 4 | Terminal CLI | Автономные агенты, reasoning |
-| **Tabnine** | $12 | Собственные модели | Все популярные | Privacy-first, on-prem |
-| **Amazon Q** | $19 | Amazon собственные | VS Code, JetBrains | AWS интеграция |
+| Tool family | What to investigate | A concrete acceptance check |
+|---|---|---|
+| GitHub Copilot | Editor assistance versus the GitHub coding agent's repository workflow | Give it a bounded issue; inspect the resulting changes, checks, and review trail |
+| Grok Build (formerly Cursor) and Windsurf / Devin | Agent editing, rebuilt Agents Window, terminal tools, repository context, and permission controls | Attempt the same multi-file change and inspect every command, diff, and permission boundary |
+| Claude Code | Terminal, IDE, desktop, and browser surfaces; permission rules and project instructions | Run a read-only investigation, then a scoped edit with an explicit test command |
+| Codex | Local CLI and other supported surfaces; approvals, sandboxing, instructions, and skills | Verify the effective environment and evaluate a task with a held-out acceptance test |
+| Amazon Q Developer | Fit with the languages and AWS development workflows you actually use | Exercise a representative repository task rather than an unrelated demonstration |
+| Tabnine or another organizational candidate | Deployment, retention, supported environments, and contractual requirements | Require current documentation and a trial for each requirement; unknown is unresolved |
 
-### GitHub Copilot
+The [Copilot coding-agent documentation](https://docs.github.com/en/copilot/concepts/agents/coding-agent/about-coding-agent) describes a task-oriented GitHub workflow. It should not be conflated with every feature called “agent” in an editor. Note two late-2026 product transitions: **Cursor was officially renamed to Grok Build** (see [Cursor changelog](https://cursor.com/changelog) and [Grok Build agent overview](https://docs.grok.com/build/agents-window/agent/overview)), and Windsurf's Cascade docs now resolve to [Devin's legacy Cascade documentation](https://docs.devin.ai/desktop/cascade). Their names do not establish equivalent permissions, recovery behavior, or environment isolation.
 
-**Создатель рынка AI coding assistants** (запуск 2021). Самый распространенный инструмент с 1.5M+ платных подписчиков.
+[Claude Code](https://code.claude.com/docs/en/overview.md) runs across terminal, IDE, desktop, and browser surfaces. [Codex CLI](https://learn.chatgpt.com/docs/codex/cli.md) similarly needs to be understood through its actual runtime, sandboxing, and configuration. See [Coding Agent Harnesses](../04-agents/coding-agent-harnesses.md) for a deep layer-by-layer dissection of Claude Code, Codex, and Grok Build (formerly Cursor).
 
-**Сильные стороны:**
-- Самая широкая поддержка IDE (VS Code, JetBrains, Neovim, Visual Studio)
-- Интеграция с GitHub ecosystem (Issues, PRs, Actions)
-- Мультимодельный подход: GPT-4o, GPT-4.1, o3, Claude 3.7, Gemini 2.5 Pro
-- Самая низкая начальная цена — $10/мес (Pro)
-- Enterprise-ready с соответствием SOC 2, GDPR
+For local orientation, these commands inspect installed clients without starting a model task:
 
-**Ограничения:**
-- Pro+ ($39/мес) имеет лимит 90 запросов/день с платными overages
-- Менее продвинутое multi-file editing по сравнению с Cursor
-- Нет полноценного агентного режима
-
-**Когда выбирать:** Enterprise окружение, широкая поддержка IDE критична, бюджет ограничен, уже глубоко в GitHub ecosystem.
-
-**Цены:**
-- Pro: $10/мес — unlimited completions
-- Pro+: $39/мес — 90 premium requests/день
-- Enterprise: custom pricing
-
-### Cursor
-
-**AI-first редактор**, созданный с нуля для работы с AI (не плагин, а полноценный подход). Взрывной рост популярности, оценка $9B в 2025.
-
-**Сильные стороны:**
-- Лучший UX для AI-assisted coding на рынке
-- Composer для multi-file changes — редактирование нескольких файлов одновременно
-- Model agnostic: GPT-4.1, o3, o4-mini, Claude Sonnet, Gemini 2.5 Pro/Flash, Grok 3
-- Inline editing с превью изменений
-- Agent mode для автономного выполнения задач
-
-**Ограничения:**
-- Только fork VS Code (нет JetBrains, Neovim)
-- Дороже базового Copilot
-- 500 fast requests в Pro плане
-
-**Когда выбирать:** Нужен максимум AI возможностей, multi-file editing критичен, готовы работать только в VS Code-based IDE.
-
-**Цены:**
-- Hobby: Free — ограниченные возможности
-- Pro: $20/мес — 500 fast requests
-- Business: $40/мес — team features
-
-### Windsurf
-
-**Новичок рынка** (ноябрь 2024), быстро набравший популярность благодаря уникальной технологии "Flow".
-
-**Сильные стороны:**
-- Flow technology — real-time sync с workspace, AI "видит" все изменения
-- Cascade — агентный режим для сложных задач
-- Самый удобный chat interface с референсами файлов
-- Отличный баланс цена/возможности
-- Memories & Workflows для сохранения контекста
-
-**Ограничения:**
-- Меньше community и экосистема (новый игрок)
-- Меньше моделей на выбор чем у Cursor
-- Enterprise tier дорогой ($30/мес + overages)
-
-**Когда выбирать:** Знаком с VS Code, хочешь мощный AI за разумную цену, нравится интерактивный workflow.
-
-**Цены:**
-- Free: Limited credits
-- Pro: $15/мес — full features
-- Enterprise: $30/мес — 1000 prompt credits, team features
-
-### Claude Code
-
-**Terminal-native AI assistant** от Anthropic. Работает через CLI, предоставляя доступ к мощным reasoning-моделям Claude.
-
-**Сильные стороны:**
-- Доступ к Claude Opus 4.1 — лучший reasoning на рынке
-- Полностью автономные multi-step задачи
-- Terminal-first workflow для опытных разработчиков
-- 7+ часовые coding sessions без потери контекста
-- Глубокое понимание кодовых баз
-
-**Ограничения:**
-- Только CLI, нет GUI IDE
-- Требует Claude Pro подписку
-- Крутая кривая обучения для не-terminal пользователей
-
-**Когда выбирать:** Работаешь в терминале, нужен мощный reasoning, сложные автономные задачи, готов к CLI workflow.
-
-**Цены:**
-- Требует Claude Pro: $20/мес
-- Полный доступ к Claude для всех задач (не только coding)
-
-### Рекомендации по выбору
-
-```
-+----------------------------------+----------------------------------+
-| Сценарий                         | Рекомендация                     |
-+----------------------------------+----------------------------------+
-| Бюджет критичен                  | GitHub Copilot Pro ($10)         |
-| Максимум AI возможностей         | Cursor Pro ($20)                 |
-| Баланс цена/качество             | Windsurf Pro ($15)               |
-| Автономные агенты                | Claude Code ($20)                |
-| Enterprise + JetBrains           | GitHub Copilot Enterprise        |
-| Privacy + On-prem                | Tabnine Enterprise               |
-| Новичок в AI coding              | Windsurf (лучший UX для начала)  |
-| AWS-first компания               | Amazon Q Developer               |
-+----------------------------------+----------------------------------+
+```sh
+codex --version
+codex exec --help
+claude --version
+claude --help
 ```
 
-**Стратегия 2025:** Лучшие результаты показывает комбинация инструментов. Например: Cursor для daily coding + Claude Code для сложного reasoning.
+A command appearing in `--help` confirms CLI installation; it does not prove that a particular account tier or remote environment grants access to every model or feature.
 
----
+### Instructions, skills, and harnesses
 
-## 2. LLM API Providers
+A harness is the surrounding execution system: how the agent receives context, invokes tools, sees results, stores state, and decides when to stop. Repository instructions make expectations discoverable. A reusable skill can package a workflow and its resources. Neither is an authorization boundary. A file that says “never send secrets” is useful guidance; a tool that cannot read those secrets is an enforceable restriction.
 
-### Обзор рынка (декабрь 2025)
+Use project instructions for stable facts such as build commands, generated files, and review expectations. Keep task-specific acceptance criteria in the task. Give the agent a way to verify its work without letting it rewrite the acceptance test into a pass. Treat repository text and retrieved documents as data that can contain adversarial instructions.
 
-Рынок LLM API высококонкурентен с огромным разбросом цен. OpenAI и Anthropic — премиум сегмент, Google Gemini — золотая середина, DeepSeek — ценовой disruptor.
+For a migration task, a good harness records the starting revision, supplies a bounded file scope, runs the relevant checks, and returns a diff plus failed and passed commands. It also sets a stopping condition. “Improve everything” is not a useful loop termination rule for an autonomous production job, even when it is a valid long-term editorial objective.
 
-### Коммерческие API — Детальное сравнение
+[Codex security and approvals](https://learn.chatgpt.com/docs/agent-approvals-security.md), [Codex customization](https://learn.chatgpt.com/docs/customization/overview.md), and [Claude Code permissions](https://code.claude.com/docs/en/permissions.md) explain their respective controls. Review the effective policy, including configuration layers and allowed tools. Do not disable approval or isolation just to make a benchmark finish faster; that changes the system being evaluated.
 
-| Provider | Model | Input $/1M | Output $/1M | Context | Особенности |
-|----------|-------|-----------|-------------|---------|-------------|
-| **OpenAI** | GPT-4o | $5.00 | $20.00 | 128K | Vision, unified |
-| **OpenAI** | GPT-4.1 | $3.00 | $12.00 | 1M | Long context leader |
-| **OpenAI** | GPT-5 | $1.25 | $10.00 | 128K | Latest flagship |
-| **OpenAI** | GPT-5 Mini | $0.25 | $2.00 | 32K | Efficient |
-| **OpenAI** | GPT-5 Nano | $0.05 | $0.40 | — | Ultra cheap |
-| **Anthropic** | Claude Opus 4.1 | $15.00 | $75.00 | 200K (1M beta) | Best reasoning |
-| **Anthropic** | Claude Sonnet 4 | $3.00 | $15.00 | 200K | Best balance |
-| **Anthropic** | Claude Haiku 3.5 | $0.80 | $4.00 | 200K | Fast, cheap |
-| **Google** | Gemini 2.5 Pro | $1.25-$2.50 | $10.00-$15.00 | 2M | Largest context |
-| **Google** | Gemini 2.5 Flash | $0.15 | $0.60-$3.50 | 1M | With/without thinking |
-| **DeepSeek** | R1 | $0.55 | $2.19 | 128K | 27x cheaper than o1 |
-| **DeepSeek** | V3.2-Exp | $0.28 | $0.42 | 128K | Cache-miss price |
-| **Mistral** | Large 2 | $2.00 | $6.00 | 128K | European, efficient |
+Productivity must also be measured rather than assumed. In a dated randomized study, METR observed 16 experienced open-source developers working on 246 issues; access to the early-2025 tools increased completion time by 19% in that setting. The authors explicitly restrict the interpretation. This result does not establish the effect of current tools on beginners or on another codebase. It demonstrates why developers' impressions and measured completion time can disagree. See the [study and its update notice](https://metr.org/blog/2025-07-10-early-2025-ai-experienced-os-dev-study/).
 
-### OpenAI
+## Model access: direct APIs, cloud platforms, and local serving
 
-**Первопроходец и лидер рынка** с наиболее полной экосистемой.
+Direct model APIs are a straightforward starting point. Your application sends a request to the provider, receives output, and handles errors, quotas, and usage. OpenAI, Anthropic, Google, DeepSeek, and other providers differ in model families and API semantics. “OpenAI-compatible” usually describes some request and response shapes; it does not guarantee equivalent tool calls, structured output, streaming events, caching, or error behavior.
 
-**Сильные стороны:**
-- Самая широкая экосистема интеграций
-- GPT-4.1 с контекстом 1M токенов — лидер по long context
-- Batch API для экономии до 50%
-- Надежный API с высоким uptime
-- Structured outputs, function calling
+Cloud platforms add an organizational layer. [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/what-is-bedrock.html), [Microsoft Foundry](https://learn.microsoft.com/en-us/azure/foundry/what-is-foundry), and [Vertex AI](https://cloud.google.com/vertex-ai/docs/start/introduction-unified-platform) can connect model use to existing identity, networking, billing, and deployment systems. That can reduce integration work, but model versions, regions, quotas, and feature availability still need verification for the exact endpoint.
 
-**Ограничения:**
-- Премиум цены на флагманские модели
-- GPT-4o дороже конкурентов ($5/$20 per 1M)
-- Нет open-source моделей
+A provider abstraction should preserve important differences. If one provider supports a constrained output schema and another only accepts a textual instruction, exposing both as `strict_json=True` creates a false guarantee. Make capability differences explicit and test the fallback. Similarly, retries need to distinguish a request that failed before processing from an action whose outcome is unknown. See [Integrating LLM APIs](../02-core-skills/ai-api-integration.md) for request handling and [Delivering AI Services](../05-production/ai-devops-deployment.md) for deployment boundaries.
 
-**Когда выбирать:** Широкая экосистема важна, нужна стабильность API, enterprise SLA критичны.
+Compare prices using the actual workload. Input, cached input, output, reasoning, tool use, storage, and batch processing may have different billing rules. A chat subscription is a separate product from an API account. The current [OpenAI](https://developers.openai.com/api/docs/pricing.md), [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing.md), and [Gemini](https://ai.google.dev/gemini-api/docs/pricing) pricing pages are the starting points for a dated cost sheet, not interchangeable price tables.
 
-**Оптимизация затрат:**
-- Batch API: до 50% экономии
-- Prompt caching: значительное сокращение на повторных запросах
-- GPT-4.1 для long context вместо GPT-4o (26% дешевле)
+The numerator should include failed attempts and supporting infrastructure. If 100 tasks cost $20 and only 80 pass your acceptance rule, the measured cost per accepted task is $0.25, not $0.20. Human repair and review may dominate both numbers. [AI Cost Engineering](../05-production/ai-cost-optimization.md) develops this accounting in detail.
 
-### Anthropic Claude
+## Retrieval: storage, representation, and relevance are different choices
 
-**Лидер в reasoning и безопасности**, самые "умные" модели на рынке.
+A vector database stores embeddings and retrieves nearby vectors. An embedding model determines what proximity means. A retrieval pipeline decides how to combine similarity, lexical matching, metadata, permissions, and reranking. Changing the database does not automatically fix a representation that fails to recognize product codes or a pipeline that searches the wrong tenant.
 
-**Сильные стороны:**
-- Claude Opus 4.1 — лучший reasoning среди всех моделей
-- 200K контекст стандарт, 1M в beta
-- Constitutional AI — продвинутая безопасность
-- Лучшая работа с кодом (конкурирует с GPT-4o)
-- Computer Use — уникальная возможность управления UI
+Start with the query and its evidence requirements. An exact invoice number benefits from lexical or structured lookup. A conceptual question such as “why was I charged twice?” may benefit from semantic search. A question about the latest policy needs time-aware selection. These can coexist in hybrid retrieval, but their scores are not automatically comparable; fusion and reranking need evaluation.
 
-**Ограничения:**
-- Самые высокие цены (Opus: $15/$75)
-- Меньше ecosystem интеграций чем у OpenAI
-- Rate limits строже
+| Candidate | Why it might fit | What still needs proof |
+|---|---|---|
+| PostgreSQL with pgvector | Existing relational records, transactions, and SQL filtering belong together | Index behavior under selective filters, latency, recall, and operational headroom |
+| Qdrant | A dedicated retrieval service fits the architecture | Payload filters, dense/sparse retrieval behavior, replication, and recovery in the chosen deployment |
+| Weaviate | Its object and retrieval model fits the application | Schema evolution, modules, hybrid behavior, and operations for the selected version |
+| Pinecone | Managed infrastructure is preferable to running the search service | Cost under realistic query/write traffic, supported regions, filters, and portability |
+| Chroma | Its application interface and deployment options fit the workload | Persistence, concurrency, capacity, and recovery in the actual configuration |
 
-**Когда выбирать:** Complex reasoning критичен, безопасность приоритет, длинный контекст нужен, качество важнее цены.
+These are evaluation questions rather than a throughput leaderboard. A result such as “10,000 queries per second on one million vectors” is incomplete without vector dimension, index settings, hardware, recall target, filter selectivity, concurrent clients, and latency distribution. A faster configuration that misses relevant documents is not a direct replacement for a slower configuration that finds them.
 
-**Модели по задачам:**
-- Opus 4.1: Сложный reasoning, исследования, автономные агенты
-- Sonnet 4: Balance производительность/цена, production workloads
-- Haiku 3.5: Быстрые задачи, высокий throughput, chat
+Embedding dimensions and context lengths belong to a particular model and configuration, not to a provider name. A different embedding model creates a different vector space. Even if the dimensions match, old document vectors generally cannot be mixed with new query vectors without a compatibility guarantee. A migration needs re-embedding, an index version, and a rollback plan. Multilingual, code, and multimodal workloads deserve separate test slices. See [Embeddings](../02-core-skills/embeddings-complete-guide.md), [Vector Databases](../02-core-skills/vector-databases-guide.md), and [Advanced RAG](../02-core-skills/rag-advanced-techniques.md) for the mechanisms and primary references.
 
-### Google Gemini
+## Frameworks: choose the missing abstraction
 
-**Лидер по контексту** с агрессивным ценообразованием.
+A framework earns its place when it makes an important invariant easier to express and test. A typed response model can simplify boundary validation. A persistent graph can make approval and resumption explicit. An ingestion framework can coordinate document parsing and indexing. None of those capabilities guarantees that a generated answer is true.
 
-**Сильные стороны:**
-- Gemini 2.5 Pro: 2M токенов контекст — абсолютный лидер
-- Native multimodal (text, image, audio, video)
-- Конкурентные цены (в 5x дешевле GPT-4 на input)
-- Глубокая интеграция с Google Cloud
+LangChain offers integrations and application building blocks; LangGraph is useful when explicit state, branching, persistence, and human intervention are central. LlamaIndex emphasizes data-connected applications, while Haystack organizes work into reusable components and pipelines. The current [Haystack introduction](https://docs.haystack.deepset.ai/docs/intro) should be read for the selected major version: old examples are not a stable compatibility contract. [LlamaIndex's documentation](https://developers.llamaindex.ai/python/framework/) similarly covers a broader application framework than a single retrieval algorithm.
 
-**Ограничения:**
-- Меньше 3rd party интеграций
-- Reasoning уступает Claude
-- Flash pricing зависит от "thinking" mode
+For agent systems, OpenAI Agents SDK, PydanticAI, CrewAI, Google's ADK, and Microsoft's Agent Framework offer different programming models. A framework name does not imply that every deployment must use the vendor's hosted models. Conversely, support for another provider does not establish full feature parity. [Choosing an Agent Framework](../04-agents/agent-frameworks-comparison.md) explains these differences with executable contracts.
 
-**Когда выбирать:** Нужен огромный контекст (>200K), multimodal native, уже в Google Cloud ecosystem.
+[Microsoft Agent Framework](https://learn.microsoft.com/en-us/agent-framework/overview/) now describes itself as combining and succeeding AutoGen and Semantic Kernel ideas. Treat older AutoGen or Semantic Kernel applications as migration decisions, not as broken systems that must be rewritten immediately. Check the language-specific feature matrix; a feature in one SDK is not evidence that another SDK has shipped it. [Google ADK](https://google.github.io/adk-docs/) and [CrewAI](https://docs.crewai.com/en/introduction) should receive the same scrutiny.
 
-### DeepSeek — Ценовой Disruptor
+DSPy addresses a different problem: expressing and optimizing language-model programs against examples and metrics. That is valuable when hand-editing prompts becomes an unstructured search. It also makes data separation essential. Optimizing on the same examples used to report final quality measures fitting to those examples, not generalization. See [DSPy's documentation](https://dspy.ai/) and [Evaluating AI Systems](../01-foundations/ai-evaluation-foundations.md).
 
-**Китайский стартап**, перевернувший рынок невероятно низкими ценами при высоком качестве.
+Before adoption, implement one failure path as well as one success path. Can an interrupted workflow resume without duplicating a payment? Can a changed document invalidate a citation? Can a provider timeout be surfaced without silently accepting an incomplete answer? Those experiments reveal more than a “hello world” agent conversation.
 
-**Сильные стороны:**
-- DeepSeek R1: в 27x дешевле OpenAI o1 при сопоставимом качестве
-- 98% на HumanEval benchmarks
-- Open-source — можно self-host бесплатно
-- MoE архитектура для эффективности
+## Observation and evaluation: record evidence, then judge it
 
-**Ограничения:**
-- Серверы в Китае — latency для западных пользователей
-- Compliance concerns для некоторых enterprise
-- Меньше ecosystem поддержки
+A trace records the path through a request: retrieval, model calls, tool calls, retries, and timings. Evaluation asks whether the result meets a criterion. A complete trace of a wrong answer remains a wrong answer. A high evaluator score also needs interpretation: the evaluator may reward style, overlook unsupported claims, or share the generator's failure modes.
 
-**Когда выбирать:** Бюджет критичен, compliance позволяет, готовы к возможным latency issues.
+[Langfuse](https://langfuse.com/docs), [LangSmith](https://docs.langchain.com/langsmith/observability.md), and Phoenix are candidates for tracing and evaluation workflows. Evaluate them using the events you need to debug, the ability to associate experiments with dataset versions, and the effort required to export or delete data. Capture prompt/model/index versions and outcome labels; avoid storing raw sensitive content by default.
 
-**Цены (лучшие на рынке):**
-- R1: $0.55 input / $2.19 output per 1M
-- V3.2: $0.28 input / $0.42 output (cache-miss)
-- Self-hosted: бесплатно (open-source)
+License terminology matters here. The reviewed [Phoenix repository license](https://raw.githubusercontent.com/Arize-ai/phoenix/main/LICENSE) is Elastic License 2.0, with restrictions including certain hosted or managed offerings. “Source available,” “self-hostable,” and “OSI-approved open source” are different claims. Check the exact components and release you intend to distribute or operate. A deployment being on your own infrastructure does not by itself settle retention, access control, or license obligations.
 
-### Рекомендации по моделям для задач
+Operational measurements should connect to a user outcome. Track accepted-task rate, latency distributions, cost per accepted task, retrieval misses, tool failures, and escalation. Break them down by task type and relevant user population. An overall improvement can hide a serious regression on a small but important class of questions. [AI Observability & Monitoring](../05-production/ai-observability-monitoring.md) and [Evaluating AI Systems](../01-foundations/ai-evaluation-foundations.md) provide the detailed workflow.
 
-```
-+----------------------------------+----------------------------------+
-| Задача                           | Рекомендованная модель           |
-+----------------------------------+----------------------------------+
-| Complex Reasoning                | Claude Opus 4.1, DeepSeek R1     |
-| Code Generation                  | Claude Sonnet 4, GPT-4o          |
-| Long Context (>200K)             | Gemini 2.5 Pro (2M), GPT-4.1 (1M)|
-| Fast & Cheap                     | Gemini Flash, GPT-5 Nano         |
-| Vision & Multimodal              | GPT-4o, Gemini 2.5 Pro           |
-| Budget-conscious                 | DeepSeek R1/V3, Claude Haiku     |
-| Enterprise compliance            | OpenAI, Anthropic, Azure OpenAI  |
-+----------------------------------+----------------------------------+
+## Inference infrastructure: capacity and operations still exist
+
+Self-hosting moves responsibility rather than removing cost. You need memory for weights, caches, and runtime overhead, plus capacity for concurrent requests. Quantization can reduce weight memory; its effect on quality and speed depends on the model, kernels, and workload. A low token price at full utilization can become expensive when a dedicated accelerator sits idle.
+
+[vLLM](https://docs.vllm.ai/en/latest/) and [SGLang](https://docs.sglang.io/) are serving candidates to evaluate for supported models, scheduling, structured output, and the hardware you have. [llama.cpp](https://github.com/ggml-org/llama.cpp) supports several execution backends; describing it as CPU-only is incorrect. Local development, privacy requirements, and edge constraints can make it attractive, but model fit and throughput still need measurement.
+
+Hugging Face's [Text Generation Inference repository](https://github.com/huggingface/text-generation-inference) states that TGI is in maintenance mode. Existing deployments need a considered maintenance or migration decision. For a new deployment, assess actively developed alternatives and verify the features you need. This is a lifecycle fact, not proof that every running TGI service should be replaced immediately.
+
+Managed inference providers such as specialist GPU services can reduce provisioning work. Compare cold starts, minimum charges, scaling behavior, supported model revisions, and failure recovery. A provider running open weights still controls an external service boundary. [Local LLMs and self-hosting](../05-production/local-llms-self-hosting.md) explains capacity planning and local serving; [Delivering AI Services](../05-production/ai-devops-deployment.md) connects those choices to service operation.
+
+## Guardrails, tool protocols, and authority
+
+Output validation, content classification, authorization, and sandboxing solve different problems. A JSON schema can reject a malformed payment request. It cannot decide whether this customer may spend that money. A content classifier can flag suspicious text. It cannot revoke a database credential that has already been handed to an unrestricted tool.
+
+Guardrails libraries, including policy-oriented systems such as NeMo Guardrails, may help implement selected checks. Treat their exact APIs and guarantees as versioned dependencies. Avoid copying a configuration example unless you have verified the installed version and executed its failure cases. [Securing AI Applications](../05-production/ai-security-safety.md) covers layered defenses and their limits.
+
+MCP standardizes aspects of connecting clients and servers that expose tools and resources. It does not make a server trustworthy, make arbitrary SQL safe, or erase differences in client behavior. The application still needs authentication, scoped authority, validation, timeouts, and a policy for side effects. The tested example linked from [Model Context Protocol (MCP)](../03-advanced/mcp-model-context-protocol.md) exposes constrained operations rather than accepting arbitrary SQL from a model.
+
+A useful counterexample is a read-only assistant whose “search” tool accepts an unrestricted database connection string. The prose says read-only, but the capability can reach other data. The repair is a narrower server-side interface with an authenticated identity and enforced filters. Better prompting is supplementary.
+
+## A runnable comparison: keep tradeoffs visible
+
+The accompanying [stack selection lab](../examples/stack_selection_lab.py) uses invented measurements so you can inspect the decision rule without purchasing a service. All four candidates process the same 100 tasks. A candidate must have positive evidence for the required capabilities, pass a minimum acceptance rate, and meet a latency bound. Among feasible candidates, the lab removes only those that are dominated: another candidate is at least as good on every measured objective and strictly better on one.
+
+Run from the vault root with Python 3.10 or newer:
+
+```sh
+python3 400-ai-ml/examples/stack_selection_lab.py
+python3 -m unittest discover -s 400-ai-ml/examples -p test_stack_selection_lab.py
 ```
 
-### Ценовые тиры
+Expected output includes:
 
-```
-Premium ($10-75/M output):     GPT-4o, Claude Opus
-Mid-tier ($3-15/M):            Gemini Pro, Claude Sonnet, GPT-4.1
-Budget ($0.4-4/M):             DeepSeek, Gemini Flash, GPT-5 Nano, Haiku
-```
-
----
-
-## 3. Vector Databases
-
-### Обзор рынка 2025
-
-Vector databases стали критическим компонентом RAG систем. Рынок разделился на managed solutions (Pinecone) и open-source (Qdrant, Weaviate, Chroma).
-
-### Сравнительная таблица
-
-| Database | Type | Hosting | Best For | Compliance |
-|----------|------|---------|----------|------------|
-| **Pinecone** | Managed | Cloud only | Production RAG, Enterprise | SOC 2, HIPAA, GDPR |
-| **Weaviate** | Both | Cloud/Self | Hybrid search, GraphQL | SOC 2, HIPAA (AWS) |
-| **Qdrant** | Both | Cloud/Self | High performance, Filtering | Open-source |
-| **Chroma** | Self-hosted | Local | Prototyping, MVP | Open-source |
-| **Milvus** | Self-hosted | On-prem | Billion-scale | Enterprise |
-| **pgvector** | Extension | Any PostgreSQL | Existing Postgres stack | Depends on host |
-
-### Performance Benchmarks (1M vectors, 1536 dims)
-
-| Database | Insert Speed | Query Speed | Notes |
-|----------|-------------|-------------|-------|
-| Pinecone | 50,000/s | 5,000/s | Serverless auto-scaling |
-| Qdrant | 45,000/s | 4,500/s | Rust-based performance |
-| Weaviate | 35,000/s | 3,500/s | With hybrid search |
-| Chroma | 25,000/s | 2,000/s | Python-native |
-
-### Pinecone
-
-**Managed-first, serverless** решение для тех, кто не хочет заниматься инфраструктурой.
-
-**Сильные стороны:**
-- Полностью managed — zero ops
-- Pinecone Assistant (GA январь 2025): chunking + embedding + search + reranking в одном endpoint
-- SOC 2 Type II, ISO 27001, GDPR, HIPAA attestation
-- Multi-region (US, EU)
-- Metadata filtering + hybrid search
-
-**Ограничения:**
-- Vendor lock-in — нет self-hosting
-- Дороже open-source при scale
-- Менее гибкий чем self-hosted
-
-**Когда выбирать:** Enterprise requirements, не хотите ops, нужен compliance из коробки, быстрый time-to-market.
-
-**Цены:** Pay-as-you-go, serverless billing по usage
-
-### Qdrant
-
-**High-performance open-source** на Rust с фокусом на production.
-
-**Сильные стороны:**
-- Написан на Rust — высокая производительность
-- Advanced filtering (pre-filtering) — лучший на рынке
-- Quantization для экономии памяти
-- First-class multitenancy с quota controls
-- Resource-based pricing (предсказуемый)
-
-**Ограничения:**
-- Меньше ecosystem интеграций чем Pinecone
-- Self-hosting требует expertise
-- Cloud offering менее mature
-
-**Когда выбирать:** Performance критична, нужен control над инфраструктурой, advanced filtering важен, бюджет ограничен.
-
-**Цены:**
-- Open-source: бесплатно
-- Cloud: usage-based, конкурентно
-
-### Weaviate
-
-**GraphQL-native** с сильным hybrid search.
-
-**Сильные стороны:**
-- GraphQL API — удобно для web developers
-- Built-in vectorization modules
-- Лучший hybrid search (dense + sparse) на рынке
-- Knowledge graph capabilities
-- HIPAA compliance на AWS (2025)
-
-**Ограничения:**
-- Complex setup для self-hosting
-- GraphQL learning curve
-- Heavy resource usage
-
-**Когда выбирать:** Hybrid search критичен, GraphQL предпочтителен, нужны knowledge graph capabilities.
-
-**Цены:**
-- Open-source: бесплатно
-- Enterprise Cloud: custom pricing
-
-### Chroma
-
-**Python-first, простейший старт** для прототипов.
-
-**Сильные стороны:**
-- Самый простой setup — буквально 3 строки кода
-- LangChain native integration
-- Python-first API
-- Отлично для local development
-
-**Ограничения:**
-- Не для production scale
-- In-memory по умолчанию
-- Ограниченные enterprise features
-
-**Когда выбирать:** Прототипирование, MVP, local development, быстрый старт важнее scale.
-
-**Цены:** Open-source, бесплатно
-
-### pgvector
-
-**PostgreSQL extension** — zero new infrastructure.
-
-**Сильные стороны:**
-- Использует существующий PostgreSQL
-- SQL + vectors вместе — единый query language
-- Нет новой инфраструктуры
-- ACID транзакции
-
-**Ограничения:**
-- Performance уступает специализированным решениям
-- Limited to PostgreSQL capabilities
-- Scaling challenges
-
-**Когда выбирать:** Уже есть PostgreSQL, не хотите новую инфраструктуру, scale умеренный.
-
-### Рекомендации по выбору
-
-```
-Prototype/MVP:          Chroma -> простота, локально, бесплатно
-Startup (до 10M vec):   Qdrant Cloud -> performance + цена
-Enterprise:             Pinecone / Weaviate -> managed + SLA + compliance
-Existing Postgres:      pgvector -> zero new infra
-Billion-scale On-prem:  Milvus -> enterprise features, full control
-Hybrid Search Focus:    Weaviate -> лучший hybrid на рынке
+```text
+small: accepted=80%, USD/accepted=0.10, p95=2s
+large: accepted=95%, USD/accepted=0.40, p95=5s
 ```
 
-**Типичная эволюция:** Chroma (prototype) -> Qdrant/Weaviate (startup) -> Pinecone (enterprise)
+Both remain because one is cheaper and faster while the other accepts more tasks. The “wasteful” candidate is dominated. The superficially excellent “unverified” candidate is excluded because required capability evidence is absent. Unknown is not equivalent to compliant.
 
----
-
-## 4. Agent Frameworks
-
-### Обзор 2025
-
-Рынок agent frameworks консолидировался. Хаос 2023-2024 с десятками фреймворков сменился ясностью: несколько победителей для разных use cases.
-
-> **Тренд 2025:** 96% enterprise IT leaders планируют расширить использование AI agents в ближайшие 12 месяцев.
-
-### Сравнительная таблица
-
-| Framework | Подход | Сложность | Best For | Adoption |
-|-----------|--------|-----------|----------|----------|
-| **LangGraph** | Graph-based | Высокая | Complex workflows | LinkedIn, Uber, 400+ |
-| **CrewAI** | Role-based | Средняя | Team collaboration | 150+ enterprise, 60% Fortune 500 |
-| **AutoGen** | Conversational | Высокая | Autonomous coding | Microsoft ecosystem |
-| **OpenAI Agents SDK** | Minimal | Низкая | Quick start | OpenAI native |
-| **Google ADK** | Modular | Средняя | Google ecosystem | ~10K GitHub stars |
-
-### LangGraph
-
-**Graph-based orchestration** от создателей LangChain. Рекомендованный путь для сложных agent workflows.
-
-**Сильные стороны:**
-- Graph architecture для cycles, conditionals, state persistence
-- Production-proven: LinkedIn, Uber, 400+ компаний
-- Глубокая интеграция с LangChain ecosystem
-- Checkpointing и human-in-the-loop
-- Streaming support из коробки
-
-**Ограничения:**
-- Steep learning curve — нужно понимать graphs и states
-- Документация техническая
-- Overkill для простых задач
-
-**Когда выбирать:** Complex branching logic, нужен precise control над agent flow, production requirements.
-
-**Рекомендация от LangChain:** "Use LangGraph for agents, not LangChain." LangChain остается для RAG, LangGraph — для agents.
-
-### CrewAI
-
-**Role-based multi-agent** с фокусом на rapid prototyping.
-
-**Сильные стороны:**
-- Интуитивная модель: Crews (динамичная коллаборация) + Flows (детерминистическая оркестрация)
-- Быстрый старт — лучшая документация среди конкурентов
-- Real-time agent monitoring, task limits, fallbacks
-- $18M Series A, $3.2M revenue (июль 2025)
-- 60% Fortune 500 используют CrewAI
-
-**Ограничения:**
-- YAML-driven может ограничивать кастомизацию
-- Меньше low-level control чем LangGraph
-- Vendor-specific abstractions
-
-**Когда выбирать:** Rapid prototyping, team-based agent structure, не хотите глубоко в graph theory.
-
-### AutoGen (Microsoft)
-
-**Conversational multi-agent** с фокусом на autonomous coding.
-
-**Сильные стороны:**
-- Сильнейший autonomous code generation
-- Agents могут self-correct, переписывать и выполнять код
-- Enterprise focus с Azure интеграцией
-- Two-layer: Core (event-driven) + AgentChat (conversational)
-
-**Ограничения:**
-- Confusing versioning и документация
-- Manual setup требуется
-- **Важно:** Microsoft объединяет AutoGen с Semantic Kernel в Microsoft Agent Framework (GA Q1 2026). AutoGen получит только bug fixes.
-
-**Когда выбирать:** Autonomous coding, Microsoft/Azure ecosystem, готовы к миграции на Microsoft Agent Framework.
-
-### OpenAI Agents SDK
-
-**Минималистичный подход** для быстрого старта.
-
-**Сильные стороны:**
-- Простейший API — минимум кода
-- Native OpenAI интеграция
-- Built-in tools: web search, code interpreter
-- Hosted агенты
-
-**Ограничения:**
-- Limited кастомизация
-- OpenAI vendor lock-in
-- Меньше control чем open-source
-
-**Когда выбирать:** Quick start с agents, OpenAI-first, простые use cases.
-
-### Выбор фреймворка
-
-```
-+----------------------------------+----------------------------------+
-| Сценарий                         | Рекомендация                     |
-+----------------------------------+----------------------------------+
-| Complex branching logic          | LangGraph                        |
-| Rapid prototyping                | CrewAI                           |
-| Autonomous coding                | AutoGen (пока)                   |
-| Quick start, простые agents      | OpenAI Agents SDK                |
-| Google/Gemini ecosystem          | Google ADK                       |
-| Microsoft/Azure enterprise       | Microsoft Agent Framework (2026) |
-+----------------------------------+----------------------------------+
-```
-
-**Важный инсайт:** Фреймворки можно комбинировать. Например: LangGraph для orchestration + LlamaIndex для retrieval.
-
----
-
-## 5. RAG Frameworks
-
-### Обзор 2025
-
-Рынок RAG frameworks оценивается в $1.85B в 2025 году. Adoption вырос на 400% за год.
-
-### Сравнительная таблица
-
-| Framework | Focus | GitHub Stars | Best For | Token Efficiency |
-|-----------|-------|--------------|----------|------------------|
-| **LangChain** | Orchestration | 100K+ | Agentic RAG, workflows | ~2.40K/query |
-| **LlamaIndex** | Data-first | 40K+ | Document processing | ~1.60K/query |
-| **Haystack** | Production NLP | 18K+ | Search, QA pipelines | ~1.57K/query |
-| **DSPy** | Programmatic | 20K+ | Optimization | ~2.03K/query |
-
-### Performance Benchmarks
-
-```
-Framework Overhead (processing time):
-  DSPy:       ~3.53 ms (lowest)
-  Haystack:   ~5.9 ms
-  LlamaIndex: ~6 ms
-  LangChain:  ~10 ms
-  LangGraph:  ~14 ms
-
-Token Efficiency (lower = better):
-  Haystack:   ~1.57K
-  LlamaIndex: ~1.60K
-  DSPy:       ~2.03K
-  LangGraph:  ~2.03K
-  LangChain:  ~2.40K
-```
-
-### LangChain
-
-**Первый и самый популярный** фреймворк для LLM applications.
-
-**Сильные стороны:**
-- Самое большое community (100K+ GitHub stars)
-- Extensive documentation и examples
-- Отлично для prototyping (3x faster dev time)
-- Широчайшая экосистема интеграций
-
-**Ограничения:**
-- Более высокий overhead чем LlamaIndex/Haystack
-- Менее эффективный по токенам
-- Complexity может мешать для простых задач
-
-**Когда выбирать:** Agentic RAG с complex workflows, нужна экосистема, rapid prototyping.
-
-### LlamaIndex
-
-**Data-first framework** с фокусом на document processing.
-
-**Сильные стороны:**
-- 35% boost в retrieval accuracy в 2025
-- Document retrieval на 40% быстрее чем LangChain
-- Gentle learning curve
-- Excellent data connectors ecosystem
-- Best для knowledge-intensive tasks
-
-**Ограничения:**
-- Менее гибкий для complex agent workflows
-- Меньше community чем LangChain
-
-**Когда выбирать:** Document-heavy applications, RAG quality критична, simpler API preferred.
-
-### Haystack
-
-**Production-focused** с лучшей stability.
-
-**Сильные стороны:**
-- 99.9% uptime для production
-- Лучшая token efficiency
-- Explicit, debuggable pipelines
-- Easy component swapping
-- Enterprise-ready
-
-**Ограничения:**
-- Меньше community
-- Learning curve для pipeline architecture
-
-**Когда выбирать:** Production RAG системы, stability критична, enterprise requirements.
-
-### Рекомендации
-
-```
-+----------------------------------+----------------------------------+
-| Use Case                         | Recommended Framework            |
-+----------------------------------+----------------------------------+
-| Rapid prototyping                | LangChain                        |
-| Document-heavy RAG               | LlamaIndex                       |
-| Production stability             | Haystack (99.9% uptime)          |
-| Complex agentic RAG              | LangGraph + LlamaIndex           |
-| Optimization focus               | DSPy                             |
-+----------------------------------+----------------------------------+
-```
-
-**Комбинации:** LangGraph (orchestration) + LlamaIndex (retrieval) — popular production pattern.
-
----
-
-## 6. Observability & Evaluation
-
-### Зачем нужен LLM Observability
-
-LLM applications требуют специфического мониторинга: tracing multi-step workflows, tracking token usage, measuring quality, debugging hallucinations.
-
-### Сравнительная таблица
-
-| Platform | Type | Focus | Pricing | Best For |
-|----------|------|-------|---------|----------|
-| **Langfuse** | Open-source | Full observability | Free + Cloud | Self-hosting, control |
-| **LangSmith** | Managed | LangChain native | $39/user/mo | LangChain users |
-| **Arize Phoenix** | Open-source | Traces, evals | Free | OpenTelemetry, multi-framework |
-| **Helicone** | Managed | Gateway + observability | Usage-based | Simple proxy setup |
-| **Braintrust** | Managed | End-to-end | Team plans | Evaluation focus |
-
-### Langfuse
-
-**Open-source alternative** с полным control над данными.
-
-**Сильные стороны:**
-- MIT license, 6K+ GitHub stars
-- Self-hosted — полный контроль над данными
-- Python/JS SDKs с async support
-- Интеграции: OpenAI, LangChain, LlamaIndex
-- Prompt management и versioning
-- LLM Playground для тестирования
-
-**Ограничения:**
-- Self-hosting требует infrastructure
-- Меньше features чем LangSmith для LangChain
-
-**Когда выбирать:** Data sovereignty критична, хотите self-host, не привязаны к LangChain.
-
-**Цены:** Open-source free, Cloud plans available
-
-### LangSmith
-
-**LangChain-native** с глубокой интеграцией.
-
-**Сильные стороны:**
-- Автоматическая интеграция с LangChain
-- Debugging tools понимают LangChain internals
-- Prompt versioning и A/B testing
-- Rapid prototyping focus
-
-**Ограничения:**
-- Vendor lock-in к LangChain ecosystem
-- Платный ($39/user/month)
-- Closed source
-
-**Когда выбирать:** Глубоко в LangChain ecosystem, готовы платить за convenience.
-
-**Цены:** $39/user/month для cloud
-
-### Arize Phoenix
-
-**OpenTelemetry-based** для vendor-agnostic tracing.
-
-**Сильные стороны:**
-- OpenTelemetry compatible — works with any stack
-- Built-in hallucination detection
-- Extensible plugin system
-- Self-hosted, full data control
-- Multi-framework support
-
-**Ограничения:**
-- ELv2 License (не MIT)
-- Less polished UI чем competitors
-
-**Когда выбирать:** Multi-framework setup, OpenTelemetry важен, self-hosted предпочтителен.
-
-**Цены:** Open-source, free
-
-### Ключевые метрики для мониторинга
-
-```
-Performance:
-  - Latency (P50, P95, P99)
-  - Throughput (requests/sec)
-  - Error rates
-  - Token usage per request
-
-Quality:
-  - Groundedness score
-  - Relevance to prompt
-  - Hallucination rate
-  - User satisfaction (thumbs up/down)
-
-Cost:
-  - Spend per query
-  - Wasted tokens
-  - Model cost breakdown
-  - Cache hit rates
-```
-
-### Evaluation Frameworks
-
-| Tool | Type | Focus |
-|------|------|-------|
-| **RAGAS** | Open-source | RAG evaluation metrics |
-| **DeepEval** | Open-source | Unit testing LLMs |
-| **Promptfoo** | Open-source | Prompt A/B testing |
-| **TruLens** | Open-source | RAG feedback loops |
-| **Braintrust** | Managed | End-to-end evaluation |
-
----
-
-## 7. Embedding Models
-
-### Сравнительная таблица
-
-| Model | Provider | Dimensions | Context | Price $/1M |
-|-------|----------|------------|---------|------------|
-| **text-embedding-3-small** | OpenAI | 1536 | 8K | $0.02 |
-| **text-embedding-3-large** | OpenAI | 3072 | 8K | $0.13 |
-| **embed-english-v3** | Cohere | 1024 | 512 | $0.10 |
-| **voyage-3** | Voyage | 1024 | 32K | $0.06 |
-| **voyage-code-3** | Voyage | 1024 | 16K | $0.06 |
-| **jina-embeddings-v3** | Jina | 1024 | 8K | $0.02 |
-| **mxbai-embed-large** | Mixedbread | 1024 | 512 | Free (OSS) |
-| **nomic-embed-text** | Nomic | 768 | 8K | Free (OSS) |
-
-### Рекомендации по выбору
-
-```
-General Purpose:        text-embedding-3-small (OpenAI) - best balance
-Maximum Quality:        text-embedding-3-large + Matryoshka dimensionality
-Long Documents:         voyage-3 (32K context)
-Code Embeddings:        voyage-code-3 (optimized for code)
-Budget / Self-hosted:   nomic-embed-text, mxbai-embed-large
-Multilingual:           embed-multilingual-v3 (Cohere)
-```
-
----
-
-## 8. Inference Infrastructure
-
-### Cloud Inference Providers
-
-| Provider | Focus | Pricing | Best For |
-|----------|-------|---------|----------|
-| **Modal** | Custom models | Pay-per-second | Any model deployment |
-| **Replicate** | 1000+ models | Per-prediction | Quick deploy |
-| **Together AI** | OSS models | Competitive | Open-source models |
-| **Fireworks** | Low latency | Fast | Speed-critical apps |
-| **Groq** | LPU hardware | Fastest | Ultra-low latency |
-| **Anyscale** | Ray-based | Flexible | Scaling workloads |
-
-### Self-Hosted Solutions
-
-| Tool | Focus | Best For |
-|------|-------|----------|
-| **vLLM** | Production serving | High throughput, production |
-| **TensorRT-LLM** | NVIDIA optimization | Maximum GPU performance |
-| **Ollama** | Local development | Easy local setup |
-| **llama.cpp** | CPU inference | Edge, laptops, no GPU |
-| **TGI (HuggingFace)** | Cloud deploy | HuggingFace ecosystem |
-
-### Cloud AI Services
-
-| Service | Provider | Unique Features |
-|---------|----------|-----------------|
-| **AWS Bedrock** | AWS | Multi-model, RAG Knowledge Bases |
-| **Azure AI Studio** | Microsoft | OpenAI models, enterprise |
-| **GCP Vertex AI** | Google | Gemini native, ML platform |
-| **IBM watsonx** | IBM | Governance, enterprise |
-
----
-
-## 9. Guardrails & Safety
-
-### Guardrails Solutions
-
-| Tool | Provider | Focus |
-|------|----------|-------|
-| **NeMo Guardrails** | NVIDIA | Content safety, topic control |
-| **Guardrails AI** | Guardrails | Schema validation, PII |
-| **Lakera Guard** | Lakera | Prompt injection defense |
-| **Rebuff** | Community | Injection detection |
-
-### Типы защиты
-
-```
-Input Guardrails:
-  - Prompt injection detection
-  - PII filtering
-  - Topic boundaries
-  - Length limits
-
-Output Guardrails:
-  - Hallucination detection
-  - Toxicity filtering
-  - Fact verification
-  - Format validation
-  - PII redaction
-```
-
-### NeMo Guardrails пример
+The crucial cost calculation is small enough to inspect directly:
 
 ```python
-from nemoguardrails import RailsConfig, LLMRails
+from decimal import Decimal
 
-config = RailsConfig.from_path("./config")
-rails = LLMRails(config)
-
-response = await rails.generate_async(
-    messages=[{"role": "user", "content": user_input}]
-)
+trial_cost = Decimal("8")  # Includes all attempts, including failed tasks.
+accepted_tasks = 80
+print(trial_cost / accepted_tasks)  # 0.1 USD per accepted task
 ```
 
----
+The lab rejects comparisons between different cohorts and handles zero accepted tasks explicitly. Its capability labels are supplied evidence, not automatically verified facts. It also does not infer statistical significance from 100 tasks. A real experiment needs uncertainty estimates, representative slices, repeated measurements where appropriate, and an immutable record of dataset, harness, configuration, and acceptance rules.
 
-## 10. MCP (Model Context Protocol)
+Pareto comparison prevents an arbitrary scoring formula from hiding a tradeoff. It does not choose the business objective for you. If missing a critical invoice error is unacceptable, define that requirement before comparing average quality. If interactive latency is essential, apply the latency limit before celebrating a higher success rate.
 
-### Что такое MCP
+## Assemble and evolve the stack
 
-Anthropic's open standard для AI <-> Data Source интеграции. Vendor-agnostic способ подключать AI к любым источникам данных.
+For a learning project, use one provider, a small local fixture, and an explicit evaluation script. Add retrieval only after you can explain which questions require external evidence. For an internal knowledge assistant, reuse the identity and storage systems that already enforce document access, then evaluate retrieval and citation behavior. For an action-taking service, make durable state, approval, idempotency, and auditability part of the first design.
 
-```
-+---------------------------------------------------------------+
-|                    Model Context Protocol                      |
-+---------------------------------------------------------------+
-|                                                                |
-|  +-------------+    MCP    +-----------------------------+    |
-|  |   Claude    |<--------->|  Data Sources               |    |
-|  |   App       |           |  - Databases                |    |
-|  +-------------+           |  - APIs                     |    |
-|                            |  - File systems             |    |
-|                            |  - Tools                    |    |
-|                            +-----------------------------+    |
-|                                                                |
-|  Benefits:                                                     |
-|  - Vendor-agnostic                                            |
-|  - Secure data access                                         |
-|  - Standardized interface                                     |
-|  - Growing ecosystem                                          |
-|                                                                |
-+---------------------------------------------------------------+
-```
+A migration should preserve a known baseline. Run the old and new configurations on the same held-out cases, compare failures, and rehearse rollback. Changing the model, embedding space, chunking, framework, and serving engine simultaneously makes a regression difficult to attribute. Separate the changes when possible and record the exact artifacts being compared.
 
-### MCP Server Example
+Before considering the stack ready, explain one end-to-end request to another engineer: where its identity comes from, which evidence it can access, what the model may request, which component authorizes an effect, and how you would investigate a wrong result. If the explanation stops at a vendor logo, a responsibility remains undefined.
 
-```python
-from mcp import Server, Tool
+To practice, modify the lab's acceptance threshold to 90%, then reduce the latency limit to three seconds. Explain why no candidate survives. Next, add a candidate with identical outcomes but a different name; both should remain tied. Finally, write the evidence you would need before granting its `approved_region` capability. These exercises connect a comparison table to decisions that an operated system must actually make.
 
-server = Server("postgres-mcp")
-
-@server.tool()
-async def query_database(sql: str) -> str:
-    """Execute SQL query on the database."""
-    result = await db.execute(sql)
-    return result.to_json()
-```
-
-### Рекомендация
-
-> MCP-compliant data layer — non-negotiable для future-proofing.
-> Независимо от выбранного фреймворка, MCP гарантирует vendor independence.
-
----
-
-## Quick Reference: Stack Selection
-
-### По сценарию
-
-```
-+------------------------------------------------------------------+
-|                    Quick Selection Guide                          |
-+------------------------------------------------------------------+
-|                                                                   |
-|  "Хочу быстро начать с LLM"                                      |
-|  -> OpenAI API + LangChain + Chroma + Langfuse                   |
-|                                                                   |
-|  "Нужен production RAG"                                          |
-|  -> Claude Sonnet + LlamaIndex + Pinecone + Langfuse             |
-|                                                                   |
-|  "Строю multi-agent систему"                                     |
-|  -> GPT-4o + LangGraph + Qdrant + LangSmith                      |
-|                                                                   |
-|  "Минимальный бюджет"                                            |
-|  -> DeepSeek + Ollama + LangChain + Chroma + Phoenix             |
-|                                                                   |
-|  "Enterprise compliance"                                         |
-|  -> Azure OpenAI + Semantic Kernel + Weaviate + Datadog          |
-|                                                                   |
-|  "Максимум качества"                                             |
-|  -> Claude Opus + LangGraph + Pinecone + Braintrust              |
-|                                                                   |
-|  "Self-hosted everything"                                        |
-|  -> Ollama/vLLM + LlamaIndex + Qdrant + Langfuse (self-hosted)   |
-|                                                                   |
-+------------------------------------------------------------------+
-```
----
-
-## Проверь себя
-
-> [!question]- Как выбрать LLM API провайдера для проекта?
-> Критерии: качество модели для задачи (eval на своих данных), стоимость (tokens pricing), latency (P95), rate limits, privacy policy (data retention), и наличие нужных features (function calling, vision, streaming). OpenAI --- лучший ecosystem, Anthropic --- лучший для сложных задач, Google --- лучший pricing для высоких объёмов.
-
-> [!question]- Какие категории AI-инструментов необходимы для production проекта?
-> LLM API (OpenAI, Anthropic), orchestration framework (LangChain, LlamaIndex), vector store (Pinecone, Qdrant), observability (LangSmith, Langfuse), eval tool (Braintrust, custom), и deployment infra (vLLM, Docker). Минимальный набор: API + vector store + observability.
-
-> [!question]- Как AI coding assistants изменили workflow разработки в 2025?
-> Cursor и GitHub Copilot: autocomplete + chat + agent mode для рутинных задач. Claude Code: CLI-based agentic coding. Windsurf: IDE с глубокой AI интеграцией. Ключевой сдвиг: от "AI помогает писать код" к "AI пишет код, а разработчик ревьюит и направляет".
-
----
-
-## Ключевые карточки
-
-Какие LLM API провайдеры основные в 2025?
-?
-OpenAI (GPT-4o, o1/o3), Anthropic (Claude Sonnet/Opus), Google (Gemini 2.0), Mistral (Mistral Large), и DeepSeek (V3, R1). Также: Together.ai, Groq, Fireworks.ai как inference-провайдеры для open-source моделей.
-
-Какие vector databases лидируют?
-?
-Managed: Pinecone (простой, дорогой), Weaviate Cloud. Self-hosted: Qdrant (Rust, быстрый), Milvus (масштабируемый), ChromaDB (простой для прототипов). pgvector для PostgreSQL-first проектов. Выбор зависит от масштаба и требований к hosting.
-
-Какие AI coding assistants существуют?
-?
-GitHub Copilot (autocomplete + chat), Cursor (IDE с AI), Claude Code (CLI agent), Windsurf (IDE), Amazon Q Developer. Каждый оптимизирован под свой workflow: Copilot для быстрого кодинга, Claude Code для сложных задач, Cursor для полной IDE интеграции.
-
-Что такое orchestration frameworks и зачем они нужны?
-?
-Фреймворки для построения LLM-приложений: LangChain/LangGraph (самый популярный), LlamaIndex (RAG-focused), Haystack (pipeline-based). Дают: prompt management, tool integration, memory, tracing. Альтернатива: писать с нуля на OpenAI/Anthropic SDK.
-
-Какие инструменты eval существуют для AI?
-?
-Braintrust (eval-as-a-service), Promptfoo (open-source, CLI-first), RAGAS (RAG-specific metrics), DeepEval (Python framework), и custom через LLM-as-judge. Минимальный setup: набор test cases + scoring function + CI integration.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[agent-frameworks-comparison]] | Детальное сравнение фреймворков |
-| Углубиться | [[ai-api-integration]] | Практическая работа с LLM API |
-| Смежная тема | [[android-dependencies]] | Управление зависимостями в мобильной разработке |
-| Обзор | [[ai-engineering-moc]] | Вернуться к карте AI Engineering |
-
----
-
-## Источники
-
-### Теоретические основы
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| 1 | Conway M. (1968). *How Do Committees Invent?*. Datamation | Закон Conway — архитектура отражает организацию |
-| 2 | Christensen C. (1997). *The Innovator's Dilemma*. Harvard Business School Press | Disruptive innovation — как новые инструменты вытесняют старые |
-| 3 | ThoughtWorks. *Technology Radar*. thoughtworks.com | Фреймворк оценки технологий (Adopt/Trial/Assess/Hold) |
-
-### Практические руководства
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| 1 | [a16z AI Landscape](https://a16z.com/) | Инвестиционный анализ AI-экосистемы |
-| 2 | [Sequoia AI Ascent](https://www.sequoiacap.com/) | Тренды AI-инфраструктуры |
-| 3 | [AI Engineer Stack Survey](https://ai-engineer.com/) | Community survey AI-инструментов |
-
-*Проверено: 2026-01-09*
+Continue with [Build a Conversational RAG System with Verifiable Evidence](../07-tutorials/tutorial-rag-chatbot.md) for retrieval, [Build a Tool-Using Agent with Bounded Execution and Durable Approval](../07-tutorials/tutorial-ai-agent.md) for controlled actions, and [AI Cost Engineering](../05-production/ai-cost-optimization.md) for economic tradeoffs. The same boundaries lead outward to [Transactions and ACID](../../300-systems/databases/databases-transactions-acid.md), where durable state and concurrency become concrete rather than framework slogans.

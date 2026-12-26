@@ -19,8 +19,8 @@ related:
   - "[[android-architecture-patterns]]"
   - "[[ios-architecture-patterns]]"
   - "[[kmp-architecture-patterns]]"
+modified: 2026-12-26
 ---
-
 # Архитектурные паттерны: iOS vs Android
 
 ## TL;DR: Сравнительная таблица

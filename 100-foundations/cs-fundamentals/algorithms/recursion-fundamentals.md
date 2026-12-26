@@ -1,1278 +1,251 @@
 ---
-title: "Рекурсия: полное руководство для понимания с нуля"
+title: Recursion from Data Structure to Execution
 created: 2025-12-29
-modified: 2026-02-13
+modified: 2026-10-31
 type: guide
 status: published
 difficulty: beginner
 confidence: high
-cs-foundations:
-  - call-stack-mechanism
-  - stack-frames
-  - base-case-termination
-  - divide-and-conquer
-  - tail-call-optimization
-  - memoization-caching
-  - mathematical-induction
 prerequisites:
   - "[[stacks-queues]]"
+  - "[[code-explained-from-zero]]"
+teaches:
+  - recursive-data-and-function-contracts
+  - base-cases-and-well-founded-progress
+  - pending-work-and-call-frames
+  - induction-and-counterexamples
+  - memoization-and-explicit-stack-conversion
+related:
+  - "[[divide-and-conquer]]"
+  - "[[dynamic-programming]]"
+  - "[[backtracking]]"
+  - "[[trees-binary]]"
 tags:
   - topic/cs-fundamentals
   - type/guide
   - level/beginner
-  - interview
-related:
-  - "[[dynamic-programming]]"
-  - "[[backtracking]]"
-  - "[[sorting-algorithms]]"
-  - "[[trees-binary]]"
-
-reading_time: 65
-difficulty: 4
+reading_time: 40
 ---
 
-# Рекурсия: полное руководство для понимания с нуля
+# Recursion from Data Structure to Execution
 
-> **Цель этого материала:** После прочтения ты будешь ПОНИМАТЬ рекурсию, не просто копировать паттерны. Ты сможешь писать рекурсивные решения и, главное, объяснить другим, как они работают.
+A folder can contain folders. A mathematical expression can contain smaller expressions. A tree node can contain subtrees. A recursive function handles such a structure by solving one part directly and applying the same operation to its contained parts.
 
----
+The difficult step is separating two questions: **what does one call promise to return, and what must its caller still do afterward?** The first question guides the algorithm; the second explains execution order and memory use. You do not need to mentally execute thousands of calls to justify a solution, but a small trace helps reveal a missing return, wrong base case or unfinished operation.
 
-## Теоретические основы: формальный базис рекурсии
+Read [[stacks-queues]] for last-in, first-out behavior and [[code-explained-from-zero]] for functions and input contracts. This guide moves from nested data to a short call trace, then to termination, repeated subproblems and runtime choices. The [companion modules](../examples/recursion_models.py) contain the complete functions used below.
 
-### Рекурсия: формальное определение
+## Start with a structure that contains smaller structures
 
-> **Определение:** Рекурсивная функция f — функция, определённая через самое себя: f(n) = g(f(n-1), ..., f(n-k), n), с **базовым случаем** f(0) = c. Формально это **рекуррентное соотношение** (recurrence relation).
+Suppose a value is either an integer or a list of values of the same kind. Examples include `7`, `[]`, and `[1,[2,[],[3]],4]`. To total its integers, return an integer leaf directly; for a list, total each child and add the results. An empty list contributes zero.
 
-### Связь с математической индукцией
-
-> **Фундаментальный факт:** Рекурсия и математическая индукция — **одно и то же**, применённое в разных контекстах:
-> - **Индукция** доказывает свойство: "если верно для n-1, то верно для n"
-> - **Рекурсия** вычисляет значение: "чтобы решить для n, реши для n-1"
-
-Корректность рекурсивного алгоритма доказывается **структурной индукцией**: если базовый случай корректен и рекурсивный шаг корректен при условии корректности рекурсивных вызовов, то алгоритм корректен для всех входов.
-
-### Tail Recursion: оптимизация
-
-> **Определение:** Рекурсивный вызов является **хвостовым** (tail call), если это последняя операция в функции — после него не нужно возвращаться для дальнейших вычислений.
-
-**Tail Call Optimization (TCO):** Компилятор может преобразовать tail recursion в цикл, устраняя overhead на stack frames. Поддержка: Scheme (обязательна по стандарту), Kotlin (`tailrec`), Scala, Haskell. **НЕ поддерживается** в Java, Python, JavaScript (кроме Safari).
-
-### Историческая атрибуция
-
-- **Рекуррентные соотношения:** Леонардо Фибоначчи (1202) — "Liber Abaci", последовательность Фибоначчи F(n) = F(n-1) + F(n-2)
-- **Рекурсивные функции в CS:** Stephen Kleene (1936) — μ-рекурсивные функции, эквивалентные машине Тьюринга
-- **Call stack:** ALGOL 60 (1960) — первый язык с рекурсией и стеком вызовов
-
-### Связи
-
-- [[dynamic-programming]] — мемоизация = кэширование рекурсивных вызовов
-- [[divide-and-conquer]] — D&C = рекурсия на подзадачах
-- [[trees-binary]] — деревья = рекурсивная структура данных
-
----
-
-## Часть 1: Интуиция без кода
-
-> Прежде чем писать любой код, давай разберёмся с идеей рекурсии на примерах из реальной жизни.
-
-### Аналогия 1: Матрёшка
-
-Представь русскую матрёшку — деревянную куклу, внутри которой находится кукла поменьше. Открываешь её — там ещё одна. И так до самой маленькой, которую уже нельзя открыть.
-
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│     ┌───────────────────────────────────────┐       │
-│     │                                       │       │
-│     │     ┌───────────────────────────┐     │       │
-│     │     │                           │     │       │
-│     │     │     ┌───────────────┐     │     │       │
-│     │     │     │               │     │     │       │
-│     │     │     │   [маленькая] │     │     │       │
-│     │     │     │   СТОП!       │     │     │       │
-│     │     │     └───────────────┘     │     │       │
-│     │     │                           │     │       │
-│     │     └───────────────────────────┘     │       │
-│     │                                       │       │
-│     └───────────────────────────────────────┘       │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-
-Что ты делаешь:
-1. Если кукла не открывается → СТОП (это base case)
-2. Если открывается → открой и повтори с той, что внутри
+```mermaid
+flowchart TB
+    R["List: total children"] --> A["Integer 1: return 1"]
+    R --> G["Nested list: total children"]
+    R --> D["Integer 4: return 4"]
+    G --> B["Integer 2: return 2"]
+    G --> E["Empty list: return 0"]
+    G --> H["Nested list"]
+    H --> C["Integer 3: return 3"]
 ```
 
-**Это и есть рекурсия:**
-- Ты делаешь одно и то же действие (открываешь)
-- Каждый раз задача становится меньше (кукла меньше)
-- Есть точка остановки (самая маленькая кукла)
-
----
-
-### Аналогия 2: Поиск ключей в папках
-
-Представь, что ты ищешь ключи в коробке. Но в коробке могут быть другие коробки.
-
-```
-┌──────────────────────────────────────────────────────────┐
-│  ГЛАВНАЯ КОРОБКА                                         │
-│  ┌──────────┐  ┌──────────┐  [носок]  [карандаш]         │
-│  │  коробка │  │  коробка │                              │
-│  │  ┌────┐  │  │  [🔑]    │                              │
-│  │  │коро│  │  │  ключи!  │                              │
-│  │  │бка │  │  └──────────┘                              │
-│  │  └────┘  │                                            │
-│  └──────────┘                                            │
-└──────────────────────────────────────────────────────────┘
-```
-
-**Алгоритм поиска (словами, без кода):**
-
-```
-Чтобы найти ключи в коробке:
-  1. Открой коробку
-  2. Для каждого предмета:
-     - Если это ключи → УРА, нашёл! СТОП.
-     - Если это коробка → найди ключи в ЭТОЙ коробке (повтори алгоритм)
-     - Если что-то другое → пропусти
-```
-
-Заметь: **"найди ключи в этой коробке"** — это тот же алгоритм! Мы описываем решение через само себя. Это рекурсия.
-
----
-
-### Аналогия 3: Телефонная цепочка
-
-Ты хочешь узнать, свободен ли твой друг Ваня на обед. Но Ваня говорит: "Не знаю, зависит от Пети. Подожди, спрошу его."
-
-```
-ТЫ → звонишь Ване
-     Ваня → "Подожди..." → звонит Пете
-                           Петя → "Подожди..." → звонит Маше
-                                                 Маша → "Да, свободна!"
-                                  Петя ← "Маша свободна, и я тоже!"
-          Ваня ← "Все свободны!"
-ТЫ ← "Все свободны, идём обедать!"
-```
-
-**Что здесь происходит:**
-1. Каждый человек "ставит разговор на паузу" и звонит следующему
-2. Когда кто-то даёт окончательный ответ (Маша) — это base case
-3. Ответы возвращаются по цепочке назад
-
-**Важно:** Ваня НЕ МОЖЕТ ответить тебе, пока не получит ответ от Пети. Петя не может ответить, пока не получит от Маши. Это называется **call stack** — стек вызовов.
-
----
-
-### Почему рекурсия существует?
-
-Некоторые вещи в мире **по своей природе рекурсивны**:
-
-| Структура | Почему рекурсивна |
-|-----------|-------------------|
-| **Файловая система** | Папка может содержать другие папки |
-| **Семейное дерево** | У каждого человека есть родители, у них свои родители... |
-| **Организация компании** | У руководителя есть подчинённые, у них свои подчинённые... |
-| **HTML/XML документ** | Тег может содержать другие теги |
-| **Математические формулы** | n! = n × (n-1)! |
-
-**Когда данные рекурсивны по структуре, рекурсивное решение — самое естественное.**
-
----
-
-### Простой числовой пример (без кода)
-
-**Задача:** Посчитать сумму чисел от 1 до 5.
-
-**Итеративное мышление (циклом):**
-```
-сумма = 0
-сумма = сумма + 1 = 1
-сумма = сумма + 2 = 3
-сумма = сумма + 3 = 6
-сумма = сумма + 4 = 10
-сумма = сумма + 5 = 15
-```
-
-**Рекурсивное мышление:**
-```
-сумма(5) = 5 + сумма(4)
-                 ↓
-         = 5 + (4 + сумма(3))
-                       ↓
-         = 5 + (4 + (3 + сумма(2)))
-                           ↓
-         = 5 + (4 + (3 + (2 + сумма(1))))
-                               ↓
-         = 5 + (4 + (3 + (2 + 1)))     ← base case: сумма(1) = 1
-         = 5 + (4 + (3 + 3))
-         = 5 + (4 + 6)
-         = 5 + 10
-         = 15
-```
-
-**Ключевое различие в мышлении:**
-- Цикл: "Я буду добавлять числа одно за другим"
-- Рекурсия: "Сумма до N — это N плюс сумма до N-1. Сумма до 1 — это просто 1."
-
----
-
-## Часть 2: Почему рекурсия считается сложной?
-
-> Понимание того, что делает рекурсию трудной, поможет избежать типичных ловушек.
-
-### Главная причина: мы пытаемся "быть компьютером"
-
-Исследования показывают, что студенты пытаются мысленно проследить **каждый** рекурсивный вызов. С factorial(5) это ещё можно. Но с Fibonacci(20)? Там 21891 вызов. Невозможно.
-
-```
-ТИПИЧНАЯ ОШИБКА НОВИЧКА:
-
-"Так, factorial(5)..."
-"Он вызывает factorial(4)..."
-"Который вызывает factorial(3)..."
-"Который вызывает factorial(2)..."
-"Который вызывает factorial(1)..."
-"Ааа, я запутался, где я был?"
-
-→ Когнитивная перегрузка
-→ "Рекурсия сложная!"
-```
-
-**Решение:** Не пытайся быть компьютером. Используй ментальные модели (см. Часть 3).
-
----
-
-### Типичные заблуждения студентов
-
-Согласно [исследованиям](https://www.pd4cs.org/recursion-misconceptions-and-challenges/), студенты допускают одни и те же ошибки:
-
-| Заблуждение | Реальность |
-|-------------|------------|
-| "Я должен мысленно отследить все вызовы" | Нет! Доверяй рекурсивному вызову (см. "Leap of Faith") |
-| "Рекурсия — это просто другой способ написать цикл" | Нет! Рекурсия — инструмент для задач с рекурсивной структурой |
-| "Base case — самое сложное" | На самом деле сложнее понять recursive case |
-| "Если программа работает — значит всё правильно" | Stack overflow может случиться при больших n |
-
----
-
-### Проблема факториала и Фибоначчи
-
-Вот что пишет [Shriram Krishnamurthi](https://parentheticallyspeaking.org/articles/how-not-to-teach-recursion/) о типичных примерах:
-
-> "Почти никому никогда не нужно было вычислять факториал. За 35 лет программирования единственный раз, когда мне это понадобилось — рекреационная математика."
-
-**Проблемы с классическими примерами:**
-
-| Пример | Проблема |
-|--------|----------|
-| Факториал | Можно написать циклом. Студенты спрашивают: "Зачем?" |
-| Фибоначчи | Экспоненциальная сложность. Зависает на n=40 |
-| Ханойские башни | Головоломка без практического применения |
-
-**Лучшие примеры для обучения:**
-- Обход файловой системы
-- Поиск в дереве (DOM, JSON)
-- Парсинг вложенных структур
-
----
-
-### История: откуда взялась рекурсия?
-
-**1930-е годы:** Математики Курт Гёдель и Алонзо Чёрч разработали теорию рекурсивных функций как основу вычислимости.
-
-**1958 год:** Язык LISP — первый язык программирования с полноценной поддержкой рекурсии. Его создатель Джон Маккарти сделал рекурсию центральным понятием.
-
-**1960-е годы:** Алгоритмы сортировки (Merge Sort, Quick Sort) показали практическую силу рекурсии.
-
-**Сегодня:** Рекурсия — фундамент для понимания деревьев, графов, Dynamic Programming, компиляторов.
-
----
-
-## Часть 3: Ментальные модели
-
-> Три способа думать о рекурсии. Выбери тот, который тебе ближе.
-
-### Модель 1: "Прыжок веры" (Leap of Faith)
-
-**Суть:** Когда пишешь рекурсивную функцию, **доверяй**, что рекурсивный вызов вернёт правильный ответ. Не пытайся проследить все вызовы.
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│                     LEAP OF FAITH                              │
-├────────────────────────────────────────────────────────────────┤
-│                                                                │
-│   Ты пишешь функцию sum(n):                                    │
-│                                                                │
-│   1. Определи base case:                                       │
-│      "Если n = 1, ответ = 1"                                   │
-│                                                                │
-│   2. Предположи, что sum(n-1) РАБОТАЕТ ПРАВИЛЬНО              │
-│      (даже если ты ещё не дописал функцию!)                   │
-│                                                                │
-│   3. Используй результат sum(n-1) для получения sum(n):       │
-│      "sum(n) = n + sum(n-1)"                                   │
-│                                                                │
-│   ГОТОВО. Не нужно проверять, что sum(4), sum(3), sum(2)      │
-│   работают правильно — они работают, если логика верна.       │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
-```
-
-**Почему это работает?**
-
-Это похоже на математическую индукцию:
-1. Если base case верен
-2. И если верно, что из корректного f(n-1) следует корректный f(n)
-3. То f(n) верен для всех n
-
-**Когда использовать:** Когда пишешь код и нужно быстро построить решение.
-
----
-
-### Модель 2: "Напарник-программист"
-
-**Суть:** Представь, что у тебя есть помощник, который умеет решать чуть более простую версию твоей задачи.
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│                   PROGRAMMING BUDDY                            │
-├────────────────────────────────────────────────────────────────┤
-│                                                                │
-│   ЗАДАЧА: Посчитать sum(5)                                     │
-│                                                                │
-│   ТЫ думаешь:                                                  │
-│   "Я не хочу считать всю сумму..."                            │
-│   "Но я могу добавить 5 к чему-то..."                         │
-│   "Эй, напарник! Посчитай sum(4), я подожду."                 │
-│                                                                │
-│   НАПАРНИК:                                                    │
-│   "Легко! sum(4) = 10. Держи."                                │
-│                                                                │
-│   ТЫ:                                                          │
-│   "Отлично! Значит sum(5) = 5 + 10 = 15"                      │
-│                                                                │
-│   ─────────────────────────────────────────────────            │
-│   ВАЖНО: Тебе НЕ ВАЖНО, как напарник посчитал sum(4).         │
-│   Ты просто ДОВЕРЯЕШЬ его ответу.                             │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
-```
-
-**Ключевой момент:**
-- Ты делаешь только ОДНУ простую операцию (добавляешь n)
-- Всю сложную работу делегируешь напарнику
-- Напарник — это та же функция, но с меньшим входом
-
----
-
-### Модель 3: "Call Stack как башня из тарелок"
-
-**Суть:** Каждый вызов функции — это тарелка, которую ты кладёшь на стопку. Снять можно только верхнюю тарелку.
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│                     CALL STACK                                 │
-├────────────────────────────────────────────────────────────────┤
-│                                                                │
-│   ФАЗА 1: ДОБАВЛЯЕМ ТАРЕЛКИ (углубление)                      │
-│                                                                │
-│   sum(5) вызван                      ┌─────────────┐           │
-│                                      │   sum(5)    │ ← TOP     │
-│                                      │ ждёт sum(4) │           │
-│                                      └─────────────┘           │
-│                                                                │
-│   sum(4) вызван                      ┌─────────────┐           │
-│                                      │   sum(4)    │ ← TOP     │
-│                                      │ ждёт sum(3) │           │
-│                                      ├─────────────┤           │
-│                                      │   sum(5)    │           │
-│                                      │ ждёт...     │           │
-│                                      └─────────────┘           │
-│                                                                │
-│   ... и так до sum(1)                                          │
-│                                                                │
-│   sum(1) = base case!                ┌─────────────┐           │
-│                                      │   sum(1)    │ ← TOP     │
-│                                      │ return 1    │           │
-│                                      ├─────────────┤           │
-│                                      │   sum(2)    │           │
-│                                      ├─────────────┤           │
-│                                      │   sum(3)    │           │
-│                                      ├─────────────┤           │
-│                                      │   sum(4)    │           │
-│                                      ├─────────────┤           │
-│                                      │   sum(5)    │           │
-│                                      └─────────────┘           │
-│                                                                │
-│   ─────────────────────────────────────────────────            │
-│                                                                │
-│   ФАЗА 2: СНИМАЕМ ТАРЕЛКИ (раскрутка)                         │
-│                                                                │
-│   sum(1) возвращает 1 → тарелка снята                         │
-│   sum(2) получает 1, возвращает 2+1=3 → тарелка снята         │
-│   sum(3) получает 3, возвращает 3+3=6 → тарелка снята         │
-│   sum(4) получает 6, возвращает 4+6=10 → тарелка снята        │
-│   sum(5) получает 10, возвращает 5+10=15 → РЕЗУЛЬТАТ!         │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать эту модель:**
-- Для отладки (понять, где что сломалось)
-- Для анализа памяти (stack overflow)
-- Для понимания порядка операций
-
----
-
-### Какую модель выбрать?
-
-| Ситуация | Рекомендуемая модель |
-|----------|---------------------|
-| Пишу код с нуля | Leap of Faith |
-| Объясняю другому | Programming Buddy |
-| Отлаживаю, что-то не работает | Call Stack |
-| Анализирую сложность | Call Stack |
-
----
-
-## Часть 4: Пошаговое объяснение с кодом
-
-> Теперь, когда интуиция есть, давай напишем код. Каждая строка будет объяснена.
-
-### Два обязательных компонента рекурсии
-
-Любая рекурсивная функция состоит из:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    АНАТОМИЯ РЕКУРСИИ                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ┌───────────────────────────────────────────────────────┐     │
-│   │  BASE CASE (базовый случай)                           │     │
-│   │                                                       │     │
-│   │  • Условие, при котором рекурсия ОСТАНАВЛИВАЕТСЯ     │     │
-│   │  • Самый простой случай, решаемый напрямую           │     │
-│   │  • БЕЗ НЕГО → бесконечная рекурсия → crash           │     │
-│   └───────────────────────────────────────────────────────┘     │
-│                           │                                     │
-│                           ▼                                     │
-│   ┌───────────────────────────────────────────────────────┐     │
-│   │  RECURSIVE CASE (рекурсивный случай)                  │     │
-│   │                                                       │     │
-│   │  • Вызов функции самой себя                          │     │
-│   │  • С МЕНЬШИМ или БОЛЕЕ ПРОСТЫМ входом                │     │
-│   │  • ДОЛЖЕН приближаться к base case                   │     │
-│   └───────────────────────────────────────────────────────┘     │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Пример 1: Сумма чисел от 1 до n
-
-**Задача:** Написать функцию `sum(n)`, которая возвращает 1 + 2 + ... + n.
-
-**Шаг 1: Определить base case**
-
-Какой самый простой случай?
-- `sum(1) = 1` — тут нечего считать, ответ очевиден.
-- Можно также добавить `sum(0) = 0` для защиты от некорректного ввода.
-
-**Шаг 2: Определить рекурсивную связь**
-
-Как `sum(n)` связано с `sum(n-1)`?
-- `sum(n) = n + sum(n-1)`
-- Пример: `sum(5) = 5 + sum(4)`
-
-**Шаг 3: Написать код**
+The data definition supplies the cases of the function. This is more useful than memorizing a template that happens to contain a self-call. Shriram Krishnamurthi’s [*How Not to Teach Recursion*](https://parentheticallyspeaking.org/articles/how-not-to-teach-recursion/) argues for teaching from self-referential data instead of depending entirely on factorial and Fibonacci examples. Those numerical examples can still explain mechanisms once the motivation is clear.
 
 ```python
-def sum_to_n(n):
-    # Base case: самый простой случай
-    if n <= 1:
-        return n
+from recursion_models import nested_total, nested_total_iterative
 
-    # Recursive case: текущее число + сумма всех предыдущих
-    return n + sum_to_n(n - 1)
+value = [1, [2, [], [3]], 4]
+assert nested_total(value) == 10
+assert nested_total_iterative(value) == 10
+shared = [1, 2]
+assert nested_total([shared, shared]) == 6
 ```
 
-**Разбор КАЖДОЙ строки:**
+The Python example accepts only exact integer leaves and lists. Booleans, floats and other containers are outside its contract. It counts a shared list each time it occurs: two references to `[1,2]` contribute six, rather than being deduplicated as graph vertices. Its active-path identity set detects cycles such as a list containing itself. A global “already visited” set would change this occurrence-counting contract by suppressing a later legitimate alias.
 
-| Строка | Что делает | Почему |
-|--------|-----------|--------|
-| `def sum_to_n(n):` | Объявляем функцию | Принимает одно число n |
-| `if n <= 1:` | Проверяем base case | Если n=0 или n=1, нет смысла рекурсии |
-| `return n` | Возвращаем n напрямую | sum(1)=1, sum(0)=0 — очевидные ответы |
-| `return n + sum_to_n(n - 1)` | Рекурсивный вызов | n + сумма всех меньших чисел |
+For a finite acyclic nested value, each descent follows a child toward a leaf or empty list. Cycles violate that reasoning even if each individual object is small. Filesystem links, cyclic object graphs and shared subtrees are why “the input looks like a tree” needs a precise meaning.
 
-**Визуальный trace для sum_to_n(4):**
+## Give one call a promise
 
-```
-sum_to_n(4)
-├── n=4, n > 1, идём в рекурсию
-├── return 4 + sum_to_n(3)
-│             │
-│             └── sum_to_n(3)
-│                 ├── n=3, n > 1, идём в рекурсию
-│                 ├── return 3 + sum_to_n(2)
-│                 │             │
-│                 │             └── sum_to_n(2)
-│                 │                 ├── n=2, n > 1, идём в рекурсию
-│                 │                 ├── return 2 + sum_to_n(1)
-│                 │                 │             │
-│                 │                 │             └── sum_to_n(1)
-│                 │                 │                 ├── n=1 ≤ 1 ✓ BASE CASE
-│                 │                 │                 └── return 1
-│                 │                 │
-│                 │                 └── return 2 + 1 = 3
-│                 │
-│                 └── return 3 + 3 = 6
-│
-└── return 4 + 6 = 10 ✓
-```
+Consider `sum_to_n(n)`, whose contract is the sum of the integers from one through a **nonnegative integer** `n`. Its smallest input is zero, with result zero. For a positive input, the sum is `n` plus the sum through `n-1`.
 
----
-
-### Пример 2: Факториал
-
-**Задача:** `factorial(n) = n × (n-1) × ... × 2 × 1`
-
-**Рекурсивная связь:**
-- `factorial(n) = n × factorial(n-1)`
-- `factorial(1) = 1` (base case)
-- `factorial(0) = 1` (по математическому определению)
+The contract lets you reason locally: assuming the smaller call returns the sum through `n-1`, adding `n` produces the required result. You must also establish that the smaller input is valid and that repeated descent reaches zero. “Trust the recursive call” is a reasoning aid under these conditions, not permission to skip termination or test only the final value.
 
 ```python
-def factorial(n):
-    # Base case: 0! = 1, 1! = 1
-    if n <= 1:
-        return 1
+from recursion_models import sum_to_n, sum_trace, factorial, sum_sequence
 
-    # Recursive case: n! = n × (n-1)!
-    return n * factorial(n - 1)
+assert sum_to_n(4) == 10
+answer, events = sum_trace(3)
+assert answer == 6
+assert events == [
+    ("call", 3), ("call", 2), ("call", 1), ("call", 0),
+    ("return", 0, 0), ("return", 1, 1),
+    ("return", 2, 3), ("return", 3, 6),
+]
+assert factorial(0) == 1
+assert factorial(6) == 720
+assert sum_sequence([1, 2, 3]) == 6
 ```
 
-**Почему `factorial(0) = 1`?**
+The functions reject negative values and non-integer numeric inputs. A factorial base case of `n<=1` must not silently define negative factorials as one. Factorial zero is one because the empty product has multiplicative identity one; this also makes the recurrence `1! = 1*0!` and binomial boundary cases consistent.
 
-Это не интуитивно, но математически важно:
-- `factorial(3) = 3 × 2 × 1 = 6`
-- `factorial(2) = 2 × 1 = 2`
-- `factorial(1) = 1`
-- Если паттерн продолжить: `factorial(n) = factorial(n+1) / (n+1)`
-- `factorial(0) = factorial(1) / 1 = 1 / 1 = 1`
+A sequence sum uses an index into one copied input sequence rather than repeatedly creating `values[1:]`. Both versions can be mathematically correct, but slicing copies a total of `(n-1)+(n-2)+…+1` elements across a linear-depth call chain. Retaining those slices in active calls can also use quadratic element storage. Representation costs belong in the explanation, not just the number of self-calls.
 
-Это также нужно для формулы комбинаций: C(n, 0) = n! / (0! × n!) = 1.
+## A call waits for its smaller result
 
----
+In `return n + visit(n-1)`, addition remains unfinished while the smaller call runs. Each active invocation needs its own `n` and a place to resume. After the base case returns, the suspended additions complete in reverse call order.
 
-### Пример 3: Обход файловой системы (практический!)
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant S3 as sum(3)
+    participant S2 as sum(2)
+    participant S1 as sum(1)
+    participant S0 as sum(0)
+    C->>+S3: Request sum through 3
+    S3->>+S2: Wait for smaller result
+    S2->>+S1: Wait for smaller result
+    S1->>+S0: Wait for smaller result
+    S0-->>-S1: Return 0
+    S1-->>-S2: Return 1 + 0 = 1
+    S2-->>-S3: Return 2 + 1 = 3
+    S3-->>-C: Return 3 + 3 = 6
+```
 
-Вот пример, где рекурсия — **единственно разумное решение**.
+This pending work is often called a **continuation**: what remains to happen after a result arrives. A call frame is one runtime representation of the state needed to continue. The [JVM specification](https://docs.oracle.com/javase/specs/jvms/se27/html/jvms-2.html#jvms-2.6) describes frames, local variables, operand stacks and method completion. Physical representation and optimization depend on the implementation; a universal “32–64 bytes per frame” rule is unjustified.
 
-**Задача:** Найти все файлы с расширением `.txt` в папке и всех вложенных папках.
+Code following a recursive call waits for that call to finish, just as it waits for an ordinary synchronous function. This explains tree traversal order. Doing work before the child calls yields preorder, doing it between binary children yields inorder, and doing it afterward yields postorder. The same structure can therefore support different result orders without changing which nodes exist. See [[trees-binary]] for complete traversal and identity contracts.
+
+Returning a result is also different from merely making a call. If a sequence-sum function calls its helper but discards the returned subtotal, then returns only the current element, it has done the recursive work without using the answer. The companion counterexample returns one for `[1,2,3]`; the correct result is six.
+
+## Base cases and progress establish total correctness
+
+A terminating recursive algorithm needs stopping cases for its valid input domain and a reason every recursive chain reaches one. For a countdown on natural numbers, the measure is `n`; for an interval search, it may be `right-left`; for finite tree descent, it may be remaining subtree size. The measure must decrease in a well-founded domain, where an infinite descending chain is impossible.
+
+Decreasing an arbitrary integer is not enough: `5,4,…,0,-1,…` can continue forever if zero is not handled. A base case that exists but is unreachable is equally ineffective. Calling `sum(n)` again with unchanged `n` never advances toward `sum(0)`.
+
+Mathematical induction and recursion are closely connected, but they are not identical activities. Induction proves a statement; recursion describes a computation. For total correctness, combine a proof of the base answers, a proof that the recursive combination preserves the contract, and a termination argument. Structural induction fits a recursive data definition, while numerical or well-founded induction fits other decreasing measures.
+
+A recursive function need not always represent a terminating algorithm: an interpreter or reactive computation can deliberately recurse indefinitely under a different specification. This guide focuses on computations expected to return for every accepted finite input. Errors and cancellation are additional exits, rather than mathematical answers for invalid inputs.
+
+## Practical traversal needs a link and error policy
+
+Finding `.txt` files under a directory follows the same recursive structure: classify each entry, collect matching regular files, and recurse into real directories. Treating every non-file as a directory is wrong because a directory can also contain links, sockets and other special entries.
+
+The companion walker uses [`os.scandir`](https://docs.python.org/3/library/os.html#os.scandir), closes each iterator before descending, skips symlinks, and tests directory/file status with `follow_symlinks=False`. The root must be a real directory rather than a symlink. The result is sorted and the suffix check is case-sensitive. I/O failures propagate instead of being quietly reported as “no files found.”
 
 ```python
-import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from recursion_models import find_txt_files, find_txt_files_iterative
 
-def find_txt_files(folder_path):
-    """
-    Рекурсивно ищет все .txt файлы в папке и вложенных папках.
-
-    Args:
-        folder_path: путь к папке для поиска
-
-    Returns:
-        list: список путей к найденным .txt файлам
-    """
-    result = []
-
-    # Получаем содержимое папки
-    items = os.listdir(folder_path)
-
-    for item in items:
-        full_path = os.path.join(folder_path, item)
-
-        if os.path.isfile(full_path):
-            # BASE CASE: это файл
-            if item.endswith('.txt'):
-                result.append(full_path)
-        else:
-            # RECURSIVE CASE: это папка — ищем внутри
-            result.extend(find_txt_files(full_path))
-
-    return result
+with TemporaryDirectory(prefix="recursion-example-") as directory:
+    root = Path(directory)
+    (root / "archive").mkdir()
+    (root / "notes.txt").write_text("current", encoding="utf-8")
+    (root / "archive" / "old.txt").write_text("archived", encoding="utf-8")
+    (root / "skip.bin").write_bytes(b"other")
+    expected = sorted([root / "notes.txt", root / "archive" / "old.txt"])
+    assert find_txt_files(root) == expected
+    assert find_txt_files_iterative(root) == expected
 ```
 
-**Разбор логики:**
+The tests additionally create an ancestor-link cycle, a file link and a broken link inside an owned temporary directory. Both walkers skip them. This policy prevents ordinary link-following loops in that fixture, but it is not a security boundary against a concurrently changing hostile filesystem. Directory sorting and final output sorting also add work beyond merely visiting entries.
 
+An explicit directory stack is a reasonable alternative to recursion, and [`Path.walk`](https://docs.python.org/3/library/pathlib.html#pathlib.Path.walk) offers a library traversal with its own error and symlink rules. Recursion is not the only sensible solution. Choose the policy and resource behavior before choosing the spelling of the traversal.
+
+## Repeated calls and active depth are different quantities
+
+Naive Fibonacci returns `n` for zero or one and otherwise adds `F(n-1)` and `F(n-2)`. Many subproblems repeat. If `C(n)` counts all function entries, including base cases, then `C(n)=1+C(n-1)+C(n-2)` and `C(0)=C(1)=1`. Hence `C(n)=2F(n+1)-1`.
+
+For input ten, that is 177 calls; for twenty, 21,891; for forty, 331,160,281. These are counts under a specified recurrence, not observed time predictions. With constant-cost arithmetic the call count is `Theta(phi^n)`, where `phi=(1+sqrt(5))/2`; `O(2^n)` is a looser upper bound. The maximum simultaneously active chain is only linear in `n`, so exponential total calls do not imply exponential call-stack depth.
+
+Memoization stores the result of each distinct subproblem. On a cold call with `n>=2`, the instrumented implementation enters the helper `2n-1` times, computes `n+1` distinct states, and still reaches `n` simultaneously active helper calls. Counting cache hits as recomputations would hide the distinction the cache is meant to demonstrate.
+
+```mermaid
+flowchart TB
+    F5["F(5)"] --> F4["F(4)"]
+    F5 --> F3["F(3)"]
+    F4 --> F3
+    F4 --> F2["F(2)"]
+    F3 --> F2
+    F3 --> F1["F(1)"]
+    F2 --> F1
+    F2 --> F0["F(0)"]
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│  ПОЧЕМУ ЭТО РАБОТАЕТ                                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Файловая система — РЕКУРСИВНАЯ СТРУКТУРА:                     │
-│                                                                 │
-│  📁 Documents/                                                  │
-│  ├── 📄 notes.txt         ← файл (base case)                   │
-│  ├── 📁 Work/             ← папка (recursive case)             │
-│  │   ├── 📄 report.txt                                         │
-│  │   └── 📁 Archive/      ← ещё папка (recursive case)         │
-│  │       └── 📄 old.txt                                        │
-│  └── 📄 todo.txt                                               │
-│                                                                 │
-│  Каждая папка — это "та же задача, но меньше"                  │
-│  Файл — это конечная точка, дальше идти некуда                 │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
 
-**Попробуй написать это циклом.** Можно, но потребуется вручную создавать стек папок для обхода — фактически эмулировать то, что рекурсия делает автоматически.
-
----
-
-### Пример 4: Fibonacci с объяснением проблемы
+This diagram shares each subproblem node rather than drawing every invocation. It describes a dependency graph, not simultaneous execution. Memoization computes a node once in this single-call model; later entries reuse its value.
 
 ```python
-def fibonacci(n):
-    """
-    Возвращает n-ое число Фибоначчи.
+from recursion_models import fibonacci_naive, fibonacci_memo, fibonacci_iterative
 
-    ВНИМАНИЕ: Эта наивная версия имеет O(2^n) сложность!
-    Используй только для демонстрации, не в production.
-    """
-    # Base cases: fib(0) = 0, fib(1) = 1
-    if n <= 1:
-        return n
-
-    # Recursive case: fib(n) = fib(n-1) + fib(n-2)
-    return fibonacci(n - 1) + fibonacci(n - 2)
+assert fibonacci_naive(10) == (55, 177, 10)
+value, stats = fibonacci_memo(10)
+assert value == 55
+assert stats == {"entries": 19, "misses": 11, "cached_states": 11, "max_active_calls": 10}
+assert fibonacci_iterative(100) == 354224848179261915075
 ```
 
-**Почему это плохая реализация?**
+The naive executable is deliberately capped at 25 for demonstration; the larger counts above are derived from the formula, not claims of an enormous benchmark run. Memoization reduces repeated work, but a first recursive call can still exhaust the runtime’s recursion capacity. Bottom-up iteration computes Fibonacci with two evolving values and avoids the recursive chain.
 
-```
-                    fib(5)
-                   /      \
-              fib(4)      fib(3)      ← fib(3) вычисляется
-             /    \       /    \         ДВАЖДЫ!
-         fib(3)  fib(2) fib(2) fib(1)
-         /   \    / \    / \
-      fib(2) fib(1) ... ...
+Python’s [`functools.cache`](https://docs.python.org/3/library/functools.html#functools.cache) is convenient when arguments are hashable and the result truly depends on them. Cache state and payload lifetime matter; a shared unbounded cache retains results. Changing external state can make cached values stale. A coherent thread-safe cache also does not guarantee that competing callers compute a missing value only once. The companion function uses a new cache for each public invocation so the measured cold-call statistics remain reproducible.
 
-Количество вызовов для fib(n):
-- fib(10): 177 вызовов
-- fib(20): 21,891 вызов
-- fib(30): 2,692,537 вызовов
-- fib(40): ~331 миллион вызовов (зависнет!)
-```
+For arbitrary-precision Fibonacci, “linear time and constant space” needs qualification. The algorithm performs linearly many additions, but the numbers grow to linear bit length. With linear-time addition, the cumulative bit work is quadratic. Retaining all exact prefix values takes quadratic total payload bits, while the iterative pair takes linear payload bits. State count, call depth, machine-word operation count and bit complexity answer different questions.
 
-**Решение: мемоизация** (см. секцию про оптимизацию ниже).
+## Tail position removes pending work only when the runtime supports it
 
----
+In `return n + recurse(n-1)`, the recursive call is not in tail position because addition remains. An accumulator moves the work before the call so the recursive result becomes the caller’s entire answer. This changes the continuation structure without changing the intended sum.
 
-## Часть 5: Типичные ошибки и ПОЧЕМУ они происходят
-
-> Каждая ошибка с конкретным примером и объяснением корневой причины.
-
-### Ошибка 1: Забыл base case
-
-**Код:**
-```python
-def countdown(n):
-    print(n)
-    countdown(n - 1)  # Нет условия остановки!
-```
-
-**Что происходит:**
-```
-countdown(5)
-└── print(5), countdown(4)
-    └── print(4), countdown(3)
-        └── print(3), countdown(2)
-            └── print(2), countdown(1)
-                └── print(1), countdown(0)
-                    └── print(0), countdown(-1)
-                        └── print(-1), countdown(-2)
-                            └── ... → Stack Overflow
-```
-
-**ПОЧЕМУ это происходит:**
-
-Без base case функция никогда не получает сигнал остановиться. Каждый вызов создаёт новый stack frame. Память конечна. Когда стек заполнен → crash.
-
-**Исправление:**
-```python
-def countdown(n):
-    if n <= 0:      # ← BASE CASE
-        return
-    print(n)
-    countdown(n - 1)
-```
-
----
-
-### Ошибка 2: Рекурсия не приближается к base case
-
-**Код:**
-```python
-def broken_sum(n):
-    if n == 0:
-        return 0
-    return n + broken_sum(n)  # ОШИБКА: n не уменьшается!
-```
-
-**Что происходит:**
-```
-broken_sum(5)
-└── return 5 + broken_sum(5)  # n всё ещё 5
-    └── return 5 + broken_sum(5)
-        └── return 5 + broken_sum(5)
-            └── ... → бесконечность → Stack Overflow
-```
-
-**ПОЧЕМУ это происходит:**
-
-Base case `n == 0` существует, но мы к нему никогда не придём, потому что `n` не меняется. Это как идти к двери, но каждый шаг делать на месте.
-
-**Исправление:**
-```python
-def correct_sum(n):
-    if n == 0:
-        return 0
-    return n + correct_sum(n - 1)  # ← n УМЕНЬШАЕТСЯ
-```
-
----
-
-### Ошибка 3: Неправильный base case
-
-**Код:**
-```python
-def factorial(n):
-    if n == 1:  # Только n == 1, а что с n == 0?
-        return 1
-    return n * factorial(n - 1)
-```
-
-**Проблема:**
-```
-factorial(0)
-└── 0 != 1, идём в рекурсию
-└── return 0 * factorial(-1)
-    └── -1 != 1, идём в рекурсию
-    └── return -1 * factorial(-2)
-        └── ... → Stack Overflow
-```
-
-**ПОЧЕМУ это происходит:**
-
-Base case слишком узкий. Он не покрывает все случаи, когда рекурсия должна остановиться. Если передать 0, мы "промахнёмся" мимо base case.
-
-**Исправление:**
-```python
-def factorial(n):
-    if n <= 1:  # ← Покрываем и 0, и 1, и отрицательные
-        return 1
-    return n * factorial(n - 1)
-```
-
----
-
-### Ошибка 4: Думать, что рекурсия завершается мгновенно
-
-**Код:**
-```python
-def process_tree(node):
-    if node is None:
-        return
-
-    print(node.value)           # ← Сначала печатаем
-    process_tree(node.left)     # ← Потом левое поддерево
-    # ЧТО-ТО ДЕЛАЕМ ТУТ        # ← Этот код выполнится ПОСЛЕ
-    process_tree(node.right)    #   завершения ВСЕГО левого поддерева!
-```
-
-**ПОЧЕМУ это происходит:**
-
-Студенты думают, что `process_tree(node.left)` — это как обычный вызов функции, который мгновенно вернёт результат. Но рекурсия может выполняться долго, и следующая строка выполнится только когда ВСЕ вложенные вызовы завершатся.
-
-**Визуализация:**
-```
-process_tree(root)
-├── print(root.value)  ← выполняется сразу
-├── process_tree(root.left)  ← ЖДЁМ завершения всего левого поддерева
-│   ├── print(left.value)
-│   ├── process_tree(left.left)
-│   │   └── (весь путь вниз и обратно)
-│   └── process_tree(left.right)
-│       └── (весь путь вниз и обратно)
-├── ← ТОЛЬКО ТЕПЕРЬ мы здесь
-└── process_tree(root.right)
-```
-
----
-
-### Ошибка 5: Не сохранять результат рекурсивного вызова
-
-**Код:**
-```python
-def sum_list(lst):
-    if not lst:
-        return 0
-
-    sum_list(lst[1:])  # ОШИБКА: результат игнорируется!
-    return lst[0]      # Возвращаем только первый элемент
-```
-
-**Результат:** `sum_list([1, 2, 3, 4, 5])` вернёт `1`, а не `15`.
-
-**ПОЧЕМУ это происходит:**
-
-Рекурсивный вызов выполняется, но его результат никуда не записывается и не используется. Это как позвонить другу спросить ответ, а потом положить трубку не дослушав.
-
-**Исправление:**
-```python
-def sum_list(lst):
-    if not lst:
-        return 0
-
-    rest_sum = sum_list(lst[1:])  # ← Сохраняем результат
-    return lst[0] + rest_sum       # ← Используем его
-
-    # Или короче:
-    # return lst[0] + sum_list(lst[1:])
-```
-
----
-
-### Таблица типичных ошибок
-
-| Ошибка | Симптом | Причина | Решение |
-|--------|---------|---------|---------|
-| Нет base case | Stack Overflow | Нечему остановить рекурсию | Добавить условие выхода |
-| Не движемся к base case | Stack Overflow | Параметр не меняется | Уменьшать/изменять параметр |
-| Узкий base case | Stack Overflow при edge cases | Не все случаи покрыты | Расширить условие (`<=` вместо `==`) |
-| Игнорируем результат | Неправильный ответ | Не используем результат вызова | Сохранить и использовать результат |
-| Лишние вызовы | Медленная работа | Дублирование вычислений | Мемоизация |
-
----
-
-## Часть 6: Оптимизация рекурсии
-
-### Проблема: экспоненциальная сложность
-
-Fibonacci без оптимизации — классический пример того, как рекурсия может быть ужасно медленной.
-
-```
-Time complexity: O(2^n)
-
-n = 10:  ~1,000 операций        → мгновенно
-n = 20:  ~1,000,000 операций    → заметная задержка
-n = 30:  ~1,000,000,000 операций → секунды
-n = 40:  ~1,000,000,000,000 операций → минуты
-n = 50:  → дни
-```
-
-### Решение 1: Мемоизация (Top-Down DP)
-
-**Идея:** Сохраняем результаты уже вычисленных вызовов, чтобы не считать повторно.
-
-```python
-def fibonacci_memo(n, cache=None):
-    """
-    Fibonacci с мемоизацией.
-    Time: O(n), Space: O(n)
-    """
-    if cache is None:
-        cache = {}
-
-    # Base cases
-    if n <= 1:
-        return n
-
-    # Проверяем кэш
-    if n in cache:
-        return cache[n]  # ← Уже считали — возвращаем из кэша
-
-    # Вычисляем и сохраняем в кэш
-    result = fibonacci_memo(n - 1, cache) + fibonacci_memo(n - 2, cache)
-    cache[n] = result
-
-    return result
-```
-
-**Как это работает:**
-
-```
-БЕЗ мемоизации:              С мемоизацией:
-        fib(5)                       fib(5)
-       /     \                      /     \
-    fib(4)   fib(3)             fib(4)   fib(3) ← CACHE HIT!
-    /   \     /   \              /   \
- fib(3) fib(2) fib(2) fib(1)  fib(3) fib(2) ← CACHE HIT!
-                               /   \
-                            fib(2) fib(1) ← CACHE HIT!
-
-Вызовы: 15                   Вызовы: 9
-```
-
-**Python shortcut с @lru_cache:**
-
-```python
-from functools import lru_cache
-
-@lru_cache(maxsize=None)
-def fibonacci(n):
-    if n <= 1:
-        return n
-    return fibonacci(n - 1) + fibonacci(n - 2)
-```
-
----
-
-### Решение 2: Табуляция (Bottom-Up DP)
-
-**Идея:** Вместо рекурсии сверху вниз, строим ответ снизу вверх.
-
-```python
-def fibonacci_tab(n):
-    """
-    Fibonacci с табуляцией.
-    Time: O(n), Space: O(n)
-    """
-    if n <= 1:
-        return n
-
-    # Создаём таблицу
-    dp = [0] * (n + 1)
-    dp[0] = 0
-    dp[1] = 1
-
-    # Заполняем снизу вверх
-    for i in range(2, n + 1):
-        dp[i] = dp[i - 1] + dp[i - 2]
-
-    return dp[n]
-```
-
-**Оптимизация пространства до O(1):**
-
-```python
-def fibonacci_optimal(n):
-    """
-    Fibonacci с O(1) памяти.
-    Time: O(n), Space: O(1)
-    """
-    if n <= 1:
-        return n
-
-    prev2, prev1 = 0, 1  # fib(0), fib(1)
-
-    for _ in range(2, n + 1):
-        current = prev1 + prev2
-        prev2 = prev1
-        prev1 = current
-
-    return prev1
-```
-
----
-
-### Решение 3: Tail Recursion (для языков с TCO)
-
-**Идея:** Сделать рекурсивный вызов последней операцией, чтобы компилятор мог оптимизировать.
+The [Kotlin tail-recursion contract](https://kotlinlang.org/docs/functions.html#tail-recursive-functions) requires an eligible self-call in final position and the `tailrec` modifier. Calls inside `try/catch/finally`, additional work after the call, and open functions have restrictions. The supplied compiler check verifies that the eligible sum worker becomes a loop, and rejects a pending-addition example under warnings-as-errors. Adding the keyword alone does not remove unfinished work.
 
 ```kotlin
-// Обычная рекурсия — НЕ tail-recursive
-fun factorial(n: Int): Long {
-    if (n <= 1) return 1
-    return n * factorial(n - 1)  // Умножение ПОСЛЕ вызова
-}
+import recursions.sumTail
+import recursions.power
+import java.math.BigInteger
 
-// Tail-recursive версия
-tailrec fun factorialTail(n: Int, acc: Long = 1): Long {
-    if (n <= 1) return acc
-    return factorialTail(n - 1, n * acc)  // Вызов — последняя операция
+fun main() {
+    check(sumTail(1_000_000) == 500000500000L)
+    check(power(BigInteger.valueOf(-3), 5) == BigInteger.valueOf(-243))
+    check(power(BigInteger.ZERO, 0) == BigInteger.ONE)
 }
 ```
 
-**Почему это работает:**
+The zero-exponent result follows the empty-product convention, including `0^0` under this API. Exponentiation here recursively halves a nonnegative exponent, reuses the one computed half-result, and performs logarithmically many multiplications. An iterative repeated-squaring algorithm has the same asymptotic multiplication count; comparing recursive squaring only with a naive linear loop would be an unfair comparison. Growing output and multiplication costs remain additional work.
 
-```
-ОБЫЧНАЯ РЕКУРСИЯ:                TAIL RECURSION:
+Tail-call behavior is a language and implementation contract. [Scheme’s standard](https://standards.scheme.org/corrected-r7rs/r7rs-Z-H-5.html) requires proper tail recursion. [ECMAScript specifies tail-position calls](https://tc39.es/ecma262/multipage/ecmascript-language-functions-and-classes.html#sec-tail-position-calls), but a specification rule is not evidence that an arbitrary deployed JavaScript engine implements it. This chapter does not infer a browser-support matrix from the standard. Nor should a Java/JVM or Python program assume that a tail-shaped source function guarantees constant stack use.
 
-Stack растёт:                     Stack НЕ растёт:
-┌──────────────┐                  ┌──────────────┐
-│ factorial(1) │                  │ fact(5,1)    │
-├──────────────┤                  │ → fact(4,5)  │
-│ factorial(2) │                  │ → fact(3,20) │
-├──────────────┤                  │ → fact(2,60) │
-│ factorial(3) │                  │ → fact(1,120)│
-├──────────────┤                  │ → return 120 │
-│ factorial(4) │                  └──────────────┘
-├──────────────┤
-│ factorial(5) │                  Один и тот же frame
-└──────────────┘                  переиспользуется!
-```
+The adapted [SICP discussion of recursive and iterative processes](https://sicp.sourceacademy.org/chapters/1.2.1.html), by Abelson, Sussman and Sussman, distinguishes recursive syntax from the resource behavior of the resulting process. A tail-transformed loop can use constant control space while its accumulator grows. It does not make an arbitrary-precision factorial occupy constant total memory.
 
-**Поддержка TCO в языках:**
+## Explicit frames make the continuation visible
 
-| Язык | Поддержка | Как использовать |
-|------|-----------|------------------|
-| Kotlin | Да | `tailrec` keyword |
-| Scala | Да | `@tailrec` annotation |
-| Haskell | Да | По умолчанию |
-| Python | **НЕТ** | — |
-| Java | **НЕТ** | — |
-| JavaScript | Частично | ES6, не везде |
+To convert a traversal to iteration, preserve the work that recursive callers would otherwise remember. A plain node stack suffices for many preorder traversals; a postorder fold may need a phase, child position or accumulated subtotal. Merely moving nodes into a stack without preserving this information can change result order or combine children too soon.
 
----
+The nested-total iterator keeps a stack of child iterators. Each frame remembers which child comes next, while an active-path set tracks cycle detection. It therefore avoids pushing all children of a wide list at once. Control state grows with nesting depth, though active iterators still reference the original containers and the output integer has its own size.
 
-## Часть 7: Когда использовать рекурсию
+The complete Kotlin variant uses a sealed nested-value type and iterator frames. It assumes a finite acyclic input and counts shared occurrences, while checking `Long` accumulation for overflow. That contract differs from the Python model’s exact integers and explicit cycle rejection; those differences are intentional and tested rather than silently equated.
 
-### Используй рекурсию когда:
+```kotlin
+import recursions.fibonacciMemo
+import recursions.fibonacciIterative
 
-| Ситуация | Пример |
-|----------|--------|
-| Данные имеют рекурсивную структуру | Деревья, графы, вложенные списки |
-| Задача divide-and-conquer | Merge Sort, Quick Sort |
-| Backtracking (перебор с откатом) | Судоку, N Queens, генерация комбинаций |
-| Код становится значительно чище | Обход файловой системы |
-
-### НЕ используй рекурсию когда:
-
-| Ситуация | Почему | Альтернатива |
-|----------|--------|--------------|
-| Простой линейный проход | Overhead вызовов | Цикл for/while |
-| Глубина > 1000 (в Python) | Stack Overflow | Итерация + явный стек |
-| Performance критичен | Overhead вызовов | Итеративная версия |
-| Легко переписать циклом | Нет преимуществ | Цикл |
-
-### Decision Tree
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 РЕКУРСИЯ ИЛИ ИТЕРАЦИЯ?                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Данные = дерево, граф, вложенная структура?                   │
-│   ├── ДА → РЕКУРСИЯ (обычно проще и понятнее)                  │
-│   └── НЕТ ↓                                                     │
-│                                                                 │
-│   Задача = divide-and-conquer?                                  │
-│   ├── ДА → РЕКУРСИЯ (MergeSort, QuickSort)                     │
-│   └── НЕТ ↓                                                     │
-│                                                                 │
-│   Нужен backtracking (перебор с откатом)?                       │
-│   ├── ДА → РЕКУРСИЯ (комбинации, перестановки)                 │
-│   └── НЕТ ↓                                                     │
-│                                                                 │
-│   Глубина может превысить ~1000?                                │
-│   ├── ДА → ИТЕРАЦИЯ с явным стеком                             │
-│   └── НЕТ ↓                                                     │
-│                                                                 │
-│   Простой линейный проход?                                      │
-│   ├── ДА → ИТЕРАЦИЯ (цикл for/while)                           │
-│   └── НЕТ → Смотри по ситуации                                 │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+fun main() {
+    val result = fibonacciMemo(20)
+    check(result.value == fibonacciIterative(20))
+    check(result.entries == 39 && result.misses == 21 && result.maxActive == 20)
+}
 ```
 
----
+Python exposes its recursion limit through [`sys`](https://docs.python.org/3/library/sys.html#sys.setrecursionlimit). The usable depth depends on the runtime, current stack and call pattern; one universal 1,000-level threshold is misleading. Raising the configured limit is not an algorithmic fix and can endanger the process. The check suite triggers `RecursionError` in a short-lived child interpreter with a low private limit. The parent keeps its original setting.
 
-## Мифы и заблуждения
+For potentially deep untrusted nesting, prefer an explicit traversal and validate the input policy. For a shallow balanced divide-and-conquer decomposition, recursion may remain clear and appropriate. Measure relevant workloads rather than assume every recursive program is slower, every iteration is constant-space, or every memoized function becomes shallow.
 
-| Миф | Реальность |
-|-----|-----------|
-| "Рекурсия всегда медленнее итерации" | **Неверно.** С TCO рекурсия компилируется в цикл. Рекурсивное возведение в степень O(log n) быстрее итеративного O(n). |
-| "Space complexity = количество вызовов" | **Неверно.** Space = максимальная глубина стека. Fibonacci делает O(2^n) вызовов, но использует O(n) памяти. |
-| "Если код работает — значит рекурсия правильная" | **Опасно!** Может работать для малых n, но упасть от Stack Overflow на больших. |
-| "Нельзя любую рекурсию переписать итерацией" | **Неверно.** Любую рекурсию можно переписать с explicit stack. Call stack — просто структура данных. |
-| "Tail recursion автоматически оптимизируется" | **Зависит от языка.** Python и Java НЕ делают TCO. Kotlin требует `tailrec`. |
-| "Base case должен быть один" | **Неверно.** Fibonacci имеет два base case. Некоторые алгоритмы имеют 3+ для разных edge cases. |
-| "Рекурсия только для деревьев" | **Неверно.** Также: backtracking, divide-and-conquer, parsing, математические вычисления. |
-| "Факториал — хороший пример для изучения" | **Спорно.** Факториал легко пишется циклом, не мотивирует изучать рекурсию. Лучше: файловая система, деревья. |
+## Practice in dependency order
 
----
+Run `python3 check_recursion.py` from the [examples directory](../examples/check_recursion.py). The [verification receipt](../../../900-system/_audits/recursion-checks-2026-10-31.json) distinguishes model cases, native Kotlin conditions, complete chapter snippets, the expected compiler refusal, bytecode inspection and rendered diagrams.
 
-## CS-фундамент
+For sum of digits, occurrence count and palindrome checks, state the input domain and progress measure before implementation. String reversal by repeated slicing has different copying costs from an index-based or iterative approach. Tree depth, equality and traversal exercises add another obligation: distinguish null children from legitimate values and cycles from shared subtrees.
 
-| CS-концепция | Применение в рекурсии |
-|--------------|----------------------|
-| **Call Stack** | Каждый рекурсивный вызов создаёт новый stack frame. Stack работает по LIFO: последний вызов возвращается первым. Это фундамент понимания порядка выполнения. |
-| **Stack Frame** | Блок памяти для одного вызова: return address, аргументы, локальные переменные. Размер ~32-64 байта. Понимание stack frame объясняет, почему рекурсия требует памяти. |
-| **Mathematical Induction** | Рекурсия = программное воплощение мат. индукции. Base case = база индукции. Recursive case = индукционный шаг. Если оба верны → алгоритм корректен для всех n. |
-| **Divide and Conquer** | Классический паттерн: разбить → решить рекурсивно → объединить. MergeSort, QuickSort, Binary Search. Master theorem для анализа: T(n) = aT(n/b) + O(n^k). |
-| **Tail Call Optimization** | Компилятор может переиспользовать stack frame для tail call. Превращает рекурсию в цикл с O(1) памяти. Требование: recursive call = последняя операция. |
-| **Memoization** | Техника кэширования результатов функции. Превращает O(2^n) в O(n) для задач с overlapping subproblems. Связывает рекурсию с Dynamic Programming. |
+Move to [[divide-and-conquer]] for balanced interval decomposition and [[sorting-algorithms]] for merge and partition examples. Study [[backtracking]] for choice exploration, restoration of mutable state and pruning; the search can also be implemented with explicit frames. Finally connect repeated subproblem graphs to [[dynamic-programming]], where top-down memoization and bottom-up scheduling are alternative strategies with different reachable-state and storage behavior.
 
----
-
-## Практические задачи для закрепления
-
-### Уровень 1: Базовые (для понимания механики)
-
-| # | Задача | Что практикуем |
-|---|--------|----------------|
-| 1 | Сумма цифр числа | Простая рекурсия с делением |
-| 2 | Reverse string | Работа со строками |
-| 3 | Check palindrome | Base case + symmetric recursion |
-| 4 | Count occurrences in list | Линейный проход рекурсией |
-| 5 | Power(x, n) | Оптимизированная рекурсия O(log n) |
-
-### Уровень 2: Деревья (где рекурсия сияет)
-
-| # | Задача | Что практикуем |
-|---|--------|----------------|
-| 6 | Maximum depth of binary tree | Tree traversal |
-| 7 | Check if trees are equal | Сравнение структур |
-| 8 | Inorder/Preorder/Postorder | Три типа обхода |
-| 9 | Count nodes in tree | Простая агрегация |
-| 10 | Is valid BST | Передача состояния вниз |
-
-### Уровень 3: Backtracking
-
-| # | Задача | Что практикуем |
-|---|--------|----------------|
-| 11 | Generate all subsets | Включать/не включать |
-| 12 | Generate permutations | Перебор с откатом |
-| 13 | N-Queens | Constraint checking |
-| 14 | Sudoku solver | Complex backtracking |
-| 15 | Generate parentheses | Счётчики как состояние |
-
----
-
-## Чеклист перед написанием рекурсии
-
-```
-□ Определил BASE CASE(s)
-  - Какой самый простой случай?
-  - Покрыты ли edge cases (0, 1, пустой ввод)?
-
-□ Определил RECURSIVE CASE
-  - Как уменьшается задача?
-  - Приближаемся ли к base case?
-
-□ Использую результат рекурсивного вызова
-  - Не игнорирую return value
-
-□ Оценил глубину рекурсии
-  - Не превысит ~1000 в Python?
-  - Не нужна ли итерация с явным стеком?
-
-□ Проверил на дублирование вычислений
-  - Нужна ли мемоизация?
-
-□ Протестировал edge cases
-  - n = 0, n = 1, пустой список, null
-```
-
----
-
-## Связи
-
-- [[big-o-complexity]] — анализ сложности рекурсивных алгоритмов
-- [[dynamic-programming]] — связь через мемоизацию (Top-Down DP)
-- [[backtracking]] — рекурсивный перебор с откатом
-- [[trees-binary]] — естественное применение рекурсии
-- [[sorting-algorithms]] — Merge Sort, Quick Sort
-- [[stacks-queues]] — Call Stack как структура данных
-
----
-
-## Связь с другими темами
-
-**[[dynamic-programming]]** — динамическое программирование начинается именно с рекурсии. Классический путь решения DP-задачи: сначала написать рекурсивное решение (brute force), затем добавить мемоизацию (top-down DP), и наконец переписать итеративно (bottom-up DP). Без глубокого понимания рекурсии невозможно увидеть overlapping subproblems и сформулировать рекуррентное соотношение. Рекомендуется сначала полностью освоить рекурсию, а затем переходить к DP.
-
-**[[backtracking]]** — backtracking по сути является рекурсией с механизмом отсечения (pruning). Каждый рекурсивный вызов в backtracking делает выбор, а при возврате этот выбор отменяется. Понимание call stack и возврата значений из рекурсии критически важно для реализации backtracking-алгоритмов: генерации перестановок, комбинаций, решения судоку и N-Queens. Изучать backtracking следует после освоения рекурсии и базовых паттернов обхода деревьев.
-
-**[[sorting-algorithms]]** — классические алгоритмы сортировки Merge Sort и Quick Sort построены на рекурсивном разбиении массива (divide and conquer). Merge Sort рекурсивно делит массив пополам и сливает отсортированные половины. Quick Sort рекурсивно разбивает массив вокруг pivot-элемента. Анализ сложности этих алгоритмов через Master Theorem требует понимания глубины рекурсии и количества работы на каждом уровне. Рекурсию стоит изучить до сортировок.
-
-**[[trees-binary]]** — обход деревьев по определению рекурсивен, поскольку дерево — рекурсивная структура данных (узел содержит поддеревья, которые сами являются деревьями). Три классических обхода (preorder, inorder, postorder) — это варианты рекурсивного DFS. Практически любая задача на деревья решается рекурсией: высота дерева, проверка BST, поиск LCA. Деревья — лучший практический контекст для закрепления навыков рекурсии.
-
----
-
-## Источники
-
-### Теоретические основы
-
-- **Kleene, S.C. (1936). "General Recursive Functions of Natural Numbers." Mathematische Annalen.** — Формальное определение μ-рекурсивных функций, эквивалентных машине Тьюринга
-- **McCarthy, J. (1960). "Recursive Functions of Symbolic Expressions." CACM.** — Рекурсия как основа Lisp, первый язык с рекурсивными вызовами через call stack
-- **Steele, G.L. (1977). "Debunking the 'Expensive Procedure Call' Myth." MIT AI Memo.** — Доказательство, что tail calls можно оптимизировать до goto
-
-### Книги
-
-- **Abelson & Sussman (1996). "SICP."** — Рекурсия как строительный блок, связь с индукцией
-- **Cormen et al. (2009). CLRS.** — D&C, Master Theorem, рекурсивные алгоритмы
-- **Roberts (1986). "Thinking Recursively."** — Развитие рекурсивного мышления
-
-### Практические ресурсы
-
-- [Tech Interview Handbook - Recursion](https://www.techinterviewhandbook.org/algorithms/recursion/) — cheatsheet
-- [VisuAlgo - Recursion Visualization](https://visualgo.net/en/recursion) — визуализация
-
----
-
-## Навигация
-
-← Предыдущая: [[searching-algorithms|Searching Algorithms]]
-→ Следующая: [[dynamic-programming|Dynamic Programming]]
-↑ Вверх: Algorithms MOC
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему каждая рекурсия должна иметь базовый случай?
-> Без базового случая рекурсия никогда не остановится, вызывая бесконечную цепочку вызовов до переполнения стека (StackOverflow). Базовый случай -- это условие, при котором функция возвращает результат без рекурсивного вызова, останавливая цепочку.
-
-> [!question]- У тебя рекурсия глубиной 100000. Почему это проблема и как решить?
-> Call stack имеет ограниченный размер (обычно 1-8 MB). 100000 уровней рекурсии переполнят стек. Решения: итеративная реализация с явным стеком, tail call optimization (если язык поддерживает), или memoization для уменьшения глубины.
-
-> [!question]- Как мемоизация превращает O(2^n) Fibonacci в O(n)?
-> Без мемоизации каждый вызов fib(n) порождает два подвызова, образуя дерево 2^n узлов. С мемоизацией каждое уникальное значение fib(k) вычисляется только один раз и кэшируется. Всего n уникальных подзадач, каждая решается за O(1).
-
----
-
-## Ключевые карточки
-
-Какие два обязательных компонента рекурсии?
-?
-1) Базовый случай -- условие остановки, возвращающее результат без рекурсии. 2) Рекурсивный случай -- вызов самой себя с упрощённой подзадачей. Без базового случая -- бесконечная рекурсия, без упрощения -- нет продвижения к решению.
-
-Что такое call stack и как он связан с рекурсией?
-?
-Call stack хранит состояние каждого вызова функции (параметры, локальные переменные, адрес возврата). При рекурсии каждый вызов добавляет frame на стек. Глубина рекурсии = глубина стека. Переполнение стека = StackOverflow.
-
-Что такое tail recursion?
-?
-Рекурсия, где рекурсивный вызов -- последняя операция функции. Компилятор может оптимизировать в цикл (tail call optimization), используя O(1) памяти вместо O(n). Kotlin: tailrec keyword. Java/Python: не поддерживают TCO.
-
-Чем top-down отличается от bottom-up подхода?
-?
-Top-down: начинаем с большой задачи, разбиваем на подзадачи рекурсивно + мемоизация. Bottom-up: решаем от простых подзадач к сложным итеративно (таблица DP). Bottom-up обычно эффективнее по памяти, top-down проще для понимания.
-
-Какие задачи естественно решаются рекурсией?
-?
-Деревья (обход, высота, поиск), Divide and Conquer (Merge Sort, Quick Sort), backtracking (permutations, subsets), графы (DFS), математические (factorial, Fibonacci, power). Всё, что имеет рекурсивную структуру.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[algorithms/dynamic-programming]] | DP как оптимизация рекурсии |
-| Углубиться | [[algorithms/backtracking]] | Рекурсивный перебор с отсечением |
-| Смежная тема | [[data-structures/trees-binary]] | Рекурсия в деревьях |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-01-06*
-*Тип: Учебник (70% текст / 30% код)*
+For each exercise, explain the smaller-call contract, why progress is well-founded, what remains after a call returns, and which resource the complexity bound counts. Compare optimized code with a simple independent reference on bounded inputs. A proof and executable counterexamples complement each other; neither a working small example nor a familiar recursion pattern establishes all of correctness, termination and resource safety.

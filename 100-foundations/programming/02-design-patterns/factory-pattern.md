@@ -1,7 +1,9 @@
 ---
-title: "Factory: создание объектов без привязки к конкретным классам"
+title: "Factory Functions, Factory Method, and Abstract Factory"
+aliases:
+  - "Factory: создание объектов без привязки к конкретным классам"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: concept
 tags:
   - topic/programming
@@ -13,916 +15,322 @@ related:
   - "[[singleton-pattern]]"
   - "[[builder-pattern]]"
   - "[[solid-principles]]"
+  - "[[oop-fundamentals]]"
   - "[[kotlin-oop]]"
+  - "[[android-dependency-injection]]"
 ---
 
-# Factory: создание объектов без привязки к конкретным классам
+# Factory Functions, Factory Method, and Abstract Factory
 
-Вызов `listOf(1, 2, 3)` в Kotlin --- это Factory. `Retrofit.create(ApiService::class.java)` --- тоже Factory. `Room.databaseBuilder(...)` --- и это Factory. Паттерн настолько фундаментален, что используется повсеместно, даже когда разработчик не задумывается о нём. Factory Method и Abstract Factory --- два GoF-паттерна, которые решают одну задачу: **отделить создание объекта от его использования**. В Kotlin они реализуются элегантнее, чем в Java, благодаря `companion object`, `sealed class`, `operator fun invoke()` и reified-дженерикам.
+“Factory” is used for several related ideas: a function that returns a value, a class that selects a product, an inheritance hook in the GoF Factory Method pattern, and an interface that creates a family in Abstract Factory. The shared concern is construction, but the structures and trade-offs differ. Naming the exact intent prevents an ordinary constructor helper from inheriting the obligations of a much larger pattern.
 
----
+A factory is useful when it makes a decision or contract visible: validate and normalize input, choose among implementations, keep a product family consistent, hide an implementation boundary, or give callers a stable creation API. It adds little when it merely forwards the same arguments to one obvious constructor. In that case the extra type, indirection, and tests cost more than the problem they solve.
 
-## Теоретические основы
+This note starts with the small factory function most Kotlin developers encounter, then builds the two classic GoF patterns from their participants and concrete behavior. The examples are deliberately small and compile together in [FactoryExamples.kt](FactoryExamples.kt). They demonstrate API and selection contracts, not production payment, UI, plugin-security, or performance behavior.
 
-> **Factory** — семейство порождающих паттернов, инкапсулирующих логику создания объектов. Отделяют код, использующий объект, от кода, определяющего конкретный тип создаваемого объекта. GoF (1994) определили два формальных варианта: **Factory Method** (наследование) и **Abstract Factory** (композиция).
+## Prerequisites and a useful distinction
 
-### Формальная структура
+You should be comfortable with classes, constructors, interfaces, inheritance, and Kotlin functions. If pattern names are new, begin with [[design-patterns-overview]]. For construction that accumulates choices before validation, see [[builder-pattern]]. For one globally shared instance and its lifetime, compare [[singleton-pattern]].
 
-**Factory Method** — определяет интерфейс для создания объекта, но позволяет подклассам решить, какой класс инстанцировать:
-```
-Creator (abstract)            Product (interface)
-├── ConcreteCreatorA  ──→     ├── ConcreteProductA
-└── ConcreteCreatorB  ──→     └── ConcreteProductB
-```
+A **factory function** is any function whose purpose is to return a constructed value. It may be a top-level Kotlin function, a companion-object function, or a method on a provider. “Static factory” is common terminology in Java literature; Kotlin companion functions are not Java static members unless exposed or generated that way. The exact language mechanism is less important than the construction contract.
 
-**Abstract Factory** — предоставляет интерфейс для создания семейств связанных объектов:
-```
-AbstractFactory               ProductA    ProductB
-├── ConcreteFactory1  ──→     A1          B1
-└── ConcreteFactory2  ──→     A2          B2
-```
+The GoF **Factory Method** is narrower: a creator defines an operation that uses a product, and a subclass overrides the method that creates that product. The choice is an extension point inside an algorithm. The GoF **Abstract Factory** is different again: a client receives a factory interface with several creation operations, and one selected implementation creates products that belong together. These names describe design intent and participant relationships; they do not mean every helper named `Factory` is that pattern.
 
-### Связь с принципами
+| Name | Minimum useful description | Typical form |
+|---|---|---|
+| Factory function | A named construction operation with a deliberate contract | `Email.parse(raw)` or `makeClient(config)` |
+| Simple factory | Informal name for a function/object that selects a concrete type | `parserFor(format)` |
+| GoF Factory Method | A creator’s overridable method supplies a product used by the creator’s workflow | `ExportJob.export()` calls `createExporter()` |
+| GoF Abstract Factory | One interface creates multiple compatible product types | `ThemeFactory.button()` and `ThemeFactory.field()` |
+| Dependency-injection provider | A composition mechanism supplies dependencies or lifecycle-scoped instances | Container/module binding or constructor parameter |
 
-| Принцип | Как Factory его реализует |
-|---------|------------------------|
-| **OCP** | Новый тип = новый ConcreteCreator, существующий код не меняется |
-| **DIP** | Клиент зависит от абстракции (Creator/Product), не от конкретных классов |
-| **SRP** | Логика создания отделена от бизнес-логики |
+A factory function can be perfectly useful without being a GoF pattern. Conversely, a method called `create()` is not Factory Method merely because it constructs an object. Look at the caller, the variation point, and the role that owns the decision.
 
-### Kotlin: языковые фичи vs паттерн
+## Begin with the concrete pressure
 
-Bloch (Effective Java, Item 1): «Consider static factory methods instead of constructors». В Kotlin это реализуется через `companion object`, `invoke()`, sealed class + when. Фабрика встроена в язык.
-
-> **См. также**: [[design-patterns-overview]] — каталог паттернов, [[builder-pattern]] — другой порождающий паттерн, [[solid-principles]] — OCP и DIP
-
----
-
-## Проблема
-
-Без фабрики клиентский код знает о конкретных классах и их зависимостях:
+Suppose several call sites parse the same identifier. If every call repeats trimming and validation, a named constructor-like function can centralize the invariant. No inheritance hierarchy is needed:
 
 ```kotlin
-// Плохо: код знает о ВСЕХ типах платежей и их конфигурациях
-fun processPayment(type: String, amount: Double) {
-    when (type) {
-        "card" -> {
-            val processor = CardProcessor(apiKey, merchantId, timeout)
-            processor.charge(amount)
-        }
-        "paypal" -> {
-            val processor = PayPalProcessor(clientId, secret, sandbox = false)
-            processor.charge(amount)
-        }
-        "crypto" -> {
-            val processor = CryptoProcessor(walletAddress, network, gasLimit)
-            processor.charge(amount)
-        }
-        // Добавить Apple Pay? → менять ЭТУ функцию
-        // Добавить Google Pay? → менять ЭТУ функцию
-        // Через год: 200 строк в одном when
-    }
-}
-```
-
-```
-Проблемы:
-┌─────────────────────────────────────────────────────────────────┐
-│  1. Tight coupling: код привязан к конкретным классам           │
-│  2. OCP нарушен: новый тип = изменение существующего кода       │
-│  3. Дублирование: если создание в 5 местах → менять 5 мест     │
-│  4. Тестирование: нельзя подменить CardProcessor на mock        │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Factory Method
-
-### Intent
-
-Определить интерфейс для создания объекта, но позволить подклассам решать, какой класс создавать.
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                      FACTORY METHOD                              │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Creator (abstract)                Product (interface)            │
-│  ├── factoryMethod(): Product      ├── execute()                 │
-│  └── doWork() {                    │                             │
-│        val p = factoryMethod()     │                             │
-│        p.execute()                 │                             │
-│      }                                    ↑                      │
-│          ↑                         ┌──────┴──────┐               │
-│  ┌───────┴────────┐               ProductA    ProductB           │
-│  CreatorA    CreatorB                                            │
-│  factoryMethod()  factoryMethod()                                │
-│  → ProductA       → ProductB                                     │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-| Участник | Роль | Зачем нужен |
-|----------|------|-------------|
-| **Product** | Общий интерфейс объектов | Полиморфизм --- клиент работает с интерфейсом |
-| **ConcreteProduct** | Конкретная реализация | Реальная логика |
-| **Creator** | Объявляет factory method | Единая точка создания |
-| **ConcreteCreator** | Решает, какой Product создать | Инкапсулирует логику выбора |
-
-### Классическая реализация
-
-```kotlin
-// Product --- общий интерфейс
-interface Notification {
-    fun send(message: String)
-}
-
-// Конкретные продукты
-class EmailNotification(private val address: String) : Notification {
-    override fun send(message: String) {
-        println("Email to $address: $message")
-    }
-}
-
-class PushNotification(private val token: String) : Notification {
-    override fun send(message: String) {
-        println("Push to $token: $message")
-    }
-}
-
-class SmsNotification(private val phone: String) : Notification {
-    override fun send(message: String) {
-        println("SMS to $phone: $message")
-    }
-}
-
-// Creator --- абстрактный класс с factory method
-abstract class NotificationService {
-    abstract fun createNotification(recipient: String): Notification
-
-    // Template Method: использует factory method
-    fun notify(recipient: String, message: String) {
-        val notification = createNotification(recipient)
-        notification.send(message)
-    }
-}
-
-// Конкретные Creators
-class EmailNotificationService : NotificationService() {
-    override fun createNotification(recipient: String) =
-        EmailNotification(recipient)
-}
-
-class PushNotificationService : NotificationService() {
-    override fun createNotification(recipient: String) =
-        PushNotification(recipient)
-}
-```
-
----
-
-## Kotlin-идиоматичные фабрики
-
-В Kotlin не обязательно создавать отдельные классы-фабрики. Язык предоставляет более лаконичные инструменты.
-
-### 1. `companion object` как Factory
-
-```kotlin
-class User private constructor(
-    val id: String,
-    val name: String,
-    val email: String,
-    val role: Role
-) {
+@JvmInline
+value class UserId private constructor(val value: String) {
     companion object {
-        fun fromEmail(email: String): User {
-            val name = email.substringBefore("@")
-                .replaceFirstChar { it.uppercase() }
-            return User(
-                id = generateId(),
-                name = name,
-                email = email,
-                role = Role.USER
-            )
-        }
-
-        fun admin(name: String, email: String): User =
-            User(generateId(), name, email, Role.ADMIN)
-
-        fun guest(): User =
-            User("guest", "Guest", "guest@example.com", Role.GUEST)
-
-        private fun generateId(): String =
-            java.util.UUID.randomUUID().toString()
-    }
-}
-
-// Использование --- выразительнее, чем конструктор
-val user1 = User.fromEmail("alice@company.com")  // User(name=Alice, role=USER)
-val user2 = User.admin("Bob", "bob@company.com") // User(name=Bob, role=ADMIN)
-val user3 = User.guest()                           // Guest user
-```
-
-> [!info] Kotlin-нюанс
-> Маркин Москала в "Effective Kotlin" (Item 30) рекомендует factory functions вместо конструкторов по тем же причинам, что и Блох в "Effective Java" (Item 1): (1) именованные --- `fromEmail()` понятнее, чем `User(email)`, (2) могут возвращать подтипы, (3) могут кэшировать, (4) могут возвращать `null` вместо бросания исключения.
-
-### 2. `operator fun invoke()` --- естественный синтаксис
-
-```kotlin
-class Color private constructor(
-    val red: Int,
-    val green: Int,
-    val blue: Int
-) {
-    init {
-        require(red in 0..255) { "Red must be 0..255, got $red" }
-        require(green in 0..255) { "Green must be 0..255, got $green" }
-        require(blue in 0..255) { "Blue must be 0..255, got $blue" }
-    }
-
-    companion object {
-        // operator invoke --- вызывается как конструктор
-        operator fun invoke(red: Int, green: Int, blue: Int): Color =
-            Color(red, green, blue)
-
-        operator fun invoke(hex: String): Color {
-            val clean = hex.removePrefix("#")
-            return Color(
-                red = clean.substring(0, 2).toInt(16),
-                green = clean.substring(2, 4).toInt(16),
-                blue = clean.substring(4, 6).toInt(16)
-            )
-        }
-
-        // Предопределённые цвета
-        val RED = Color(255, 0, 0)
-        val GREEN = Color(0, 255, 0)
-        val BLUE = Color(0, 0, 255)
-    }
-
-    override fun toString() = "#${red.hex()}${green.hex()}${blue.hex()}"
-    private fun Int.hex() = toString(16).padStart(2, '0')
-}
-
-// Использование --- выглядит как конструктор, но это фабрика
-val red = Color(255, 0, 0)       // через RGB
-val blue = Color("#0000FF")      // через HEX
-val green = Color.GREEN          // предопределённый
-```
-
-> [!info] Kotlin-нюанс
-> `operator fun invoke()` позволяет вызывать объект как функцию: `Color(...)` на самом деле вызывает `Color.Companion.invoke(...)`. Однако Москала предостерегает: это может сбивать с толку, потому что выглядит как конструктор, но поведение может отличаться (кэширование, nullable return, побочные эффекты). Используйте, когда семантика действительно "создание экземпляра".
-
-### 3. `sealed class` + `when` для типобезопасных фабрик
-
-```kotlin
-sealed class PaymentProcessor {
-    abstract fun charge(amount: Double): PaymentResult
-
-    data class Card(
-        val cardNumber: String,
-        val expiry: String,
-        val cvv: String
-    ) : PaymentProcessor() {
-        override fun charge(amount: Double): PaymentResult {
-            // Обработка карточного платежа
-            println("Charging card ${"*".repeat(12)}${cardNumber.takeLast(4)}: $$amount")
-            return PaymentResult.Success(transactionId = "card_${System.currentTimeMillis()}")
+        fun parse(raw: String): UserId? {
+            val normalized = raw.trim()
+            return normalized.takeIf { it.isNotEmpty() }?.let(::UserId)
         }
     }
-
-    data class PayPal(
-        val email: String
-    ) : PaymentProcessor() {
-        override fun charge(amount: Double): PaymentResult {
-            println("Charging PayPal $email: $$amount")
-            return PaymentResult.Success(transactionId = "pp_${System.currentTimeMillis()}")
-        }
-    }
-
-    data class Crypto(
-        val walletAddress: String,
-        val network: String = "ethereum"
-    ) : PaymentProcessor() {
-        override fun charge(amount: Double): PaymentResult {
-            println("Charging crypto $walletAddress on $network: $$amount")
-            return PaymentResult.Success(transactionId = "crypto_${System.currentTimeMillis()}")
-        }
-    }
-
-    companion object {
-        fun fromConfig(config: PaymentConfig): PaymentProcessor =
-            when (config) {
-                is PaymentConfig.CardConfig ->
-                    Card(config.number, config.expiry, config.cvv)
-                is PaymentConfig.PayPalConfig ->
-                    PayPal(config.email)
-                is PaymentConfig.CryptoConfig ->
-                    Crypto(config.wallet, config.network)
-                // Компилятор гарантирует: если добавим новый тип ---
-                // код не скомпилируется, пока не обработаем его здесь
-            }
-    }
-}
-
-sealed class PaymentResult {
-    data class Success(val transactionId: String) : PaymentResult()
-    data class Failure(val error: String) : PaymentResult()
 }
 ```
 
-### 4. Extension functions как фабрики
+Here `UserId.parse` is a factory function. It names a parsing operation, normalizes input once, and represents invalid input as absence. The intentionally small example checks only that the normalized value is nonempty; it does not claim to validate a real identity format. A domain with a stronger grammar should encode and test that grammar. Returning `null` is one possible failure contract; a sealed result type, `Result`, or an exception may better communicate the caller’s needs. The important decision is not “factory or no factory,” but who validates and how callers observe failure.
+
+A top-level `fun userId(raw: String)` or companion function would have the same basic role. Kotlin `object` and companion declarations provide language mechanisms for singleton objects and class-associated members, while ordinary functions provide named operations. None automatically creates the GoF Factory Method structure. Likewise `listOf(...)` and `mapOf(...)` are familiar standard-library construction functions; they do not imply that application code should wrap every constructor in a separate factory class.
+
+## GoF Factory Method: a creator-owned workflow
+
+The classic pattern matters when a reusable workflow should stay in a creator while subclasses choose the product used by that workflow. The creator is not only a container for a constructor call: it owns an operation that calls the extension point and then works with the product through its contract.
+
+```mermaid
+flowchart LR
+    Workflow[Creator workflow] --> Hook[Factory Method]
+    Hook --> Contract[Product contract]
+    ConcreteA[Concrete creator A] -. overrides .-> Hook
+    ConcreteB[Concrete creator B] -. overrides .-> Hook
+    ProductA[Product A] -. implements .-> Contract
+    ProductB[Product B] -. implements .-> Contract
+    Workflow -. uses .-> Contract
+```
+
+`ExportJob.export` defines the stable workflow. A specialized job chooses a renderer, and the workflow depends on `Exporter`, not on a concrete renderer. A client can use the same operation for JSON or plain text. The example compiles in `FactoryExamples.kt`:
 
 ```kotlin
-// String → доменный объект
-fun String.toEmail(): Email {
-    require(contains("@")) { "Invalid email: $this" }
-    return Email(this)
+interface Exporter {
+    fun render(document: String): String
 }
 
-fun String.toUserId(): UserId {
-    require(isNotBlank()) { "UserId cannot be blank" }
-    return UserId(this)
+class JsonExporter : Exporter {
+    override fun render(document: String) = "{\"document\":\"$document\"}"
 }
 
-// Map → доменный объект
-fun Map<String, Any>.toUser(): User = User(
-    id = (this["id"] as String).toUserId(),
-    name = this["name"] as String,
-    email = (this["email"] as String).toEmail()
-)
+class TextExporter : Exporter {
+    override fun render(document: String) = document
+}
 
-// Использование
-val email = "alice@company.com".toEmail()
-val userId = "usr_123".toUserId()
-val user = mapOf(
-    "id" to "usr_123",
-    "name" to "Alice",
-    "email" to "alice@company.com"
-).toUser()
+abstract class ExportJob {
+    protected abstract fun createExporter(): Exporter
+
+    fun export(document: String): String = createExporter().render(document)
+}
+
+class JsonExportJob : ExportJob() {
+    override fun createExporter(): Exporter = JsonExporter()
+}
+
+class TextExportJob : ExportJob() {
+    override fun createExporter(): Exporter = TextExporter()
+}
 ```
 
-### 5. Top-level factory functions (стиль stdlib)
+This is a direct illustration of the pattern’s inheritance-based extension point. It does not show schema-safe JSON encoding: the JSON renderer is intentionally illustrative and does not escape arbitrary document content. A real serializer should use a maintained serialization library and its documented contract.
 
-Kotlin stdlib активно использует top-level фабричные функции:
+Do not reach for inheritance just to preserve the pattern name. If the caller already knows which renderer to use, constructor injection or a function parameter may express the dependency more directly. If creation only transforms one input, a companion or top-level factory function may be enough. Factory Method earns its structure when the creator’s workflow is reusable while the product selection is intentionally specialized.
+
+## Abstract Factory: keep a product family coherent
+
+Now suppose a screen needs more than one related component, and all components must follow one theme. Selecting a button and field independently creates a family-mixing risk. Abstract Factory gives the client one family-specific creation boundary:
+
+```mermaid
+flowchart LR
+    Client[Login screen] --> Factory[ThemeFactory]
+    Factory --> Button[Button]
+    Factory --> Field[Text field]
+    Light[Light theme factory] -. creates .-> Button
+    Light -. creates .-> Field
+    Dark[Dark theme factory] -. creates .-> Button
+    Dark -. creates .-> Field
+    Factory -. selected implementation .-> Light
+    Factory -. or .-> Dark
+```
+
+The abstractions are the product interfaces and the family factory. Concrete factories return compatible implementations. This can be useful for themes, platform bindings, storage backends, or other families that vary together. It does not by itself guarantee that a concrete family is visually correct, accessible, secure, or safe to mix; those are product and application contracts that still require validation.
 
 ```kotlin
-// Стандартная библиотека Kotlin:
-val list = listOf(1, 2, 3)               // → List<Int>
-val mutableList = mutableListOf(1, 2, 3) // → MutableList<Int>
-val map = mapOf("a" to 1, "b" to 2)      // → Map<String, Int>
-val set = setOf(1, 2, 3)                  // → Set<Int>
-val sequence = sequenceOf(1, 2, 3)        // → Sequence<Int>
-
-// Свои top-level фабрики:
-fun userOf(name: String, email: String): User =
-    User(generateId(), name, email, Role.USER)
-
-fun connectionPool(
-    url: String,
-    maxSize: Int = 10,
-    timeout: Long = 30_000L
-): ConnectionPool = ConnectionPool.Builder()
-    .url(url)
-    .maxSize(maxSize)
-    .timeout(timeout)
-    .build()
-```
-
-### 6. `inline fun <reified T>` --- типизированные фабрики
-
-```kotlin
-// Фабрика, которая знает тип в runtime
-inline fun <reified T : ViewModel> Fragment.viewModel(): T {
-    return ViewModelProvider(this)[T::class.java]
-}
-
-// Использование --- тип выводится автоматически
-class UserFragment : Fragment() {
-    private val viewModel: UserViewModel by lazy { viewModel() }
-}
-
-// Фабрика с сериализацией
-inline fun <reified T> String.fromJson(): T {
-    val adapter = Moshi.Builder().build().adapter(T::class.java)
-    return adapter.fromJson(this)
-        ?: throw JsonDataException("Failed to parse ${T::class.simpleName}")
-}
-
-// Использование
-val user = """{"name": "Alice", "age": 30}""".fromJson<User>()
-val config = configJson.fromJson<AppConfig>()
-```
-
-> [!info] Kotlin-нюанс
-> `reified` generics --- уникальная фича Kotlin. В Java generic типы стираются в runtime (type erasure), поэтому `T::class.java` невозможен. В Kotlin `inline fun <reified T>` сохраняет тип: функция инлайнится, и конкретный тип подставляется в месте вызова. Это позволяет создавать type-safe фабрики без передачи `Class<T>` параметра.
-
----
-
-## Abstract Factory
-
-### Intent
-
-Предоставить интерфейс для создания **семейства связанных объектов** без привязки к конкретным классам.
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                     ABSTRACT FACTORY                             │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  AbstractFactory                 AbstractProductA                │
-│  ├── createProductA()            AbstractProductB                │
-│  └── createProductB()                                            │
-│          ↑                              ↑                        │
-│  ┌───────┴───────┐              ┌───────┴───────┐               │
-│  Factory1   Factory2            ProductA1  ProductA2             │
-│  createA()→A1  createA()→A2    ProductB1  ProductB2             │
-│  createB()→B1  createB()→B2                                     │
-│                                                                  │
-│  Factory1 создаёт семейство: ProductA1 + ProductB1              │
-│  Factory2 создаёт семейство: ProductA2 + ProductB2              │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-**Разница с Factory Method:**
-- **Factory Method** --- один метод создаёт один тип продукта
-- **Abstract Factory** --- интерфейс с несколькими методами, создающими **семейство** связанных продуктов
-
-### Пример: UI-тема (Material / iOS)
-
-```kotlin
-// Абстрактные продукты
 interface Button {
-    fun render(): String
+    val theme: String
+    fun label(): String
 }
 
 interface TextField {
-    fun render(): String
+    val theme: String
+    fun placeholder(): String
 }
 
-interface Dialog {
-    fun show(title: String, message: String): String
+interface ThemeFactory {
+    fun button(text: String): Button
+    fun textField(hint: String): TextField
 }
 
-// Абстрактная фабрика
-interface UIFactory {
-    fun createButton(text: String): Button
-    fun createTextField(placeholder: String): TextField
-    fun createDialog(): Dialog
+private data class LightButton(private val text: String) : Button {
+    override val theme = "light"
+    override fun label() = text
 }
 
-// ─── Семейство Material Design ──────────────────────────────────
-
-class MaterialButton(private val text: String) : Button {
-    override fun render() = "<MaterialButton>$text</MaterialButton>"
+private data class LightTextField(private val hint: String) : TextField {
+    override val theme = "light"
+    override fun placeholder() = hint
 }
 
-class MaterialTextField(private val placeholder: String) : TextField {
-    override fun render() = "<MaterialTextField hint='$placeholder'/>"
+object LightThemeFactory : ThemeFactory {
+    override fun button(text: String): Button = LightButton(text)
+    override fun textField(hint: String): TextField = LightTextField(hint)
 }
 
-class MaterialDialog : Dialog {
-    override fun show(title: String, message: String) =
-        "<MaterialDialog title='$title'>$message</MaterialDialog>"
+private data class DarkButton(private val text: String) : Button {
+    override val theme = "dark"
+    override fun label() = text
 }
 
-class MaterialUIFactory : UIFactory {
-    override fun createButton(text: String) = MaterialButton(text)
-    override fun createTextField(placeholder: String) = MaterialTextField(placeholder)
-    override fun createDialog() = MaterialDialog()
+private data class DarkTextField(private val hint: String) : TextField {
+    override val theme = "dark"
+    override fun placeholder() = hint
 }
 
-// ─── Семейство iOS-стиль ────────────────────────────────────────
-
-class IOSButton(private val text: String) : Button {
-    override fun render() = "<UIButton>$text</UIButton>"
+object DarkThemeFactory : ThemeFactory {
+    override fun button(text: String): Button = DarkButton(text)
+    override fun textField(hint: String): TextField = DarkTextField(hint)
 }
 
-class IOSTextField(private val placeholder: String) : TextField {
-    override fun render() = "<UITextField placeholder='$placeholder'/>"
-}
-
-class IOSDialog : Dialog {
-    override fun show(title: String, message: String) =
-        "<UIAlertController title='$title'>$message</UIAlertController>"
-}
-
-class IOSUIFactory : UIFactory {
-    override fun createButton(text: String) = IOSButton(text)
-    override fun createTextField(placeholder: String) = IOSTextField(placeholder)
-    override fun createDialog() = IOSDialog()
-}
-
-// ─── Клиентский код ─────────────────────────────────────────────
-
-class LoginScreen(private val ui: UIFactory) {
-    fun render(): String {
-        val emailField = ui.createTextField("Email")
-        val passwordField = ui.createTextField("Password")
-        val loginButton = ui.createButton("Sign In")
-
-        return """
-            ${emailField.render()}
-            ${passwordField.render()}
-            ${loginButton.render()}
-        """.trimIndent()
+class LoginForm(private val components: ThemeFactory) {
+    fun description(): String {
+        val email = components.textField("Email")
+        val submit = components.button("Sign in")
+        check(email.theme == submit.theme) // a small family-contract check
+        return "${email.theme}: ${email.placeholder()} / ${submit.label()}"
     }
 }
-
-// LoginScreen не знает, Material это или iOS
-val materialLogin = LoginScreen(MaterialUIFactory())
-val iosLogin = LoginScreen(IOSUIFactory())
 ```
 
-### Kotlin-идиоматичная Abstract Factory
+The `ThemeFactory` interface groups two creation operations because the products share a family decision. `LoginForm` does not select concrete classes. A composition root can select `LightThemeFactory` or `DarkThemeFactory` once and pass it in. The test checks a deliberately explicit `theme` property; a production system would more likely validate behavior and visual output through platform-level tests rather than expose theme strings on every component.
+
+Adding a new **family** can be straightforward: implement both operations in a new factory. Adding a new **product kind** changes the factory contract and every family implementation. That asymmetry is part of the trade-off. If the product set changes often but families do not, another representation may be easier to evolve.
+
+## A registry is a separate, runtime selection technique
+
+When a format or key is selected from configuration, a registry maps known keys to creators. The registry can make a dynamic extension point explicit, but it introduces key normalization, unknown-key behavior, registration ownership, lifecycle, and potentially concurrency concerns. This small immutable registry avoids global mutable registration:
 
 ```kotlin
-// sealed class как семейство + companion factory
-sealed class UITheme {
-    abstract val factory: UIFactory
-
-    data object Material : UITheme() {
-        override val factory = MaterialUIFactory()
-    }
-
-    data object IOS : UITheme() {
-        override val factory = IOSUIFactory()
-    }
-
-    data object Custom : UITheme() {
-        override val factory = CustomUIFactory()
-    }
-
-    companion object {
-        fun fromPlatform(): UITheme = when {
-            System.getProperty("os.name").contains("Mac") -> IOS
-            else -> Material
-        }
-    }
+fun interface Parser {
+    fun parse(input: String): String
 }
 
-// Использование
-val theme = UITheme.fromPlatform()
-val screen = LoginScreen(theme.factory)
-```
-
----
-
-## Когда использовать Factory
-
-### Factory Method
-
-```
-Используй когда:
-├── Тип объекта определяется в runtime
-├── Создание сложное (много зависимостей, валидация)
-├── Нужно кэширование (возвращать существующий объект)
-├── Нужны именованные конструкторы (fromEmail, fromJson, guest)
-└── Тестирование: подменить создание mock-ом
-
-Не используй когда:
-├── Конструктор простой: User(name, email)
-├── Тип всегда один --- фабрика без выбора
-├── Named/default parameters достаточно
-└── Фабрика просто оборачивает new (cargo cult)
-```
-
-### Abstract Factory
-
-```
-Используй когда:
-├── Нужно семейство связанных объектов (UI-компоненты одной темы)
-├── Семейства должны быть взаимозаменяемы
-├── Нельзя смешивать объекты из разных семейств
-└── Добавление нового семейства --- частая операция
-
-Не используй когда:
-├── Один тип продукта --- достаточно Factory Method
-├── Семейство состоит из 1-2 объектов --- слишком много абстракции
-└── Семейства не заменяемы --- нет смысла в фабрике
-```
-
----
-
-## Factory в реальных библиотеках
-
-### Retrofit
-
-```kotlin
-// Retrofit.create() --- Factory Method
-val apiService = Retrofit.Builder()
-    .baseUrl("https://api.example.com")
-    .addConverterFactory(MoshiConverterFactory.create())
-    .build()
-    .create(ApiService::class.java)  // ← Factory Method: создаёт реализацию интерфейса
-
-// Под капотом: Retrofit генерирует класс, реализующий ApiService,
-// через Dynamic Proxy. Клиент не знает конкретный класс.
-```
-
-### Room
-
-```kotlin
-// Room.databaseBuilder() --- Builder + Factory
-val database = Room.databaseBuilder(
-    context.applicationContext,
-    AppDatabase::class.java,
-    "app-database"
-)
-    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
-    .fallbackToDestructiveMigration()
-    .build()  // ← Factory: создаёт конкретную реализацию AppDatabase
-```
-
-### Ktor HttpClient
-
-```kotlin
-// HttpClient {} --- Factory с DSL-конфигурацией
-val client = HttpClient(CIO) {  // CIO --- engine factory
-    install(ContentNegotiation) {
-        json(Json {
-            prettyPrint = true
-            ignoreUnknownKeys = true
-        })
-    }
-    install(Logging) {
-        level = LogLevel.HEADERS
-    }
-    defaultRequest {
-        url("https://api.example.com")
-        header("Authorization", "Bearer $token")
-    }
-}
-// HttpClient сам выбирает реализацию в зависимости от engine (CIO, Netty, OkHttp)
-```
-
-### Kotlin stdlib
-
-```kotlin
-// Top-level factory functions --- самый простой Factory Method
-val list = listOf(1, 2, 3)       // создаёт ArrayList или оптимизированную версию
-val emptyList = emptyList<Int>()  // создаёт singleton EmptyList
-val map = buildMap {              // builder-factory
-    put("key1", "value1")
-    put("key2", "value2")
-}
-val sequence = sequence {         // factory для ленивой последовательности
-    yield(1)
-    yieldAll(listOf(2, 3))
-}
-```
-
----
-
-## Когда Factory --- антипаттерн
-
-### 1. Factory для одного типа
-
-```kotlin
-// Плохо: Factory без выбора --- просто обёртка
-class UserFactory {
-    fun create(name: String, email: String) = User(name, email)
-}
-
-// Зачем? Достаточно:
-val user = User(name, email)
-```
-
-### 2. Factory Factory
-
-```kotlin
-// Плохо: фабрика создаёт фабрику
-class PaymentProcessorFactoryFactory {
-    fun createFactory(region: String): PaymentProcessorFactory =
-        when (region) {
-            "EU" -> EUPaymentProcessorFactory()
-            "US" -> USPaymentProcessorFactory()
-            else -> DefaultPaymentProcessorFactory()
-        }
-}
-
-// Проще:
-fun createPaymentProcessor(region: String, type: String): PaymentProcessor =
-    when (region to type) {
-        "EU" to "card" -> EUCardProcessor()
-        "US" to "card" -> USCardProcessor()
-        // ...
-        else -> DefaultProcessor()
-    }
-```
-
-### 3. Factory вместо конструктора с named params
-
-```kotlin
-// Не нужно:
-class NotificationBuilder {
-    private var title: String = ""
-    private var body: String = ""
-    private var icon: Int = 0
-    private var channel: String = "default"
-
-    fun title(t: String) = apply { title = t }
-    fun body(b: String) = apply { body = b }
-    fun icon(i: Int) = apply { icon = i }
-    fun channel(c: String) = apply { channel = c }
-    fun build() = Notification(title, body, icon, channel)
-}
-
-// В Kotlin достаточно:
-data class Notification(
-    val title: String,
-    val body: String,
-    val icon: Int = 0,
-    val channel: String = "default"
-)
-
-val notification = Notification(
-    title = "New message",
-    body = "Hello!"
-)
-```
-
----
-
-## Продвинутый пример: Registry-based Factory
-
-Расширяемая фабрика, где новые типы регистрируются без изменения фабричного кода:
-
-```kotlin
-// Интерфейс продукта
-interface FileParser {
-    fun parse(content: String): ParseResult
-}
-
-// Конкретные парсеры
-class JsonParser : FileParser {
-    override fun parse(content: String): ParseResult {
-        // парсинг JSON
-        return ParseResult(format = "JSON", data = content)
-    }
-}
-
-class XmlParser : FileParser {
-    override fun parse(content: String): ParseResult {
-        // парсинг XML
-        return ParseResult(format = "XML", data = content)
-    }
-}
-
-class CsvParser(private val delimiter: Char = ',') : FileParser {
-    override fun parse(content: String): ParseResult {
-        return ParseResult(format = "CSV", data = content)
-    }
-}
-
-// Registry-based Factory
-object ParserFactory {
-    private val registry = mutableMapOf<String, () -> FileParser>()
+class ParserRegistry(constructors: Map<String, () -> Parser>) {
+    private val constructors: Map<String, () -> Parser>
 
     init {
-        // Регистрация стандартных парсеров
-        register("json") { JsonParser() }
-        register("xml") { XmlParser() }
-        register("csv") { CsvParser() }
-        register("tsv") { CsvParser(delimiter = '\t') }
+        val normalized = linkedMapOf<String, () -> Parser>()
+        for ((name, constructor) in constructors) {
+            require(name.isNotBlank()) { "Format name must not be blank" }
+            require(normalized.put(name.lowercase(), constructor) == null) {
+                "Duplicate format after case normalization: $name"
+            }
+        }
+        this.constructors = normalized.toMap()
     }
 
-    fun register(extension: String, creator: () -> FileParser) {
-        registry[extension.lowercase()] = creator
-    }
+    fun create(format: String): Parser =
+        requireNotNull(constructors[format.lowercase()]) {
+            "Unsupported format: $format"
+        }.invoke()
 
-    fun create(filename: String): FileParser {
-        val extension = filename.substringAfterLast('.').lowercase()
-        return registry[extension]?.invoke()
-            ?: throw UnsupportedFormatException("No parser for .$extension")
+    companion object {
+        fun defaults() = ParserRegistry(
+            mapOf(
+                "json" to { Parser { input -> "json:$input" } },
+                "csv" to { Parser { input -> "csv:$input" } }
+            )
+        )
     }
-
-    fun supportedFormats(): Set<String> = registry.keys.toSet()
 }
-
-// Расширение --- без изменения фабрики
-class YamlParser : FileParser {
-    override fun parse(content: String) = ParseResult("YAML", content)
-}
-
-// Регистрация нового формата --- одна строка
-ParserFactory.register("yaml") { YamlParser() }
-ParserFactory.register("yml") { YamlParser() }
-
-// Использование
-val parser = ParserFactory.create("config.yaml")
-val result = parser.parse(fileContent)
 ```
 
----
+A registry is not inherently a GoF pattern, plugin system, or dependency-injection container. It is a particular way to locate a creator by a key. The map is copied during construction, so later mutation of the caller’s input map does not alter its entries. The example does not promise thread safety for arbitrary creator closures: a registered closure may capture mutable state. A production extension point should decide who can register providers, when configuration freezes, how duplicate keys are handled, and whether factories create a fresh object or return a shared one.
 
-## Factory Method vs Abstract Factory: сводка
+The JDK `ServiceLoader` is a platform mechanism for locating service providers. It can support provider-based extension, but discovery is only one part of a plugin boundary: the application still owns provider compatibility, configuration, trust, error reporting, and lifecycle. Do not call every registry or service locator “Abstract Factory”; classification follows the intent and product-family contract, not the data structure used to find a provider.
 
-```
-┌──────────────────────────────┬──────────────────────────────────────┐
-│       Factory Method         │         Abstract Factory             │
-├──────────────────────────────┼──────────────────────────────────────┤
-│ Один метод создания          │ Несколько методов создания           │
-│ Один тип продукта            │ Семейство связанных продуктов        │
-│ Наследование (override)      │ Композиция (передаём фабрику)        │
-│ Подкласс решает что создать  │ Фабрика создаёт согласованный набор  │
-├──────────────────────────────┼──────────────────────────────────────┤
-│ Kotlin: companion object,    │ Kotlin: interface с методами +       │
-│ top-level fun, sealed + when │ sealed class для семейств             │
-├──────────────────────────────┼──────────────────────────────────────┤
-│ Пример: User.fromEmail()     │ Пример: UIFactory (Button+TextField) │
-│ Пример: listOf(), mapOf()    │ Пример: тема приложения              │
-└──────────────────────────────┴──────────────────────────────────────┘
-```
+## Kotlin choices: use syntax to clarify the contract
 
----
+Kotlin gives several convenient ways to write factory functions. Choose the one that makes the operation easy to understand at the call site.
 
-## Проверь себя
+| Form | Useful when | A reason to avoid it |
+|---|---|---|
+| Constructor | The value can be created directly and inputs already express the invariant | Constructor arguments conceal a parsing or selection operation |
+| Top-level function | Construction is not naturally owned by one class | A very generic name makes domain meaning hard to find |
+| Companion function | The operation creates or parses the associated type | A class boundary adds no ownership or discoverability |
+| `operator fun invoke()` | Calling a configured callable object as a function is already clear | It makes different modes or failures look like ordinary construction |
+| Sealed input + `when` | The alternatives are finite and belong in one exhaustive decision | Every new option must intentionally touch this central branch |
+| Immutable registry | Keys or provider sets are configured at runtime | Registration, scope, unknown keys, or shared state are unclear |
+| DI provider/binding | Dependencies and lifetime belong to the application composition root | The container hides dependencies or creates no useful scope boundary |
 
-> [!question]- В чём разница между Factory Method и Abstract Factory?
-> **Factory Method** --- один метод, создающий один тип продукта. Подкласс или companion object решает, какой конкретный тип вернуть. Пример: `User.fromEmail()`. **Abstract Factory** --- интерфейс с несколькими методами, которые создают **семейство** связанных объектов. Пример: `UIFactory` создаёт согласованный набор Button + TextField + Dialog для одной темы. Abstract Factory гарантирует, что объекты из одного семейства не смешиваются с объектами из другого.
+A named operation such as `UserId.parse(raw)` tells the reader what happens. `UserId(raw)` says less, but may be appropriate if the constructor itself enforces the complete invariant. `Color(...)` through a companion `invoke` can look exactly like a constructor while hiding parsing, caching, or nullable failure. That is not forbidden Kotlin; it is a readability trade-off. Use the operator only when its call syntax makes the semantics clearer than a named function.
 
-> [!question]- Почему `companion object` с factory methods лучше конструктора?
-> (1) **Именованные** --- `User.fromEmail()` понятнее, чем `User(email)`. (2) **Могут возвращать подтипы** --- конструктор всегда возвращает свой тип. (3) **Могут кэшировать** --- вернуть существующий объект вместо нового. (4) **Могут возвращать null** --- `User.findById(id): User?` вместо исключения. (5) **Могут реализовывать интерфейсы** --- companion object реализует `UserFactory`.
+Sealed classes and interfaces can model a **closed** set of alternatives; `when` can then be exhaustive in the scope Kotlin documents for the sealed hierarchy. A factory that selects among those alternatives can keep a decision close to the type. This differs from a runtime registry, where providers may be configured independently. Pick the representation that matches whether the set should be closed at compile time or open to configuration.
 
-> [!question]- Какие Kotlin-специфичные способы реализации фабрик вы знаете?
-> (1) `companion object` с именованными фабричными методами. (2) `operator fun invoke()` для синтаксиса конструктора. (3) `sealed class` + `when` для типобезопасного выбора. (4) Extension functions (`"email".toUser()`). (5) Top-level functions (`listOf()`, `mapOf()`). (6) `inline fun <reified T>` для type-safe фабрик без передачи `Class<T>`.
+Reified type parameters and extension functions are Kotlin features, not factory patterns. They can be ingredients in a construction API, but the design still needs a contract. A type-safe function that uses `reified T` may simply be a convenience wrapper around a class token or serializer; it does not become safer for free. See the official Kotlin references below for the exact language mechanisms.
 
-> [!question]- Когда Factory --- антипаттерн?
-> (1) Factory для единственного типа --- `UserFactory.create(name) = User(name)` просто оборачивает конструктор. (2) Factory Factory --- фабрика создаёт фабрику без реальной необходимости. (3) Factory вместо named parameters --- в Kotlin `data class` с default values заменяет Builder/Factory для простых случаев. Признак: если убрать фабрику и код станет проще --- фабрика была лишней.
+## Choosing a form
 
-> [!question]- Как `reified` generics связаны с Factory pattern?
-> `inline fun <reified T>` сохраняет тип в runtime (обход type erasure JVM). Это позволяет создавать type-safe фабрики: `inline fun <reified T : ViewModel> viewModel(): T = ViewModelProvider(this)[T::class.java]`. Без reified пришлось бы передавать `Class<T>` параметром: `fun <T : ViewModel> viewModel(clazz: Class<T>): T`. Reified делает API чище и безопаснее.
+This is a reasoning aid, not a rigid precedence rule. For instance, a constructor can accept an interface implementation selected in a composition root, and a factory function can return an interface family. The useful question is whether a distinct creation decision exists and who should own it.
 
----
+| Situation | Likely starting point | Check before adding more structure |
+|---|---|---|
+| One value is created from already-valid arguments | Constructor | Does the constructor enforce the invariant? |
+| Input needs parsing, normalization, or a named mode | Factory function | What does invalid input return or throw? |
+| One reusable workflow varies by product through subclassing | Factory Method | Is inheritance a real extension point, or would injection be clearer? |
+| Several related products must be selected as one configuration | Abstract Factory | Do products actually vary together? How often does a new product kind appear? |
+| Runtime configuration selects one registered provider | Registry or provider map | Who owns registration, duplicate keys, provider lifecycle, and unknown keys? |
+| Framework/container assembles dependencies and scopes | DI module/provider | Can a reader still see the application's dependencies and lifetime? |
 
-## Ключевые карточки
+## What factories do not guarantee
 
-Что такое Factory Method и какую проблему он решает?
-?
-Factory Method отделяет создание объекта от его использования. Клиент работает с интерфейсом Product, а конкретный тип определяется в factory method. Решает: tight coupling к конкретным классам, нарушение OCP (новый тип = изменение клиентского кода), дублирование логики создания. В Kotlin: `companion object` с именованными методами.
+Factories can support separation of concerns or dependency inversion when clients depend on stable contracts. They do not automatically satisfy the Open/Closed Principle. A central `when` may still need editing for each new product. A registry can move the modification to configuration or provider registration, but the application still needs to compose and validate the new provider. Likewise, a Factory Method can isolate one variation while its creator remains tightly coupled elsewhere.
 
-Чем Abstract Factory отличается от Factory Method?
-?
-Factory Method --- один метод, один тип продукта, использует наследование. Abstract Factory --- интерфейс с несколькими методами, создаёт **семейство** связанных продуктов, использует композицию. Пример FM: `User.fromEmail()`. Пример AF: `UIFactory` создаёт согласованный набор Button + TextField + Dialog. AF гарантирует, что компоненты из разных семейств не смешиваются.
+A factory does not automatically make code testable. Testability improves when callers depend on an interface or a creation seam that tests can control. A factory that reaches into global state, reads environment variables invisibly, or creates network connections during construction may make behavior harder to isolate. A factory does not automatically make objects singletons, thread-safe, immutable, cheap, or cached. Those are separate lifecycle and product contracts.
 
-Как `operator fun invoke()` работает как фабрика?
-?
-`operator fun invoke()` в companion object позволяет вызывать класс как функцию: `Color(255, 0, 0)` на самом деле вызывает `Color.Companion.invoke(255, 0, 0)`. Выглядит как конструктор, но это фабричный метод --- может валидировать, кэшировать, возвращать подтип. Предостережение: может сбивать с толку, если поведение сильно отличается от конструктора.
+Do not assume a factory is always preferable because it can return a subtype, cache a value, or return `null`. Those are capabilities, not universal benefits. Caching adds eviction, ownership, and concurrency questions. A nullable result can collapse different errors into “not found.” A private constructor can prevent callers from bypassing validation, but can also make test fixtures or alternate implementations harder to provide. State the constraint and test the edge case that matters.
 
-Какие фабричные функции есть в Kotlin stdlib?
-?
-Top-level: `listOf()`, `mutableListOf()`, `mapOf()`, `setOf()`, `sequenceOf()`, `buildList {}`, `buildMap {}`. Builder-style: `sequence { yield() }`, `flow { emit() }`. Все скрывают конкретные реализации: `listOf(1)` возвращает `SingletonList`, `listOf(1,2,3)` --- `ArrayList`, `emptyList()` --- singleton `EmptyList`.
+## Common counterexamples
 
-Когда Factory оправдана, а когда нет?
-?
-Оправдана: тип определяется в runtime, создание сложное (валидация, зависимости), нужны именованные конструкторы, кэширование, тестирование. Не оправдана: один тип (Factory для `User(name)`), простой конструктор, named/default parameters достаточно. Антипаттерн: Factory ради Factory, Factory Factory, Factory вместо конструктора.
+**A one-line wrapper that adds no contract:** `class UserFactory { fun create(name: String) = User(name) }` merely renames the constructor if it does not validate, normalize, select, scope, or isolate anything.
 
-Что такое Registry-based Factory?
-?
-Расширяемая фабрика, где типы продуктов регистрируются в Map. Новый тип добавляется через `register("yaml") { YamlParser() }` --- без изменения кода фабрики (OCP). Фабрика по ключу находит creator и вызывает его. Примеры: парсеры файлов, обработчики событий, провайдеры платежей.
+If this class does not validate, normalize, select, scope, or isolate anything, `User(name, email)` is simpler. Do not add it solely to make the architecture diagram look uniform.
 
-Как `sealed class` помогает в Factory pattern?
-?
-`sealed class` ограничивает набор продуктов на уровне компилятора. `when` по sealed class --- exhaustive: если добавить новый подтип, код не скомпилируется, пока не обработают все ветки. Идеально для фабрик с фиксированным набором типов: `PaymentProcessor.fromConfig(config)` с `when(config)` по sealed PaymentConfig.
+**A factory that centralizes every branch forever:** a large `when` over string names may become a bottleneck rather than an extension point. Replace an untyped string with a closed type if the options are compile-time known; use an explicitly owned registry if providers really are configured at runtime. A registry does not make a closed set open-ended just because it uses a map.
 
-Почему Москала рекомендует factory functions вместо конструкторов?
-?
-"Effective Kotlin" Item 30: factory functions (1) именованные --- `fromEmail()` понятнее `User(email)`, (2) не обязаны создавать новый объект --- кэширование, (3) могут возвращать подтип, (4) могут возвращать null вместо исключения. Те же аргументы, что у Блоха в "Effective Java" Item 1, но усилены Kotlin-фичами: companion object реализует интерфейсы, extension functions, reified generics.
+**An Abstract Factory for unrelated products:** bundling a logger, a payment gateway, and a date formatter because all are created during startup does not establish a product family. Shared construction time is not shared variation. Group products only when one configuration or invariant should keep them compatible.
 
----
+**A factory that returns one concrete type but pretends to abstract it:** if clients immediately cast the result to `ConcreteEmailSender`, the interface may not represent the operations callers actually need. Either expose the true contract or make the concrete type explicit.
 
-## Куда дальше
+**A builder hidden behind a factory name:** when callers accumulate optional choices and validation occurs only at the end, [[builder-pattern]] may better name the staged construction problem. A factory may compose or invoke a builder internally; the pattern names need not be exclusive labels for an entire code path.
 
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Обзор | [[design-patterns-overview]] | Классификация паттернов, Kotlin-замены |
-| Creational | [[singleton-pattern]] | `object` и `companion object` --- мост между Singleton и Factory |
-| Creational | [[builder-pattern]] | Когда named params недостаточно: DSL-builders |
-| Фундамент | [[solid-principles]] | OCP и DIP --- принципы, которые Factory реализует |
-| Kotlin | [[kotlin-oop]] | `companion object`, `sealed class`, `operator fun` |
-| Реальность | [[android-dependency-injection]] | Hilt/Koin --- DI как современная альтернатива фабрикам |
-| Android | [[android-clean-architecture]] | Factory для создания объектов Domain layer |
+## Executable example and checks
 
----
+The companion source compiles four construction choices together: a named factory function, a GoF Factory Method workflow, an Abstract Factory family, and an immutable runtime registry. Its checks cover valid and invalid parsing, subclass selection, both family implementations, unknown provider names, and a counterexample that keeps a simple constructor direct. Run it from the vault’s local Kotlin setup; no Android, Retrofit, Room, Ktor server, database, network service, or benchmark is involved.
 
-## Источники
+## Review questions
 
-### Теоретические основы
-- **Gamma E. et al. (1994). Design Patterns. Addison-Wesley.** — оригинальные Factory Method и Abstract Factory: формальные участники, мотивация, связь с OCP и DIP
-- **Bloch J. (2018). Effective Java, Item 1.** — «Consider static factory methods instead of constructors»: преимущества перед конструкторами
+1. What concrete choice, invariant, or family-compatibility rule does this factory own?
+2. Is this a factory function, informal selector, GoF Factory Method, Abstract Factory, registry, or DI provider? What evidence in the code supports the label?
+3. Would a direct constructor or injected interface communicate the dependency more clearly?
+4. Is the alternative set closed at compile time or open to configuration? Who updates each option?
+5. What should callers observe for invalid input, unknown keys, provider failure, or missing dependencies?
+6. Which products must vary together? What prevents accidentally mixing two incompatible families?
+7. Who owns the returned object’s lifecycle, configuration, cache, and mutable state?
+8. What is the smallest counterexample that would show the abstraction is unnecessary or incomplete?
 
-### Практические руководства
-- Gamma E., Helm R., Johnson R., Vlissides J. (1994). *Design Patterns: Elements of Reusable Object-Oriented Software* --- оригинальные описания Factory Method и Abstract Factory
-- Bloch J. (2018). *Effective Java*, 3rd ed. --- Item 1: Consider static factory methods instead of constructors
-- Moskala M. (2021). *Effective Kotlin* --- Item 30: Consider factory functions instead of constructors; Item 32: Consider factory functions for complex object creation
-- [Kotlin Docs: Object Declarations](https://kotlinlang.org/docs/object-declarations.html) --- companion object и именованные factory methods
-- [Effective Kotlin: Factory Functions](https://kt.academy/article/ek-factory-functions) --- детальный разбор с примерами
-- [Refactoring Guru: Factory Comparison](https://refactoring.guru/design-patterns/factory-comparison) --- визуальное сравнение Factory Method, Abstract Factory и Simple Factory
-- [Baeldung: Abstract Factory Pattern in Kotlin](https://www.baeldung.com/kotlin/abstract-factory-pattern) --- реализация с Kotlin-примерами
-- [Kotlin Static Factory Methods](https://asvid.github.io/kotlin-static-factory-methods) --- companion object, invoke, extension functions
+## Key ideas
 
----
+- “Factory” covers several construction techniques; name the actual form and intent.
+- A Kotlin top-level or companion function can be a useful factory without being GoF Factory Method.
+- GoF Factory Method is an overridable creator hook used by a creator workflow. Abstract Factory provides multiple creation operations for one coherent product family.
+- A registry handles key-based provider lookup; it does not by itself guarantee compatibility, safe plugins, lifecycle, or openness.
+- Factories do not guarantee OCP, testability, caching, immutability, thread safety, lower coupling, or better performance.
+- Prefer the direct form when it already states the invariant and no meaningful creation decision is hidden.
 
-*Проверено: 2026-02-19*
+## Framework-specific continuations
+
+The Kotlin examples above isolate language and pattern contracts. For application composition and lifecycle in an Android project, continue with [[android-dependency-injection]]. For how object creation sits inside broader platform boundaries, see [[android-clean-architecture]] and the Kotlin object model in [[kotlin-oop]]. Those notes cover platform choices that this dependency-free example intentionally does not simulate.
+
+## References and further reading
+
+### Primary language and platform references
+
+- Kotlin documentation: [classes and constructors](https://kotlinlang.org/docs/classes.html), [object declarations and companion objects](https://kotlinlang.org/docs/object-declarations.html), [functions](https://kotlinlang.org/docs/functions.html), [sealed classes and interfaces](https://kotlinlang.org/docs/sealed-classes.html), [operator overloading](https://kotlinlang.org/docs/operator-overloading.html), and [collections](https://kotlinlang.org/docs/collections-overview.html). These pages support scoped language behavior, not claims that a particular pattern is best.
+- Java SE 26: [`ServiceLoader`](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/ServiceLoader.html), for the JDK provider-discovery API. Discovery does not decide application trust or lifecycle.
+
+### Classic catalog and related reading
+
+- Gamma, Helm, Johnson, and Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), for the original GoF catalog and pattern descriptions. The full text was not retrieved for this review; no passage is quoted.
+- Bloch, *Effective Java*, 3rd ed. (2018), Item 1, and Moskala, *Effective Kotlin* (2021), Item 30, are further reading about named factory functions; their text was not retrieved and no recommendation is attributed to them here.
+- [[design-patterns-overview]] compares pattern intents and links to the detailed notes in this package.
+
+*Technical and editorial review: 2026-11-06.*

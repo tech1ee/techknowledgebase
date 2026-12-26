@@ -1,7 +1,8 @@
 ---
-title: "Обзор соревновательного программирования"
+title: "Competitive Programming: Contracts, Algorithms and Contest Practice"
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-11-01
+sources_checked: 2026-11-01
 type: overview
 status: published
 tags:
@@ -13,603 +14,320 @@ related:
   - "[[contest-strategy]]"
   - "[[implementation-tips]]"
   - "[[problem-classification]]"
-reading_time: 16
+prerequisites:
+  - "[[big-o-complexity]]"
+  - "[[problem-solving-framework]]"
+reading_time: 30
 difficulty: 3
 ---
 
-# Competitive Programming Overview
+# Competitive Programming: Contracts, Algorithms and Contest Practice
 
-## TL;DR
+Competitive programming turns a formally specified problem into a program that is evaluated under a contest's resource limits and scoring rules. Solving it requires both an algorithmic argument and an implementation that respects the input, numeric and output contracts. A fast program for a slightly different problem is still a wrong answer.
 
-Competitive Programming — соревновательное решение алгоритмических задач на время. Платформы: **Codeforces**, **AtCoder**, **LeetCode**. Ключевые навыки: pattern recognition, fast implementation, debugging under pressure. Рейтинги: Codeforces (800-3500+), AtCoder (colors). Подготовка: 200+ задач для уверенного уровня.
+Start here when you can trace loops, use arrays and maps, and explain a basic time/space bound. The chapter develops a complete Kotlin batch program, then connects prefix sums, coordinate compression and binary search to their underlying assumptions. For deeper selection arguments, use [[problem-classification]]; for the mechanics of reliable code and decisions during a round, continue to [[implementation-tips]] and [[contest-strategy]].
 
----
+A contest can exercise decomposition, proofs, implementation and debugging under a deadline. Those skills are useful in other settings, but contests do not automatically assess API design, durable state, deployment, teamwork or long-term maintenance. Treat a rating or accepted submission as evidence about the assessment that produced it, rather than a complete measure of engineering competence.
 
-## Теоретические основы
+## Understand the event and its judge
 
-> **Competitive Programming (CP)** — дисциплина решения алгоритмических задач в условиях ограниченного времени и автоматической проверки. Участники получают набор задач с формальными спецификациями (input/output format, constraints) и должны написать программу, проходящую все тесты за заданный time limit.
+A batch judge supplies an input and evaluates the program's output, termination and resource use. Some tasks accept only an exact answer, others use a checker that accepts several valid outputs, and some score partial solutions or optimization quality. Interactive tasks exchange messages during execution and require a different protocol from a program that buffers all answers until the end.
 
-### Ландшафт соревнований
+| Event or platform | Useful distinction | What to verify for the particular event |
+|---|---|---|
+| IOI | Individual olympiad tasks with formal competition and eligibility rules | The applicable regulations, task scoring and language environment |
+| ICPC | Team-oriented algorithm contests with regional and finals rules | Team eligibility, equipment, scoring, allowed material and local format |
+| Codeforces | Rounds, practice problems and platform-specific ratings | The announcement's division, rated eligibility, duration and scoring |
+| AtCoder | Algorithm contests and heuristic contests with different objectives | The contest category, participation division, scoring and AI rules |
+| LeetCode | Practice and contest routes often used alongside interview preparation | The actual statement, supported language and current contest format |
+| CSES | A broad problem catalogue suited to systematic algorithm practice | Topic prerequisites and the actual input/output contract of each task |
 
-| Соревнование | Формат | Уровень | Особенности |
-|-------------|--------|---------|-------------|
-| **IOI** (International Olympiad in Informatics) | Индивидуальный, 2 дня по 5 часов | Школьники | Partial scoring, интерактивные задачи |
-| **ICPC** (International Collegiate Programming Contest) | Команда из 3, 5 часов, 1 компьютер | Студенты | Teamwork, стратегия распределения задач |
-| **Codeforces** rounds | Индивидуальный, 2-2.5 часа | Все уровни | ELO-рейтинг, Div.1-4, регулярные контесты |
-| **AtCoder** | Индивидуальный, 100-120 мин | Все уровни | ABC/ARC/AGC, цветовой рейтинг |
-| **Google Code Jam / Kick Start** | Индивидуальный, 2.5-3 часа | Все уровни | Крупные раунды, призы |
+The [IOI regulations index](https://ioinformatics.org/page/regulations/9) currently links a 2024 regulations document. Its competition clauses specify two competition days and independent work; an edition's approved contest rules supply further operational details. An old generic table should not silently become the current rulebook for every host or regional event.
 
-### Таксономия навыков
+Google Code Jam and Kick Start belong in the historical landscape. [Google's own farewell announcement](https://developers.googleblog.com/celebrate-googles-coding-competitions-with-a-final-round-of-programming-fun/) describes the April 2023 final event and preservation of problem material in an archive. Archived tasks remain useful study material; they are not evidence of an active annual contest series.
 
-| Категория | Навыки | Уровень |
-|-----------|--------|---------|
-| Алгоритмическая база | Сортировка, поиск, графы, DP, деревья | Beginner-Intermediate |
-| Продвинутые структуры | Segment Tree, Fenwick, Sparse Table, Treap | Intermediate-Advanced |
-| Математика | Теория чисел, комбинаторика, теория игр | Intermediate-Advanced |
-| Метанавыки | Pattern recognition, time management, debugging | Все уровни |
+### Ratings describe a particular competitive system
 
-### Рейтинговые системы
+A user's rating, a task's estimated difficulty, a contest's eligibility range and a platform color are different quantities, so “800–3500+” should not be treated as a universal participant domain or used to map problem letters to fixed difficulty bands across every division. A problem labelled A in one event can require different knowledge from A in another, and a late problem is not necessarily a research problem without a known solution.
 
-| Платформа | Диапазон | Ключевые отсечки |
-|-----------|----------|-------------------|
-| Codeforces | 800-3500+ | 1200 Pupil, 1400 Specialist, 1600 Expert, 1900 CM, 2100 Master |
-| AtCoder | 0-4000+ | 400 Brown, 800 Green, 1200 Cyan, 1600 Blue, 2000 Yellow |
-| LeetCode | Contest rating | Не имеет общепринятых отсечек |
+For a concrete example, [AtCoder's official rating guide](https://info.atcoder.jp/overview/contest/rating) publishes this chart, dated January 22, 2026. It discusses algorithm and heuristic categories separately. The table identifies rated color bands, not a conversion to job seniority or a promise of reaching a band after a particular number of months.
 
-> **Рейтинг Codeforces** использует ELO-подобную систему: после каждого контеста рейтинг пересчитывается на основе ожидаемого vs фактического места. Волатильность выше для новых аккаунтов.
+| Rated band | Color |
+|---|---|
+| 1–399 | Gray |
+| 400–799 | Brown |
+| 800–1199 | Green |
+| 1200–1599 | Cyan |
+| 1600–1999 | Blue |
+| 2000–2399 | Yellow |
+| 2400–2799 | Orange |
+| 2800 and above | Red |
 
-**Связанные темы:** [[contest-strategy]] (стратегия контеста), [[problem-classification]] (классификация задач), [[implementation-tips]] (советы по реализации), [[patterns-overview]] (алгоритмические паттерны)
+Use the relevant platform's rules to understand rated participation and update calculations; the colors alone do not describe the formula. Cross-platform numeric comparisons also omit differences in participant populations and contest objectives. For training, a more actionable observation is that you can now explain and independently implement a previously unfamiliar invariant.
 
----
+## AI assistance is part of the contest contract
 
-## Интуиция
+Rules checked on November 1, 2026 differ even within AtCoder. Its current published documents have named versions and later amendments, so read the full applicable page rather than carrying an old editor setting from one event into another.
 
-### Аналогия 1: CP как спортивные шахматы
+| Scope | Current published distinction |
+|---|---|
+| ABC, ARC and AGC | [Version 20261014](https://info.atcoder.jp/entry/llm-rules-en) generally prohibits generative-AI use during the contest, including AI code completion, with a tightly specified statement-translation exception. Reusing AI-generated code has pre-contest publication and source-citation conditions. |
+| Short AHC | The [short-AHC rules](https://info.atcoder.jp/entry/short-ahc-llm-rules-en) generally prohibit contest-related conversational AI while allowing specified exceptions and explicitly approved completion features. The document includes an October 30 amendment about conversion of sample programs. |
+| Long AHC, Human Only | The [long-AHC rules](https://info.atcoder.jp/entry/long-ahc-llm-rules-en) describe a separate restricted division and its listed exceptions; these are not a blanket permission for an autonomous coding loop. |
+| Long AHC, With AI | The same rules permit broad AI use but restrict nonpublic models or harnesses developed with anyone else's involvement. Solely self-developed tools and publicly available offerings, including paid ones, are distinguished from private organizational or privately supplied collaborative tools. |
 
-```
-ШАХМАТЫ С ЧАСАМИ = COMPETITIVE PROGRAMMING:
+The [long-AHC announcement](https://atcoder.jp/posts/long-ahc-divisions-2026_en) describes choosing a division before the first submission and a one-way change from Human Only to With AI before an event-specific deadline. It also separates standings and explains that a disclosure requirement applies to earning specified GP30 points in the With AI division. Check that event's full rules before participation; an AI-enabled product being available on your machine does not determine whether its use is permitted.
 
-Обычные шахматы:           Блиц (3 мин на партию):
-• Думай сколько хочешь     • Каждая секунда на счету
-• Идеальный ход важнее     • Хороший ход СЕЙЧАС > идеальный ПОТОМ
-• Нет давления             • Стресс, адреналин
+During unrestricted personal study, an assistant can suggest a counterexample, explain a proof or generate a small oracle. Keep track of that help when evaluating your own independence. In an explicitly AI-enabled experiment, retain the prompt, model/tool identity, changes to the program, evaluation cases and resource budget so that a good score can be investigated. These records support reproducibility; they do not replace correctness checks or establish that the same workflow is allowed in another contest.
 
-CP = алгоритмы под давлением времени.
-Знать алгоритм недостаточно — нужно применить его БЫСТРО.
-```
+## Let constraints eliminate methods, then prove what remains
 
-### Аналогия 2: Рейтинг как ELO в шахматах
+Input bounds help reject implausible work, but they rarely select a unique algorithm. At n = 20, an enumeration of 2ⁿ subsets has a different cost from a DP that also examines n transitions per subset. A numeric coordinate as large as 10⁹ does not imply there are 10⁹ input items or that every valid solution must be logarithmic.
 
-```
-РЕЙТИНГОВАЯ СИСТЕМА:
+| Input situation | Methods worth investigating | Assumption still needing justification |
+|---|---|---|
+| A small collection with subset choices | Enumeration or bitmask DP | The state captures the relevant decisions and transitions are affordable |
+| Many items requiring order comparisons | Sorting, search structures or offline processing | Reordering is legal, or original identity is preserved |
+| Repeated static range sums | Prefix sums | Queries refer to the unchanged snapshot represented by the prefix array |
+| Large sparse numeric coordinates | Coordinate compression | Only ordering/equality is needed, or original distances remain available |
+| A threshold with a monotone feasibility test | Binary search on the answer | Bounds are established and feasibility is actually monotone |
 
-Выигрываешь у сильного → много очков
-Проигрываешь слабому → теряешь много
+For n = 100,000, a full n-by-n loop body runs 10,000,000,000 times; enumerating unordered distinct pairs runs 4,999,950,000 times instead. These are counts for specific loop shapes, not measurements in seconds. Operation cost, numeric width, allocation, memory locality, input volume, compiler and judge hardware affect runtime. A universal “operations per second” table for C++ or Python hides those differences.
 
-Codeforces рейтинг работает так же:
-• Решил больше ожидаемого → рейтинг растёт
-• Решил меньше → падает
-• Стабильные результаты → медленный рост
+Establish correctness and a credible resource bound before relying on a submission. A simple quadratic algorithm can be the best complete solution when its actual bounds fit; it cannot earn a full accepted result merely because it works on samples while violating the task's scale. In a partial-scoring event, a smaller valid subtask solution may be an intentional strategy. Read the scoring rules before deciding what “working first” means.
 
-Ключ: КОНСИСТЕНТНОСТЬ важнее случайных побед.
-```
+## A complete batch program: static range sums
 
----
+Consider this deliberately specified teaching task. Input begins with a test-count t from 0 to 1,000. Each case supplies n, q, then n signed Kotlin `Int` values, followed by q pairs of indices l, r describing half-open ranges `[l, r)`. Require `0 <= l <= r <= n`, allow empty arrays/ranges, and limit the sum of all n + q across cases to 200,000. Output one exact sum per query.
 
-## Частые ошибки
-
-### Ошибка 1: Решать слишком сложные задачи
-
-**СИМПТОМ:** Час сидишь над D, когда не решены A и B
-
-```
-НЕПРАВИЛЬНО:
-"Хочу вырасти → буду решать сложные задачи"
-Результат: фрустрация, 0 прогресса
-
-ПРАВИЛЬНО:
-Решай задачи на своём уровне (+100-200 рейтинга)
-• Рейтинг 1200 → задачи 1200-1400
-• Понял 5 задач уровня → переходи выше
-```
-
-**РЕШЕНИЕ:** Правило 50/50 — 50% задач должны решаться за 30 мин.
-
-### Ошибка 2: Не анализировать свои ошибки
-
-**СИМПТОМ:** Повторяешь одни и те же баги contest за contest
-
-```
-НЕПРАВИЛЬНО: Решил/не решил → идём дальше
-ПРАВИЛЬНО: После контеста — upsolving + разбор
-
-Что анализировать:
-□ Почему получил WA? (баг, edge case, неверный алгоритм?)
-□ Почему не решил? (не знал алгоритм? не хватило времени?)
-□ Как решили другие? (читай разборы!)
-```
-
-**РЕШЕНИЕ:** Веди лог ошибок. После 10 контестов увидишь паттерны.
-
-### Ошибка 3: Игнорировать время на отладку
-
-**СИМПТОМ:** TLE/WA в последние 5 минут, не успел исправить
-
-```
-ТАЙМИНГ КОНТЕСТА (2 часа, 5 задач):
-• A: 5-10 мин
-• B: 10-15 мин
-• C: 20-30 мин
-• D: 30-40 мин
-• Буфер на отладку: 15-20 мин (!!)
-
-Без буфера → один баг = провал контеста.
-```
-
-**РЕШЕНИЕ:** Всегда оставляй 15+ минут на исправления.
-
----
-
-## Ментальные модели
-
-### Модель 1: "Constraint → Algorithm"
-
-```
-Смотри на N в условии:
-
-N ≤ 20     → Перебор (2^N), bitmask DP
-N ≤ 1000   → O(N²) — простой DP, nested loops
-N ≤ 10^5  → O(N log N) — сортировка, бинпоиск, segment tree
-N ≤ 10^6  → O(N) — линейные алгоритмы
-N ≤ 10^9  → O(log N) или O(1) — математика
-
-Ограничения ПОДСКАЗЫВАЮТ алгоритм!
-```
-
-### Модель 2: "Сначала AC, потом оптимизация"
-
-```
-ПРИОРИТЕТЫ НА КОНТЕСТЕ:
-
-1. Working solution (даже неоптимальная)
-2. Все тесты проходят
-3. Оптимизация (если нужно)
-
-Рабочий O(N²) лучше, чем незаконченный O(N log N).
-Сначала РАБОТАЕТ, потом БЫСТРО.
-```
-
----
-
-## Зачем это нужно?
-
-**Преимущества:**
-
-| Аспект | Польза |
-|--------|--------|
-| Алгоритмы | Глубокое понимание DS и алгоритмов |
-| Скорость | Быстрое написание correct кода |
-| Debugging | Находить баги под давлением |
-| Interview | Техническая подготовка |
-| Problem solving | Системный подход к задачам |
-
----
-
-## Платформы
-
-### Codeforces
-
-```
-Тип: Регулярные contests (Div1, Div2, Div3, Div4)
-Рейтинг: 800-3500+
-Частота: 2-3 раза в неделю
-Язык задач: Английский/Русский
-
-Цвета рейтинга:
-Gray      < 1200   Newbie
-Green     1200-1399 Pupil
-Cyan      1400-1599 Specialist
-Blue      1600-1899 Expert
-Violet    1900-2099 Candidate Master
-Orange    2100-2399 Master
-Red       2400+     Grandmaster/LGM
-```
-
-### AtCoder
-
-```
-Тип: ABC (Beginner), ARC (Regular), AGC (Grand)
-Рейтинг: 0-4000+
-Частота: 1-2 раза в неделю
-Особенность: Очень качественные задачи
-
-Цвета:
-Gray      < 400
-Brown     400-799
-Green     800-1199
-Cyan      1200-1599
-Blue      1600-1999
-Yellow    2000-2399
-Orange    2400-2799
-Red       2800+
-```
-
-### LeetCode
-
-```
-Тип: Weekly/Biweekly contests
-Фокус: Interview preparation
-Рейтинг: ~1500-3000+
-Особенность: Похоже на реальные интервью
-```
-
----
-
-## Структура решения
-
-### Template
+Tokens may be separated by spaces, tabs, form feeds or line breaks; line layout has no semantic meaning. This matters because destructuring a single `readLine().split(" ")` assumes both a particular line arrangement and particular spacing. The following reader keeps taking tokens across empty lines and explicitly rejects a missing required integer. Its complete imports and program are in [ContestFoundations.kt](../examples/ContestFoundations.kt).
 
 ```kotlin
-import java.io.*
-import java.util.*
-
-fun main() {
-    val br = BufferedReader(InputStreamReader(System.`in`))
-    val bw = BufferedWriter(OutputStreamWriter(System.`out`))
-
-    val t = br.readLine().toInt()
-    repeat(t) {
-        val (n, m) = br.readLine().split(" ").map { it.toInt() }
-        // solve
-        bw.write("$answer\n")
+class Tokens(private val reader: BufferedReader) {
+    private var line = StringTokenizer("")
+    fun nextOrNull(): String? {
+        while (!line.hasMoreTokens()) {
+            val nextLine = reader.readLine() ?: return null
+            line = StringTokenizer(nextLine)
+        }
+        return line.nextToken()
     }
-
-    bw.flush()
+    fun int(): Int = (nextOrNull() ?: error("Missing integer")).toInt()
 }
 ```
 
-### Fast I/O (критично для больших данных)
+The implementation uses Java's `BufferedReader` and `StringTokenizer`; `toInt()` rejects an invalid or out-of-range token. This is a reader for the stated text format, not a general Unicode-whitespace parser. A task with one case, a different header or a function-call interface requires a different outer contract; there is no universal contest template that can invent t, n, m and an undefined answer.
+
+### Prefix sums make cancellation explicit
+
+Define `prefix[j]` as the sum of the first j values. Then the sum of `[l, r)` is `prefix[r] − prefix[l]`: both prefixes contain the same first l elements, which cancel. There is no extra `+1` at the query boundary because the right endpoint is excluded.
+
+```mermaid
+flowchart LR
+  A["Values: 5, -2, 7"] --> B["Prefix: 0, 5, 3, 10"]
+  B --> C["Range [1,3): prefix[3] minus prefix[1]"]
+  C --> D["10 minus 5 = 5"]
+```
 
 ```kotlin
-// BufferedReader в 10-100x быстрее Scanner!
-// Scanner использует регулярные выражения — это медленно.
-// BufferedReader просто читает текст построчно.
-val br = BufferedReader(InputStreamReader(System.`in`))
+fun prefixSums(values: IntArray): LongArray {
+    require(values.size < Int.MAX_VALUE)
+    val prefix = LongArray(values.size + 1)
+    for (i in values.indices) prefix[i + 1] = prefix[i] + values[i].toLong()
+    return prefix
+}
 
-// StringTokenizer разбивает строку на токены по пробелам
-// Быстрее чем split(" ") — не создаёт массив строк
-val st = StringTokenizer(br.readLine())
-val n = st.nextToken().toInt()
-
-// BufferedWriter накапливает вывод в буфере
-// println() делает системный вызов на КАЖДУЮ строку — очень медленно!
-// BufferedWriter делает один системный вызов при flush()
-val bw = BufferedWriter(OutputStreamWriter(System.`out`))
-bw.write("$result\n")
-bw.flush()
+fun rangeSum(prefix: LongArray, left: Int, right: Int): Long {
+    require(prefix.isNotEmpty() && left >= 0 && left <= right && right < prefix.size)
+    return prefix[right] - prefix[left]
+}
 ```
 
----
+The range helper expects an unchanged prefix array produced from the values, not an arbitrary caller-mutated `LongArray`. Bounds are checked; the arithmetic relies on that provenance. Building costs O(n) time and O(n) space, followed by O(1) work per query under a fixed-width arithmetic model. Modifying the original values later does not update this independent prefix snapshot.
 
-## Типичные категории задач
+An `IntArray` for accumulated sums is insufficient for the full input domain: `[Int.MAX_VALUE, 1]` sums to 2,147,483,648. The old prefix fragment actually wrapped that result to −2,147,483,648 on the JVM. With `Int` inputs and an `Int`-sized collection, exact contiguous sums fit in `Long`; this implementation also excludes the impossible `size + 1` index representation at `Int.MAX_VALUE`. Allocation still depends on available memory, which a type bound alone cannot guarantee.
 
-### По сложности (Codeforces)
+Difference arrays reverse this direction of work. For an initially zero length-four array, adding two over `[1,3)` can be represented by boundary changes `[0,2,0,-2,0]`; a prefix scan reconstructs `[0,2,2,0]`. That is useful for accumulated offline range updates. When updates and queries alternate, however, neither a static prefix snapshot nor one final reconstruction answers the changing workload directly. Follow [[fenwick-tree]] for cumulative-frequency operations and [[segment-tree]] for a more general associative aggregate, since the choice depends on the operations that must remain efficient.
 
-```
-A (800-1000): Implementation, math basics
-B (1000-1300): Simple algorithms, greedy
-C (1300-1600): Standard algorithms, DP basics
-D (1600-2000): Advanced DP, graphs, data structures
-E (2000-2400): Complex combinations of techniques
-F+ (2400+): Research-level problems
-```
-
-### По темам
-
-| Тема | Частота | Примеры |
-|------|---------|---------|
-| Implementation | Очень высокая | Simulation, parsing |
-| Math | Высокая | Number theory, combinatorics |
-| Greedy | Высокая | Scheduling, intervals |
-| DP | Высокая | Knapsack, LIS, tree DP |
-| Graphs | Средняя | BFS, DFS, shortest paths |
-| Data Structures | Средняя | Segment tree, DSU |
-| Strings | Средняя | Hashing, KMP |
-| Binary Search | Средняя | Search answer |
-| Geometry | Низкая | Convex hull, intersections |
-
----
-
-## Стратегия на контесте
-
-### Распределение времени (2h contest, 6 problems)
-
-```
-0-5 min:   Читаем ВСЕ задачи быстро
-5-20 min:  Решаем A
-20-40 min: Решаем B
-40-70 min: Решаем C
-70-100 min: Решаем D (или E если D сложная)
-100-120 min: Debug / попытки на оставшиеся
-```
-
-### Приоритеты
-
-```
-1. Читай внимательно (многие WA из-за непонимания)
-2. Начни с примеров (проверь понимание)
-3. Думай о edge cases ДО кодирования
-4. Не застревай (15 min на задачу max, потом switch)
-5. Проверяй код перед submit
-```
-
----
-
-## Типичные ошибки
-
-### Runtime Error
+### Parsing, validation and output belong to the solution
 
 ```kotlin
-// ❌ Array index out of bounds
-arr[n]  // когда arr.size = n
-
-// ❌ Division by zero
-val x = a / b  // когда b = 0
-
-// ❌ Stack overflow
-fun f(n: Int): Int = if (n == 0) 1 else f(n-1)  // n > 10^5
-```
-
-### Wrong Answer
-
-```kotlin
-// ❌ Integer overflow
-val sum = a * b  // Int overflow если a, b большие
-
-// ❌ Off-by-one
-for (i in 0 until n-1)  // пропустили последний элемент
-
-// ❌ Неправильный формат вывода
-print(answer)  // Нужен println или \n
-```
-
-### Time Limit Exceeded
-
-```kotlin
-// ❌ Неэффективный алгоритм
-for (i in 0 until n)
-    for (j in 0 until n)
-        // O(n²) когда n = 10^5
-
-// ❌ Медленный I/O
-println(x)  // Используй BufferedWriter
-```
-
----
-
-## Путь развития
-
-### Beginner (0-3 месяца)
-
-```
-Цель: Рейтинг 1200+ (Codeforces Pupil)
-
-Фокус:
-- Базовые структуры данных (array, set, map)
-- Базовые алгоритмы (sorting, binary search)
-- Простые реализации
-- 50+ задач уровня A-B
-
-Ресурсы:
-- USACO Guide (Bronze)
-- Codeforces Div3/Div4
-```
-
-### Intermediate (3-12 месяцев)
-
-```
-Цель: Рейтинг 1600+ (Codeforces Expert)
-
-Фокус:
-- DP (классические паттерны)
-- Графы (BFS, DFS, shortest paths)
-- Продвинутые DS (segment tree, DSU)
-- Greedy с доказательствами
-- 200+ задач уровня B-D
-
-Ресурсы:
-- CSES Problem Set
-- AtCoder ABC
-- CP-Algorithms
-```
-
-### Advanced (1-2 года)
-
-```
-Цель: Рейтинг 2000+ (Candidate Master)
-
-Фокус:
-- Сложный DP (bitmask, digit, tree)
-- Flows, matching
-- String algorithms
-- Math (number theory, combinatorics)
-- 500+ задач
-
-Ресурсы:
-- Codeforces Div1
-- AtCoder ARC/AGC
-- Competitive Programming 3/4
-```
-
----
-
-## Полезные техники
-
-### Binary Search on Answer
-
-```kotlin
-/**
- * Binary Search on Answer — когда ответ монотонный
- *
- * Идея: если ответ X возможен, то все ответы > X тоже возможны
- * (или наоборот: если X возможен, то все < X тоже)
- *
- * Примеры:
- * - "Минимальная максимальная нагрузка" — если можем с X, можем с X+1
- * - "Максимальный минимальный gap" — если можем с X, можем с X-1
- */
-fun solve(arr: IntArray, target: Int): Int {
-    var lo = 0
-    var hi = 1_000_000_000
-
-    while (lo < hi) {
-        val mid = lo + (hi - lo) / 2
-        if (check(arr, mid, target)) {
-            hi = mid
-        } else {
-            lo = mid + 1
+fun solveRanges(input: Reader, output: Writer) {
+    val tokens = Tokens(input.buffered())
+    val out = output.buffered()
+    val tests = tokens.int()
+    require(tests in 0..1_000)
+    var totalWork = 0L
+    repeat(tests) {
+        val n = tokens.int()
+        val q = tokens.int()
+        require(n in 0..200_000 && q in 0..200_000)
+        totalWork += n.toLong() + q
+        require(totalWork <= 200_000)
+        val prefix = prefixSums(IntArray(n) { tokens.int() })
+        repeat(q) {
+            val left = tokens.int()
+            val right = tokens.int()
+            out.write(rangeSum(prefix, left, right).toString())
+            out.newLine()
         }
     }
+    require(tokens.nextOrNull() == null) { "Unexpected trailing token" }
+    out.flush()
+}
 
-    return lo
+fun main() = solveRanges(System.`in`.reader(), System.out.writer())
+```
+
+Here is a valid input with two cases:
+
+```text
+2
+3 2
+1 2 3
+0 3
+1 2
+2 1
+2147483647 1
+0 2
+```
+
+The output is `6`, `2` and `2147483648`, each on its own line. The second answer sums just the value at index one, and the final answer demonstrates why accumulated storage is wider than the input values. The program validates the shared work bound and rejects trailing tokens. This does not make invalid-input handling atomic: a writer may already have received earlier answers before a later malformed case is discovered.
+
+For all cases together, numeric work is O(t + Σn + Σq), in addition to reading input text and formatting output. The current case uses O(n) numeric workspace and bounded I/O buffers. `readLine()` still materializes a line, so a very long line contributes its own storage; this implementation is not a claim of constant input-memory use for arbitrary formatting. The work bound controls the number of numeric tokens, not arbitrarily repeated whitespace, so text-processing cost depends on the actual input length.
+
+[Java's Scanner API](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/Scanner.html) describes regular-expression-based token parsing, while the [BufferedWriter API](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/io/BufferedWriter.html) explains buffered character output. Their mechanisms do not establish a universal tenfold or hundredfold runtime difference. Likewise, [PrintStream's buffering/flushing contract](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/io/PrintStream.html) does not imply one operating-system call for every `println`, or exactly one call for a final `flush`. Interactive protocols may require flushing a message before waiting for the next input.
+
+## Coordinate compression preserves order, not geometry
+
+Suppose values are `[1_000_000_000, 1, 500_000_000, 1]`. Sort the distinct values into a dictionary `[1, 500_000_000, 1_000_000_000]`, then replace each input value with its position in that dictionary. The resulting ranks are `[2,0,1,0]`; repeated values share a rank, while repeated input positions remain present.
+
+```mermaid
+flowchart LR
+  A["Original coordinates: 100, 10000, 100"] --> B["Sorted distinct dictionary: 100, 10000"]
+  B --> C["Ranks: 0, 1, 0"]
+  C --> D["Order and equality retained; 9900-unit distance becomes 1 rank step"]
+```
+
+```kotlin
+data class Compression(val ranks: IntArray, val coordinates: IntArray)
+
+fun compress(values: IntArray): Compression {
+    val coordinates = values.distinct().sorted().toIntArray()
+    val rank = HashMap<Int, Int>()
+    coordinates.forEachIndexed { index, value -> rank[value] = index }
+    return Compression(IntArray(values.size) { rank.getValue(values[it]) }, coordinates)
 }
 ```
 
-### Coordinate Compression
+The returned dictionary makes reconstruction explicit: `coordinates[ranks[i]]` equals the value originally at i. The output arrays belong to the caller and remain mutable, while sorting and assigning ranks leave the original input array unchanged.
+
+Compression lets a Fenwick or segment tree index a compact ordered domain. It does not preserve differences, sums of coordinates, areas or physical lengths. If a geometry algorithm needs the interval length between neighboring values, use the original dictionary to recover it. For n input items and u distinct values, this hash-based construction has expected O(n + u log u) time and O(n + u) storage including the rank output; those expectations include the hash-table assumption.
+
+## Binary search needs a monotone decision problem
+
+A search over possible answers works when a decision predicate changes in one direction. For a capacity problem, increasing a feasible capacity preserves an existing valid assignment, giving a false-prefix/true-suffix structure. “The answer is monotone” is shorthand that conceals the actual object to prove: a predicate over a specified ordered domain.
+
+This helper searches an inclusive nonnegative `Long` interval. It first checks the upper bound, returning `null` if no feasible value exists under the predicate's monotonicity contract. The caller supplies a stable predicate; the function does not inspect or prove that predicate's behavior.
 
 ```kotlin
-/**
- * Сжатие координат — когда значения большие, но их МАЛО
- *
- * Пример: массив [1000000000, 1, 500000000]
- * После сжатия: [2, 0, 1] (индексы в отсортированном порядке)
- *
- * Зачем? Теперь можно использовать значения как индексы массива!
- * Это открывает возможность использовать Segment Tree, BIT и т.д.
- */
-fun compress(arr: IntArray): IntArray {
-    val sorted = arr.toSortedSet().toList()
-    val map = sorted.withIndex().associate { it.value to it.index }
-    return arr.map { map[it]!! }.toIntArray()
+fun firstFeasible(low: Long, high: Long, feasible: (Long) -> Boolean): Long? {
+    require(0 <= low && low <= high)
+    if (!feasible(high)) return null
+    var left = low
+    var right = high
+    while (left < right) {
+        val middle = left + (right - left) / 2
+        if (feasible(middle)) right = middle else left = middle + 1
+    }
+    return left
 }
 ```
 
-### Prefix Sum / Difference Array
+At each iteration, the first possible feasible value remains in `[left,right]` and `right` is feasible. A successful middle value permits discarding everything above it for a first-feasible search; a failed middle value permits discarding it and everything below it. The endpoints move even when only two candidates remain, so the interval shrinks to one answer.
+
+The midpoint arithmetic is safe for this nonnegative domain, including an upper endpoint of `Long.MAX_VALUE`: `right − left` is representable, and a middle value below right can be incremented safely. This formula is not a general guarantee for every arbitrary signed interval. The number of predicate calls is logarithmic in the domain size, plus the initial upper-bound probe; the predicate's own work must still be charged.
+
+### A concrete predicate: contiguous work groups
+
+Given nonnegative job sizes in a fixed order, partition them into at most k nonempty contiguous groups and minimize the largest group sum. Require k to be positive, including for the empty-input convention, which returns zero. Under a proposed limit, put the longest fitting prefix into each group before opening another.
+
+Why is that greedy check valid? Nonnegative job sizes mean a group cannot become smaller by appending more work, so no valid first group can extend past the greedy first group's endpoint. Applying the same comparison to the remaining suffix shows that after a fixed number of groups, greedy has covered at least as many jobs as any valid alternative. It therefore uses the minimum necessary group count for that capacity.
 
 ```kotlin
-/**
- * Prefix Sum — сумма на отрезке за O(1)
- *
- * prefix[i] = сумма arr[0..i-1]
- * sum(l, r) = prefix[r+1] - prefix[l]
- *
- * Построение: O(n), запрос: O(1)
- */
-val prefix = IntArray(n + 1)
-for (i in 0 until n) prefix[i + 1] = prefix[i] + arr[i]
-
-// Sum [l, r] = prefix[r+1] - prefix[l]
+fun minimumLargestGroupLoad(jobs: IntArray, maxGroups: Int): Long {
+    require(maxGroups > 0 && jobs.all { it >= 0 })
+    if (jobs.isEmpty()) return 0L
+    val lower = jobs.max().toLong()
+    val upper = jobs.sumOf { it.toLong() }
+    return firstFeasible(lower, upper) { limit ->
+        var groups = 1
+        var load = 0L
+        var possible = true
+        for (job in jobs) {
+            val weight = job.toLong()
+            if (weight > limit) { possible = false; break }
+            if (load > limit - weight) {
+                groups++
+                if (groups > maxGroups) { possible = false; break }
+                load = weight
+            } else load += weight
+        }
+        possible
+    } ?: error("The total load must be feasible with one group")
+}
 ```
 
----
+For `[7,2,5,10,8]` and k = 2, a capacity of 17 requires three greedy groups, while 18 permits `[7,2,5]` and `[10,8]`. The maximum single job supplies a lower bound, and the total load is a feasible upper bound because one group is allowed. These bounds replace an unexplained constant such as one billion.
 
-## Практика
-
-### Рекомендуемый план
-
-```
-Неделя 1-4: 5 задач/день уровня A-B
-Неделя 5-8: 3-4 задачи/день уровня B-C
-Неделя 9-12: 2-3 задачи/день уровня C-D
-+ Участие в 1-2 contests в неделю
+```mermaid
+flowchart LR
+  A["Capacity 17: [7,2,5], [10], [8]"] --> B["Three groups: infeasible for k=2"]
+  C["Capacity 18: [7,2,5], [10,8]"] --> D["Two groups: feasible"]
+  B --> E["First feasible capacity is 18"]
+  D --> E
 ```
 
-### Разбор после контеста
+A single feasibility scan costs O(n); the search multiplies that by a logarithmic number of thresholds. Rejecting negative jobs is essential to this particular proof: with `[8,-3]` and limit five, the whole group has sum five even though the first job exceeds the limit. The current greedy test would reject it. A changed domain can require a different predicate, not merely a larger numeric type.
 
-```
-1. Дорешай все задачи которые не успел
-2. Прочитай editorial
-3. Посмотри решения топ участников
-4. Запиши новые техники
-```
+The [native verification companion](../examples/check_contest_foundations.py) checks the actual published code against direct range sums, the order/rank definition and exhaustive contiguous-cut partitions on bounded inputs. It also exercises cross-line tokens, malformed input, the exact declared work limit and full nonnegative `Long` search boundaries. These are executable contract checks, not a claimed live submission or a throughput benchmark.
 
----
+## Diagnose verdicts by the failing contract
 
-## Связанные темы
+| Observation | Investigate | A misleading shortcut |
+|---|---|---|
+| Compilation failure | The selected language/version, entry point, imports and actual diagnostic | Assuming a local toolchain exactly matches the judge |
+| Runtime failure | Bounds, integer division by zero, recursion depth, missing input and resource use | Treating every failure as an algorithmic complexity problem |
+| Wrong answer | Specification, proof, representation, arithmetic and checker expectations | Replacing syntax blindly without tracing a counterexample |
+| Time limit exceeded | Actual hot work, repeated transitions, I/O volume and test aggregation | Blaming all nested loops or every print call automatically |
+| Memory limit exceeded | Stored states, output, object overhead, line buffers and recursion | Counting only the number of top-level arrays |
 
-### Prerequisites
-- [LeetCode Roadmap](../interview-prep/leetcode-roadmap.md)
-- Basic algorithms and data structures
+An access at `arr[arr.size]` is outside the array. By contrast, `0 until n-1` is a valid loop for adjacent pairs `(i,i+1)`; it is wrong only when the intended task needs the omitted position. Recursion has a stack budget affected by the runtime and configuration, not a universal failure threshold at exactly 100,000 calls. Output must match the stated format and checker; an omitted final newline is not intrinsically a wrong answer for every token-based checker.
 
-### Unlocks
-- [Contest Strategy](./contest-strategy.md)
-- [Implementation Tips](./implementation-tips.md)
-- ICPC/IOI preparation
+When a submission fails, preserve a small input, the expected result and the observed result. Separate a proof failure from an arithmetic or implementation failure. A sample passing is useful evidence but rarely exercises every boundary that made the algorithm plausible. For more systematic reproduction and adversarial cases, continue to [[implementation-tips]].
 
----
+## Build skill through feedback rather than quotas
 
-## Источники
+Begin with parsing, array traversal, maps, sorting and simple invariants. Then add stacks, queues, binary search, recursion and graph traversal. Move into DP, greedy proofs and range-query structures when their state and operation contracts are clear. Advanced work can include flows, matching, richer DP, strings and number theory, but it should follow a need or a deliberate learning goal rather than a problem letter.
 
-### Теоретические основы
-- **Halim, S. & Halim, F. (2013). "Competitive Programming 3."** — Наиболее полное руководство по CP: алгоритмы, стратегии, классификация задач. Стандарт подготовки к ICPC.
-- **Laaksonen, A. (2017). "Guide to Competitive Programming."** Springer. — Современное руководство на базе CSES problem set, структурированная прогрессия от базовых тем к продвинутым.
-- **Skiena, S. (2020). "The Algorithm Design Manual", 3rd Ed.** — Мост между теорией алгоритмов и практикой CP; "War Stories" демонстрируют реальное применение.
+Use [[patterns-overview]] to connect an unfamiliar technique to its prerequisite. A beginner's visible progress might be a complete program that handles empty input cases correctly; an intermediate milestone might be proving why one proposed greedy choice fails; a more advanced milestone might be deriving a state-space reduction and defending its reconstruction cost. None requires an invented guarantee of a particular rating after fifty, two hundred or five hundred exercises.
 
-### Практические руководства
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [Codeforces](https://codeforces.com) | Platform | Contests, editorial, рейтинг |
-| 2 | [USACO Guide](https://usaco.guide) | Course | Structured learning path |
-| 3 | [CP-Algorithms](https://cp-algorithms.com) | Reference | Алгоритмы с реализациями |
-| 4 | [CSES Problem Set](https://cses.fi/problemset/) | Practice | 300 классических задач |
-| 5 | [AtCoder](https://atcoder.jp) | Platform | ABC/ARC/AGC contests |
+After a round, choose an unfinished problem with a clear learning purpose. Try again, identify the missing observation, read the relevant editorial if needed, close it, and reconstruct the argument and implementation. This is upsolving. Record whether a hint supplied the decisive idea and whether you can handle a changed example later. Solving every remaining task immediately is not always a useful prerequisite for the next session.
 
+Within a round, compare unfinished work with attainable progress elsewhere. Read enough tasks to understand the opportunities, choose a promising one, and reserve time to validate a finished solution. A fixed fifteen-minute switch rule can interrupt genuine progress or prolong a dead end; use evidence about the current obstacle and the event's scoring. [[contest-strategy]] develops that decision in more detail.
 
----
+For structured study, [USACO Guide's introduction](https://usaco.guide/general/intro-cp), [CSES](https://cses.fi/problemset/) and [CP-Algorithms](https://cp-algorithms.com/) have complementary roles: an explanatory route, a problem catalogue and a technique reference. Their topics are more useful than an undated claim that the catalogue permanently contains exactly three hundred problems. [Antti Laaksonen's author-linked book page](https://cses.fi/book.html) distinguishes the free *Competitive Programmer's Handbook* from the related Springer *Guide to Competitive Programming*. Steven Halim, Felix Halim and Suhendry Effendy's [*Competitive Programming 4*](https://cpbook.net/) and Steven Skiena's [*The Algorithm Design Manual*, third edition](https://www.algorist.com/), offer further directions rather than universal rankings or claims of a fresh full-book read.
 
-## Проверь себя
+## Questions that test the reasoning
 
-> [!question]- Почему соревновательное программирование развивает навыки, полезные на coding-интервью?
-> CP тренирует: 1) Pattern recognition — быстрое распознавание типа задачи. 2) Fast implementation — чистый код под давлением. 3) Edge case мышление — тесты заставляют думать о граничных случаях. 4) Complexity analysis — constraints определяют алгоритм. 5) Debugging under pressure. Эти навыки напрямую переносятся на интервью.
+> [!question]- A compressed coordinate changes from 100 to 10000. Can one rank step be used as its physical distance?
+> No. Retrieve the original endpoints from the dictionary and subtract in an appropriate numeric type. Compression changes the representation of order, not the underlying geometry.
 
-> [!question]- Как выбрать платформу для начала: Codeforces, AtCoder или LeetCode?
-> LeetCode: для подготовки к интервью (задачи в формате FAANG). Codeforces: для роста в CP (регулярные contests, рейтинг, editorial). AtCoder: чистые задачи, хорошие beginner contests (ABC). Начало: LeetCode Easy -> Codeforces Div.2 A-B -> развитие дальше. Каждая платформа имеет свою нишу.
+> [!question]- A static prefix solution works, but the task now alternates updates with queries. What assumption changed?
+> The precomputed snapshot no longer represents current values. Decide whether offline processing is possible or whether an update-aware structure is needed before reusing the complexity claim.
 
-> [!question]- Сколько задач нужно решить для уверенного уровня и почему качество важнее количества?
-> 200+ задач для уверенного intermediate. Но решить 200 с разбором и пониманием лучше, чем 500 с подглядыванием. Ключ: после решения — читать editorial, изучать alternative approaches, upsolving (дорешивание нерешённых). Deliberate practice: решать на границе своего уровня.
+> [!question]- A binary search terminates and returns an endpoint. Has it established feasibility?
+> Termination alone does not establish the predicate contract or that the initial interval contains a solution. The helper here checks the upper endpoint under a false-prefix/true-suffix assumption; a different boundary problem needs a different argument.
 
-## Ключевые карточки
-
-Какие три главные CP платформы?
-?
-1) Codeforces: крупнейшая, регулярные contests, рейтинг 800-3500+, Div.1-4. 2) AtCoder: японская, чистые задачи, ABC/ARC/AGC, рейтинг с цветами. 3) LeetCode: фокус на интервью, Weekly/Biweekly contests, без строгого рейтинга.
-
-Что такое рейтинговая система Codeforces?
-?
-ELO-подобная: 800 (Newbie) -> 1200 (Pupil) -> 1400 (Specialist) -> 1600 (Expert) -> 1900 (Candidate Master) -> 2100 (Master) -> 2400+ (Grandmaster). Рейтинг меняется после каждого contest в зависимости от места и рейтинга соперников.
-
-Что такое upsolving и почему это ключевой навык?
-?
-Upsolving: решение задач после конца contest, которые не успел решить. Читаешь editorial, разбираешь подход, реализуешь сам. Самый эффективный способ обучения в CP: задача на границе твоего уровня + разбор = максимальный рост.
-
-Какие типы contests на Codeforces?
-?
-Div.1: для рейтинга 1900+, 5-6 задач, сложные. Div.2: для рейтинга < 1900, 5-6 задач A(easy) до F(hard). Div.3: для < 1600, 6-7 задач, проще. Div.4: для < 1400, самые простые. Educational: обучающие, нет рейтинга для Div.1.
-
-Как подсчитать сколько операций допускает time limit?
-?
-~10^8 операций в секунду для C++, ~10^7 для Python. Если N = 10^5 и TL = 2s: O(N^2) = 10^10 — TLE. O(N log N) = 10^5 * 17 ~ 2*10^6 — OK. Constraints подсказывают нужную сложность.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[competitive/contest-strategy]] | Стратегия на контесте |
-| Углубиться | [[competitive/problem-classification]] | Классификация задач |
-| Смежная тема | [[patterns/patterns-overview]] | Паттерны для решения задач |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-
----
-
-*Последнее обновление: 2026-01-09 — Добавлены педагогические секции (интуиция, частые ошибки, ментальные модели)*
+> [!question]- A long-AHC AI workflow gets a strong practice score. What does that tell you about a human-only algorithm round?
+> It shows performance under the recorded workflow and evaluation conditions. It does not establish unaided reasoning, portability to another task distribution, or permission to use the same tools under a different rulebook.

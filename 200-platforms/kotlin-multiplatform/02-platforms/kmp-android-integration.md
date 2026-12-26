@@ -29,8 +29,8 @@ cs-foundations:
 status: published
 reading_time: 43
 difficulty: 5
+type: concept
 ---
-
 # KMP Android Integration
 
 > **TL;DR:** Android — первоклассный target в KMP. Jetpack библиотеки (Room 2.8+, DataStore 1.1+, ViewModel 2.8+, Paging 3.3+) официально поддерживают KMP. Новый Android-KMP Gradle plugin (`com.android.kotlin.multiplatform.library`) заменяет устаревший `com.android.library`. Миграция инкрементальная: начните с data layer, потом domain, потом presentation. 60-80% бизнес-логики выносится в shared module без изменения существующего Android кода.

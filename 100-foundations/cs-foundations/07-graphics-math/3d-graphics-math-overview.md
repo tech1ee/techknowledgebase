@@ -1,10 +1,9 @@
 ---
-title: "Математика 3D-графики: обзор и roadmap"
+title: "3D Graphics Mathematics: A Learning Map and Coordinate Walkthrough"
 created: 2026-04-20
-modified: 2026-04-20
+modified: 2026-10-30
 type: overview
 status: published
-confidence: high
 tags:
   - topic/cs-foundations
   - topic/3d-graphics
@@ -20,345 +19,143 @@ related:
   - "[[projections-perspective-orthographic]]"
   - "[[cs-foundations-overview]]"
 prerequisites: []
-primary_sources:
-  - url: "https://gamemath.com/book/"
-    title: "3D Math Primer for Graphics and Game Development, 2nd ed. (Dunn & Parberry, 2011) — free online edition"
-    accessed: 2026-04-20
-  - url: "https://www.realtimerendering.com/"
-    title: "Real-Time Rendering, 4th ed. (Akenine-Möller, Haines, Hoffman, 2018) — supplemental website with errata and chapter resources"
-    accessed: 2026-04-20
-  - url: "https://dl.acm.org/doi/10.1145/325165.325242"
-    title: "Shoemake, K. (1985). Animating Rotation with Quaternion Curves. SIGGRAPH '85, pp. 245-254."
-    accessed: 2026-04-20
-  - url: "https://dl.acm.org/doi/10.1145/15886.15902"
-    title: "Kajiya, J. T. (1986). The Rendering Equation. SIGGRAPH '86, pp. 143-150."
-    accessed: 2026-04-20
-  - url: "https://github.com/romainguy/kotlin-math"
-    title: "kotlin-math 1.6.0 (Romain Guy) — idiomatic Kotlin port of GLM, published as dev.romainguy:kotlin-math"
-    accessed: 2026-04-20
-  - url: "https://developer.android.com/reference/android/opengl/Matrix"
-    title: "Android Developers: android.opengl.Matrix API reference"
-    accessed: 2026-04-20
-  - url: "https://google.github.io/filament/Filament.md.html"
-    title: "Google Filament: Physically Based Rendering documentation (math conventions section)"
-    accessed: 2026-04-20
-  - url: "https://www.3blue1brown.com/topics/linear-algebra"
-    title: "3Blue1Brown: Essence of Linear Algebra — visual refresher of prerequisites"
-    accessed: 2026-04-20
-reading_time: 22
+reading_time: 23
 difficulty: 2
 ---
 
-# Математика 3D-графики: обзор и roadmap
+# 3D Graphics Mathematics: A Learning Map and Coordinate Walkthrough
 
-Когда приложение рисует диван в комнате пользователя в [[case-ikea-place-ar]], в машинном коде этого нет ни «дивана», ни «комнаты». Есть массив чисел, описывающий вершины меша, матрица, которая переносит эти вершины в пространство камеры, вектор, задающий направление света, и ещё одна матрица, которая проецирует трёхмерную сцену в двумерный экран. Любое 3D-приложение на Android, от самого простого Filament-вьюера до Planner 5D с 160 миллионами сцен, сводится к перемножению этих чисел по одним и тем же правилам. Математика 3D — язык, на котором говорит GPU. Без неё код выглядит магией, а отладка превращается в гадание.
+A furniture editor must answer questions that look different on the screen but share a mathematical foundation. Where does a touch on the screen meet the floor? Which direction is a surface facing after its object has been scaled? How does the same room appear from another camera? The application represents these relationships through coordinates, transformations and geometric tests.
 
-Этот файл — входная точка в блок M1 курса [[android-graphics-3d-moc]]. Здесь нет формул и нет примеров кода. Цель одна — разобрать, какие математические сущности существуют, зачем каждая из них нужна и в каком порядке их стоит изучать. В следующих файлах блока каждая сущность разбирается отдельно, глубоко и с примерами, пригодными для реального Android-проекта.
+This map introduces the five mathematics chapters in [[android-graphics-3d-moc]]. You can begin with arithmetic, triangles and a willingness to draw coordinate axes; the vector chapter develops the first formal tools. Familiarity with sine, cosine and radians helps with rotations, while derivatives and integration become more relevant later in shaders, sampling and light transport. You do not need to complete an entire university linear-algebra course before tracing one point through a scene.
 
-### Prerequisites на уровне общей математики
+Mathematics does not reduce a whole renderer to one matrix multiplication. Meshes, curves, point clouds, volumes and implicit surfaces use different representations, and shading, visibility and sampling introduce further work. Triangle meshes are a common starting point because they make the relationship between geometry and rasterization concrete. The purpose here is to learn that foundation well enough to predict and debug a renderer's conventions.
 
-Курс опирается на школьную и базовую университетскую программу по линейной алгебре: понятие вектора и скаляра, линейное уравнение, система уравнений, простейшие операции над матрицами (сложение, умножение на число), тригонометрия (sin, cos, углы в радианах). Если эти вещи забыты — это не приговор, но почти каждая секция следующих файлов будет тормозить. Работающий bail-out — [3Blue1Brown, Essence of Linear Algebra](https://www.3blue1brown.com/topics/linear-algebra), серия из 16 коротких видео (15 часов всего) с визуальной интуицией за каждой формулой. Сразу после неё читать M1 становится в несколько раз легче.
+## Learn the concepts in dependency order
 
-Для блока M1 также полезно, но не обязательно, знакомство с дифференциальным исчислением (производные, частные производные) — оно потребуется в M5 (шейдеры) и M6 (PBR), но не в M1.
+Start with [[vectors-in-3d-graphics]]. Distinguish a position from a displacement or direction, then learn addition, length, normalization, dot products and cross products. Their uses are geometric: subtract positions to obtain a displacement, use a dot product to test alignment, and construct a surface direction from independent edges. A zero-length vector has no direction to normalize, so the useful implementation includes a policy for that case.
 
----
+Continue into [[matrices-for-transformations]] for linear transformations, composition and inverses. A matrix can describe a change of coordinates or an operation on an object; the interpretation depends on its source and destination spaces. Composition order matters. Rotating a translated object around the world origin and rotating it around its own origin are different operations.
 
-## Зачем это знать
+[[homogeneous-coordinates-and-affine]] explains why affine translation fits naturally into a 4×4 matrix. A point represented with `w = 1` responds to translation, while a direction represented with `w = 0` does not. General projective coordinates need more care than simply appending one to every triple. In particular, the projection stage produces a `w` that must be used in a later division.
 
-Можно ли писать 3D на Android без математики? Теоретически — можно: Jetpack Compose позволяет добавить `Modifier.graphicsLayer { rotationY = 45f }`, и кубик повернётся. Можно вызвать `SceneView.loadModel()` из SDK и загрузить glTF, и модель появится в сцене. Но в тот момент, когда что-то идёт не так — модель становится кривой, освещение странным, камера дёргается или приложение жрёт 40 % батареи за полчаса — разработчик без математики оказывается в тупике: отладчик показывает массивы чисел, а GPU-профилировщик показывает, что какой-то матричный множитель выполняется в фрагментном шейдере миллион раз за кадр.
+After matrices and homogeneous coordinates, [[projections-perspective-orthographic]] develops the camera frustum, field of view, clipping, depth mapping and viewport. [[quaternions-and-rotations]] is a related branch that can follow vectors and matrices: it compares rotation representations and interpolation. You do not need quaternions to understand the first perspective projection, and you do not need a perspective camera to study an object's orientation.
 
-Математика 3D закрывает три типа production-проблем. Первый — **кривая геометрия**: модель растягивается, объекты не совпадают по размеру, нормали смотрят не туда, свет падает не с той стороны. В основе всех этих багов лежит или неправильная матричная композиция, или путаница между координатными пространствами, или несогласованность column-major / row-major layout. Второй — **неустойчивое поведение камеры**: объект, который должен плавно вращаться, внезапно «прыгает» или застревает в gimbal lock. Это известная патология Euler-углов, которую лечат переходом на [[quaternions-and-rotations|кватернионы]]. Третий — **артефакты рендера**: z-fighting, перспективные искажения, мерцание граней вдали. Все они упираются в точность float-представления координат и в конкретные свойства матриц проекции, которые вы построили сами или передали во вьюпорт движка.
-
-Ещё одна, менее очевидная причина читать эту секцию — **чтение чужого кода**. Любой туториал по Vulkan или Filament на каком-то шаге говорит: «умножьте model на view на projection». Без понимания, что именно это значит и почему порядок важен, остаётся копировать строки и надеяться, что работает. Понимание математики делает вас независимым от туториалов: вы читаете спецификацию Khronos или исходники Filament и понимаете, что написано, не потому что повторили, а потому что знаете базу.
-
----
-
-## Что вообще делает 3D-приложение с точки зрения математики
-
-Весь путь от модели в файле `.gltf` до пикселя на экране — это цепочка трансформаций, в которых участвуют пять математических сущностей.
-
-**Первое: вершины.** Любая трёхмерная модель — это набор точек в пространстве, соединённых в треугольники. Каждая точка — [[vectors-in-3d-graphics|вектор]] с тремя координатами (x, y, z). Модель дивана в IKEA Place — это несколько тысяч таких точек плюс информация о том, какие из них соединены.
-
-**Второе: трансформации.** Объекты в сцене нужно ставить в нужное место, поворачивать, масштабировать. Каждая такая операция — это [[matrices-for-transformations|матрица]] 4×4. Расстановка всей мебели в сцене Planner 5D — это несколько десятков матриц, по одной на объект. Когда пользователь двигает диван пальцем, приложение каждый кадр пересчитывает его матрицу.
-
-**Третье: камера.** У сцены есть наблюдатель. Его положение и направление взгляда тоже записываются в матрицу (view matrix). Чтобы нарисовать сцену с его точки зрения, все объекты «переносятся в систему координат камеры» — это матричное умножение.
-
-**Четвёртое: проекция.** 3D-сцена должна стать 2D-картинкой. Для этого используется матрица [[projections-perspective-orthographic|проекции]]: она искажает координаты так, что далёкие объекты становятся меньше (perspective projection) или сохраняют размер (orthographic projection, как в архитектурных чертежах). Вывод формулы perspective — классическая тема, которая в десятый раз объяснена в OpenGL-документации, но понять её гораздо проще после того, как разобраны [[homogeneous-coordinates-and-affine|однородные координаты]].
-
-**Пятое: вращения без боли.** Если объект должен плавно вращаться — например, мебель в сцене класса Planner 5D под свайп пальцем, — использовать матрицы вращения напрямую часто непрактично. Возникает gimbal lock (потеря одной степени свободы), теряется плавная интерполяция между двумя углами. Здесь на сцену выходят кватернионы — четырёхмерное представление вращений, которое Hamilton придумал в 1843 году, и которое Shoemake в 1985 году популяризировал в компьютерной графике через операцию slerp.
-
-Эти пять тем — скелет блока M1. Остальные модули курса (GPU, API, шейдеры, движки) опираются на этот скелет, как грамматика опирается на алфавит.
-
----
-
-## Координатные пространства — ключевая концепция
-
-Самая частая ошибка начинающих, и самая долгая отладка в профессии, — это путаница координатных пространств. Одна и та же точка в течение одного кадра оказывается записанной в нескольких разных системах координат, и каждое умножение на матрицу её из одной системы переводит в другую.
-
-**Local / Object space.** Вершины модели, как они сохранены в `.gltf`. Центр модели обычно в начале координат; оси — произвольные. Диван в файле ассета живёт в своём собственном «локальном» мире.
-
-**World space.** Глобальная система координат всей сцены. Чтобы поставить диван в конкретное место комнаты, мы умножаем его локальные координаты на model matrix, которая включает translate, rotate, scale. После этой операции диван оказывается в «мировом» пространстве.
-
-**View / Camera space.** Чтобы нарисовать сцену с точки зрения наблюдателя, всё пространство «поворачивается» так, чтобы камера оказалась в начале координат и смотрела вдоль оси −z (типичное соглашение OpenGL и многих движков). Это делается view matrix. Все объекты в мире после умножения на неё оказываются в координатах камеры.
-
-**Clip space.** После умножения на projection matrix мы попадаем в однородное пространство, в котором видимый объём (frustum) превращается в кубик −1..1 по каждой оси. Здесь работает аппаратный отсечатель: треугольники, вышедшие за пределы кубика, не рисуются.
-
-**Normalised Device Coordinates (NDC).** После деления на w (perspective divide) получаются нормализованные координаты. Это всё ещё куб −1..1, но уже без избыточной четвёртой компоненты.
-
-**Screen space.** Последняя стадия — перевод NDC в пиксели экрана с учётом разрешения viewport. Здесь пиксель ui-элемента в Compose и пиксель 3D-модели в Filament встречаются.
-
-Представьте, что вы путешествуете по поездам, и на каждой станции у вас другой часовой пояс. Путаница начинается, когда вы назначаете встречу на 15:00, не уточнив, в каком поясе. В графике роль часового пояса играет координатное пространство: каждая операция должна явно фиксировать, в каком пространстве живут её операнды. «Вектор направления света в мировом пространстве» ≠ «вектор направления света в пространстве модели», хотя записаны теми же тремя числами.
-
-Эта тема пронизывает всю серию M1, но особенно подробно разбирается в файлах про [[matrices-for-transformations|матрицы]] и [[projections-perspective-orthographic|проекции]].
-
-### Три конкретных сценария из Planner-5D-класса
-
-Абстрактное обсуждение пространств становится осязаемым, когда привязано к реальной задаче. Ниже — три сценария из приложений, которые курс берёт как бенчмарк (см. [[case-planner-5d]], [[case-ikea-place-ar]], [[case-sweet-home-3d-android]]).
-
-**Сценарий 1. Drag-and-drop мебели в Planner 5D.** Пользователь тянет пальцем диван по экрану. Это touch event в screen space (пиксели). Приложение должно:
-1. Обратить viewport transform и получить NDC.
-2. Построить ray в clip space от NDC через projection matrix.
-3. Применить обратную view matrix — получить ray в world space.
-4. Пересечь ray с плоскостью пола (y=0) — получить точку в world space, куда «упал» палец.
-5. Обновить model matrix дивана так, чтобы его origin совпал с этой точкой, учитывая user-controlled rotation (кватернион).
-
-Все пять шагов — это matrix-chain с явным переходом между пространствами. Без понимания их ошибка на любом шаге даст либо диван, прыгающий в случайное место, либо смещённый на половину сцены, либо привязанный к камере вместо пола. Это типовой баг, который в коде Planner 5D-клонов регулярно всплывает на форумах.
-
-**Сценарий 2. Расстановка мебели в AR через IKEA Place.** Пользователь нацелил камеру на пол, система детектировала плоскость. Приложение:
-1. Получает от ARCore `Anchor` с 4×4 матрицей позиции anchor в world space ARCore.
-2. Трансформирует модель дивана из её local space в world space через matrix-chain, включающий anchor.
-3. Одновременно строит view matrix от текущей позы камеры (ARCore даёт её как quaternion + translation каждый кадр).
-4. Применяет perspective projection, которая синхронизирована с FOV реальной камеры устройства (это ARCore тоже даёт).
-5. Использует [[arcore-depth-api|depth map]] в fragment shader, чтобы определить, перекрывается ли фрагмент реальной мебелью в комнате.
-
-В этом сценарии критично, что **все пространства согласованы**: world space ARCore, view space камеры ARCore, depth map в tangent space камеры, модель в своём локальном space. Рассогласование даёт 11×-падение конверсии (по исследованию Houzz — см. [[case-ikea-place-ar]]).
-
-**Сценарий 3. Переключение 2D/3D в Sweet Home 3D.** Пользователь редактирует план этажа в top-down 2D view и переключается в 3D walkthrough. Приложение:
-1. В 2D-режиме использует `orthographic projection` сверху — координаты пола напрямую маппятся в экран.
-2. При переключении сохраняет world-координаты всех объектов (они не меняются — меняется только камера).
-3. Строит новую view matrix на уровне глаз (y ≈ 1.7 m) и новый `perspective projection` с FOV ≈ 60°.
-4. Перестраивает frustum culling — объекты за пределами FOV не рендерятся.
-
-Само приложение не делает никакого «преобразования 2D в 3D» — потому что данные изначально 3D, просто проекция меняется. Понимание этого — ключ к архитектуре любого редактора сцены.
-
-Эти три сценария — прямой ответ на вопрос «зачем мне учить линейную алгебру». Без неё даже самое простое из этих приложений невозможно написать. С ней — это упражнение.
-
----
-
-## Исторический контекст: откуда взялась математика 3D
-
-Каждая формула в современном мобильном рендерере — это след конкретного инженерного решения из 60-х, 70-х и 80-х. Без хронологии кажется, что всё это «всегда так было»; с ней видно, какие проблемы решались и почему выбрали именно эти абстракции.
-
-- **1843 — Hamilton.** Ирландский математик Уильям Роуэн Гамильтон вырезает формулу `i² = j² = k² = ijk = −1` на мосту Броухэм в Дублине. Кватернионы изобретены как обобщение комплексных чисел; до 3D-графики ещё 140 лет, но алгебра уже готова.
-- **1965 — Bresenham.** Джек Брезенхэм публикует алгоритм построения отрезка на растровой сетке без деления и плавающей точки. Это первый «быстрый» алгоритм рендеринга, на основе которого работают вся пиксельная графика и все ранние видеоигры.
-- **1974 — Catmull.** Эд Кэтмулл (будущий президент Pixar) в PhD-диссертации в University of Utah описывает z-buffer и subdivision surfaces. Z-buffer — простая идея: для каждого пикселя хранить глубину ближайшего отрисованного фрагмента. Она легла в основу любой современной аппаратной графики и прямо описана в [[z-buffer-and-depth-testing]].
-- **1975 — Phong.** Bui Tuong Phong в докторской работе описывает модель освещения с per-pixel интерполяцией нормалей и specular-компонентой. Именно «Phong shading» доминировал в real-time графике до прихода PBR.
-- **1977 — Blinn.** Jim Blinn модифицирует Phong-модель: заменяет вектор отражения на half-vector между светом и камерой. Blinn-Phong в итоге оказался быстрее и стал OpenGL fixed-function default на десятилетия.
-- **1978 — Blinn.** Тот же Blinn публикует bump mapping — технику, которая создаёт иллюзию неровной поверхности через пёрбуризацию нормалей, не меняя геометрию. Без bump/normal mapping современная мобильная графика была бы либо плоской, либо медленной.
-- **1982 — Cook & Torrance.** Robert Cook и Kenneth Torrance в статье «A Reflectance Model for Computer Graphics» впервые приводят физически обоснованную модель отражения, включающую микрофасеты и Fresnel. Это теоретический корень современного PBR ([[pbr-physically-based-rendering]]).
-- **1985 — Shoemake.** Ken Shoemake в [SIGGRAPH '85](https://dl.acm.org/doi/10.1145/325165.325242) публикует «Animating Rotation with Quaternion Curves» (pp. 245–254), где вводит операцию **slerp** для плавной интерполяции кватернионов по дуге 4D-сферы. С этого момента кватернионы становятся стандартом анимации вращений.
-- **1986 — Kajiya.** Jim Kajiya в [SIGGRAPH '86](https://dl.acm.org/doi/10.1145/15886.15902) формулирует **rendering equation** (pp. 143–150): интегральное уравнение, описывающее распространение света в сцене как сумму по всем возможным путям. Все современные методы глобального освещения (path tracing, photon mapping, Metropolis light transport) — это способы численно решить это уравнение методом Монте-Карло. Кратко обсуждается в [[rasterization-vs-raytracing]].
-- **1996 — 3dfx Voodoo.** Первая массовая потребительская GPU с аппаратной растеризацией и бленгин. До неё всё шейдинг делался на CPU.
-- **2001 — NVIDIA GeForce 3.** Первый GPU с программируемыми vertex и pixel shaders. Математика из формул превращается в код, выполняющийся на GPU.
-- **2004 — OpenGL 2.0 / GLSL 1.10.** Шейдерный язык становится частью стандарта OpenGL, отвязываясь от конкретного железа.
-- **2012 — Burley (Disney).** Brent Burley публикует Disney BRDF в SIGGRAPH course notes. Модель становится de-facto стандартом для artist-friendly PBR; её принимают UE4 и Filament.
-- **2013 — Karis (Epic).** Brian Karis документирует, как Disney BRDF адаптирован в Unreal Engine 4. Split-sum approximation — ключ к эффективному IBL на GPU, также применённый в Filament (image-based-lighting-ibl).
-- **2016 — Vulkan 1.0.** Khronos выпускает explicit low-level API, принципы которого заложены в Mantle (AMD, 2013). Математика не меняется, но разработчик впервые получает прямой контроль над тем, как и когда данные уходят в GPU.
-
-Эта хронология — скелет, на который нанизывается весь курс. В каждом следующем файле блока M1 конкретные формулы привязываются к конкретным авторам и годам; в M2–M8 те же имена всплывают снова, уже в связи с API и движками.
-
----
-
-## Что не вошло (границы блока M1)
-
-Блок M1 — это минимальный математический багаж разработчика 3D-приложения уровня Planner 5D / IKEA Place. Вот темы, которые формально относятся к математике 3D, но сознательно вынесены за рамки курса или откладываются:
-
-- **Дифференциальная геометрия** (кривизна, параметризация поверхностей, первая и вторая фундаментальные формы, тензор Риччи) — нужна для продвинутых эффектов вроде subsurface scattering и параметрического моделирования поверхностей; источник для углубления — do Carmo, «Differential Geometry of Curves and Surfaces» (2nd ed., 2016). На уровне 95 % мобильных приложений не нужна.
-- **Числовые методы решения ОДУ** (Runge-Kutta, симплектические интеграторы) — тема физического движка, симуляции тканей и частиц. Обзорно упоминается в rigid-body-dynamics-intro из M14. Источник — Hairer, Lubich, Wanner, «Geometric Numerical Integration» (2006).
-- **Теория сигналов и реконструкция** (Nyquist-Shannon, convolution, FIR-фильтры) — фундамент под антиалиасинг (MSAA, FXAA, TAA), текстурную фильтрацию (mipmapping, anisotropic) и post-processing. Практика мобильного AA разбирается в M10 на уровне интуиции и параметров; полная теория — в Mitchell, Netravali, «Reconstruction Filters in Computer Graphics» (SIGGRAPH 1988).
-- **Теория Монте-Карло и rendering equation** ([Kajiya 1986, SIGGRAPH '86, pp. 143–150](https://dl.acm.org/doi/10.1145/15886.15902)) — основа ray tracing, path tracing, photon mapping, Metropolis light transport. Краткий обзор — в [[rasterization-vs-raytracing]] из M2. Академический учебник — Pharr, Jakob, Humphreys, «Physically Based Rendering» 4th ed. (2023), доступный онлайн на [pbr-book.org](https://www.pbr-book.org/).
-- **Spherical harmonics и wavelets** — используются в AR lighting estimation и image-based lighting. Упоминаются в [[ar-lighting-estimation]] и image-based-lighting-ibl. Канонический source — Ramamoorthi, Hanrahan, «An Efficient Representation for Irradiance Environment Maps» (SIGGRAPH 2001).
-- **Geometric algebra / Clifford algebra** — элегантное обобщение кватернионов и векторных операций в единую систему; не заменяет курс, но для любителей — «Geometric Algebra for Computer Science» (Dorst, Fontijne, Mann, 2009).
-
-Каждая из этих тем — отдельная глубокая область. Для production-Android-приложения класса Planner 5D они либо решаются внутри движка (Filament сам применяет spherical harmonics для IBL, сам делает mipmapping-based antialiasing), либо не нужны вовсе. Цель курса — научить читателя писать такое приложение; продвинутые теории добавляются только когда без них непонятно, что делает GPU.
-
----
-
-## Roadmap блока M1: в каком порядке читать
-
-Следующие файлы курса M1 устроены так, что каждый следующий опирается на предыдущий. Пропустить что-то — значит натолкнуться на непонятное и вернуться назад.
-
-### 1. [[vectors-in-3d-graphics]]
-Векторы — самый базовый объект. Что это такое, какие операции существуют (сложение, вычитание, dot product, cross product, нормализация), что каждая операция делает геометрически и где применяется в реальном рендеринге. Без векторов нельзя считать ни направление света, ни нормаль к поверхности, ни угол между лучом и поверхностью.
-
-### 2. [[matrices-for-transformations]]
-Матрицы — компактный способ записать любое линейное преобразование пространства. Умножение матриц, identity, обратная матрица, column-major vs row-major и почему это важно на Android (Matrix class vs GLM). Как матрицы реализуют translate, rotate, scale — и как они комбинируются в одну matrix-chain.
-
-### 3. [[homogeneous-coordinates-and-affine]]
-Проективная геометрия — следующий уровень. Почему точка 3D записывается четырьмя числами (x, y, z, w). Разница между точкой (w=1) и направлением (w=0). Affine vs projective трансформации. Именно здесь становится понятно, как translate впиана в матрицу 4×4, и почему perspective divide — это «естественное» следствие однородных координат, а не костыль.
-
-### 4. [[quaternions-and-rotations]]
-Вращения сложнее, чем кажется. Euler angles (yaw/pitch/roll) дают gimbal lock и плохо интерполируются. Axis-angle — лучше, но у него тоже есть проблемы. Quaternions (Hamilton 1843, Shoemake 1985) решают обе проблемы: их можно slerp'ить без кривизны, они компактны (4 float'а против 9 у матрицы вращения) и устойчивы к накоплению ошибок. Android Matrix class поддерживает их как первый класс.
-
-### 5. [[projections-perspective-orthographic]]
-Финальный шаг перед настоящим рендерингом: как 3D-сцена превращается в 2D-картинку. Вывод perspective matrix из соображений подобия треугольников. Что такое FOV, near plane, far plane и как они определяют frustum. Почему reverse-Z даёт лучшую точность z-buffer на мобилке. Какую проекцию выбирает Filament, какую — Compose graphicsLayer (spoiler: вторая — не настоящая проекция).
-
-### Практический финал блока
-После M1 читатель должен быть способен самостоятельно взять любую точку в координатах модели и вручную, на бумаге, довести её до экранных пикселей, зная matrix-chain. Это не академическое упражнение — это то, что по факту делает vertex shader в любом движке. Когда вы это можете, шейдеры (модуль M5) перестают быть магией, и вы читаете их как обычный код.
-
----
-
-## Где в Android живёт эта математика
-
-Практический вопрос: «а эти все матрицы — я их сам пишу или есть готовые?» На Android есть пять слоёв готовых реализаций, и понимание их иерархии помогает не изобретать велосипед. Ниже — обзор с точными classpath'ами, версиями и характерными особенностями.
-
-### Слой 1: штатный SDK — `android.opengl.Matrix`
-
-Класс [`android.opengl.Matrix`](https://developer.android.com/reference/android/opengl/Matrix) существует в Android с API level 1 (2008). Он предоставляет статические методы над `float[16]`-массивами:
-
-- `setIdentityM(result, offset)` — единичная матрица
-- `translateM(m, offset, x, y, z)` — умножение на translate-матрицу in-place
-- `rotateM(m, offset, a, x, y, z)` — умножение на rotate-матрицу (угол `a` в градусах, ось `x,y,z`)
-- `scaleM(m, offset, x, y, z)` — scale
-- `multiplyMM(result, resultOffset, lhs, lhsOffset, rhs, rhsOffset)` — произведение двух матриц
-- `multiplyMV(resultVec, resultOffset, lhsMat, lhsOffset, rhsVec, rhsOffset)` — матрица × вектор
-- `frustumM(m, offset, left, right, bottom, top, near, far)` — построение perspective frustum
-- `orthoM(m, offset, left, right, bottom, top, near, far)` — orthographic
-- `perspectiveM(m, offset, fovy, aspect, zNear, zFar)` (с API 14) — perspective из FOV
-- `invertM(inverse, offset, src, offset)` — обратная матрица
-- `transposeM(result, offset, src, offset)` — транспонирование
-
-Формат — **column-major**, совместимый с OpenGL ES. Удобен, когда float-массивы уже летают между Kotlin и GL, и очень неудобен, когда хочется писать в стиле `val world = projection * view * model`. Документация API с примерами — [ссылка выше](https://developer.android.com/reference/android/opengl/Matrix).
-
-### Слой 2: Compose — `androidx.compose.ui.graphics.Matrix`
-
-Для Jetpack Compose есть собственная матрица с идиоматичным Kotlin API: `Matrix().apply { translate(x, y); rotateZ(deg) }`. Внутри — те же 16 float, но хранятся в специализированном объекте с операторами. Эта матрица используется `Modifier.graphicsLayer{}` (см. [[graphicslayer-modifier-deep]]) и ограниченно подходит для псевдо-3D через `cameraDistance`. Для полноценного 3D она слаба — там нужны уже Слои 3–5.
-
-### Слой 3: GLM через NDK
-
-Если вы пишете нативную графику (Vulkan, OpenGL ES через C++), де-факто стандарт — [GLM (OpenGL Mathematics)](https://github.com/g-truc/glm), header-only библиотека для C++. GLM синтаксически копирует GLSL: `glm::vec3`, `glm::mat4`, `glm::translate(m, v)`, `glm::lookAt(eye, center, up)`. Одни и те же формулы выглядят одинаково на CPU и в шейдере, что снижает когнитивную нагрузку. GLM подключается через CMake в вашем `Android.mk` / `CMakeLists.txt`.
-
-### Слой 4: Filament Math
-
-[Google Filament](https://github.com/google/filament) несёт собственную C++ библиотеку линейной алгебры в `filament/math/`. Она используется внутри движка и имеет JNI-биндинги для Kotlin в `com.google.android.filament.utils`: класс `Mat4`, `Float3`, `Float4`, функции `lookAt`, `perspective`, `normalize`. Стиль близок к GLM, API современнее и typed. Подключается как часть Filament Android-артефакта — если вы уже используете Filament для рендеринга (см. [[filament-architecture-deep]]), математика идёт бесплатно.
-
-### Слой 5: kotlin-math (Romain Guy, 2017+)
-
-Самый удобный для чистого Kotlin-приложения — [kotlin-math](https://github.com/romainguy/kotlin-math) от Romain Guy (инженер Google, сооснователь Filament). Актуальная версия на 2026-04-20 — **1.6.0** на Maven Central под groupId `dev.romainguy`, artifactId `kotlin-math`. Подключается одной строкой:
-
-```kotlin
-implementation("dev.romainguy:kotlin-math:1.6.0")
+```mermaid
+flowchart TD
+  M["This map: values, spaces and conventions"] --> V["Vectors and geometric operations"]
+  V --> A["Matrices and composition"]
+  A --> H["Homogeneous and affine coordinates"]
+  H --> P["Perspective, orthographic and depth"]
+  V --> Q["Quaternion rotation representations"]
+  A --> Q
+  P --> R["Rendering pipeline and camera setup"]
+  Q --> R
 ```
 
-API идиоматично-котлиновский: `Mat4.identity()`, `translate(Float3(x, y, z))`, операторные перегрузки (`mat4a * mat4b`, `mat4 * vec4`), свизлинг для векторов (`vec.xyz`, `vec.xxyy`), extension functions на `Mat4` и `Float3`. Без JNI, без C++, работает и в common-source set KMP-проекта. Для Android-графики без нативного кода — рекомендуемый выбор в 2026.
+All five linked deep dives now have their own substantive review records. Their shared 216-case CPU geometry suite passes; library, shader and source-only checks retain the scope stated in each record. This map's verified example does not certify every linked chapter, library or renderer. [[cs-foundations-overview]] records the broader review status.
 
-### Как выбирать
+## Know which space each value belongs to
 
-- **Android-OpenGL ES без Kotlin-сахара** → `android.opengl.Matrix`.
-- **Чистый Kotlin + Compose или KMP** → `kotlin-math`.
-- **Нативный C++ через NDK** → GLM.
-- **Используешь Filament** → Filament Math бесплатно.
-- **Compose + псевдо-3D через `graphicsLayer{}`** → `androidx.compose.ui.graphics.Matrix`.
+An object's **local space** describes its geometry relative to an object coordinate system. A **model transformation** places it in a shared world space. A **view transformation** expresses world coordinates relative to the camera. A **projection transformation** produces homogeneous clip coordinates, after which clipping, perspective division and viewport mapping have separate roles.
 
-Все пять библиотек делают одно и то же — реализуют умножение матриц 4×4 и 3D-векторов по одним и тем же формулам. Выбор — стилистический, не функциональный. Понимание математики от выбора не зависит: разберитесь с концепцией матрицы вращения, и любая из этих библиотек читается за десять минут.
-
----
-
-## Связь с другими темами vault
-
-[[vectors-in-3d-graphics]] и [[matrices-for-transformations]] — прямое продолжение этого обзора. Без них даже простейшие задачи (повернуть объект вокруг произвольной оси, найти нормаль к треугольнику) не решаются. Рекомендуется читать подряд.
-
-[[homogeneous-coordinates-and-affine]] опирается на понимание матриц — без них объяснять, почему translate удобно записать в 4×4, а не в 3×3, невозможно. Читайте третьим.
-
-[[quaternions-and-rotations]] логически ортогональна: её можно читать после матриц, не дожидаясь проекций. Кватернионы полезны даже если вы делаете простой 2D-editor с rotation handle, как во Figma.
-
-[[projections-perspective-orthographic]] — финальный шаг блока. Без него нельзя перейти к [[rendering-pipeline-overview]] из модуля M2 и к любому обсуждению camera setup в движке.
-
-[[cs-foundations-overview]] — родительский обзор зоны CS Foundations. 3D math — одна из подсекций этой зоны.
-
-[[android-graphics-3d-moc]] — главная карта, откуда этот блок включается в общий курс.
-
----
-
-## Источники
-
-### Книги
-
-- **Dunn, F. & Parberry, I. (2011). 3D Math Primer for Graphics and Game Development, 2nd ed.** — лучшее введение для разработчиков. Интуитивный, а не академический стиль. Есть бесплатное онлайн-издание.
-- **Akenine-Möller, T., Haines, E. & Hoffman, N. (2018). Real-Time Rendering, 4th ed.** — канон. Глава 4 содержит краткий математический свод; остальные главы опираются на него. Обязательная книга для любого, кто работает с 3D.
-- **Lengyel, E. (2012). Mathematics for 3D Game Programming and Computer Graphics, 3rd ed.** — более академичный альтернативный учебник. Хорошая глава про кватернионы и интерполяцию.
-- **Foley, J. et al. (1996). Computer Graphics: Principles and Practice.** — классика, фундамент всей области. Устарела в части API, но разделы по математике и геометрии остаются актуальными.
-
-### Спецификации и документация
-- **Khronos OpenGL Reference: gluPerspective** — как индустрия формализует perspective matrix.
-- **Android `android.opengl.Matrix`** — штатный API на Android.
-- **Filament Math Library** — референсная реализация в Google Filament.
-
----
-
-## Проверь себя
-
-> [!question]- Почему точка в 3D-графике обычно записывается четырьмя числами, а не тремя?
-> Потому что трансформация «перенос» (translate) линейно не записывается в матрице 3×3 — сдвиг требует добавления константы, что нарушает свойство линейности. Добавление четвёртой координаты w = 1 превращает точку в однородные координаты, и в матрице 4×4 translate уже записывается как обычная линейная операция. Это одновременно даёт бесплатную perspective projection через perspective divide (деление на w). Тема раскрывается в [[homogeneous-coordinates-and-affine]].
-
-> [!question]- В чём разница между model, view и projection матрицами?
-> Model matrix переводит вершины объекта из его локальной системы координат в мировую (где объект стоит в сцене). View matrix переводит из мировой системы в систему камеры (как будто всё вращается так, чтобы камера оказалась в начале координат). Projection matrix переводит из системы камеры в clip space (однородный кубик −1..1), где работает hardware clipping. Все три применяются в vertex shader в порядке `gl_Position = projection * view * model * vertex`.
-
-> [!question]- Почему кватернионы считаются лучше Euler-углов для интерполяции вращений?
-> Euler-углы страдают от gimbal lock — потери одной степени свободы при определённых комбинациях углов, что приводит к разрывам в анимации. Кватернионы не имеют gimbal lock и поддерживают операцию slerp (spherical linear interpolation), которая интерполирует вращения по кратчайшей дуге на 4D-сфере. Это даёт плавные, кинематографически корректные переходы между любыми двумя ориентациями. Подробнее — в [[quaternions-and-rotations]].
-
-> [!question]- Почему в мобильной графике координатные пространства — частый источник багов?
-> Потому что в одной программе легко смешать значения из разных пространств — например, передать в шейдер направление света в мировом пространстве, но посчитать dot product с нормалью в пространстве модели. Результат математически валиден, но физически бессмыслен, и картинка выглядит неправильно. Профилактика — явное именование (`lightDirWS`, `normalOS`) и дисциплина в matrix-chain.
-
----
-
-## Ключевые карточки
-
-Какие пять математических сущностей встречаются в 3D-графике?
-?
-Векторы (для позиций и направлений), матрицы (для трансформаций), однородные координаты (для объединения translate и линейных операций в одну матрицу 4×4), кватернионы (для вращений без gimbal lock) и проекции (для перевода 3D-сцены в 2D-картинку).
-
----
-
-Что такое координатное пространство и почему их несколько?
-?
-Координатное пространство — это система отсчёта, в которой записываются числовые значения точек и векторов. Пространств несколько, потому что на разных этапах рендеринга удобны разные базы: local для хранения модели, world для сцены, view для точки зрения камеры, clip для отсечения, screen для пикселей. Каждое matrix-умножение переводит точку из одного пространства в другое.
-
----
-
-Чем отличается perspective projection от orthographic?
-?
-Perspective делает далёкие объекты визуально меньше (как в реальной оптике), orthographic сохраняет их размер независимо от расстояния. Perspective применяется в играх и большинстве AR-сценариев; orthographic — в архитектурных чертежах, 2D-рендеринге поверх 3D-сцены, и в top-down view режиме редактирования Planner 5D.
-
----
-
-Какие Android-библиотеки предоставляют матричный API для 3D?
-?
-`android.opengl.Matrix` (штатный, column-major float[16]), `androidx.compose.ui.graphics.Matrix` (Compose), `kotlin-math` (Romain Guy, идиоматичный Kotlin), плюс C++ библиотеки GLM и Filament math через NDK. Функционально они эквивалентны; выбор — стилистический.
-
----
-
-Что такое gimbal lock?
-?
-Вырожденная конфигурация Euler-углов, когда две оси вращения совпадают, и система теряет одну степень свободы. Практически это проявляется как внезапный «рывок» объекта при анимации. Решение в современной графике — использовать кватернионы для хранения и интерполяции вращений.
-
----
-
-Какая книга считается каноном реал-тайм графики?
-?
-Akenine-Möller, Haines, Hoffman (2018). *Real-Time Rendering*, 4th ed. Обязательная для любого, кто серьёзно работает с 3D на любой платформе. Русских переводов поздних изданий нет — читается в оригинале.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
+| Stage | Meaning of the coordinates | Common mistake |
 |---|---|---|
-| Первый deep-dive блока M1 | [[vectors-in-3d-graphics]] | Начать с фундамента, без которого остальное не работает |
-| Параллельно: как устроен GPU | [[gpu-architecture-fundamentals]] | Понять, что именно делает с этими числами железо |
-| Карта всего курса | [[android-graphics-3d-moc]] | Вернуться к общей структуре и выбрать модуль |
-| Книжный путь | Dunn & Parberry, Real-Time Rendering | Если хочется книгу, а не серию заметок |
+| Local/object | Geometry in an object's chosen frame | Assuming every asset uses the same origin, scale or axes |
+| World | A shared scene frame | Combining a world-space light with a local-space normal |
+| View/camera | Coordinates relative to the camera's frame | Using the camera pose where its inverse is needed |
+| Clip | Homogeneous output of projection | Treating it as an already normalized cube |
+| NDC | Coordinates after division by clip `w` | Dividing behind-camera or invalid points without a policy |
+| Window/viewport | Continuous coordinates mapped to a viewport | Confusing coordinate origin and pixel/sample conventions |
 
----
+A camera pose maps camera coordinates into the world; the view matrix maps in the opposite direction. For a rigid camera transform, that is the inverse pose, not merely the negative of its position when a rotation is also present. [[matrices-for-transformations]] derives the inverse and composition rules.
 
-*Создано: 2026-04-20 как вводный файл блока M1 в [[android-graphics-3d-moc]].*
+With the column-vector convention used by this chapter, the familiar expression is `clip = P * V * M * local`. The rightmost operation acts first. A row-vector convention can express the same geometric operation with a different written order. **Storage order** is another choice: a flattened array can be stored row-major or column-major. It must match the API consuming it, but the memory layout alone does not determine whether your mathematics uses row or column vectors. Dunn and Parberry's [matrix chapter](https://gamemath.com/book/matrixintro.html) discusses the conventions.
+
+Clip space is not NDC. In the usual OpenGL-style depth convention, a homogeneous point is inside the clip volume when `-w <= x,y,z <= w`. Vulkan's default depth inequality is `0 <= z <= w`, with features and state that can alter the convention. Division by `w` comes afterwards. A partially visible triangle may be clipped into retained geometry rather than discarded because one vertex lies outside. The [OpenGL ES 3.2 specification](https://registry.khronos.org/OpenGL/specs/es/3.2/es_spec_3.2.pdf) and [Vulkan vertex post-processing specification](https://docs.vulkan.org/spec/latest/chapters/vertexpostproc.html) define the applicable operations.
+
+```mermaid
+flowchart LR
+  subgraph A["Affine coordinate spaces"]
+    direction TB
+    L["Local point"] -->|Model M| W["World"]
+    W -->|View V| E["View"]
+  end
+  subgraph B["Projection and viewport"]
+    direction TB
+    C["Clip x,y,z,w"] --> K["Clip with w"]
+    K --> D["NDC x/w,y/w,z/w"]
+    D --> S["Window coordinates"]
+  end
+  A -->|After view: P| B
+```
+
+## Trace one point before building a camera controller
+
+The [runnable walkthrough](examples/convention_walkthrough.py) declares its conventions explicitly: a right-handed view frame, a camera looking along negative Z, a vertical field of view of 90 degrees, aspect ratio 4/3, near distance one, far distance nine, and OpenGL-style clip depth. Its viewport is 800×600 with a bottom-left origin. These are teaching choices, not requirements for every graphics API.
+
+Take local point `(1, 1, -2, 1)`. Translating the object by one along X gives world point `(2, 1, -2, 1)`. The camera itself is translated by one along X with no rotation, so the inverse camera translation gives view point `(1, 1, -2, 1)`. Projection produces clip coordinates `(0.75, 1, 0.25, 2)`. Dividing by two gives NDC `(0.375, 0.5, 0.125)`, and viewport mapping gives continuous window coordinates `(550, 450)`.
+
+Notice that the clip coordinates and NDC are different values. Also notice that window coordinates do not by themselves determine a pixel's final color: rasterization, coverage, depth and shading still matter. If a UI uses a top-left origin, this example's corresponding continuous Y coordinate is 150. An actual integration must follow its viewport and sample rules rather than append an unexplained Y flip.
+
+Run this complete example from the chapter's `examples` directory:
+
+```python
+from convention_walkthrough import walkthrough, translate
+trace = walkthrough()
+assert trace["world"] == (2, 1, -2, 1)
+assert trace["clip"] == (0.75, 1, 0.25, 2)
+assert trace["ndc"] == (0.375, 0.5, 0.125)
+assert trace["window_bottom_left"] == (550, 450)
+assert translate((1, 0, 0, 0), (10, 20, 30)) == (1, 0, 0, 0)
+for space, value in trace.items():
+    print(space, value)
+```
+
+The final assertion is a direction, not a position: translation leaves its `w = 0` representation unchanged. The companion suite has 22 named tests for the declared walk, near/far depth boundaries, behind-camera and invalid points, parameter and nonfinite-result refusals, and a normal-transform counterexample. Its point inclusion function is an educational diagnostic, not a general primitive-clipping implementation or a GPU experiment.
+
+## Rotations, normals and precision need different explanations
+
+**Gimbal lock belongs to an Euler-angle parameterization**, not to rotation matrices themselves. At certain Euler configurations, changes to two parameters describe the same instantaneous rotational direction, so the local parameter mapping becomes singular. It does not mean that the orientation cannot be represented at all. A valid rotation matrix has no Euler-angle singularity, although repeatedly updating it numerically can introduce drift or break orthonormality.
+
+Unit quaternions offer another orientation representation, with four components and a unit-length constraint. They avoid an Euler chart's gimbal-lock problem, but do not eliminate every numerical or animation decision. Opposite signs `q` and `-q` represent the same rotation; interpolation must account for that equivalence and the intended path. Normalization, endpoint handling and motion semantics remain relevant. Dunn and Parberry's [orientation chapter](https://gamemath.com/book/orient.html) develops the tradeoffs; [[quaternions-and-rotations]] supplies the dedicated route.
+
+Normals are also more than arbitrary direction triples. Under an invertible nonuniform scale, the normal's inverse-transpose rule preserves perpendicularity to transformed surface tangents. For example, tangent `(1,-1,0)` and normal `(1,1,0)` are perpendicular. Scaling X by two gives tangent `(2,-1,0)`. Applying the same scale to the normal gives `(2,1,0)`, whose dot product with that tangent is three; applying the inverse transpose gives `(0.5,1,0)`, whose dot product is zero. The [graphics chapter's normal discussion](https://gamemath.com/book/graphics.html) explains why the distinction matters.
+
+Depth artifacts have another set of causes. Near/far choices, depth format, projection mapping, coplanar surfaces and numerical precision can all matter. Reversed depth is a useful technique under suitable projection, depth-format and comparison conventions; it is not a universal mobile switch that guarantees better results regardless of state. Follow [[projections-perspective-orthographic]] into [[z-buffer-and-depth-testing]] and verify the renderer's actual setup.
+
+## Three application problems connect the mathematics
+
+For **dragging an object onto a floor**, begin with a window coordinate, map it into the declared normalized coordinates, and use the inverse projection/view relationship to construct a world-space ray. Intersect that ray with the floor plane, then update the object's placement while preserving its chosen grab offset and orientation. A ray parallel to the plane needs an explicit refusal or fallback; division by a nearly zero denominator is not a valid placement policy.
+
+For **placing virtual content in an AR scene**, connect the model frame, anchor/world frame, current camera frame and camera projection. Depth-based occlusion additionally requires matching depth-image coordinates, units and calibration. ARCore's [Pose reference](https://developers.google.com/ar/reference/java/com/google/ar/core/Pose) describes its pose transformations, while its [Depth guide](https://developers.google.com/ar/develop/java/depth/developer-guide) distinguishes camera-axis depth from distance along a viewing ray and explains image-coordinate mapping. Depth does not live in a surface's tangent space. This is an integration example, not a claim about the private implementation of a named furniture application.
+
+For **switching between a floor plan and a walkthrough**, the scene's world coordinates can remain unchanged while the camera and projection change. An orthographic view can preserve apparent size with depth, while a perspective view gives distance-dependent scale. Picking, culling and screen overlays must use the active camera conventions. The related case studies [[case-planner-5d]], [[case-ikea-place-ar]] and [[case-sweet-home-3d-android]] supply application context; their own review status is independent of this mathematical example.
+
+## Choose an implementation by its contracts
+
+A graphics library is not just an interchangeable spelling of the same four formulas. Target support, scalar types, storage and multiplication conventions, angle units, projection depth and supported operations differ. Begin with the renderer or platform already in the application and make its conventions explicit before adding another mathematics package.
+
+| Implementation | Useful setting | Verify before connecting it to another API |
+|---|---|---|
+| [`android.opengl.Matrix`](https://developer.android.com/reference/android/opengl/Matrix) | Android float-array transformations using its OpenGL ES conventions | Column-vector/column-major layout, offsets, multiplication order and angle units |
+| [Compose `Matrix`](https://developer.android.com/reference/kotlin/androidx/compose/ui/graphics/Matrix) | UI transformations and mapping Compose points/rectangles | UI coordinate conventions, pivots and perspective behavior; it is not a complete scene renderer |
+| [GLM](https://raw.githubusercontent.com/g-truc/glm/master/manual.md) | C++ graphics code, including native mobile code | Configuration macros, handedness, depth convention, precision and alignment settings |
+| [Filament](https://google.github.io/filament/Filament.md.html) | Applications already using that renderer | Its documented world/camera conventions and API-specific projection behavior |
+| [kotlin-math](https://raw.githubusercontent.com/romainguy/kotlin-math/main/README.md) | Kotlin graphics mathematics across supported targets | Published version, actual target variants and operator/API semantics |
+
+Android's Matrix reference explicitly describes 4×4 column-vector matrices stored in column-major arrays. It supplies matrix operations, axis-angle rotation and Euler conversion functions; do not invent a first-class quaternion object API for that class. Filament documents a Y-up, right-handed world and cameras looking along their local negative Z axes. Those are precise contracts, not conventions forced on every renderer.
+
+The latest kotlin-math release reported by the [official release API](https://api.github.com/repos/romainguy/kotlin-math/releases/latest) at the October 30, 2026 check is **v1.8.0**, published March 19, 2026. Its [tagged build file](https://raw.githubusercontent.com/romainguy/kotlin-math/v1.8.0/build.gradle.kts) uses Kotlin Multiplatform with a common source set and declared JVM, JS, Wasm and Native targets; the [published POM](https://repo.maven.apache.org/maven2/dev/romainguy/kotlin-math/1.8.0/kotlin-math-1.8.0.pom) matches the coordinate `dev.romainguy:kotlin-math:1.8.0`. This confirms multiplatform support while replacing the old 1.6.0 recommendation. No Gradle build, library API execution or device test is claimed here.
+
+## Read the roots, then connect to rendering
+
+Fletcher Dunn and Ian Parberry's [*3D Math Primer for Graphics and Game Development*](https://gamemath.com/book/) provides an authored online route through coordinates, vectors, matrices, orientation and graphics. Selected relevant chapters are checked for this map; the entire book is not claimed read. It is a useful companion when you want a derivation alongside an implementation exercise.
+
+For a broader rendering reference, the [publisher's *Real-Time Rendering*, fourth edition](https://www.routledge.com/Real-Time-Rendering-Fourth-Edition/Akenine-Moller-Haines-Hoffman-Pesce-Iwanicki-Hillaire/p/book/9781138627000) supplies edition, 2018 copyright and chapter information. Tomas Akenine-Möller and coauthors connect transformations to visibility, shading and real-time rendering techniques. Eric Lengyel's [author/publisher site](https://terathon.com/) offers additional mathematics book routes. Those catalog pages establish reading choices and metadata, not that every book's contents have been reviewed.
+
+Ken Shoemake's 1985 *Animating Rotation with Quaternion Curves* and James Kajiya's 1986 *The Rendering Equation* are useful historical pointers into orientation interpolation and light transport. Their [matched Shoemake metadata](https://api.crossref.org/works/10.1145/325165.325242) and [matched Kajiya metadata](https://api.crossref.org/works/10.1145/15886.15902) establish the bibliographic identities; no complete-paper reading is claimed. For the mathematical explanations here, use the inspected authored chapters and graphics specifications.
+
+The next layer adds [[gpu-architecture-fundamentals]], [[rendering-pipeline-overview]] and [[shader-programming-fundamentals]]. Sampling and signal processing explain antialiasing; reflectance and light transport explain material response; numerical analysis explains precision and conditioning. These topics extend the route rather than replacing the need to track frames, units and representation.
+
+The [map's evidence record](../../../900-system/_audits/graphics-map-checks-2026-10-30.json) retains source identities and failed retrievals, the 22-test walkthrough, complete example and inspected diagrams. Continue with [[vectors-in-3d-graphics]], then predict a result before running its example. If your predicted geometry and the numbers disagree, inspect the declared spaces and conventions before changing signs until the picture happens to look right.

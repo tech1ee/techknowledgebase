@@ -1,7 +1,7 @@
 ---
 title: "Как {{title}}"
-created: {{date}}
-modified: {{date}}
+created: "{{date}}"
+modified: "{{date}}"
 type: tutorial
 status: draft
 difficulty: beginner|intermediate|advanced

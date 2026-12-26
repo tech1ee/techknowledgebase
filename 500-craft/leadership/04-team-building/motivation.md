@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, tech-lead]
 teaches:
   - intrinsic vs extrinsic motivation
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 9
 difficulty: 4
 ---
-
 # Мотивация команды
 
 > **TL;DR:** Деньги — гигиенический фактор: если мало, демотивирует; если достаточно, больше не мотивирует. Real motivation для knowledge workers: Autonomy + Mastery + Purpose (Daniel Pink). Признание: specific, timely, public when appropriate. Мотивация индивидуальна — узнай что важно каждому.

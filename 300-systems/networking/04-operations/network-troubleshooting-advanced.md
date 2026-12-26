@@ -1,7 +1,7 @@
 ---
 title: "Advanced Network Troubleshooting"
 created: 2025-12-26
-modified: 2026-02-13
+modified: 2026-10-30
 type: tutorial
 status: published
 tags:
@@ -12,1684 +12,245 @@ tags:
   - type/tutorial
   - level/advanced
 related:
-  - "[[network-debugging-basics]]"
-  - "[[network-tcpdump-wireshark]]"
-  - "[[observability]]"
+  - "network-debugging-basics.md"
+  - "network-tools-reference.md"
+  - "network-tcpdump-wireshark.md"
+  - "network-observability.md"
+  - "../../devops/observability.md"
+  - "../../databases/database-design-optimization.md"
+  - "../../architecture/architecture-resilience-patterns.md"
+  - "../../devops/devops-incident-management.md"
 prerequisites:
-  - "[[network-debugging-basics]]"
-  - "[[network-tcpdump-wireshark]]"
-  - "[[network-transport-layer]]"
-reading_time: 77
+  - "network-debugging-basics.md"
+  - "network-tcpdump-wireshark.md"
+  - "../01-fundamentals/network-transport-layer.md"
+reading_time: 40
 difficulty: 7
+lang: en
 ---
 
 # Advanced Network Troubleshooting
 
-> Systematic debugging для сложных сетевых проблем в production
+A service returns intermittent gateway timeouts. Its database has spare connections, CPU utilization is low, and a request from the operator's laptop succeeds. None of those observations explains why a particular caller failed. The missing evidence may be a queue inside one application process, an origin selected by one proxy, a cached address, or a connection that outlived a deployment change. Advanced troubleshooting begins when a plausible description of the symptom stops being a sufficient explanation.
 
----
+This chapter builds on [Network Debugging Basics](network-debugging-basics.md) and [Network Tcpdump Wireshark](network-tcpdump-wireshark.md). The earlier chapters establish command interpretation and capture boundaries. Here the task is to connect several observation points, choose a comparison that distinguishes competing explanations, and repair the mechanism without shifting the problem elsewhere. The worked exercise uses a real private PostgreSQL cluster and a real client pool: a request waits even while its database session is idle, whereas a different request waits on a lock that the database can identify.
 
-## Теоретические основы
+## 1. Describe the failed operation and its population
 
-> **Root Cause Analysis (RCA)** — систематическая методология определения первопричины инцидента, а не его симптомов. В сетевом контексте RCA предотвращает "лечение симптомов" (например, перезагрузку вместо исправления конфигурации). Формализованные подходы: 5 Whys (Toyoda, Toyota Production System), Ishikawa diagram (fishbone), Fault Tree Analysis (Bell Labs, 1962).
+Record the operation a caller attempted, the expected result, and the observed failure. Include method and route, relevant payload size, caller runtime, deadline, destination name and address family, and the interval. A report that “the network is slow” leaves too many different operations mixed together. A report that “new uploads over one mobile carrier exceed the body deadline after TLS succeeds” already suggests useful comparisons.
 
-### Методология Fault Domain Isolation
+Next establish the population. Does the failure affect one endpoint, one deployment version, one availability zone, one destination address, or every path? Compare successful and failed operations using the same dimensions. A health endpoint may avoid authentication, body upload, database access, and the connection pool used by the failing operation. Its success establishes that endpoint's behavior, not the success of every request handled by the process.
 
-| Домен отказа | Что включает | Как изолировать | Инструменты |
-|-------------|--------------|-----------------|-------------|
-| **Клиент** | Приложение, ОС, DNS resolver | Воспроизвести с другого клиента | curl, dig, browser DevTools |
-| **Локальная сеть** | Switch, VLAN, WiFi AP, firewall | Проверить с другого устройства в сети | ping gateway, arp -a, ip route |
-| **WAN / ISP** | Маршрутизация, transit | traceroute/mtr между клиентом и сервером | mtr, traceroute -T |
-| **Load Balancer** | L4/L7 балансировщик | Обратиться к backend напрямую | curl --resolve, nc |
-| **Сервер** | Приложение, ОС, ресурсы | Проверить localhost, логи, ss | ss -tulnp, journalctl, top |
-| **DNS** | Резолвинг, кэширование | Сравнить dig с разных серверов | dig @8.8.8.8, dig @resolver |
+A baseline must match the question. Compare the same route, client class, request size, and percentile over comparable load and deployment conditions. A global p99 can change because traffic composition changed even when each subgroup is stable. Conversely, a global average can hide one failing backend. Histogram aggregation and quantile calculations also depend on bucket boundaries and the selected population; averaging per-instance p99 values does not produce the fleet's p99. [Prometheus histogram guidance](https://prometheus.io/docs/practices/histograms/).
 
-### Гипотезо-ориентированная диагностика (Hypothesis-Driven Troubleshooting)
+Preserve a concise incident timeline while investigating. Distinguish when the system changed, when the first failure occurred, when it was detected, and when a mitigation took effect. A dashboard annotation and an error spike are a correlation; they become stronger evidence when a mechanism and a controlled contrast connect them. [Google SRE troubleshooting](https://sre.google/sre-book/effective-troubleshooting/) and [incident management](https://sre.google/sre-book/managing-incidents/) provide the broader operational method.
 
-Метод основан на научном подходе:
+## 2. Reconstruct the path before dividing it
 
-1. **Наблюдение** — собрать симптомы (что именно не работает, когда началось, кого затрагивает)
-2. **Гипотеза** — сформулировать предположение о причине (конкретное, проверяемое)
-3. **Предсказание** — определить, что должен показать тест, если гипотеза верна
-4. **Тест** — выполнить один диагностический шаг
-5. **Анализ** — подтвердить или опровергнуть гипотезу
-6. **Итерация** — повторить с новой гипотезой или углубить текущую
+Draw the path of the actual operation. A common request passes through a client resolver and proxy, an edge service, an application instance, a client-side database pool, and a database session. Each stage can queue work, enforce a deadline, or create a new connection. A trace ID can connect application observations, but transport endpoint pairs change when a proxy terminates one connection and opens another.
 
-### Паттерны отказов и их корневые причины
-
-| Паттерн | Характеристика | Типичные причины | RCA-подход |
-|---------|---------------|------------------|------------|
-| **Постоянный отказ** | 100% запросов не работают | Misconfiguration, сервис down | Проверка конфигурации, логов |
-| **Intermittent** | Случайные сбои | Resource exhaustion, race condition | Корреляция с метриками по timeline |
-| **Периодический** | Сбои по расписанию | Cron jobs, backup, log rotation | Корреляция со временем |
-| **Под нагрузкой** | Деградация при росте трафика | Capacity, connection pool | Load testing, ss -s |
-| **Нарастающий** | Постепенная деградация | Memory leak, conntrack overflow | Мониторинг трендов |
-
-### Принцип Divide and Conquer
-
-> **Бинарный поиск в сетевой диагностике** — делим путь запроса пополам и проверяем каждую половину. Каждый шаг отсекает 50% возможных причин. Пример: работает ли запрос с localhost? Если да — проблема в сети. Если нет — проблема на сервере. Работает ли напрямую к backend? Если да — проблема в load balancer.
-
-**См. также:** [[network-debugging-basics]] (базовая диагностика), [[network-tcpdump-wireshark]] (доказательства на уровне пакетов), [[network-observability]] (baseline и исторические данные)
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Debugging basics** | Базовая диагностика | [[network-debugging-basics]] |
-| **Tools reference** | Знание инструментов | [[network-tools-reference]] |
-| **TCP internals** | Понимание протоколов | [[network-transport-layer]] |
-| **Packet analysis** | tcpdump/Wireshark | [[network-tcpdump-wireshark]] |
-
-### Для кого этот материал
-
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок** | ❌ Рано | Сначала debugging basics |
-| **Intermediate** | ⚠️ Читать | Для понимания методологии |
-| **Advanced** | ✅ Да | Основная аудитория |
-
-### Терминология для новичков
-
-> 💡 **Advanced Troubleshooting** = методология для сложных проблем, когда простые инструменты не помогают. Системный подход вместо угадывания.
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **Intermittent** | Проблема то есть, то нет | **Мигающая лампочка** — иногда работает |
-| **Root cause** | Настоящая причина проблемы | **Источник болезни** — не симптом, а причина |
-| **Hypothesis** | Предположение для проверки | **"Думаю, проблема в..."** |
-| **Isolation** | Отсечение возможных причин | **Метод исключения** |
-| **Baseline** | Нормальное состояние для сравнения | **"Как было раньше"** |
-| **MTTR** | Mean Time To Recovery | **Время на починку** |
-| **Distributed tracing** | Путь запроса через сервисы | **GPS-трек посылки** |
-| **Edge case** | Редкий случай | **Особый случай** — не у всех |
-| **Reproduction** | Воспроизвести проблему | **Повторить ошибку специально** |
-| **Post-mortem** | Разбор после инцидента | **Отчёт что пошло не так** |
-
----
-
-## Часть 1: Интуиция без кода
-
-> Прежде чем погружаться в команды, построим ментальные образы для понимания advanced troubleshooting
-
-### Аналогия 1: Systematic troubleshooting как врач-диагност
-
-**Плохой врач (хаотичная диагностика):**
-```
-Пациент: "Доктор, у меня болит голова"
-
-Врач (random walk):
-  → "Попробуйте аспирин" (не помогло)
-  → "Сделаем МРТ мозга" (норма)
-  → "Проверим зрение" (норма)
-  → "Может, невролог?" (3 недели ожидания)
-  → "А давление мерили?" (200/120!)
-  → "Так это гипертония..."
-
-Время: 3 недели + $5000 на ненужные тесты
-```
-
-**Хороший врач (systematic approach):**
-```
-┌─────────────────────────────────────────────────────┐
-│  1. IDENTIFY: Собрать информацию                    │
-│     • Когда болит? Как часто? Где именно?           │
-│     • Что изменилось недавно? Стресс? Питание?      │
-│                                                     │
-│  2. THEORIZE: Гипотезы по частоте                   │
-│     • 60% — напряжение/стресс                       │
-│     • 25% — давление                                │
-│     • 10% — зрение                                  │
-│     • 5% — серьёзные причины                        │
-│                                                     │
-│  3. TEST: Начать с простого и вероятного            │
-│     • Измерить давление (30 секунд, бесплатно)      │
-│     → Давление 200/120! Гипотеза подтверждена       │
-│                                                     │
-│  4. FIX + VERIFY                                    │
-│     • Назначить лечение, проверить через неделю     │
-└─────────────────────────────────────────────────────┘
-
-Время: 15 минут. Проблема найдена.
-```
-
-**То же самое в сетевой диагностике:**
-```
-Проблема: "Сервис иногда тормозит"
-
-ПЛОХО (random walk):            ХОРОШО (systematic):
-→ Перезагрузить сервер          → Когда? Как часто? Кому?
-→ Почистить логи                → Что в метриках?
-→ Обновить версию               → Какой процент запросов?
-→ Может DNS?                    → Correlation с чем?
-→ Позвать DevOps                → Гипотеза → тест → результат
-```
-
----
-
-### Аналогия 2: Hypothesis-driven approach как научный метод
-
-**Научный метод в troubleshooting:**
-```
-┌─────────────────────────────────────────────────────┐
-│             НАУЧНЫЙ МЕТОД ДИАГНОСТИКИ               │
-│                                                     │
-│  1. НАБЛЮДЕНИЕ                                      │
-│     "Запросы к API иногда возвращают timeout"       │
-│                                                     │
-│  2. ВОПРОС                                          │
-│     "Почему timeout? Что общего у этих запросов?"   │
-│                                                     │
-│  3. ГИПОТЕЗА (testable!)                            │
-│     "Timeout происходит когда payload > 1400 bytes" │
-│                                                     │
-│  4. ЭКСПЕРИМЕНТ                                     │
-│     curl с payload 1000 bytes → OK                  │
-│     curl с payload 1500 bytes → TIMEOUT             │
-│     curl с payload 1400 bytes → OK                  │
-│     curl с payload 1450 bytes → TIMEOUT             │
-│                                                     │
-│  5. ВЫВОД                                           │
-│     "MTU проблема на VPN туннеле (MTU = 1400)"      │
-│                                                     │
-│  6. VERIFICATION                                    │
-│     Уменьшили MTU → проблема ушла                   │
-└─────────────────────────────────────────────────────┘
-```
-
-**Правило хорошей гипотезы:**
-```
-✅ ХОРОШАЯ: "Проблема в MTU на VPN интерфейсе"
-   → Можно проверить: ping -s 1472 -M do target
-   → Можно опровергнуть: если ping проходит, гипотеза неверна
-
-❌ ПЛОХАЯ: "Что-то с сетью"
-   → Невозможно проверить конкретно
-   → Невозможно опровергнуть
-```
-
----
-
-### Аналогия 3: Isolation как бинарный поиск
-
-**Представьте: перегорела лампочка в гирлянде из 1000 лампочек**
-
-**Линейный поиск (плохо):**
-```
-Проверяем: 1, 2, 3, 4, 5, 6, ... 847 (НАШЛИ!)
-Время: O(n) — проверили 847 лампочек
-```
-
-**Бинарный поиск (хорошо):**
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  1000 лампочек                                      │
-│  [████████████████████████████████████████████████] │
-│                   │                                 │
-│  Делим пополам:   ▼                                 │
-│  [████████████████]          [░░░░░░░░░░░░░░░░░░░░] │
-│   Не горит!                        Горит           │
-│        │                                            │
-│        ▼                                            │
-│  [████████]    [░░░░░░░░]                           │
-│   Не горит!      Горит                             │
-│        │                                            │
-│        ▼                                            │
-│  [████]  [░░░░]                                     │
-│   Горит  Не горит!                                  │
-│             │                                       │
-│             ▼                                       │
-│  ...                                                │
-│  Лампочка 847 — перегорела!                         │
-│                                                     │
-│  Проверили: log₂(1000) ≈ 10 шагов                   │
-└─────────────────────────────────────────────────────┘
-```
-
-**В сетевой диагностике:**
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  Клиент → LB → Service A → Service B → DB           │
-│                                                     │
-│  Проблема: timeout где-то в цепочке                 │
-│                                                     │
-│  BINARY SEARCH:                                     │
-│                                                     │
-│  Шаг 1: Проверяем середину (Service A)              │
-│         curl Service A напрямую → OK                │
-│         Значит, проблема после Service A            │
-│                                                     │
-│  Шаг 2: Проверяем Service B                         │
-│         curl Service B напрямую → TIMEOUT!          │
-│         Проблема на Service B или дальше            │
-│                                                     │
-│  Шаг 3: Проверяем DB с Service B                    │
-│         psql → OK                                   │
-│         Проблема = Service B → DB                   │
-│                                                     │
-│  Шаг 4: tcpdump на Service B                        │
-│         Connection pool exhausted!                  │
-│                                                     │
-│  Найдено за 4 шага вместо перебора всего            │
-└─────────────────────────────────────────────────────┘
-```
-
----
-
-### Аналогия 4: MTU как грузовик в узком туннеле
-
-**Проблема MTU простым языком:**
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  Грузовик высотой 4м                                │
-│       ┌─────┐                                       │
-│       │█████│                                       │
-│       │█████│ 4м                                    │
-│       │█████│                                       │
-│  ═════╧═════╧═════                                  │
-│                                                     │
-│  Едет по шоссе... всё ОК                            │
-│                                                     │
-│              ┌─────────────────┐                    │
-│              │    ТУННЕЛЬ 3м   │                    │
-│              │      ████       │                    │
-│  ════════════╧═══════════════╧════════════          │
-│                                                     │
-│  СТОП! Грузовик не проходит в туннель!              │
-│                                                     │
-│  Варианты:                                          │
-│  1. Разгрузить грузовик (фрагментация)              │
-│  2. Узнать высоту туннеля заранее (PMTUD)           │
-│  3. Изначально не грузить выше 3м (MSS clamping)    │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
-
-**В сетевых терминах:**
-```
-┌─────────────────────────────────────────────────────┐
-│  MTU = Maximum Transmission Unit                    │
-│  "Максимальный размер посылки"                      │
-│                                                     │
-│  Ethernet: MTU = 1500 bytes (обычно)                │
-│  VPN/IPSEC: MTU = 1400 bytes (overhead туннеля)     │
-│  Docker VXLAN: MTU = 1450 bytes                     │
-│                                                     │
-│  ═══════════════════════════════════════════════    │
-│                                                     │
-│  Клиент отправляет пакет 1500 bytes                 │
-│       │                                             │
-│       ▼                                             │
-│  [Ethernet: OK] → [VPN туннель: MTU 1400]           │
-│                          │                          │
-│                          ▼                          │
-│                   ПАКЕТ НЕ ПРОХОДИТ!                │
-│                                                     │
-│  Если DF bit set:                                   │
-│  → ICMP "Fragmentation Needed" (если firewall OK)   │
-│  → Молчаливый DROP (если firewall блокирует ICMP)   │
-│                                                     │
-│  Симптомы:                                          │
-│  • Маленькие запросы работают                       │
-│  • Большие запросы timeout                          │
-│  • ping работает, но wget/curl timeout              │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
-
-**Как диагностировать:**
-```bash
-# Найти MTU до хоста (Linux)
-ping -c 3 -M do -s 1472 target.com  # 1472 + 28 = 1500
-# Если "Frag needed" — уменьшайте -s
-
-# Windows
-ping -f -l 1472 target.com
-
-# Найти точный MTU
-for size in 1500 1450 1400 1350; do
-    ping -c 1 -M do -s $((size - 28)) target.com && echo "MTU >= $size"
-done
-```
-
----
-
-### Аналогия 5: Intermittent problems как мигающая лампочка
-
-**Почему intermittent проблемы самые сложные:**
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  ПОСТОЯННАЯ ПРОБЛЕМА        INTERMITTENT ПРОБЛЕМА   │
-│  ══════════════════         ════════════════════    │
-│                                                     │
-│  Сломано ВСЕГДА             Сломано ИНОГДА          │
-│                                                     │
-│  ████████████████           █░░█░░░░█░░█░░░░█░░     │
-│                                                     │
-│  Легко воспроизвести        Трудно поймать          │
-│  Легко проверить fix        Fix работает... кажется │
-│                                                     │
-│  "Не работает"              "Иногда не работает"    │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
-
-**Типичные причины intermittent проблем:**
-```
-┌─────────────────────────────────────────────────────┐
-│  1. RACE CONDITIONS                                 │
-│     Два процесса конкурируют за ресурс              │
-│     Результат зависит от timing                     │
-│                                                     │
-│  2. RESOURCE EXHAUSTION                             │
-│     Connection pool, file descriptors, memory       │
-│     Проблема появляется под нагрузкой               │
-│                                                     │
-│  3. DNS CACHING                                     │
-│     Разные клиенты видят разные IP                  │
-│     TTL истекает в разное время                     │
-│                                                     │
-│  4. LOAD BALANCER ISSUES                            │
-│     Один из backend-ов нездоров                     │
-│     Round-robin попадает на него 1/N запросов       │
-│                                                     │
-│  5. NETWORK CONGESTION                              │
-│     Packet loss при пиковой нагрузке                │
-│     Retransmissions замедляют часть запросов        │
-│                                                     │
-│  6. TIMEOUTS RACING                                 │
-│     Клиент timeout < сервер processing time         │
-│     Иногда успевает, иногда нет                     │
-└─────────────────────────────────────────────────────┘
-```
-
-**Подход к debugging:**
-```
-┌─────────────────────────────────────────────────────┐
-│  1. CORRELATE (ищи паттерн)                         │
-│     • Время суток?                                  │
-│     • Конкретные users/IPs?                         │
-│     • Размер payload?                               │
-│     • После деплоя?                                 │
-│                                                     │
-│  2. INCREASE OBSERVABILITY                          │
-│     • Добавь метрики                                │
-│     • Увеличь детальность логов                     │
-│     • Включи distributed tracing                    │
-│                                                     │
-│  3. REPRODUCE (провоцируй проблему)                 │
-│     • Load testing                                  │
-│     • Chaos engineering                             │
-│     • Симуляция условий                             │
-│                                                     │
-│  4. CAPTURE (лови момент)                           │
-│     • Continuous packet capture                     │
-│     • Auto-triggered dumps                          │
-│     • Alerting + auto-diagnostics                   │
-└─────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 2: Почему это сложно
-
-> 6 типичных ошибок при advanced troubleshooting
-
-### Ошибка 1: Хаотичная диагностика без методологии
-
-**СИМПТОМ:**
-```
-Инцидент: "Сервис недоступен"
-
-Действия команды:
-10:00  "Давайте перезагрузим сервер"
-10:05  "Не помогло, проверим DNS"
-10:10  "DNS ок, может firewall?"
-10:20  "Firewall ок, позовём DBA"
-10:30  "База ок, может CDN?"
-10:45  "Может это DDoS?"
-11:00  "А давайте откатим деплой"
-11:15  Случайно нашли проблему: disk full
-
-MTTR: 1 час 15 минут хаоса
-```
-
-**ПОЧЕМУ ЭТО НЕЭФФЕКТИВНО:**
-```
-• Нет приоритизации гипотез
-• Нет документации что проверили
-• Возможно проверяли одно и то же дважды
-• Стресс → плохие решения
-• Нет learning для будущего
-```
-
-**РЕШЕНИЕ:**
+```mermaid
+flowchart LR
+    C[Caller and deadline] --> E[Edge or gateway]
+    E --> A[Selected application process]
+    A --> Q[Client-side pool queue]
+    Q --> S[Borrowed database session]
+    S --> L[Query execution or lock wait]
+    Q -. No server query yet .-> M[Driver queue metrics]
+    L -. Server-visible work .-> D[Database activity and blockers]
 ```
-┌─────────────────────────────────────────────────────┐
-│  INCIDENT COMMANDER назначен                        │
-│                                                     │
-│  10:00 IDENTIFY                                     │
-│     • Что не работает? HTTP 503                     │
-│     • Когда началось? 09:55                         │
-│     • Что изменилось? Деплой в 09:50               │
-│                                                     │
-│  10:02 ГИПОТЕЗЫ (ranked by probability)             │
-│     1. Деплой сломал что-то (95%)                  │
-│     2. Инфраструктура (5%)                         │
-│                                                     │
-│  10:03 ТЕСТ гипотезы #1                            │
-│     kubectl logs → OOMKilled                        │
-│     Новая версия утечка памяти                      │
-│                                                     │
-│  10:05 ROLLBACK                                     │
-│     kubectl rollout undo                            │
-│                                                     │
-│  10:07 VERIFY: сервис работает                      │
-│                                                     │
-│  MTTR: 7 минут (vs 1 час 15 минут)                  │
-└─────────────────────────────────────────────────────┘
-```
-
----
-
-### Ошибка 2: Игнорирование MTU/fragmentation проблем
-
-**СИМПТОМ:**
-```
-"Странная проблема"
-• ping работает
-• curl на маленькие endpoint-ы работает
-• curl на endpoint с большим response — timeout
-• VPN пользователи жалуются
-• Иногда работает, иногда нет
-
-"Это что-то с приложением!"
-    ↓
-3 дня debugging кода...
-    ↓
-Проблема была: MTU mismatch на VPN
-```
-
-**ПОЧЕМУ ПРОПУСКАЮТ:**
-```
-• MTU проблемы маскируются как "application timeout"
-• Ping работает (маленькие пакеты)
-• Небольшие запросы работают
-• ICMP "Frag needed" блокируется firewall
-• PMTUD молча ломается
-```
-
-**РЕШЕНИЕ:**
-```bash
-# 1. ВСЕГДА проверяй MTU при странных timeout-ах
-
-# Тест PMTUD
-ping -M do -s 1472 -c 3 target.com  # Должно работать для MTU 1500
-
-# Если "Frag needed" или timeout:
-for size in 1472 1400 1350 1300 1250; do
-    if ping -M do -s $size -c 1 target.com >/dev/null 2>&1; then
-        echo "Working MTU: $((size + 28))"
-        break
-    fi
-done
-
-# 2. Проверь реальный MTU интерфейсов
-ip link show | grep mtu
-
-# 3. На VPN/туннелях
-# Ожидаемые значения:
-# - IPSEC: 1400-1438
-# - OpenVPN: 1400
-# - WireGuard: 1420
-# - VXLAN (Docker/K8s): 1450
-
-# 4. TCP MSS clamping на роутере
-iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN \
-         -j TCPMSS --clamp-mss-to-pmtu
-```
-
----
-
-### Ошибка 3: Нет baseline для сравнения
-
-**СИМПТОМ:**
-```
-"Сервис стал медленнее"
-
-Вопрос: "Какой был latency раньше?"
-Ответ: "Не знаем, не мерили"
-
-Вопрос: "Сколько было retransmissions в норме?"
-Ответ: "Не знаем"
-
-Вопрос: "Какая была CPU utilization?"
-Ответ: "Не смотрели"
-
-→ Невозможно понять что изменилось
-→ Невозможно понять когда "починили"
-```
-
-**ПОЧЕМУ ЭТО КРИТИЧНО:**
-```
-┌─────────────────────────────────────────────────────┐
-│  БЕЗ BASELINE:                                      │
-│                                                     │
-│  Latency = 150ms                                    │
-│  Это плохо? Хорошо? Нормально?                      │
-│  → Не знаем                                         │
-│                                                     │
-│  С BASELINE:                                        │
-│                                                     │
-│  Baseline latency = 50ms                            │
-│  Current latency = 150ms                            │
-│  → 3x degradation! Явная проблема.                  │
-│                                                     │
-│  После fix:                                         │
-│  Latency = 55ms                                     │
-│  → Вернулись к норме (с погрешностью)              │
-└─────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```
-Что записывать как baseline:
-
-1. LATENCY
-   • p50, p95, p99 response time
-   • По endpoint-ам и регионам
-
-2. THROUGHPUT
-   • RPS в норме и под нагрузкой
-   • Bandwidth utilization
-
-3. ERROR RATES
-   • % 5xx ошибок
-   • % timeout-ов
-
-4. RESOURCE USAGE
-   • CPU, memory, disk I/O
-   • Network I/O, connection count
-
-5. NETWORK HEALTH
-   • Retransmission rate
-   • RTT to dependencies
-   • DNS resolution time
-
-Хранение: Prometheus + Grafana dashboards
-Алерты: когда metric > baseline * 2
-```
-
----
-
-### Ошибка 4: Искать проблему в сети когда она в приложении
-
-**СИМПТОМ:**
-```
-"Сеть тормозит!"
-    ↓
-tcpdump, Wireshark, traceroute...
-    ↓
-"Сеть в порядке, непонятно"
-    ↓
-Неделю ищем сетевую проблему
-    ↓
-Оказалось: N+1 query в коде
-```
-
-**ПРАВИЛО ДИФФЕРЕНЦИАЦИИ:**
-```
-┌─────────────────────────────────────────────────────┐
-│  ГДЕ ПРОБЛЕМА?                                      │
-│                                                     │
-│  ВРЕМЯ ОТВЕТА                    ВЫВОД              │
-│  ───────────────────────────────────────────────    │
-│  Connect time высокий            → СЕТЬ             │
-│  (handshake занимает долго)                         │
-│                                                     │
-│  TTFB высокий (после connect)    → BACKEND          │
-│  (сервер думает)                                    │
-│                                                     │
-│  Download time высокий           → СЕТЬ или PAYLOAD │
-│  (данные идут медленно)                             │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-
-Как проверить:
-curl -w "
-    DNS:        %{time_namelookup}s
-    Connect:    %{time_connect}s
-    TLS:        %{time_appconnect}s
-    TTFB:       %{time_starttransfer}s
-    Total:      %{time_total}s
-" -o /dev/null -s https://api.example.com/slow-endpoint
-```
 
-**ТИПИЧНЫЕ "СЕТЕВЫЕ" ПРОБЛЕМЫ КОТОРЫЕ НА САМОМ ДЕЛЕ В ПРИЛОЖЕНИИ:**
-```
-1. N+1 queries             → Много мелких запросов к DB
-2. Missing indexes         → Медленные queries
-3. Sync I/O in async code  → Blocking
-4. Memory pressure         → GC pauses
-5. Connection pool exhaust → Ждём свободное соединение
-6. Lock contention         → Threads ждут друг друга
-```
+Dividing a path is useful when a comparison preserves the properties that matter. It is not a literal binary search with a guaranteed fifty-percent reduction in possible causes. The topology can branch, observations can be incomplete, and bypassing a component can change several variables at once. Success from localhost does not prove a network fault; that request can use a different Host header, certificate identity, credential, route, or application handler.
 
----
+Similarly, a direct-origin request succeeding while the public route fails narrows the investigation only after comparing those differences. Preserve the intended URL hostname and its TLS verification while deliberately changing address selection. Check whether the direct request also bypasses authorization, caching, protocol translation, or load-dependent routing. The owned `curl --resolve` contrasts in [Network Tools Reference](network-tools-reference.md) demonstrate how hostname identity differs from the chosen IP address.
 
-### Ошибка 5: Забывать про DNS кэширование
+A useful hypothesis predicts an observation that a competing hypothesis would not. “The proxy is broken” is too broad. “Only the proxy instance using origin address B times out, and B's application process is waiting for pool leases” names a testable path and a mechanism. Seek evidence at that boundary, then repeat the original operation after a controlled change.
 
-**СИМПТОМ:**
-```
-Проблема: "Сервис недоступен!"
+## 3. Separate deadlines, idle timers, and cancellation
 
-DevOps: "Поменяли DNS на новый IP"
-Dev:    "У меня всё работает!"
-User:   "У меня не работает!"
+A caller's end-to-end deadline covers the time it is willing to spend on the operation. Connection establishment, pool acquisition, TLS negotiation, response-header arrival, and body reads can have separate timers. Some timers bound an entire stage; others bound an interval of inactivity. A long operation that keeps sending small amounts of data may survive an idle timer while exceeding the caller's overall budget.
 
-"Магия какая-то..."
-```
+For Nginx, `proxy_connect_timeout` concerns establishing the upstream connection. `proxy_read_timeout` is measured between successive reads from the upstream, rather than across the whole response. Its value is therefore not an application deadline. Proxy request/response buffering also changes when bytes reach the next participant. Use the directive's exact semantics before attributing a timeout or changing it. [Nginx proxy module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html).
 
-**ПОЧЕМУ DNS КЭШИРОВАНИЕ КОВАРНО:**
-```
-┌─────────────────────────────────────────────────────┐
-│  DNS КЭШИ ВЕЗДЕ:                                    │
-│                                                     │
-│  Браузер         → Свой кэш (минуты)                │
-│  OS              → Свой кэш (до TTL)                │
-│  Local resolver  → Свой кэш (TTL)                   │
-│  ISP DNS         → Свой кэш (часто игнорирует TTL!) │
-│  CDN/LB          → Свой кэш                         │
-│  Application     → Может кэшировать (JVM, etc)      │
-│                                                     │
-│  Все видят РАЗНЫЕ IP в разное время!                │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
+Write down a budget using a common clock in the component that owns it. A request with 800 ms remaining cannot safely start a new pool wait of 1,000 ms and then a query wait of another 1,000 ms merely because both local settings appear reasonable. Propagate remaining budget where the runtime supports it and account for cleanup and response transfer. The deadline helper and I/O contrasts in [Network Transport Layer](../01-fundamentals/network-transport-layer.md) show why repeated relative read timeouts differ from one absolute deadline.
 
-**РЕШЕНИЕ:**
-```bash
-# 1. Проверяй что видит конкретный клиент
-dig @8.8.8.8 api.example.com +short   # Google DNS
-dig @1.1.1.1 api.example.com +short   # Cloudflare
-dig @local-dns api.example.com +short # Локальный
-
-# 2. Смотри TTL
-dig api.example.com +noall +answer
-# Если TTL маленький (60s) — изменения быстрее
-# Если TTL большой (86400s) — ждать до суток
-
-# 3. Флаш кэша при тестировании
-# macOS
-sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder
-# Linux
-sudo systemd-resolve --flush-caches
-# Windows
-ipconfig /flushdns
-
-# 4. При миграции: сначала уменьши TTL до 60s, подожди старый TTL,
-#    потом меняй IP, потом верни TTL обратно
-```
+A caller timing out does not establish that the server stopped. The server may still be computing, waiting, or committing an effect. Cancellation is another protocol action whose delivery and interpretation need evidence. A retry after an ambiguous timeout can repeat an effect unless the application has an appropriate idempotency or reconciliation contract. Increasing a timeout may reduce one visible error while increasing occupied resources and queue length. [AWS Builders' Library on timeouts and retries](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/), [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md).
 
----
+## 4. Diagnose a gateway response at the component that emitted it
 
-### Ошибка 6: Не использовать distributed tracing
+HTTP status codes describe response semantics. They are not a universal lookup table for the failing process. Identify which component emitted the response, whether it forwarded an origin response, which upstream attempt it selected, and whether it had already sent response headers downstream. [HTTP semantics, RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html).
 
-**СИМПТОМ:**
-```
-Микросервисная архитектура:
-User → Gateway → Auth → UserService → DB
-                    ↘ InventoryService → Cache
+| Response | Protocol meaning relevant here | Evidence that narrows the cause |
+|---|---|---|
+| 502 Bad Gateway | A gateway or proxy received an invalid response from an upstream server | Upstream connection/response details, reset or parse failure, selected endpoint, proxy implementation's mapping |
+| 503 Service Unavailable | The server is temporarily unable to handle the request, such as overload or maintenance | Response emitter, admission or capacity state, maintenance policy, origin response, Retry-After when provided |
+| 504 Gateway Timeout | A gateway or proxy did not receive a timely response from an upstream needed to complete the request | Which stage timed out, that attempt's timing, upstream activity, and deadline/idle-timer settings |
 
-"Запрос медленный, но где?"
+An origin application can return 503 itself. A gateway can generate 503 because of its own routing or availability policy. A 502 can follow an upstream refusal or reset under a particular implementation, but it does not prove that the application process crashed. An endpoint can listen on a different address, a policy can reject the connection, or the configured endpoint can be wrong. Match the implementation's error detail to the observed attempt.
 
-Логи Gateway: "Request took 5s"
-Логи Auth: "Request took 100ms"
-Логи UserService: "Request took 200ms"
-Логи InventoryService: "Request took 150ms"
+For Nginx, log selected upstream addresses and upstream statuses alongside request identifiers and upstream connection/header/response timing variables. One client request can produce several upstream attempts; read the resulting values as an attempt sequence rather than assuming every field is a single duration from one backend. `proxy_next_upstream` and its retry controls are policy, and retrying an operation with effects requires additional care. Consult the [upstream module variables](https://nginx.org/en/docs/http/ngx_http_upstream_module.html) and [proxy retry documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html).
 
-100 + 200 + 150 = 450ms
-Но total = 5000ms
+Generic connection counters do not replace upstream health and request evidence. Nginx's core request variables and a gateway's access-log fields have defined scopes; use those definitions rather than treating a status endpoint as a complete map of backend health. Envoy's response flags and response-code details can provide more discrimination than the numeric status alone, but those fields must also be interpreted in the running version. [Nginx core variables](https://nginx.org/en/docs/http/ngx_http_core_module.html), [Envoy access-log reference](https://www.envoyproxy.io/docs/envoy/latest/configuration/observability/access_log/usage) and [response-code details](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_conn_man/response_code_details).
 
-"Где остальные 4.5 секунды?!"
-```
+A failure after a successful response header is a different case. Once 200 has been sent to a client, a proxy generally cannot replace that same response's status with 504. The client may instead receive a truncated body or a read deadline. The executed CLI contrasts in [Network Tools Reference](network-tools-reference.md) include HTTP 200 combined with a body-length error or timeout. A status-only success dashboard can miss this failure population.
 
-**ПОЧЕМУ ЛОГОВ НЕДОСТАТОЧНО:**
-```
-┌─────────────────────────────────────────────────────┐
-│  ЛОГИ показывают:                                   │
-│  • Время внутри сервиса                             │
-│  • Не показывают время между сервисами              │
-│  • Не показывают retries, queuing, network          │
-│  • Трудно коррелировать между сервисами             │
-│                                                     │
-│  DISTRIBUTED TRACING показывает:                    │
-│  • Полный путь запроса                              │
-│  • Время каждого span-а                             │
-│  • Gaps между spans (очереди, сеть)                 │
-│  • Parent-child relationships                       │
-└─────────────────────────────────────────────────────┘
-```
+## 5. Find which queue owns the wait
 
-**РЕШЕНИЕ:**
-```
-┌─────────────────────────────────────────────────────┐
-│  JAEGER / ZIPKIN / TEMPO TRACE VIEW                 │
-│                                                     │
-│  Request abc-123                    Total: 5.2s     │
-│  ├─ Gateway                         [====]  200ms   │
-│  │  └─ Auth Service                 [=] 100ms       │
-│  │     └─ JWT Validation            [=] 80ms        │
-│  │                                                  │
-│  ├─ UserService                     [==] 150ms      │
-│  │  └─ DB Query                     [=] 100ms       │
-│  │                                                  │
-│  ├─ InventoryService                [=========] 4.5s│ ← BOTTLENECK!
-│  │  └─ Redis GET (retry x3)         [===] 1.5s     │
-│  │  └─ External API call            [======] 3s    │ ← ВОТ ОНО!
-│  │                                                  │
-│  └─ Response                        [=] 50ms        │
-│                                                     │
-│  ВЫВОД: External API call в InventoryService        │
-│         занимает 3 секунды!                         │
-└─────────────────────────────────────────────────────┘
-
-Инструменты: Jaeger, Zipkin, AWS X-Ray, Datadog APM
-Стандарт: OpenTelemetry (W3C Trace Context)
-```
+An application can wait before opening a socket, before obtaining a pooled connection, inside a server accept queue, while a query executes, or while a database lock blocks that query. These waits have different owners and observations. Low database CPU and spare connection slots do not establish that the application's pool has an available lease.
 
----
+A pool belongs to its process or runtime instance. Its maximum is not automatically the database's maximum. A connection can exist on the server while being checked out and unavailable to another borrower. If application code holds that lease while performing unrelated work, the database session can be idle even as callers wait for “a database connection.” The queue is in the client process, so there is no queued SQL statement for the database to display. [node-postgres pool API](https://node-postgres.com/apis/pool) and [pooling guidance](https://node-postgres.com/features/pooling).
 
-## Часть 3: Ментальные модели
+### A real pool-wait counterexample
 
-### Модель 1: Scientific Method для troubleshooting
+The [private PostgreSQL exercise](../examples/advanced_diagnosis_postgres.py) starts a newly created cluster, runs the [Node driver contract](../examples/advanced_pool_contract.cjs), and removes the cluster afterward. It accepts an explicit installed `pg` module; it does not connect to an existing database. The recorded execution uses PostgreSQL 17.11, Node 25.4.0, and `pg` 8.23.1 over a private Unix-domain socket. This isolates pool and database semantics without pretending to test an external TCP path.
 
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│           НАУЧНЫЙ МЕТОД ДИАГНОСТИКИ                 │
-│                                                     │
-│  ┌─────────────┐                                    │
-│  │ НАБЛЮДЕНИЕ  │ ← Симптомы, метрики, логи          │
-│  └──────┬──────┘                                    │
-│         │                                           │
-│         ▼                                           │
-│  ┌─────────────┐                                    │
-│  │   ВОПРОС    │ ← "Почему X происходит?"           │
-│  └──────┬──────┘                                    │
-│         │                                           │
-│         ▼                                           │
-│  ┌─────────────┐                                    │
-│  │  ГИПОТЕЗА   │ ← Testable, falsifiable            │
-│  └──────┬──────┘                                    │
-│         │                                           │
-│         ▼                                           │
-│  ┌─────────────┐                                    │
-│  │ ЭКСПЕРИМЕНТ │ ← Тест гипотезы                    │
-│  └──────┬──────┘                                    │
-│         │                                           │
-│    ┌────┴────┐                                      │
-│    ▼         ▼                                      │
-│  [ПОДТВ.]  [ОПРОВЕРГ.]                              │
-│    │         │                                      │
-│    ▼         └────► Новая гипотеза                  │
-│  [FIX]                                              │
-│    │                                                │
-│    ▼                                                │
-│  [VERIFY]                                           │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
+The pool has maximum size one. Its first caller borrows a connection and retains the lease after a query finishes. A second caller asks for a lease. The driver reports one waiting borrower and one total connection, while a separate observer sees that connection as `idle`, waiting on `ClientRead`. The pool's idle count is zero: “idle” in the database and “idle in the pool” describe different resources.
 
----
+| Observation point | Recorded state | What it establishes |
+|---|---|---|
+| Driver pool | total 1, available idle 0, waiting borrower 1 | Its one lease is unavailable to another caller |
+| PostgreSQL | one pool session, state `idle`, wait type `Client` | That session is waiting for its client to send another command |
+| Second borrow attempt | driver timeout, no PostgreSQL SQLSTATE | This attempt expired while acquiring the client-side resource |
+| After first caller releases | a new query returns 7 | Releasing the held lease restores work in this controlled case |
 
-### Модель 2: Divide and Conquer
+The example is small enough to expose the boundary, not a pool-sizing benchmark. In a real application, inspect checkout age, acquisition latency, queue length, and the code path that owns each checked-out connection. Release leases in a reliable cleanup path, keep transaction ownership explicit, and avoid retaining a connection across unrelated external calls. A query timeout and a pool-acquisition timeout have different scopes even if both reach the caller as an exception. The [client API](https://node-postgres.com/apis/client) defines the driver's individual settings.
 
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  ПРОБЛЕМА: "Запросы иногда timeout"                 │
-│                                                     │
-│  Система:                                           │
-│  Client → CDN → LB → App → Cache → DB               │
-│                                                     │
-│  ШАГ 1: Раздели пополам                             │
-│  ────────────────────                               │
-│  Тест: curl App напрямую (минуя CDN, LB)            │
-│  Результат: OK                                      │
-│  → Проблема ДО App (CDN или LB)                     │
-│                                                     │
-│  ШАГ 2: Раздели оставшееся пополам                  │
-│  ─────────────────────────────────                  │
-│  Тест: curl LB напрямую (минуя CDN)                 │
-│  Результат: TIMEOUT!                                │
-│  → Проблема на LB                                   │
-│                                                     │
-│  ШАГ 3: Исследуй LB                                 │
-│  ────────────────────                               │
-│  Один из backend-ов в LB не отвечает                │
-│  Health check слишком редкий                        │
-│  → FIX: Увеличить частоту health checks             │
-│                                                     │
-│  Найдено за 3 шага (не 6)                           │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
+### A server-visible lock wait
 
----
+The same exercise then holds an uncommitted row update on one session. A second session attempts an update of that row. PostgreSQL reports the waiting session as `active` with wait type `Lock`, and `pg_blocking_pids()` identifies the held transaction's session. The blocker is `idle in transaction`: it is not executing a query, but its uncommitted transaction still matters.
 
-### Модель 3: Timeline Reconstruction
+The fixture cancels only the PID returned by its own waiting session. The blocked statement returns SQLSTATE `57014`; its explicit transaction then rejects another query with `25P02` until rollback. A separate configured `statement_timeout` also produces `57014`. Thus the SQLSTATE identifies a class of cancellation, while the message and operation context distinguish these controlled causes. This exercise does not authorize canceling sessions in an existing service. [PostgreSQL activity statistics](https://www.postgresql.org/docs/17/monitoring-stats.html), [lock view](https://www.postgresql.org/docs/17/view-pg-locks.html). PostgreSQL also documents the [statement timer](https://www.postgresql.org/docs/17/runtime-config-client.html), [cancellation signal](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-SIGNAL), and [SQLSTATE classes](https://www.postgresql.org/docs/17/errcodes-appendix.html) used here.
 
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  ИНЦИДЕНТ: Сервис недоступен с 14:00 до 14:30       │
-│                                                     │
-│  TIMELINE:                                          │
-│                                                     │
-│  13:45  Deploy v2.3.1                               │
-│  13:50  Metrics: CPU +20%, memory stable            │
-│  13:55  First slow response in logs                 │
-│  14:00  Alerts: Error rate > 5%                     │
-│  14:05  Users report: "site down"                   │
-│  14:10  On-call paged                               │
-│  14:15  Investigation: OOMKilled pods               │
-│  14:20  Rollback to v2.3.0                          │
-│  14:25  Pods healthy                                │
-│  14:30  All clear                                   │
-│                                                     │
-│  ROOT CAUSE: Memory leak в v2.3.1                   │
-│  TRIGGER: Deploy в 13:45                            │
-│  TIME TO IMPACT: 15 минут                           │
-│  TIME TO DETECT: 25 минут                           │
-│  TIME TO RESOLVE: 45 минут                          │
-│                                                     │
-│  ACTION ITEMS:                                      │
-│  • Добавить memory alerts раньше порога OOM         │
-│  • Canary deployment перед full rollout             │
-│  • Load testing с профилированием памяти            │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
+### Queries that preserve the distinction
 
----
+These two queries are executed from the [source SQL file](../examples/advanced-diagnosis-queries.sql) against the private cluster:
 
-### Модель 4: Correlation vs Causation
+```sql
+SELECT name, setting, unit
+FROM pg_settings
+WHERE name IN ('max_connections', 'superuser_reserved_connections', 'reserved_connections')
+ORDER BY name;
 
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  КОРРЕЛЯЦИЯ ≠ ПРИЧИННОСТЬ                           │
-│                                                     │
-│  Наблюдение:                                        │
-│  "После деплоя latency выросла"                     │
-│                                                     │
-│  Возможные объяснения:                              │
-│                                                     │
-│  1. Деплой ВЫЗВАЛ проблему (causation)              │
-│     Deploy → New code → Bug → Latency               │
-│                                                     │
-│  2. Деплой СОВПАЛ с проблемой (correlation)         │
-│     Deploy ──────────────────────┐                  │
-│                                  │ совпадение       │
-│     Traffic spike ───────────────┤                  │
-│                                  ▼                  │
-│                              Latency                │
-│                                                     │
-│  3. Общая причина (confounding)                     │
-│     Release day → Deploy                            │
-│                 → Marketing campaign                │
-│                 → Traffic spike → Latency           │
-│                                                     │
-│  КАК ОТЛИЧИТЬ:                                      │
-│  • Rollback: latency вернулась? → Causation         │
-│  • Rollback: latency осталась? → Correlation        │
-│  • Проверь другие изменения в это время             │
-│                                                     │
-└─────────────────────────────────────────────────────┘
+SELECT pid, application_name, state, wait_event_type, wait_event,
+       clock_timestamp() - query_start AS observed_query_age,
+       pg_blocking_pids(pid) AS blocking_pids
+FROM pg_stat_activity
+WHERE datname = current_database() AND backend_type = 'client backend'
+ORDER BY pid;
 ```
 
----
+`pg_settings` stores the value in `setting`; it does not create a column named after every setting. Read configuration context and reservations before treating the declared maximum as available application capacity. Activity visibility depends on privileges. Also inspect `state` before interpreting query age: for an idle session, `query_start` refers to its last query rather than a query currently consuming CPU. A transaction's age and a lock wait answer different questions. [Settings view](https://www.postgresql.org/docs/17/view-pg-settings.html), [connection settings](https://www.postgresql.org/docs/17/runtime-config-connection.html).
 
-### Модель 5: The 5 Whys (Пять Почему)
-
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  ИНЦИДЕНТ: Сайт был недоступен 2 часа               │
-│                                                     │
-│  ПОЧЕМУ #1: Почему сайт был недоступен?             │
-│  → База данных не отвечала                          │
-│                                                     │
-│  ПОЧЕМУ #2: Почему БД не отвечала?                  │
-│  → Диск заполнился на 100%                          │
-│                                                     │
-│  ПОЧЕМУ #3: Почему диск заполнился?                 │
-│  → Логи не ротировались                             │
-│                                                     │
-│  ПОЧЕМУ #4: Почему логи не ротировались?            │
-│  → logrotate был отключен после миграции            │
-│                                                     │
-│  ПОЧЕМУ #5: Почему отключение не заметили?          │
-│  → Нет мониторинга disk usage                       │
-│  → Нет checklist для миграций                       │
-│                                                     │
-│  ROOT CAUSE: Отсутствие процесса проверки           │
-│              после миграций                         │
-│                                                     │
-│  FIXES:                                             │
-│  • Immediate: включить logrotate                    │
-│  • Short-term: мониторинг disk usage                │
-│  • Long-term: migration checklist                   │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-
-ПРАВИЛО: Продолжай спрашивать "почему" пока не дойдёшь
-         до системной/процессной проблемы
+```mermaid
+flowchart TD
+    W[Caller reports database wait] --> P{Lease acquired?}
+    P -->|No| Q[Inspect process pool queue and checkout owners]
+    P -->|Yes| S{Query reached server?}
+    S -->|No evidence yet| C[Check client transport and dispatch context]
+    S -->|Yes| A[Read state and wait event together]
+    A --> L[Lock wait: inspect blocking graph]
+    A --> R[Other wait or execution: inspect that resource]
 ```
-
----
-
-## Когда нужен advanced troubleshooting
-
-### Почему базовых инструментов недостаточно
 
-**Разница между junior и senior troubleshooting.** Junior-разработчик может запустить ping и curl. Senior знает, что делать, когда ping работает, curl возвращает 200, но пользователи жалуются на проблемы. Advanced troubleshooting — это умение диагностировать сложные, неочевидные, intermittent проблемы.
+## 6. Treat pool size and retries as capacity decisions
 
-**Типы сложных проблем, которые требуют advanced подхода:**
-- **Intermittent failures** — "иногда работает, иногда нет". Простые инструменты могут показать "всё ок", потому что проблема не воспроизводится в момент проверки
-- **Performance degradation** — сервис работает, но медленнее чем обычно. Где bottleneck: сеть? приложение? база данных?
-- **Edge cases** — проблема только у части пользователей, или только с определённым типом запросов
-- **Distributed system issues** — проблема возникает на стыке нескольких сервисов
+Increasing a pool may help one bottleneck and overload the next component. Larger concurrency can increase database contention and query duration, which holds connections longer and creates more queueing. HikariCP's guidance separates acquisition timeout, connection lifetime, and leak-detection diagnostics; its sizing discussion also explains why more connections can reduce throughput. Its property names and defaults belong to that library and version, not every application's framework configuration. [HikariCP documentation](https://raw.githubusercontent.com/brettwooldridge/HikariCP/dev/README.md), [pool-sizing discussion](https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing).
 
-**Ключевой навык: системное мышление.** Вместо хаотичных проверок — структурированный подход. Вместо "попробую это" — гипотезы, их проверка, документирование результатов. Это экономит часы времени на сложных проблемах.
+Count independent pools across processes and deployment overlap. This planning example uses supplied limits; it does not recommend twelve connections for a real workload:
 
----
-
-## Systematic Troubleshooting Methodology
-
-### Почему методология важнее инструментов
-
-Многие инженеры знают десятки команд, но не знают, в каком порядке их применять. Результат: часы хаотичных проверок вместо 15 минут структурированной диагностики.
-
-**Проблема "хватания за соломинку".** Без методологии типичный подход: "попробую перезагрузить", "может DNS?", "давай проверим firewall". Это random walk — можете найти проблему случайно, можете не найти вообще.
-
-**Системный подход гарантирует результат.** Когда вы идёте по методологии, вы либо находите проблему, либо точно знаете, что исключили. Это критически важно для сложных случаев.
-
-### The Golden Framework
-
+```python
+replicas = 8
+pools_per_replica = 2
+per_pool_max = 12
+other_sessions = 20
+application_allocation = 240
+normal = replicas * pools_per_replica * per_pool_max + other_sessions
+rollout_peak = (replicas + replicas) * pools_per_replica * per_pool_max + other_sessions
+assert normal == 212 and normal <= application_allocation
+assert rollout_peak == 404 and rollout_peak > application_allocation
+print(normal, rollout_peak)
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    SYSTEMATIC TROUBLESHOOTING                       │
-├─────────────────────────────────────────────────────────────────────┤
-│ 1. IDENTIFY    │ Собери информацию: что, где, когда, как часто      │
-│ 2. THEORIZE    │ Построй гипотезы на основе симптомов               │
-│ 3. TEST        │ Проверь каждую гипотезу (начни с самой вероятной) │
-│ 4. ISOLATE     │ Локализуй проблему до конкретного компонента       │
-│ 5. FIX         │ Исправь и проверь что fix работает                 │
-│ 6. DOCUMENT    │ Запиши root cause и решение                        │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Подходы к диагностике
-
-**Top-Down (Application → Physical):**
-- Начинаем с L7 (HTTP errors, response times)
-- Спускаемся к L4 (TCP connections, ports)
-- Дальше к L3 (IP routing, firewall)
-- До L1 (physical connectivity)
 
-**Bottom-Up (Physical → Application):**
-- Проверяем физику (кабели, интерфейсы)
-- Затем L3 (ping, routing)
-- TCP connectivity (ports, firewalls)
-- Application level
+The ordinary deployment fits the declared allocation, while full old/new overlap does not. Real rollout surge limits, background workers, failover, reserved access, and connection proxies change the calculation. Use the actual topology and then measure service time under the intended concurrency. The same reasoning connects to [Database Design Optimization](../../databases/database-design-optimization.md) and [Network Cloud Modern](../03-infrastructure/network-cloud-modern.md).
 
-**Divide and Conquer:**
-- Разделяем network path пополам
-- Тестируем середину
-- Сужаем scope до problematic segment
+For a stable admitted workload, average occupied connections can be related to throughput and average hold time. One hundred operations per second holding a connection for an average of 0.05 seconds correspond to five occupied connections on average. This does not set a safe maximum: bursts, variation, slow tails, transactions, and downstream capacity still matter. Mixing a peak arrival rate with a p99 latency does not turn the average relationship into a tail guarantee.
 
----
+Retry policy also consumes capacity. Several independently retrying layers can multiply attempts and prolong an incident. Bound total work and remaining deadline, classify which outcomes are retryable, and preserve effect identity where required. Jitter reduces synchronized retry timing; it does not create database capacity or make a non-idempotent operation safe. Admission control and deliberate rejection can protect recovery better than accepting an unbounded queue. [Google SRE on overload](https://sre.google/sre-book/handling-overload/), [AWS retry guidance](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/).
 
-## Case Study: 502/503/504 Gateway Errors
+## 7. Test MTU hypotheses without treating silence as proof
 
-### Почему gateway ошибки так часты в современных архитектурах
-
-**Анатомия типичного web-запроса.** В современной архитектуре между пользователем и приложением — несколько слоёв: CDN → Load Balancer → Ingress → Sidecar → Application → Database. Каждый слой — потенциальная точка отказа. Gateway errors (5xx) означают, что один из промежуточных слоёв не смог получить ответ от следующего.
-
-**Почему это сложно диагностировать.** Когда nginx возвращает 502, проблема может быть:
-- В самом nginx (конфигурация)
-- В сети между nginx и backend
-- В backend-приложении
-- В зависимостях backend (база, внешние API)
-
-И логи nginx просто скажут "upstream connection refused" — без деталей, что именно сломалось.
-
-**Ключ к быстрой диагностике: понять цепочку.** Нарисуйте путь запроса от пользователя до базы данных. Потом проверяйте каждое звено: живо ли? отвечает ли? как быстро?
-
-### Quick Reference
-
-| Error | Значение | Типичные причины |
-|-------|----------|------------------|
-| **502** | Bad Gateway | Backend crashed, invalid response, connection refused |
-| **503** | Service Unavailable | Overload, maintenance, circuit breaker open |
-| **504** | Gateway Timeout | Backend не ответил вовремя, slow query, deadlock |
-
-### 502 Bad Gateway — Debugging
-
-```
-┌──────────┐     ┌──────────┐     ┌──────────┐
-│  Client  │────>│  Proxy   │────>│ Backend  │
-│          │     │  (LB)    │     │ (crashed)│
-└──────────┘     └──────────┘     └──────────┘
-                       ↓
-            502 Bad Gateway
-```
+Path MTU concerns the largest packet that can traverse a path under the relevant protocol and encapsulation. A small request succeeding while a larger transfer stalls is compatible with an MTU problem, but also with body limits, buffering, application work, or a different selected path. First preserve those variables, then seek packet-size and ICMP evidence. IPv4 and IPv6 have different fragmentation behavior. [IPv4 PMTUD](https://www.rfc-editor.org/rfc/rfc1191.html), [IPv6 PMTUD](https://www.rfc-editor.org/rfc/rfc8201.html).
 
-**Checklist:**
+For ordinary IPv4 without options, a 1,472-byte ICMP echo payload plus 20 bytes of IP header and 8 bytes of ICMP header totals a 1,500-byte IP packet. For ordinary IPv6, the corresponding payload is 1,452 bytes before extension headers. These sizes concern IP packets, not an Ethernet frame's total size. Linux iputils patterns for an explicitly selected owned destination are:
 
 ```bash
-# 1. Backend живой?
-curl -v http://backend-server:8080/health
-# Connection refused? → сервис не запущен
-# Timeout? → firewall или сеть
-
-# 2. Что в логах backend?
-tail -f /var/log/app/application.log
-
-# 3. Что в логах proxy/LB?
-tail -f /var/log/nginx/error.log
-# "connect() failed (111: Connection refused)" → backend down
-# "upstream prematurely closed connection" → backend crashed mid-request
-
-# 4. Health checks проходят?
-# Nginx upstream status
-curl http://lb.internal/nginx_status
-
-# 5. Порты слушают?
-ss -tuln | grep 8080
-
-# 6. Процесс есть?
-ps aux | grep java  # или python, node, etc.
+: "${OWNED_V4:?Set your controlled IPv4 destination}"
+: "${OWNED_V6:?Set your controlled IPv6 destination}"
+ping -4 -n -M do -s 1472 -c 3 "$OWNED_V4"
+ping -6 -n -M do -s 1452 -c 3 "$OWNED_V6"
 ```
 
-**Типичные причины 502:**
-- Backend crashed (OOM, segfault, unhandled exception)
-- Backend не успел стартовать
-- Backend слушает на wrong interface (127.0.0.1 vs 0.0.0.0)
-- Misconfigured proxy upstream
+These are source-reviewed diagnostic patterns, not probes performed against an external destination for this chapter. A failure or silence can reflect filtering, endpoint policy, congestion, or routing as well as packet size. A local “message too long” and a received ICMP Packet Too Big provide different evidence. `tracepath` can help examine discovered PMTU, subject to its probe path and response visibility. [iputils ping source manual](https://raw.githubusercontent.com/iputils/iputils/master/doc/ping.xml), [tracepath source manual](https://raw.githubusercontent.com/iputils/iputils/master/doc/tracepath.xml).
 
-### 503 Service Unavailable — Debugging
+Encapsulation reduces the inner packet budget by the headers actually added. For a declared 1,500-byte underlay IP MTU, an outer IPv4 header, UDP, VXLAN, and an inner Ethernet header add 50 bytes around the inner IP packet, giving a 1,450-byte inner IP budget under those assumptions. Outer IPv6 adds another 20 bytes. VLAN tags or additional encapsulation change the result. [VXLAN’s encapsulation](https://www.rfc-editor.org/rfc/rfc7348.html) supplies those header boundaries. Fixed lists such as “every VPN uses 1,400” conceal the assumptions; WireGuard's own tooling also derives an MTU when none is specified. [wg-quick manual](https://git.zx2c4.com/wireguard-tools/about/src/man/wg-quick.8).
+
+The earlier owned Linux exercise in [Network Ip Routing](../01-fundamentals/network-ip-routing.md) checks IPv4 DF/fragmentation and IPv6 Packet Too Big behavior across constrained namespace links. That is actual dataplane evidence with a declared topology, not a public-path measurement. Packetization-layer discovery can use transport feedback rather than depending only on ICMP; distinguish TCP's mechanism from datagram transport discovery. Kernel `tcp_mtu_probing` is a scoped control with documented modes, not a universal repair to apply before diagnosis. [TCP PLPMTUD](https://www.rfc-editor.org/rfc/rfc4821.html), [datagram PLPMTUD](https://www.rfc-editor.org/rfc/rfc8899.html), [Linux IP sysctls](https://docs.kernel.org/networking/ip-sysctl.html).
+
+## 8. Preserve resolver and TLS identity while investigating
+
+A DNS lookup is a request to a particular resolver through a particular client path. A public resolver returning a different answer can reflect split DNS, geography, policy, or a cache difference. It does not by itself establish that the application's configured resolver is faulty. Browsers, runtimes, local stubs, proxies, and encrypted resolver clients can also bypass the path used by a separate `dig` invocation.
+
+Inspect the response code, answer and authority sections, and the resolver used. Empty `dig +short` output does not distinguish NXDOMAIN, an existing name with no requested type, or every failure. For a negative response carrying the relevant SOA, RFC 2308 derives the negative caching TTL from the minimum of the SOA record's TTL and its MINIMUM field. The last integer of a separately queried SOA is not a complete explanation of every cache lifetime. Serve-stale behavior can add another explicit policy boundary. [Negative caching](https://www.rfc-editor.org/rfc/rfc2308.html), [serve-stale specification](https://www.rfc-editor.org/rfc/rfc8767.html).
+
+During a migration, lowering an authoritative TTL does not shorten an older answer already cached elsewhere. Test the actual client's resolution and connection reuse before blaming propagation. Isolating or restarting an owned test process can create a useful cold comparison; globally flushing host caches changes other workloads and does not control every browser or remote resolver cache. The real DNS contrasts and current resolver guidance in [Network Dns Tls](../02-protocols/network-dns-tls.md) provide a more precise starting point.
+
+For TLS, preserve destination identity while changing address selection. A Host header alone does not provide the expected TLS SNI or certificate identity when the URL uses an IP address. Separate trust-chain failure, hostname mismatch, protocol negotiation, and connection failure using the client's verification result and exact configuration. A broad handshake alert is not a unique cipher diagnosis, and installing a new trusted root or weakening verification is not an evidence-gathering step. [Network Tools Reference](network-tools-reference.md) includes owned name/trust contrasts; [Network Tcpdump Wireshark](network-tcpdump-wireshark.md) explains why TLS 1.3 protects certificate handshake messages from a passive observer without secrets.
+
+## 9. Investigate intermittent failures as a sampling problem
+
+Group events by the variables that could select a different mechanism: destination address, application build, process, zone, caller network, connection age, cache state, request size, and deadline. Keep successful operations in the dataset so that the comparison has a denominator. A failure aligned with a scheduled job is a useful hypothesis; it still needs a resource or dependency mechanism that explains the affected operations.
+
+A hundred successful probes do not establish a zero failure probability. Under a specific model of independent trials with a constant failure probability, observing zero failures in `n` trials gives this exact one-sided 95% upper bound:
+
+```python
+n = 100
+alpha = 0.05
+upper = 1 - alpha ** (1 / n)
+assert 0.029 < upper < 0.030
+print(f"Model-based upper bound: {upper:.2%}")
+```
+
+The result is about 2.95%, not a promise of reliability. Connection reuse, affinity, correlated outages, and a changing deployment violate the simple independent-trial model. A health probe on a warm connection may never sample the DNS or setup path that fails for new users. Extend the observation window or stratify the sampling when those are the relevant failure modes; do not simply increase the number on an unrepresentative probe loop.
+
+Distributed traces can connect queueing and downstream work when context is propagated and spans cover those stages. Inspect sampling, missing instrumentation, and clock context before treating an absent span as proof that an operation did not run. Trace identifiers support correlation; they do not authenticate business identity. Avoid recording credentials or sensitive payloads as diagnostic attributes. [OpenTelemetry context propagation](https://opentelemetry.io/docs/concepts/context-propagation/), [Observability](../../devops/observability.md).
+
+Aggregate TCP counters and intermediate-hop probe loss are additional observations with their own populations. A rise in retransmitted segments warrants a scoped investigation, but a global counter ratio does not identify a failing connection or a universal “bad above one percent” threshold. Routers can rate-limit responses to probes while forwarding application traffic normally. Correlate endpoint symptoms and packet sequence evidence before assigning a fault to a hop. The counterexamples and capture semantics in [Network Tcpdump Wireshark](network-tcpdump-wireshark.md) establish the necessary caution.
+
+## 10. Mitigate, verify, and write the mechanism
+
+During impact, choose a mitigation with a clear target and a way to assess it. Reducing admission can protect a saturated dependency. Removing one demonstrably bad backend can help when the remaining capacity and selection behavior are understood. Increasing a timeout, pool, or socket buffer can move the queue or delay the error rather than remove the cause. Treat those settings as changes to a model, then verify the original operation and its load population.
+
+```mermaid
+flowchart LR
+    O[Scoped failed operation] --> H[Competing explanations]
+    H --> T[Controlled observation]
+    T --> M[Mechanism supported by evidence]
+    M --> F[Targeted mitigation or fix]
+    F --> V[Retest original operation and affected population]
+    V --> K[Retain evidence and prevention checks]
+```
+
+A useful incident account explains what selected the failing path, which resource or state prevented progress, why existing controls did not prevent the impact, and why the change restores the required behavior. Preserve facts separately from inferred causes and unresolved questions. Several contributing conditions can matter; stopping after one convenient “root cause” can miss the mechanism that will recur. [Google SRE postmortem guidance](https://sre.google/sre-book/postmortem-culture/), [Devops Incident Management](../../devops/devops-incident-management.md).
+
+For the exercise, the pool-wait explanation is concrete: a caller retains the only lease after its query finishes; the server is idle but the driver cannot lend that lease to another caller; the borrow deadline expires; releasing the lease restores work. The lock-wait explanation is different: an uncommitted transaction holds a conflicting row update, a second server session waits on that transaction, and the database exposes the blocker. Identical user-facing “database timeout” labels would conceal that difference.
+
+The [execution record](../../../900-system/_audits/advanced-diagnosis-checks-2026-10-30.json) separates the 21 native driver/database checks from the two executed arithmetic examples and from source-reviewed proxy, DNS, PMTU, and operational guidance. The SQL fence matches the executed file. No external probe, production session cancellation, host cache flush, or host tuning is part of the exercise. To reproduce it from this directory with PostgreSQL and Node available, pass your explicit installed `pg` module:
 
 ```bash
-# 1. Сервер в maintenance mode?
-# Check for maintenance files
-ls /var/www/html/maintenance.html
-
-# 2. Rate limiting сработал?
-# Check response headers
-curl -I https://api.example.com/endpoint
-# Look for: X-RateLimit-Remaining, Retry-After
-
-# 3. Circuit breaker open?
-# Check application metrics/dashboard
-
-# 4. Resource exhaustion?
-# CPU
-top -bn1 | head -20
-
-# Memory
-free -h
-
-# Disk
-df -h
-
-# File descriptors
-cat /proc/sys/fs/file-nr
+: "${NODE_PG_MODULE:?Set the absolute installed node_modules/pg path}"
+python3 ../examples/advanced_diagnosis_postgres.py --node-pg "$NODE_PG_MODULE"
 ```
 
-### 504 Gateway Timeout — Debugging
+For a longer reading path, Chris Jones's [*Effective Troubleshooting*](https://sre.google/sre-book/effective-troubleshooting/) develops the experimental method in Google's *Site Reliability Engineering*. John Lunney and Sue Lueder's [*Postmortem Culture: Learning from Failure*](https://sre.google/sre-book/postmortem-culture/) connects incident evidence to organizational learning. Read those accounts alongside the versioned protocol, proxy, driver, and database documentation cited here when an implementation detail becomes decisive.
 
-```bash
-# 1. Backend отвечает но медленно?
-curl -w "Time: %{time_total}s\n" -o /dev/null \
-  http://backend:8080/slow-endpoint
-# >30s = backend too slow
-
-# 2. Database lock?
-# PostgreSQL
-SELECT * FROM pg_stat_activity WHERE wait_event_type = 'Lock';
-
-# MySQL
-SHOW PROCESSLIST;
-SHOW ENGINE INNODB STATUS;
-
-# 3. Network latency?
-mtr backend-server
-
-# 4. Увеличить timeout (временное решение)
-# Nginx
-proxy_read_timeout 120s;
-proxy_connect_timeout 10s;
-```
-
----
-
-## Case Study: DNS Problems
-
-### Slow DNS Resolution
-
-**Симптомы:**
-- First request медленный, subsequent быстрые
-- Периодические timeouts
-- `curl -w "DNS: %{time_namelookup}s"` показывает >100ms
-
-**Debugging:**
-
-```bash
-# 1. Проверить какой DNS server используется
-cat /etc/resolv.conf
-# или systemd-resolved
-resolvectl status
-
-# 2. Время резолвинга
-time dig example.com
-# Query time: >100ms = slow
-
-# 3. Сравнить с public DNS
-time dig @8.8.8.8 example.com
-# Быстрее? → проблема с вашим DNS сервером
-
-# 4. Проверить DNS сервер доступен
-ping $(cat /etc/resolv.conf | grep nameserver | head -1 | awk '{print $2}')
-
-# 5. Смотрим TTL
-dig example.com +short +ttlid
-# Низкий TTL (60s) = частые lookups
-```
-
-**Решения:**
-- Использовать local DNS cache (dnsmasq, unbound)
-- Увеличить TTL в записях
-- Переключиться на faster DNS (1.1.1.1, 8.8.8.8)
-- В Kubernetes — увеличить CoreDNS replicas
-
-### DNS Cache Problems
-
-```bash
-# Flush DNS cache
-
-# macOS
-sudo dscacheutil -flushcache && sudo killall -HUP mDNSResponder
-
-# Linux (systemd-resolved)
-sudo systemd-resolve --flush-caches
-
-# Windows
-ipconfig /flushdns
-
-# Проверить что кэш пустой
-dig example.com  # первый запрос
-dig example.com  # второй запрос должен быть из cache (если TTL>0)
-```
-
-### Negative Caching
-
-**Проблема:** Посетили домен ДО создания DNS записи → "отсутствие записи" закэшировалось.
-
-```bash
-# Проверить negative caching TTL
-dig example.com +short
-# Пусто = NXDOMAIN cached
-
-# Время жизни negative cache = SOA минимум
-dig SOA example.com
-# Смотрим последнее число (minimum TTL)
-# example.com. 3600 IN SOA ... 300
-# 300 = 5 минут ждать
-
-# Решение: подождать TTL или flush cache
-```
-
----
-
-## Case Study: Connection Pool Exhaustion
-
-### Симптомы
-
-- Requests hang на 30+ секунд, потом timeout
-- CPU/Memory нормальные
-- Database connections исчерпаны
-- В логах: "Timeout waiting for connection from pool"
-
-### Диагностика
-
-```bash
-# 1. Сколько соединений к database?
-# PostgreSQL
-SELECT count(*) FROM pg_stat_activity;
-SELECT max_connections FROM pg_settings WHERE name = 'max_connections';
-
-# MySQL
-SHOW STATUS LIKE 'Threads_connected';
-SHOW VARIABLES LIKE 'max_connections';
-
-# 2. Netstat — сколько ESTABLISHED connections?
-netstat -an | grep ESTABLISHED | grep 5432 | wc -l  # PostgreSQL
-netstat -an | grep ESTABLISHED | grep 3306 | wc -l  # MySQL
-
-# 3. TIME_WAIT connections?
-netstat -an | grep TIME_WAIT | wc -l
-# Много TIME_WAIT = connections быстро открываются/закрываются
-
-# 4. Где leak?
-# Thread dump (Java)
-jstack PID > thread_dump.txt
-grep -A 10 "waiting for connection" thread_dump.txt
-```
-
-### Причины
-
-| Причина | Как распознать | Решение |
-|---------|----------------|---------|
-| Connection leak | Connections растут со временем | Добавить connection tracking, найти код без finally/close |
-| Pool too small | Peaks при load | Увеличить pool size |
-| Slow queries | Connections долго заняты | Оптимизировать queries, добавить timeouts |
-| No connection timeout | Threads ждут вечно | Установить connectionTimeout |
-
-### Конфигурация pool (best practices)
-
-```yaml
-# HikariCP example
-hikari:
-  maximum-pool-size: 20
-  minimum-idle: 5
-  connection-timeout: 30000  # 30s — max wait for connection
-  idle-timeout: 600000       # 10m — close idle connections
-  max-lifetime: 1800000      # 30m — max connection age
-  leak-detection-threshold: 60000  # 60s — log if not returned
-```
-
----
-
-## Case Study: TLS/SSL Failures
-
-### Certificate Chain Issues
-
-**Симптомы:**
-- "SSL: CERTIFICATE_VERIFY_FAILED"
-- "unable to get local issuer certificate"
-- Works in browser, fails in curl/code
-
-**Debugging:**
-
-```bash
-# 1. Посмотреть certificate chain
-openssl s_client -connect example.com:443 -showcerts
-
-# Ищем:
-# - depth=0 — server cert
-# - depth=1 — intermediate CA
-# - depth=2 — root CA
-# Нет intermediate? → incomplete chain
-
-# 2. Проверить что chain полный
-# Сервер должен отдавать: server cert + intermediate(s)
-# Не должен отдавать: root CA
-
-# 3. Qualys SSL Test (web)
-# https://www.ssllabs.com/ssltest/
-
-# 4. Проверить expiration
-echo | openssl s_client -connect example.com:443 2>/dev/null | \
-  openssl x509 -noout -dates
-# notAfter=Dec 31 23:59:59 2024 GMT
-```
-
-**Fix incomplete chain:**
-
-```nginx
-# Nginx — объединить server cert + intermediate
-ssl_certificate /etc/ssl/certs/server_chain.pem;
-# Содержимое server_chain.pem:
-# -----BEGIN CERTIFICATE-----
-# (server cert)
-# -----END CERTIFICATE-----
-# -----BEGIN CERTIFICATE-----
-# (intermediate cert)
-# -----END CERTIFICATE-----
-```
-
-### TLS Version Mismatch
-
-```bash
-# Проверить supported версии
-openssl s_client -connect example.com:443 -tls1_2
-openssl s_client -connect example.com:443 -tls1_3
-
-# Если TLS 1.2 не поддерживается
-# → upgrade client или downgrade server requirement
-```
-
-### Common TLS Errors
-
-| Error | Причина | Решение |
-|-------|---------|---------|
-| CERTIFICATE_EXPIRED | Cert истёк | Renew certificate |
-| CERTIFICATE_UNKNOWN | Unknown CA | Add CA to trust store |
-| HANDSHAKE_FAILURE | No common cipher | Check cipher compatibility |
-| CERTIFICATE_REVOKED | Cert отозван | Issue new certificate |
-
----
-
-## Case Study: TCP Performance Issues
-
-### High Retransmission Rate
-
-```bash
-# 1. Проверить retransmissions
-netstat -s | grep -i retrans
-# RetransSegs: 12345
-# % retransmissions = RetransSegs / OutSegs * 100
-# >1% = проблема
-
-# 2. Wireshark filter
-tcp.analysis.retransmission
-
-# 3. Где потери?
-mtr -r -c 100 destination
-# Смотрим Loss% на каждом hop
-```
-
-**Причины и решения:**
-
-| Паттерн | Вероятная причина | Решение |
-|---------|-------------------|---------|
-| Retrans на первых hops | Local network issue | Check switches, cables |
-| Retrans в середине | ISP/transit issue | Contact provider |
-| Retrans в конце | Remote server issue | Contact remote admin |
-| Sporadic retrans | Normal internet | Nothing |
-
-### Zero Window
-
-```bash
-# Wireshark filter
-tcp.analysis.zero_window
-
-# Причина: receiver не успевает обрабатывать
-# Application читает медленнее чем приходят данные
-```
-
-**Решения:**
-- Увеличить receive buffer: `sysctl -w net.core.rmem_max=16777216`
-- Оптимизировать application processing
-- Проверить disk I/O (если пишет на диск)
-
----
-
-## Case Study: Intermittent Failures
-
-### Pattern Analysis
-
-```bash
-# 1. Время возникновения
-# Периодические? → cron job, scheduled task
-# Random? → race condition, resource exhaustion
-# Under load? → capacity issue
-
-# 2. Корреляция с метриками
-# CPU spikes?
-# Memory pressure?
-# Disk I/O?
-# Network traffic?
-
-# 3. Автоматический мониторинг
-while true; do
-  curl -s -o /dev/null -w "%{http_code} %{time_total}\n" https://api.example.com/health
-  sleep 5
-done > health_log.txt
-```
-
-### Race Condition Detection
-
-```bash
-# 1. Thread dumps при проблеме
-jstack PID > thread_dump_problem.txt
-
-# 2. Сравнить с нормальным состоянием
-diff thread_dump_normal.txt thread_dump_problem.txt
-
-# 3. Искать deadlocks
-grep -A 20 "deadlock" thread_dump_problem.txt
-```
-
----
-
-## Production Debugging Checklist
-
-### Quick Triage (первые 5 минут)
-
-```bash
-# System health
-uptime                    # Load average
-free -h                   # Memory
-df -h                     # Disk
-top -bn1 | head -20       # CPU/processes
-
-# Network health
-ss -s                     # Socket summary
-netstat -s | grep -i error  # Network errors
-
-# Application health
-curl -s localhost:8080/health  # Health endpoint
-tail -100 /var/log/app/app.log  # Recent logs
-```
-
-### Deep Dive (если quick triage не помог)
-
-```bash
-# Network level
-tcpdump -i any -c 1000 -w capture.pcap port 8080
-mtr -r -c 100 backend-server
-
-# DNS
-dig +trace problematic-domain.com
-dig @8.8.8.8 problematic-domain.com
-
-# TLS
-openssl s_client -connect host:443 -showcerts
-
-# Connections
-ss -tunapOe
-lsof -i :8080
-```
-
-### Documentation Template
-
-```markdown
-## Incident: [Short description]
-
-**Time:** YYYY-MM-DD HH:MM UTC
-**Duration:** X hours
-**Impact:** [What was affected]
-
-### Symptoms
-- [What users/systems observed]
-
-### Timeline
-- HH:MM — First alert
-- HH:MM — Investigation started
-- HH:MM — Root cause identified
-- HH:MM — Fix applied
-- HH:MM — Service restored
-
-### Root Cause
-[Technical description of the problem]
-
-### Resolution
-[What was done to fix]
-
-### Prevention
-- [Action items to prevent recurrence]
-```
-
----
-
-## Quick Reference
-
-### Error → Likely Cause
-
-| Symptom | First Check | Second Check |
-|---------|-------------|--------------|
-| Connection refused | Service running? | Firewall? |
-| Connection timeout | Network path? | Security groups? |
-| 502 Bad Gateway | Backend health? | Proxy config? |
-| 503 Service Unavailable | Overloaded? | Rate limited? |
-| 504 Gateway Timeout | Slow backend? | Timeout config? |
-| SSL error | Cert expired? | Chain complete? |
-| Slow response | DNS? | Network latency? | Backend? |
-
-### Commands Cheat Sheet
-
-```bash
-# Connectivity
-ping -c 4 host
-mtr -r -c 50 host
-telnet host port
-
-# DNS
-dig domain +short
-dig @8.8.8.8 domain
-
-# Ports/connections
-ss -tuln
-lsof -i :port
-netstat -an | grep ESTABLISHED
-
-# HTTP
-curl -v -w "Time: %{time_total}s" url
-curl -I url  # headers only
-
-# TLS
-openssl s_client -connect host:443 -showcerts
-
-# Capture
-tcpdump -i any -c 100 port 80 -w capture.pcap
-```
-
----
-
-## Ссылки и источники
-
-### Методологии
-- [CompTIA Troubleshooting Model](https://www.comptia.org/content/guides/a-guide-to-network-troubleshooting)
-- [Network Troubleshooting Methodology](https://www.dnsstuff.com/network-troubleshooting-steps)
-
-### Gateway Errors
-- [502 Bad Gateway (MDN)](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/502)
-- [Azure App Gateway Troubleshooting](https://learn.microsoft.com/en-us/azure/application-gateway/application-gateway-troubleshooting-502)
-- [Gateway Errors Guide (dev.to)](https://dev.to/yorgie7/understanding-gateway-errors-500-502-503-504-an-expert-end-to-end-guide-for-developers-2dp1)
-
-### Connection Pools
-- [Connection Pool Exhaustion](https://howtech.substack.com/p/connection-pool-exhaustion-the-silent)
-- [TCP Socket Leak Debugging](https://hasura.io/blog/debugging-tcp-socket-leak-in-a-kubernetes-cluster-99171d3e654b)
-
-### DNS
-- [Slow DNS (Catchpoint)](https://www.catchpoint.com/dns-monitoring/slow-dns)
-- [DNS Breaking Ways (Julia Evans)](https://jvns.ca/blog/2022/01/15/some-ways-dns-can-break/)
-
-### TLS
-- [SSL/TLS Debugging](https://maulwuff.de/research/ssl-debugging.html)
-- [Incomplete Certificate Chains](https://www.svix.com/blog/ssl-tls-incomplete-certificate-chain/)
-
----
-
-## Связь с другими темами
-
-[[network-debugging-basics]] — базовый troubleshooting является обязательным фундаментом перед изучением advanced-методик. Там описаны ping, dig, curl, traceroute — инструменты, которые используются как первый шаг в любой диагностике. Advanced troubleshooting начинается там, где базовые инструменты перестают давать ответы. Рекомендуется изучить базовый материал первым.
-
-[[network-tcpdump-wireshark]] — захват и анализ пакетов является ключевым навыком для advanced troubleshooting. Когда гипотеза требует доказательства на уровне пакетов (retransmissions, zero window, MTU issues), tcpdump и Wireshark дают объективные данные вместо предположений. Этот материал дополняет текущий, давая инструментарий для проверки гипотез.
-
-[[observability]] — мониторинг, метрики и alerting критически важны для advanced troubleshooting, потому что без baseline и исторических данных невозможно определить «что изменилось». Prometheus, Grafana, distributed tracing — всё это превращает troubleshooting из реактивного в проактивный. Материалы дополняют друг друга и могут изучаться параллельно.
-
-[[network-transport-layer]] — глубокое понимание TCP state machine, congestion control и QUIC необходимо для диагностики сложных проблем: TIME_WAIT accumulation, retransmission storms, zero window conditions. Без этих знаний симптомы транспортного уровня выглядят как «application timeout». Рекомендуется изучить TCP internals перед advanced troubleshooting.
-
-[[devops-incident-management]] — incident response и post-mortem процессы являются организационной стороной troubleshooting. Техническая диагностика (этот материал) и процесс управления инцидентами (incident management) работают вместе: один даёт методологию поиска root cause, другой — framework для координации команды и документирования.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Toyoda S. (1950s). "5 Whys" — Toyota Production System (методология RCA)
-- Vesely W. et al. (1981). "Fault Tree Handbook" — NUREG-0492, U.S. Nuclear Regulatory Commission
-- **Kurose J., Ross K. (2021). Computer Networking: A Top-Down Approach, 8th Edition.** — Академический учебник с глубоким объяснением сетевых протоколов, которые являются предметом диагностики.
-
-### Практические руководства
-- **Fall K., Stevens W.R. (2011). TCP/IP Illustrated, Volume 1: The Protocols, 2nd Edition.** — Классический справочник с реальными трассировками пакетов, который учит «читать» поведение TCP/IP стека. Незаменим для анализа дампов tcpdump и Wireshark при advanced troubleshooting.
-
-- **Peterson L., Davie B. (2011). Computer Networks: A Systems Approach, 5th Edition.** — Системный подход к сетевым технологиям, который помогает понять взаимосвязи между уровнями стека. Полезен для develop divide-and-conquer мышления при сложной диагностике.
-
----
-
-## Проверь себя
-
-> [!question]- Микросервис A вызывает микросервис B. Каждый десятый запрос уходит в timeout (30 секунд). CPU и память обоих сервисов в норме. Как ты будешь систематически искать причину?
-> 1. Сформулировать гипотезу: intermittent = не воспроизводится стабильно, значит проблема скорее всего в ресурсах или timing. 2. Собрать baseline: мониторинг latency P50 vs P99 — если P50 норма, а P99 взлетает, проблема в хвостовых запросах. 3. tcpdump между A и B: `tcpdump -i any port <B_port> -w capture.pcap` — посмотреть, уходит ли SYN от A, приходит ли SYN-ACK от B, есть ли retransmissions. 4. Проверить connection pool: `ss -tn | grep <B_port> | wc -l` — не исчерпан ли пул. 5. Distributed tracing (Jaeger/Zipkin): где именно тратится время — DNS, connect, wait, transfer. 6. Корреляция по времени: совпадает ли с GC паузами, cron jobs, другим трафиком.
-
-> [!question]- После деплоя новой версии TLS-сертификата часть клиентов получают ошибку "SSL: CERTIFICATE_VERIFY_FAILED", но браузер открывает сайт без проблем. Почему это происходит и как диагностировать?
-> Браузер автоматически достраивает неполные цепочки сертификатов (скачивает intermediate CA по ссылке в AIA extension), а библиотеки (curl, Java, Python requests) этого не делают. Диагностика: 1. `openssl s_client -connect host:443 -showcerts` — проверить, что сервер отдает полную цепочку (server + intermediate). 2. Если depth=0 только server cert — incomplete chain, нужно добавить intermediate. 3. `curl -v https://host` — покажет "unable to get local issuer certificate". 4. Проверить через `ssllabs.com/ssltest/` — покажет "Extra download" для intermediate. Решение: объединить server cert + intermediate в один файл для nginx/apache.
-
-> [!question]- Пользователи жалуются на медленную загрузку. mtr показывает 40% packet loss на hop 5, но итоговый хост отвечает без потерь. Это реальная проблема или ложное срабатывание?
-> Это, скорее всего, ложное срабатывание. Многие маршрутизаторы намеренно ограничивают обработку ICMP (rate limiting) для защиты control plane, при этом данные пересылают нормально. Если последний hop показывает 0% loss и нормальный RTT — промежуточные потери ICMP не являются причиной проблемы. Реальная потеря на промежуточном hop приводит к потерям на всех последующих hop, включая финальный. Для проверки: сравнить TCP-трафик (iperf3, curl timing) — если throughput и latency в норме, ICMP loss на промежуточном hop можно игнорировать.
-
----
-
-## Ключевые карточки
-
-Hypothesis-driven troubleshooting
-?
-Метод диагностики по шагам: 1) Собрать симптомы, 2) Сформулировать гипотезу, 3) Определить тест для проверки, 4) Выполнить тест, 5) Подтвердить или опровергнуть. Повторять пока root cause не найден. Противоположность хаотичному перебору.
-
-Divide and conquer в сетевой диагностике
-?
-Разделить путь запроса пополам и проверить каждую половину. Работает ли localhost? Работает ли с соседнего хоста? Через LB или напрямую? Каждый шаг отсекает половину возможных причин, как бинарный поиск.
-
-Baseline
-?
-Нормальное состояние системы, зафиксированное заранее. Без baseline невозможно сказать "стало хуже" — только "сейчас плохо". Включает: типичный latency (P50/P99), retransmission rate, connection count, DNS resolution time.
-
-Connection pool exhaustion
-?
-Все соединения из пула заняты, новые запросы ждут в очереди или получают timeout. Причины: connection leak (не закрывается), slow queries (долго держат), маленький pool size. Диагностика: `ss -tn | grep PORT | wc -l` + логи пула.
-
-Intermittent failure паттерны
-?
-Периодические сбои: совпадают с cron/scheduled tasks. Случайные: race condition, resource exhaustion. Под нагрузкой: capacity issue. Ключ к диагностике — корреляция с метриками (CPU, memory, disk I/O, network) по timeline.
-
-Post-mortem документация
-?
-Отчет после инцидента: симптомы, timeline, root cause, resolution, prevention. Цель — не обвинить, а предотвратить повторение. Включает action items с owners и deadlines.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Базовая диагностика | [[network-debugging-basics]] | Фундамент перед advanced методиками |
-| Анализ пакетов | [[network-tcpdump-wireshark]] | Доказательства на уровне пакетов |
-| Мониторинг | [[network-observability]] | Baseline и исторические данные для сравнения |
-| TCP internals | [[network-transport-layer]] | Понимание retransmissions и zero window |
-| Incident management | [[devops-incident-management]] | Организационная сторона troubleshooting |
-| Обзор раздела | [[networking-overview]] | Карта всех материалов по сетям |
-
----
-
-*Последнее обновление: 2026-01-09 — Добавлены педагогические секции: 5 аналогий (systematic troubleshooting как врач, hypothesis-driven как научный метод, isolation как бинарный поиск, MTU как грузовик в туннеле, intermittent как мигающая лампочка), 6 типичных ошибок advanced диагностики (хаотичная диагностика, игнорирование MTU, нет baseline, сеть vs приложение, DNS кэширование, нет distributed tracing), 5 ментальных моделей (scientific method, divide and conquer, timeline reconstruction, correlation vs causation, 5 Whys)*
+Before proceeding, explain why a database session can be idle while its pool has no idle lease, why a successful direct-origin request may fail to isolate a gateway, and why an ICMP timeout does not identify an MTU fault. Then choose the next discriminating observation for each case. Continue into [Network Observability](network-observability.md) and [Network Performance Optimization](network-performance-optimization.md) to connect incident evidence with long-term measurements; those chapters retain their own individual review status.

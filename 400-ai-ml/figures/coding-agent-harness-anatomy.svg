@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="710" viewBox="0 0 1140 710">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#16202A"/>
+</marker>
+<marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#3F4E5C"/>
+</marker>
+<marker id="arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B91C1C"/>
+</marker>
+<marker id="arrow-obs" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B45309"/>
+</marker>
+<marker id="arrow-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#047857"/>
+</marker>
+<marker id="arrow-ctx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#1D4ED8"/>
+</marker>
+</defs>
+<rect width="1140" height="710" rx="12" fill="#FCFBF8" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="32" y="40" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#16202A">Inside a Coding Agent Harness: Claude Code, OpenAI Codex &amp; Grok Build</text>
+<text x="32" y="62" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" fill="#3F4E5C">Separating advisory instructions from deterministic hooks, isolated subagents, and OS/cloud sandboxes.</text>
+<rect x="32" y="88" width="336" height="190" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+<text x="46" y="112" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">1. Context &amp; Config Plane (Advisory)</text>
+<text x="46.0" y="133.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Repo rules: CLAUDE.md / AGENTS.md</text>
+<text x="57.0" y="151.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">or .cursor/rules/*.mdc / .grok/rules/</text>
+<text x="46.0" y="169.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Lazy Skills: index name+description,</text>
+<text x="57.0" y="187.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">load full SKILL.md only when triggered</text>
+<text x="46.0" y="205.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Repo state: git status, open files,</text>
+<text x="57.0" y="223.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">LSP diagnostics, codebase index</text>
+<text x="46.0" y="241.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Auto-compaction mitigates context rot</text>
+<text x="46.0" y="259.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Static prefix kept stable for KV cache</text>
+<rect x="400" y="88" width="340" height="190" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+<text x="414" y="112" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">2. Agent Control Loop (Harness Core)</text>
+<text x="414.0" y="133.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">1. Assemble context + tool schemas</text>
+<text x="414.0" y="151.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">2. Call Model API (stream reasoning +</text>
+<text x="430.5" y="169.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">proposed tool call)</text>
+<text x="414.0" y="187.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">3. Run PreToolUse Hook (exit 2 blocks)</text>
+<text x="414.0" y="205.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">4. Check Approval Policy (Ask/Auto/Plan)</text>
+<text x="414.0" y="223.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">5. Dispatch tool (native or sandboxed)</text>
+<text x="414.0" y="241.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">6. Run PostToolUse Hook (lint / format)</text>
+<text x="414.0" y="259.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">7. Append observation → repeat or finish</text>
+<rect x="772" y="88" width="336" height="190" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+<text x="786" y="112" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">3. Delegation Plane (Context Hygiene)</text>
+<text x="786.0" y="133.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Subagents (Explore / Plan / Worker):</text>
+<text x="797.0" y="151.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">fresh isolated context window,</text>
+<text x="797.0" y="169.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">narrow toolset, returns concise summary</text>
+<text x="786.0" y="187.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Git Worktree Isolation:</text>
+<text x="797.0" y="205.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">separate working directory + branch</text>
+<text x="797.0" y="223.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">per parallel writer so builds &amp; edits</text>
+<text x="797.0" y="241.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">never corrupt each other</text>
+<text x="786.0" y="259.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Durable checkpoints for long tasks</text>
+<line x1="368" y1="183" x2="400" y2="183" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="740" y1="160" x2="772" y2="160" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="772" y1="206" x2="740" y2="206" stroke="#3F4E5C" stroke-width="1.9" marker-end="url(#arrow-muted)"/>
+<rect x="32" y="316" width="520" height="212" rx="10" fill="#EEF2FF" stroke="#3730A3" stroke-width="1.8"/>
+<text x="46" y="340" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">4. Tool Execution &amp; Patch Surface</text>
+<text x="46.0" y="361.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Read-only discovery: Glob, Grep (ripgrep), Read, LSP definitions</text>
+<text x="46.0" y="379.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Surgical edits: exact search-replace (Edit), unified patch (apply_patch),</text>
+<text x="57.0" y="397.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">or fast-apply diff models (avoiding whole-file line-number drift)</text>
+<text x="46.0" y="415.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Shell execution: build, unit tests, git diff, static checks</text>
+<text x="46.0" y="433.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• External MCP Servers (JSON-RPC 2.0 over stdio / Streamable HTTP):</text>
+<text x="57.0" y="451.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">GitHub, Linear, Postgres, browsers — with deferred tool search</text>
+<text x="46.0" y="469.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Prompts advise; deterministic hooks, permissions &amp; tests verify!</text>
+<rect x="584" y="316" width="524" height="212" rx="10" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1.8"/>
+<text x="598" y="340" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">5. Security &amp; Enforcement Planes (Hard Controls)</text>
+<text x="598.0" y="361.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Two orthogonal controls (never conflate them!):</text>
+<text x="609.0" y="379.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">1) Approval Policy + Hooks = WHEN humans/rules block a tool</text>
+<text x="609.0" y="397.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">2) OS / Cloud Sandbox = WHAT a shell process can physically reach</text>
+<text x="598.0" y="415.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Local OS isolation: macOS Seatbelt (sandbox-exec), Linux bubblewrap</text>
+<text x="609.0" y="433.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">+ seccomp-bpf (note: Claude Code Bash sandbox is opt-in; native</text>
+<text x="609.0" y="451.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">Read/Edit/Write tools follow permission rules + hooks)</text>
+<text x="598.0" y="469.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Cloud sandboxes: ephemeral container / MicroVM, secrets outside VM</text>
+<path d="M 490 278 L 490 316" fill="none" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<path d="M 650 278 L 650 316" fill="none" stroke="#B91C1C" stroke-width="1.9" marker-end="url(#arrow-warn)"/>
+<line x1="552" y1="422" x2="584" y2="422" stroke="#B91C1C" stroke-width="1.9" marker-end="url(#arrow-warn)"/>
+<path d="M 292 316 L 292 294 L 440 294 L 440 278" fill="none" stroke="#047857" stroke-width="1.9" marker-end="url(#arrow-ok)"/>
+<rect x="32" y="554" width="1076" height="126" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="46" y="578" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">How to Read This Diagram &amp; Key Takeaway</text>
+<text x="46.0" y="599.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Blue (Context) shapes what the model sees; Green (Harness Core) runs the loop; Purple (Delegation) isolates noisy transcripts.</text>
+<text x="46.0" y="617.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Red (Enforcement) combines permission rules, deterministic hooks, and OS/cloud sandboxes: prose rules in CLAUDE.md or AGENTS.md</text>
+<text x="57.0" y="635.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">cannot stop a prompt-injected tool call by themselves.</text>
+<text x="46.0" y="653.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.2" fill="#3F4E5C">• Claude Code, OpenAI Codex CLI/Cloud, and Grok Build (formerly Cursor) implement these five planes with different defaults.</text>
+</svg>

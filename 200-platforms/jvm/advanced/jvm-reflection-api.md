@@ -21,8 +21,8 @@ prerequisites:
   - "[[jvm-memory-model]]"
 sources:
   - "Java Language Specification: Chapter 12 - Execution (Reflection)"
-  - "Effective Java" by Joshua Bloch (3rd Edition, 2018)
-  - "Java Reflection in Action" by Ira R. Forman (2004)
+  - "\"Effective Java\" by Joshua Bloch (3rd Edition, 2018)"
+  - "\"Java Reflection in Action\" by Ira R. Forman (2004)"
   - Oracle Java Reflection Documentation
 related:
   - "[[jvm-bytecode-manipulation]]"

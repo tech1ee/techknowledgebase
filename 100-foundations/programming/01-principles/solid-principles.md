@@ -1,7 +1,9 @@
 ---
-title: "SOLID: пять принципов объектно-ориентированного проектирования"
+title: "SOLID: Five Design Principles for Changeable Software"
+aliases:
+  - "SOLID: пять принципов объектно-ориентированного проектирования"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-05
 type: deep-dive
 tags:
   - topic/programming
@@ -18,611 +20,224 @@ related:
   - "[[design-patterns-overview]]"
 ---
 
-# SOLID: пять принципов объектно-ориентированного проектирования
+# SOLID: Five Design Principles for Changeable Software
 
-В 2000 году Роберт Мартин (Uncle Bob) описал пять принципов дизайна классов. В 2004 году Майкл Фезерс сложил первые буквы в акроним SOLID. С тех пор эти принципы стали де-факто стандартом ООП-проектирования — и одновременно самым распространённым источником over-engineering. Проблема не в принципах: проблема в том, что их применяют механически, без понимания ЗАЧЕМ они существуют. Kotlin делает соблюдение SOLID проще, чем в Java: `final` by default поддерживает OCP, `sealed class` гарантирует LSP, `by` delegation реализует DIP на уровне языка.
+SOLID is a mnemonic for five object-oriented design principles: **Single Responsibility, Open/Closed, Liskov Substitution, Interface Segregation, and Dependency Inversion**. Robert C. Martin's 2000 paper discusses several of these principles in the context of managing dependencies; his later writing refines the Single Responsibility Principle. The principles have different authors and histories, and the mnemonic is a teaching aid rather than a formal theory or a checklist that certifies good architecture.
 
----
+The useful question is not “Does every class obey all five rules?” Ask instead: **What kind of change is likely here, which parts of the program should know about it, and what contract should remain stable?** SOLID offers lenses for answering that question. It can help keep a volatile detail from spreading through a system, but extra interfaces and classes also create concepts that someone must understand and maintain.
 
-## Пререквизиты
+The five principles do not say that every class should be tiny, that every dependency needs an interface, or that existing code must never change. They help explain the shape of a design and its likely change costs. Start with [[oop-fundamentals]] if class contracts, subtyping, or Kotlin's `sealed` and `final` features are unfamiliar.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| Основы ООП | Классы, интерфейсы, наследование, полиморфизм | [[oop-fundamentals]] |
-| Kotlin OOP | data class, sealed class, delegation, visibility | [[kotlin-oop]] |
+## Prerequisites
 
----
+| Topic | Why it helps | Review |
+|---|---|---|
+| Classes, interfaces, and subtyping | Several principles concern what an API promises to a caller. | [[oop-fundamentals]] |
+| Kotlin classes and functions | The examples use constructors, interfaces, and sealed types. | [[kotlin-oop]] |
+| Change coupling | Helps tell a real boundary from a new layer of indirection. | [[coupling-cohesion]] |
 
-## Теоретические основы
+## A map of the five questions
 
-> **SOLID** — пять принципов проектирования классов, направленных на создание систем, устойчивых к изменениям. Каждый принцип формализует конкретный аспект управления зависимостями и связанностью в объектно-ориентированных системах.
+| Principle | Ask | Design concern |
+|---|---|---|
+| **SRP** | Which source of change does this module serve? | Keep responsibilities that change for unrelated reasons from becoming entangled. |
+| **OCP** | Where do we expect a new variation, and what stable seam should contain it? | Add a variation without scattering edits through stable code. |
+| **LSP** | Can this implementation keep every promise of the contract it replaces? | Preserve behavior, not just method signatures. |
+| **ISP** | Which operations does this caller actually need? | Avoid forcing a client to depend on an unrelated capability. |
+| **DIP** | Does important policy depend directly on a volatile implementation detail? | Let policy and implementation meet through a deliberate contract. |
 
-### Формальные определения
-
-| Принцип | Формальное определение | Математическая аналогия |
-|---------|----------------------|------------------------|
-| **SRP** | Модуль должен иметь одного и только одного актора (stakeholder), ответственного за изменения | Функциональная декомпозиция: один модуль = одна функция |
-| **OCP** | Модуль открыт для расширения (новое поведение) и закрыт для модификации (существующий код) | Полиморфизм подтипов: новые реализации без изменения абстракции |
-| **LSP** | Если S — подтип T, то объекты T можно заменить объектами S без нарушения свойств программы | Поведенческая совместимость: pre(T) ⊇ pre(S), post(S) ⊇ post(T) |
-| **ISP** | Клиент не должен зависеть от методов, которые не использует | Минимизация интерфейса: interface = minimal cohesive set |
-| **DIP** | Модули высокого уровня не зависят от модулей низкого уровня; оба зависят от абстракций | Инверсия направления зависимости в графе |
-
-### LSP: формальная модель Liskov-Wing (1994)
-
-Барбара Лисков и Джанетт Винг формализовали принцип подстановки через **контрактное программирование**:
-
-```
-Для подтипа S <: T должно выполняться:
-1. Contravariance of preconditions:  pre(T.m) ⊇ pre(S.m)   — подтип принимает ≥ того, что базовый тип
-2. Covariance of postconditions:     post(S.m) ⊇ post(T.m)  — подтип гарантирует ≥ того, что базовый тип
-3. History constraint:               S не нарушает инвариантов T
+```mermaid
+flowchart LR
+    Change[Requirement changes] --> SRP[SRP: identify who owns the rule]
+    SRP --> Port[Stable contract or module boundary]
+    Port --> OCP[OCP: contain expected variation]
+    Port --> ISP[ISP: expose only needed operations]
+    Port --> DIP[DIP: policy points to abstraction]
+    Implementation[Adapter or subtype] -->|must keep its promises| LSP[LSP: behavioral compatibility]
+    Port --> Implementation
 ```
 
-Это связано с [[variance-covariance|ковариантностью и контравариантностью]] в системах типов.
-
-### DIP как инверсия графа зависимостей
-
-Без DIP: зависимости идут сверху вниз → высокоуровневая политика зависит от низкоуровневых деталей.
-С DIP: вводится абстракция → обе стороны зависят от неё → **направление зависимости инвертируется**.
-
-```
-Без DIP:          Business Logic ──────▸ Database
-С DIP:            Business Logic ──▸ Repository ◂── DatabaseImpl
-                                   (абстракция)
-```
-
-### Связь SOLID с другими принципами
-
-| SOLID | Связь | Другой принцип |
-|-------|-------|---------------|
-| SRP | ≈ | High Cohesion (GRASP) |
-| OCP | реализуется через | Strategy / Template Method (GoF) |
-| LSP | формализует | Design by Contract (Meyer 1988) |
-| ISP | следствие | Interface Segregation ≈ минимальное сцепление |
-| DIP | основа | Dependency Injection, IoC |
-
-> **См. также**: [[oop-fundamentals]] — основы ООП, [[coupling-cohesion]] — связанность и сцепление, [[design-patterns-overview]] — паттерны как реализация SOLID
-
----
-
-
-
-**Хронология:**
-
-```
-1988  Bertrand Meyer        — Open/Closed Principle (книга "Object-Oriented
-                              Software Construction")
-1987  Barbara Liskov        — Liskov Substitution Principle (доклад на OOPSLA)
-1994  Liskov & Wing         — Формализация LSP ("A behavioral notion of subtyping")
-1996  Robert C. Martin      — Переосмысление OCP через абстракции
-2000  Robert C. Martin      — Статья "Design Principles and Design Patterns":
-                              SRP, OCP, LSP, ISP, DIP собраны вместе
-2003  Martin                — Книга "Agile Software Development"
-2004  Michael Feathers      — Придумал акроним S.O.L.I.D.
-2017  Martin                — "Clean Architecture" — SOLID на уровне компонентов
-```
-
-**Зачем создали SOLID:** Мартин заметил три "запаха дизайна":
-- **Rigidity** (жёсткость) — маленькое изменение требует каскад правок
-- **Fragility** (хрупкость) — исправление в одном месте ломает другое
-- **Immobility** (неподвижность) — модуль нельзя переиспользовать в другом проекте
-
-SOLID — ответ на эти проблемы. Не законы физики, а **эвристики для 80% случаев**.
-
-> [!warning] Главная ошибка
-> Слепое следование SOLID без понимания контекста ведёт к over-engineering. Каждый принцип — это trade-off. Понимание ПОЧЕМУ принцип существует важнее механического следования.
-
----
-
-## Обзор пяти принципов
-
-```
-┌────┬────────────────────────────────────────────────────────────────────┐
-│ S  │ Single Responsibility — один класс = одна причина для изменений   │
-├────┼────────────────────────────────────────────────────────────────────┤
-│ O  │ Open/Closed — открыт для расширения, закрыт для модификации       │
-├────┼────────────────────────────────────────────────────────────────────┤
-│ L  │ Liskov Substitution — подтип безопасно заменяет базовый тип       │
-├────┼────────────────────────────────────────────────────────────────────┤
-│ I  │ Interface Segregation — маленькие role-based интерфейсы            │
-├────┼────────────────────────────────────────────────────────────────────┤
-│ D  │ Dependency Inversion — зависеть от абстракций, не реализаций      │
-└────┴────────────────────────────────────────────────────────────────────┘
-```
-
----
+The arrows show one possible design conversation, not a required implementation order. A function, data type, module, process boundary, or configuration format may be a better seam than an interface. The right boundary is the smallest one that isolates a meaningful reason for change without hiding the behavior readers need to see.
 
 ## S — Single Responsibility Principle
 
-### Определение
+The Single Responsibility Principle is often shortened to “one reason to change.” Martin's later explanation connects that reason to the people or groups whose requirements a module serves. [Read Martin's article on SRP](https://blog.cleancoder.com/uncle-bob/2014/05/08/SingleReponsibilityPrinciple.html).
 
-**Оригинал (Martin, 2000):** *"A class should have one, and only one, reason to change."*
+This does **not** mean “one verb,” “one method,” or “one noun per class.” A type can have several operations and still serve one cohesive responsibility. Conversely, a class with one public method can coordinate persistence, pricing, notification, and formatting—several concerns that may change for different reasons.
 
-**Уточнение (Martin, 2014):** *"This principle is about people. When changes are requested, those changes can only originate from a single person, or rather, a single tightly coupled group of people representing a single narrowly defined business function."*
-
-**Простыми словами:** Один класс отвечает перед одним "актором" (стейкхолдером / командой / бизнес-функцией).
-
-### Что ДЕЙСТВИТЕЛЬНО означает "одна причина"
-
-```
-"Причина изменения" ≠ "делает одну вещь"
-"Причина изменения" = один Actor (стейкхолдер)
-
-Пример: класс Employee в payroll-системе
-┌──────────────────────────┐
-│       Employee           │
-├──────────────────────────┤
-│ calculatePay()           │ ← меняет бухгалтерия
-│ generateReport()         │ ← меняет менеджмент
-│ save()                   │ ← меняет DBA
-└──────────────────────────┘
-   3 актора = 3 причины = нарушение SRP
-```
-
-### Нарушение и исправление в Kotlin
+Suppose an invoice workflow validates line items, calculates a total, stores the invoice, and formats a report. If tax rules change, a storage implementation changes, and a report layout changes for unrelated reasons, putting all three decisions in one class makes each change risky for the others. A clearer separation gives each policy a visible owner:
 
 ```kotlin
-// НАРУШЕНИЕ SRP: 3 актора в одном классе
-class Employee(
-    val id: Long,
-    val name: String,
-    val hourlyRate: Double,
-    val hoursWorked: Double
-) {
-    // Актор 1: бухгалтерия
-    fun calculatePay(): Double {
-        return hourlyRate * hoursWorked + calculateOvertime()
-    }
+data class InvoiceLine(val description: String, val cents: Long)
+data class Invoice(val id: String, val lines: List<InvoiceLine>)
 
-    // Актор 2: менеджмент
-    fun generateReport(): String {
-        val hours = regularHours()  // Используется и в calculatePay!
-        return "Employee $name worked $hours regular hours"
-    }
-
-    // Актор 3: DBA
-    fun save() {
-        val sql = "INSERT INTO employees VALUES ('$name', $hourlyRate)"
-        // database.execute(sql)
-    }
-
-    // Общий метод — источник проблем!
-    // Бухгалтерия попросит изменить расчёт → сломает отчёт менеджмента
-    private fun regularHours(): Double = minOf(hoursWorked, 8.0)
-    private fun calculateOvertime(): Double =
-        if (hoursWorked > 8) (hoursWorked - 8) * hourlyRate * 1.5 else 0.0
-}
-```
-
-```kotlin
-// ИСПРАВЛЕНИЕ: разделение по акторам
-
-// Данные — чистый data class без поведения
-data class Employee(
-    val id: Long,
-    val name: String,
-    val hourlyRate: Double,
-    val hoursWorked: Double
-)
-
-// Актор: бухгалтерия
-class PayCalculator {
-    fun calculatePay(employee: Employee): Double {
-        val regular = minOf(employee.hoursWorked, 8.0) * employee.hourlyRate
-        val overtime = if (employee.hoursWorked > 8)
-            (employee.hoursWorked - 8) * employee.hourlyRate * 1.5
-        else 0.0
-        return regular + overtime
-    }
+class InvoiceTotal {
+    fun cents(invoice: Invoice): Long =
+        invoice.lines.fold(0L) { sum, line -> Math.addExact(sum, line.cents) }
 }
 
-// Актор: менеджмент
-class ReportGenerator {
-    fun generateReport(employee: Employee): String {
-        return "Employee ${employee.name} worked ${employee.hoursWorked}h"
-    }
-}
-
-// Актор: DBA
-class EmployeeRepository(private val db: Database) {
-    fun save(employee: Employee) {
-        db.execute(
-            "INSERT INTO employees (name, rate) VALUES (?, ?)",
-            employee.name, employee.hourlyRate
-        )
-    }
-
-    fun findById(id: Long): Employee? = db.query("SELECT * FROM employees WHERE id = ?", id)
-}
-```
-
-### SRP с `sealed class` — иерархия ответственностей
-
-```kotlin
-// Каждый вариант sealed class — одна ответственность
-sealed class Notification {
-    abstract fun send(): Boolean
-    abstract fun preview(): String
-
-    data class Email(
-        val to: String,
-        val subject: String,
-        val body: String
-    ) : Notification() {
-        override fun send(): Boolean {
-            // Только отправка email — ничего лишнего
-            println("SMTP: $to — $subject")
-            return true
-        }
-        override fun preview() = "Email → $to: $subject"
-    }
-
-    data class Push(
-        val deviceToken: String,
-        val title: String,
-        val payload: Map<String, String>
-    ) : Notification() {
-        override fun send(): Boolean {
-            println("FCM: $deviceToken — $title")
-            return true
-        }
-        override fun preview() = "Push → $title"
+class InvoiceText {
+    fun render(invoice: Invoice, totalCents: Long): String = buildString {
+        appendLine("Invoice ${invoice.id}")
+        invoice.lines.forEach { appendLine("${it.description}: ${it.cents}") }
+        append("Total: $totalCents")
     }
 }
 ```
 
-> [!info] Kotlin-нюанс: `data class` и SRP
-> `data class` естественно следует SRP: его единственная ответственность — хранение данных. equals, hashCode, copy, toString генерируются автоматически. Бизнес-логику выносим в отдельные классы (`PayCalculator`, `ReportGenerator`), а `data class` остаётся чистым контейнером данных.
+`Math.addExact` is a Java/JVM library call: it throws if a signed `Long` sum overflows. This snippet targets Kotlin/JVM; Kotlin Multiplatform code should use a platform-neutral checked-arithmetic policy instead of assuming `java.lang.Math` is available everywhere.
 
-### Когда НЕ применять SRP
+The example separates totaling from presentation; it intentionally omits tax, currency, validation, and persistence rules so the responsibility boundary stays visible. A real invoice model needs those domain contracts explicitly.
 
-| Ситуация | Почему SRP вредит |
-|----------|-------------------|
-| Один разработчик на проекте | Один актор — одна причина изменений по определению |
-| MVP / прототип | Разделение на 10 классов убьёт скорость без пользы |
-| 3 тесно связанных метода | Искусственное разделение создаёт complexity без cohesion |
-| Utility-класс | `StringUtils.capitalize()`, `StringUtils.trim()` — один актор, одна область |
+The split is useful only if those decisions really evolve separately. `InvoiceTotal` does not need to become an interface with several implementations until variation justifies that contract. `InvoiceText` might remain a small formatting function. The invoice data itself can stay a data class; SRP does not ban data types from owning validation or small domain operations.
 
----
+### A poor split and a useful split
+
+Imagine placing each calculation in its own class solely to reach a target class size. Navigation and wiring grow, but no independent reason for change has been isolated. That is not a win. A useful split makes an actual dependency visible: for example, changing how an invoice is persisted no longer requires editing the tax rule or report renderer.
+
+Use SRP as a prompt to trace changes:
+
+1. Name the business rule or policy this module owns.
+2. Identify who asks for changes to that rule. There may be one stakeholder, a team, or an external standard.
+3. Compare those change requests with the other rules in the same module.
+4. Split only when the responsibilities have different owners, lifecycles, or reasons to change—and the boundary makes those changes easier to follow.
+
+This reasoning links SRP to **cohesion**. Related operations and state belong together when they support the same promise; unrelated reasons to change are candidates for separate modules. See [[coupling-cohesion]] and [[dry-kiss-yagni]].
 
 ## O — Open/Closed Principle
 
-### Определение
+The Open/Closed Principle concerns extension without forcing changes throughout code that should remain stable. Bertrand Meyer's original framing treats a module as extendable while remaining usable through a stable description. Martin's later object-oriented approach emphasizes abstractions and polymorphism as ways to add behavior. These are design choices for containing changes, not a literal requirement that source files never be edited. [Read Martin's discussion of OCP](https://blog.cleancoder.com/uncle-bob/2014/05/12/TheOpenClosedPrinciple.html) and his [2000 paper on design principles and patterns](https://objectmentor.com/resources/articles/Principles_and_Patterns.pdf).
 
-**Оригинал (Meyer, 1988):** *"Software entities should be open for extension, but closed for modification."*
+An extension point is valuable when a variation is reasonably likely and the contract is clear. If two cases are fixed and easy to see, a `when` expression may be better than a plugin framework. In a closed set of domain states, adding a new case may intentionally require updating exhaustive consumers. That compile-time work is not a failure: the design is saying every consumer should reconsider the new state.
 
-**Интерпретация Martin (1996):** Расширение через **абстракции и полиморфизм**, а не через наследование реализации.
-
-**Простыми словами:** Добавление нового функционала не должно требовать изменения уже протестированного кода.
-
-### Две интерпретации OCP
-
-| Meyer (1988) | Martin (1996) |
-|--------------|---------------|
-| Расширение через наследование | Расширение через абстракции |
-| `class ExtendedList extends ArrayList` | `interface PaymentHandler` + новые реализации |
-| Tight coupling к базовому классу | Loose coupling через интерфейсы |
-| **Устарело** | **Современный подход** |
-
-### Kotlin: `final` by default как инструмент OCP
+Here a checkout policy varies while the service uses the policy contract:
 
 ```kotlin
-// Kotlin: классы закрыты для модификации по умолчанию (final)
-// Это и есть OCP на уровне языка!
+fun interface DiscountPolicy {
+    fun discountCents(subtotalCents: Long): Long
+}
 
-// Закрыт для модификации: PaymentProcessor не меняется при добавлении нового типа оплаты
-class PaymentProcessor(
-    private val handlers: List<PaymentHandler>
-) {
-    fun process(payment: Payment): PaymentResult {
-        val handler = handlers.find { it.canHandle(payment) }
-            ?: return PaymentResult.Error("Нет обработчика для ${payment.type}")
-        return handler.process(payment)
+class NoDiscount : DiscountPolicy {
+    override fun discountCents(subtotalCents: Long) = 0L
+}
+
+class TenPercentDiscount : DiscountPolicy {
+    override fun discountCents(subtotalCents: Long): Long {
+        require(subtotalCents >= 0)
+        return subtotalCents / 10
     }
 }
 
-// Открыт для расширения: новый тип оплаты = новый класс
-interface PaymentHandler {
-    fun canHandle(payment: Payment): Boolean
-    fun process(payment: Payment): PaymentResult
-}
-
-class CardPaymentHandler : PaymentHandler {
-    override fun canHandle(payment: Payment) = payment.type == "card"
-    override fun process(payment: Payment): PaymentResult {
-        // Обработка карты
-        return PaymentResult.Success(transactionId = "card-${payment.id}")
-    }
-}
-
-class PayPalHandler : PaymentHandler {
-    override fun canHandle(payment: Payment) = payment.type == "paypal"
-    override fun process(payment: Payment): PaymentResult {
-        return PaymentResult.Success(transactionId = "pp-${payment.id}")
-    }
-}
-
-// Добавили крипто? Новый класс — PaymentProcessor НЕ меняется!
-class CryptoHandler : PaymentHandler {
-    override fun canHandle(payment: Payment) = payment.type == "crypto"
-    override fun process(payment: Payment): PaymentResult {
-        return PaymentResult.Success(transactionId = "btc-${payment.id}")
+class PriceCalculator(private val policy: DiscountPolicy) {
+    fun finalCents(subtotalCents: Long): Long {
+        require(subtotalCents >= 0)
+        val discount = policy.discountCents(subtotalCents)
+        require(discount in 0..subtotalCents)
+        return subtotalCents - discount
     }
 }
 ```
 
-### Extension functions — расширение без модификации
+This demonstrates an extension seam; it does not prove that every possible discount has the same meaning or that the type checks every business invariant. Integer division truncates. Real money policies need explicit currency, bounds, rounding, tax and eligibility rules. The example stays small so the design relationship is visible.
 
-```kotlin
-// Extension functions — идеальная реализация OCP:
-// добавляем поведение к СУЩЕСТВУЮЩЕМУ классу без его изменения
+Adding a new `DiscountPolicy` implementation does not require changing `PriceCalculator`, but the application still has to decide which policy to construct, configure it, and test the new behavior. “Closed for modification” is therefore a goal for selected stable modules, not a claim that the whole application changes without edits.
 
-// Класс из библиотеки — менять нельзя
-data class Order(
-    val items: List<OrderItem>,
-    val discount: Double = 0.0
-)
+### Where Kotlin features fit—and where they do not
 
-data class OrderItem(val name: String, val price: Double, val quantity: Int)
+Kotlin classes are `final` by default. This makes inheritance an explicit choice; it does not implement OCP by itself. An interface, a function parameter, configuration data, or a sealed set may be a more suitable extension point. Extension functions add callable behavior without changing the receiver class, but Kotlin resolves them statically from the declared receiver type. They do not override a member method or add virtual dispatch. See [Kotlin's extension-function documentation](https://kotlinlang.org/docs/extensions.html).
 
-// Расширяем поведение Order без модификации исходного кода
-fun Order.totalPrice(): Double =
-    items.sumOf { it.price * it.quantity } * (1 - discount)
+A sealed type is useful when alternatives are intentionally closed. An exhaustive `when` makes clients revisit handling when a new case is added. That is the opposite trade-off from an open plugin contract: a closed set favors complete handling at compile time; an open set favors adding implementations without enumerating every case.
 
-fun Order.itemCount(): Int =
-    items.sumOf { it.quantity }
+### When to use an extension point
 
-fun Order.summary(): String = buildString {
-    appendLine("Заказ: ${itemCount()} товаров")
-    items.forEach { appendLine("  - ${it.name}: ${it.price} x ${it.quantity}") }
-    appendLine("Итого: ${"%.2f".format(totalPrice())} (скидка ${discount * 100}%)")
-}
+Before adding one, ask:
 
-// Класс Order не изменён, но имеет новое поведение
-val order = Order(
-    items = listOf(
-        OrderItem("Kotlin in Action", 49.99, 1),
-        OrderItem("Effective Kotlin", 39.99, 2)
-    ),
-    discount = 0.1
-)
-println(order.summary())
-```
+- Is this variation already present, required by a committed need, or only imagined?
+- Are the cases likely to grow independently?
+- Can the contract describe the important behavior without flags for each caller?
+- Will a new implementation be discovered, configured, tested, and observed?
+- Would a small conditional be easier to maintain than an interface and registration path?
 
-> [!info] Kotlin-нюанс: Extension functions и OCP
-> Extension functions — уникальный для Kotlin (и нескольких других языков) способ соблюдать OCP. В Java для добавления поведения к чужому классу нужен Utility-класс с static-методами (`Collections.sort(list)`). В Kotlin: `list.sorted()` — выглядит как метод класса, но класс не изменён. Это compile-time dispatch, не runtime — zero overhead.
-
-### `sealed class` + `when` как OCP-инструмент
-
-```kotlin
-// sealed class — закрытая иерархия: OCP на уровне типов
-sealed class FileExportFormat {
-    data class Csv(val delimiter: Char = ',') : FileExportFormat()
-    data class Json(val prettyPrint: Boolean = false) : FileExportFormat()
-    data class Xml(val rootElement: String) : FileExportFormat()
-}
-
-class FileExporter {
-    fun export(data: List<Map<String, Any>>, format: FileExportFormat): String =
-        when (format) {
-            is FileExportFormat.Csv -> exportCsv(data, format.delimiter)
-            is FileExportFormat.Json -> exportJson(data, format.prettyPrint)
-            is FileExportFormat.Xml -> exportXml(data, format.rootElement)
-        }
-    // Добавление нового формата = новый подкласс sealed class
-    // + ошибка компиляции в when → невозможно забыть обработать
-
-    private fun exportCsv(data: List<Map<String, Any>>, delimiter: Char): String = TODO()
-    private fun exportJson(data: List<Map<String, Any>>, prettyPrint: Boolean): String = TODO()
-    private fun exportXml(data: List<Map<String, Any>>, rootElement: String): String = TODO()
-}
-```
-
-### Когда НЕ применять OCP
-
-| Ситуация | Почему `if/when` лучше |
-|----------|------------------------|
-| 2-3 варианта навсегда | `when (direction) { NORTH, SOUTH, EAST, WEST }` проще интерфейса |
-| Неизвестно где будет расширение | Преждевременная абстракция — гадание о будущем |
-| Одноразовый скрипт | Добавлять extension points для скрипта на 50 строк — overengineering |
-| Hot path в performance-critical коде | Виртуальные вызовы через интерфейс медленнее `when` |
-
----
+OCP is especially useful at boundaries where policies, formats, providers, or algorithms genuinely vary. It is not a reason to make every helper swappable.
 
 ## L — Liskov Substitution Principle
 
-### Определение
+The Liskov Substitution Principle (LSP) concerns **behavioral subtyping**. If code accepts a base type, a valid subtype should preserve the promises that code relies on. Matching method names and types is necessary for many subtyping systems, but signatures alone do not prove compatible behavior. Martin's 2000 treatment illustrates the issue with geometric types and relates LSP to the Open/Closed Principle. Liskov and Wing's later paper gives a formal account of behavioral subtyping; its bibliographic details and retrieval limits are recorded in the review audit.
 
-**Оригинал (Liskov, 1987):** *"If for each object o1 of type S there is an object o2 of type T such that for all programs P defined in terms of T, the behavior of P is unchanged when o1 is substituted for o2, then S is a subtype of T."*
+In contract terms, a subtype must not reject inputs the base type promised to accept, must preserve required invariants, and must provide at least the guarantees callers expect. This is often summarized as: do not strengthen preconditions or weaken postconditions. Real contracts may also include error behavior, ordering, side effects, timing, resource ownership, or consistency guarantees.
 
-**Простыми словами:** Если функция работает с базовым типом, она должна корректно работать с ЛЮБЫМ его подтипом без сюрпризов.
+### A counterexample: a square and a mutable rectangle
 
-### Behavioral Subtyping: правила контракта
-
-```
-Контракт базового типа включает:
-
-1. Preconditions  — что ожидается на входе
-   Подтип может ОСЛАБИТЬ (принимать больше)
-
-2. Postconditions — что гарантируется на выходе
-   Подтип может УСИЛИТЬ (гарантировать больше)
-
-3. Invariants     — что всегда истинно
-   Подтип НЕ МОЖЕТ нарушать
-```
-
-### Классический пример нарушения LSP
+The phrase “a square is a rectangle” is true in geometry. It does not guarantee that a mutable rectangle API is a safe behavioral base for a square. A rectangle contract may promise that width and height can be changed independently; a square must keep them equal.
 
 ```kotlin
-// НАРУШЕНИЕ LSP: Rectangle / Square
-open class Rectangle(
-    open var width: Double,
-    open var height: Double
-) {
-    open fun area(): Double = width * height
+open class MutableRectangle(width: Int, height: Int) {
+    private var w = width
+    private var h = height
+
+    open fun setWidth(value: Int) { w = value }
+    open fun setHeight(value: Int) { h = value }
+    open fun area(): Int = w * h
 }
 
-class Square(side: Double) : Rectangle(side, side) {
-    // Postcondition Rectangle: setWidth не меняет height
-    // Square НАРУШАЕТ этот контракт!
-    override var width: Double = side
-        set(value) {
-            field = value
-            super.height = value  // Нарушение: height тоже меняется
-        }
+class MutableSquare(side: Int) : MutableRectangle(side, side) {
+    private var currentSide = side
 
-    override var height: Double = side
-        set(value) {
-            field = value
-            super.width = value   // Нарушение: width тоже меняется
-        }
+    override fun setWidth(value: Int) { currentSide = value }
+    override fun setHeight(value: Int) { currentSide = value }
+    override fun area(): Int = currentSide * currentSide
 }
 
-// Код, который ломается из-за нарушения LSP
-fun resizeRectangle(rect: Rectangle) {
-    rect.width = 10.0
-    rect.height = 5.0
-    // Postcondition: area = 50.0
-    check(rect.area() == 50.0) {
-        "Ожидали 50.0, получили ${rect.area()}"
-    }
-    // С Rectangle: OK (50.0)
-    // С Square: FAIL (25.0) — height перезаписал width!
+fun resizeRectangle(rectangle: MutableRectangle) {
+    rectangle.setWidth(10)
+    rectangle.setHeight(5)
+    check(rectangle.area() == 50)
 }
 ```
 
-### Правильное решение в Kotlin
+`resizeRectangle(MutableRectangle(2, 3))` satisfies the contract. `resizeRectangle(MutableSquare(2))` fails its final assertion because the second operation changes the square's only side. The problem is not that squares are incorrectly described by geometry; it is that the mutable base contract promised independent dimensions.
+
+One alternative is to expose immutable shapes through a common operation. Their measurements can then be substituted without promising independently mutable dimensions:
 
 ```kotlin
-// РЕШЕНИЕ 1: sealed class — замена наследования на union type
-sealed class Shape {
-    abstract fun area(): Double
-
-    data class Rectangle(val width: Double, val height: Double) : Shape() {
-        override fun area(): Double = width * height
-    }
-
-    data class Square(val side: Double) : Shape() {
-        override fun area(): Double = side * side
-    }
-
-    data class Circle(val radius: Double) : Shape() {
-        override fun area(): Double = Math.PI * radius * radius
-    }
+sealed interface Shape {
+    fun area(): Double
 }
 
-// Exhaustive when гарантирует обработку ВСЕХ подтипов
+data class RectangleShape(val width: Double, val height: Double) : Shape {
+    override fun area() = width * height
+}
+
+data class SquareShape(val side: Double) : Shape {
+    override fun area() = side * side
+}
+
 fun describe(shape: Shape): String = when (shape) {
-    is Shape.Rectangle -> "Прямоугольник ${shape.width}x${shape.height}"
-    is Shape.Square -> "Квадрат ${shape.side}"
-    is Shape.Circle -> "Круг R=${shape.radius}"
-    // Новый подтип → ошибка компиляции здесь
+    is RectangleShape -> "rectangle: ${shape.area()}"
+    is SquareShape -> "square: ${shape.area()}"
 }
 ```
 
-> [!info] Kotlin-нюанс: `sealed class` и LSP
-> `sealed class` гарантирует LSP на уровне компилятора. Все подтипы известны compile-time, `when` проверяет exhaustiveness. Если подтип изменит поведение несовместимо — другие ветки `when` не затронуты, потому что каждая обрабатывает конкретный тип. Это фундаментально отличается от открытого наследования, где подтип может сломать код, ожидающий базовый тип.
+`sealed` makes the alternative set visible to the compiler; it does **not** prove that every implementation preserves the semantic contract. The contract is simple here, and tests can check the area behavior. For more complex subtypes, write tests against the base contract and run the same contract tests for every implementation.
 
-### Нарушение LSP: `data class` equals/hashCode
+### How to check a subtype
 
-```kotlin
-// ЛОВУШКА: data class автогенерация может нарушить LSP
+Use examples and boundary cases that represent what callers may do through the base API:
 
-open class Account(val id: Long, open val balance: Long)
+1. Can the subtype accept every input the base contract accepts?
+2. Does it preserve the base invariants after each operation and sequence of operations?
+3. Does it deliver every result, side effect, and error guarantee callers expect?
+4. Do callers need `is` checks or special instructions such as “do not call this method” to use it safely?
 
-// data class наследует от open class — equals/hashCode сгенерированы
-// только для полей primary constructor
-data class PremiumAccount(
-    override val balance: Long,
-    val tier: String
-) : Account(0, balance) {
-    // id НЕ участвует в equals/hashCode!
-    // Два PremiumAccount с разными id считаются равными
-}
-
-val a = PremiumAccount(1000, "Gold")
-val b = PremiumAccount(1000, "Gold")
-println(a == b) // true — хотя у них могут быть разные id!
-// Нарушение LSP: Account.equals зависит от id, PremiumAccount — нет
-```
-
-```kotlin
-// РЕШЕНИЕ: не наследовать data class от open class
-// Используйте interface или composition
-
-interface HasBalance {
-    val balance: Long
-}
-
-data class RegularAccount(val id: Long, override val balance: Long) : HasBalance
-data class PremiumAccount(val id: Long, override val balance: Long, val tier: String) : HasBalance
-
-// Теперь equals/hashCode корректны для каждого класса отдельно
-```
-
-### Признаки нарушения LSP
-
-| Признак | Почему это нарушение | Kotlin-альтернатива |
-|---------|---------------------|---------------------|
-| `is` / `instanceof` проверки | Клиент знает о конкретном подтипе | `sealed class` + `when` |
-| `throw NotImplementedException` | Метод не поддерживается — контракт сломан | ISP: разделить интерфейс |
-| Комментарий "не вызывать этот метод" | Документация вместо контракта | Убрать метод из интерфейса |
-| Переопределение с пустым телом | Подтип не выполняет контракт | Выделить отдельный интерфейс |
-| `override` меняет семантику | Postcondition нарушен | Composition вместо inheritance |
-
-### Когда LSP можно ослабить
-
-| Ситуация | Обоснование |
-|----------|-------------|
-| Adapter Pattern | Адаптер может частично реализовывать интерфейс, если это документировано |
-| Legacy code | Лучше документировать ограничения, чем ломать API |
-| Null Object Pattern | Объект-заглушка с пустыми методами — осознанное решение |
-
----
+An `UnsupportedOperationException`, empty override, or type check can be a warning that the abstraction joins types that do not share the promised behavior. It is not an automatic proof: a contract may explicitly allow an operation to be unsupported, or a closed sum type may intentionally require callers to branch.
 
 ## I — Interface Segregation Principle
 
-### Определение
+The Interface Segregation Principle asks designers to avoid making a client depend on operations that are irrelevant to that client. In Martin's design paper, ISP is connected to the way clients and components depend on interfaces. It is not a rule to make every interface one method long.
 
-**Оригинал (Martin):** *"Clients should not be forced to depend upon interfaces that they do not use."*
-
-**История:** Мартин разработал ISP консультируя Xerox. Класс `Job` использовался для печати, сканирования, факса, степлера. Изменение метода для степлера перекомпилировало модуль принтера.
-
-**Простыми словами:** Много специализированных интерфейсов лучше одного "жирного".
-
-### Fat Interface — проблема
+Suppose a print workflow needs printing, while a scanning workflow needs scanning. A single hardware interface that mixes printing, scanning, faxing, network setup, and email can force a basic printer to implement capabilities it does not have. One answer is to expose capabilities by role:
 
 ```kotlin
-// НАРУШЕНИЕ ISP: один "жирный" интерфейс для всего
-interface SmartDevice {
-    fun print(document: String)
-    fun scan(): ByteArray
-    fun fax(document: String, number: String)
-    fun copyDocument(document: String, copies: Int)
-    fun connectWifi(ssid: String, password: String)
-    fun sendEmail(to: String, subject: String, body: String)
-}
-
-// Простой принтер вынужден "реализовывать" всё
-class SimplePrinter : SmartDevice {
-    override fun print(document: String) = println("Printing: $document")
-
-    // ISP нарушение: эти методы не нужны, но интерфейс заставляет
-    override fun scan(): ByteArray = throw UnsupportedOperationException("Нет сканера")
-    override fun fax(document: String, number: String) = throw UnsupportedOperationException()
-    override fun copyDocument(document: String, copies: Int) = throw UnsupportedOperationException()
-    override fun connectWifi(ssid: String, password: String) = throw UnsupportedOperationException()
-    override fun sendEmail(to: String, subject: String, body: String) = throw UnsupportedOperationException()
-    // 5 из 6 методов бросают исключение — явный red flag
-}
-```
-
-### Исправление: role-based interfaces
-
-```kotlin
-// ИСПРАВЛЕНИЕ: интерфейсы по РОЛЯМ клиентов
-
 interface Printer {
     fun print(document: String)
 }
@@ -631,682 +246,195 @@ interface Scanner {
     fun scan(): ByteArray
 }
 
-interface Fax {
-    fun fax(document: String, number: String)
-}
-
-interface NetworkCapable {
-    fun connectWifi(ssid: String, password: String)
-}
-
-// Простой принтер — реализует только то, что умеет
-class SimplePrinter : Printer {
-    override fun print(document: String) = println("Printing: $document")
-}
-
-// МФУ — реализует несколько интерфейсов
-class MultiFunctionDevice : Printer, Scanner, Fax, NetworkCapable {
-    override fun print(document: String) = println("MFD Printing: $document")
-    override fun scan(): ByteArray = byteArrayOf() // Реальное сканирование
-    override fun fax(document: String, number: String) = println("Faxing to $number")
-    override fun connectWifi(ssid: String, password: String) = println("Connected to $ssid")
-}
-
-// Клиент зависит только от нужного интерфейса
-class DocumentService(private val printer: Printer) {
-    // Не знает и не зависит от Scanner, Fax, NetworkCapable
-    fun printReport(data: String) {
-        printer.print("Report: $data")
-    }
-}
-```
-
-### Kotlin: интерфейсы с default-реализациями и ISP
-
-```kotlin
-// Kotlin интерфейсы с default implementations — мощный инструмент ISP
-
-interface Identifiable {
-    val id: String
-}
-
-interface Auditable {
-    val createdAt: Long
-    val updatedAt: Long
-
-    // Default implementation — не нужно реализовывать в каждом классе
-    fun auditLog(): String = "Created: $createdAt, Updated: $updatedAt"
-}
-
-interface Validatable {
-    fun validate(): List<String>  // Возвращает список ошибок
-
-    // Default: объект валиден если ошибок нет
-    fun isValid(): Boolean = validate().isEmpty()
-}
-
-// Каждый класс берёт только нужные интерфейсы
-data class User(
-    override val id: String,
-    override val createdAt: Long,
-    override val updatedAt: Long,
-    val email: String,
-    val name: String
-) : Identifiable, Auditable, Validatable {
-
-    override fun validate(): List<String> = buildList {
-        if (!email.contains("@")) add("Невалидный email")
-        if (name.isBlank()) add("Имя не может быть пустым")
+class BasicPrinter : Printer {
+    override fun print(document: String) {
+        println("Printed ${document.length} UTF-16 units")
     }
 }
 
-data class Config(
-    override val id: String,
-    val key: String,
-    val value: String
-) : Identifiable {
-    // Config не Auditable и не Validatable — и не обязан быть
+class PrintService(private val printer: Printer) {
+    fun printReport(report: String) = printer.print(report)
 }
 ```
 
-### Kotlin: delegation `by` для селективной реализации интерфейса
+`PrintService` can only call `print`; it does not depend on scanning. A multi-function device can implement both contracts. That is useful when distinct clients need different capabilities. If every client always needs the same cohesive operations, splitting them creates ceremony without reducing dependency.
 
-```kotlin
-// Delegation by — реализуем часть интерфейса через делегат
+The phrase “interface segregation” is about **dependency shape**, not line count. A role-specific interface may still have several methods when those operations belong together. Consider an iterator: `hasNext()` and `next()` often form one usable protocol. Splitting them may make the client harder to use.
 
-interface Repository<T> {
-    fun findById(id: Long): T?
-    fun findAll(): List<T>
-    fun save(entity: T): T
-    fun delete(id: Long): Boolean
-}
+### Kotlin delegation is a tool, not the principle
 
-// Read-only репозиторий — только чтение, без записи
-interface ReadOnlyRepository<T> {
-    fun findById(id: Long): T?
-    fun findAll(): List<T>
-}
-
-class UserReadOnlyRepo(
-    private val fullRepo: Repository<User>
-) : ReadOnlyRepository<User> {
-    override fun findById(id: Long): User? = fullRepo.findById(id)
-    override fun findAll(): List<User> = fullRepo.findAll()
-    // save() и delete() недоступны — ISP соблюдён
-}
-
-// Или через delegation — более идиоматично:
-class CachedUserRepo(
-    private val delegate: ReadOnlyRepository<User>,
-    private val cache: MutableMap<Long, User> = mutableMapOf()
-) : ReadOnlyRepository<User> by delegate {
-    override fun findById(id: Long): User? {
-        return cache.getOrPut(id) { delegate.findById(id) ?: return null }
-    }
-    // findAll() делегируется автоматически
-}
-```
-
-> [!info] Kotlin-нюанс: property delegation `by` и ISP
-> Kotlin `by` позволяет "собирать" класс из частей, как конструктор LEGO. Вместо реализации одного гигантского интерфейса вы делегируете разные части разным объектам: `class SmartDevice(printer: Printer, scanner: Scanner) : Printer by printer, Scanner by scanner`. Каждый делегат — специалист в своей области.
-
-### Когда НЕ дробить интерфейсы
-
-| Ситуация | Почему оставить один интерфейс |
-|----------|-------------------------------|
-| Все клиенты используют все методы | Нет "жирности" — интерфейс cohesive |
-| 2-3 метода, логически связанных | Дробить `Iterator { hasNext(); next() }` — нелепо |
-| CRUD-репозиторий для одной сущности | Один актор (DAL), одна ответственность |
-| Rapid prototyping | Сначала работает, потом разделяем |
-
----
+Kotlin's `by` syntax can forward an interface to a delegate, which may reduce boilerplate for a wrapper. It does not decide whether the interface is cohesive, and it does not excuse a type from a contract it claims to implement. First define the capability a client needs; then consider delegation if forwarding the rest is the right behavior. See [Kotlin's delegation documentation](https://kotlinlang.org/docs/delegation.html).
 
 ## D — Dependency Inversion Principle
 
-### Определение
+The Dependency Inversion Principle (DIP) says that important policy should not be tied directly to low-level details. Both sides can depend on a contract suited to the policy. Martin's original discussion describes interfaces and abstractions as a way to manage source-code dependencies, especially when concrete details are more likely to vary.
 
-**Оригинал (Martin):**
-1. *"High-level modules should not depend on low-level modules. Both should depend on abstractions."*
-2. *"Abstractions should not depend on details. Details should depend on abstractions."*
+“Inversion” refers to the direction of the **design dependency**, not necessarily the direction of runtime calls. At runtime, a checkout service may call a database adapter. In the source graph, the service can define or depend on a `OrderStore` contract, and the adapter implements that contract:
 
-**Что значит "инверсия":**
-
-```
-Без DIP:                          С DIP:
-
-OrderService                      OrderService
-     │                                 │
-     │ зависит от                      │ зависит от
-     ▼                                 ▼
-PostgresDatabase              DatabasePort (interface)
-                                       ▲
-                                       │ реализует
-                                  PostgresAdapter
-
-Стрелка зависимости ИНВЕРТИРОВАНА:
-деталь (PostgresAdapter) зависит от абстракции (DatabasePort),
-а не наоборот.
+```mermaid
+flowchart TB
+    Checkout[Checkout policy] --> Store[OrderStore contract]
+    Memory[In-memory adapter] -. implements .-> Store
+    Database[Database adapter] -. implements .-> Store
+    Composition[Application wiring] --> Checkout
+    Composition --> Memory
+    Composition --> Database
 ```
 
-### DIP ≠ Dependency Injection
-
-| DIP (Принцип) | DI (Механизм) |
-|----------------|----------------|
-| Зависеть от абстракций | Передавать зависимости извне |
-| Архитектурное решение | Техническая реализация |
-| Можно соблюдать без DI-контейнера | Dagger, Koin, Hilt |
-
-### Kotlin: Constructor Injection с `val`
+The example has both checkout policy and storage implementations meet at `OrderStore`. The composition code chooses which implementation the application uses. A dependency injection framework can automate that assembly; the architectural boundary does not require one.
 
 ```kotlin
-// DIP через constructor injection — самый идиоматичный Kotlin-паттерн
+data class Order(val id: String, val totalCents: Long)
 
-// Абстракция: интерфейс, от которого зависит high-level модуль
-interface UserRepository {
-    suspend fun findById(id: Long): User?
-    suspend fun save(user: User): User
-    suspend fun delete(id: Long): Boolean
+fun interface PaymentAuthorizer {
+    fun authorize(totalCents: Long): Boolean
 }
 
-interface EmailService {
-    suspend fun send(to: String, subject: String, body: String): Boolean
+fun interface OrderStore {
+    fun save(order: Order)
 }
 
-// High-level модуль: зависит от АБСТРАКЦИЙ через val-параметры конструктора
-class UserRegistrationUseCase(
-    private val userRepo: UserRepository,      // Абстракция, не PostgresRepo
-    private val emailService: EmailService,    // Абстракция, не SmtpService
-    private val logger: Logger                 // Абстракция, не ConsoleLogger
+class CheckoutService(
+    private val payments: PaymentAuthorizer,
+    private val orders: OrderStore
 ) {
-    suspend fun register(name: String, email: String): Result<User> {
-        logger.info("Регистрация пользователя: $email")
-
-        // Проверка: пользователь уже существует?
-        val existing = userRepo.findById(email.hashCode().toLong())
-        if (existing != null) {
-            return Result.failure(IllegalStateException("Пользователь уже существует"))
-        }
-
-        val user = User(
-            id = System.currentTimeMillis(),
-            name = name,
-            email = email
-        )
-
-        val saved = userRepo.save(user)
-        emailService.send(email, "Добро пожаловать!", "Привет, $name!")
-
-        return Result.success(saved)
-    }
-}
-```
-
-### Low-level реализации: детали зависят от абстракций
-
-```kotlin
-// Реализация 1: PostgreSQL
-class PostgresUserRepository(
-    private val dataSource: DataSource
-) : UserRepository {
-    override suspend fun findById(id: Long): User? {
-        // SQL-запрос к PostgreSQL
-        return dataSource.connection.use { conn ->
-            conn.prepareStatement("SELECT * FROM users WHERE id = ?").use { stmt ->
-                stmt.setLong(1, id)
-                val rs = stmt.executeQuery()
-                if (rs.next()) User(rs.getLong("id"), rs.getString("name"), rs.getString("email"))
-                else null
-            }
-        }
-    }
-
-    override suspend fun save(user: User): User { /* ... */ return user }
-    override suspend fun delete(id: Long): Boolean { /* ... */ return true }
-}
-
-// Реализация 2: In-Memory (для тестов)
-class InMemoryUserRepository : UserRepository {
-    private val store = mutableMapOf<Long, User>()
-
-    override suspend fun findById(id: Long): User? = store[id]
-    override suspend fun save(user: User): User { store[user.id] = user; return user }
-    override suspend fun delete(id: Long): Boolean = store.remove(id) != null
-}
-
-// Реализация 3: Firebase (для мобильного приложения)
-class FirebaseUserRepository(
-    private val firestore: FirebaseFirestore
-) : UserRepository {
-    override suspend fun findById(id: Long): User? {
-        return firestore.collection("users").document(id.toString()).get().await()?.toObject()
-    }
-    override suspend fun save(user: User): User { /* ... */ return user }
-    override suspend fun delete(id: Long): Boolean { /* ... */ return true }
-}
-```
-
-### Сборка: выбор реализации в одном месте
-
-```kotlin
-// Production: PostgreSQL + SMTP
-val productionUseCase = UserRegistrationUseCase(
-    userRepo = PostgresUserRepository(dataSource),
-    emailService = SmtpEmailService(smtpConfig),
-    logger = Slf4jLogger(UserRegistrationUseCase::class)
-)
-
-// Тесты: In-Memory + Fake
-val testUseCase = UserRegistrationUseCase(
-    userRepo = InMemoryUserRepository(),
-    emailService = FakeEmailService(),           // Не отправляет реальные письма
-    logger = NoOpLogger()                        // Без логирования в тестах
-)
-
-// Мобильное приложение: Firebase + FCM
-val mobileUseCase = UserRegistrationUseCase(
-    userRepo = FirebaseUserRepository(firestore),
-    emailService = FcmNotificationService(),
-    logger = AndroidLogger("Registration")
-)
-```
-
-### Kotlin: delegation `by` как DIP-паттерн
-
-```kotlin
-// Delegation by — DIP + Decorator в одном
-
-interface Analytics {
-    fun track(event: String, params: Map<String, Any>)
-    fun setUser(userId: String)
-}
-
-class FirebaseAnalytics : Analytics {
-    override fun track(event: String, params: Map<String, Any>) {
-        println("Firebase: $event $params")
-    }
-    override fun setUser(userId: String) {
-        println("Firebase user: $userId")
-    }
-}
-
-// Декоратор через delegation: добавляем логирование без изменения Firebase
-class DebugAnalytics(
-    private val delegate: Analytics
-) : Analytics by delegate {
-    override fun track(event: String, params: Map<String, Any>) {
-        println("DEBUG: Tracking '$event' with $params")
-        delegate.track(event, params)
-    }
-    // setUser() автоматически делегируется
-}
-
-// Мультипровайдер: отправка аналитики в несколько систем
-class CompositeAnalytics(
-    private val providers: List<Analytics>
-) : Analytics {
-    override fun track(event: String, params: Map<String, Any>) {
-        providers.forEach { it.track(event, params) }
-    }
-    override fun setUser(userId: String) {
-        providers.forEach { it.setUser(userId) }
-    }
-}
-
-// Использование: бизнес-код не знает о Firebase, Amplitude, etc.
-val analytics: Analytics = CompositeAnalytics(
-    listOf(
-        DebugAnalytics(FirebaseAnalytics()),
-        AmplitudeAnalytics(),
-        MixpanelAnalytics()
-    )
-)
-```
-
-> [!info] Kotlin-нюанс: `val` constructor params и DIP
-> В Kotlin зависимости объявляются как `val`-параметры конструктора: `class UseCase(private val repo: Repository)`. Это одновременно: (1) объявление зависимости, (2) проверка наличия в compile-time, (3) immutable reference (нельзя подменить после создания). В Java для этого нужны 3 отдельных шага: поле, конструктор, аннотация `@Inject`.
-
-### Когда НЕ применять DIP
-
-| Ситуация | Почему DIP вредит |
-|----------|-------------------|
-| Единственная реализация навсегда | Интерфейс для `JsonParser` когда других парсеров не будет — мёртвый код |
-| Стабильные зависимости | `String`, `List`, `Math.random()` — не нужно абстрагировать |
-| Маленький скрипт | Overhead абстракций превышает пользу |
-| Интерфейс ради моков | Если можно тестировать без моков — не нужен интерфейс |
-
----
-
-## SOLID как система: как принципы работают вместе
-
-```
-┌─────────────────────────────────────────────────────┐
-│                Бизнес-требование                    │
-│         "Добавить новый тип уведомлений"            │
-└──────────────────────┬──────────────────────────────┘
-                       │
-         ┌─────────────┼─────────────────┐
-         ▼             ▼                 ▼
-   ┌─────────┐   ┌──────────┐   ┌────────────┐
-   │   SRP   │   │   OCP    │   │    DIP     │
-   │         │   │          │   │            │
-   │ Новый   │   │ Старый   │   │ Зависим   │
-   │ класс   │   │ код не   │   │ от интер- │
-   │ для     │   │ меняется │   │ фейса     │
-   │ одной   │   │          │   │ Notifier  │
-   │ задачи  │   │          │   │            │
-   └────┬────┘   └────┬─────┘   └─────┬──────┘
-        │             │               │
-        └──────┬──────┘               │
-               ▼                      │
-         ┌──────────┐                 │
-         │   ISP    │                 │
-         │          │─────────────────┘
-         │ Только   │
-         │ нужные   │
-         │ методы   │
-         └────┬─────┘
-              │
-              ▼
-        ┌──────────┐
-        │   LSP    │
-        │          │
-        │ Подтип   │
-        │ работает │
-        │ как      │
-        │ базовый  │
-        └──────────┘
-```
-
-### Пример: все пять принципов в одном контексте
-
-```kotlin
-// Контекст: система уведомлений в приложении
-
-// --- ISP: маленькие интерфейсы по ролям ---
-interface MessageSender {
-    suspend fun send(to: String, content: String): Boolean
-}
-
-interface MessageFormatter {
-    fun format(template: String, params: Map<String, String>): String
-}
-
-interface DeliveryTracker {
-    fun trackDelivery(messageId: String): DeliveryStatus
-}
-
-// --- SRP: каждый класс — одна ответственность ---
-
-// Только отправка email
-class SmtpSender(private val config: SmtpConfig) : MessageSender {
-    override suspend fun send(to: String, content: String): Boolean {
-        // SMTP-логика
+    fun place(order: Order): Boolean {
+        require(order.totalCents >= 0)
+        if (!payments.authorize(order.totalCents)) return false
+        orders.save(order)
         return true
     }
 }
 
-// Только форматирование
-class HtmlFormatter : MessageFormatter {
-    override fun format(template: String, params: Map<String, String>): String {
-        var result = template
-        params.forEach { (key, value) -> result = result.replace("{{$key}}", value) }
-        return "<html><body>$result</body></html>"
-    }
+class MemoryOrderStore : OrderStore {
+    val saved = mutableListOf<Order>()
+    override fun save(order: Order) { saved.add(order) }
 }
-
-// --- DIP: high-level зависит от абстракций ---
-class NotificationUseCase(
-    private val sender: MessageSender,       // Абстракция
-    private val formatter: MessageFormatter  // Абстракция
-) {
-    suspend fun notify(
-        recipient: String,
-        template: String,
-        params: Map<String, String>
-    ): Boolean {
-        val content = formatter.format(template, params)
-        return sender.send(recipient, content)
-    }
-}
-
-// --- OCP: новый канал = новый класс, старый код не меняется ---
-class TelegramSender(private val botToken: String) : MessageSender {
-    override suspend fun send(to: String, content: String): Boolean {
-        // Telegram Bot API
-        return true
-    }
-}
-
-class MarkdownFormatter : MessageFormatter {
-    override fun format(template: String, params: Map<String, String>): String {
-        var result = template
-        params.forEach { (key, value) -> result = result.replace("{{$key}}", "**$value**") }
-        return result
-    }
-}
-
-// --- LSP: любая реализация MessageSender безопасно подставляется ---
-// NotificationUseCase работает одинаково с SmtpSender и TelegramSender
-
-// Сборка: production
-val emailNotifier = NotificationUseCase(
-    sender = SmtpSender(smtpConfig),
-    formatter = HtmlFormatter()
-)
-
-// Сборка: Telegram
-val telegramNotifier = NotificationUseCase(
-    sender = TelegramSender(botToken),
-    formatter = MarkdownFormatter()
-)
 ```
 
----
+`CheckoutService` describes the policy it needs: authorize the amount and save an accepted order. It does not mention JDBC, a specific database, or a payment vendor. A test can pass a fake `PaymentAuthorizer` and `MemoryOrderStore`; production wiring can pass real adapters.
 
-## Когда НЕ применять SOLID: overengineering
+The example is intentionally not a real payment workflow. Authorizing a payment and saving an order involve failure, retries, idempotency, atomicity, and reconciliation. DIP does not solve those distributed-systems concerns; it makes the boundary explicit so those contracts can be designed separately.
 
-### Эвристика: когда SOLID оправдан
+### DIP is not the same as dependency injection
 
-| Условие | SOLID? | Почему |
-|---------|--------|--------|
-| Проект > 6 месяцев | Да | Код будут читать и менять другие люди |
-| Команда > 3 человек | Да | Разные акторы = разные причины изменений |
-| Код меняется часто | Да | Инвестиция в гибкость окупится |
-| MVP / хакатон | Нет | Скорость важнее архитектуры |
-| Solo-проект / скрипт | По ситуации | Зависит от сложности и срока жизни |
-| Код написан раз и забыт | Нет | Нет будущих изменений = нет пользы от SOLID |
+**DIP** is a design principle about which abstractions depend on which details. **Dependency injection** is one way to provide an object's collaborators from the outside, commonly through a constructor. A container such as Koin or Dagger can manage construction, but a container does not guarantee DIP. A constructor can inject a concrete database type and remain tightly coupled; conversely, a small application can depend on an interface without any container.
 
-### Антипаттерн: explosion of classes
+The simple composition step might be:
 
 ```kotlin
-// OVERENGINEERING: 5 классов для сложения двух чисел
-
-interface MathOperation {
-    fun execute(a: Int, b: Int): Int
-}
-
-class AdditionStrategy : MathOperation {
-    override fun execute(a: Int, b: Int) = a + b
-}
-
-class CalculatorFactory {
-    fun create(operation: String): MathOperation = when (operation) {
-        "add" -> AdditionStrategy()
-        else -> throw IllegalArgumentException()
-    }
-}
-
-class Calculator(private val factory: CalculatorFactory) {
-    fun calculate(operation: String, a: Int, b: Int): Int {
-        return factory.create(operation).execute(a, b)
-    }
-}
-
-// Использование (смотрите, какой overhead для a + b):
-val result = Calculator(CalculatorFactory()).calculate("add", 2, 3)
-
-// ПРОСТО:
-fun add(a: Int, b: Int): Int = a + b
-val result = add(2, 3)
+val memoryOrders = MemoryOrderStore()
+val checkout = CheckoutService(
+    payments = PaymentAuthorizer { cents -> cents <= 50_000 },
+    orders = memoryOrders
+)
 ```
 
-### Мифы о SOLID
+This constructor call performs injection directly. Introduce a framework only when managing object lifetimes, scopes, or large dependency graphs justifies it.
 
-| Миф | Реальность |
-|-----|-----------|
-| "SOLID = всегда извлекать интерфейс" | Интерфейс нужен при >1 реализации или для тестирования |
-| "SRP = один метод на класс" | SRP = один актор (стейкхолдер) на класс |
-| "OCP = никогда не менять код" | OCP = минимизировать изменения в протестированном коде |
-| "LSP — про синтаксис типов" | LSP — про **поведение** (behavioral subtyping) |
-| "ISP = интерфейс по 1 методу" | ISP = интерфейсы по **ролям клиентов** |
-| "DIP = всегда Dependency Injection" | DIP — принцип, DI — механизм. DIP можно без DI-контейнера |
-| "SOLID применять всегда" | SOLID — эвристики для ~80% случаев, не догма |
+## How the principles work together
 
-### Google подход: "Rule of Three"
+Imagine an application that produces invoice reports. A coherent design might use:
 
-> *"Не создавай абстракцию, пока не увидишь три конкретных использования."*
+- **SRP** to keep price policy, persistence, and report presentation from changing as one unit when their owners differ.
+- **OCP** to isolate a genuinely variable report format behind a small contract if new formats are expected.
+- **LSP** to require each renderer or storage adapter to honor its contract.
+- **ISP** to keep a read-only report client from depending on write and delete operations it never uses.
+- **DIP** to let report policy use an invoice-store contract rather than a specific database client.
 
-1. Первый раз — пишем конкретный код
-2. Второй раз — замечаем дублирование, но терпим
-3. Третий раз — рефакторим, создаём абстракцию
+These are not five mandatory classes. A small command-line report with one known format and no persistence boundary may be clearest as a few functions. A long-lived application with independent teams, changing formats, and multiple storage adapters may benefit from clearer seams. The context decides which abstractions repay their cost.
 
-Это предотвращает преждевременную абстракцию — самый частый источник overengineering.
+```mermaid
+flowchart LR
+    Need[New requirement] --> Owner[Identify its owner and rule]
+    Owner --> Change{Expected variation?}
+    Change -->|rare or closed set| Match[Keep explicit branch]
+    Change -->|likely and independent| Contract[Define a narrow contract]
+    Contract --> Impl[Add implementation]
+    Impl --> Verify[Run the same contract tests]
+    Verify --> Wire[Choose implementation at composition point]
+```
 
----
+## Costs, counterexamples, and when to stop
 
-## Реальные компании и SOLID
+An abstraction is not free. It adds a name, a contract, a point of construction, a test surface, and sometimes an extra jump when tracing behavior. It is worthwhile when it contains a real source of change or protects a useful invariant. It is wasteful when it predicts variation the program never has or makes a simple operation harder to follow.
 
-| Компания | Принцип | Применение | Результат |
-|----------|---------|------------|-----------|
-| **Netflix** | OCP + DIP | Стратегия загрузки контента через интерфейсы | Легко добавлять новые CDN без изменения core |
-| **Uber** | SRP | Разделение ride-matching, pricing, payment | Независимые деплои, масштабирование |
-| **Google** | ISP | Маленькие API в Android SDK | Меньше ненужных зависимостей в приложениях |
-| **Square** | LSP | `sealed class` для Result types в Cash App | Type-safe обработка ошибок без сюрпризов |
-| **JetBrains** | DIP + delegation | Plugin system в IntelliJ через интерфейсы | 5000+ плагинов без изменения ядра |
+For example, a factory, strategy interface, and registry are unnecessary for a function that adds two numbers. They may be appropriate for a tax-rule engine with multiple jurisdictional policies, explicit selection, and separate ownership. The difference is the variation requirement, not an arbitrary project size or class-count threshold.
 
----
+Use these counterexamples to question mechanical applications:
 
-## CS-фундамент
+| Mechanical rule | Better question |
+|---|---|
+| “One class, one method.” | Do the operations change for different reasons or serve different clients? |
+| “Every dependency gets an interface.” | Is the dependency volatile, independently owned, or difficult to test through its real boundary? |
+| “Never edit tested code.” | Can a local change be clearer and safer than adding a speculative extension point? |
+| “Every type needs a subtype.” | Is there a real behavioral contract and a caller that benefits from substitution? |
+| “Every interface must be tiny.” | Is this one cohesive capability the client can use correctly? |
+| “A fixed number of copies proves an abstraction is due.” | Do the concepts have the same rule, owner, and expected direction of change? |
 
-| CS-концепция | Связь с SOLID |
-|--------------|---------------|
-| **Cohesion / Coupling** | SRP повышает cohesion (связность), ISP + DIP снижают coupling (зацепление) |
-| **Behavioral Subtyping** | LSP = формальное определение правильного наследования (Liskov & Wing, 1994) |
-| **Design by Contract** | LSP через preconditions, postconditions, invariants |
-| **Algebraic Data Types** | Sealed class реализует sum types, гарантируя LSP через exhaustive matching |
-| **Dependency Graph** | DIP инвертирует направление стрелок зависимостей в графе модулей |
-| **Information Hiding** | ISP + инкапсуляция: клиент видит минимальный необходимый интерфейс |
+The number of implementations can be evidence, but it is not a law. You can extract an abstraction before a second implementation when the boundary is already clear and important. You can also keep two similar implementations separate when their rules are likely to evolve independently. Compare that decision with [[dry-kiss-yagni]].
 
----
+## A practical review sequence
 
-## Проверь себя
+When a change exposes design friction, follow the change path rather than scanning for classes to split:
 
-> [!question]- Почему слепое следование "одна вещь на класс" может навредить проекту?
-> SRP говорит не "одна вещь", а "одна причина для изменения" = один актор (стейкхолдер). Интерпретация "одна вещь" ведёт к explosion of classes: проект из 10 классов превращается в 100 микроклассов по 5 строк. Совокупная сложность (навигация, связи, именование) превышает сложность исходного кода. Правильный вопрос: "Сколько разных людей/команд попросят изменить этот класс?"
+1. Describe the requested behavior in domain language.
+2. Find every module that must change and why.
+3. Identify whether two edits share one rule or only share similar code.
+4. State the caller contract and test its edge cases.
+5. Choose an open extension seam or a closed exhaustive model deliberately.
+6. Limit each client to the operations it needs.
+7. Invert dependencies only where policy should outlive a replaceable detail.
+8. Trace construction, failures, retries, and deployment after adding the seam.
+9. Compare the new design with the simplest alternative and keep the clearer one.
 
-> [!question]- Как `sealed class` помогает соблюдать LSP, и чем это лучше обычного наследования?
-> `sealed class` создаёт **закрытую** иерархию: все подтипы известны compile-time. Exhaustive `when` проверяет обработку всех вариантов. Каждый подтип обрабатывается **явно** в своей ветке — нет риска, что подтип нарушит postcondition базового типа. В отличие от открытого наследования, где подтип может появиться в другом модуле и сломать код, ожидающий базовый тип.
+This sequence links SOLID with [[coupling-cohesion]], [[design-patterns-overview]], and the Kotlin language model in [[kotlin-oop]]. It also leaves room for procedural or functional design where those styles make the rules easier to express.
 
-> [!question]- Чем DIP (принцип) отличается от DI (механизм)? Когда DIP не нужен?
-> DIP — архитектурный принцип: high-level модули зависят от абстракций, а не конкретных реализаций. DI — техническая реализация: передача зависимостей через конструктор, фабрику, контейнер. DIP можно соблюдать без DI-контейнера. DIP не нужен, когда реализация единственная навсегда (`Math.random()`, `String`), или когда интерфейс создаётся только ради моков — можно тестировать без моков.
+## Exercises
 
-> [!question]- Вы делаете MVP за неделю. Какие принципы SOLID применить, а какие отложить?
-> Применить: SRP на уровне функций (чтобы код читался) и DIP для внешних зависимостей (API, БД — чтобы упростить тестирование и смену провайдеров). Отложить: OCP (не нужны extension points для MVP), ISP (один интерфейс пока достаточно), строгий LSP (пока иерархий мало). Причина: MVP проверяет гипотезу, а не архитектуру. Если гипотеза провалится, идеальная архитектура не спасёт. Ключ: осознанный долг с планом рефакторинга.
+1. **SRP:** A `ReportService` loads rows, calculates totals, sends an email, and formats CSV. Which requirements could have different owners? Which operations might still belong together?
+2. **OCP:** A program formats three fixed status values. Would an interface improve the change path? Now suppose users can install new formatters. What changes?
+3. **LSP:** A `ReadOnlyList` implementation throws when `get()` is called but works for `size`. Which promise should the interface make, and where should partial capability be represented?
+4. **ISP:** A client receives an interface with `read`, `write`, and `delete`, but only reads. Is the issue interface size, dependency ownership, or both? Propose a contract.
+5. **DIP:** A business rule calls an SDK's static payment method. What contract would the policy need? Which code should choose the SDK adapter?
+6. **Trade-off:** Add an interface around one stable pure function. List the benefit, construction cost, and navigation cost. Which one is visible in today's code?
 
-> [!question]- Приведите пример, когда extension function в Kotlin реализует OCP лучше, чем наследование.
-> Extension function добавляет поведение к существующему классу **без его модификации**: `fun Order.totalPrice(): Double = items.sumOf { it.price * it.quantity }`. Класс `Order` закрыт (final), но открыт для расширения через extension. В Java для этого нужен `OrderUtils.calculateTotal(order)` — менее читаемо и не discovery-friendly. Extension functions — compile-time dispatch, zero overhead.
+## Key ideas
 
----
+| Principle | Keep in mind |
+|---|---|
+| SRP | Group work that serves the same responsibility; separate rules that change for unrelated reasons. |
+| OCP | Place likely variation behind a clear seam. Do not design for every imagined future. |
+| LSP | A subtype must keep the base behavior callers rely on. The compiler cannot prove the whole contract. |
+| ISP | Shape contracts around client needs and cohesive capabilities, not a method-count target. |
+| DIP | Important policy should not be locked to replaceable implementation details. DI can help assemble dependencies but is not the principle. |
+| All five | These are heuristics for reasoning about change, not a compliance score or architecture template. |
 
-## Ключевые карточки
+## Where to go next
 
-Что такое SRP в точной формулировке Мартина и чем это отличается от "одна вещь на класс"?
-?
-SRP: "Класс должен иметь одну и только одну причину для изменения." Причина = актор (стейкхолдер), чьи бизнес-требования вызывают изменение. "Одна вещь" — неточная интерпретация, ведущая к explosion of classes. Правильный вопрос: "Кто попросит изменить этот класс?"
+| Goal | Continue with | Why |
+|---|---|---|
+| Explore contracts and object boundaries | [[oop-fundamentals]] | Reviews encapsulation, inheritance, polymorphism, and abstraction. |
+| Understand responsibilities and dependencies | [[coupling-cohesion]] | Shows how dependencies and cohesive rules affect change. |
+| Apply reuse patterns deliberately | [[design-patterns-overview]] | Connects pattern structures with their trade-offs. |
+| Improve Kotlin APIs | [[kotlin-best-practices]] | Applies language-specific API and type-design guidance. |
+| Reduce speculative abstraction | [[dry-kiss-yagni]] | Contrasts shared knowledge with identical-looking code. |
+| Return to the programming map | [[programming-overview]] | Reorients the learning sequence. |
 
-Чем отличается OCP Мейера (1988) от OCP Мартина (1996)?
-?
-Meyer: расширение через наследование реализации (tight coupling). Martin: расширение через абстракции и полиморфизм (интерфейсы). Современный подход Martin предпочтительнее. Kotlin поддерживает его: классы final by default, extension functions для расширения без модификации.
+## References and further reading
 
-Что проверяет LSP — синтаксис или семантику?
-?
-Семантику (поведение). Компилятор проверяет синтаксическую совместимость типов, но LSP требует behavioral subtyping: подтип не должен нарушать preconditions (может ослабить), postconditions (может усилить) и invariants (не может нарушать) базового типа. Пример нарушения: Square.setWidth() меняет height.
+### Primary sources
 
-Почему ISP о связях между клиентами, а не о размере интерфейса?
-?
-Fat interface создаёт inadvertent coupling: изменение метода для одного клиента вынуждает перекомпилировать другой клиент, который этот метод не использует. Правильное дробление — по ролям клиентов. Пример: Xerox Job class — изменение метода степлера перекомпилировало модуль принтера.
+- Robert C. Martin, [“Design Principles and Design Patterns”](https://objectmentor.com/resources/articles/Principles_and_Patterns.pdf) (2000). Author-hosted paper discusses OCP, LSP, DIP, and ISP in the context of dependencies. It is a scoped design essay, not an empirical comparison of all architectures.
+- Robert C. Martin, [“The Single Responsibility Principle”](https://blog.cleancoder.com/uncle-bob/2014/05/08/SingleReponsibilityPrinciple.html) (2014). Later explanation of reasons to change and the stakeholders behind them.
+- Bertrand Meyer, *Object-Oriented Software Construction*, 2nd edition (1997), for the OCP and Design by Contract background. The book is cited bibliographically; this review does not reproduce its text.
+- Barbara Liskov and Jeannette Wing, [“A Behavioral Notion of Subtyping”](https://doi.org/10.1145/197320.197383), *ACM Transactions on Programming Languages and Systems*, 16(6), 1811–1841 (1994). DOI metadata confirms the publication; the full paper was not retrieved through the local routes tried.
+- David L. Parnas, “On the Criteria To Be Used in Decomposing Systems into Modules” (1972), as background on information hiding. A local source route was inaccessible, so no quotation is used.
 
-В чём разница DIP (принцип) и DI (механизм)?
-?
-DIP — архитектурный принцип: зависимости от абстракций, не реализаций. DI — техническая реализация: конструктор, фабрика, контейнер (Dagger/Koin/Hilt). DIP можно соблюдать без DI-контейнера. Kotlin: `class UseCase(private val repo: Repository)` — DIP через val-параметр конструктора.
+### Current Kotlin documentation
 
-Когда SOLID вредит проекту?
-?
-MVP/хакатон (скорость > архитектура), solo-проект (один актор), скрипт на 50 строк (overhead > пользы), единственная реализация навсегда (мёртвый интерфейс). Антипаттерн: explosion of classes — 5 классов для a + b. Правило: "Rule of Three" — абстракция после 3 конкретных использований.
+- [Inheritance](https://kotlinlang.org/docs/inheritance.html) and [interfaces](https://kotlinlang.org/docs/interfaces.html)
+- [Extensions](https://kotlinlang.org/docs/extensions.html) and [delegation](https://kotlinlang.org/docs/delegation.html)
+- [Sealed classes and interfaces](https://kotlinlang.org/docs/sealed-classes.html)
 
-Как extension functions в Kotlin реализуют OCP?
-?
-Extension function добавляет поведение к существующему классу без модификации: `fun Order.totalPrice()`. Класс остаётся final (закрыт), но расширяемый (открыт). Compile-time dispatch, zero overhead. В Java — utility class с static-методами (менее читаемо, нет auto-complete).
-
-Как Kotlin поддерживает SOLID на уровне языка?
-?
-SRP: data class — чистый контейнер данных. OCP: final by default + extension functions. LSP: sealed class + exhaustive when. ISP: interfaces с default implementations + delegation by. DIP: val constructor params + delegation by. Каждый принцип имеет языковую поддержку.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Фундамент | [[oop-fundamentals]] | Четыре столпа ООП — основа для понимания SOLID |
-| Углубление | [[coupling-cohesion]] | Cohesion и coupling — метрики, которые SOLID оптимизирует |
-| Связь | [[design-patterns-overview]] | Паттерны GoF — конкретные реализации принципов SOLID |
-| Связь | [[kotlin-oop]] | Kotlin OOP: data class, sealed class, delegation — инструменты SOLID |
-| Практика | [[kotlin-best-practices]] | Идиоматичный Kotlin: как применять SOLID без overengineering |
-| Связь | [[clean-code]] | Clean Code — дополнение к SOLID на уровне функций и именования |
-| Android | [[android-architecture-patterns]] | SOLID как фундамент архитектурных решений Android |
-| Android | [[android-clean-architecture]] | Clean Architecture построена на DIP и SRP |
-| Навигация | [[programming-overview]] | Вернуться к карте раздела Programming |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Liskov B., Wing J. (1994). A Behavioral Notion of Subtyping. ACM TOPLAS.** — формализация LSP через пред/постусловия и инварианты (контрактное программирование)
-- **Martin R.C. (2000). Design Principles and Design Patterns.** — оригинальная статья, объединяющая все 5 принципов
-- **Meyer B. (1988). Object-Oriented Software Construction. Prentice Hall.** — Design by Contract, оригинальная формулировка OCP
-- **Cardelli L. (1984). A Semantics of Multiple Inheritance.** — формальная модель подтипов, на которой основан LSP
-- **Parnas D. (1972). On the Criteria To Be Used in Decomposing Systems into Modules. CACM.** — information hiding как основа SRP
-
-### Первоисточники
-
-- Martin R.C. (2000). *Design Principles and Design Patterns*. — [Оригинальная статья](http://principles-wiki.net/collections:robert_c._martin_s_principle_collection), где SRP, OCP, LSP, ISP, DIP собраны вместе.
-- Martin R.C. (2003). *Agile Software Development, Principles, Patterns, and Practices*. Prentice Hall. — Полное объяснение SOLID с примерами.
-- Martin R.C. (2017). *Clean Architecture*. Prentice Hall. — SOLID на уровне компонентов и систем.
-- Martin R.C. (2014). [The Single Responsibility Principle](https://blog.cleancoder.com/uncle-bob/2014/05/08/SingleReponsibilityPrinciple.html) — уточнение: "reason to change = actors".
-- Martin R.C. (2014). [The Open Closed Principle](https://blog.cleancoder.com/uncle-bob/2014/05/12/TheOpenClosedPrinciple.html) — переосмысление OCP Мейера.
-- Meyer B. (1988). *Object-Oriented Software Construction*. Prentice Hall. — Оригинальная формулировка OCP.
-- Liskov B. (1987). *Data abstraction and hierarchy*. OOPSLA. — Оригинальная формулировка LSP.
-- Liskov B., Wing J. (1994). *A behavioral notion of subtyping*. ACM TOPLAS. — Формализация LSP.
-
-### Kotlin и SOLID
-
-- Jemerov D., Isakova S. (2017). *Kotlin in Action*. Manning. — Классы, интерфейсы, sealed classes, delegation.
-- Moskala M. (2021). *Effective Kotlin*. Kt. Academy. — Практические рекомендации по SOLID в Kotlin.
-- Bloch J. (2018). *Effective Java*, 3rd ed. Addison-Wesley. — Items 17-19: наследование, интерфейсы, минимизация мутабельности.
-- [Baeldung: SOLID Principles with Kotlin](https://www.baeldung.com/kotlin/solid-principles) — примеры каждого принципа на Kotlin.
-- [Carrion.dev: SOLID with Kotlin Examples](https://carrion.dev/en/posts/solid-kotlin/) — практические примеры.
-- [ProAndroidDev: Top 3 Android Use Cases for Every SOLID Principle](https://proandroiddev.com/top-3-android-use-cases-for-every-solid-principle-with-code-960eedcdbc3f) — SOLID в Android-разработке.
-
-### Критика и альтернативные взгляды
-
-- [SOLID as an antipattern](https://blog.spinthemoose.com/2012/12/17/solid-as-an-antipattern/) — когда SOLID вредит.
-- [The Misunderstood SRP](https://www.softwareonthebrain.com/2022/01/the-misunderstood-single-responsibility.html) — разбор заблуждений о SRP.
-- [DIP is a Tradeoff](https://naildrivin5.com/blog/2019/12/02/dependency-inversion-principle-is-a-tradeoff.html) — критика слепого применения DIP.
-- [Should We Follow OCP?](https://thevaluable.dev/open-closed-principle-revisited/) — переосмысление OCP в современном контексте.
-- [Stack Overflow Blog: Why SOLID Still Matters](https://stackoverflow.blog/2021/11/01/why-solid-principles-are-still-the-foundation-for-modern-software-architecture/) — защита SOLID в 2021.
-
----
-
-*Проверено: 2026-02-19 | Источники: Clean Architecture, Effective Kotlin, Kotlin docs, Baeldung*
+These language documents describe available mechanisms. They do not prescribe when a design should use a principle.

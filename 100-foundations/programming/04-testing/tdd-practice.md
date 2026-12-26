@@ -1,8 +1,11 @@
 ---
-title: "TDD: разработка через тестирование"
+title: "Test-Driven Development: Red, Green, Refactor"
+aliases:
+  - "TDD: разработка через тестирование"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: concept
+lang: en
 tags:
   - topic/programming
   - topic/testing
@@ -15,897 +18,333 @@ related:
   - "[[kotlin-testing]]"
 ---
 
-# TDD: разработка через тестирование
+# Test-Driven Development: Red, Green, Refactor
 
-"Сначала тест, потом код" --- звучит как совет из книжки. На практике TDD --- это не про тесты. Это про дизайн. Когда ты пишешь тест до кода, ты вынужден продумать API класса, определить зависимости и зафиксировать ожидаемое поведение --- ещё до того, как напишешь первую строку реализации.
+“Write a test before the code” sounds like a testing rule. The deeper purpose of test-driven development (TDD) is to make the next design decision small and observable. A test states how a caller should be able to use a piece of software; the implementation answers that example; later examples expose where the design or behavior is incomplete.
 
----
+TDD is a development feedback loop, not a guarantee that the tests are correct, the design is good, or the product has no defects. Its value depends on the examples you choose, the quality of the assertions, and the risks your tests do not cover. This chapter assumes you know the arrange–act–assert structure from [[testing-fundamentals]]. It connects to [[mocking-strategies]] when a collaborator makes a test slow or nondeterministic, but you do not need a mocking library to practice TDD.
 
-## Теоретические основы
+## The cycle is a loop of questions
 
-> **TDD (Test-Driven Development)** — дисциплина разработки, в которой тесты пишутся до реализации. Формализована Кентом Беком (1999/2002) как практика Extreme Programming. TDD — не техника тестирования, а **техника проектирования**: тест определяет API до его реализации.
+1. **Red:** choose one behavior and write an example that should fail for that behavior. The failure should tell you what contract is missing.
+2. **Green:** make the smallest change that makes the example pass while keeping the relevant existing regression checks green.
+3. **Refactor:** improve names, structure, or duplication without intentionally changing the behavior. Run the checks again.
+4. **Repeat:** choose the next example that distinguishes a correct implementation from a plausible incorrect one.
 
-### Формальный цикл (Beck, 2002)
-
-```
-Red    → написать минимальный тест, который НЕ проходит
-Green  → написать минимальный код, чтобы тест ПРОШЁЛ
-Refactor → улучшить код, сохраняя зелёные тесты
-```
-
-Инвариант: на каждом шаге все предыдущие тесты остаются зелёными.
-
-### Две школы TDD
-
-| Школа | Авторы | Подход | Направление |
-|-------|--------|--------|-------------|
-| **Detroit (Classical)** | Beck (2002) | Inside-out: от юнитов к интеграции | State verification, минимум моков |
-| **London (Mockist)** | Freeman & Pryce (2009) | Outside-in: от acceptance test к юнитам | Behavior verification, моки для всех зависимостей |
-
-### Empirical evidence
-
-Исследования эффективности TDD (Shull et al. 2010, Microsoft/IBM):
-- Снижение дефектов: **40-90%** (зависит от контекста)
-- Увеличение времени разработки: **15-35%**
-- Улучшение дизайна: субъективно подтверждается, формально не доказано
-
-> **См. также**: [[testing-fundamentals]] — типы тестов, [[mocking-strategies]] — подмена зависимостей, [[refactoring-catalog]] — Refactor-фаза TDD
-
----
-
-
-
-**1999** --- Кент Бек формализует TDD в рамках Extreme Programming (XP) на проекте Chrysler C3 в Детройте.
-
-**2002** --- выходит книга "Test-Driven Development: By Example" --- библия TDD. Бек демонстрирует подход на двух примерах: мультивалютная арифметика и xUnit-фреймворк, написанный через TDD.
-
-**2004** --- Стив Фримен и Нат Прайс развивают идею в "Лондонскую школу" TDD (mock-first, outside-in). Их книга "Growing Object-Oriented Software, Guided by Tests" (2009) --- второй обязательный источник.
-
-**Сегодня** --- TDD не умер и не стал обязательным. Это инструмент: мощный для бизнес-логики и алгоритмов, избыточный для CRUD и UI.
-
----
-
-## Цикл Red-Green-Refactor
-
-```
-┌─────────────────────────────────────────────────┐
-│                                                 │
-│    ┌───────┐      ┌───────┐      ┌──────────┐  │
-│    │  RED  │─────▶│ GREEN │─────▶│ REFACTOR │  │
-│    │       │      │       │      │          │  │
-│    │Пишем  │      │Пишем  │      │Улучшаем  │  │
-│    │тест   │      │мини-  │      │код       │  │
-│    │(пада- │      │мальный│      │(тесты    │  │
-│    │ет)    │      │код    │      │проходят) │  │
-│    └───────┘      └───────┘      └──────────┘  │
-│        ▲                              │         │
-│        └──────────────────────────────┘         │
-│                                                 │
-└─────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    A[Choose one observable behavior] --> B[Write the smallest useful test]
+    B --> C{Does it fail for the expected reason?}
+    C -->|No| B
+    C -->|Yes| D[Make the smallest implementation change]
+    D --> E{Targeted checks pass?}
+    E -->|No| D
+    E -->|Yes| F{Is there a worthwhile behavior-preserving cleanup?}
+    F -->|Yes| G[Refactor]
+    G --> H[Run checks again]
+    H --> I[Choose the next example]
+    F -->|No| I
+    I --> B
 ```
 
-**RED** --- пишем тест для несуществующего поведения. Тест должен упасть. Если он проходит --- что-то не так.
+A compiler error can be a useful first red signal when the test introduces a new type or method. It does not yet show that the intended behavior is wrong: the program has not reached the assertion. Once the test compiles, prefer a failure at the contract you meant to specify. If the test passes before the change, investigate whether the test ran, whether its assertion distinguishes the old behavior, and whether an existing implementation already satisfies it.
 
-**GREEN** --- пишем **минимальный** код, чтобы тест прошёл. Не красивый, не оптимальный --- просто рабочий. Даже захардкоженное значение допустимо.
+“Smallest” describes the next feedback step, not the final quality target. A hard-coded answer can help demonstrate a new example in a deliberately isolated kata, but it is not a general production-design rule. Add examples that force the implementation to represent the required behavior; then refactor when there is a real improvement to make. Do not preserve a fake implementation just because one test once accepted it.
 
-**REFACTOR** --- улучшаем код при проходящих тестах. Убираем дублирование, выделяем абстракции, переименовываем. Тесты --- страховка.
+## A worked example: a stack contract
 
----
-
-## Три закона TDD (Robert C. Martin)
-
-1. **Нельзя** писать продакшен-код, пока нет падающего теста
-2. **Нельзя** написать больше теста, чем достаточно для одного падения (даже ошибка компиляции --- это падение)
-3. **Нельзя** написать больше продакшен-кода, чем достаточно для прохождения текущего теста
-
-Эти три закона создают **микроцикл**: тест → код → тест → код. Шаги крошечные --- 30 секунд на итерацию.
-
----
-
-## TDD на практике: строим Stack пошагово
-
-Построим типобезопасный `Stack<T>` через TDD. Каждый шаг --- один цикл Red-Green-Refactor.
-
-### Шаг 1: пустой стек (RED → GREEN)
-
-```kotlin
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
-
-class StackTest {
-
-    @Test
-    fun `newly created stack should be empty`() {
-        val stack = Stack<Int>()
-        assertTrue(stack.isEmpty())
-    }
-}
-```
-
-Тест падает: `Stack` не существует. Пишем минимум:
-
-```kotlin
-class Stack<T> {
-    fun isEmpty(): Boolean = true
-}
-```
-
-Тест проходит. Рефакторить нечего --- идём дальше.
-
-### Шаг 2: push делает стек непустым (RED → GREEN)
+A stack is useful because its behavior is compact and easy to observe. The first example asks whether a new stack is empty:
 
 ```kotlin
 @Test
-fun `stack with one element should not be empty`() {
+fun newStackStartsEmpty() {
     val stack = Stack<Int>()
-    stack.push(42)
-    assertFalse(stack.isEmpty())
-}
-```
-
-Падает --- нет метода `push`. Минимальный код:
-
-```kotlin
-class Stack<T> {
-    private var size = 0
-
-    fun isEmpty(): Boolean = size == 0
-
-    fun push(element: T) {
-        size++
-    }
-}
-```
-
-### Шаг 3: pop возвращает последний элемент (RED → GREEN)
-
-```kotlin
-@Test
-fun `pop should return the last pushed element`() {
-    val stack = Stack<Int>()
-    stack.push(42)
-    assertEquals(42, stack.pop())
-}
-```
-
-Минимальный код:
-
-```kotlin
-class Stack<T> {
-    private val elements = mutableListOf<T>()
-
-    fun isEmpty(): Boolean = elements.isEmpty()
-
-    fun push(element: T) {
-        elements.add(element)
-    }
-
-    fun pop(): T {
-        return elements.removeLast()
-    }
-}
-```
-
-### Шаг 4: pop на пустом стеке бросает исключение (RED → GREEN)
-
-```kotlin
-@Test
-fun `pop on empty stack should throw EmptyStackException`() {
-    val stack = Stack<Int>()
-    assertThrows<EmptyStackException> {
-        stack.pop()
-    }
-}
-```
-
-```kotlin
-class EmptyStackException : RuntimeException("Stack is empty")
-
-class Stack<T> {
-    private val elements = mutableListOf<T>()
-
-    fun isEmpty(): Boolean = elements.isEmpty()
-
-    fun push(element: T) {
-        elements.add(element)
-    }
-
-    fun pop(): T {
-        if (elements.isEmpty()) throw EmptyStackException()
-        return elements.removeLast()
-    }
-}
-```
-
-### Шаг 5: LIFO-порядок (RED → GREEN)
-
-```kotlin
-@Test
-fun `pop should return elements in LIFO order`() {
-    val stack = Stack<Int>()
-    stack.push(1)
-    stack.push(2)
-    stack.push(3)
-
-    assertEquals(3, stack.pop())
-    assertEquals(2, stack.pop())
-    assertEquals(1, stack.pop())
     assertTrue(stack.isEmpty())
+    assertEquals(0, stack.size)
 }
 ```
 
-Тест проходит без изменений --- `removeLast()` уже обеспечивает LIFO!
+In the companion lab, a deliberately incorrect, but compilable, first implementation returns `false` from `isEmpty()`. Running this test produces an assertion failure (`Expected value to be true`), which is a meaningful red result. The correct implementation uses an `ArrayDeque` and the same test turns green. That distinction matters: a missing test class proves only that the code does not compile; this test demonstrates a behavioral mismatch.
 
-### Шаг 6: REFACTOR --- добавляем peek и size
+The next examples extend the contract: pushing makes the stack nonempty and increases its size; popping returns values in last-in, first-out order; peeking observes without removing; popping or peeking an empty stack fails in a documented way. The complete runnable project below carries all of these behaviors, plus a nullable-element counterexample. The exception is a contract choice for this lab, not a rule every stack must follow.
 
-Все тесты проходят. Можно улучшить API:
+The example uses Kotlin’s standard-library `ArrayDeque`, which supports adding and removing at either end. Using `addLast`/`removeLast` expresses the chosen stack end directly. A `List` would also work for a simple stack; data-structure choice should follow the required operations and constraints rather than a claim that one collection is always faster.
+
+### Run the Kotlin/JVM lab
+
+The [companion Gradle project](tdd-practice-lab/) contains the exact implementation and tests. It uses JUnit for the example-based contract tests and Kotest for two additional properties. The versions are pinned so the sample can be reproduced; the wrapper also verifies Gradle’s official distribution checksum. These are not a universal compatibility recommendation. [Gradle 9.0 supports JVM 17 through 24 to run](https://docs.gradle.org/9.0.0/userguide/compatibility.html); the lab was validated with Oracle JDK 17. If the default JVM on your machine is outside that range, set `JAVA_HOME` to a supported JDK before running the wrapper. Check the official compatibility matrix when changing versions:
 
 ```kotlin
-class Stack<T> {
-    private val elements = mutableListOf<T>()
+// build.gradle.kts
+plugins {
+    kotlin("jvm") version "2.3.21"
+}
 
-    val size: Int get() = elements.size
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    testImplementation(kotlin("test-junit5"))
+    testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.1.3")
+    testImplementation("io.kotest:kotest-runner-junit5:6.2.6")
+    testImplementation("io.kotest:kotest-property:6.2.6")
+}
+
+tasks.test {
+    useJUnitPlatform()
+}
+```
+
+From the vault root, run `100-foundations/programming/04-testing/tdd-practice-lab/gradlew -p 100-foundations/programming/04-testing/tdd-practice-lab test`. The tests are ordinary executable specifications; they do not prove that every imaginable input or production environment is correct.
+
+The final implementation is:
+
+```kotlin
+// src/main/kotlin/Stack.kt
+class StackUnderflowException : NoSuchElementException("Stack is empty")
+
+class Stack<T> {
+    private val elements = ArrayDeque<T>()
+
+    val size: Int
+        get() = elements.size
 
     fun isEmpty(): Boolean = elements.isEmpty()
 
     fun push(element: T) {
-        elements.add(element)
+        elements.addLast(element)
     }
 
     fun pop(): T {
-        if (isEmpty()) throw EmptyStackException()
+        if (elements.isEmpty()) throw StackUnderflowException()
         return elements.removeLast()
     }
 
     fun peek(): T {
-        if (isEmpty()) throw EmptyStackException()
+        if (elements.isEmpty()) throw StackUnderflowException()
         return elements.last()
     }
 }
 ```
 
-И тесты для новых методов:
+The test suite exercises the observable contract rather than checking which collection implementation the stack uses:
 
 ```kotlin
-@Test
-fun `peek should return top element without removing it`() {
-    val stack = Stack<Int>()
-    stack.push(42)
-
-    assertEquals(42, stack.peek())
-    assertEquals(1, stack.size)   // элемент на месте
-}
-
-@Test
-fun `size should reflect number of elements`() {
-    val stack = Stack<Int>()
-    assertEquals(0, stack.size)
-    stack.push(1)
-    assertEquals(1, stack.size)
-    stack.push(2)
-    assertEquals(2, stack.size)
-    stack.pop()
-    assertEquals(1, stack.size)
-}
-```
-
-> [!info] Kotlin-нюанс
-> Обрати внимание: мы не проектировали `Stack` заранее. TDD вынудил нас двигаться маленькими шагами --- и дизайн "вырос" из тестов. `data class`, `mutableListOf`, `removeLast()` --- всё идиоматический Kotlin.
-
----
-
-## Outside-In vs Inside-Out TDD
-
-### Inside-Out (Detroit/Chicago School)
-
-Начинаем с доменных объектов, двигаемся наружу к API. **Моки минимальны** --- используем реальные объекты или фейки.
-
-```
-Domain Models → Services → Controllers → API
-
-Плюсы:
-  + Минимум моков --- тесты стабильнее при рефакторинге
-  + Дизайн "вырастает" снизу вверх
-  + Проще начать --- не нужно продумывать весь API заранее
-
-Минусы:
-  - Можно написать много кода, который потом не нужен
-  - Интеграция компонентов может преподнести сюрпризы
-```
-
-```kotlin
-// Inside-Out: начинаем с доменной модели
-class MoneyTest {
-
-    @Test
-    fun `should add two amounts in same currency`() {
-        val a = Money(100, Currency.RUB)
-        val b = Money(200, Currency.RUB)
-        assertEquals(Money(300, Currency.RUB), a + b)
-    }
-
-    @Test
-    fun `should throw when adding different currencies`() {
-        val rub = Money(100, Currency.RUB)
-        val usd = Money(50, Currency.USD)
-        assertThrows<CurrencyMismatchException> { rub + usd }
-    }
-}
-
-// Потом переходим к сервису
-class PaymentServiceTest {
-
-    @Test
-    fun `should calculate total from order items`() {
-        val items = listOf(
-            OrderItem(price = Money(100, Currency.RUB), quantity = 2),
-            OrderItem(price = Money(50, Currency.RUB), quantity = 3)
-        )
-        val service = PaymentService()
-        assertEquals(Money(350, Currency.RUB), service.calculateTotal(items))
-    }
-}
-```
-
-### Outside-In (London School)
-
-Начинаем с acceptance test на верхнем уровне, спускаемся вниз. **Моки активно используются** для ещё не написанных зависимостей.
-
-```
-Acceptance Test → Controller → Service → Repository
-
-Плюсы:
-  + Чёткое понимание конечного API с самого начала
-  + Не пишем лишнего --- каждый модуль нужен acceptance тесту
-  + Хорошо для командной работы (API-контракт определён рано)
-
-Минусы:
-  - Много моков --- тесты хрупкие при рефакторинге
-  - Требует дисциплины --- легко скатиться в тестирование моков
-```
-
-```kotlin
-// Outside-In: начинаем с верхнего уровня
-class PlaceOrderUseCaseTest {
-
-    private val orderRepository = mockk<OrderRepository>()
-    private val paymentGateway = mockk<PaymentGateway>()
-    private val notifier = mockk<OrderNotifier>()
-    private val useCase = PlaceOrderUseCase(orderRepository, paymentGateway, notifier)
-
-    @Test
-    fun `should place order, charge payment, and notify`() {
-        // Arrange
-        val order = TestOrders.standard()
-        every { paymentGateway.charge(any()) } returns PaymentResult.Success
-        every { orderRepository.save(any()) } returns order
-        every { notifier.notify(any()) } just Runs
-
-        // Act
-        val result = useCase.execute(order)
-
-        // Assert
-        assertTrue(result.isSuccess)
-        verifyOrder {
-            orderRepository.save(any())
-            paymentGateway.charge(any())
-            notifier.notify(any())
-        }
-    }
-}
-```
-
-### Какой стиль выбрать?
-
-| Критерий | Inside-Out | Outside-In |
-|----------|-----------|------------|
-| Начальная точка | Доменная модель | Acceptance test |
-| Моки | Минимум (фейки) | Активно |
-| Дизайн | Вырастает снизу | Определяется сверху |
-| Хрупкость тестов | Низкая | Средняя/высокая |
-| Лучше для | Алгоритмы, доменная логика | API-first, микросервисы |
-
-**На практике:** большинство опытных разработчиков комбинируют оба подхода. Inside-Out для доменной логики, Outside-In для API и use cases.
-
----
-
-## Когда применять TDD
-
-```
-TDD РАБОТАЕТ ОТЛИЧНО:                  TDD ИЗБЫТОЧЕН:
-─────────────────────                   ────────────────
-+ Бизнес-логика                        - Простой CRUD
-+ Алгоритмы и расчёты                  - UI-код (лучше snapshot тесты)
-+ Сложные state machines               - Glue code / конфигурация
-+ Валидация и правила                  - Прототипирование (требования
-+ Критичный код (платежи, security)      меняются быстрее кода)
-+ Код с чёткими требованиями           - Exploratory work
-+ Парное программирование (ping-pong)  - Код, зависящий от внешних API
-```
-
----
-
-## Практический TDD в Kotlin
-
-### Kotest BehaviorSpec для BDD-стиля
-
-```kotlin
-import io.kotest.core.spec.style.BehaviorSpec
-import io.kotest.matchers.shouldBe
-import io.kotest.assertions.throwables.shouldThrow
-
-class PasswordValidatorSpec : BehaviorSpec({
-
-    val validator = PasswordValidator()
-
-    given("пароль короче 8 символов") {
-        val password = "short"
-
-        `when`("валидируем") {
-            val result = validator.validate(password)
-
-            then("результат невалидный") {
-                result.isValid shouldBe false
-            }
-            then("ошибка содержит информацию о длине") {
-                result.errors shouldContain "Пароль должен быть не короче 8 символов"
-            }
-        }
-    }
-
-    given("пароль без заглавных букв") {
-        val password = "alllowercase1"
-
-        `when`("валидируем") {
-            val result = validator.validate(password)
-
-            then("результат невалидный") {
-                result.isValid shouldBe false
-            }
-            then("ошибка содержит информацию о заглавных буквах") {
-                result.errors shouldContain "Пароль должен содержать заглавную букву"
-            }
-        }
-    }
-
-    given("надёжный пароль") {
-        val password = "Str0ngP@ssword"
-
-        `when`("валидируем") {
-            val result = validator.validate(password)
-
-            then("результат валидный") {
-                result.isValid shouldBe true
-                result.errors shouldBe emptyList()
-            }
-        }
-    }
-})
-```
-
-Реализация, "выросшая" из тестов:
-
-```kotlin
-data class ValidationResult(
-    val isValid: Boolean,
-    val errors: List<String>
-)
-
-class PasswordValidator {
-
-    private data class Rule(
-        val check: (String) -> Boolean,
-        val message: String
-    )
-
-    private val rules = listOf(
-        Rule({ it.length >= 8 }, "Пароль должен быть не короче 8 символов"),
-        Rule({ it.any { c -> c.isUpperCase() } }, "Пароль должен содержать заглавную букву"),
-        Rule({ it.any { c -> c.isDigit() } }, "Пароль должен содержать цифру"),
-        Rule({ it.any { c -> !c.isLetterOrDigit() } }, "Пароль должен содержать спецсимвол"),
-    )
-
-    fun validate(password: String): ValidationResult {
-        val errors = rules
-            .filter { !it.check(password) }
-            .map { it.message }
-
-        return ValidationResult(
-            isValid = errors.isEmpty(),
-            errors = errors
-        )
-    }
-}
-```
-
-> [!info] Kotlin-нюанс
-> `data class Rule` вместо interface + классы. Kotlin поощряет лёгкие структуры. TDD привёл нас к чистому дизайну: `List<Rule>` с `filter/map` --- идиоматический Kotlin, никаких `if-else` цепочек.
-
-### Property-based testing: находим edge cases автоматически
-
-Вместо перебора конкретных значений --- описываем **свойство**, которое должно выполняться для любого входа. Kotest генерирует сотни (по умолчанию 1000) случайных значений, включая edge cases (0, -1, Int.MAX_VALUE, пустые строки).
-
-```kotlin
-import io.kotest.core.spec.style.FunSpec
-import io.kotest.property.forAll
-import io.kotest.property.Arb
-import io.kotest.property.arbitrary.int
-import io.kotest.property.arbitrary.positiveInt
-import io.kotest.matchers.shouldBe
-import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
-
-class MathPropertiesSpec : FunSpec({
-
-    test("сложение коммутативно") {
-        forAll(Arb.int(), Arb.int()) { a, b ->
-            a + b == b + a
-        }
-    }
-
-    test("абсолютное значение всегда >= 0") {
-        forAll(Arb.int()) { n ->
-            kotlin.math.abs(n.toLong()) >= 0  // toLong для Int.MIN_VALUE
-        }
-    }
-
-    test("reverse строки дважды возвращает оригинал") {
-        forAll(Arb.string()) { s ->
-            s.reversed().reversed() == s
-        }
-    }
-})
-```
-
-Пример посерьёзнее --- тестируем бизнес-логику:
-
-```kotlin
-import io.kotest.core.spec.style.FunSpec
-import io.kotest.property.forAll
-import io.kotest.property.Arb
-import io.kotest.property.arbitrary.int
-import io.kotest.property.arbitrary.double
-import io.kotest.matchers.doubles.shouldBeGreaterThanOrEqual
-import io.kotest.matchers.doubles.shouldBeLessThanOrEqual
-
-class DiscountPropertySpec : FunSpec({
-
-    test("скидка всегда уменьшает или сохраняет цену") {
-        forAll(
-            Arb.double(1.0..10000.0),    // цена
-            Arb.int(0..100)               // процент скидки
-        ) { price, discount ->
-            val result = calculateDiscount(price, discount)
-            result <= price && result >= 0.0
-        }
-    }
-
-    test("0% скидка не меняет цену") {
-        forAll(Arb.double(1.0..10000.0)) { price ->
-            calculateDiscount(price, 0) == price
-        }
-    }
-
-    test("100% скидка даёт 0") {
-        forAll(Arb.double(1.0..10000.0)) { price ->
-            calculateDiscount(price, 100) == 0.0
-        }
-    }
-})
-```
-
-> [!info] Kotlin-нюанс
-> Kotest `Arb` (arbitrary) --- генераторы случайных значений. Встроенные edge cases: для `Arb.int()` всегда включает 0, -1, Int.MAX_VALUE, Int.MIN_VALUE. Для `Arb.string()` --- пустую строку и строку из одного символа. Это находит баги, которые ты бы не написал руками.
-
-### @ParameterizedTest с @CsvSource
-
-Когда property-based testing избыточен, а один `@Test` недостаточен --- data-driven тесты:
-
-```kotlin
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.CsvSource
-import org.junit.jupiter.params.provider.MethodSource
+// src/test/kotlin/StackTest.kt
+import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
-class FizzBuzzTest {
-
-    @ParameterizedTest(name = "FizzBuzz({0}) = {1}")
-    @CsvSource(
-        "1, 1",
-        "2, 2",
-        "3, Fizz",
-        "5, Buzz",
-        "6, Fizz",
-        "10, Buzz",
-        "15, FizzBuzz",
-        "30, FizzBuzz"
-    )
-    fun `should return correct FizzBuzz result`(input: Int, expected: String) {
-        assertEquals(expected, fizzBuzz(input))
+class StackTest {
+    @Test
+    fun newStackStartsEmpty() {
+        val stack = Stack<Int>()
+        assertTrue(stack.isEmpty())
+        assertEquals(0, stack.size)
     }
 
-    // Для сложных данных --- @MethodSource
-    companion object {
-        @JvmStatic
-        fun edgeCases() = listOf(
-            arguments(0, "FizzBuzz"),
-            arguments(-3, "Fizz"),
-            arguments(-5, "Buzz"),
-            arguments(Int.MAX_VALUE, (Int.MAX_VALUE).toString())
-        )
+    @Test
+    fun pushingChangesStateAndSize() {
+        val stack = Stack<Int>()
+        stack.push(42)
+        assertFalse(stack.isEmpty())
+        assertEquals(1, stack.size)
     }
 
-    @ParameterizedTest(name = "edge case: FizzBuzz({0}) = {1}")
-    @MethodSource("edgeCases")
-    fun `should handle edge cases`(input: Int, expected: String) {
-        assertEquals(expected, fizzBuzz(input))
+    @Test
+    fun popReturnsValuesInLastInFirstOutOrder() {
+        val stack = Stack<Int>()
+        stack.push(1)
+        stack.push(2)
+        stack.push(3)
+
+        assertEquals(3, stack.pop())
+        assertEquals(2, stack.pop())
+        assertEquals(1, stack.pop())
+        assertTrue(stack.isEmpty())
+    }
+
+    @Test
+    fun peekDoesNotRemoveTheTopValue() {
+        val stack = Stack<Int>()
+        stack.push(42)
+
+        assertEquals(42, stack.peek())
+        assertEquals(1, stack.size)
+        assertEquals(42, stack.pop())
+    }
+
+    @Test
+    fun popAndPeekOnAnEmptyStackFailWithTheDocumentedException() {
+        val stack = Stack<Int>()
+        assertFailsWith<StackUnderflowException> { stack.pop() }
+        assertFailsWith<StackUnderflowException> { stack.peek() }
+    }
+
+    @Test
+    fun nullableValuesAreNotConfusedWithAnEmptyStack() {
+        val stack = Stack<String?>()
+        stack.push(null)
+
+        assertEquals(1, stack.size)
+        assertNull(stack.peek())
+        assertNull(stack.pop())
+        assertTrue(stack.isEmpty())
     }
 }
 ```
 
-> [!info] Kotlin-нюанс
-> `@MethodSource` требует `@JvmStatic` в `companion object` --- ограничение JUnit 5. В Kotlin нет `static`, поэтому `companion object` + `@JvmStatic` --- обязательная комбинация для параметризованных тестов с `@MethodSource`.
+The last test is a counterexample to a tempting shortcut: `removeLastOrNull() ?: throw ...` would treat a stored `null` as if the deque were empty when `T` is nullable. Checking `isEmpty()` before removal preserves the distinction between “no element” and “an element whose value is null.” This is why examples should include the type and boundary cases implied by the API, not only the happy path.
 
----
+## TDD and property-based testing answer different questions
 
-## Типичные ошибки в TDD
+Example-based tests specify selected inputs and outcomes. Property-based tests describe a relation that should hold across many generated inputs. Property testing can be practiced test-first, but it is not itself the Red–Green–Refactor process and it does not replace carefully chosen boundary examples.
 
-### 1. Тестируем реализацию, а не поведение
-
-```kotlin
-// Плохо: привязка к внутренней реализации
-@Test
-fun `should call repository save exactly once`() {
-    service.createUser(request)
-    verify(exactly = 1) { repository.save(any()) }
-    // Если завтра save заменим на batch insert --- тест сломается
-}
-
-// Хорошо: проверяем результат
-@Test
-fun `should persist user and return it`() {
-    val result = service.createUser(request)
-
-    assertEquals("test@example.com", result.email)
-    assertTrue(repository.exists("test@example.com"))
-}
-```
-
-### 2. Слишком большие шаги
+The second lab uses integer cents and an explicit rounding policy. The upper bound keeps multiplication within `Long`; a real checkout must instead follow its currency, tax, and rounding rules. One property checks that a valid percentage never produces a negative price or a price above the original. Another checks monotonicity: increasing the discount percentage must not increase the result.
 
 ```kotlin
-// Плохо: сразу пишем тест на весь сценарий
-@Test
-fun `should register user, hash password, send email, and create session`() {
-    // 4 проверки = 4 причины для падения = непонятно, что сломалось
+// src/main/kotlin/Discount.kt
+const val MAX_PRICE_CENTS: Long = Long.MAX_VALUE / 100
+
+fun discountedPriceCents(priceCents: Long, percentage: Int): Long {
+    require(priceCents in 0L..MAX_PRICE_CENTS) { "Price is outside the safe multiplication range" }
+    require(percentage in 0..100) { "Percentage must be between 0 and 100" }
+    return priceCents * (100L - percentage) / 100L
 }
-
-// Хорошо: один тест --- одно поведение
-@Test
-fun `should hash password before saving`() { ... }
-
-@Test
-fun `should send welcome email after registration`() { ... }
-
-@Test
-fun `should create session for new user`() { ... }
 ```
-
-### 3. Слишком много моков
 
 ```kotlin
-// Код-запах: 5+ моков = проблема в дизайне
-@Test
-fun `should process order`() {
-    val repo = mockk<OrderRepository>()
-    val payment = mockk<PaymentGateway>()
-    val inventory = mockk<InventoryService>()
-    val notifier = mockk<NotificationService>()
-    val logger = mockk<Logger>()
-    val metrics = mockk<MetricsCollector>()
-    // 6 моков = класс делает слишком много
-    // Решение: разбить на меньшие классы
-}
+// src/test/kotlin/DiscountPropertiesTest.kt
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.property.Arb
+import io.kotest.property.arbitrary.int
+import io.kotest.property.arbitrary.long
+import io.kotest.property.checkAll
+import kotlin.test.assertTrue
+
+class DiscountPropertiesTest : FunSpec({
+    test("a valid percentage keeps the discounted price within the original range") {
+        checkAll(1_000, Arb.long(0L..MAX_PRICE_CENTS), Arb.int(0..100)) { price, percentage ->
+            val discounted = discountedPriceCents(price, percentage)
+            assertTrue(discounted in 0L..price)
+        }
+    }
+
+    test("a larger discount percentage never raises the resulting price") {
+        checkAll(
+            1_000,
+            Arb.long(0L..MAX_PRICE_CENTS),
+            Arb.int(0..100),
+            Arb.int(0..100),
+        ) { price, firstPercentage, secondPercentage ->
+            val smallerPercentage = minOf(firstPercentage, secondPercentage)
+            val largerPercentage = maxOf(firstPercentage, secondPercentage)
+            assertTrue(
+                discountedPriceCents(price, smallerPercentage) >=
+                    discountedPriceCents(price, largerPercentage),
+            )
+        }
+    }
+})
 ```
 
-### 4. Тестируем private-методы
+Kotest runs 1,000 cases per `checkAll` here because the example requests that count. A generated run samples values; it does not promise that every possible value or a particular boundary appears. Keep explicit tests for important boundaries such as 0% and 100%. Property frameworks can shrink a failing input to a smaller counterexample; when a property fails, preserve the reported seed and case so the failure can be reproduced. See the [Kotest property-testing guide](https://kotest.io/docs/proptest/property-based-testing.html) and [test functions reference](https://kotest.io/docs/proptest/property-test-functions.html).
 
-```kotlin
-// Плохо: лезем в приватные детали
-@Test
-fun `should format phone number correctly`() {
-    // Пытаемся через reflection вызвать private formatPhone()
-    val method = UserService::class.java
-        .getDeclaredMethod("formatPhone", String::class.java)
-    method.isAccessible = true
-    // ...
-}
+## Two common starting styles, not two incompatible doctrines
 
-// Хорошо: тестируем через публичный API
-@Test
-fun `should save user with formatted phone`() {
-    val result = service.createUser(
-        CreateUserRequest(phone = "89161234567")
-    )
-    assertEquals("+7 (916) 123-45-67", result.phone)
-}
-```
+**Inside-out** work begins with a small rule or domain object and grows toward its callers. **Outside-in** work begins with an important caller-visible scenario and introduces collaborators as the test reveals a need for them. These labels are useful shorthand, but teams mix them. They do not imply that every class must be mocked or that one path always produces a better design.
 
-### 5. Медленные тесты
+| Starting pressure | A useful first move | Risk to watch |
+| --- | --- | --- |
+| A well-understood algorithm or domain rule | Start with a focused example at the rule’s public boundary. | Building lower-level helpers before any caller needs them. |
+| An API or workflow whose caller contract is the main uncertainty | Start with a scenario that names the observable response or command. | Fixing an internal architecture too early through expectations on every call. |
+| An external system with costly or nondeterministic behavior | Replace a narrow boundary with a fake, stub, or mock as appropriate. | Treating a fake as evidence for database, broker, or provider behavior it does not model. |
+| A design that is still unclear | Use a disposable spike or prototype to learn, then write tests for the behavior worth keeping. | Keeping exploratory code as if it were a verified specification. |
 
-```kotlin
-// Плохо: Thread.sleep в тесте
-@Test
-fun `should expire session after timeout`() {
-    val session = sessionService.create()
-    Thread.sleep(5000)  // 5 секунд на один тест!
-    assertTrue(session.isExpired())
-}
+Martin Fowler’s discussion of [mocks and stubs](https://martinfowler.com/articles/mocksArentStubs.html) distinguishes state-based and behavior-based verification; the [Test Pyramid](https://martinfowler.com/articles/practical-test-pyramid.html) is one way to think about feedback cost across test levels. These are design aids, not fixed ratios. A test written first can steer a public API, but it cannot decide product requirements that nobody has clarified.
 
-// Хорошо: абстрагируем время
-@Test
-fun `should expire session after timeout`() {
-    val clock = FakeClock(Instant.parse("2026-01-01T00:00:00Z"))
-    val session = sessionService.create(clock)
+TDD also differs from behavior-driven development (BDD). BDD emphasizes examples and shared language for behavior; a framework’s `BehaviorSpec` or `Given/When/Then` syntax is only a way to organize tests. Using that syntax alone does not make requirements collaborative or tests behavior-focused.
 
-    clock.advance(Duration.ofMinutes(31))
+## When the loop helps—and when to change the feedback method
 
-    assertTrue(session.isExpired())  // Мгновенно!
-}
-```
+TDD is especially useful when a behavior can be stated precisely and a quick test gives meaningful feedback: parsers, algorithms, validation, state transitions, calculations, and domain rules. It is also helpful when an API is easier to judge by writing a real caller before implementation.
 
----
+For a visual layout, a one-off data migration, a new framework integration, or a workflow whose requirements are unsettled, a unit-test-first loop may not be the fastest way to learn. Prototype, inspect the real system, or run an integration experiment; then preserve the knowledge with the tests that fit the risk. UI tests, contract tests, property checks, fuzzing, security review, and manual exploration answer different questions. TDD is a way to build in small steps, not a complete assurance strategy.
 
-## TDD и архитектура
+A high-risk payment or security boundary needs strong verification, but “write tests first” is not by itself a security or correctness proof. Use tests alongside threat analysis, independent review, invariant checks, and integration evidence appropriate to the failure modes.
 
-TDD --- не только про тесты. Код, который сложно тестировать, обычно плохо спроектирован. TDD вынуждает:
+## Failure modes and corrections
 
-**Dependency Injection** --- если зависимости создаются внутри класса, их не подменить в тесте. TDD заставляет передавать зависимости через конструктор.
+### A red test that does not test the intended behavior
 
-```kotlin
-// До TDD: зависимость захардкожена
-class OrderService {
-    private val repo = PostgresOrderRepository()  // Как тестировать?
-    private val mailer = SmtpMailer()              // Нужен SMTP-сервер!
-}
+A compile failure can help design a missing API. A skipped test, an assertion that cannot distinguish outcomes, or a failure caused by unrelated setup is not useful evidence about the feature. Read the first failing assertion and ask whether it would fail for a plausible incorrect implementation.
 
-// После TDD: зависимости инжектируются
-class OrderService(
-    private val repo: OrderRepository,    // Interface
-    private val mailer: Mailer            // Interface
-)
-```
+### A large scenario with several unrelated reasons to fail
 
-**Маленькие функции** --- сложно написать тест для метода на 200 строк. TDD приводит к коротким, сфокусированным функциям.
+One test need not contain exactly one assertion. It should have one coherent behavior and an understandable failure. Split a test when one change could break unrelated contracts or when the setup hides which behavior matters; keep related invariants together when they describe one result.
 
-**Чёткие интерфейсы** --- моки работают через интерфейсы. TDD заставляет определять контракты до реализации.
+### Testing private methods or call choreography
 
-**Single Responsibility** --- если у теста 10 arrange-строк и 5 assert-ов, класс делает слишком много.
+Prefer the public behavior that depends on the helper. Verify interactions when an outgoing command is itself part of the contract; otherwise, implementation-level call counts can make a behavior-preserving refactor look broken. See [[mocking-strategies]] for a fuller choice of doubles and assertions.
 
----
+### Making every collaborator replaceable
 
-## Ping-Pong TDD (парное программирование)
+Difficulty isolating a test can reveal hidden time, I/O, global state, or too many responsibilities. It is a clue to investigate, not proof that the class violates a design principle. Constructor injection is one seam; a fake, a narrow function parameter, an integration test, or no abstraction at all may fit better. Do not add an interface solely because a mocking library can mock it.
 
-Один разработчик пишет тест (RED), другой --- минимальный код (GREEN). Потом меняются ролями. Отличный способ:
-- Проверить, что тест действительно проверяет нужное
-- Обмениваться знаниями о кодовой базе
-- Писать тесты, которые трудно обойти "хаком"
+### Treating speed as permission to ignore production semantics
 
-```
-Разработчик A: пишет тест → push
-Разработчик B: пишет код → рефакторит → пишет следующий тест → push
-Разработчик A: пишет код → рефакторит → пишет следующий тест → push
-...
-```
+A fake repository can validate service decisions but cannot prove SQL constraints or concurrent transaction behavior. Add integration or contract tests at the production boundary for semantics the fake omits. Avoid broad mocking that gives a false sense of coverage.
 
----
+### Waiting in real time for a clock-related test
 
-## Проверь себя
+`Thread.sleep` makes a test slower and timing-sensitive. Inject a clock or scheduler so the test can advance time deterministically. A test double for time should preserve the behavior that the scenario is intended to check, not merely make the test pass immediately.
 
-<details>
-<summary>1. Что означают три фазы Red-Green-Refactor?</summary>
+### Refactoring while the tests are red
 
-**RED:** пишем тест, который падает (поведение ещё не реализовано). Если тест сразу проходит --- он бесполезен или проверяет не то.
+A red suite gives ambiguous feedback about a cleanup. First restore the behavior under test; then refactor with relevant checks green. If the change intentionally alters behavior, update the specification rather than labeling that change “refactoring.”
 
-**GREEN:** пишем минимальный код для прохождения теста. Не оптимальный, не красивый --- просто рабочий. Даже захардкоженное значение допустимо.
+## What TDD can reveal about design
 
-**REFACTOR:** улучшаем код при проходящих тестах. Убираем дублирование, переименовываем, выделяем абстракции. Тесты --- страховка, что ничего не сломалось.
-</details>
+A test is a small client of the API. Awkward setup may reveal that a dependency is hidden, a responsibility is broad, or the observable contract is unclear. That is useful pressure, not a diagnostic theorem. Some systems are hard to isolate because their real boundary is a database, device, clock, or framework; the right answer can be an integration test rather than another layer of mocks.
 
-<details>
-<summary>2. В чём разница между Inside-Out и Outside-In TDD?</summary>
+Dependency injection can make a meaningful boundary replaceable, but TDD does not require an interface for every class. Keep deterministic value objects and pure rules real. Use the narrowest seam that makes the scenario controlled. Evaluate abstractions by whether they clarify real change, ownership, or behavior—not by whether a unit test can substitute them.
 
-**Inside-Out (Detroit/Chicago):** начинаем с доменных моделей, двигаемся к API. Минимум моков, используем реальные объекты и фейки. Дизайн "вырастает" снизу.
+TDD also does not automatically enforce SOLID, short functions, or a particular architecture. Tests can pressure a design toward a caller-friendly API; developers still need to judge cohesion, coupling, runtime behavior, and maintenance costs. Follow [[solid-principles]] as a set of trade-offs, not as a scorecard imposed by a test.
 
-**Outside-In (London):** начинаем с acceptance test на верхнем уровне. Активно используем моки для ещё не написанных зависимостей. Дизайн определяется сверху.
+## Pairing variation: ping-pong TDD
 
-На практике комбинируют: Inside-Out для домена, Outside-In для use cases и API.
-</details>
+In a pair, one developer writes a small failing test and the other makes it pass; then the roles switch for the next example. The format can keep tests concrete and share context, especially for unfamiliar code. It is an optional pairing technique, not a required TDD ritual. Agree on the behavior and failure reason first; rotate or stop the exercise if the handoff adds more cost than feedback.
 
-<details>
-<summary>3. Когда TDD не стоит применять?</summary>
+## What empirical studies can—and cannot—tell us
 
-TDD избыточен для: простого CRUD без логики, UI-кода (лучше snapshot/visual тесты), прототипирования (требования меняются быстрее кода), glue code / конфигурации, exploratory work. TDD силён там, где требования чёткие, а логика сложная: алгоритмы, валидация, бизнес-правила, state machines.
-</details>
+Study results depend on participants, task, comparison process, test effort, and how quality or productivity is measured. Do not turn a percentage from one project into a forecast for another team.
 
-<details>
-<summary>4. Что такое property-based testing и чем он лучше example-based?</summary>
+- Nagappan and colleagues’ 2008 study covered four industrial teams—three at Microsoft and one at IBM. Its abstract reports 40–90% lower pre-release defect density than similar comparison projects and a subjectively reported 15–35% increase in initial development time. Those figures describe those four case studies; they are not universal TDD effects.
+- Rafique and Mišić’s 2013 meta-analysis reviewed 27 studies. Its abstract reports a small positive average effect on external quality and little or no discernible productivity effect overall, with subgroup results varying by context and test effort. The spread of study designs limits how precisely any one team’s result can be predicted.
+- Erdogmuş and colleagues’ controlled experiment involved undergraduate participants. Its abstract reports that the test-first group wrote more tests; within the experiment, participants who wrote more tests tended to be more productive. That result should not be generalized into “TDD always makes professional teams faster.”
 
-**Example-based:** конкретные входы и выходы (`add(2, 3) == 5`). Покрывает только придуманные случаи.
+These sources do not establish that TDD is always better than another workflow, that more tests necessarily cause better design, or that a green suite proves absence of defects. They support a narrower conclusion: test-first development has measurable effects in some settings, and those effects vary. See the primary papers by [Nagappan et al.](https://doi.org/10.1007/s10664-008-9062-z), [Rafique and Mišić](https://doi.org/10.1109/TSE.2012.28), and [Erdogmuş et al.](https://doi.org/10.1109/TSE.2005.37).
 
-**Property-based:** описываем свойство, которое должно выполняться для любого входа (`forAll { a, b -> add(a, b) == add(b, a) }`). Kotest генерирует 1000+ случайных значений включая edge cases (0, -1, MAX_VALUE). Находит баги, которые ты бы не придумал.
-</details>
+## Check your understanding
 
-<details>
-<summary>5. Почему "слишком много моков" --- сигнал о проблемах дизайна?</summary>
+1. **A test fails because a class is missing. Is that a useful red result?** It can be a useful API-design signal, but it does not yet show that the intended behavior is wrong. Once the test compiles, prefer an assertion failure tied to that behavior.
+2. **Does every green step require a refactor?** No. Refactor when there is a worthwhile behavior-preserving improvement. Do not invent an abstraction or change code just to complete a ritual.
+3. **Does TDD replace integration testing?** No. Unit-level fakes cannot establish database, network, operating-system, or provider-specific semantics.
+4. **Does a property test try every input?** No. It checks a finite set of generated examples against a general property. Add explicit boundary cases and preserve the seed/counterexample for reproduction.
+5. **Are classicist and mockist TDD mutually exclusive?** No. They describe different starting and verification tendencies. A project can use result-oriented domain tests and interaction tests at external command boundaries.
 
-Если для теста нужно 5+ моков --- класс имеет слишком много зависимостей. Это нарушение Single Responsibility Principle. Решение: разбить класс на меньшие, каждый с 1--2 зависимостями. TDD выявляет эту проблему естественным образом: сложный arrange = сложный класс.
-</details>
+## Further reading and related topics
 
----
+- Kent Beck, *Test-Driven Development: By Example* (2002): an influential book-length presentation of the Red–Green–Refactor workflow.
+- Steve Freeman and Nat Pryce, *Growing Object-Oriented Software, Guided by Tests* (2009): an outside-in style that grows an application from caller-visible behavior.
+- Robert C. Martin, [“The Three Laws of TDD”](http://butunclebob.com/ArticleS.UncleBob.TheThreeRulesOfTdd): one deliberately strict practitioner formulation; read it as a technique, not a universal empirical law.
+- [JUnit 6 User Guide](https://docs.junit.org/6.1.3/overview.html) and [Kotlin’s JVM/JUnit guide](https://kotlinlang.org/docs/jvm-test-using-junit.html): framework and build integration.
+- [Kotest testing styles](https://kotest.io/docs/framework/testing-styles.html), [property testing](https://kotest.io/docs/proptest/property-based-testing.html), and [property test functions](https://kotest.io/docs/proptest/property-test-functions.html): current spec styles, generators, `forAll`, and `checkAll`.
+- [[testing-fundamentals]] for test levels and organization; [[mocking-strategies]] for choosing doubles; [[refactoring-catalog]] for behavior-preserving changes after green; [[kotlin-testing]] for Kotlin-specific APIs.
 
-## Ключевые карточки
-
-**Что такое TDD (Red-Green-Refactor)?**
-?
-1) RED: написать падающий тест. 2) GREEN: написать минимальный код для прохождения. 3) REFACTOR: улучшить код при проходящих тестах. Микроцикл ~30 секунд. Сначала тест, потом код --- не наоборот.
-
-**Три закона TDD (Uncle Bob)?**
-?
-1) Нельзя писать продакшен-код без падающего теста. 2) Нельзя написать больше теста, чем достаточно для одного падения. 3) Нельзя написать больше кода, чем достаточно для прохождения теста. Результат: микроитерации по 30 секунд.
-
-**Inside-Out vs Outside-In TDD?**
-?
-Inside-Out (Detroit): от доменных моделей наружу, минимум моков, дизайн "вырастает". Outside-In (London): от acceptance test вглубь, активные моки, дизайн определяется сверху. На практике комбинируют оба подхода.
-
-**Когда TDD полезен, а когда нет?**
-?
-Полезен: бизнес-логика, алгоритмы, валидация, state machines, критичный код. Не полезен: простой CRUD, UI, прототипы, glue code, exploratory work. Ключ: TDD --- для сложной логики с чёткими требованиями.
-
-**Что такое property-based testing?**
-?
-Описываем свойство, которое должно выполняться для любого входа. Kotest `forAll(Arb.int()) { ... }` генерирует 1000 случайных значений + edge cases (0, -1, MAX_VALUE). Находит баги, которые ты бы не написал в example-based тестах.
-
-**Почему TDD улучшает архитектуру?**
-?
-TDD вынуждает: Dependency Injection (зависимости через конструктор), маленькие функции (сложно тестировать 200-строчный метод), чёткие интерфейсы (моки через interface), Single Responsibility (10 arrange-строк = класс делает слишком много).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Предыдущий шаг | [[testing-fundamentals]] | Основы: пирамида, типы тестов, организация |
-| Следующий шаг | [[mocking-strategies]] | MockK, фейки, стратегии подмены зависимостей |
-| Практика | [[refactoring-catalog]] | Безопасный рефакторинг через TDD |
-| Углубиться | [[solid-principles]] | SOLID --- принципы, которые TDD помогает соблюдать |
-| Обзор | [[programming-overview]] | Вернуться к карте раздела Programming |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Beck K. (2002). Test-Driven Development: By Example. Addison-Wesley.** — оригинальная формализация Red-Green-Refactor цикла
-- **Freeman S., Pryce N. (2009). Growing Object-Oriented Software, Guided by Tests.** — London School: outside-in TDD с моками
-- **Shull F. et al. (2010). How Effective is Test-Driven Development? In Making Software. O'Reilly.** — мета-анализ исследований эффективности TDD
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [Kent Beck: Test-Driven Development: By Example (2002)](https://www.oreilly.com/library/view/test-driven-development/0321146530/) | Book | Библия TDD, оригинальный Red-Green-Refactor |
-| 2 | [Steve Freeman, Nat Pryce: Growing Object-Oriented Software, Guided by Tests (2009)](https://www.growing-object-oriented-software.com/) | Book | London School TDD, Outside-In подход |
-| 3 | Москала М. "Effective Kotlin" (2024) | Book | Kotlin-идиомы и тестирование |
-| 4 | [JetBrains: TDD with Kotlin Tutorial](https://www.jetbrains.com/help/idea/tdd-with-kotlin.html) | Tutorial | Практический TDD в IntelliJ IDEA |
-| 5 | [Kotest: Testing Styles](https://kotest.io/docs/framework/testing-styles.html) | Docs | BehaviorSpec и другие стили |
-| 6 | [Kotest: Property-based Testing](https://kotest.io/docs/proptest/property-based-testing.html) | Docs | forAll, Arb, генераторы |
-| 7 | [Robert C. Martin: The Three Laws of TDD](http://butunclebob.com/ArticleS.UncleBob.TheThreeRulesOfTdd) | Article | Три закона TDD |
-| 8 | [Martin Fowler: Mocks Aren't Stubs](https://martinfowler.com/articles/mocksArentStubs.html) | Article | Классика о London vs Detroit school |
-| 9 | [Alexander Obregon: Kotlin and TDD --- A Beginner's Guide](https://medium.com/@AlexanderObregon/kotlin-and-tdd-a-beginners-guide-to-test-driven-development-with-kotlin-486e9853b712) | Article | Практическое введение в TDD на Kotlin |
-
----
-
-*Последнее обновление: 2026-02-19*
+The source material was checked on 2026-11-06. Framework versions change; check the linked documentation and the project’s Kotlin/JVM compatibility before adopting the sample versions.

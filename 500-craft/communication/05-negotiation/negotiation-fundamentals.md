@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: intermediate
 teaches:
   - BATNA
   - ZOPA
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 18
 difficulty: 6
 ---
-
 # Negotiation Fundamentals для IT-специалистов
 
 > **TL;DR:** Переговоры — это поиск решения, выгодного обеим сторонам, а не война. Ключи: знай свой BATNA (альтернативу), фокусируйся на интересах (не позициях), используй anchoring для управления ожиданиями. Применяется в: deadline negotiations, scope discussions, salary talks.

@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: intermediate
 teaches:
   - growth-mindset-feedback
   - defensiveness-management
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 13
 difficulty: 5
 ---
-
 # Receiving Feedback: искусство слышать правду и расти
 
 > **TL;DR:** Получение feedback — навык, а не пассивный процесс. Ключевая идея: defensiveness блокирует рост; growth mindset превращает критику в топливо развития. Формула: пауза → уточнение → благодарность → действие. Применяется в: code review, 1-on-1, performance review, peer feedback.

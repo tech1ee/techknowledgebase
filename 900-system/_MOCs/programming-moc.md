@@ -1,130 +1,114 @@
 ---
 title: "Programming MOC"
 created: 2025-12-22
-modified: 2026-02-19
+modified: 2026-11-06
 type: moc
-status: published
+status: reviewed
+lang: en
 tags:
   - type/moc
   - topic/programming
 ---
 
-# Programming MOC
+# Programming practice map
 
-> Карта содержимого раздела Programming Foundations — 29 файлов в 7 пакетах
+This map connects **29 focused notes in seven groups**. For a worked narrative that connects the ideas through one change scenario, begin with [[programming-overview]]. The map is a navigation aid, not a claim that the notes are exhaustive or that reading them alone establishes mastery. Start with the question you need to answer; use the links to move from a principle to an example or from a local code change to its broader consequences.
 
----
+## A useful route
 
-## 01 — Принципы проектирования
+If you are new to the section, begin with the design principles, then compare the patterns that implement them. Learn to recognize maintenance signals before choosing a refactoring. Add testing and error handling before moving into concurrency and build/runtime boundaries. You can enter at any point when solving a concrete problem; prerequisites are recorded on the individual notes.
 
-- [[oop-fundamentals]] — Инкапсуляция, наследование, полиморфизм, абстракция
-- [[solid-principles]] — 5 принципов SOLID: SRP, OCP, LSP, ISP, DIP
-- [[clean-code]] — Именование, функции, комментарии, форматирование кода
-- [[dry-kiss-yagni]] — Баланс между переиспользованием и простотой
-- [[composition-vs-inheritance]] — Композиция, наследование, делегирование: когда что выбирать
-- [[coupling-cohesion]] — Связанность и сцепленность как метрики качества модулей
+## 01 — Design principles
 
----
+These notes help decide where behavior should live, how types and objects collaborate, and how to keep a change local.
 
-## 02 — Паттерны проектирования
+- [[oop-fundamentals]] — Objects, encapsulation, abstraction, inheritance, and polymorphism.
+- [[solid-principles]] — The five SOLID principles and the conditions under which each is useful.
+- [[clean-code]] — Naming, function boundaries, comments, formatting, and reviewable changes.
+- [[dry-kiss-yagni]] — Avoiding needless duplication without building speculative abstractions.
+- [[composition-vs-inheritance]] — Choosing composition, inheritance, or delegation for a concrete relationship.
+- [[coupling-cohesion]] — Using coupling and cohesion to reason about change boundaries, not as standalone quality scores.
 
-- [[design-patterns-overview]] — Классификация GoF-паттернов и критерии выбора
-- [[singleton-pattern]] — Единственный экземпляр: object в Kotlin, thread-safety, DI-альтернативы
-- [[factory-pattern]] — Создание объектов без привязки к конкретным классам
-- [[builder-pattern]] — Пошаговое построение сложных объектов
-- [[strategy-pattern]] — Взаимозаменяемые алгоритмы через общий интерфейс
-- [[observer-pattern]] — Реактивное оповещение подписчиков об изменениях
-- [[decorator-pattern]] — Динамическое добавление поведения без наследования
-- [[adapter-pattern]] — Мост между несовместимыми интерфейсами
-- [[state-pattern]] — Поведение объекта, зависящее от внутреннего состояния
+## 02 — Design patterns
 
----
+Patterns name recurring collaboration shapes. Select one because it clarifies a real variation or dependency; do not add one merely to match a catalog.
 
-## 03 — Качество кода
+- [[design-patterns-overview]] — The GoF families, intents, and questions for choosing a pattern.
+- [[singleton-pattern]] — One instance, global access, initialization, and dependency-injection alternatives.
+- [[factory-pattern]] — Moving construction choices behind a function or creation boundary.
+- [[builder-pattern]] — Constructing values whose options or valid states need staged assembly.
+- [[strategy-pattern]] — Supplying interchangeable behavior behind a stable contract.
+- [[observer-pattern]] — Notifying interested consumers while managing subscription and delivery rules.
+- [[decorator-pattern]] — Wrapping a component to compose additional behavior.
+- [[adapter-pattern]] — Translating between interfaces that cannot be changed together.
+- [[state-pattern]] — Making state-dependent transitions and behavior explicit.
 
-- [[code-smells]] — Каталог запахов кода: Long Method, God Class, Feature Envy и другие
-- [[refactoring-catalog]] — Систематические техники рефакторинга: Extract, Move, Inline
-- [[legacy-code-strategies]] — Стратегии работы с legacy: Strangler Fig, характеризующие тесты
+## 03 — Code quality and change
 
----
+A code smell is a prompt to inspect maintenance cost, not proof of a defect. Refactoring should preserve the behavior that callers rely on while making a future change easier to reason about.
 
-## 04 — Тестирование
+- [[code-smells]] — Long methods, broad responsibilities, feature envy, and other signals to investigate.
+- [[refactoring-catalog]] — Small transformations, their preconditions, and ways to verify behavior.
+- [[legacy-code-strategies]] — Establishing observed behavior and creating safe seams in poorly tested systems.
 
-- [[testing-fundamentals]] — Пирамида тестов, Unit/Integration/E2E, паттерн AAA
-- [[tdd-practice]] — Цикл Red-Green-Refactor: когда TDD помогает и когда мешает
-- [[mocking-strategies]] — Mocks, stubs, fakes: техники изоляции зависимостей
+## 04 — Testing
 
----
+Choose tests by the behavior and boundary they can observe. A portfolio should provide useful feedback and confidence for the project's risks; there is no universal test-count ratio.
 
-## 05 — Обработка ошибок
+- [[testing-fundamentals]] — Test boundaries, feedback cost, portfolios, and behavior-focused design.
+- [[tdd-practice]] — Red–Green–Refactor, when it helps, and when to change the feedback loop.
+- [[mocking-strategies]] — Choosing among mocks, stubs, fakes, and spies based on the interaction under test.
 
-- [[error-handling]] — Exceptions vs Result, fail-fast, defensive programming
-- [[resilience-patterns]] — Circuit Breaker, Retry, Timeout, Bulkhead, Fallback
+## 05 — Errors and resilience
 
----
+Represent expected outcomes and unexpected failures deliberately. Resilience policies address repeated or remote failures; they do not repair a wrong domain result.
 
-## 06 — Парадигмы программирования
+- [[error-handling]] — Exceptions, result values, validation, and failure propagation.
+- [[resilience-patterns]] — Deadlines, retries, circuit breakers, bulkheads, and fallbacks.
 
-- [[functional-programming]] — Чистые функции, иммутабельность, функции высшего порядка в Kotlin
-- [[concurrency-fundamentals]] — Потоки, синхронизация, модели конкурентности
+## 06 — Programming paradigms
 
----
+Paradigms shape how state, effects, and concurrent work are expressed. Their vocabulary is useful when it explains a trade-off in the program at hand.
 
-## 07 — Инструменты и теория
+- [[functional-programming]] — Pure transformations, immutable data, higher-order functions, and effect boundaries.
+- [[concurrency-fundamentals]] — Concurrency versus parallel execution, synchronization, ownership, and cancellation.
 
-- [[type-systems-theory]] — Статическая vs динамическая типизация, type inference, generics
-- [[build-systems-theory]] — Инкрементальная сборка, task graph, кэширование артефактов
-- [[dependency-resolution]] — Разрешение зависимостей, конфликты версий, lock-файлы
-- [[module-systems]] — Модульность: пакеты, visibility, границы модулей
+## 07 — Tooling and type foundations
 
----
+Build and package tools decide what is compiled and which inputs are selected. Type systems constrain how values may be used within a language's rules. These boundaries interact, but they answer different questions.
 
-## Ключевые концепции раздела
+- [[type-systems-theory]] — When type checks happen, how compatibility works, and which guarantees still require runtime or behavioral validation.
+- [[build-systems-theory]] — Dependency graphs, task inputs, invalidation, and build caches.
+- [[dependency-resolution]] — Version requests, resolver policy, conflicts, lock state, and artifact integrity.
+- [[module-systems]] — Compilation and package boundaries, visibility, published APIs, and dependency direction.
 
-| Концепция | Суть | Подробнее |
-|-----------|------|-----------|
-| SOLID | 5 принципов гибкого ООП-дизайна | [[solid-principles]] |
-| Composition over Inheritance | Предпочитай композицию наследованию | [[composition-vs-inheritance]] |
-| Coupling & Cohesion | Слабая связанность + высокая сцепленность = хороший модуль | [[coupling-cohesion]] |
-| GoF Patterns | 23 классических паттерна: Creational, Structural, Behavioral | [[design-patterns-overview]] |
-| Strategy | Взаимозаменяемые алгоритмы без if/else | [[strategy-pattern]] |
-| Observer | Pub/Sub: реакция на события без жёсткой связи | [[observer-pattern]] |
-| Code Smells | Индикаторы проблем: Long Method, God Class, Feature Envy | [[code-smells]] |
-| Refactoring | Улучшение структуры без изменения поведения | [[refactoring-catalog]] |
-| Test Pyramid | Много unit, меньше integration, мало E2E | [[testing-fundamentals]] |
-| TDD | Red-Green-Refactor: тесты до кода | [[tdd-practice]] |
-| Circuit Breaker | Защита от каскадных сбоев в распределённых системах | [[resilience-patterns]] |
-| Pure Functions | Детерминированные функции без побочных эффектов | [[functional-programming]] |
-| Type Safety | Компилятор как первая линия обороны от ошибок | [[type-systems-theory]] |
+## Concepts that connect the groups
 
----
+| Concept | Question it helps answer | Further reading |
+|---|---|---|
+| SOLID | Which responsibility or dependency is making this change hard? | [[solid-principles]] |
+| Composition | Can behavior be assembled without creating an awkward subtype? | [[composition-vs-inheritance]] |
+| Coupling and cohesion | What changes together, and what should remain independent? | [[coupling-cohesion]] |
+| Design patterns | Does a named collaboration clarify the variation in this design? | [[design-patterns-overview]] |
+| Strategy and State | Is behavior selected by the caller or determined by internal state? | [[strategy-pattern]] · [[state-pattern]] |
+| Observer | Who publishes, subscribes, owns delivery, and handles failure? | [[observer-pattern]] |
+| Code smells and refactoring | What evidence suggests a change boundary needs attention? | [[code-smells]] · [[refactoring-catalog]] |
+| Test portfolio and TDD | Which feedback loop can expose a mistake at acceptable cost? | [[testing-fundamentals]] · [[tdd-practice]] |
+| Errors and resilience | Is this an expected outcome, a failure, or a recoverable remote fault? | [[error-handling]] · [[resilience-patterns]] |
+| Types and runtime boundaries | What does the checker establish, and what must be validated at runtime? | [[type-systems-theory]] · [[type-systems-fundamentals]] |
+| Build, dependencies, and modules | Which inputs are built, selected, and visible across a boundary? | [[build-systems-theory]] · [[dependency-resolution]] · [[module-systems]] |
 
-## Статистика
+## Related maps
 
-| Метрика | Значение |
-|---------|----------|
-| Всего файлов | 29 |
-| Пакетов | 7 |
-| Язык примеров | Kotlin |
-| Последнее обновление | 2026-02-19 |
+- [[jvm-moc]] — JVM execution, memory, garbage collection, JIT compilation, and bytecode.
+- [[kotlin-moc]] — Kotlin language features, coroutines, Flow, and platform use.
+- [[architecture-moc]] — System-level boundaries and architecture patterns.
+- [[android-moc]] — Android platform concepts and application practice.
 
----
+## Navigation
 
-## Связанные MOC
+- [[programming-overview]] — A prose introduction to the section and its reading routes.
+- [[Home]] — The vault's main entry point.
+- [[cs-fundamentals-overview]] — Algorithms, data structures, and problem-solving foundations.
 
-- [[jvm-moc]] — JVM-платформа: память, GC, JIT, байткод
-- [[kotlin-moc]] — Kotlin: синтаксис, корутины, Flow, advanced features
-- [[architecture-moc]] — Архитектурные паттерны уровнем выше
-- [[android-moc]] — Android-платформа: применение принципов на практике
-
----
-
-## Навигация
-
-- [[programming-overview]] — Обзор раздела с описаниями и рекомендуемым порядком чтения
-- [[Home]] — Главная карта знаний
-- [[cs-fundamentals-overview]] — CS Fundamentals: алгоритмы, структуры данных
-
----
-
-*Создано: 2025-12-22 | Обновлено: 2026-02-19*
+The seven groups above contain 29 linked topic notes. The additional concept table and related-map links repeat or extend navigation; they are not part of that topic-note count.

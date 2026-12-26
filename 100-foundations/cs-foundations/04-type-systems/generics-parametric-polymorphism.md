@@ -1,9 +1,11 @@
 ---
-title: "Generics: параметрический полиморфизм"
+title: "Generics and parametric polymorphism: reusable code with explicit constraints"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 15
+area: cs-foundations
+confidence: high
+reading_time: 31
 difficulty: 5
 status: published
 tags:
@@ -16,519 +18,199 @@ related:
   - "[[type-erasure-reification]]"
 prerequisites:
   - "[[type-systems-fundamentals]]"
+  - "[[compilation-pipeline]]"
 ---
 
-# Generics: параметрический полиморфизм
+# Generics and parametric polymorphism: reusable code with explicit constraints
 
-> **TL;DR:** Generics позволяют писать код, абстрагированный от конкретного типа. `List<T>` работает с любым T. История: System F (1972) → ML → Java 5 → Kotlin. Kotlin: `out` (covariant), `in` (contravariant), `where` (multiple bounds), `reified` (обход type erasure). PECS: Producer-Extends, Consumer-Super.
+A generic declaration names a type parameter so that an operation can express the same relationship across several types. A box can store and return the same element type. A lookup can connect a key type with a result type. A transformation can relate an input type to a different output type without reducing everything to an unconstrained object and requiring callers to recover the relationship manually.
 
----
+The type parameter supplies a contract, not a complete implementation strategy. It does not promise that every argument produces a separate machine-code body, that every type argument is available at runtime, or that a factory can construct an arbitrary value merely from its type. Those are separate questions about compilation, runtime evidence and value construction.
 
-## Теоретические основы
+[[type-systems-fundamentals]] provides the vocabulary for constraints and guarantees. This chapter develops type parameters, bounds, nullability, unknown arguments, explicit construction and typed outcomes. [[variance-covariance]] then examines substitutability, and [[type-erasure-reification]] studies which type facts survive into runtime operations. The [complete Kotlin lab](examples/GenericContracts.kt) and [runner](examples/check_generic_contracts.py) test accepted contracts, eight compiler refusals and a nested-runtime-check counterexample.
 
-### Формальное определение
+## Preserve a relationship instead of replacing it with Any
 
-> **Параметрический полиморфизм (Parametric Polymorphism)** — свойство функции или типа работать единообразно для всех типов, параметризованных типовой переменной. Формально: `∀T. F(T)` — "для любого типа T, F работает с T".
+A container storing Any can legitimately hold unrelated objects. That is useful when heterogeneity is intended, but it does not tell a caller that the next item will be a String. Casting the retrieved value transfers that obligation to a runtime check. Separate string-only and integer-only container classes would express the relationship but duplicate much of the implementation.
 
-Это отличается от **ad-hoc полиморфизма** (overloading), где разные реализации для разных типов, и **subtype полиморфизма** (inheritance), где подтипы заменяют супертип.
+A generic mutable box instead uses one declaration, `MutableBox<T>`, with a stored value of T. For a `MutableBox<String>`, reading produces String and writing requires String. A caller can still choose `MutableBox<Any>` for a heterogeneous box; the generic API preserves the type argument selected for that box rather than forbidding every heterogeneous use.
 
-### Историческая атрибуция
+The T in a declaration is a **type parameter**. String in `MutableBox<String>` is a **type argument**. This resembles the difference between a function's value parameter and the value passed to it, but a type argument participates in type checking and may have a different runtime representation from an ordinary function argument.
 
-| Концепция | Автор | Год | Вклад |
-|-----------|-------|-----|-------|
-| **System F** | Girard, J.-Y. / Reynolds, J.C. | 1972 | Формализация параметрического полиморфизма: `Λα. λx:α. x` |
-| **ML generics** | Milner, R. | 1978 | Первая практическая реализация с type inference |
-| **C++ Templates** | Stroustrup | 1990 | Compile-time подстановка (не erasure, а monomorphization) |
-| **Java Generics** | Bracha et al. | 2004 | Type erasure: generics стираются в runtime (Java 5) |
-| **C# Generics** | Kennedy & Syme | 2001 | Reified generics: типы сохраняются в runtime (.NET 2.0) |
-| **Kotlin Generics** | JetBrains | 2016 | Declaration-site variance (`out`/`in`), `reified` через inline |
-
-### Три вида полиморфизма (Cardelli & Wegner, 1985)
-
-```
-Полиморфизм
-├── Universal (один код для всех типов)
-│   ├── Parametric     — generics: List<T>
-│   └── Inclusion      — subtype: Animal → Dog
-└── Ad-hoc (разный код для разных типов)
-    ├── Overloading    — fun sort(IntArray) / fun sort(StringArray)
-    └── Coercion       — implicit conversion: Int → Double
+```mermaid
+flowchart LR
+    D[Declaration: MutableBox of T] --> S[Use: MutableBox of String]
+    D --> I[Use: MutableBox of Int]
+    S --> SR[Read String and accept String writes]
+    I --> IR[Read Int and accept Int writes]
+    S --> N[Does not imply a separate runtime class or deep immutability]
+    I --> N
 ```
 
-### Type Erasure vs Reification
+A generic function such as `identity(value: T): T` expresses that its result has the same type as its argument. In the lab, identity returns the same reference passed to it, and a single source declaration also accepts integer and string calls. More useful generic operations express richer relationships, such as mapping a collection of A with an A-to-B function to produce a collection of B.
 
-| Свойство | Erasure (JVM: Java, Kotlin) | Reification (CLR: C#) |
-|----------|---------------------------|----------------------|
-| **Runtime info** | `List<Int>` → `List` (стёрт) | `List<int>` сохранён |
-| **`is List<Int>`** | Невозможно (erasure) | Возможно |
-| **Размер binary** | Один класс для всех `T` | Отдельная специализация для value types |
-| **Формально** | `∀T. List<T> ≡ List<Object>` at runtime | `List<T>` — distinct type at runtime |
+## Bounds provide capabilities; they do not discover them magically
 
-> **Parametricity (Wadler, 1989):** "Theorems for Free!" — из типа параметрически полиморфной функции можно вывести свойства её поведения. Например, `f: ∀T. List<T> → List<T>` может только переставлять/удалять элементы, но не создавать новые (не знает ничего о `T`).
+Inside a generic declaration, the implementation may use operations justified by its bounds. Unconstrained Kotlin T has the default upper bound Any?, which permits nullable type arguments. It does not automatically have a length, a comparison operation or a public no-argument constructor. The [Kotlin generics guide](https://kotlinlang.org/docs/generics.html) and [declaration specification](https://kotlinlang.org/spec/declarations.html#type-parameters) define these rules.
 
----
+A bound `T : CharSequence` makes CharSequence operations available. A bound `T : Comparable<T>` permits comparison with a suitable T. Multiple bounds state that the argument must satisfy all the constraints; they do not mean the implementation can choose whichever one happens to be convenient for a particular call.
 
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Type Systems** | Основы типизации | [[type-systems-fundamentals]] |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **Generic** | Тип с параметром типа | Коробка для любого товара |
-| **Type Parameter** | Placeholder для конкретного типа | Слот "сюда положить Х" |
-| **Upper Bound** | Ограничение "тип должен быть подтипом..." | "Только продукты питания" |
-| **Reification** | Сохранение информации о типе в runtime | Этикетка на коробке |
-
----
-
-## ПОЧЕМУ нужны generics
-
-### Проблема: дублирование кода
-
-Без generics пришлось бы писать отдельный класс для каждого типа:
-
-```java
-// Без generics — копипаста
-class IntList {
-    void add(int item) { ... }
-    int get(int index) { ... }
-}
-
-class StringList {
-    void add(String item) { ... }
-    String get(int index) { ... }
-}
-
-class UserList {
-    void add(User item) { ... }
-    User get(int index) { ... }
-}
-
-// И так для каждого типа...
-```
-
-### Проблема: потеря type safety
-
-Альтернатива — использовать `Object`:
-
-```java
-// Используем Object — теряем type safety
-class ObjectList {
-    void add(Object item) { ... }
-    Object get(int index) { ... }
-}
-
-ObjectList list = new ObjectList();
-list.add("hello");
-list.add(42);  // Можно положить что угодно!
-
-String s = (String) list.get(1);  // ClassCastException!
-```
-
-### Решение: generics
+This complete Kotlin example uses both text and comparison capabilities and checks ordinary generic inference. It compiles with Kotlin 2.4.21/JVM 17, like the main lab.
 
 ```kotlin
-// Один generic класс для всех типов
-class List<T> {
-    fun add(item: T) { ... }
-    fun get(index: Int): T { ... }
+class MutableBox<T>(var value: T)
+fun <T> identity(value: T): T = value
+
+fun <T> shorterThenLexical(left: T, right: T): T
+    where T : CharSequence, T : Comparable<T> {
+    return if (left.length < right.length ||
+        (left.length == right.length && left <= right)) left else right
 }
 
-val strings: List<String> = List()
-strings.add("hello")
-strings.add(42)  // Compile error! Type mismatch
-
-val s: String = strings.get(0)  // Без cast, type safe
-```
-
----
-
-## История: от System F до Kotlin
-
-### 1972-1974: System F
-
-Математики **Jean-Yves Girard** (1972) и **John Reynolds** (1974) независимо открыли **System F** — типизированное лямбда-исчисление с универсальной квантификацией по типам.
-
-**System F формализует:**
-- Функции, параметризованные типами
-- Полиморфные типы
-- Основа для functional languages
-
-### 1973: ML
-
-**Robin Milner** создал ML с автоматическим выводом типов (Hindley-Milner) и parametric polymorphism.
-
-### 1990: Haskell
-
-Haskell расширил System F с type classes, higher-kinded types и другими продвинутыми фичами.
-
-### 2004: Java 5
-
-Java добавила generics через **type erasure** — информация о типах стирается при компиляции. Это сохранило backward compatibility с pre-generics кодом.
-
-### 2011: Kotlin
-
-Kotlin улучшил generics:
-- Declaration-site variance (`out`, `in`)
-- Reified type parameters
-- Упрощённый синтаксис
-
----
-
-## КАК работают Generics
-
-### Базовый синтаксис
-
-**Generic class:**
-
-```kotlin
-class Box<T>(val value: T)
-
-val stringBox = Box("hello")  // Box<String>
-val intBox = Box(42)          // Box<Int>
-```
-
-**Generic function:**
-
-```kotlin
-fun <T> identity(item: T): T = item
-
-val s = identity("hello")  // String
-val n = identity(42)       // Int
-```
-
-### Type Parameter vs Type Argument
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│            TYPE PARAMETER vs TYPE ARGUMENT                  │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   class Box<T>       ← T — type PARAMETER (placeholder)    │
-│                                                             │
-│   val box: Box<String>  ← String — type ARGUMENT (concrete)│
-│                                                             │
-│   Аналогия:                                                │
-│   fun greet(name: String)   ← name — parameter             │
-│   greet("Alice")            ← "Alice" — argument           │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Upper Bounds: ограничение типа
-
-По умолчанию `T` может быть **любым** типом, включая `Any?`.
-
-```kotlin
-// T может быть чем угодно
-fun <T> process(item: T) { ... }
-
-// T должен быть Comparable
-fun <T : Comparable<T>> sort(list: List<T>) {
-    // Можем вызывать методы Comparable
-    if (list[0] < list[1]) { ... }
-}
-
-sort(listOf(3, 1, 2))       // OK: Int is Comparable
-sort(listOf(Object()))      // Error: Object is not Comparable
-```
-
-### Multiple Bounds: where clause
-
-Когда нужно несколько ограничений:
-
-```kotlin
-fun <T> copyWhenGreater(list: List<T>, threshold: T): List<String>
-    where T : CharSequence,
-          T : Comparable<T> {
-    return list.filter { it > threshold }.map { it.toString() }
-}
-
-// T должен быть И CharSequence, И Comparable
-copyWhenGreater(listOf("abc", "xyz"), "def")  // OK
-```
-
----
-
-## Три вида полиморфизма
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│               ТРИ ВИДА ПОЛИМОРФИЗМА                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   1. SUBTYPE (Inclusion)                                    │
-│      ────────────────────                                   │
-│      Наследование: Dog is-a Animal                          │
-│      fun pet(animal: Animal) { }                            │
-│      pet(Dog())  // OK: Dog subtype of Animal              │
-│                                                             │
-│   2. AD-HOC (Overloading)                                   │
-│      ────────────────────                                   │
-│      Перегрузка методов с разными типами                   │
-│      fun add(a: Int, b: Int): Int                          │
-│      fun add(a: String, b: String): String                 │
-│                                                             │
-│   3. PARAMETRIC (Generics)                                  │
-│      ────────────────────                                   │
-│      Один код для любого типа                              │
-│      fun <T> identity(item: T): T = item                   │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Variance: preview
-
-> Подробно в [[variance-covariance]]
-
-### Проблема invariance
-
-```kotlin
-open class Animal
-class Dog : Animal()
-
-val dogs: List<Dog> = listOf(Dog())
-val animals: List<Animal> = dogs  // Работает?
-```
-
-Зависит от variance:
-- **Invariant:** `MutableList<Dog>` НЕ является `MutableList<Animal>`
-- **Covariant:** `List<Dog>` IS-A `List<Animal>` (read-only)
-
-### Kotlin variance keywords
-
-| Keyword | Название | Что можно | Пример |
-|---------|----------|-----------|--------|
-| `out T` | Covariant | Только читать T | `interface Producer<out T>` |
-| `in T` | Contravariant | Только писать T | `interface Consumer<in T>` |
-| — | Invariant | Читать и писать | `class MutableList<T>` |
-
----
-
-## Reified: обход Type Erasure
-
-> Подробно в [[type-erasure-reification]]
-
-### Проблема
-
-JVM стирает информацию о типах при компиляции:
-
-```kotlin
-fun <T> isInstance(item: Any): Boolean {
-    return item is T  // Error: Cannot check for instance of erased type
+fun main() {
+    val text = MutableBox("first")
+    text.value = "second"
+    check(identity(text) === text)
+    check(text.value == "second")
+    check(shorterThenLexical("beta", "alpha") == "beta")
+    check(shorterThenLexical("pear", "plum") == "pear")
+    println("generic relationships and bounds checked")
 }
 ```
 
-### Решение: inline + reified
+The algorithm chooses the shorter value, then uses lexical order to break a length tie. Both capabilities contribute to the selection rule. The lab exercises a different-length pair and an equal-length pair so the example does not merely attach an unused bound to an otherwise unrelated operation.
 
-```kotlin
-inline fun <reified T> isInstance(item: Any): Boolean {
-    return item is T  // Работает!
-}
+`T : Any` excludes nullable type arguments. This differs from an unconstrained T whose caller happens to supply a non-null value on one invocation. The lab accepts an explicitly nullable box and a non-null-bound box, then rejects a nullable argument to the latter. Conversely, allowing T to be nullable does not mean a generic function can return null as an arbitrary T: some callers will choose a non-null T.
 
-isInstance<String>("hello")  // true
-isInstance<Int>("hello")     // false
+Kotlin also has [definitely non-nullable type expressions](https://kotlinlang.org/docs/generics.html#definitely-non-nullable-types), written `T & Any`, particularly for generic Java interoperation with a nullable upper bound. That is a refinement of a type parameter's usable value, not a universal replacement for declaring an appropriate upper bound. Follow the interop guide for the specific overridden contract.
+
+## Parametric abstraction, subtyping and overloading are different tools
+
+Parametric polymorphism abstracts over a type argument while maintaining relationships involving that argument. Subtype polymorphism accepts values through an established supertype and its supported operations. Overloading selects among declarations with different signatures. These mechanisms can coexist: a generic function can constrain T to a subtype and call an overloaded operation inside its body.
+
+Cardelli and Wegner's [classification of types and polymorphism](https://lucacardelli.name/Papers/OnUnderstanding.A4.pdf) distinguishes parametric and inclusion forms from ad-hoc mechanisms such as overloading and coercion. Treat that as a vocabulary for specific relationships, rather than assuming every feature named generics has identical formal behavior.
+
+System F provides a mathematical setting for universal type abstraction. An identity term can be described as taking a type T, then a value x of T, and returning x: the result type is universally quantified over T. The important idea for this chapter is that the type is an abstraction parameter, rather than a switch selecting unrelated hand-written implementations.
+
+**Parametricity** is a stronger reasoning principle under an appropriate language model. Wadler's [author abstract for Theorems for Free](https://homepages.inf.ed.ac.uk/wadler/topics/parametricity.html) explains deriving properties from polymorphic types using Reynolds' abstraction theorem. Under a pure, total, uniformly parametric interpretation, a function of type “for every T, T to T” can only return the supplied value. The assumptions are part of that statement.
+
+For a uniformly parametric, pure, total List-of-T to List-of-T function with no extra source of T values, the output can reorder, discard or duplicate input elements, or be empty. It cannot manufacture an unrelated new T by inspecting a type it knows nothing about. An element-repeating function is therefore a valid example under these assumptions.
+
+Kotlin generic syntax alone does not establish those pure-total assumptions. Generic code can inspect an actual value with `is String`, perform effects, throw or fail to terminate; unsafe casts and reified operations add other capabilities. The lab observes an effect only for the string invocation of one generic function. Use the mathematical principle when its model applies, and use the language's actual contract when it does not.
+
+## Variance follows how the parameter is used
+
+A mutable box that both accepts and returns T is invariant by default. If a box of String could be used as a mutable box of Any, another caller could insert an integer and invalidate the original owner's expectation. The lab creates a specifically typed String box first, then verifies that assigning it to `Box<Any>` is refused.
+
+A producer-only interface can expose a covariant `out T`, allowing appropriate substitution in the direction of produced values. A consumer-only interface can use contravariant `in T`. These are restrictions on type-parameter positions and capabilities in declarations, not rules saying an object with an out parameter can never mutate any internal state.
+
+Kotlin's read-only List is covariant, while MutableList supports element input and has different substitution rules. A read-only view does not make the underlying object deeply immutable. The lab changes a backing mutable list and observes the change through its read-only view. The [collection overview](https://kotlinlang.org/docs/collections-overview.html) distinguishes read-only and mutable interfaces; the next [[variance-covariance]] chapter develops the substitution argument in detail.
+
+## A star projection means unknown argument, not unrestricted access
+
+A star projection lets an API use a generic instance while acknowledging that a type argument is unknown. For `List<*>`, values can be read through the applicable upper bound, commonly Any?. For a generic text box constrained to CharSequence, a star-projected box still supports reading its value as CharSequence. Unknown does not mean every known bound disappears.
+
+Writing is more restrictive. A MutableList of unknown element type might actually be a list of non-null strings, so the caller cannot choose an arbitrary value to insert. In Kotlin, even `add(null)` through MutableList<*> is refused; the usable element-input type is Nothing. This is an API-specific rule and should not be copied from a Java wildcard example that allows null insertion.
+
+```mermaid
+flowchart LR
+    U[MutableList with unknown element argument] --> R[Read using upper bound Any nullable]
+    U --> W[Cannot choose a safe element input]
+    W --> N[Input projection uses Nothing]
+    N --> X[Adding null is also refused in Kotlin]
+    U --> C[Operations independent of element input remain possible]
+    C --> CL[Example: clear the list]
 ```
 
-**Как работает:**
-1. `inline` вставляет тело функции в место вызова
-2. `reified` сохраняет информацию о типе
-3. Компилятор подставляет конкретный тип
+The lab reads a projected list, clears it successfully, and separately compiles an attempted null insertion to verify the refusal. The ability to mutate through `clear()` is another reason a star projection must not be described as an immutable container. It restricts the operations involving the unknown argument while leaving other operations available.
 
----
+## Generic representation depends on the compilation strategy
 
-## Практические паттерны
+On the JVM, ordinary Kotlin and Java generic instances generally do not retain each use-site type argument as an independently checkable runtime component type. In the lab, boxes instantiated with integer and string values have the same JVM class. This does not imply that all generic declaration metadata disappears or that every erased type is Object.
 
-### Generic Repository
+The [Java type specification](https://docs.oracle.com/javase/specs/jls/se27/html/jls-4.html) defines erasure, including erasure through a type variable's leftmost bound. Declarations can still carry generic signatures for reflection, and other kinds of runtime information can survive. The instance's erased argument and a declaration's reflective signature are different evidence sources. [[type-erasure-reification]] expands this distinction.
 
-```kotlin
-interface Repository<T, ID> {
-    fun findById(id: ID): T?
-    fun save(entity: T): T
-    fun delete(entity: T)
-}
+| Strategy or runtime | Useful distinction |
+|---|---|
+| Ordinary JVM generics | Static relationships can be checked while ordinary instance arguments are erased; bounds and declaration metadata still matter. |
+| CLR generics | Constructed type arguments remain available to the runtime, while generated code can be shared or specialized according to runtime strategy. |
+| Rust generics | The compiler uses monomorphization for concrete instantiations, followed by optimization. |
+| C++ templates | Instantiation and specialization are language mechanisms; final machine-code duplication also depends on optimization and linking. |
 
-class UserRepository : Repository<User, Long> {
-    override fun findById(id: Long): User? { ... }
-    override fun save(entity: User): User { ... }
-    override fun delete(entity: User) { ... }
-}
+Microsoft's [CLR generics explanation](https://learn.microsoft.com/en-us/dotnet/csharp/programming-guide/generics/generics-in-the-run-time) distinguishes value-type specialization from sharing for reference-type arguments. The [Rust book](https://doc.rust-lang.org/book/ch10-01-syntax.html) explains monomorphization, and the [C++ working draft](https://eel.is/c++draft/temp.inst) specifies implicit instantiation. These source-checked mechanisms are not executions of CLR, Rust or C++ in this chapter, and none by itself establishes a universal memory or performance ranking.
+
+## Reified call sites provide specific evidence
+
+Kotlin [inline functions](https://kotlinlang.org/docs/inline-functions.html) can declare reified type parameters, allowing operations such as `value is T` when the call site supplies suitable type information. A normal erased type parameter cannot support that check by itself; the lab verifies the compiler refusal and accepted reified checks separately.
+
+Reified does not turn every nested generic argument inside an object into checked runtime evidence. A List whose elements are integers can pass an outer runtime List test requested through a reified List-of-String argument. In the lab, `filterIsInstance<List<String>>()` admits a list containing an integer, and a later String-specific element use throws ClassCastException.
+
+```mermaid
+flowchart LR
+    A[Runtime value is a List containing Int] --> B[Reified requested argument: List of String]
+    B --> C[Erased outer List check succeeds]
+    C --> D[Nested element type has not been validated]
+    D --> E[String-specific element use throws]
 ```
 
-### Generic Result/Either
+The distinction matters when decoding JSON or adapting foreign data. A class token can identify an outer runtime class without describing every nested payload constraint. A suitable serializer/type description and value validation must establish the intended structure and domain requirements. Passing one outer type check does not supply authorization, data freshness or a proof that every contained value is usable as the requested nested type.
+
+## Explicit factories and outcomes make missing capabilities visible
+
+A generic function cannot call a universally valid `new T()` merely because T is named. Supply an explicit factory, constructor reference or provider with the construction and lifecycle contract the application needs. The lab calls a factory three times and gets three distinct boxes because that factory constructs new boxes; another factory returns the same existing box twice. The generic wrapper promises neither cloning nor unique ownership automatically.
+
+A repository can parameterize both key and value types so that unrelated identifiers are not interchangeable. Its operations still need domain semantics: lookup authorization, absent versus deleted data, transaction boundaries, tenant scope and ownership of returned resources. A generic CRUD shape is not evidence that every storage model has the same save or delete behavior. [[databases-transactions-acid]] and [[auth-authorization-models]] supply those separate obligations.
+
+A nullable result can conflate absence with a present nullable payload. The lab's `Lookup.Found(null)` is distinct from `Lookup.Missing`, and a key type bounds how the index is called. This is one reason to introduce a tagged generic outcome instead of adding more casts or undocumented sentinel values.
+
+Error outcomes also need an explicit policy. The following complete example converts only a selected domain failure into a result. Cancellation and unexpected failures keep their own control-flow behavior instead of being hidden in an undifferentiated success/error wrapper.
 
 ```kotlin
-sealed class Result<out T> {
-    data class Success<T>(val value: T) : Result<T>()
-    data class Error(val exception: Throwable) : Result<Nothing>()
-}
+import java.util.concurrent.CancellationException
 
-fun <T> runCatching(block: () -> T): Result<T> =
+class DomainFailure(message: String) : Exception(message)
+sealed interface Outcome<out T> {
+    data class Success<T>(val value: T) : Outcome<T>
+    data class Failure(val cause: DomainFailure) : Outcome<Nothing>
+}
+fun <T> captureDomain(action: () -> T): Outcome<T> =
+    try { Outcome.Success(action()) }
+    catch (failure: DomainFailure) { Outcome.Failure(failure) }
+
+fun main() {
+    check(captureDomain { 42 } == Outcome.Success(42))
+    val domain = DomainFailure("expected")
+    val result = captureDomain<Int> { throw domain }
+    check(result is Outcome.Failure && result.cause === domain)
     try {
-        Result.Success(block())
-    } catch (e: Throwable) {
-        Result.Error(e)
+        captureDomain<Int> { throw CancellationException("owned cancellation") }
+        error("cancellation should propagate")
+    } catch (expected: CancellationException) {
+        println("domain failure captured; cancellation propagated")
     }
-```
-
-### Generic Factory
-
-```kotlin
-inline fun <reified T : ViewModel> Fragment.viewModel(): T {
-    return ViewModelProvider(this)[T::class.java]
 }
-
-// Использование
-val viewModel = viewModel<MyViewModel>()
 ```
 
----
+Kotlin's standard [runCatching](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/run-catching.html) catches Throwable by contract. That can be appropriate at a deliberate boundary, but using a similarly named catch-all wrapper inside coroutine work can accidentally swallow cancellation. [[async-models-overview]] and [[synchronization-primitives]] explain why result conversion and cancellation cleanup require separate decisions. A generic result type does not make all failures recoverable.
 
-## Подводные камни
+## Practice, sources and the next step
 
-### Null Safety с Generics
+The native runner passes **23 Kotlin assertions and eight specific compiler refusals** under Kotlin 2.4.21/JVM 17. It covers type-parameter relationships, nullable and multiple bounds, projected reads and forbidden inputs, read-only aliasing, erased nested checks, JVM class identity, explicit factories, typed absence and selected error handling. The two complete examples above compile and run independently as overlapping checks. Exact evidence is retained in the [verification record](../../../900-system/_audits/generics-checks-2026-10-30.json).
 
-```kotlin
-// T может быть nullable по умолчанию!
-class Box<T>(val value: T)
+To learn progressively, first predict the input and output types of a box and identity call. Next, explain why a projected list can be cleared but cannot accept your chosen element. Then trace the integer-containing list through the reified filter and identify the point where the unvalidated String assumption becomes observable. Finally, design a lookup result that distinguishes absent data from a present null payload without losing the key/value relationship.
 
-val box: Box<String?> = Box(null)  // OK
+For theory, read the previously introduced Cardelli–Wegner classification and Pierce's [type-system learning route](https://www.cis.upenn.edu/~bcpierce/tapl/main.html), then follow Wadler's author abstract into parametricity. The author index identifies Theorems for Free as a 1989 paper and links its original formats; only that abstract and attribution are checked here, not a complete proof read-through. Use current compiler documentation for Kotlin implementation behavior rather than projecting every System F property onto an effectful language.
 
-// Если нужен non-null:
-class SafeBox<T : Any>(val value: T)
+> [!question]- Does a generic declaration guarantee pure parametric behavior?
+> No. The stronger theorem depends on a language model and assumptions about effects, termination and available operations. Kotlin generic code can inspect values and perform effects.
 
-val box: SafeBox<String?> = ...  // Error!
-```
+> [!question]- Why can a generic list transformation duplicate elements under parametricity?
+> Duplication reuses supplied T values. It does not require manufacturing an unrelated T or inspecting its hidden representation.
 
-### Star Projection
+> [!question]- Does reified List-of-String validate every element?
+> No. The runtime outer list check can succeed while nested elements remain unchecked, as the fixture's later ClassCastException demonstrates.
 
-```kotlin
-// Когда тип неизвестен
-val list: List<*> = listOf("a", 1, true)
+> [!question]- Why should a generic factory receive an explicit constructor function?
+> A type parameter supplies constraints, not a universal construction or lifetime protocol. The factory states how values are obtained and can make sharing or ownership explicit.
 
-// Можно читать как Any?
-val first: Any? = list.first()
-
-// Нельзя писать (кроме null)
-// list.add(???)  — непонятно что можно добавить
-```
-
-### Распространённые ошибки
-
-| Ошибка | Последствие | Решение |
-|--------|-------------|---------|
-| Raw types | Runtime exceptions | Всегда указывай type parameters |
-| Игнорировать erasure | ClassCastException | Reified или type tokens |
-| `T` без bound для non-null | Unexpected nulls | `T : Any` |
-| Unchecked cast | Runtime crash | Safe cast `as?`, проверки |
-
----
-
-## Куда дальше
-
-**Если здесь впервые:**
-→ Попрактикуйся создавать generic функции и классы
-
-**Если понял и хочешь глубже:**
-→ [[variance-covariance]] — ковариантность и контравариантность
-→ [[type-erasure-reification]] — как обойти ограничения JVM
-
-**Практическое применение:**
-→ KMP: generics в expect/actual declarations
-
----
-
-## Связь с другими темами
-
-### [[type-systems-fundamentals]]
-Generics — это расширение системы типов, называемое параметрическим полиморфизмом. Без понимания базовых концепций (subtyping, type inference, static vs dynamic typing) невозможно осознать, зачем нужны type parameters и как компилятор выводит конкретные типы. Знание Hindley-Milner алгоритма из теории типов объясняет, как Kotlin автоматически определяет T в `identity("hello")`.
-
-### [[variance-covariance]]
-Variance — это прямое следствие взаимодействия generics с subtyping. Когда `Dog` IS-A `Animal`, вопрос "является ли `List<Dog>` подтипом `List<Animal>`" — это вопрос variance. Понимание generics необходимо для изучения variance, а variance в свою очередь объясняет ограничения на позиции типов (`out` — только возврат, `in` — только параметр) и принцип PECS.
-
-### [[type-erasure-reification]]
-Type erasure — главное ограничение generics на JVM. Понимание того, как компилятор стирает информацию о типах для backward compatibility с Java 1.4, объясняет, почему `is T` невозможен и зачем Kotlin ввёл `reified`. Эта связь критична для KMP: на JVM работает erasure, на Native — типы сохраняются, что влияет на дизайн common-кода.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Girard, J.-Y. (1972). "Interprétation fonctionnelle et élimination des coupures" — PhD thesis; System F
-- Reynolds, J.C. (1974). "Towards a Theory of Type Structure" — Colloque sur la Programmation; независимое открытие System F
-- Wadler, P. (1989). "Theorems for Free!" — FPCA; parametricity и "свободные теоремы"
-- Kennedy, A. & Syme, D. (2001). "Design and Implementation of Generics for the .NET CLR" — PLDI; reified generics
-
-### Практические руководства
-- Pierce, B. (2002). *TAPL* — System F и параметрический полиморфизм
-- Bloch, J. (2018). *Effective Java*, 3rd ed. — главы 26-33: generics, PECS, wildcards
-- [Kotlin Docs: Generics](https://kotlinlang.org/docs/generics.html) — official reference
-- [TypeAlias: Kotlin Generics](https://typealias.com/start/kotlin-generics/) — visual guide
-
----
-
-## Проверь себя
-
-> [!question]- Ты пишешь generic-функцию в KMP commonMain. Почему нельзя сделать `if (value is T)` без inline reified и как это обойти?
-> На JVM generics подвергаются type erasure: в runtime T стирается до Any (или верхней границы). Компилятор не знает конкретный тип T, поэтому `is T` проверка невозможна. Решение: объявить функцию как `inline fun <reified T>` — тогда тело функции встраивается в call site, где конкретный тип известен. На Native type erasure нет, но для кросс-платформенного кода reified необходим. Альтернатива: передать KClass<T> параметром.
-
-> [!question]- Почему generic-класс Box<T> не может создать new T() внутри себя, и как это решается?
-> Из-за type erasure на JVM: в runtime T стёрт, JVM не знает, какой конструктор вызвать. Даже без erasure — T может быть интерфейсом или абстрактным классом без конструктора. Решения: (1) inline reified + T::class.java для создания через reflection. (2) Factory pattern: передать () -> T как параметр. (3) Abstract factory: создание делегируется вызывающему коду. Вариант 2 самый идиоматичный в Kotlin.
-
-> [!question]- Чем upper bound constraint `<T : Comparable<T>>` отличается от `<T : Any>` и зачем он нужен?
-> `<T : Any>` — T может быть любым non-null типом. `<T : Comparable<T>>` — T должен реализовать Comparable, то есть поддерживать сравнение. Это позволяет внутри функции вызывать compareTo() на объектах типа T. Без constraint компилятор не знает, что T умеет сравниваться, и запретит operации <, >, sorted(). Upper bound сужает множество допустимых типов, расширяя доступные операции.
-
----
-
-## Ключевые карточки
-
-Что такое параметрический полиморфизм (generics)?
-?
-Возможность написать код, параметризованный типом: List<T> работает с любым T, сохраняя type safety. Один код для разных типов, без потери проверки типов compile-time. Альтернатива — использование Any с runtime кастами (небезопасно) или дублирование кода для каждого типа.
-
----
-
-Что такое type erasure для generics на JVM?
-?
-При компиляции JVM стирает информацию о generic-типах: List<Int> и List<String> становятся просто List. В runtime нельзя узнать параметр типа. Причина: обратная совместимость с pre-generics Java (до 1.5). Последствия: нельзя делать `is List<Int>`, нельзя создавать `new T()`, нельзя получить T.class без reified.
-
----
-
-Как работает inline reified в Kotlin?
-?
-`inline fun <reified T>` — компилятор встраивает тело функции в каждый call site, подставляя конкретный тип вместо T. В результате в байткоде нет generic-параметра — он заменён конкретным типом. Это позволяет: `is T` проверки, T::class доступ, создание массивов Array<T>. Работает только с inline-функциями.
-
----
-
-Что такое upper bound (верхняя граница) generic типа?
-?
-`<T : UpperBound>` — ограничение: T должен быть подтипом UpperBound. Примеры: `<T : Comparable<T>>` — T умеет сравниваться, `<T : Serializable>` — T сериализуем. Множественные bounds: `<T> where T : Comparable<T>, T : Serializable`. В Kotlin по умолчанию upper bound = Any?.
-
----
-
-Чем generics отличаются от Any/Object?
-?
-Any/Object теряет информацию о типе: fun process(x: Any) принимает всё, но внутри нужен unsafe cast. Generics сохраняют тип: fun <T> process(x: T): T — компилятор гарантирует корректность без castов. Generics — compile-time safety, Any — runtime flexibility (и runtime crashes).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[variance-covariance]] | Понять ковариантность (out) и контравариантность (in) в Kotlin |
-| Углубиться | [[type-erasure-reification]] | Как type erasure влияет на runtime и как reified это обходит |
-| Смежная тема | [[type-systems-fundamentals]] | Вернуться к основам систем типов |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Continue to [[variance-covariance]] for producer/consumer substitution, then [[type-erasure-reification]] for runtime type descriptions and validation. Return to [[type-systems-fundamentals]] for nominal roles and inference, or [[cs-foundations-overview]] to connect these contracts to the interop route.

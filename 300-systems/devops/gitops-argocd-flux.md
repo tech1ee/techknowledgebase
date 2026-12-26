@@ -1,10 +1,11 @@
 ---
-title: "GitOps: ArgoCD, Flux, Declarative Deployments"
+title: "GitOps with Argo CD and Flux: Desired State, Promotion, and Recovery"
 created: 2025-12-22
-modified: 2026-02-13
+modified: 2026-10-29
+technical_review: 2026-10-29
+lang: en
 type: concept
 status: published
-confidence: high
 tags:
   - topic/devops
   - gitops
@@ -14,610 +15,189 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[devops-overview]]"
-  - "[[kubernetes-basics]]"
-  - "[[ci-cd-pipelines]]"
+  - "devops-overview.md"
+  - "kubernetes-basics.md"
+  - "ci-cd-pipelines.md"
 prerequisites:
-  - "[[kubernetes-basics]]"
-  - "[[ci-cd-pipelines]]"
-  - "[[git-workflows]]"
-reading_time: 14
-difficulty: 6
+  - "kubernetes-basics.md"
+  - "ci-cd-pipelines.md"
+  - "git-workflows.md"
 ---
 
-# GitOps: ArgoCD, Flux, Declarative Deployments
+# GitOps with Argo CD and Flux: Desired State, Promotion, and Recovery
 
-> GitOps: Git как single source of truth для инфраструктуры и приложений. Push to Git = Deploy.
+A reviewed configuration change reaches Git, but the application is still serving the previous version. The repository may be correct while the controller cannot fetch it, rendering fails, admission refuses the objects or the new Pods fail readiness. GitOps makes these stages observable and repeatable through reconciliation; it does not turn a successful push into proof of a successful deployment.
 
----
+Start with [Git Workflows](git-workflows.md) for commit identity and reviewed changes, [Ci Cd Pipelines](ci-cd-pipelines.md) for artifact evidence, and [Kubernetes Basics](kubernetes-basics.md) for controller behavior. This chapter follows one desired-state change through source selection, rendering, application and operational recovery. A runnable offline Git/Kustomize exercise makes source and rendered-object identities concrete before introducing controller-specific configuration.
 
-## Теоретические основы
+## GitOps separates declaration, retrieval, and convergence
 
-> **GitOps** — операционная модель, где **Git-репозиторий** является единственным источником правды (single source of truth) для декларативного описания инфраструктуры и приложений. Термин введён **Alexis Richardson (Weaveworks, 2017)**.
+The primary [OpenGitOps principles](https://raw.githubusercontent.com/open-gitops/documents/main/PRINCIPLES.md) describe declarative desired state, versioned immutable storage, automatic pulling and continuous reconciliation. Git is a common versioned source. The important operational property is that an agent can retrieve an identified declaration and repeatedly attempt to reconcile it with observed state.
 
-### 4 принципа GitOps (OpenGitOps, CNCF)
+A branch is a moving reference. A commit identifies a particular repository state, but complete deployment inputs can include image tags, Helm dependencies, remote bases, values, secrets, controller settings and rendering tools. A commit containing `image: lesson:latest` does not freeze the image bytes behind that tag. Conversely, pinning an image digest does not freeze every configuration value or make that image trustworthy. Establish the identities and evidence required for the decision you are making.
 
-| Принцип | Описание |
-|---------|----------|
-| **Declarative** | Desired state описан декларативно (YAML/HCL) |
-| **Versioned & Immutable** | Все изменения через Git commits (полная история, audit trail) |
-| **Pulled Automatically** | Agent в кластере **pull**-ит изменения из Git (не CI push-ит) |
-| **Continuously Reconciled** | Agent непрерывно сверяет actual ↔ desired state |
-
-### Push vs Pull модель
-
-| Аспект | Push-based (традиционный CI/CD) | Pull-based (GitOps) |
-|--------|--------------------------------|---------------------|
-| Кто деплоит | CI server push-ит в кластер | Agent в кластере pull-ит из Git |
-| Credentials | CI нужен доступ к кластеру | Agent уже внутри кластера |
-| Drift detection | Нет (только при следующем деплое) | Непрерывно (reconciliation loop) |
-| Security | CI = attack surface | Cluster credentials не покидают кластер |
-
-> **См. также**: [[kubernetes-basics]] — основы K8s, [[ci-cd-pipelines]] — CI/CD, [[infrastructure-as-code]] — IaC
-
----
-
-## TL;DR
-
-- **GitOps** — Git является единственным источником правды для desired state
-- **Pull-based** — operator в кластере сам sync'ает с Git (не CI push'ит)
-- **ArgoCD** — популярный GitOps controller с UI
-- **Flux** — CNCF GitOps toolkit, более модульный
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **GitOps** | Git как source of truth для infrastructure |
-| **Desired State** | Что должно быть (в Git) |
-| **Actual State** | Что есть сейчас (в кластере) |
-| **Reconciliation** | Приведение actual к desired |
-| **Drift** | Расхождение actual от desired |
-| **Sync** | Процесс reconciliation |
-| **Application** | ArgoCD ресурс, описывающий что деплоить |
-| **Kustomization** | Flux ресурс для кастомизации манифестов |
-
----
-
-## GitOps vs Traditional CI/CD
-
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                  TRADITIONAL CI/CD (Push-based)                             │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   Developer ──▶ Git Push ──▶ CI Pipeline ──▶ kubectl apply ──▶ Cluster    │
-│                                                   │                         │
-│                                           credentials in CI                │
-│                                           imperative commands              │
-│                                                                             │
-│   Problems:                                                                │
-│   • CI needs cluster credentials (security risk)                          │
-│   • No drift detection (manual changes not tracked)                       │
-│   • Hard to audit who changed what                                        │
-│   • Rollback = re-run old pipeline                                        │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-
-┌────────────────────────────────────────────────────────────────────────────┐
-│                     GITOPS (Pull-based)                                     │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│   Developer ──▶ Git Push ──▶ Git Repository                                │
-│                                     │                                       │
-│                                     │ watched by                           │
-│                                     ▼                                       │
-│                            ┌─────────────────┐                             │
-│                            │  GitOps Agent   │ (ArgoCD/Flux)               │
-│                            │  (in cluster)   │                             │
-│                            └────────┬────────┘                             │
-│                                     │                                       │
-│                                     │ reconcile                            │
-│                                     ▼                                       │
-│                            ┌─────────────────┐                             │
-│                            │    Cluster      │                             │
-│                            └─────────────────┘                             │
-│                                                                             │
-│   Benefits:                                                                │
-│   • No external credentials needed                                        │
-│   • Continuous drift detection                                            │
-│   • Full audit trail in Git                                               │
-│   • Rollback = git revert                                                 │
-│   • Declarative, reproducible                                             │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    S[Application source] --> B[Build and candidate evidence]
+    B --> I[Image digest]
+    I --> G[Reviewed environment declaration]
+    G --> F[Controller fetches selected revision]
+    F --> R[Render and policy checks]
+    R --> A[Apply desired objects]
+    A --> H[Observe health and user outcomes]
+    H -. compare and reconcile .-> A
 ```
 
----
+CI commonly builds and tests the candidate and proposes an update to the environment declaration. The deployment controller obtains the approved desired state and uses its own authority to apply it. This can reduce the need to give a build job broad cluster credentials, but the controller still needs credentials for private sources, registries or target clusters as applicable. Pulling changes where authority resides; it does not remove that authority or its attack surface.
 
-## GitOps Principles
+Push-based delivery can also use declarative objects, scoped identities, audit records and drift detection. GitOps is useful because it organizes desired-state retrieval and reconciliation into a persistent control loop. Avoid choosing it through a caricature in which every alternative is unaudited and every pull controller is automatically secure.
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                      GITOPS PRINCIPLES                                      │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  1. DECLARATIVE                                                            │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  System described declaratively (YAML, not scripts)                 │   │
-│  │                                                                      │   │
-│  │  ❌ kubectl run nginx --image=nginx --replicas=3                    │   │
-│  │  ✅ Deployment YAML in Git                                          │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  2. VERSIONED AND IMMUTABLE                                                │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  Desired state stored in Git (versioned, auditable)                 │   │
-│  │                                                                      │   │
-│  │  • Every change = Git commit                                        │   │
-│  │  • Full history preserved                                           │   │
-│  │  • Immutable releases (tags)                                        │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  3. PULLED AUTOMATICALLY                                                   │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  Agents PULL changes from Git (not CI pushing)                      │   │
-│  │                                                                      │   │
-│  │  • Agent runs inside cluster                                        │   │
-│  │  • Continuously watches Git                                         │   │
-│  │  • No external access needed                                        │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  4. CONTINUOUSLY RECONCILED                                                │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  Agents ensure actual state matches desired state                   │   │
-│  │                                                                      │   │
-│  │  • Detect drift automatically                                       │   │
-│  │  • Self-healing (revert manual changes)                            │   │
-│  │  • Alert on persistent drift                                        │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+## Render a specific source before discussing deployment
 
----
-
-## ArgoCD
-
-### Architecture
-
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                       ARGOCD ARCHITECTURE                                   │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                         ARGOCD COMPONENTS                           │   │
-│  │                                                                      │   │
-│  │  ┌─────────────┐   ┌─────────────┐   ┌─────────────┐               │   │
-│  │  │ API Server  │   │   Repo      │   │Application  │               │   │
-│  │  │             │   │   Server    │   │ Controller  │               │   │
-│  │  │ • REST API  │   │             │   │             │               │   │
-│  │  │ • UI        │   │ • Git clone │   │ • Reconcile │               │   │
-│  │  │ • gRPC      │   │ • Helm      │   │ • Sync      │               │   │
-│  │  │ • Auth      │   │ • Kustomize │   │ • Health    │               │   │
-│  │  └──────┬──────┘   └──────┬──────┘   └──────┬──────┘               │   │
-│  │         │                 │                 │                       │   │
-│  │         └─────────────────┼─────────────────┘                       │   │
-│  │                           │                                         │   │
-│  │                           ▼                                         │   │
-│  │                    ┌─────────────┐                                  │   │
-│  │                    │    Redis    │ (cache)                         │   │
-│  │                    └─────────────┘                                  │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│                    ┌─────────────┐                                         │
-│                    │ Git Repo    │                                         │
-│                    │ (manifests) │                                         │
-│                    └─────────────┘                                         │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-```
-
-### ArgoCD Application
+[Kustomize](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/kustomization/) assembles and transforms Kubernetes configuration. Its local `kustomization.yaml` is a rendering instruction, distinct from Flux's Kubernetes resource named `Kustomization`. The [complete local fixture](examples/gitops-lab/base/kustomization.yaml) contains a Deployment and a generated ConfigMap. Its [production overlay](examples/gitops-lab/overlays/production/kustomization.yaml) is:
 
 ```yaml
-# ✅ ArgoCD Application resource
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: lesson-production
+resources:
+  - ../../base
+replicas:
+  - name: lesson
+    count: 3
+```
+
+Render from the vault root with a compatible kubectl, without contacting a cluster:
+
+```bash
+kubectl kustomize 300-systems/devops/examples/gitops-lab/overlays/production
+```
+
+The output has the overlay's namespace and three desired replicas. The ConfigMap generator includes content in its generated name, and the Deployment's reference is rewritten to that name. Changing the message therefore changes both the generated ConfigMap name and the Pod template reference. In an appropriate applied Deployment, a template change can drive a rollout; rendering those objects alone does not execute one.
+
+The [native exercise](examples/gitops_render_contract.py) copies the fixture to a private temporary Git repository. It renders the initial commit, changes configuration without committing, then commits and reverts the change. The uncommitted change alters the rendered objects while `HEAD` remains the same. This is a concrete reason to validate the exact submitted source rather than attach a commit ID to arbitrary working-directory output.
+
+The revert creates another commit whose rendered objects equal the original objects. It does not move history backward. A second counterexample replaces the digest reference with `:latest`: rendering still succeeds, because Kustomize is not an image-immutability policy engine. A missing declared resource does refuse rendering. Each observation identifies a different contract: source identity, transformation behavior or input validity.
+
+The image uses `example.invalid` deliberately; this is an offline rendering fixture, not an application to deploy. Install the PyYAML dependency from [requirements](examples/kubernetes-lab/requirements.txt), then run:
+
+```bash
+python3 300-systems/devops/examples/gitops_render_contract.py
+```
+
+All **14 actual checks** pass with Git2.52.0, kubectl1.37.0 and embedded Kustomize5.8.1. The private repository is removed, global/system Git configuration is excluded and no remote or Kubernetes API is used. The [execution record](../../900-system/_audits/gitops-render-checks-2026-10-29.json) separates these results from live controller, health and pruning behavior.
+
+## Argo CD relates an Application to its source and destination
+
+[Argo CD's architecture](https://argo-cd.readthedocs.io/en/stable/operator-manual/architecture/) separates API/UI access, repository rendering and application reconciliation. An [Application](https://argo-cd.readthedocs.io/en/stable/user-guide/application-specification/) describes the source, destination, project and synchronization policy. Helm and Kustomize are supported rendering approaches, but they do not make every input equivalent or every installation a Helm-managed release.
+
+This source-reviewed configuration illustrates the relationship. The repository URL is a placeholder, and the `lesson` AppProject, destination namespace and installed controllers must exist under reviewed policies before use. The example is not an installation recipe:
+
+```yaml
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: my-app
+  name: lesson
   namespace: argocd
 spec:
-  project: default
-
+  project: lesson
   source:
-    repoURL: https://github.com/myorg/k8s-manifests.git
+    repoURL: https://example.invalid/learning/gitops-manifests.git
     targetRevision: main
-    path: apps/my-app/overlays/production
-
+    path: apps/lesson/overlays/production
   destination:
     server: https://kubernetes.default.svc
-    namespace: production
-
+    namespace: lesson-production
   syncPolicy:
     automated:
-      prune: true        # Delete resources not in Git
-      selfHeal: true     # Revert manual changes
-      allowEmpty: false  # Don't sync empty dirs
-    syncOptions:
-    - CreateNamespace=true
-    - PruneLast=true
-    retry:
-      limit: 5
-      backoff:
-        duration: 5s
-        factor: 2
-        maxDuration: 3m
-
----
-# ✅ Helm-based Application
-apiVersion: argoproj.io/v1alpha1
-kind: Application
-metadata:
-  name: prometheus
-  namespace: argocd
-spec:
-  project: default
-  source:
-    repoURL: https://prometheus-community.github.io/helm-charts
-    chart: kube-prometheus-stack
-    targetRevision: 45.0.0
-    helm:
-      values: |
-        grafana:
-          enabled: true
-          adminPassword: secret
-        prometheus:
-          retention: 30d
-  destination:
-    server: https://kubernetes.default.svc
-    namespace: monitoring
-  syncPolicy:
-    automated:
+      enabled: true
+      prune: false
       selfHeal: true
-
----
-# ✅ ApplicationSet for multiple environments
-apiVersion: argoproj.io/v1alpha1
-kind: ApplicationSet
-metadata:
-  name: my-app-envs
-  namespace: argocd
-spec:
-  generators:
-  - list:
-      elements:
-      - env: dev
-        cluster: https://dev.k8s.local
-      - env: staging
-        cluster: https://staging.k8s.local
-      - env: production
-        cluster: https://prod.k8s.local
-  template:
-    metadata:
-      name: 'my-app-{{env}}'
-    spec:
-      project: default
-      source:
-        repoURL: https://github.com/myorg/k8s-manifests.git
-        targetRevision: main
-        path: 'apps/my-app/overlays/{{env}}'
-      destination:
-        server: '{{cluster}}'
-        namespace: my-app
-      syncPolicy:
-        automated:
-          selfHeal: true
 ```
 
----
+Here, `main` intentionally represents a moving desired-state stream. Review the revision Argo CD actually observed and the source parameters used for rendering; use a selected immutable revision when that is the release contract. [AppProjects](https://argo-cd.readthedocs.io/en/stable/user-guide/projects/) constrain permitted sources, destinations and resource kinds. The default project begins permissively, so merely setting `project: default` is not evidence of tenant isolation. Project policy, Argo CD authorization and Kubernetes permissions all matter.
 
-## Flux
+[Automated synchronization](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/) has several independent settings. Enabling automation does not by itself enable pruning. `selfHeal` enables correction of applicable live-state drift under the controller's documented behavior. `allowEmpty` changes protection around an empty desired resource set when pruning; it is not a general guarantee against deleting the wrong resource. Retry, comparison and reconciliation settings also affect what happens after a failure. The current docs explicitly distinguish unique revision/parameter combinations and failed attempts rather than promising an unlimited successful retry loop.
 
-### Architecture
+[Sync options](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-options/) can alter creation, apply and deletion behavior, sometimes with destructive consequences. [Diff customization](https://argo-cd.readthedocs.io/en/stable/user-guide/diffing/) can suppress comparison noise from fields legitimately managed elsewhere, but overly broad exclusions can also hide meaningful drift. Give each exclusion an owner and an explanation tied to a real field-management conflict.
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                        FLUX ARCHITECTURE                                    │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                       FLUX CONTROLLERS                               │   │
-│  │                                                                      │   │
-│  │  ┌─────────────┐   ┌─────────────┐   ┌─────────────┐               │   │
-│  │  │  Source     │   │ Kustomize   │   │    Helm     │               │   │
-│  │  │ Controller  │   │ Controller  │   │ Controller  │               │   │
-│  │  │             │   │             │   │             │               │   │
-│  │  │ • GitRepo   │   │ • Kustomize │   │ • HelmRepo  │               │   │
-│  │  │ • HelmRepo  │──▶│   ation     │   │ • HelmRel   │               │   │
-│  │  │ • Bucket    │   │             │   │   ease      │               │   │
-│  │  └─────────────┘   └──────┬──────┘   └──────┬──────┘               │   │
-│  │                           │                 │                       │   │
-│  │                           └────────┬────────┘                       │   │
-│  │                                    │                                │   │
-│  │                                    ▼                                │   │
-│  │                           ┌─────────────┐                          │   │
-│  │                           │ Notification│                          │   │
-│  │                           │ Controller  │                          │   │
-│  │                           │ (Alerts)    │                          │   │
-│  │                           └─────────────┘                          │   │
-│  │                                                                      │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  Key difference from ArgoCD:                                               │
-│  • More modular (separate controllers)                                     │
-│  • No built-in UI (use Weave GitOps or custom)                            │
-│  • Native Kustomize support                                               │
-│  • Better multi-tenancy                                                    │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+## Flux composes source and reconciliation resources
 
-### Flux Resources
+Flux separates source acquisition from downstream work through its controllers. A [GitRepository](https://fluxcd.io/flux/components/source/gitrepositories/) selects a repository and revision and publishes an artifact. A Flux [Kustomization](https://fluxcd.io/flux/components/kustomize/kustomizations/) consumes that artifact, builds the selected path and reconciles resources. A [HelmRelease](https://fluxcd.io/flux/components/helm/helmreleases/) belongs to the Helm controller's release lifecycle, which has its own remediation and drift settings.
+
+The corresponding source-reviewed Flux shape is shown below. As in the Argo CD illustration, the URL is a placeholder. The source/controller installation, target namespace, and appropriately bound `lesson-reconciler` ServiceAccount are prerequisites. Choose one reconciliation owner for a resource set; do not point both examples at the same objects and expect their writes to coordinate automatically.
 
 ```yaml
-# ✅ GitRepository source
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
-  name: my-app
+  name: lesson
   namespace: flux-system
 spec:
   interval: 1m
-  url: https://github.com/myorg/k8s-manifests.git
+  url: https://example.invalid/learning/gitops-manifests.git
   ref:
     branch: main
-  secretRef:
-    name: git-credentials  # For private repos
-
 ---
-# ✅ Kustomization (reconcile manifests)
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
-  name: my-app
+  name: lesson
   namespace: flux-system
-spec:
-  interval: 10m
-  targetNamespace: production
-  sourceRef:
-    kind: GitRepository
-    name: my-app
-  path: ./apps/my-app/overlays/production
-  prune: true
-  healthChecks:
-  - apiVersion: apps/v1
-    kind: Deployment
-    name: my-app
-    namespace: production
-  timeout: 3m
-
----
-# ✅ HelmRepository
-apiVersion: source.toolkit.fluxcd.io/v1beta2
-kind: HelmRepository
-metadata:
-  name: bitnami
-  namespace: flux-system
-spec:
-  interval: 1h
-  url: https://charts.bitnami.com/bitnami
-
----
-# ✅ HelmRelease
-apiVersion: helm.toolkit.fluxcd.io/v2beta1
-kind: HelmRelease
-metadata:
-  name: redis
-  namespace: production
 spec:
   interval: 5m
-  chart:
-    spec:
-      chart: redis
-      version: '17.x'
-      sourceRef:
-        kind: HelmRepository
-        name: bitnami
-        namespace: flux-system
-  values:
-    architecture: replication
-    replica:
-      replicaCount: 3
-  upgrade:
-    remediation:
-      retries: 3
-
----
-# ✅ Notification (alerts)
-apiVersion: notification.toolkit.fluxcd.io/v1beta2
-kind: Alert
-metadata:
-  name: slack-alert
-  namespace: flux-system
-spec:
-  eventSeverity: error
-  eventSources:
-  - kind: Kustomization
-    name: '*'
-  - kind: HelmRelease
-    name: '*'
-  providerRef:
-    name: slack
----
-apiVersion: notification.toolkit.fluxcd.io/v1beta2
-kind: Provider
-metadata:
-  name: slack
-  namespace: flux-system
-spec:
-  type: slack
-  channel: alerts
-  secretRef:
-    name: slack-webhook
+  path: ./apps/lesson/overlays/production
+  sourceRef:
+    kind: GitRepository
+    name: lesson
+  targetNamespace: lesson-production
+  serviceAccountName: lesson-reconciler
+  prune: false
+  wait: true
+  timeout: 2m
 ```
 
----
+The ServiceAccount reference scopes reconciliation through impersonation when configured with appropriate permissions; its name alone grants nothing. Source authentication is a separate concern. For [multi-tenancy](https://fluxcd.io/flux/installation/configuration/multitenancy/), also inspect cross-namespace reference settings, default controller identities and who can create or edit these resources. A shared cluster-admin controller acting on untrusted declarations is not made safe by a directory layout.
 
-## Repository Structure
+`wait` requests readiness checking for the applied resources, subject to the controller's supported health evaluation and timeout. `dependsOn` can hold one reconciliation behind another's readiness. Cycles can prevent progress, and a dependency's Ready condition may be weaker than the business invariant you need. Flux's Kustomization and HelmRelease conditions should be interpreted for the appropriate observed source revision and generation, rather than treated as timeless green badges.
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                    GITOPS REPO STRUCTURE                                    │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  Option 1: Monorepo (App + Manifests together)                            │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  my-app/                                                             │   │
-│  │  ├── src/                    # Application code                      │   │
-│  │  ├── Dockerfile                                                      │   │
-│  │  └── k8s/                    # Kubernetes manifests                  │   │
-│  │      ├── base/                                                       │   │
-│  │      │   ├── deployment.yaml                                        │   │
-│  │      │   ├── service.yaml                                           │   │
-│  │      │   └── kustomization.yaml                                     │   │
-│  │      └── overlays/                                                   │   │
-│  │          ├── dev/                                                    │   │
-│  │          ├── staging/                                                │   │
-│  │          └── production/                                             │   │
-│  │                                                                      │   │
-│  │  ✅ Simple, everything in one place                                 │   │
-│  │  ❌ App and infra changes coupled                                   │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  Option 2: Separate repos (Recommended for larger teams)                  │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  my-app/                     # Application repo                      │   │
-│  │  ├── src/                                                            │   │
-│  │  ├── Dockerfile                                                      │   │
-│  │  └── .github/workflows/      # CI: build, test, push image          │   │
-│  │                                                                      │   │
-│  │  k8s-manifests/              # GitOps repo                          │   │
-│  │  ├── apps/                                                           │   │
-│  │  │   └── my-app/                                                     │   │
-│  │  │       ├── base/                                                   │   │
-│  │  │       └── overlays/                                               │   │
-│  │  ├── infrastructure/         # Cluster-wide resources               │   │
-│  │  │   ├── cert-manager/                                               │   │
-│  │  │   ├── ingress-nginx/                                              │   │
-│  │  │   └── monitoring/                                                 │   │
-│  │  └── clusters/               # Cluster bootstrap                    │   │
-│  │      ├── dev/                                                        │   │
-│  │      ├── staging/                                                    │   │
-│  │      └── production/                                                 │   │
-│  │                                                                      │   │
-│  │  ✅ Separation of concerns                                          │   │
-│  │  ✅ Different permissions for app devs vs platform team            │   │
-│  │  ✅ Better for multiple apps                                        │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
+The reviewed current HelmRelease API is `helm.toolkit.fluxcd.io/v2`; old `v2beta1` snippets and historical chart versions should not be copied as current setup guidance. [Image update automation](https://fluxcd.io/flux/guides/image-update/) can select image information and write changes back to Git. That adds another writer requiring credentials, policy and review. Automatically selecting a newer tag is not evidence that the candidate passed the tests or compatibility checks required for production.
+
+## Promotion should preserve evidence and identify changed inputs
+
+An environment promotion usually changes a declaration to refer to an already evaluated candidate. If production rebuilds from source rather than using the staged digest, the resulting bytes need their own evidence. If the digest stays the same but values, resources, migration settings or permissions change, those changes still need review. Promotion preserves selected evidence; it does not prove that every environment-dependent behavior is identical.
+
+```mermaid
+flowchart LR
+    C[Evaluated candidate digest] --> S[Staging declaration and observed result]
+    S --> P[Review production values and authority]
+    P --> G[Commit production intent]
+    G --> O[Observe selected revision and convergence]
+    O --> U[Check user and data outcomes]
+    U -. failure .-> R[Choose compatible recovery action]
+    R --> N[New reviewed declaration or recovery operation]
 ```
 
----
+A monorepo can make related source and deployment changes easier to review together. Separate repositories can support distinct ownership and release cadence. Neither layout automatically grants the intended permissions, ensures an atomic cross-repository change or prevents a compromised generator from producing dangerous objects. Put the review and write boundaries where the real operational ownership lies. Keep shared bases, environment overlays and cluster-level prerequisites understandable without forcing every reader through a giant generated YAML file.
 
-## ArgoCD vs Flux
+[Argo CD sync waves and hooks](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/) or Flux dependencies can establish parts of an ordering relationship. They do not make a schema migration, application rollout and external publication one transaction. A hook that times out after committing a database operation can leave an ambiguous outcome. Apply the idempotency and recovery reasoning in [Distributed Transactions 2Pc Saga](../architecture/distributed-transactions-2pc-saga.md) and the compatibility work in [Microservices Vs Monolith](../architecture/microservices-vs-monolith.md).
 
-| Feature | ArgoCD | Flux |
-|---------|--------|------|
-| **UI** | Built-in (great!) | No (use Weave GitOps) |
-| **Architecture** | Monolithic | Modular (controllers) |
-| **Multi-tenancy** | RBAC + Projects | Native namespace isolation |
-| **Helm** | Via plugin | Native controller |
-| **Kustomize** | Native | Native |
-| **Image automation** | Argo Image Updater | Native (Image Automation) |
-| **Notifications** | Notifications (addon) | Native controller |
-| **Learning curve** | Easier | Steeper |
-| **CNCF** | Graduated | Graduated |
+## Drift correction, pruning, and recovery need explicit ownership
 
-**Рекомендация:**
-- ArgoCD: Если важен UI, простой старт
-- Flux: Если нужна модульность, multi-tenancy, image automation
+A horizontal autoscaler, admission mutation or operator may legitimately manage fields also present in a repository. Decide which controller owns which fields. Repeatedly forcing every value back to Git can create a control-loop conflict instead of restoring a healthy system. Conversely, a dashboard edit that “fixes” a field may be reverted during the next reconciliation because the desired declaration still contains the old value.
 
----
+Pruning deletes applicable tracked resources absent from the current desired set. It is not a database backup or a universal garbage collector for external assets. Flux documents resource inventory, prune exclusions and deletion-policy choices for the Kustomization itself; Argo CD has its own tracking and deletion controls. Treat removing a namespace, persistent claim, secret source or operator resource as an operational change with an explicit consequence. Test its actual retention and finalizer behavior before relying on it during recovery.
 
-## Связи
+A Git revert is a new desired-state change. It can request older application objects but cannot undo customer writes, restore deleted data, reverse an external email or guarantee that an old binary understands a migrated schema. Argo CD's current automated-sync documentation also states that its rollback operation cannot be performed while automated sync is enabled. Choose a recovery procedure that coordinates automation, current state and compatibility; blindly issuing a rollback command can fight the active desired-state stream.
 
-- [[devops-overview]] — DevOps practices
-- [[kubernetes-basics]] — K8s fundamentals
-- [[ci-cd-pipelines]] — CI часть
-- [[kubernetes-advanced]] — RBAC, Secrets
+During an emergency, identify which source and controller will overwrite a manual change. A scoped suspension or altered sync policy can create space for an authorized intervention, but it also creates a divergence that must be recorded and resolved. Reintroducing the old declaration without that resolution can undo the repair. Connect the runbook to [Devops Incident Management](devops-incident-management.md) and retain the observed revision, errors and user impact.
 
----
+## Secrets and health must survive the control-plane design
 
-## Источники
+Do not commit plaintext credentials in Helm values or substitute base64 for secret management. Argo CD's [secret-management guidance](https://argo-cd.readthedocs.io/en/stable/operator-manual/secret-management/) warns that injecting secrets during manifest generation can expose them through generated-manifest caches and APIs. A secret controller, encrypted source or external provider changes the exposure paths and recovery obligations; none removes the need to protect the consumer.
 
-### Теоретические основы
-- Richardson A. (2017). *GitOps — Operations by Pull Request* (Weaveworks). — Оригинальное описание GitOps-модели
-- [OpenGitOps Principles](https://opengitops.dev/) — CNCF формализация 4 принципов
+Flux's [SOPS integration](https://fluxcd.io/flux/guides/mozilla-sops/) can decrypt protected configuration during reconciliation when the controller has the required key access. That makes key policy, workload identity, cache/log handling and disaster recovery part of the design. Keep encrypted data and key authority distinct, and test restores without assuming the original cluster's keys will remain available. [Kubernetes Advanced](kubernetes-advanced.md) develops the delivery and storage boundaries.
 
-### Практические руководства
-- [ArgoCD Documentation](https://argo-cd.readthedocs.io/)
-- [Flux Documentation](https://fluxcd.io/docs/)
-- Yuen B. et al. *GitOps and Kubernetes*. — Практическое руководство
+Finally, synchronization and health answer different questions. [Argo CD health evaluation](https://argo-cd.readthedocs.io/en/stable/operator-manual/health/) and Flux readiness checks interpret resource-specific signals. A Synced application can still be unhealthy; a healthy-looking resource can still serve incorrect results if its checks omit the relevant behavior. Observe reconciliation errors alongside latency, error rates, meaningful synthetic requests and data-integrity signals in [Observability](observability.md).
 
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему pull-based подход (GitOps) безопаснее push-based (традиционный CI/CD)?
-> В push-based CI pipeline имеет credentials для доступа к кластеру -- компрометация CI = доступ к production. В pull-based agent живёт внутри кластера и сам тянет изменения из Git -- не нужны внешние credentials. Плюс agent непрерывно сверяет actual state с desired state: если кто-то изменил ресурс вручную (drift), GitOps-контроллер это обнаружит и откатит. Rollback = git revert, а не повторный запуск pipeline.
-
-> [!question]- Monorepo или separate repos для GitOps? Какой подход выбрать для команды из 20 человек?
-> Для команды из 20 человек лучше separate repos: app-репозиторий (код + Dockerfile + CI) и k8s-manifests (GitOps-репозиторий). Separation of concerns: разные permissions для app devs и platform team, история деплоев отделена от истории кода, несколько приложений в одном GitOps-репо. Monorepo проще для маленьких команд с одним приложением.
-
-> [!question]- Сравните ArgoCD и Flux. Какой инструмент подходит для enterprise с multi-tenancy?
-> Для enterprise с multi-tenancy Flux предпочтительнее: модульная архитектура (отдельные controllers), нативная namespace-изоляция, встроенный Image Automation controller. ArgoCD проще для старта и имеет отличный UI, но multi-tenancy реализуется через Projects и RBAC. Оба -- CNCF Graduated. ArgoCD -- если важен UI и простота, Flux -- если модульность и multi-tenancy критичны.
-
-> [!question]- Как обновить image tag в GitOps-workflow без ручного коммита?
-> Три подхода: 1) Image Automation (Flux) или Argo Image Updater -- автоматически следят за registry и коммитят новый tag в Git. 2) CI-initiated PR: CI собирает образ, создаёт PR с новым tag, после merge GitOps деплоит. 3) Ручной коммит (для критических сервисов). Best practice: автоматизация для staging, PR-based для production.
-
----
-
-## Ключевые карточки
-
-Что такое GitOps?
-?
-Подход, в котором Git является единственным source of truth для desired state инфраструктуры и приложений. Агент в кластере непрерывно сверяет actual state с Git и приводит систему к desired state. Push to Git = Deploy.
-
-Чем GitOps отличается от традиционного CI/CD?
-?
-Традиционный CI/CD (push-based): pipeline пушит изменения в кластер, нужны внешние credentials. GitOps (pull-based): agent в кластере сам тянет из Git, непрерывная reconciliation, drift detection, rollback через git revert.
-
-Что такое Reconciliation в контексте GitOps?
-?
-Процесс приведения actual state (что есть в кластере) к desired state (что описано в Git). Если кто-то изменил ресурс вручную -- reconciliation вернёт его к описанному в Git состоянию. Происходит непрерывно.
-
-Что такое ArgoCD Application?
-?
-Ресурс ArgoCD, описывающий что деплоить: source (Git repo + path), destination (cluster + namespace), syncPolicy (automated/manual, selfHeal, prune). ApplicationSet позволяет генерировать Application для нескольких environments.
-
-Что делает syncPolicy.selfHeal в ArgoCD?
-?
-selfHeal: true автоматически откатывает ручные изменения в кластере. Если кто-то изменил Deployment через kubectl -- ArgoCD вернёт его к состоянию из Git. Это защита от drift.
-
-Чем Flux Kustomization отличается от Kubernetes Kustomize?
-?
-Flux Kustomization -- CRD Flux'а для reconciliation: определяет sourceRef (GitRepository), path, interval, healthChecks. Kubernetes Kustomize -- инструмент для кастомизации YAML (overlays). Flux использует Kustomize внутри, но его Kustomization -- это абстракция уровнем выше.
-
-Что такое progressive delivery в GitOps?
-?
-Постепенный деплой с автоматической проверкой метрик: canary (10% -> 50% -> 100% трафика), с паузами для analysis. Argo Rollouts или Flagger. При плохих метриках -- автоматический rollback. Commit в Git -> Rollout -> Analysis -> full deploy или rollback.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[devops-incident-management]] | Incident management: что делать когда GitOps-деплой пошёл не так |
-| Углубиться | [[kubernetes-advanced]] | RBAC и Secrets management -- критичны для безопасного GitOps |
-| Смежная тема | [[infrastructure-as-code]] | IaC (Terraform) для создания кластера, GitOps для деплоя приложений |
-| Обзор | [[devops-overview]] | Вернуться к карте раздела DevOps |
-
-*Проверено: 2025-12-22*
+The primary documentation and release records were reviewed on October29,2026, including Argo CD3.5.6 and Flux2.10.0 release metadata. The examples illustrate current documented resource shapes; those controllers were not installed in the offline exercise. When extending the lesson to a disposable cluster, test permitted and refused authority, a broken render, unhealthy Pods, an intentional drift, a prune with retained data and a recovery after partial effects. Each result should identify the exact controller revision, selected source and boundary it actually establishes.

@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, cto, founder]
 teaches:
   - team composition
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 23
 difficulty: 5
 ---
-
 # Строительство инженерной команды
 
 > **TL;DR:** Команда — не коллекция инженеров, а система с emergent properties. Оптимальный размер: 5-8 человек. Разнообразие (skills, experience, perspectives) важнее однородности. First hires определяют culture надолго. Building ≠ hiring — это creating условий для collaboration, trust и psychological safety.

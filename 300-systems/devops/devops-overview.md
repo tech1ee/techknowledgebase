@@ -1,10 +1,11 @@
 ---
-title: "DevOps: Карта раздела"
+title: "DevOps Learning Map: Delivering, Operating, and Improving Software"
 created: 2025-12-22
-modified: 2025-12-22
+modified: 2026-10-29
+technical_review: 2026-10-29
+lang: en
 type: moc
 status: published
-confidence: high
 tags:
   - topic/devops
   - ci-cd
@@ -13,463 +14,116 @@ tags:
   - type/moc
   - level/beginner
 related:
-  - "[[cloud-overview]]"
-  - "[[architecture-overview]]"
-  - "[[security-overview]]"
-reading_time: 11
-difficulty: 3
+  - "../cloud/cloud-overview.md"
+  - "../architecture/architecture-overview.md"
+  - "../security/security-overview.md"
 ---
 
-# DevOps: Карта раздела
+# DevOps Learning Map: Delivering, Operating, and Improving Software
 
-> DevOps — не инструменты, а культура. Автоматизация, collaboration, continuous improvement.
+A program that works on a developer's computer still needs a reliable path to the people using it. Someone must build a known artifact, decide which changes can proceed, configure its environment, observe its behavior and recover when assumptions fail. DevOps brings development and operations into that shared feedback system. Tools can automate parts of the work, but responsibility, evidence and recovery decisions remain design problems.
 
----
+This map connects the nine technical chapters in this directory. Start with a small service and follow it from a reviewed change to an observed user outcome. You do not need Kubernetes, a cloud account or every product in a toolchain diagram to begin. Add a mechanism when you can explain the problem it solves and the new authority, cost or operational burden it introduces.
 
-## Теоретические основы
+## Follow the service through a complete delivery loop
 
-> **DevOps** — набор практик, инструментов и культурных ценностей, объединяющих разработку (Dev) и эксплуатацию (Ops) для сокращения цикла поставки ПО. Термин популяризирован **Patrick Debois (2009)** на конференции DevOpsDays.
+A source commit identifies a repository state. A build produces an artifact whose identity and evidence need to be retained. A release decision selects that candidate and the configuration needed for an environment. Runtime controllers and infrastructure then attempt to establish the requested state. Monitoring and investigation determine whether users received the intended result, and incidents feed changes back into the system.
 
-### DORA Metrics (Forsgren, Humble, Kim — «Accelerate», 2018)
-
-| Метрика | Elite | High | Medium | Low |
-|---------|-------|------|--------|-----|
-| **Deployment Frequency** | On-demand (много раз в день) | 1/день — 1/неделя | 1/неделя — 1/месяц | 1/месяц — 1/полгода |
-| **Lead Time for Changes** | < 1 час | 1 день — 1 неделя | 1 неделя — 1 месяц | 1 — 6 месяцев |
-| **MTTR** (Mean Time To Recovery) | < 1 час | < 1 день | < 1 неделя | > 6 месяцев |
-| **Change Failure Rate** | 0-15% | 16-30% | 16-30% | 46-60% |
-
-### Три пути DevOps (Kim, «The Phoenix Project», 2013)
-
-| Путь | Принцип | Практики |
-|------|---------|----------|
-| **1. Flow** | Ускорение потока от Dev к Ops | CI/CD, small batches, WIP limits |
-| **2. Feedback** | Быстрая обратная связь от Ops к Dev | Monitoring, alerting, A/B testing |
-| **3. Continuous Learning** | Культура экспериментов и обучения | Blameless post-mortems, chaos engineering |
-
-> **См. также**: [[ci-cd-pipelines]] — автоматизация, [[observability]] — мониторинг, [[cloud-overview]] — облачная инфраструктура
-
----
-
-## TL;DR
-
-- **DevOps** — practices для сокращения цикла от кода до production
-- **Core principles:** Automation, CI/CD, IaC, Monitoring, Collaboration
-- **Key metrics:** Deployment frequency, Lead time, MTTR, Change failure rate
-- **Культура:** Blameless, shared responsibility, continuous learning
-
----
-
-## Быстрая навигация
-
-| Вопрос | Куда идти |
-|--------|-----------|
-| Как настроить CI/CD? | [[ci-cd-pipelines]] |
-| Git workflow? | [[git-workflows]] |
-| Docker для разработчика? | [[docker-for-developers]] |
-| Kubernetes основы? | [[kubernetes-basics]] |
-| Kubernetes advanced? | [[kubernetes-advanced]] |
-| GitOps (ArgoCD, Flux)? | [[gitops-argocd-flux]] |
-| Infrastructure as Code? | [[infrastructure-as-code]] |
-| Monitoring и логи? | [[observability]] |
-| Incident management? | [[devops-incident-management]] |
-
----
-
-## DevOps Culture & Principles
-
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                       DEVOPS PRINCIPLES                                     │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│                              CULTURE                                        │
-│              ┌─────────────────────────────────────┐                       │
-│              │   • Collaboration (Dev + Ops)       │                       │
-│              │   • Shared responsibility          │                       │
-│              │   • Blameless post-mortems         │                       │
-│              │   • Continuous learning            │                       │
-│              └─────────────────────────────────────┘                       │
-│                                │                                            │
-│           ┌───────────────────┼───────────────────┐                        │
-│           ▼                   ▼                   ▼                        │
-│  ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐              │
-│  │   AUTOMATION    │ │   MEASUREMENT   │ │    SHARING      │              │
-│  │                 │ │                 │ │                 │              │
-│  │ • CI/CD         │ │ • Metrics       │ │ • Knowledge     │              │
-│  │ • IaC           │ │ • Logging       │ │ • Tools         │              │
-│  │ • Testing       │ │ • Tracing       │ │ • Practices     │              │
-│  │ • Deployments   │ │ • Alerting      │ │ • Runbooks      │              │
-│  └─────────────────┘ └─────────────────┘ └─────────────────┘              │
-│                                                                             │
-│  ─────────────────────────────────────────────────────────────────────     │
-│                                                                             │
-│                         INFINITY LOOP                                       │
-│                                                                             │
-│       PLAN ──▶ CODE ──▶ BUILD ──▶ TEST                                    │
-│         ▲                           │                                       │
-│         │                           ▼                                       │
-│      MONITOR ◀── OPERATE ◀── DEPLOY ◀── RELEASE                           │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    G[Reviewed source change] --> B[Build one identified candidate]
+    B --> E[Validate relevant behavior and authority]
+    E --> D[Select environment and deploy]
+    D --> O[Observe user and data outcomes]
+    O --> R[Recover and learn when needed]
+    R --> G
 ```
 
----
+Each arrow can fail independently. A passing build does not prove production permissions; an accepted Kubernetes object does not prove placement; a successful rollout does not prove business correctness; a Git revert does not restore a database. The chapters repeatedly use an example and a counterexample to make those boundaries visible. Learning them is more useful than memorizing one vendor's button sequence.
 
-## Терминология
+## Start with versions, artifacts, and a repeatable local service
 
-| Термин | Значение |
-|--------|----------|
-| **CI** | Continuous Integration — автоматическая сборка и тесты |
-| **CD** | Continuous Delivery/Deployment — автоматический деплой |
-| **IaC** | Infrastructure as Code — инфраструктура через код |
-| **GitOps** | Git как source of truth для инфраструктуры |
-| **SRE** | Site Reliability Engineering — reliability как feature |
-| **MTTR** | Mean Time To Recovery — время восстановления |
-| **DORA** | DevOps Research and Assessment — метрики эффективности |
-| **Toil** | Ручная повторяющаяся работа, которую можно автоматизировать |
+| Chapter | What to understand | Evidence to produce |
+|---|---|---|
+| [Git Workflows](git-workflows.md) | Commit/reference identity, review, integration and recovery from a bad change | A small history showing the difference between a merged result, reverted effect and rewritten local branch |
+| [Docker For Developers](docker-for-developers.md) | Image/layer identity, process lifecycle, kernel boundary and storage | A reproducible image plus an explanation of which data survives process/container replacement |
+| [Ci Cd Pipelines](ci-cd-pipelines.md) | Candidate provenance, useful checks, promotion and job authority | One identified artifact evaluated before promotion, with a refusal when its bytes change |
 
----
+Begin with a service whose behavior you can test locally. Keep the source and build instructions understandable, declare runtime dependencies and separate configuration from embedded credentials. Reproduce the behavior in a fresh process. This creates a foundation for interpreting later failures rather than explaining every problem as “the environment.”
 
-## DORA Metrics
+A container can make packaging repeatable while still depending on an architecture, kernel, network, external service and configuration. A pipeline can repeat a flawed check. Before introducing more automation, identify what the current check establishes and a failure it would miss. [Api Design](../architecture/api-design.md), [Authentication Authorization](../security/authentication-authorization.md) and [Database Design Optimization](../databases/database-design-optimization.md) supply the application contracts that delivery tools cannot invent.
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                         DORA METRICS                                        │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  THROUGHPUT (Velocity)                                                     │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                                                                      │   │
-│  │  Deployment Frequency                    Lead Time for Changes       │   │
-│  │  ┌───────────────────────┐              ┌───────────────────────┐   │   │
-│  │  │ How often do you      │              │ Time from commit to   │   │   │
-│  │  │ deploy to production? │              │ production deployment │   │   │
-│  │  │                       │              │                       │   │   │
-│  │  │ Elite: Multiple/day   │              │ Elite: < 1 hour       │   │   │
-│  │  │ High: Daily-Weekly    │              │ High: < 1 day         │   │   │
-│  │  │ Medium: Monthly       │              │ Medium: < 1 week      │   │   │
-│  │  │ Low: < Monthly        │              │ Low: > 1 month        │   │   │
-│  │  └───────────────────────┘              └───────────────────────┘   │   │
-│  │                                                                      │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  STABILITY (Quality)                                                       │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                                                                      │   │
-│  │  Change Failure Rate                    Time to Restore Service     │   │
-│  │  ┌───────────────────────┐              ┌───────────────────────┐   │   │
-│  │  │ % of deployments      │              │ Time to recover from  │   │   │
-│  │  │ causing failure       │              │ production failure    │   │   │
-│  │  │                       │              │                       │   │   │
-│  │  │ Elite: 0-15%          │              │ Elite: < 1 hour       │   │   │
-│  │  │ High: 16-30%          │              │ High: < 1 day         │   │   │
-│  │  │ Medium: 16-30%        │              │ Medium: < 1 week      │   │   │
-│  │  │ Low: > 30%            │              │ Low: > 1 week         │   │   │
-│  │  └───────────────────────┘              └───────────────────────┘   │   │
-│  │                                                                      │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  Key insight: Elite performers have BOTH high throughput AND stability    │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+## Learn desired state before extending the control plane
 
----
+| Chapter | What to understand | Evidence to produce |
+|---|---|---|
+| [Infrastructure As Code](infrastructure-as-code.md) | Intent, provider observations, state identity, plans, locking and recovery | A saved-plan/state exercise showing what becomes stale and what locking actually protects |
+| [Kubernetes Basics](kubernetes-basics.md) | API/controller responsibilities, Pod identity, probes, routing and scheduling | Explain a container restart, Pod replacement, failed readiness and Pending placement from observed conditions |
+| [Kubernetes Advanced](kubernetes-advanced.md) | API authority, admission, traffic policy, Secrets and custom reconciliation | Distinguish an API-accepted policy from enforcement, and a CRD from an installed controller |
+| [Gitops Argocd Flux](gitops-argocd-flux.md) | Versioned desired sources, rendering, ownership, promotion and compatible recovery | Identify the selected source and generated objects, then explain a drift or rollback boundary |
 
-## Путь обучения
+Infrastructure as code and orchestration are related desired-state techniques with different objects, effects and recovery semantics. A state lock does not freeze an entire cloud account. A Kubernetes controller cannot infer database consistency from a replica count. A GitOps controller still needs credentials and can amplify a bad declaration through its granted authority. Treat every new control loop as another component to understand and operate.
 
-```
-УРОВЕНЬ 1: Developer (понимаю DevOps)
-└── [[git-workflows]] → [[docker-for-developers]] → [[ci-cd-pipelines]]
+Kubernetes is useful for workloads whose placement, lifecycle and operational needs justify it. A simpler managed service or single-host process can be an appropriate deployment when it meets the requirements with a smaller operational surface. Conversely, avoiding orchestration does not remove the need for identity, observability, backup and recovery. Make the comparison against actual constraints rather than a fixed company-size threshold.
 
-УРОВЕНЬ 2: DevOps Practitioner (применяю DevOps)
-└── [[kubernetes-basics]] → [[infrastructure-as-code]] → [[observability]]
+The local chapters use disposable resources to demonstrate bounded mechanics. Some experiments execute actual engines; other product-specific behavior is reviewed against primary documentation and marked accordingly. A one-node cluster demonstrates controller behavior without demonstrating node-loss resilience. An offline render shows transformation and source identity without deploying Argo CD or Flux. Keep those scopes intact when reusing the examples.
 
-УРОВЕНЬ 3: DevOps Engineer (проектирую DevOps)
-└── [[kubernetes-advanced]] → [[gitops-argocd-flux]] → [[devops-incident-management]]
+## Add observability before relying on operational automation
 
-РЕКОМЕНДУЕМЫЙ ПОРЯДОК:
-1. Git workflows (1-2 дня)        ← Основа командной работы
-2. Docker (3-5 дней)              ← Контейнеризация
-3. CI/CD (2-3 дня)                ← Автоматизация
-4. Kubernetes basics (1 неделя)   ← Оркестрация
-5. IaC (3-5 дней)                 ← Infrastructure as Code
-6. Observability (2-3 дня)        ← Мониторинг
-7. Kubernetes advanced (1 неделя) ← Продвинутая оркестрация
-8. GitOps (2-3 дня)               ← Modern deployment
-```
+[Observability](observability.md) connects instrumentation and population definitions to logs, metrics, traces, objectives and alerts. Its native Prometheus-rule exercise includes missing-data and aggregation counterexamples. Start by asking whether an eligible user operation succeeded within its relevant deadline, then find the resource and dependency evidence needed to investigate a failure.
 
----
+[Devops Incident Management](devops-incident-management.md) turns those observations into coordinated decisions. It separates impact declaration, technical investigation, mitigation, recovery and closure. The runbook example explains why adding application replicas can overload a shared database, why a diagnostic session's timeout does not configure every application connection and why restoring a deployment revision is not complete data recovery.
 
-## Структура раздела
+Do not wait until a service is large to learn these skills. A small local exercise can introduce explicit event definitions, lifecycle boundaries, evidence gaps and a recovery note. Production readiness requires additional work in the actual environment: access, delivery, capacity, data protection, failure domains and tested operational ownership. Completing the chapter sequence provides a foundation for that work, not a universal certification.
 
-### CI/CD & Version Control
+## Measure delivery performance with current definitions
 
-| Статья | Описание |
-|--------|----------|
-| [[ci-cd-pipelines]] | GitHub Actions, Jenkins, build/test/deploy |
-| [[git-workflows]] | Git Flow, Trunk-Based Development, branching strategies |
-| [[gitops-argocd-flux]] | GitOps principles, ArgoCD, Flux |
+DORA's primary [software delivery performance guide](https://dora.dev/guides/dora-metrics-four-keys/) now describes five metrics. The historical “four keys” URL and older book tables should not be mistaken for the complete current model. Record the metric definition and period when comparing observations over time.
 
-### Containers & Orchestration
+| Current metric | Boundary to define for your service |
+|---|---|
+| Change lead time | From a committed change to its deployment in production |
+| Deployment frequency | Production deployments per period, or the intervals between them |
+| Failed deployment recovery time | Recovery from a deployment that fails and requires immediate intervention |
+| Change fail rate | Fraction of deployments requiring immediate intervention, such as rollback or hotfix |
+| Deployment rework rate | Fraction of deployments that are unplanned because of a production incident |
 
-| Статья | Описание |
-|--------|----------|
-| [[docker-for-developers]] | Docker internals, Dockerfile best practices |
-| [[kubernetes-basics]] | Pods, Services, Deployments, ConfigMaps |
-| [[kubernetes-advanced]] | RBAC, Network Policies, Operators, CRDs |
+Failed deployment recovery time is narrower than every possible use of “MTTR.” An unrelated dependency outage is not automatically a failed deployment, and a team's incident-closure timestamp need not equal service recovery. Define qualifying events, environment, counting unit and treatment of missing data before calculating a metric. [Devops Incident Management](devops-incident-management.md) gives a timeline that makes those distinctions concrete.
 
-### Infrastructure & Operations
+The guide organizes these measures into throughput and instability and emphasizes context at the application/service level. Do not transplant historical elite/high/medium/low bands into universal targets or rank individual engineers by them. Deploying more often is not useful if meaningless deployments are created to raise a score. A lower change fail rate is not useful if incidents are relabelled to keep the numerator small.
 
-| Статья | Описание |
-|--------|----------|
-| [[infrastructure-as-code]] | Terraform, CloudFormation, Pulumi |
-| [[observability]] | Logging, metrics, tracing (OpenTelemetry) |
-| [[devops-incident-management]] | On-call, runbooks, post-mortems |
+Metrics should help a team identify constraints and test improvements. For example, a long review queue suggests a different intervention from a slow build or a delayed approval. Smaller changes can make review and recovery easier, but their effect should be checked in the team's actual system. DORA's research reports associations; it does not guarantee that installing a particular CI product causes a particular organizational outcome.
 
----
+## Shared responsibility needs concrete ownership
 
-## DevOps Toolchain
+Shared development/operations responsibility does not mean everyone edits every production resource. Define who owns service behavior, infrastructure, data, access decisions, release criteria and incident coordination. Boundaries should make collaboration easier while preserving the authority needed for each action. A platform team can offer common capabilities without becoming an opaque queue that prevents service teams from learning how their software runs.
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                        DEVOPS TOOLCHAIN                                     │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  PLAN                  CODE                  BUILD                         │
-│  ┌──────────────┐     ┌──────────────┐     ┌──────────────┐               │
-│  │ • Jira       │     │ • VS Code    │     │ • GitHub     │               │
-│  │ • Linear     │     │ • Git        │     │   Actions    │               │
-│  │ • Notion     │     │ • GitHub     │     │ • Jenkins    │               │
-│  │              │     │ • GitLab     │     │ • CircleCI   │               │
-│  └──────────────┘     └──────────────┘     └──────────────┘               │
-│                                                                             │
-│  TEST                  RELEASE               DEPLOY                        │
-│  ┌──────────────┐     ┌──────────────┐     ┌──────────────┐               │
-│  │ • Jest       │     │ • Docker     │     │ • ArgoCD     │               │
-│  │ • Pytest     │     │ • Harbor     │     │ • Flux       │               │
-│  │ • Selenium   │     │ • ECR/GCR    │     │ • Spinnaker  │               │
-│  │ • k6         │     │ • Artifactory│     │ • Terraform  │               │
-│  └──────────────┘     └──────────────┘     └──────────────┘               │
-│                                                                             │
-│  OPERATE               MONITOR               FEEDBACK                      │
-│  ┌──────────────┐     ┌──────────────┐     ┌──────────────┐               │
-│  │ • Kubernetes │     │ • Prometheus │     │ • PagerDuty  │               │
-│  │ • Helm       │     │ • Grafana    │     │ • Opsgenie   │               │
-│  │ • Istio      │     │ • Datadog    │     │ • Slack      │               │
-│  │ • Vault      │     │ • OpenTel.   │     │ • Statuspage │               │
-│  └──────────────┘     └──────────────┘     └──────────────┘               │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+Review operational work as part of product and engineering work. Repeated manual deployments, noisy alerts, fragile environment setup and unowned recovery procedures consume time and create risk. Automating them is useful when the underlying procedure is understood and its outcomes remain inspectable. Automating an unsafe restart or a broad credential grant can make the wrong behavior faster.
 
----
+The practitioner framework often called the Three Ways emphasizes flow, feedback and learning. Use it as a way to ask where work waits, how failures become visible and how the system improves after them. It is not a maturity ladder that requires adopting a fixed product list. Local experiments and incident reviews should produce changes whose operational effect is subsequently checked.
 
-## Maturity Model
+## Choose a stack by its contracts and operating cost
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                     DEVOPS MATURITY MODEL                                   │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  LEVEL 1: Initial                                                          │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  □ Manual deployments                                                │   │
-│  │  □ No automated tests                                                │   │
-│  │  □ Silos between Dev and Ops                                        │   │
-│  │  □ Deployments are stressful events                                 │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  LEVEL 2: Managed                                                          │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  ☑ CI pipeline (build + unit tests)                                 │   │
-│  │  ☑ Basic monitoring                                                 │   │
-│  │  □ Some manual steps in deployment                                  │   │
-│  │  □ Inconsistent environments                                        │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  LEVEL 3: Defined                                                          │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  ☑ Full CI/CD pipeline                                              │   │
-│  │  ☑ Infrastructure as Code                                           │   │
-│  │  ☑ Consistent environments (staging = production)                   │   │
-│  │  ☑ Automated testing (unit, integration, e2e)                       │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  LEVEL 4: Measured                                                         │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  ☑ DORA metrics tracked                                             │   │
-│  │  ☑ SLOs defined and monitored                                       │   │
-│  │  ☑ Feature flags for safe releases                                  │   │
-│  │  ☑ Canary/Blue-green deployments                                    │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  LEVEL 5: Optimized                                                        │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  ☑ Continuous improvement culture                                   │   │
-│  │  ☑ Chaos engineering                                                │   │
-│  │  ☑ Developer self-service platform                                  │   │
-│  │  ☑ Multiple deploys per day with confidence                         │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+Git hosting, CI runners, registries, secret systems, deployment controllers, infrastructure engines and telemetry backends solve different problems. Compare their identity model, policy support, artifact retention, compatibility, failure behavior and recovery procedures. Assess managed versus self-operated options using workload, staffing, integration and data requirements. An inexpensive license can coexist with a costly maintenance and on-call burden.
 
----
+Tools also create trust relationships. A hosted runner may execute repository code, an image updater may write back to Git, a controller may decrypt configuration, and a monitoring exporter may collect sensitive data. Map what each component can read, write and impersonate. [Security Overview](../security/security-overview.md) and [Auth Api Service Patterns](../security/auth-api-service-patterns.md) provide the identity and authorization connections; [Cloud Overview](../cloud/cloud-overview.md) provides a route into infrastructure service choices whose remaining chapters have their own review status.
 
-## Best Practices Checklist
+For AI services, add [Ai Evaluation Foundations](../../400-ai-ml/01-foundations/ai-evaluation-foundations.md), [Ai Cost Optimization](../../400-ai-ml/05-production/ai-cost-optimization.md) and [Agent Production Deployment](../../400-ai-ml/04-agents/agent-production-deployment.md). A successful HTTP response can contain an unsupported answer; a cancelled client request can leave external tool work running. Model/prompt/retrieval revisions and per-operation cost are release and observation inputs alongside application images. The same control-loop reasoning applies, but the evidence must include the AI system's actual quality and action boundaries.
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                    DEVOPS BEST PRACTICES                                    │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  VERSION CONTROL                                                           │
-│  □ Everything in Git (code, config, IaC)                                  │
-│  □ Small, frequent commits                                                │
-│  □ Pull requests with code review                                         │
-│  □ Branch protection rules                                                │
-│                                                                             │
-│  CI/CD                                                                     │
-│  □ Automated build on every commit                                        │
-│  □ Fast feedback (<10 min for basic checks)                              │
-│  □ Automated tests (unit, integration)                                    │
-│  □ Security scanning (SAST, dependencies)                                 │
-│  □ Artifact versioning                                                    │
-│                                                                             │
-│  DEPLOYMENT                                                                │
-│  □ One-click/automated deployments                                        │
-│  □ Rollback capability                                                    │
-│  □ Blue-green or canary deployments                                       │
-│  □ Feature flags for gradual rollouts                                     │
-│  □ Same process for all environments                                      │
-│                                                                             │
-│  INFRASTRUCTURE                                                            │
-│  □ Infrastructure as Code (no manual changes)                             │
-│  □ Immutable infrastructure                                               │
-│  □ Environment parity (dev ≈ staging ≈ prod)                             │
-│  □ Secrets management (not in code!)                                      │
-│                                                                             │
-│  OBSERVABILITY                                                             │
-│  □ Centralized logging                                                    │
-│  □ Metrics and dashboards                                                 │
-│  □ Distributed tracing                                                    │
-│  □ Alerting with runbooks                                                 │
-│  □ SLIs/SLOs defined                                                      │
-│                                                                             │
-│  OPERATIONS                                                                │
-│  □ On-call rotation                                                       │
-│  □ Incident response process                                              │
-│  □ Blameless post-mortems                                                 │
-│  □ Documented runbooks                                                    │
-│  □ Regular disaster recovery tests                                        │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-```
+## Use an evidence-based capstone rather than a fixed calendar
 
----
+Build a small service that stores a value, exposes a useful health signal and performs an operation whose outcome is testable. Explain its source and artifact identity, configuration, required permissions and persistent data. Make one compatible change and show how the candidate's evidence follows it through the selected deployment arrangement.
 
-## Связи с другими разделами
+Then introduce a bounded failure in an owned learning environment. Predict the signal, collect observations, identify whether the failure concerns placement, readiness, a dependency, data or telemetry, and choose a scoped recovery action. Record what the intervention changes and which state it cannot undo. Write an incident note that distinguishes observed facts, hypotheses and residual risk.
 
-- [[cloud-overview]] — Cloud platforms для деплоя
-- [[architecture-overview]] — Architecture влияет на deployment
-- [[security-overview]] — DevSecOps practices
-- [[databases-overview]] — Database operations
-- [[programming-overview]] — Code quality practices
+A stronger second iteration tests the explanation's weak point. Change a configuration without rebuilding the image; interrupt a workflow after a possible external effect; remove a telemetry input; or restore from an independently checked backup fixture. Use [Databases Backup Recovery](../databases/databases-backup-recovery.md), [Architecture Resilience Patterns](../architecture/architecture-resilience-patterns.md) and [Distributed Transactions 2Pc Saga](../architecture/distributed-transactions-2pc-saga.md) to deepen that exercise. A successful capstone is one you can explain and reproduce within its declared scope, not a screenshot of a green dashboard.
 
----
+There is no universal number of days from beginner to professional. Progress when you can predict a counterexample, produce appropriate evidence and describe the operational boundary accurately. Professional depth grows through application-specific design, real failure experience, review and continued practice, alongside the foundational exercises here.
 
-## Источники
+## Read the research and practitioner roots critically
 
-### Теоретические основы
-- Forsgren N., Humble J., Kim G. (2018). *Accelerate: The Science of Lean Software and DevOps*. — DORA metrics, научное обоснование DevOps-практик
-- Kim G. et al. (2016). *The DevOps Handbook*. — Три пути DevOps (Flow, Feedback, Continuous Learning)
-- Beyer B. et al. (2016). *Site Reliability Engineering* (Google). — SRE как реализация DevOps-принципов
+[*Accelerate*](https://itrevolution.com/product/accelerate/), by Nicole Forsgren, Jez Humble and Gene Kim, develops research on software delivery and organizational performance. Use the current DORA guide for metric definitions that have since evolved. [*The DevOps Handbook*, second edition](https://itrevolution.com/product/the-devops-handbook-second-edition/), by Gene Kim, Jez Humble, Patrick Debois, John Willis and Nicole Forsgren, develops practices across delivery and operations. The books offer reasoning and experience; they do not make every historical tool choice or threshold current.
 
-### Практические руководства
-- [DORA State of DevOps Report](https://dora.dev/) — ежегодное исследование метрик
-- Kim G. (2013). *The Phoenix Project*. — DevOps в формате бизнес-романа
-- [Google SRE Book](https://sre.google/books/) — практики Google SRE
+Google's [SRE monitoring chapter](https://sre.google/sre-book/monitoring-distributed-systems/), [SLO workbook chapter](https://sre.google/workbook/implementing-slos/) and [incident-management chapter](https://sre.google/sre-book/managing-incidents/) connect service objectives to operational work. Read the linked primary tool documentation in each technical chapter when implementing the examples. Versions, enabled capabilities and local configuration remain part of their contracts.
 
----
-
-## Проверь себя
-
-> [!question]- Почему DORA-метрики показывают, что elite-команды имеют одновременно высокий throughput И высокую stability? Разве скорость не противоречит качеству?
-> Интуитивно кажется, что быстрые релизы = больше ошибок, но данные DORA опровергают это. Причина: маленькие, частые изменения проще тестировать, проще откатывать и проще дебажить. Деплой 5 строк кода vs 50,000 строк — в первом случае при ошибке сразу понятно, что пошло не так. Автоматизация (CI/CD, automated testing) убирает человеческие ошибки. Feature flags позволяют выкатывать код без активации функциональности. Связь с практикой: это подтверждает принцип "shift left" — чем раньше находишь проблему, тем дешевле её исправить.
-
-> [!question]- Как DevOps Maturity Model связан с реальной инфраструктурой? Что конкретно нужно изменить, чтобы перейти с Level 2 на Level 3?
-> Level 2 (Managed): есть CI с unit-тестами и базовый мониторинг, но деплой частично ручной, среды различаются. Для перехода на Level 3 (Defined) нужно: (1) Infrastructure as Code через [[infrastructure-as-code]] — Terraform/Pulumi вместо ручной настройки серверов; (2) полный CI/CD pipeline включая автоматический деплой через [[ci-cd-pipelines]]; (3) environment parity — staging = production (Docker + Kubernetes решают это); (4) расширение тестов: не только unit, но integration и e2e. Ключевое отличие Level 3: любой разработчик может задеплоить в production одной кнопкой, среды идентичны, результат воспроизводим.
-
-> [!question]- Чем GitOps отличается от "просто IaC в Git-репозитории"? Почему GitOps — это не только хранение кода?
-> IaC в Git — это хранение Terraform/CloudFormation в репозитории. GitOps идёт дальше: Git — единственный source of truth для desired state кластера. Отличия: (1) pull-модель — агент в кластере (ArgoCD, Flux) сам следит за Git и применяет изменения, вместо push из CI; (2) автоматическая синхронизация — drift detection, если кто-то изменил кластер вручную, GitOps вернёт к состоянию из Git; (3) аудит — каждое изменение = коммит с автором и описанием. Подробнее в [[gitops-argocd-flux]]. Связь с безопасностью: никому не нужен прямой kubectl-доступ к production.
-
-> [!question]- Как observability (метрики, логи, трейсы) связана с incident management? Почему недостаточно просто "настроить алерты"?
-> Алерты говорят ЧТО сломалось, но не ПОЧЕМУ. Три столпа observability (см. [[observability]]): метрики показывают аномалию (CPU 100%), логи дают контекст (какой запрос вызвал нагрузку), трейсы показывают путь запроса через микросервисы (где именно задержка). Без трейсов в микросервисной архитектуре инцидент превращается в "угадайку". Incident management (см. [[devops-incident-management]]) строится на этом: runbook ссылается на конкретные дашборды, blameless post-mortem анализирует данные, а не мнения. OpenTelemetry объединяет все три сигнала в единую систему.
-
-> [!question]- Почему "shift left" в безопасности эффективнее penetration testing перед релизом? Как это связано с облачной инфраструктурой?
-> Penetration test перед релизом — это поиск проблем в готовом продукте: дорого, долго, блокирует релиз. Shift left security: SAST-сканирование в CI на каждый коммит, проверка зависимостей (Dependabot, Snyk), IaC-сканирование (tfsec, checkov) для [[infrastructure-as-code]]. В облаке (см. [[cloud-overview]]) это критично вдвойне: misconfigured Security Group или публичный S3 bucket обнаруживается автоматически до деплоя, а не после утечки данных. Стоимость исправления бага на этапе кода — 1x, на этапе production — 100x.
-
----
-
-## Ключевые карточки
-
-Что такое DevOps в одном предложении?
-?
-DevOps — это культура и набор практик для сокращения цикла от написания кода до production, основанных на автоматизации, collaboration между Dev и Ops, и continuous improvement.
-
-Четыре DORA-метрики?
-?
-1) Deployment Frequency — как часто деплоите. 2) Lead Time for Changes — время от коммита до production. 3) Change Failure Rate — % деплоев, вызвавших сбой. 4) Time to Restore Service (MTTR) — время восстановления. Elite: multiple/day, <1 hour, 0-15%, <1 hour.
-
-Чем CI отличается от CD?
-?
-CI (Continuous Integration) — автоматическая сборка и тесты на каждый коммит, быстрая обратная связь. CD — Continuous Delivery (автоматическая подготовка к деплою, ручной trigger) или Continuous Deployment (полностью автоматический деплой в production).
-
-Что такое IaC и зачем он нужен?
-?
-Infrastructure as Code — описание инфраструктуры кодом (Terraform, Pulumi, CloudFormation). Преимущества: version control, code review, воспроизводимость, автоматизация. Без IaC — ручные изменения, "снежинки" серверов, невозможность точного DR.
-
-Чем DevOps отличается от SRE?
-?
-DevOps — культура и практики (CI/CD, automation, collaboration). SRE — конкретная реализация от Google: reliability как feature, error budgets, SLOs, toil reduction. SRE реализует принципы DevOps с добавлением формальных метрик надёжности.
-
-Что такое "shift left" в DevOps?
-?
-Перенос активностей (тестирование, безопасность, quality checks) на более ранние этапы разработки. Вместо penetration test перед релизом — SAST в CI на каждый коммит. Раннее обнаружение = дешевле исправить.
-
-Что такое GitOps?
-?
-Git как единственный source of truth для desired state инфраструктуры и приложений. Агент (ArgoCD, Flux) в кластере сам синхронизирует состояние с Git. Pull-модель, drift detection, полный аудит через git log.
-
-Пять уровней DevOps Maturity Model?
-?
-1) Initial — ручные деплои, нет тестов. 2) Managed — CI с unit-тестами. 3) Defined — полный CI/CD, IaC, environment parity. 4) Measured — DORA-метрики, SLOs, canary/blue-green. 5) Optimized — chaos engineering, developer self-service, multiple deploys/day.
-
-Что такое Toil и как с ним бороться?
-?
-Toil — ручная повторяющаяся работа, которую можно автоматизировать (ручные деплои, ручное масштабирование, ручная ротация сертификатов). SRE подход: измерять toil, автоматизировать его, тратить не более 50% времени на toil.
-
-Infinity loop DevOps — какие фазы?
-?
-Plan → Code → Build → Test → Release → Deploy → Operate → Monitor → (обратно к Plan). Бесконечный цикл непрерывного улучшения. Каждая фаза автоматизируется.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[git-workflows]] | Основа командной работы: Git Flow, Trunk-Based Development |
-| Следующий шаг | [[docker-for-developers]] | Контейнеризация — фундамент современного DevOps |
-| Углубиться | [[ci-cd-pipelines]] | GitHub Actions, Jenkins — автоматизация сборки и деплоя |
-| Углубиться | [[kubernetes-basics]] | Оркестрация контейнеров: Pods, Services, Deployments |
-| Смежная тема | [[cloud-overview]] | Облачные платформы — где деплоятся приложения |
-| Смежная тема | [[databases-overview]] | Database operations: бэкапы, миграции, мониторинг в DevOps |
-| Смежная тема | [[observability]] | Три столпа: логи, метрики, трейсы (OpenTelemetry) |
-| Обзор | [[infrastructure-as-code]] | Terraform, Pulumi — инфраструктура как код |
-
----
-
-*Проверено: 2025-12-22*
+All ten Markdown files directly in this DevOps directory now have substantive English review recorded in the vault audit. This is a directory-level milestone; linked cloud, network, security and craft material elsewhere retains its own inventory status. Continue through [Architecture Overview](../architecture/architecture-overview.md), [Databases Overview](../databases/databases-overview.md) and the adjacent section maps according to the system you are trying to build and understand.

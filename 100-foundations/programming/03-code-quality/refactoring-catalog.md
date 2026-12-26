@@ -1,7 +1,9 @@
 ---
-title: "Каталог рефакторингов: техники улучшения кода"
+title: "Refactoring Catalog: Techniques for Improving Code"
+aliases:
+  - Каталог рефакторингов: техники улучшения кода
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: concept
 tags:
   - topic/programming
@@ -14,950 +16,440 @@ related:
   - "[[solid-principles]]"
 ---
 
-# Каталог рефакторингов: техники улучшения кода
+# Refactoring Catalog: Techniques for Improving Code
 
-68 рефакторингов в первом издании Фаулера, 61 остался + 17 новых во втором. Запоминать все не нужно --- достаточно освоить 10 ключевых техник, чтобы закрыть 90% повседневных задач. Каждая техника --- механическая трансформация: проблема видна, шаги определены, тесты подтверждают, что поведение не изменилось. В Kotlin многие рефакторинги проще благодаря `data class`, `sealed class`, extension-функциям, именованным параметрам и null-safety.
+Refactoring changes a program's internal structure while preserving the behavior that callers and other observers rely on. It is a controlled way to make the next change easier: clarify a name, isolate a decision, move behavior beside the data it protects, or remove a needless indirection. It is not a synonym for rewriting a feature, fixing a defect, or changing architecture. Martin Fowler describes it as a series of small, behavior-preserving transformations whose cumulative design effect can be substantial; small steps reduce the risk and duration of an unsafe intermediate state. [Fowler's book overview](https://martinfowler.com/books/refactoring.html)
 
-Формат: **Проблема** --- **До (Kotlin)** --- **После (Kotlin)** --- **Когда применять**.
+This page is a practical selection of techniques, not a complete or numbered reproduction of a book's catalog. Fowler's [online catalog](https://refactoring.com/catalog/) groups operations and includes alternative names. IDEs also use their own labels. The goal here is to help you choose a transformation, understand when it helps, and see where a familiar technique would change behavior or add complexity.
 
----
+A code smell is a reason to investigate, not proof that a refactor is needed. First ask what change is hard, which behavior must stay stable, and what evidence would catch an accidental change. [[code-smells]] helps identify the pressure; [[legacy-code-strategies]] explains how to create a narrow safety net when tests are missing.
 
-## Теоретические основы
+## The safe-change loop
 
-> **Рефакторинг** — изменение внутренней структуры программы без изменения её наблюдаемого поведения (Fowler, 1999). Формально: трансформация T на программе P, такая что для всех входов I: P(I) = T(P)(I).
+A refactoring is behavior-preserving only relative to an agreed observation boundary. That boundary can include return values, exceptions, persisted state, emitted messages, ordering, timing constraints, public APIs, and interactions with other processes. A green test suite is useful evidence, not a mathematical proof that every possible observation is unchanged. Tests can be incomplete, and a test that repeats the implementation's assumptions may preserve the wrong behavior.
 
-### Формальные свойства
+Keep a behavior change separate from a structural change when practical. If a requirement says that a fee should change, first make that product change explicit and test it; then restructure the result. Combining the two makes a failing test harder to explain and review.
 
-| Свойство | Определение | Гарантия |
-|----------|-------------|----------|
-| **Behavior-preserving** | Внешне наблюдаемый результат не меняется | Тесты зелёные до и после |
-| **Mechanical** | Каждый рефакторинг — детерминированная последовательность шагов | Можно автоматизировать (IDE refactoring) |
-| **Composable** | Рефакторинги можно применять последовательно | Extract Method → Move Method → Inline Variable |
-| **Reversible** | Каждый рефакторинг имеет обратный | Extract Method ↔ Inline Method |
-
-### Историческая хронология
-
-| Год | Автор | Вклад |
-|-----|-------|-------|
-| 1984 | Opdyke & Johnson | Первое исследование рефакторинга для ООП |
-| 1992 | Opdyke | PhD диссертация «Refactoring Object-Oriented Frameworks» — первый формальный каталог |
-| 1999 | Fowler | «Refactoring: Improving the Design of Existing Code» — 72 рефакторинга (1-е изд.) |
-| 2004 | Feathers | «Working Effectively with Legacy Code» — рефакторинг без тестов |
-| 2018 | Fowler | «Refactoring» 2-е изд. — 61 + 17 новых, JavaScript вместо Java |
-
-### Три уровня рефакторинга
-
-```
-Code-level:    Extract Method, Rename, Move Field
-Design-level:  Replace Inheritance with Delegation, Introduce Polymorphism
-Architecture:  Strangler Fig, Branch by Abstraction (→ legacy code)
+```mermaid
+flowchart LR
+    A["Name the pressure and behavior"] --> B["Choose a small transformation"]
+    B --> C["Run focused checks"]
+    C --> D{"Same intended observations?"}
+    D -- "Yes" --> E["Review diff and record checkpoint"]
+    E --> A
+    D -- "No or unclear" --> F["Restore, narrow, or revise the step"]
+    F --> A
+    G["Desired behavior change"] -. "track separately" .-> H["Specify and test the change"]
 ```
 
-> **См. также**: [[code-smells]] — что рефакторить, [[legacy-code-strategies]] — как рефакторить без тестов, [[clean-code]] — зачем рефакторить
+For a change with an adequate test suite, a practical loop is:
 
----
+1. **State the reason.** For example, “discount policy is duplicated in two invoice paths,” not “this class feels bad.”
+2. **Record important observations.** Include boundaries and failure cases, not just the happy path.
+3. **Make one cohesive structural change.** Avoid mixing new requirements into the same diff.
+4. **Run the smallest relevant checks, then the broader suite.** A passing unit test cannot replace an integration check when the boundary includes persistence or a remote API.
+5. **Inspect the diff.** Look for changed defaults, evaluation order, null handling, exceptions, rounding, resource lifetime, and public signatures.
+6. **Keep a reviewable checkpoint.** A commit is useful when it gives the team a clear restore point; not every keystroke needs its own commit.
 
+When tests are absent or unreliable, do not pretend that an IDE command proves equivalence. Establish a characterization baseline around the behavior that must remain, or create a seam that allows the dependency to be observed. See [[legacy-code-strategies]] for choosing between a test, a seam, a wrapper, and a larger migration boundary.
 
+## Choose by the change you want to make
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│                   РЕФАКТОРИНГ = НЕ МЕНЯТЬ ПОВЕДЕНИЕ                 │
-├──────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│   1. Тесты зелёные              (есть safety net)                   │
-│   2. Одно маленькое изменение   (атомарный шаг)                     │
-│   3. Тесты зелёные              (поведение сохранено)               │
-│   4. Коммит                     (точка отката)                      │
-│   5. Повторить                                                       │
-│                                                                      │
-│   Нет тестов? → Сначала characterization tests (см. legacy-code)    │
-│                                                                      │
-└──────────────────────────────────────────────────────────────────────┘
-```
+| Pressure | Candidate technique | First question |
+|---|---|---|
+| A block has a distinct purpose or is difficult to name in context | Extract Function | Can the extracted function have a clear contract and few dependencies? |
+| An expression hides a business meaning | Extract Variable | Does a name reveal the rule better than another helper call? |
+| The same related arguments travel together | Introduce Parameter Object | Is this a real concept with a useful invariant or behavior? |
+| A literal has policy or domain meaning | Replace Magic Literal with Symbolic Constant | Is the value actually stable, or is it configuration? |
+| A decision is duplicated across operations | Decompose Conditional, then consider a closed type or strategy | Is the set of cases closed, and do cases own different behavior? |
+| A calculation is repeated and its meaning belongs to a domain object | Replace Temp with Query or move the rule | Is recomputation cheap and stable? |
+| A helper mostly formats public data from another type | Move Function; in Kotlin, an extension may be suitable | Is this presentation logic or an invariant the type must protect? |
+| Creation intent is ambiguous or construction must validate | Introduce a Factory Function | Would a named constructor function improve the contract? |
+| A loop hides a simple transformation | Replace Loop with Pipeline | Does the pipeline preserve order, laziness, and side-effect behavior? |
+| An algorithm is hard to understand or unnecessarily slow | Substitute Algorithm | What observable details—especially tie-breaking—must remain? |
 
----
+These are options, not prescriptions. A short `when` over a genuinely closed set can be clearer than a class hierarchy. A three-argument function is not automatically a design problem. A constant used once can still be valuable if it names a policy; a constant used many times can still be misleading if it hides configuration or units.
 
-## 1. Extract Function
+## Selected techniques
 
-**Проблема:** метод делает слишком много, есть блоки кода с комментарием-заголовком.
+### 1. Extract Function
+
+Extract a block when it has a meaningful purpose, can be named clearly, and has a manageable set of inputs and outputs. A comment such as “calculate the total” may indicate a useful boundary, but line count alone does not. The extracted function should explain *why* the work exists, not merely replace a block with a name that restates its syntax. Fowler’s [Extract Function](https://refactoring.com/catalog/extractFunction.html) entry describes the transformation and its motivation.
+
+The executable example at the end of this note keeps invoice line calculation separate from orchestration. It also makes invalid quantities explicit. Extraction is less helpful when it creates a long parameter list, returns several loosely related values, or forces callers to understand implementation details. In those cases, first identify the true concept or leave the code together.
+
+### 2. Extract Variable, then decide whether to extract a function
+
+Give a complex expression a name when that name makes the rule easier to read or review. A variable can be better than a helper when the value is local and computed once. A function is a better boundary when the operation has a stable purpose, is reused, needs its own tests, or hides substantial work.
 
 ```kotlin
-// ДО: монолитный метод
-class InvoiceService(private val taxRates: TaxRates) {
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
-    fun generateInvoice(order: Order): Invoice {
-        // validate
-        require(order.items.isNotEmpty()) { "Empty order" }
-        order.items.forEach { item ->
-            require(item.quantity > 0) { "Invalid quantity for ${item.name}" }
-            require(item.price > BigDecimal.ZERO) { "Invalid price for ${item.name}" }
-        }
+data class RenewalAccount(val isActive: Boolean, val expiresOn: LocalDate)
 
-        // calculate line totals
-        val lines = order.items.map { item ->
-            val subtotal = item.price * item.quantity.toBigDecimal()
-            val tax = subtotal * taxRates.rateFor(item.category)
-            InvoiceLine(item.name, item.quantity, item.price, subtotal, tax)
-        }
-
-        // calculate totals
-        val subtotal = lines.sumOf { it.subtotal }
-        val totalTax = lines.sumOf { it.tax }
-        val total = subtotal + totalTax
-
-        return Invoice(order.id, lines, subtotal, totalTax, total)
-    }
+fun renewalIsDue(account: RenewalAccount, renewalDate: LocalDate): Boolean {
+    val eligibleForRenewal = account.isActive && account.expiresOn <= renewalDate
+    return eligibleForRenewal
 }
 ```
 
-```kotlin
-// ПОСЛЕ: каждая функция делает одно
-class InvoiceService(private val taxRates: TaxRates) {
+Do not add names that merely repeat the expression, such as `val result = calculateResult()`. And do not extract every Boolean into a one-use helper if that makes the decision harder to see at the call site.
 
-    fun generateInvoice(order: Order): Invoice {
-        validateOrder(order)
-        val lines = calculateLines(order)
-        return buildInvoice(order.id, lines)
-    }
+### 3. Introduce a Parameter Object
 
-    private fun validateOrder(order: Order) {
-        require(order.items.isNotEmpty()) { "Empty order" }
-        order.items.forEach { item ->
-            require(item.quantity > 0) { "Invalid quantity for ${item.name}" }
-            require(item.price > BigDecimal.ZERO) { "Invalid price for ${item.name}" }
-        }
-    }
+Group arguments only when they represent a coherent concept. The example uses a half-open date interval `[start, endExclusive)`: the start is included, the end is excluded. This convention makes adjacent ranges non-overlapping and makes the number of calendar days agree with the boundary model. It also validates the range once.
 
-    private fun calculateLines(order: Order): List<InvoiceLine> =
-        order.items.map { item ->
-            val subtotal = item.price * item.quantity.toBigDecimal()
-            val tax = subtotal * taxRates.rateFor(item.category)
-            InvoiceLine(item.name, item.quantity, item.price, subtotal, tax)
-        }
+The phrase “more than two parameters” is not a useful rule by itself. Three unrelated values should not be bundled into an arbitrary bag. A parameter object earns its place when callers repeatedly pass the same group, when the group has an invariant, or when it can acquire meaningful behavior such as `contains` or `overlaps`. Kotlin's `data class` supplies value-oriented operations such as equality and `copy`, but it does not make a mutable object deeply immutable. Fowler describes the related [Introduce Parameter Object](https://refactoring.com/catalog/introduceParameterObject.html) transformation. [Kotlin data classes](https://kotlinlang.org/docs/data-classes.html)
 
-    private fun buildInvoice(orderId: String, lines: List<InvoiceLine>): Invoice {
-        val subtotal = lines.sumOf { it.subtotal }
-        val totalTax = lines.sumOf { it.tax }
-        return Invoice(orderId, lines, subtotal, totalTax, subtotal + totalTax)
-    }
-}
-```
+### 4. Replace a Magic Literal with a Symbolic Constant
 
-**Когда:** комментарий-заголовок ("// validate", "// calculate"), метод > 20 строк, логика может переиспользоваться.
+Name a literal when the name clarifies policy, units, or intent. `MAX_RETRY_ATTEMPTS` communicates more than `3`, while `GRAVITY_METERS_PER_SECOND_SQUARED` communicates more than `9.81`. A shared value is not automatically a constant: if it varies by deployment, customer, or date, model it as configuration or data instead of freezing it in source.
 
-> [!info] Kotlin-нюанс
-> В Kotlin функции могут быть top-level (не обязаны быть в классе). Если извлечённая функция не зависит от состояния класса --- сделайте её top-level или extension. IDE: **Ctrl+Alt+M** / **Cmd+Option+M**.
+Prefer names that state units and boundary meaning. `TIMEOUT = 30` is weaker than `CONNECT_TIMEOUT_MILLIS = 30_000`. Avoid a bag of constants whose names do not explain the relationship or owner of the policy.
 
----
+### 5. Move Function; use a Kotlin extension only for the right boundary
 
-## 2. Replace Conditional with Polymorphism
+Move a function toward the data or behavior it naturally belongs to when doing so improves cohesion and protects an invariant. If a calculation determines whether an account may withdraw money, it usually belongs with the account's domain behavior, not in a display helper.
 
-**Проблема:** `when`/`if-else` по типу дублируется в нескольких местах.
+A formatter that reads a public immutable view can reasonably live outside the domain object. Kotlin extension functions can give such a helper call-site syntax like a member, but they do not actually modify the receiver class; extension resolution is static, and an extension cannot access the receiver's private members. Use extensions for presentation, mapping, and utilities—not to hide a rule that the type must enforce. [Kotlin extensions](https://kotlinlang.org/docs/extensions.html)
 
-```kotlin
-// ДО: when по строковому типу в нескольких функциях
-fun calculatePay(employee: Employee): BigDecimal = when (employee.type) {
-    "engineer" -> employee.baseSalary
-    "salesman" -> employee.baseSalary + employee.commission
-    "manager" -> employee.baseSalary + employee.bonus
-    else -> throw IllegalArgumentException("Unknown type: ${employee.type}")
-}
+### 6. Replace Temp with Query—with a cost and stability check
 
-fun getVacationDays(employee: Employee): Int = when (employee.type) {
-    "engineer" -> 21
-    "salesman" -> 18
-    "manager" -> 28
-    else -> throw IllegalArgumentException("Unknown type: ${employee.type}")
-}
-```
+A temporary value may be worth promoting to a query when it expresses a stable concept and multiple methods need the same rule. But a Kotlin computed property or function normally recomputes when called. Replacing a local value with a query can change performance, evaluation count, and even behavior if the computation is not pure.
 
-```kotlin
-// ПОСЛЕ: sealed class — каждый тип знает своё поведение
-sealed class Employee(
-    val name: String,
-    val baseSalary: BigDecimal
-) {
-    abstract fun calculatePay(): BigDecimal
-    abstract val vacationDays: Int
+Keep an ordinary local `val` when one calculation should happen once. Fowler’s [Replace Temp with Query](https://refactoring.com/catalog/replaceTempWithQuery.html) entry describes the structural move; the recomputation warning follows from the getter/function semantics in this example. Use a computed property for cheap, stable derived state. Caching introduces its own invalidation and lifetime rules; `by lazy` is not a universal performance fix. The distinction between `val` and a computed property is important: `val` means the reference cannot be reassigned, not that its getter is necessarily evaluated only once.
 
-    class Engineer(name: String, baseSalary: BigDecimal) :
-        Employee(name, baseSalary) {
-        override fun calculatePay() = baseSalary
-        override val vacationDays = 21
-    }
+### 7. Decompose a Conditional
 
-    class Salesman(
-        name: String,
-        baseSalary: BigDecimal,
-        val commission: BigDecimal
-    ) : Employee(name, baseSalary) {
-        override fun calculatePay() = baseSalary + commission
-        override val vacationDays = 18
-    }
+Name the condition and the meaningful branches when a decision has business meaning. Guard clauses can make exceptional cases visible before the ordinary path. Fowler’s [Decompose Conditional](https://refactoring.com/catalog/decomposeConditional.html) entry gives the corresponding catalog technique. Keep the decision in place if extracting it would scatter a simple rule across several files or obscure the relationship between the branches.
 
-    class Manager(
-        name: String,
-        baseSalary: BigDecimal,
-        val bonus: BigDecimal
-    ) : Employee(name, baseSalary) {
-        override fun calculatePay() = baseSalary + bonus
-        override val vacationDays = 28
-    }
-}
+In the executable example, shipping logic validates weight before pricing and names the regional and express cases. The example is intentionally small: production pricing would likely need a versioned policy, currency rules, and boundary tests rather than more nested conditionals.
 
-// Использование — when для специфической логики, exhaustive check
-fun formatPaySlip(employee: Employee): String = when (employee) {
-    is Employee.Engineer -> "Engineer: ${employee.calculatePay()}"
-    is Employee.Salesman -> "Salesman: ${employee.calculatePay()} (incl. commission)"
-    is Employee.Manager -> "Manager: ${employee.calculatePay()} (incl. bonus)"
-}
-```
+### 8. Replace Type Code with a Closed Type—or keep the `when`
 
-**Когда:** один и тот же `when`/`if-else` встречается > 2 раз, добавление нового типа требует правок в нескольких местах.
+A string such as `"email"` can be misspelled and may not carry the data required for that case. A sealed hierarchy makes a finite set of alternatives explicit, lets each variant carry the data it needs, and allows Kotlin to check an exhaustive `when`. Fowler catalogs [Replace Conditional with Polymorphism](https://refactoring.com/catalog/replaceConditionalWithPolymorphism.html) and [Replace Type Code with Subclasses](https://refactoring.com/catalog/replaceTypeCodeWithSubclasses.html) as related, distinct transformations. [Kotlin sealed classes and interfaces](https://kotlinlang.org/docs/sealed-classes.html)
 
-> [!info] Kotlin-нюанс
-> `sealed class` + `when` без `else` --- компилятор гарантирует exhaustive check. Новый подтип → ошибка компиляции. Smart cast внутри `when`: после `is Employee.Salesman` доступ к `commission` без приведения типа.
+This is valuable when the alternatives are truly closed and their data differs. It is not a reason to create a class for every label. If the set is open to plugins, a sealed hierarchy can make extension difficult; an interface plus an explicit registry may be a better boundary. If many operations need to switch over the same small closed set, a centralized `when` may be easier to navigate than methods on each subtype. Choose where the behavior belongs based on the change you expect.
 
----
+### 9. Model absence honestly; use Null Object only for a real special case
 
-## 3. Introduce Parameter Object
+Kotlin's nullable types and operators (`?.`, `?:`) make possible absence visible in a type. That is often the clearest model. A Null Object or a sealed `Guest`/`Registered` context can be useful when absence has stable domain behavior, such as a guest greeting. Fowler’s current catalog calls the related technique [Introduce Special Case](https://refactoring.com/catalog/introduceSpecialCase.html). [Kotlin null safety](https://kotlinlang.org/docs/null-safety.html)
 
-**Проблема:** несколько связанных параметров всегда передаются вместе.
+Do not turn an unknown database record, authorization failure, or network error into a harmless guest object. Those are not the same state as “the caller is a guest.” A default value that conceals failure makes the code appear safer while losing information. Also avoid using Null Object just to remove a few `if` statements; the extra type and behavior need to improve the domain model.
+
+### 10. Introduce a Factory Function when creation intent or validity matters
+
+A named factory can make units, parsing, validation, or a choice among implementations explicit. In the example, `fromDegrees` states the coordinate units and rejects invalid ranges. Keep the constructor public when it is already clear and all values are valid; a factory that simply calls a constructor adds a hop without adding a contract. Fowler’s [Replace Constructor with Factory Function](https://refactoring.com/catalog/replaceConstructorWithFactoryFunction.html) entry discusses the transformation.
+
+In Kotlin, a top-level function or a `companion object` function can act as a factory. `@JvmStatic` generates a Java-visible static bridge when Java call syntax is part of the API requirement; it is an interop decision, not a refactoring requirement. Kotlin's Java interop documentation describes the generated JVM signatures and relevant annotations. [Calling Kotlin from Java](https://kotlinlang.org/docs/java-to-kotlin-interop.html)
+
+### 11. Replace a Loop with a Pipeline when the transformation reads more clearly
+
+A sequence of `filter`, `map`, and `filterNot` can reveal a data transformation more clearly than a mutable accumulator. A collection pipeline is eager; a `Sequence` can defer intermediate work and may avoid temporary collections for large or short-circuiting chains. Laziness does not guarantee a speedup: it adds iterator overhead, and for small lists a direct collection pipeline or loop may be simpler. Fowler catalogs [Replace Loop with Pipeline](https://refactoring.com/catalog/replaceLoopWithPipeline.html); Kotlin documents both the lazy behavior and its potential overhead. [Kotlin sequences](https://kotlinlang.org/docs/sequences.html)
+
+Preserve order and side-effect behavior. A pipeline is a poor fit when the loop has complex early exits, resource management, mutation, or several intertwined decisions. Do not turn a readable loop into a long chain merely to look functional.
+
+### 12. Substitute Algorithm—and test tie-breaking
+
+Replacing custom code with a standard library call can reduce the amount of code to maintain, but only if it preserves the contract. Fowler’s [Substitute Algorithm](https://refactoring.com/catalog/substituteAlgorithm.html) entry is the related transformation. In the earlier hand-written loop, the input list is scanned first, so `input.firstOrNull { it in preferred }` preserves input-order priority. A different, plausible rewrite—`preference.firstOrNull { it in input }`—makes the preference-list order win. If both `"Kent"` and `"Don"` are present, those two contracts return different names.
+
+The lab includes both definitions of priority: “first preferred name present” and “first matching person in input order.” Choose one and test the tie. This is a small example of a broader rule: ordering, duplicate handling, stable sorting, error behavior, and complexity can all be part of observable behavior.
+
+## Additional useful transformations
+
+| Transformation | What it clarifies | Counterexample or caution |
+|---|---|---|
+| **Encapsulate a Collection** | A type controls valid updates and can return a defensive snapshot. | Kotlin's read-only `List` interface is not proof of deep immutability; callers may still hold a mutable alias. |
+| **Split Variable** | Separate values with different meanings or lifetimes. | Do not split a value if the distinction is artificial and makes the flow harder to follow. |
+| **Inline Function** | Remove a wrapper that contributes no name, contract, or extension point. | Keep a named function when its name explains intent, centralizes policy, or is a useful seam. |
+| **Remove Dead Code** | Delete unreachable or unreferenced code after verifying its real consumers. | Search-based “unused” results can miss reflection, serialization, plugin lookup, generated code, scripts, or external clients. |
+| **Change Function Declaration** | Rename, add/remove parameters, or reshape a signature coherently. | Public APIs, Java callers, reflection, binary compatibility, and serialized names may not be covered by local references. |
+
+A collection boundary can make mutation rules explicit. The example returns a snapshot, so callers cannot mutate the internal list through the returned reference. It does not claim that the elements themselves are immutable.
+
+## Runnable Kotlin/JVM lab
+
+The following excerpts are also kept together in `RefactoringCatalogExamples.kt`. The file is built from the fenced Kotlin blocks in this note, in order, so the examples can be compiled and checked as a whole. The checks compare important boundaries and deliberately include a counterexample where changing an algorithm changes tie-breaking.
 
 ```kotlin
-// ДО: Date Clumps — start/end повсюду
-fun amountInvoiced(start: LocalDate, end: LocalDate): BigDecimal = TODO()
-fun amountReceived(start: LocalDate, end: LocalDate): BigDecimal = TODO()
-fun amountOverdue(start: LocalDate, end: LocalDate): BigDecimal = TODO()
-```
+// 1. Extract Function: orchestration names the steps.
+data class RefactorLine(val quantity: Int, val unitPriceCents: Long)
 
-```kotlin
-// ПОСЛЕ: data class как Parameter Object
-data class DateRange(
-    val start: LocalDate,
-    val end: LocalDate
-) {
+fun lineTotalCents(line: RefactorLine): Long {
+    require(line.quantity >= 0) { "Quantity must not be negative" }
+    require(line.unitPriceCents >= 0) { "Unit price must not be negative" }
+    return Math.multiplyExact(line.quantity.toLong(), line.unitPriceCents)
+}
+
+fun invoiceTotalCents(lines: List<RefactorLine>): Long =
+    lines.sumOf(::lineTotalCents)
+
+// 2. Introduce Parameter Object: use one consistent half-open interval.
+data class BillingPeriod(val start: LocalDate, val endExclusive: LocalDate) {
     init {
-        require(!start.isAfter(end)) { "Start $start is after end $end" }
+        require(!start.isAfter(endExclusive)) { "End must not precede start" }
     }
 
-    fun contains(date: LocalDate): Boolean = date in start..end
+    operator fun contains(date: LocalDate): Boolean =
+        !date.isBefore(start) && date.isBefore(endExclusive)
 
-    fun overlaps(other: DateRange): Boolean =
-        start <= other.end && other.start <= end
+    fun overlaps(other: BillingPeriod): Boolean =
+        start.isBefore(other.endExclusive) && other.start.isBefore(endExclusive)
 
-    val days: Long get() = ChronoUnit.DAYS.between(start, end)
+    fun dayCount(): Long = ChronoUnit.DAYS.between(start, endExclusive)
 }
 
-fun amountInvoiced(range: DateRange): BigDecimal = TODO()
-fun amountReceived(range: DateRange): BigDecimal = TODO()
-fun amountOverdue(range: DateRange): BigDecimal = TODO()
+// 3. Replace Magic Literal: name policy and its unit.
+const val MAX_RETRY_ATTEMPTS = 3
 
-// Бонус: DateRange притягивает к себе поведение (contains, overlaps, days).
-// Parameter Object часто становится полноценным доменным классом.
-```
+fun mayRetry(completedAttempts: Int, failureIsRetryable: Boolean): Boolean =
+    completedAttempts in 0 until MAX_RETRY_ATTEMPTS && failureIsRetryable
 
-**Когда:** > 2 параметра передаются вместе в > 2 функции. Группа параметров представляет единую концепцию.
+// 4. Move presentation logic to an extension without pretending it is a member.
+data class ReceiptView(val orderId: String, val customerName: String, val totalCents: Long)
 
-> [!info] Kotlin-нюанс
-> `data class` даёт `equals()`, `hashCode()`, `toString()`, `copy()`, destructuring бесплатно. Порог создания Parameter Object в Kotlin минимален --- 3 строки. В Java то же самое --- 30+ строк.
+fun ReceiptView.formatForDisplay(): String =
+    "Order " + orderId + " for " + customerName + ": " + totalCents + " cents"
 
----
+// 5. Keep a one-time calculation local; expose a pure query when useful.
+data class PriceLine(val quantity: Int, val unitPriceCents: Long)
 
-## 4. Replace Magic Number with Constant
-
-**Проблема:** литералы в коде без объяснения смысла.
-
-```kotlin
-// ДО: что значит 9.81? 8? 128?
-fun calculatePotentialEnergy(mass: Double, height: Double): Double =
-    mass * 9.81 * height
-
-fun isValidPassword(password: String): Boolean =
-    password.length in 8..128
-```
-
-```kotlin
-// ПОСЛЕ: const val и enum class
-private const val GRAVITATIONAL_ACCELERATION = 9.81 // m/s²
-
-object PasswordPolicy {
-    const val MIN_LENGTH = 8
-    const val MAX_LENGTH = 128
-    const val MIN_UPPERCASE = 1
-    const val MIN_DIGITS = 1
+fun PriceLine.subtotalCents(): Long {
+    require(quantity >= 0 && unitPriceCents >= 0)
+    return Math.multiplyExact(quantity.toLong(), unitPriceCents)
 }
 
-fun calculatePotentialEnergy(mass: Double, height: Double): Double =
-    mass * GRAVITATIONAL_ACCELERATION * height
-
-fun isValidPassword(password: String): Boolean =
-    password.length in PasswordPolicy.MIN_LENGTH..PasswordPolicy.MAX_LENGTH
-
-// Для связанных констант — enum:
-enum class HttpStatus(val code: Int) {
-    OK(200),
-    NOT_FOUND(404),
-    INTERNAL_ERROR(500);
-
-    val isSuccess: Boolean get() = code in 200..299
+fun discountedTotalCents(line: PriceLine, discountBasisPoints: Int): Long {
+    require(discountBasisPoints in 0..10_000)
+    val subtotal = line.subtotalCents()
+    val retainedBasisPoints = (10_000 - discountBasisPoints).toLong()
+    return Math.multiplyExact(subtotal, retainedBasisPoints) / 10_000
 }
-```
 
-**Когда:** число/строка используется больше одного раза, или значение неочевидно.
+// 6. Decompose a decision and make invalid input explicit.
+data class ShippingRequest(val weightGrams: Int, val express: Boolean, val localRegion: Boolean)
 
-> [!info] Kotlin-нюанс
-> `const val` --- настоящая compile-time константа (только примитивы и `String`). Для непримитивов используйте `val` в `companion object` или top-level. `enum class` с параметрами --- идиоматичный Kotlin для группы связанных констант.
+fun shippingFeeCents(request: ShippingRequest): Long {
+    require(request.weightGrams > 0) { "Weight must be positive" }
+    val kilogramsRoundedUp = 1 + (request.weightGrams - 1) / 1_000
+    return when {
+        request.express && request.localRegion -> 700L + 120L * kilogramsRoundedUp
+        request.express -> 1_000L + 200L * kilogramsRoundedUp
+        request.localRegion -> 300L + 80L * kilogramsRoundedUp
+        else -> 600L + 150L * kilogramsRoundedUp
+    }
+}
 
----
+// 7. A closed type can carry variant-specific data and behavior.
+sealed interface DeliveryPlan {
+    fun quoteCents(weightGrams: Int): Long
 
-## 5. Move Method (to Extension Function)
-
-**Проблема:** метод больше работает с чужим классом, чем со своим (Feature Envy).
-
-```kotlin
-// ДО: OrderPrinter завидует данным Order
-class OrderPrinter {
-    fun formatOrder(order: Order): String {
-        val lines = order.items.joinToString("\n") { item ->
-            "  ${item.name} x${item.quantity} = $${item.subtotal()}"
+    data object Pickup : DeliveryPlan {
+        override fun quoteCents(weightGrams: Int): Long {
+            require(weightGrams >= 0)
+            return 0L
         }
-        val total = order.items.sumOf { it.subtotal() }
-        return """
-            |Order #${order.id}
-            |Customer: ${order.customer.name}
-            |$lines
-            |Total: $$total
-        """.trimMargin()
     }
-}
-```
 
-```kotlin
-// ПОСЛЕ, вариант 1: метод внутри класса
-class Order(
-    val id: String,
-    val customer: Customer,
-    val items: List<OrderItem>
-) {
-    fun format(): String {
-        val lines = items.joinToString("\n") { "  ${it.name} x${it.quantity} = $${it.subtotal()}" }
-        val total = items.sumOf { it.subtotal() }
-        return """
-            |Order #$id
-            |Customer: ${customer.name}
-            |$lines
-            |Total: $$total
-        """.trimMargin()
-    }
-}
-```
-
-```kotlin
-// ПОСЛЕ, вариант 2: extension-функция (не раздуваем Order)
-// Файл: OrderFormatting.kt
-fun Order.format(): String {
-    val lines = items.joinToString("\n") { "  ${it.name} x${it.quantity} = $${it.subtotal()}" }
-    val total = items.sumOf { it.subtotal() }
-    return """
-        |Order #$id
-        |Customer: ${customer.name}
-        |$lines
-        |Total: $$total
-    """.trimMargin()
-}
-
-// Использование:
-val text = order.format() // читается как метод Order
-```
-
-**Когда:** метод обращается к полям/методам другого класса больше, чем к своим. Выбор между методом класса и extension: если логика --- core domain → метод; если presentation/utility → extension.
-
-> [!info] Kotlin-нюанс
-> Extension-функции в Kotlin --- мощный инструмент Move Method: логика выглядит как метод класса, но живёт в отдельном файле. Правило: extension должна работать через **публичный API** класса. IDE: **F6** (Move).
-
----
-
-## 6. Replace Temp with Query
-
-**Проблема:** временная переменная хранит результат вычисления, используемый один раз.
-
-```kotlin
-// ДО: temp variable
-fun calculateTotal(order: Order): BigDecimal {
-    val basePrice = order.quantity.toBigDecimal() * order.itemPrice
-    return if (basePrice > 1000.toBigDecimal()) {
-        basePrice * 0.95.toBigDecimal()
-    } else {
-        basePrice * 0.98.toBigDecimal()
-    }
-}
-```
-
-```kotlin
-// ПОСЛЕ: computed property / функция
-class Order(
-    val quantity: Int,
-    val itemPrice: BigDecimal
-) {
-    val basePrice: BigDecimal
-        get() = quantity.toBigDecimal() * itemPrice
-
-    fun calculateTotal(): BigDecimal =
-        if (basePrice > 1000.toBigDecimal()) {
-            basePrice * 0.95.toBigDecimal()
-        } else {
-            basePrice * 0.98.toBigDecimal()
+    data class Courier(val baseFeeCents: Long, val perKilogramCents: Long) : DeliveryPlan {
+        init {
+            require(baseFeeCents >= 0 && perKilogramCents >= 0)
         }
-}
-```
 
-**Когда:** temp-переменная используется для промежуточного вычисления, которое имеет бизнес-смысл. Не применять для дорогих вычислений (вызовется каждый раз).
-
-> [!info] Kotlin-нюанс
-> Computed property (`val x: T get() = ...`) --- идиоматичный способ заменить temp. Для дорогих вычислений --- `by lazy { ... }` (кэширует результат). Для часто меняющихся --- оставьте `val` в теле функции.
-
----
-
-## 7. Decompose Conditional
-
-**Проблема:** сложное условие трудно читать.
-
-```kotlin
-// ДО: что проверяет условие?
-fun getCharge(date: LocalDate, quantity: Int): BigDecimal {
-    return if (date.isBefore(SUMMER_START) || date.isAfter(SUMMER_END)) {
-        quantity.toBigDecimal() * WINTER_RATE + WINTER_SERVICE_CHARGE
-    } else {
-        quantity.toBigDecimal() * SUMMER_RATE
-    }
-}
-```
-
-```kotlin
-// ПОСЛЕ: условие и ветки извлечены в функции с говорящими именами
-fun getCharge(date: LocalDate, quantity: Int): BigDecimal =
-    if (isSummer(date)) summerCharge(quantity) else winterCharge(quantity)
-
-private fun isSummer(date: LocalDate): Boolean =
-    date in SUMMER_START..SUMMER_END
-
-private fun summerCharge(quantity: Int): BigDecimal =
-    quantity.toBigDecimal() * SUMMER_RATE
-
-private fun winterCharge(quantity: Int): BigDecimal =
-    quantity.toBigDecimal() * WINTER_RATE + WINTER_SERVICE_CHARGE
-```
-
-```kotlin
-// Kotlin when — ещё лучше для нескольких условий:
-fun getCharge(date: LocalDate, quantity: Int): BigDecimal = when {
-    isSummer(date) -> summerCharge(quantity)
-    isHolidaySeason(date) -> holidayCharge(quantity)
-    else -> standardCharge(quantity)
-}
-```
-
-**Когда:** условие `if` занимает > 1 строки, ветки содержат бизнес-логику.
-
----
-
-## 8. Replace Type Code with Sealed Class
-
-**Проблема:** строка или число определяет "тип", поведение выбирается через `when`.
-
-```kotlin
-// ДО: type code как строка
-data class Notification(
-    val type: String, // "email", "sms", "push"
-    val recipient: String,
-    val message: String
-)
-
-fun send(notification: Notification) = when (notification.type) {
-    "email" -> sendEmail(notification.recipient, notification.message)
-    "sms" -> sendSms(notification.recipient, notification.message)
-    "push" -> sendPush(notification.recipient, notification.message)
-    else -> throw IllegalArgumentException("Unknown type: ${notification.type}")
-}
-```
-
-```kotlin
-// ПОСЛЕ: sealed class — каждый тип несёт свои данные
-sealed class Notification {
-    abstract val message: String
-
-    data class Email(
-        val to: String,
-        val subject: String,
-        override val message: String
-    ) : Notification()
-
-    data class Sms(
-        val phoneNumber: String,
-        override val message: String
-    ) : Notification()
-
-    data class Push(
-        val deviceToken: String,
-        val title: String,
-        override val message: String
-    ) : Notification()
-}
-
-fun send(notification: Notification) = when (notification) {
-    is Notification.Email -> sendEmail(notification.to, notification.subject, notification.message)
-    is Notification.Sms -> sendSms(notification.phoneNumber, notification.message)
-    is Notification.Push -> sendPush(notification.deviceToken, notification.title, notification.message)
-    // exhaustive — нет else, компилятор проверяет полноту
-}
-```
-
-**Когда:** строковый/числовой "тип" определяет поведение через `when`. Разные "типы" несут разные данные.
-
----
-
-## 9. Introduce Null Object / Use Kotlin Null-Safety
-
-**Проблема:** проверки на `null` разбросаны по коду, забытая проверка --- NPE.
-
-```kotlin
-// ДО (Java-стиль): null-проверки повсюду
-fun getDiscount(customer: Customer?): BigDecimal {
-    if (customer == null) return BigDecimal.ZERO
-    if (customer.loyaltyProgram == null) return BigDecimal.ZERO
-    return customer.loyaltyProgram.discountRate
-}
-
-fun greet(customer: Customer?): String {
-    if (customer == null) return "Welcome, guest!"
-    return "Welcome back, ${customer.name}!"
-}
-```
-
-```kotlin
-// ПОСЛЕ, вариант 1: Kotlin null-safety операторы
-fun getDiscount(customer: Customer?): BigDecimal =
-    customer?.loyaltyProgram?.discountRate ?: BigDecimal.ZERO
-
-fun greet(customer: Customer?): String =
-    customer?.let { "Welcome back, ${it.name}!" } ?: "Welcome, guest!"
-```
-
-```kotlin
-// ПОСЛЕ, вариант 2: Sealed class с Empty-вариантом (Null Object pattern)
-sealed class Customer {
-    abstract val name: String
-    abstract fun getDiscount(): BigDecimal
-    abstract fun greet(): String
-
-    data class Registered(
-        override val name: String,
-        val loyaltyProgram: LoyaltyProgram?
-    ) : Customer() {
-        override fun getDiscount() = loyaltyProgram?.discountRate ?: BigDecimal.ZERO
-        override fun greet() = "Welcome back, $name!"
-    }
-
-    data object Guest : Customer() {
-        override val name = "Guest"
-        override fun getDiscount() = BigDecimal.ZERO
-        override fun greet() = "Welcome, guest!"
+        override fun quoteCents(weightGrams: Int): Long {
+            require(weightGrams > 0)
+            val kilogramsRoundedUp = 1 + (weightGrams - 1) / 1_000
+            val variableFee = Math.multiplyExact(perKilogramCents, kilogramsRoundedUp.toLong())
+            return Math.addExact(baseFeeCents, variableFee)
+        }
     }
 }
 
-// Нет null-проверок — полиморфизм делает всё
-val message = customer.greet()
-```
+fun deliveryLabel(plan: DeliveryPlan): String = when (plan) {
+    DeliveryPlan.Pickup -> "pickup"
+    is DeliveryPlan.Courier -> "courier"
+}
 
-**Когда:** `?.` / `?:` повторяется > 3 раз для одного типа. Null Object --- когда "отсутствие" имеет определённое поведение (Guest, EmptyList, NullLogger).
+// 8. Absence is a domain alternative only when the domain says so.
+sealed interface Visitor {
+    data object Guest : Visitor
+    data class Registered(val displayName: String) : Visitor
+}
 
-> [!info] Kotlin-нюанс
-> Kotlin null-safety (`?.`, `?:`, `!!`, `let`, `takeIf`) покрывает 80% случаев. Sealed class с Null Object --- для оставшихся 20%, когда "ничего" имеет бизнес-поведение.
+fun greeting(visitor: Visitor): String = when (visitor) {
+    Visitor.Guest -> "Welcome, guest."
+    is Visitor.Registered -> "Welcome back, " + visitor.displayName + "."
+}
 
----
-
-## 10. Replace Constructor with Factory Method
-
-**Проблема:** конструктор не может иметь говорящее имя, нужна логика выбора типа при создании.
-
-```kotlin
-// ДО: конструктор не объясняет намерение
-val coord1 = Coordinate(37.7749, -122.4194)   // это что? x,y? lat,lon?
-val coord2 = Coordinate(0.6593, -2.1366)       // а это?
-```
-
-```kotlin
-// ПОСЛЕ: companion object с фабричными методами
-data class Coordinate private constructor(
-    val latitude: Double,
-    val longitude: Double
-) {
+// 9. Factory function makes units and validation visible.
+class GeoCoordinate private constructor(val latitude: Double, val longitude: Double) {
     companion object {
-        fun fromDegrees(lat: Double, lon: Double): Coordinate {
-            require(lat in -90.0..90.0) { "Latitude must be in [-90, 90]" }
-            require(lon in -180.0..180.0) { "Longitude must be in [-180, 180]" }
-            return Coordinate(lat, lon)
+        fun fromDegrees(latitude: Double, longitude: Double): GeoCoordinate {
+            require(latitude.isFinite() && latitude in -90.0..90.0)
+            require(longitude.isFinite() && longitude in -180.0..180.0)
+            return GeoCoordinate(latitude, longitude)
         }
 
-        fun fromRadians(latRad: Double, lonRad: Double): Coordinate =
-            Coordinate(
-                latitude = Math.toDegrees(latRad),
-                longitude = Math.toDegrees(lonRad)
-            )
-
-        fun parse(text: String): Coordinate {
-            val (lat, lon) = text.split(",").map { it.trim().toDouble() }
-            return fromDegrees(lat, lon)
-        }
+        fun fromRadians(latitude: Double, longitude: Double): GeoCoordinate =
+            fromDegrees(Math.toDegrees(latitude), Math.toDegrees(longitude))
     }
 }
 
-// Использование — намерение кристально ясно
-val sanFrancisco = Coordinate.fromDegrees(37.7749, -122.4194)
-val fromApi = Coordinate.parse("37.7749, -122.4194")
-```
+// 10. Compare eager collection transforms with a lazy sequence.
+data class DirectoryUser(val email: String, val active: Boolean)
 
-**Когда:** несколько способов создания объекта, нужна валидация при создании, имя конструктора не объясняет намерение.
+fun activeEmails(users: List<DirectoryUser>): List<String> =
+    users.filter { it.active }
+        .map { it.email.trim().lowercase() }
+        .filter { it.isNotEmpty() }
 
-> [!info] Kotlin-нюанс
-> `companion object` --- идиоматичный Kotlin для фабрик. `private constructor` + фабричные методы гарантируют валидный объект. Для Java-interop добавьте `@JvmStatic`: `@JvmStatic fun fromDegrees(...)`.
+fun firstActiveEmail(users: List<DirectoryUser>): String? =
+    users.asSequence()
+        .filter { it.active }
+        .map { it.email.trim().lowercase() }
+        .firstOrNull { it.isNotEmpty() }
 
----
+// 11. Preserve the explicitly chosen search priority.
+fun firstPreferredPresent(input: List<String>, preference: List<String>): String? =
+    preference.firstOrNull { it in input }
 
-## Дополнительные техники
+fun firstMatchingInput(input: List<String>, preference: Set<String>): String? =
+    input.firstOrNull { it in preference }
 
-### Extract Variable
+// 12. Encapsulate mutation and return a defensive snapshot.
+class Playlist(initialTracks: List<String>) {
+    private val tracks = initialTracks.toMutableList()
 
-```kotlin
-// ДО
-if (platform.toUpperCase().contains("MAC") &&
-    browser.toUpperCase().contains("SAFARI") &&
-    wasInitialized && resize > 0) { ... }
-
-// ПОСЛЕ
-val isMacOS = platform.uppercase().contains("MAC")
-val isSafari = browser.uppercase().contains("SAFARI")
-val isReadyToResize = wasInitialized && resize > 0
-
-if (isMacOS && isSafari && isReadyToResize) { ... }
-```
-
-IDE: **Ctrl+Alt+V** / **Cmd+Option+V**.
-
----
-
-### Inline Function
-
-Обратный к Extract Function --- когда метод-обёртка не добавляет ясности.
-
-```kotlin
-// ДО: метод делает ровно то, что написано в его теле
-fun isMoreThanFiveLateDeliveries(driver: Driver): Boolean =
-    driver.numberOfLateDeliveries > 5
-
-fun rating(driver: Driver): Int =
-    if (isMoreThanFiveLateDeliveries(driver)) 2 else 1
-
-// ПОСЛЕ: inline — код читается лучше без обёртки
-fun rating(driver: Driver): Int =
-    if (driver.numberOfLateDeliveries > 5) 2 else 1
-```
-
-IDE: **Ctrl+Alt+N** / **Cmd+Option+N**.
-
----
-
-### Replace Loop with Pipeline
-
-```kotlin
-// ДО: императивный цикл
-fun getActiveUserEmails(users: List<User>): List<String> {
-    val result = mutableListOf<String>()
-    for (user in users) {
-        if (user.isActive) {
-            val email = user.email.lowercase()
-            if (email.isNotBlank()) {
-                result.add(email)
-            }
-        }
+    fun add(track: String) {
+        require(track.isNotBlank())
+        tracks.add(track)
     }
-    return result
+
+    fun snapshot(): List<String> = tracks.toList()
 }
-
-// ПОСЛЕ: функциональный pipeline
-fun getActiveUserEmails(users: List<User>): List<String> =
-    users.filter { it.isActive }
-        .map { it.email.lowercase() }
-        .filter { it.isNotBlank() }
 ```
-
-> [!info] Kotlin-нюанс
-> Для больших коллекций используйте `asSequence()` для ленивых вычислений:
-> ```kotlin
-> users.asSequence()
->     .filter { it.isActive }
->     .map { it.email.lowercase() }
->     .filter { it.isNotBlank() }
->     .toList()
-> ```
-
----
-
-### Substitute Algorithm
 
 ```kotlin
-// ДО: ручной поиск
-fun findPerson(people: List<String>): String {
-    for (person in people) {
-        if (person == "Don") return "Don"
-        if (person == "John") return "John"
-        if (person == "Kent") return "Kent"
-    }
-    return ""
+fun main() {
+    check(renewalIsDue(RenewalAccount(true, LocalDate.parse("2026-04-01")), LocalDate.parse("2026-04-01")))
+    check(!renewalIsDue(RenewalAccount(false, LocalDate.parse("2026-04-01")), LocalDate.parse("2026-04-01")))
+    check(invoiceTotalCents(listOf(RefactorLine(2, 125), RefactorLine(1, 50))) == 300L)
+    check(runCatching { lineTotalCents(RefactorLine(-1, 10)) }.isFailure)
+
+    val april = BillingPeriod(LocalDate.parse("2026-04-01"), LocalDate.parse("2026-05-01"))
+    val may = BillingPeriod(LocalDate.parse("2026-05-01"), LocalDate.parse("2026-06-01"))
+    check(april.dayCount() == 30L)
+    check(LocalDate.parse("2026-04-30") in april)
+    check(LocalDate.parse("2026-05-01") !in april)
+    check(!april.overlaps(may))
+    check(runCatching { BillingPeriod(may.endExclusive, may.start) }.isFailure)
+
+    check(mayRetry(0, true))
+    check(mayRetry(2, true))
+    check(!mayRetry(MAX_RETRY_ATTEMPTS, true))
+    check(!mayRetry(-1, true))
+    check(!mayRetry(0, false))
+    check(ReceiptView("A-1", "Rin", 250).formatForDisplay() == "Order A-1 for Rin: 250 cents")
+
+    check(discountedTotalCents(PriceLine(2, 500), 1_000) == 900L)
+    check(shippingFeeCents(ShippingRequest(1_001, true, true)) == 940L)
+    check(runCatching { shippingFeeCents(ShippingRequest(0, false, false)) }.isFailure)
+
+    check(DeliveryPlan.Pickup.quoteCents(0) == 0L)
+    check(DeliveryPlan.Courier(300, 100).quoteCents(1_001) == 500L)
+    check(runCatching { DeliveryPlan.Courier(Long.MAX_VALUE, 1).quoteCents(1_001) }.isFailure)
+    check(deliveryLabel(DeliveryPlan.Pickup) == "pickup")
+    check(greeting(Visitor.Guest) == "Welcome, guest.")
+    check(greeting(Visitor.Registered("Ari")) == "Welcome back, Ari.")
+
+    check(GeoCoordinate.fromDegrees(37.7, -122.4).latitude == 37.7)
+    check(kotlin.math.abs(GeoCoordinate.fromRadians(Math.PI / 2, 0.0).latitude - 90.0) < 1e-10)
+    check(runCatching { GeoCoordinate.fromDegrees(91.0, 0.0) }.isFailure)
+
+    val users = listOf(
+        DirectoryUser(" SKIP@example.test ", false),
+        DirectoryUser(" Keep@example.test ", true),
+        DirectoryUser("  ", true)
+    )
+    check(activeEmails(users) == listOf("keep@example.test"))
+    check(firstActiveEmail(users) == "keep@example.test")
+
+    val input = listOf("Kent", "Don")
+    val preference = listOf("Don", "John", "Kent")
+    check(firstPreferredPresent(input, preference) == "Don")
+    check(firstMatchingInput(input, preference.toSet()) == "Kent")
+
+    val original = mutableListOf("one")
+    val playlist = Playlist(original)
+    original.add("outside mutation")
+    val snapshot = playlist.snapshot()
+    check(snapshot == listOf("one"))
+    check(runCatching { (snapshot as MutableList<String>).add("mutated") }.isFailure)
+    check(playlist.snapshot() == listOf("one"))
+
+    println("Refactoring catalog lab passed 34 assertions")
 }
-
-// ПОСЛЕ: стандартная библиотека
-fun findPerson(people: List<String>): String {
-    val candidates = setOf("Don", "John", "Kent")
-    return people.firstOrNull { it in candidates } ?: ""
-}
 ```
 
----
+## Apply transformations without turning them into a risk ranking
 
-## IDE-рефакторинги: IntelliJ IDEA / Android Studio
+There is no universal ladder from “safe” to “dangerous.” A rename can break a serialized field name or a reflective lookup; a class extraction can be trivial when a compiler and tests reveal every use. Estimate the risk at the actual boundary: public API, persistent schema, network contract, concurrency, generated code, or unknown callers.
 
-### Горячие клавиши (macOS / Windows)
+Use this sequence as a checklist, not as a claim that every change has the same risk:
 
-| Рефакторинг | macOS | Windows/Linux |
-|-------------|-------|---------------|
-| **Refactor This** (меню) | Ctrl+T | Ctrl+Alt+Shift+T |
-| **Rename** | Shift+F6 | Shift+F6 |
-| **Extract Method** | Cmd+Option+M | Ctrl+Alt+M |
-| **Extract Variable** | Cmd+Option+V | Ctrl+Alt+V |
-| **Extract Constant** | Cmd+Option+C | Ctrl+Alt+C |
-| **Extract Parameter** | Cmd+Option+P | Ctrl+Alt+P |
-| **Inline** | Cmd+Option+N | Ctrl+Alt+N |
-| **Move** | F6 | F6 |
-| **Change Signature** | Cmd+F6 | Ctrl+F6 |
-| **Safe Delete** | Cmd+Delete | Alt+Delete |
-
-### Workflow: использование IDE для безопасного рефакторинга
-
-```
-1. Выделить блок кода
-2. Ctrl+T → выбрать рефакторинг
-3. IDE показывает preview — проверить
-4. Apply
-5. Run tests (Ctrl+Shift+F10)
-6. Commit (Ctrl+K)
+```mermaid
+flowchart LR
+    A["Name the difficult future change"] --> B["Define what must stay observable"]
+    B --> C{"Where is the pressure?"}
+    C -->|"one local block"| D["Extract, rename, or decompose"]
+    C -->|"data and behavior are split"| E["Move behavior or introduce a value object"]
+    C -->|"closed set of variants"| F["Compare an exhaustive when with a sealed type"]
+    C -->|"algorithm is hard to trust"| G["Substitute only after checking order and errors"]
+    D --> H["Run checks and inspect the boundary"]
+    E --> H
+    F --> H
+    G --> H
 ```
 
-> [!info] Kotlin-нюанс
-> IntelliJ IDEA имеет специфичные для Kotlin рефакторинги:
-> - **Convert to expression body** (однострочные функции)
-> - **Convert to data class**
-> - **Convert Java to Kotlin** (Ctrl+Alt+Shift+K / Cmd+Option+Shift+K)
-> - **Add names to call arguments** (именованные параметры)
-> - **Convert to scope function** (`let`, `apply`, `run`)
+This order is deliberately different from a fixed four-level recipe. The right first step depends on how behavior can be observed. A mechanical IDE operation can update references, but it cannot know that an external client depends on a method name, that a database migration must be coordinated, or that a loop's order was a business rule. IntelliJ IDEA documents automated refactorings and previews; use the operation that matches the editor and keymap you have, and inspect its preview rather than relying on memorized shortcuts. [IntelliJ IDEA refactoring documentation](https://www.jetbrains.com/help/idea/refactoring-source-code.html)
 
----
+## Common mistakes and counterexamples
 
-## Порядок применения рефакторингов
+- **“A method is over 20 lines, so extract it.”** Length is not a behavioral diagnosis. A compact but tangled decision may need a name; a longer linear algorithm may be clearer together.
+- **“Repeated parameters must become a data class.”** Do it when they form a concept or contract. Do not bundle unrelated values merely to shorten a signature.
+- **“Every repeated `when` should become polymorphism.”** If the alternatives are closed and operations are naturally centralized, an exhaustive `when` may make the whole decision easier to review. If extension is open, forcing a sealed hierarchy can be harmful.
+- **“Replace all nulls with Null Objects.”** This can erase the distinction between absence, invalid state, lookup failure, and a legitimate default.
+- **“A pipeline is more functional, therefore faster.”** Eager collection operators allocate intermediate collections; sequences trade those allocations for iterator machinery. Measure the relevant workload if performance matters.
+- **“The standard-library algorithm is equivalent.”** It may change priority, duplicate handling, exception behavior, or stability. Write a test for the contract, not just the typical input.
+- **“Green tests prove equivalence.”** Tests establish evidence over their inputs and oracles. Review untested boundaries and environment-dependent behavior.
+- **“One commit per refactor is mandatory.”** Keep changes small and reviewable. The right checkpoint depends on the team's workflow; the important thing is that a structural change can be isolated from a product behavior change.
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│               ПОРЯДОК: от безопасного к рискованному                 │
-├──────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  УРОВЕНЬ 1: Косметика (низкий риск)                                 │
-│  ├── Rename (переменные, методы, классы)                            │
-│  ├── Extract Variable                                                │
-│  └── Replace Magic Number with Constant                             │
-│                                                                      │
-│  УРОВЕНЬ 2: Структура метода (средний риск)                         │
-│  ├── Extract Function                                                │
-│  ├── Inline Function                                                 │
-│  ├── Replace Temp with Query                                        │
-│  └── Decompose Conditional                                          │
-│                                                                      │
-│  УРОВЕНЬ 3: Структура класса (высокий риск)                         │
-│  ├── Move Method                                                     │
-│  ├── Extract Class / Introduce Parameter Object                     │
-│  ├── Replace Type Code with sealed class                            │
-│  └── Replace Conditional with Polymorphism                          │
-│                                                                      │
-│  УРОВЕНЬ 4: Архитектура (требует planning)                          │
-│  ├── Replace Constructor with Factory Method                        │
-│  ├── Introduce Null Object                                          │
-│  └── Hide Delegate / Remove Middle Man                              │
-│                                                                      │
-│  ПРАВИЛО: Начинай с уровня 1. Каждый шаг — коммит.                 │
-│                                                                      │
-└──────────────────────────────────────────────────────────────────────┘
-```
+## Questions for review and practice
 
----
+1. **What is the difference between extracting a variable and extracting a function?** A variable names one evaluated value in its current scope. A function names an operation and establishes a callable boundary. Choose based on meaning, reuse, dependency surface, and evaluation cost.
+2. **When should formatting move to an extension, and when should a rule move into the class?** A formatter may read the public view and stay outside. A rule that protects the object's valid state or domain invariant belongs behind that object's boundary.
+3. **Why can Replace Temp with Query change behavior?** It may recompute a value, call a dependency more often, observe changed state, or repeat side effects. Check purity, stability, and cost.
+4. **When is a factory function useful?** When its name communicates units or intent, when it must validate, or when there are meaningful creation routes. Otherwise a plain constructor is simpler.
+5. **What should be checked before deleting a function that appears unused?** Call sites across modules, reflection, serializers, generated code, plugins, scripts, Java callers, binary compatibility, and external API consumers.
+6. **What happens when a search loop is rewritten as a collection operation?** State exactly which collection order wins, how duplicates are handled, and whether the operation short-circuits. The two final functions in the lab intentionally return different answers for one tied input.
 
-## Сводная таблица: рефакторинг vs запах
+## Where to go next
 
-| Рефакторинг | Какой запах лечит | IDE shortcut |
-|-------------|-------------------|-------------|
-| Extract Function | Long Method | Ctrl+Alt+M |
-| Replace Conditional with Polymorphism | Switch Statements | --- |
-| Introduce Parameter Object | Long Param List, Data Clumps | --- |
-| Replace Magic Number | Magic Number | Ctrl+Alt+C |
-| Move Method (Extension) | Feature Envy | F6 |
-| Replace Temp with Query | Temp variable | Ctrl+Alt+V |
-| Decompose Conditional | Complex Conditional | --- |
-| Replace Type Code with sealed class | Type code | --- |
-| Introduce Null Object | Null checks | --- |
-| Replace Constructor with Factory | Complex construction | --- |
-| Extract Variable | Complex expression | Ctrl+Alt+V |
-| Inline Function | Unnecessary delegation | Ctrl+Alt+N |
-| Replace Loop with Pipeline | Imperative loop | --- |
+| Direction | Note | Why |
+|---|---|---|
+| Recognize pressure | [[code-smells]] | Treat smells as hypotheses and connect them to a real maintenance cost. |
+| Work with uncertain behavior | [[legacy-code-strategies]] | Create characterization checks and seams before larger changes. |
+| Guide design choices | [[clean-code]] | Discuss names, functions, boundaries, and trade-offs without turning heuristics into laws. |
+| Connect refactoring to patterns | [[design-patterns-overview]] | Compare structural techniques with patterns that may emerge from repeated design pressure. |
 
----
+## Sources and further reading
 
-## Проверь себя
+- Martin Fowler, [*Refactoring: Improving the Design of Existing Code*, second edition](https://martinfowler.com/books/refactoring.html). The author describes the small-step, behavior-preserving process and the book's examples.
+- Martin Fowler, [online catalog of refactorings](https://refactoring.com/catalog/). Names and summaries vary by edition and catalog organization; this note does not assert a fixed total count.
+- JetBrains, [Code Refactoring in IntelliJ IDEA](https://www.jetbrains.com/help/idea/refactoring-source-code.html). IDE operation and preview behavior; key bindings depend on the active keymap/version.
+- Kotlin documentation: [data classes](https://kotlinlang.org/docs/data-classes.html), [sealed classes and interfaces](https://kotlinlang.org/docs/sealed-classes.html), [extensions](https://kotlinlang.org/docs/extensions.html), [null safety](https://kotlinlang.org/docs/null-safety.html), [sequences](https://kotlinlang.org/docs/sequences.html), [properties](https://kotlinlang.org/docs/properties.html), [functions](https://kotlinlang.org/docs/functions.html), and [calling Kotlin from Java](https://kotlinlang.org/docs/java-to-kotlin-interop.html). These support language and interop details, not the claim that a particular design is always preferable.
+- William Opdyke, *Refactoring Object-Oriented Frameworks*, PhD dissertation, University of Illinois at Urbana–Champaign, 1992; bibliographic and historical reading, not a substitute for a modern transformation contract.
 
-<details>
-<summary>1. В чём разница между Extract Function и Extract Variable?</summary>
+*Technical sources checked: 2026-11-06. The examples are standard-library teaching code, not a production pricing, date, delivery, or API design.*
 
-**Ответ:**
-
-**Extract Function:** выделяет блок кода в новую функцию. Результат --- новая функция + вызов вместо блока. Применять когда блок имеет самостоятельный смысл и может переиспользоваться.
-
-**Extract Variable:** выделяет часть выражения в именованную переменную. Результат --- та же функция, но сложное выражение заменено переменной с говорящим именем. Применять когда выражение сложное, но недостаточно большое для отдельной функции.
-
-Часто: сначала Extract Variable, затем, если переменная используется в нескольких методах --- Extract Function.
-
-</details>
-
-<details>
-<summary>2. Когда Move Method → extension function, а когда → метод класса?</summary>
-
-**Ответ:**
-
-**Метод класса:** логика --- core domain (бизнес-правило, инвариант). Пример: `Order.calculateTotal()`.
-
-**Extension function:** логика --- presentation, formatting, mapping, utility. Пример: `Order.toDto()`, `Order.format()`.
-
-Правило: extension должна работать через публичный API класса. Если extension обращается к > 3 полям через геттеры --- это кандидат на Move внутрь класса.
-
-</details>
-
-<details>
-<summary>3. Почему Replace Temp with Query может быть опасным?</summary>
-
-**Ответ:**
-
-Query (computed property / функция) вызывается **каждый раз** при обращении. Если вычисление дорогое (запрос к БД, сложный расчёт) --- замена temp на query вызовет проблемы с производительностью.
-
-Решения в Kotlin:
-- `by lazy { ... }` --- кэшировать при первом вызове (для immutable данных)
-- `val` в теле функции --- оставить temp (для дорогих вычислений)
-- Профилировать перед и после рефакторинга
-
-</details>
-
-<details>
-<summary>4. Зачем private constructor + companion object factory, если можно просто конструктор?</summary>
-
-**Ответ:**
-
-1. **Говорящее имя:** `Coordinate.fromDegrees()` vs `Coordinate(37.7, -122.4)` --- что яснее?
-2. **Валидация с ясной ошибкой:** фабрика может проверить аргументы до создания объекта.
-3. **Кэширование:** фабрика может вернуть существующий объект (flyweight).
-4. **Полиморфизм:** фабрика может вернуть подтип (`Connection.create()` → `PooledConnection` или `DirectConnection`).
-5. **Java-interop:** `@JvmStatic` делает фабрику вызываемой как `Coordinate.fromDegrees()` из Java.
-
-</details>
-
-<details>
-<summary>5. Какой порядок рефакторинга для метода в 200 строк?</summary>
-
-**Ответ:**
-
-1. Написать characterization tests (если нет тестов).
-2. **Rename** переменные (уровень 1: безопасно, IDE делает автоматически).
-3. **Extract Variable** для сложных выражений (уровень 1).
-4. **Replace Magic Number** с константами (уровень 1).
-5. **Decompose Conditional** --- извлечь условия в функции (уровень 2).
-6. **Extract Function** --- по блокам, начиная с самых независимых (уровень 2).
-7. **Introduce Parameter Object** --- если есть Data Clumps (уровень 3).
-8. **Extract Class** --- если блоки группируются по данным (уровень 3).
-9. Каждый шаг → тест → коммит.
-
-</details>
-
----
-
-## Ключевые карточки
-
-Что такое Extract Function и когда его применять?
-?
-Выделение блока кода в отдельную функцию. Применять: метод > 20 строк, комментарий-заголовок ("// validate"), блок может переиспользоваться. В Kotlin: можно извлечь в top-level функцию, extension или private method. IDE: Ctrl+Alt+M. Ключ: имя функции должно объяснять "зачем", а не "как".
-
-Как Replace Conditional with Polymorphism работает в Kotlin?
-?
-`when` по типу/строке → sealed class с подтипами. Каждый подтип реализует своё поведение через override. `when` без `else` --- exhaustive: новый подтип → ошибка компиляции. Smart cast: после `is Subtype` доступ к полям без приведения. Применять когда один `when` дублируется > 2 раз.
-
-Чем Parameter Object отличается от обычного data class?
-?
-Parameter Object --- `data class`, созданный для замены группы параметров, которые всегда передаются вместе. Со временем Parameter Object притягивает поведение: `DateRange` получает `contains()`, `overlaps()`, `days`. Это эволюция: Data Clumps → Parameter Object → Domain Object.
-
-Когда использовать companion object factory вместо конструктора?
-?
-Когда нужно: говорящее имя (`fromDegrees` vs конструктор), валидация до создания, несколько способов создания, кэширование (flyweight), возврат подтипа. В Kotlin: `companion object` + `private constructor`. Для Java-interop: `@JvmStatic`.
-
-Какой порядок применения рефакторингов?
-?
-От безопасного к рискованному: 1) Rename, Extract Variable, Replace Magic Number (косметика). 2) Extract Function, Decompose Conditional (структура метода). 3) Move Method, Extract Class, sealed class (структура класса). 4) Factory Method, Null Object (архитектура). Каждый шаг → тест → коммит.
-
-Чем Replace Temp with Query отличается от Extract Variable?
-?
-Extract Variable: сложное выражение → именованная переменная (вычисляется один раз). Replace Temp with Query: temp → computed property или функция (вычисляется каждый раз). Опасность: query может быть дорогим. Решение в Kotlin: `by lazy {}` для кэширования, оставить `val` для дорогих вычислений.
-
-Как Replace Loop with Pipeline выглядит в Kotlin?
-?
-Императивный цикл с if/mutableList → цепочка `filter`/`map`/`flatMap`/`groupBy`. Для больших коллекций: `asSequence()` для ленивых вычислений. Правило: pipeline из > 5 шагов → Extract Function для промежуточных этапов.
-
-Какие IDE-рефакторинги специфичны для Kotlin?
-?
-Convert to expression body, Convert to data class, Convert Java to Kotlin (Cmd+Option+Shift+K), Add names to call arguments, Convert to scope function (let/apply/run). IntelliJ IDEA Refactor This: Ctrl+T (macOS) / Ctrl+Alt+Shift+T (Windows).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[code-smells]] | Распознать запахи, которые эти техники лечат |
-| Углубиться | [[legacy-code-strategies]] | Рефакторинг legacy-кода --- особый случай |
-| Смежная тема | [[clean-code]] | Принципы, которые направляют рефакторинг |
-| Практика | [[design-patterns-overview]] | Паттерны как цель рефакторинга |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Opdyke W. (1992). Refactoring Object-Oriented Frameworks. PhD Dissertation, UIUC.** — первый формальный каталог рефакторингов с доказательством behavior-preservation
-- **Fowler M. (1999/2018). Refactoring. Addison-Wesley.** — каноническая книга: 72 рефакторинга (1-е изд.), 61+17 (2-е изд.)
-- **Griswold W. (1991). Program Restructuring as an Aid to Software Maintenance. PhD Dissertation, U. of Washington.** — формальная модель program restructuring
-
-### Практические руководства
-- Fowler M. "Refactoring: Improving the Design of Existing Code" (2nd ed., 2018) --- 61 + 17 рефакторингов с примерами
-- [Refactoring Catalog — refactoring.com](https://refactoring.com/catalog/) --- онлайн-каталог с фильтрами
-- [Refactoring Guru](https://refactoring.guru/refactoring/techniques) --- визуальные примеры рефакторингов
-- Martin R.C. "Clean Code" (2008) --- принципы, направляющие рефакторинг
-- Moskala M. "Effective Kotlin" (2nd ed., 2022) --- идиоматичный Kotlin
-- [IntelliJ IDEA — Extract Method](https://www.jetbrains.com/help/idea/extract-method.html) --- документация IDE
-- [Baeldung — Refactoring in Kotlin](https://www.baeldung.com/kotlin/code-smells-recognize-mitigate) --- практический гайд
-- [CodeSignal — Refactoring in Kotlin](https://codesignal.com/learn/courses/advanced-built-in-data-structures-and-their-usage-6/lessons/refactoring-in-kotlin-extract-rename-and-substitute-techniques) --- Extract, Rename, Substitute
-
----
-
-*Проверено: 2026-02-19*

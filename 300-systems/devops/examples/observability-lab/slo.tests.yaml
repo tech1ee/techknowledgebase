@@ -1,0 +1,160 @@
+fuzzy_compare: true
+rule_files:
+- slo.rules.yaml
+evaluation_interval: 1m
+tests:
+- name: sustained high error ratio
+  interval: 1m
+  input_series:
+  - series: lesson_requests_total{service="lesson",outcome="good"}
+    values: 0+98x80
+  - series: lesson_requests_total{service="lesson",outcome="bad"}
+    values: 0+2x80
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: LessonFastBudgetBurn
+    exp_alerts:
+    - exp_labels:
+        service: lesson
+        severity: page
+      exp_annotations:
+        summary: Sustained fast request-budget burn
+- name: healthy low ratio
+  interval: 1m
+  input_series:
+  - series: lesson_requests_total{service="lesson",outcome="good"}
+    values: 0+999x80
+  - series: lesson_requests_total{service="lesson",outcome="bad"}
+    values: 0+1x80
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: LessonFastBudgetBurn
+    exp_alerts: []
+- name: zero traffic is not an error fraction
+  interval: 1m
+  input_series:
+  - series: lesson_requests_total{service="lesson",outcome="good"}
+    values: '0x80'
+  - series: lesson_requests_total{service="lesson",outcome="bad"}
+    values: '0x80'
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: LessonFastBudgetBurn
+    exp_alerts: []
+- name: missing telemetry is a separate alert
+  interval: 1m
+  input_series: []
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: LessonFastBudgetBurn
+    exp_alerts: []
+  - eval_time: 1m
+    alertname: LessonTelemetryAbsent
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: LessonTelemetryAbsent
+    exp_alerts:
+    - exp_labels:
+        service: lesson
+        severity: investigate
+      exp_annotations:
+        summary: Expected lesson counter is absent
+- name: one-minute spike does not meet long window
+  interval: 1m
+  input_series:
+  - series: lesson_requests_total{service="lesson",outcome="good"}
+    values: 0+100x59 5900
+  - series: lesson_requests_total{service="lesson",outcome="bad"}
+    values: 0x59 50
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: LessonFastBudgetBurn
+    exp_alerts: []
+- name: recovered short window clears fast burn
+  interval: 1m
+  input_series:
+  - series: lesson_requests_total{service="lesson",outcome="good"}
+    values: 0+98x55 5490+100x5
+  - series: lesson_requests_total{service="lesson",outcome="bad"}
+    values: 0+2x55 110x5
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: LessonFastBudgetBurn
+    exp_alerts: []
+- name: sum counts before ratio across instances
+  interval: 1m
+  input_series:
+  - series: lesson_requests_total{service="lesson",instance="small",outcome="good"}
+    values: 0+1x80
+  - series: lesson_requests_total{service="lesson",instance="small",outcome="bad"}
+    values: 0+1x80
+  - series: lesson_requests_total{service="lesson",instance="large",outcome="good"}
+    values: 0+9999x80
+  - series: lesson_requests_total{service="lesson",instance="large",outcome="bad"}
+    values: '0x80'
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: LessonFastBudgetBurn
+    exp_alerts: []
+- name: other service cannot dilute failing service
+  interval: 1m
+  input_series:
+  - series: lesson_requests_total{service="lesson",outcome="good"}
+    values: 0+98x80
+  - series: lesson_requests_total{service="lesson",outcome="bad"}
+    values: 0+2x80
+  - series: lesson_requests_total{service="other",outcome="good"}
+    values: 0+99999x80
+  - series: lesson_requests_total{service="other",outcome="bad"}
+    values: '0x80'
+  alert_rule_test:
+  - eval_time: 60m
+    alertname: LessonFastBudgetBurn
+    exp_alerts:
+    - exp_labels:
+        service: lesson
+        severity: page
+      exp_annotations:
+        summary: Sustained fast request-budget burn
+- name: counter reset, histogram and missing arithmetic
+  interval: 1m
+  input_series:
+  - series: reset_counter_total
+    values: 0 10 20 0 10 20
+  - series: lesson_latency_seconds_bucket{le="0.1"}
+    values: '80'
+  - series: lesson_latency_seconds_bucket{le="0.5"}
+    values: '100'
+  - series: lesson_latency_seconds_bucket{le="+Inf"}
+    values: '100'
+  - series: lesson_latency_seconds_count
+    values: '100'
+  promql_expr_test:
+  - expr: rate(reset_counter_total[5m])
+    eval_time: 5m
+    exp_samples:
+    - labels: '{}'
+      value: 0.125
+  - expr: resets(reset_counter_total[5m])
+    eval_time: 5m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: histogram_quantile(0.9, lesson_latency_seconds_bucket)
+    eval_time: 0m
+    exp_samples:
+    - labels: '{}'
+      value: 0.3
+  - expr: lesson_latency_seconds_bucket{le="0.1"} / ignoring(le) lesson_latency_seconds_count
+    eval_time: 0m
+    exp_samples:
+    - labels: '{}'
+      value: 0.8
+  - expr: absent(never_recorded_metric)
+    eval_time: 0m
+    exp_samples:
+    - labels: '{}'
+      value: 1
+  - expr: vector(0) / vector(0) > 0.01
+    eval_time: 0m
+    exp_samples: []

@@ -28,8 +28,8 @@ related:
   - "[[ffi-foreign-function-interface]]"
   - "[[kmp-interop-deep-dive]]"
   - "[[cross-interop]]"
+type: concept
 ---
-
 # JVM JNI - Java Native Interface
 
 ## TL;DR

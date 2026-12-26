@@ -1,7 +1,7 @@
 ---
-title: "Массивы и строки: фундамент всех алгоритмов"
+title: "Arrays and strings: representations, boundaries and sequence algorithms"
 created: 2025-12-29
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 confidence: high
@@ -21,1800 +21,343 @@ related:
   - "[[problem-solving-framework]]"
   - "[[two-pointers-pattern]]"
   - "[[sliding-window-pattern]]"
-
-reading_time: 82
+reading_time: 50
 difficulty: 3
 ---
 
-# Arrays & Strings: фундамент всех алгоритмов
+# Arrays and strings: representations, boundaries and sequence algorithms
 
-90% задач на coding интервью так или иначе связаны с массивами и строками. Это не просто структуры данных — это язык, на котором формулируются алгоритмические задачи. Mastery of arrays is essential for interviews.
+An index tells you **where** an element is; a value tells you **what** is stored there. In `[10,20,30]`, position two contains thirty. Asking for the position of thirty requires a search unless an index has already been built. Confusing these questions turns a simple expression such as `values[2]` into a mistaken claim that any value can be found in constant time.
 
----
+Start with the loops, values and functions in [[code-explained-from-zero]], then use [[problem-solving-framework]] to state the result and mutation contract. [[big-o-complexity]] explains the cost models used below. This chapter follows the representations into concrete algorithms: compaction, merging, windows, reversal, rotation, three-way partition, prefix totals, substring matching and anagrams. The complete implementations include the helpers and contracts needed to run them, so the reader can compare each explanation with an actual execution.
 
-## Теоретические основы
+## Distinguish an indexed sequence from its storage
 
-> **Массив (Array)** — абстрактный тип данных, представляющий конечную упорядоченную коллекцию элементов одного типа, хранящихся в непрерывной области памяти и доступных по целочисленному индексу за O(1).
+Think of an indexed sequence as numbered slots. Given a slot number, retrieve its contents; given an unknown value, inspect slots until it is found. The familiar flat-array model stores equal-sized slots consecutively, so the address of slot `i` is `base+i*stride`. For a hypothetical four-byte slot array beginning at `0x1000`, slot three begins at `0x100C`.
 
-### Модель непрерывной памяти
+That calculation is a model, not a report of a JVM object's address. Managed arrays can have headers, alignment and moving collectors. An array of object references stores references in its slots; the referenced objects need not be adjacent. Likewise, a Python list can contain values of different Python types because its backing slots refer to objects. Contiguous slots do not imply contiguous payloads or equal payload sizes.
 
-Массив занимает непрерывный блок памяти размером `n * sizeof(element)`. Адрес i-го элемента вычисляется арифметически: `base_address + i * sizeof(element)`. Это обеспечивает:
+[Kotlin arrays](https://kotlinlang.org/docs/arrays.html) have fixed length and mutable elements. `IntArray` holds primitive integer values without the boxing required by a generic `Array<Int>` representation on the JVM. A `List<Int>` describes a collection interface and does not promise the same concrete layout. The [Java language specification](https://docs.oracle.com/javase/specs/jls/se17/html/jls-10.html) separately defines arrays, component types, bounds and arrays whose components refer to subarrays.
 
-- **O(1) произвольный доступ** — адрес любого элемента вычисляется за константное время
-- **Высокую cache locality** — последовательные обращения попадают в одну cache line (64 байта на x86)
-- **Предсказуемость hardware prefetcher** — CPU загружает следующие элементы заранее
+| Representation | What its contract tells you | What still needs checking |
+|---|---|---|
+| `IntArray` on Kotlin/JVM | Fixed length, indexed mutable primitive elements | Physical header, alignment and observed memory costs |
+| `Array<T>` on Kotlin/JVM | Fixed number of slots for the declared reference-compatible type | Boxing, shared referents and nested copies |
+| `List<T>` | Ordered elements accessed through a read-only interface | Concrete representation and whether another owner can mutate it |
+| `MutableList<T>` | A list interface with mutation operations | Growth policy, indexing and insertion costs of the implementation |
+| Python `list` | A mutable indexed sequence of object references | Referent sharing, copying and implementation-specific allocation |
+| Linked list | Nodes connected by links | Traversal needed to locate a position or predecessor |
 
-### Амортизированный анализ динамических массивов
+A dynamic array distinguishes **size**, the number of logical elements, from **capacity**, the available backing slots. Appending while capacity remains can be cheap; growth may allocate and copy. [[big-o-complexity]] proves amortized constant-time append for an explicit doubling model. That proof does not mean Java, Python or every Kotlin target doubles its storage. Read the concrete container's contract instead of inferring it from the word “list.”
 
-Динамический массив (ArrayList, vector, list) решает проблему фиксированного размера через стратегию удвоения буфера. При переполнении выделяется новый буфер размером 2n, и все элементы копируются.
+For a contiguous representation, an insertion near the beginning shifts the tail, while deletion shifts it back. A linked-list splice can change a few links after the location is known, but finding that location can take a traversal. Neither representation is always faster for a real workload. Element size, allocation, traversal order, mutation frequency and required operations decide the comparison.
 
-| Операция | Worst case | Амортизированно | Пояснение |
-|----------|-----------|-----------------|-----------|
-| Доступ по индексу | O(1) | O(1) | Адресная арифметика |
-| Вставка в конец | O(n) | **O(1)** | Удвоение буфера: суммарная стоимость n вставок = O(n) |
-| Вставка в начало | O(n) | O(n) | Сдвиг всех элементов |
-| Удаление из конца | O(1) | O(1) | Уменьшение счётчика |
-| Поиск | O(n) | O(n) | Линейный обход |
+### Locality helps under a concrete machine model
 
-> **Строка (String)** — неизменяемая (в большинстве языков) последовательность символов, реализованная как массив символов с дополнительными операциями (конкатенация, поиск подстрок, сравнение).
+Sequential access to neighboring slots often uses cache lines and prefetching effectively. Access through scattered node references can involve more dependent loads. These are mechanisms to investigate, not a guarantee that all adjacent elements hit cache or that one container is a fixed number of times faster. The result depends on the machine and workload, because cache-line size and working-set size interact with associativity and traversal order.
 
-### Хронология ключевых результатов
+The checked cache models in [[cpu-architecture-basics]] explain why a traversal can behave differently when its working set fits or exceeds the declared cache. For arrays of references, distinguish walking the slot array from then dereferencing every payload. A constant number of address calculations also does not imply identical nanosecond latency for every memory access; asymptotic random access and measured memory latency answer different questions.
 
-| Год | Результат | Значение |
-|-----|-----------|----------|
-| 1960-е | Массивы в Fortran/ALGOL | Первые реализации непрерывных массивов в языках программирования |
-| 1970 | Knuth, "The Art of Computer Programming" | Формализация массива как фундаментальной структуры данных |
-| 1977 | Knuth-Morris-Pratt алгоритм | O(n) поиск подстроки, основа строковых алгоритмов |
-| 1987 | Rabin-Karp алгоритм | Вероятностный поиск подстроки через хеширование |
-| 1993 | Amortized analysis (Tarjan) | Формальное обоснование O(1) амортизированной вставки |
+## Boundaries are part of the representation
 
-**Связанные темы:** [[big-o-complexity]] (анализ сложности), [[two-pointers-pattern]] (основной паттерн для массивов), [[sliding-window-pattern]] (подмассивы и подстроки), [[hash-tables]] (ускорение поиска на основе массивов)
+For a length-`n` Java or Kotlin array, valid element indices satisfy `0≤i<n`. The value `n` is a useful **boundary** after the last element, but it is not an element index. An empty array has no valid element index. Python additionally allows negative sequence indices, so `values[-1]` selects the last element of a nonempty list; do not import that rule into JVM array code.
 
----
+Use half-open intervals `[from,until)` when practical. Their length is `until-from`, adjacent intervals meet at a shared boundary, and `[i,i)` is naturally empty. [Dijkstra's essay on numbering](https://www.cs.utexas.edu/~EWD/transcriptions/EWD08xx/EWD831.html) develops these interval arguments. It does not establish that zero-based indexing was invented in that essay or is inherently faster than every alternative indexing convention.
 
-## Часть 1: Интуиция без кода — Массивы в реальной жизни
+An off-by-one error often arises because a boundary is used as an element position. A loop over `0 until values.size` is valid for every array length; a loop that reads through `values.size` inclusive is not. A different loop may legitimately use `i<=n` when it works on a prefix array of length `n+1`. Review the object being indexed and the meaning of each endpoint rather than memorizing “always use `<`.”
 
-### Аналогия 1: Почтовые ящики в подъезде
+When an index has two dimensions, it needs another contract because the row and column must map to actual storage. In a rectangular flat row-major buffer with `columns` entries per row, offset `(row,column)` is `row*columns+column`. That formula assumes a rectangular layout and valid, overflow-safe dimensions. An array of row arrays can instead be ragged, with a different length for each row, so `matrix[row][column]` first chooses a row and then a position within it. Rectangular syntax does not prove a single flat allocation.
 
-Представь подъезд многоквартирного дома. На первом этаже — стена почтовых ящиков:
+## Assignment, copying and ownership are different operations
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                    ПОЧТОВЫЕ ЯЩИКИ ПОДЪЕЗДА                       │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    ┌─────┐ ┌─────┐ ┌─────┐ ┌─────┐ ┌─────┐ ┌─────┐ ┌─────┐     │
-│    │ кв.1│ │ кв.2│ │ кв.3│ │ кв.4│ │ кв.5│ │ кв.6│ │ кв.7│     │
-│    │     │ │     │ │     │ │     │ │     │ │     │ │     │     │
-│    │ 📧  │ │     │ │ 📧  │ │ 📧📧│ │     │ │ 📧  │ │     │     │
-│    └─────┘ └─────┘ └─────┘ └─────┘ └─────┘ └─────┘ └─────┘     │
-│                                                                  │
-│    Хочешь положить письмо в кв.4?                                │
-│    → Идёшь СРАЗУ к ящику 4                                       │
-│    → Не нужно открывать 1, 2, 3                                  │
-│    → Время НЕ зависит от количества ящиков                       │
-│                                                                  │
-│    Это и есть O(1) — ПРЯМОЙ ДОСТУП                               │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-**Почему это работает так быстро?**
-
-Представь: каждый ящик имеет ширину 20 см. Ящик 1 начинается с позиции 0.
-- Ящик 1 → позиция 0 см
-- Ящик 2 → позиция 20 см
-- Ящик 3 → позиция 40 см
-- Ящик 4 → позиция 60 см (0 + 3 × 20)
-
-**Формула:** `позиция_ящика_N = начало + (N-1) × ширина_ящика`
-
-Не нужно идти и считать ящики — можно ВЫЧИСЛИТЬ позицию математически!
-
-### Аналогия 2: Лоток для яиц (2D массивы)
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                       ЛОТОК ДЛЯ ЯИЦ                              │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│         столбец 0   1   2   3   4   5                            │
-│              ┌───┬───┬───┬───┬───┬───┐                          │
-│    строка 0  │ 🥚│ 🥚│   │ 🥚│ 🥚│ 🥚│                          │
-│              ├───┼───┼───┼───┼───┼───┤                          │
-│    строка 1  │ 🥚│ 🥚│ 🥚│   │ 🥚│ 🥚│                          │
-│              └───┴───┴───┴───┴───┴───┘                          │
-│                                                                  │
-│    Где яйцо [1][3]?                                              │
-│    → строка 1, столбец 3                                         │
-│    → там ПУСТО!                                                  │
-│                                                                  │
-│    Эта аналогия показывает, почему 2D массивы                    │
-│    записываются как array[row][col]                              │
-│    (сначала КАКАЯ строка, потом КАКОЙ столбец)                   │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Аналогия 3: Строка как бусы на нитке
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                    СТРОКА = БУСЫ НА НИТКЕ                        │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Слово "KOTLIN":                                               │
-│                                                                  │
-│        ╭───╮   ╭───╮   ╭───╮   ╭───╮   ╭───╮   ╭───╮            │
-│    ━━━━│ K │━━━│ O │━━━│ T │━━━│ L │━━━│ I │━━━│ N │━━━━        │
-│        ╰───╯   ╰───╯   ╰───╯   ╰───╯   ╰───╯   ╰───╯            │
-│          0       1       2       3       4       5               │
-│                                                                  │
-│    ОСОБЕННОСТЬ: бусы НЕЛЬЗЯ переделать!                          │
-│                                                                  │
-│    Хочешь "KOTLIN" → "PYTHON"?                                   │
-│    ❌ Нельзя просто поменять буквы на существующих бусах        │
-│    ✅ Нужно собрать НОВЫЕ бусы с новыми буквами                 │
-│                                                                  │
-│    Старые бусы остаются, пока их не выбросят (garbage collector)│
-│                                                                  │
-│    ЭТО НАЗЫВАЕТСЯ: IMMUTABILITY (неизменяемость)                 │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Аналогия 4: Инвентарь в видеоигре
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                    ИНВЕНТАРЬ В ИГРЕ                              │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    ┌──────┬──────┬──────┬──────┬──────┬──────┬──────┬──────┐    │
-│    │ ⚔️  │ 🛡️  │ 🧪  │ 🧪  │ 🍎  │ 🗝️  │      │      │    │
-│    │меч  │щит   │зелье │зелье │яблоко│ключ  │пусто │пусто │    │
-│    └──────┴──────┴──────┴──────┴──────┴──────┴──────┴──────┘    │
-│    слот: 0      1      2      3      4      5      6      7     │
-│                                                                  │
-│    Нажал горячую клавишу "3"?                                    │
-│    → Игра СРАЗУ берёт предмет из слота 3                         │
-│    → Не перебирает все слоты                                     │
-│    → Мгновенный доступ!                                          │
-│                                                                  │
-│    Но если хочешь НАЙТИ ключ (не зная слота)?                    │
-│    → Нужно проверить слот 0... нет                               │
-│    → Проверить слот 1... нет                                     │
-│    → ...                                                         │
-│    → Проверить слот 5... НАШЁЛ!                                  │
-│    → Это уже O(n) — линейный поиск                               │
-└──────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 2: Почему массивы и строки бывают сложными?
-
-### Исследования: Типичные ошибки студентов
-
-Согласно [исследованию CS1 misconceptions](https://www.researchgate.net/publication/377195037_Incoming_CS1_Students'_Misconceptions_on_Arrays):
-
-> "Students exhibit various misconceptions in syntactic knowledge, conceptual knowledge, and strategic knowledge related to arrays. These difficulties are related to unfamiliarity of syntax, natural language interference, math knowledge, and inaccurate mental models."
-
-**Статистика по исследованиям (2024):**
-- 33% студентов проваливают курсы программирования в среднем по миру ([Bennedsen & Caspersen](https://therenegadecoder.com/teach/how-to-teach-arrays-in-computer-science/))
-- ~650,000 студентов проваливают курсы программирования ежегодно
-- Массивы — одна из САМЫХ проблемных тем для новичков
-
-### Ошибка 1: Путаница между ИНДЕКСОМ и ЗНАЧЕНИЕМ
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│            ИНДЕКС vs ЗНАЧЕНИЕ — ГЛАВНАЯ ПУТАНИЦА                 │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    arr = [10, 20, 30, 40, 50]                                    │
-│                                                                  │
-│    Индекс:    0    1    2    3    4    ← ПОЗИЦИЯ (где лежит)    │
-│               │    │    │    │    │                              │
-│    Значение: 10   20   30   40   50    ← СОДЕРЖИМОЕ (что лежит)  │
-│                                                                  │
-│    ❌ ТИПИЧНАЯ ОШИБКА студента:                                  │
-│    "Найди элемент 30" → студент пишет arr[30]                    │
-│    Но arr[30] — это элемент по ИНДЕКСУ 30, которого нет!         │
-│                                                                  │
-│    ✅ ПРАВИЛЬНО:                                                 │
-│    arr[2] = 30  ← элемент со значением 30 лежит по индексу 2     │
-│                                                                  │
-│    АНАЛОГИЯ: Квартира №3 и 3 человека в квартире — РАЗНЫЕ вещи!  │
-│    - Номер квартиры = ИНДЕКС                                     │
-│    - Сколько людей живёт = ЗНАЧЕНИЕ                              │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Ошибка 2: Off-by-One (Ошибка на единицу)
-
-Согласно [исследованию "A Miss is as Good as a Mile"](https://www.researchgate.net/publication/338785924_A_Miss_is_as_Good_as_a_Mile_Off-By-One_Errors_and_Arrays_in_an_Introductory_Programming_Course):
-
-> "Off-by-one errors -- logic errors where loops perform one too few or one too many iterations -- are both common and persist across multiple types of exercises."
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                   OFF-BY-ONE: ПОЧЕМУ ПРОИСХОДИТ?                 │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    В ЖИЗНИ мы считаем с 1:                                       │
-│    "Первый элемент, второй элемент, третий..."                   │
-│                                                                  │
-│    В ПРОГРАММИРОВАНИИ — с 0:                                     │
-│    arr[0], arr[1], arr[2]...                                     │
-│                                                                  │
-│    Массив из 5 элементов:                                        │
-│    arr = [A, B, C, D, E]                                         │
-│           0  1  2  3  4   ← последний индекс = 4, НЕ 5!          │
-│                                                                  │
-│    ❌ ТИПИЧНЫЕ ОШИБКИ:                                           │
-│                                                                  │
-│    1. Выход за границы:                                          │
-│       for i in range(5):     # i = 0,1,2,3,4 ← правильно        │
-│       for i in range(1, 6):  # i = 1,2,3,4,5 ← arr[5] не сущ!   │
-│                                                                  │
-│    2. Пропуск первого элемента:                                  │
-│       for i in range(1, 5):  # i = 1,2,3,4 ← пропустили arr[0]! │
-│                                                                  │
-│    3. Неправильные границы:                                      │
-│       while i <= len(arr):   # при i=5 → arr[5] ошибка!         │
-│       while i < len(arr):    # при i=4 → arr[4] ← правильно     │
-│                                                                  │
-│    ПРАВИЛО: < len(arr), НЕ <= len(arr)                           │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-**Почему индексация с нуля?**
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              ПОЧЕМУ ПРОГРАММИСТЫ СЧИТАЮТ С НУЛЯ?                 │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Это связано с тем, КАК компьютер хранит массив в памяти:      │
-│                                                                  │
-│    base_address = 0x1000  (начальный адрес массива)              │
-│                                                                  │
-│    element[i] = base_address + i × element_size                  │
-│                                                                  │
-│    element[0] = 0x1000 + 0 × 4 = 0x1000  ← первый элемент        │
-│    element[1] = 0x1000 + 1 × 4 = 0x1004                          │
-│    element[2] = 0x1000 + 2 × 4 = 0x1008                          │
-│                                                                  │
-│    Если бы индексация была с 1:                                  │
-│    element[i] = base_address + (i - 1) × element_size            │
-│                               ^^^^^^^^                           │
-│                               лишняя операция!                   │
-│                                                                  │
-│    Индексация с 0 = меньше вычислений = быстрее                  │
-│    (это решение Дейкстры, 1982 год)                              │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Ошибка 3: Непонимание неизменяемости строк
-
-Согласно [MIT Reading on Immutability](https://web.mit.edu/6.005/www/fa16/classes/09-immutability/):
-
-> "Make sure you understand the difference between an immutable object (like a String) and an immutable reference (like a final variable)."
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│            СТРОКИ НЕИЗМЕНЯЕМЫ — ЧТО ЭТО ЗНАЧИТ?                  │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    ❌ ТИПИЧНОЕ ЗАБЛУЖДЕНИЕ:                                      │
-│    "Я же могу написать s = s + 'x', значит строка изменяется!"   │
-│                                                                  │
-│    ✅ РЕАЛЬНОСТЬ:                                                │
-│    Ты НЕ изменяешь строку — ты создаёшь НОВУЮ строку             │
-│    и присваиваешь её той же переменной.                          │
-│                                                                  │
-│    ВИЗУАЛИЗАЦИЯ:                                                 │
-│                                                                  │
-│    s = "hello"                                                   │
-│         ┌─────────┐                                              │
-│    s ──►│ "hello" │  ← объект строки в памяти                    │
-│         └─────────┘                                              │
-│                                                                  │
-│    s = s + " world"                                              │
-│         ┌─────────┐                                              │
-│         │ "hello" │  ← старый объект (будет удалён GC)           │
-│         └─────────┘                                              │
-│         ┌───────────────┐                                        │
-│    s ──►│ "hello world" │  ← НОВЫЙ объект!                       │
-│         └───────────────┘                                        │
-│                                                                  │
-│    Переменная s — это СТРЕЛКА (ссылка).                          │
-│    Стрелку можно перенаправить.                                  │
-│    Но сам объект "hello" изменить НЕЛЬЗЯ.                        │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Ошибка 4: Конкатенация в цикле = O(n²)
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              СКРЫТАЯ ПРОБЛЕМА ПРОИЗВОДИТЕЛЬНОСТИ                 │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    ❌ ПЛОХО (но выглядит нормально):                             │
-│                                                                  │
-│    result = ""                                                   │
-│    for char in "abcde":                                          │
-│        result = result + char                                    │
-│                                                                  │
-│    Что РЕАЛЬНО происходит:                                       │
-│                                                                  │
-│    Итерация 1: "" + "a" → создать "a" (копировать 1 символ)      │
-│    Итерация 2: "a" + "b" → создать "ab" (копировать 2 символа)   │
-│    Итерация 3: "ab" + "c" → создать "abc" (копировать 3 символа) │
-│    Итерация 4: "abc" + "d" → создать "abcd" (4 символа)          │
-│    Итерация 5: "abcd" + "e" → создать "abcde" (5 символов)       │
-│                                                                  │
-│    Всего копирований: 1 + 2 + 3 + 4 + 5 = 15                     │
-│    Для n символов: 1 + 2 + ... + n = n(n+1)/2 = O(n²)            │
-│                                                                  │
-│    ✅ РЕШЕНИЕ: StringBuilder / join                              │
-│                                                                  │
-│    StringBuilder хранит массив символов,                         │
-│    который растёт по мере необходимости.                         │
-│    Добавление — O(1) амортизированно.                            │
-│    Итого: O(n) вместо O(n²)!                                     │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Ошибка 5: Непонимание разницы между Array и List
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                  ARRAY vs LIST — В ЧЁМ РАЗНИЦА?                  │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    ARRAY (массив):                                               │
-│    ┌───┬───┬───┬───┬───┐                                        │
-│    │ 1 │ 2 │ 3 │ 4 │ 5 │  ← непрерывная память                  │
-│    └───┴───┴───┴───┴───┘                                        │
-│    • Фиксированный размер (или resize)                           │
-│    • Элементы подряд в памяти                                    │
-│    • O(1) доступ по индексу                                      │
-│    • O(n) вставка в середину                                     │
-│                                                                  │
-│    LINKED LIST (связный список):                                 │
-│    ┌───┐    ┌───┐    ┌───┐    ┌───┐    ┌───┐                   │
-│    │ 1 │───►│ 2 │───►│ 3 │───►│ 4 │───►│ 5 │                   │
-│    └───┘    └───┘    └───┘    └───┘    └───┘                   │
-│      ↑                                                           │
-│    head     элементы разбросаны по памяти                        │
-│    • Динамический размер                                         │
-│    • Элементы где угодно в памяти                                │
-│    • O(n) доступ по индексу (нужно пройти цепочку)               │
-│    • O(1) вставка (если есть ссылка на узел)                     │
-│                                                                  │
-│    ❌ ТИПИЧНАЯ ПУТАНИЦА:                                         │
-│    Python list — это НЕ linked list!                             │
-│    Python list = dynamic array (как ArrayList в Java)            │
-└──────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 3: Ментальные модели для массивов и строк
-
-### Модель 1: "Шкаф с пронумерованными полками"
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              МОДЕЛЬ: ШКАФ С ПОЛКАМИ                              │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Массив = шкаф, где:                                           │
-│    • Каждая полка имеет НОМЕР (индекс)                           │
-│    • На каждой полке лежит ОДНА вещь (значение)                  │
-│    • Все полки ОДИНАКОВОГО размера (один тип данных)             │
-│    • Полки идут ПОДРЯД (непрерывная память)                      │
-│                                                                  │
-│         ┌─────────────────────────────────────────┐              │
-│    [0]  │  📚 книга "Война и мир"                 │              │
-│         ├─────────────────────────────────────────┤              │
-│    [1]  │  📚 книга "1984"                        │              │
-│         ├─────────────────────────────────────────┤              │
-│    [2]  │  📚 книга "Мастер и Маргарита"          │              │
-│         ├─────────────────────────────────────────┤              │
-│    [3]  │  📚 (пусто — зарезервировано)           │              │
-│         └─────────────────────────────────────────┘              │
-│                                                                  │
-│    ОПЕРАЦИИ:                                                     │
-│    • Взять книгу с полки 2 → O(1), сразу идём к полке            │
-│    • Найти "1984" не зная полки → O(n), смотрим все полки        │
-│    • Вставить книгу между 0 и 1 → O(n), сдвигаем все вниз        │
-│                                                                  │
-│    КОГДА ИСПОЛЬЗОВАТЬ ЭТУ МОДЕЛЬ:                                │
-│    Когда думаешь о доступе по индексу и понимании сложности      │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 2: "Адреса в памяти" (для понимания O(1))
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              МОДЕЛЬ: ПАМЯТЬ КАК УЛИЦА С ДОМАМИ                   │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Представь улицу, где дома идут подряд с равными интервалами:  │
-│                                                                  │
-│    Адрес 100   104   108   112   116   120                       │
-│         ┌───┐ ┌───┐ ┌───┐ ┌───┐ ┌───┐ ┌───┐                     │
-│         │ A │ │ B │ │ C │ │ D │ │ E │ │ F │                     │
-│         └───┘ └───┘ └───┘ └───┘ └───┘ └───┘                     │
-│          [0]   [1]   [2]   [3]   [4]   [5]                       │
-│                                                                  │
-│    Каждый дом занимает 4 метра (4 байта для int).                │
-│    Первый дом на адресе 100 (base address).                      │
-│                                                                  │
-│    Где дом [3]?                                                  │
-│    адрес = 100 + 3 × 4 = 112                                     │
-│                                                                  │
-│    ВАЖНО: Не нужно идти мимо домов 0, 1, 2!                      │
-│    Можно ВЫЧИСЛИТЬ адрес и телепортироваться туда.               │
-│    Это математическая операция — мгновенно!                      │
-│                                                                  │
-│    КОГДА ИСПОЛЬЗОВАТЬ ЭТУ МОДЕЛЬ:                                │
-│    Когда нужно понять ПОЧЕМУ доступ O(1)                         │
-│    и почему элементы должны быть одного размера                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 3: "Поезд с вагонами" (для понимания операций)
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              МОДЕЛЬ: ПОЕЗД С ВАГОНАМИ                            │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Массив = поезд, где вагоны сцеплены:                          │
-│                                                                  │
-│    ┌─────┬─────┬─────┬─────┬─────┐                              │
-│    │ 🚃 ─┼─ 🚃 ─┼─ 🚃 ─┼─ 🚃 ─┼─ 🚃 │                            │
-│    │  A  │  B  │  C  │  D  │  E  │                              │
-│    └─────┴─────┴─────┴─────┴─────┘                              │
-│                                                                  │
-│    ДОСТУП: Можно залезть в любой вагон по номеру                │
-│            (вертолётом сверху) — O(1)                            │
-│                                                                  │
-│    ВСТАВКА В СЕРЕДИНУ:                                           │
-│    Хочешь добавить вагон между B и C?                            │
-│                                                                  │
-│    1. Расцепить C, D, E                                          │
-│    2. Оттянуть их назад                                          │
-│    3. Вставить новый вагон                                       │
-│    4. Сцепить обратно                                            │
-│                                                                  │
-│    ┌─────┬─────┬─────┬─────┬─────┬─────┐                        │
-│    │ 🚃 ─┼─ 🚃 ─┼─ 🚃 ─┼─ 🚃 ─┼─ 🚃 ─┼─ 🚃 │                      │
-│    │  A  │  B  │ NEW │  C  │  D  │  E  │                        │
-│    └─────┴─────┴─────┴─────┴─────┴─────┘                        │
-│                                                                  │
-│    Сдвинули 3 вагона — это O(n)!                                 │
-│                                                                  │
-│    КОГДА ИСПОЛЬЗОВАТЬ ЭТУ МОДЕЛЬ:                                │
-│    Когда думаешь о вставке/удалении и почему это дорого          │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 4: "Два указателя как два пальца"
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│          МОДЕЛЬ: ДВА ПАЛЬЦА НА ЛИНЕЙКЕ                           │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Представь: ты держишь линейку двумя пальцами                  │
-│                                                                  │
-│         L                               R                        │
-│         ↓                               ↓                        │
-│    ┌────┬────┬────┬────┬────┬────┬────┬────┐                    │
-│    │ 1  │ 2  │ 3  │ 4  │ 5  │ 6  │ 7  │ 8  │                    │
-│    └────┴────┴────┴────┴────┴────┴────┴────┘                    │
-│    👆                                    👆                       │
-│    левый палец                   правый палец                    │
-│                                                                  │
-│    ВАРИАНТЫ ДВИЖЕНИЯ:                                            │
-│                                                                  │
-│    1. СЖИМАЮЩИЕСЯ (opposite direction):                          │
-│       Пальцы идут навстречу друг другу                           │
-│       Пример: проверка палиндрома, two sum в sorted array        │
-│                                                                  │
-│    2. ПАРАЛЛЕЛЬНЫЕ (same direction):                             │
-│       Оба пальца идут в одну сторону                             │
-│       Один быстрый, один медленный                               │
-│       Пример: удаление дубликатов, sliding window                │
-│                                                                  │
-│    КОГДА ИСПОЛЬЗОВАТЬ ЭТУ МОДЕЛЬ:                                │
-│    При решении задач с two pointers                              │
-│    Физически представь руки на массиве!                          │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 5: "Окно в поезде" (Sliding Window)
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              МОДЕЛЬ: ОКНО В ПОЕЗДЕ                               │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Представь: ты едешь в поезде и смотришь в окно                │
-│    Окно показывает только часть пейзажа                          │
-│                                                                  │
-│    Пейзаж (массив): 🏠 🌲 🏢 🌲 🏠 🌲 🌲 🏢 🏠                      │
-│                                                                  │
-│    Окно (ширина 3):                                              │
-│         ┌─────────────┐                                          │
-│    🏠 🌲 │ 🏢 🌲 🏠 │ 🌲 🌲 🏢 🏠                                  │
-│         └─────────────┘                                          │
-│         видишь: 🏢 🌲 🏠                                          │
-│                                                                  │
-│    Поезд едет (окно сдвигается):                                 │
-│              ┌─────────────┐                                     │
-│    🏠 🌲 🏢 │ 🌲 🏠 🌲 │ 🌲 🏢 🏠                                  │
-│              └─────────────┘                                     │
-│              видишь: 🌲 🏠 🌲                                     │
-│                                                                  │
-│    ЧТО ПРОИСХОДИТ ПРИ СДВИГЕ:                                    │
-│    - ВЫХОДИТ из окна: 🏢 (левый край)                            │
-│    - ВХОДИТ в окно: 🌲 (правый край)                             │
-│    - Не нужно пересматривать всё окно!                           │
-│                                                                  │
-│    Это O(1) на каждый сдвиг, O(n) на весь массив                 │
-│                                                                  │
-│    КОГДА ИСПОЛЬЗОВАТЬ ЭТУ МОДЕЛЬ:                                │
-│    Задачи типа "найди максимум/сумму подмассива размера k"       │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Сравнение моделей: когда какую использовать
-
-| Модель | Когда использовать | Что объясняет |
-|--------|-------------------|---------------|
-| **Шкаф с полками** | Базовое понимание | Индекс vs значение, хранение |
-| **Адреса в памяти** | Глубокое понимание O(1) | Почему доступ мгновенный |
-| **Поезд с вагонами** | Анализ операций | Почему вставка O(n) |
-| **Два пальца** | Two pointers задачи | Визуализация указателей |
-| **Окно в поезде** | Sliding window задачи | Инкрементальные вычисления |
-
----
-
-## Prerequisites (Что нужно знать перед изучением)
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| Big O notation | Понять сложность операций | [[big-o-complexity]] |
-| Базовый синтаксис (циклы, условия) | Читать примеры кода | Любой курс по языку |
-| **CS: Адресация памяти** | Понять почему доступ O(1) | Основы компьютерной архитектуры |
-
----
-
-## УРОВЕНЬ 1: Объяснение для бабушки (без кода)
-
-### Что такое массив простыми словами
-
-**Массив — это шкаф с пронумерованными ящиками.**
-
-```
-Представь шкаф с 10 одинаковыми ящиками:
-
-┌─────┬─────┬─────┬─────┬─────┬─────┬─────┬─────┬─────┬─────┐
-│  0  │  1  │  2  │  3  │  4  │  5  │  6  │  7  │  8  │  9  │  ← номера ящиков
-├─────┼─────┼─────┼─────┼─────┼─────┼─────┼─────┼─────┼─────┤
-│носки│майки│джинс│шарф │ ... │     │     │     │     │     │  ← содержимое
-└─────┴─────┴─────┴─────┴─────┴─────┴─────┴─────┴─────┴─────┘
-
-Хочешь достать шарф?
-→ Знаешь, что шарф в ящике #3
-→ Идёшь сразу к ящику #3
-→ Достаёшь шарф
-
-Время НЕ зависит от количества ящиков.
-100 ящиков или 1000 — ты идёшь сразу к нужному.
-Это O(1) — константное время!
-```
-
-### Почему поиск O(n)?
-
-```
-А теперь представь: ты ЗАБЫЛ, в каком ящике шарф.
-
-┌─────┬─────┬─────┬─────┬─────┬─────┬─────┬─────┬─────┬─────┐
-│носки│майки│джинс│  ?  │  ?  │  ?  │  ?  │  ?  │  ?  │  ?  │
-└─────┴─────┴─────┴─────┴─────┴─────┴─────┴─────┴─────┴─────┘
-  ↑
-  Открываешь ящик 0... не шарф
-       ↑
-       Открываешь ящик 1... не шарф
-            ↑
-            Открываешь ящик 2... не шарф
-                 ↑
-                 Открываешь ящик 3... НАШЁЛ!
-
-В худшем случае: шарф в последнем ящике
-→ Откроешь ВСЕ ящики
-→ n ящиков = n проверок
-→ Это O(n) — линейное время!
-```
-
-### Почему вставка медленная?
-
-```
-Хочешь добавить новый ящик посередине?
-Все ящики справа нужно СДВИНУТЬ!
-
-ДО:
-┌─────┬─────┬─────┬─────┬─────┐
-│  A  │  B  │  C  │  D  │  E  │
-└─────┴─────┴─────┴─────┴─────┘
-            ↑
-      хочу вставить X сюда
-
-ПРОЦЕСС:
-1. Сдвинуть E → (новая позиция)
-2. Сдвинуть D → (место E)
-3. Сдвинуть C → (место D)
-4. Теперь есть место для X!
-
-ПОСЛЕ:
-┌─────┬─────┬─────┬─────┬─────┬─────┐
-│  A  │  B  │  X  │  C  │  D  │  E  │
-└─────┴─────┴─────┴─────┴─────┴─────┘
-
-Сдвинули 3 элемента.
-В худшем случае (вставка в начало): n сдвигов.
-Это O(n)!
-```
-
-### Что такое строка простыми словами
-
-**Строка — это бусы из букв.**
-
-```
-Слово "ПРИВЕТ" — это бусы с 6 бусинами:
-
-  ┌───┬───┬───┬───┬───┬───┐
-  │ П │ Р │ И │ В │ Е │ Т │
-  └───┴───┴───┴───┴───┴───┘
-    0   1   2   3   4   5
-
-Каждая буква — отдельная бусина.
-Бусины нанизаны по порядку.
-
-ОСОБЕННОСТЬ: бусы нельзя переделать!
-Хочешь изменить букву? Нужно делать НОВЫЕ бусы.
-
-Это называется "immutability" — неизменяемость.
-```
-
-### Почему строки неизменяемы?
-
-```
-Представь: строка "КОТ"
-Хочешь изменить на "КИТ"?
-
-❌ НЕ МОЖЕШЬ просто поменять букву:
-  "КОТ" — эти бусы уже готовы, склеены
-
-✅ МОЖЕШЬ создать новые бусы:
-  "КОТ" → создать "КИТ" (новые бусы)
-
-Старые "КОТ" остаются в памяти,
-пока сборщик мусора их не уберёт.
-
-ПРОБЛЕМА: если делаешь много изменений,
-создаёшь много "мусорных" бус!
-```
-
-### Аналогия: Поезд vs Вагоны
-
-```
-МАССИВ = ПОЕЗД
-┌───┬───┬───┬───┬───┐
-│ 1 │ 2 │ 3 │ 4 │ 5 │  ← вагоны идут подряд
-└───┴───┴───┴───┴───┘
-
-✓ Быстро найти вагон по номеру (O(1))
-✗ Сложно вставить вагон посередине (O(n))
-✗ Размер фиксирован
-
-
-ДИНАМИЧЕСКИЙ МАССИВ = ПОЕЗД С ЗАПАСНЫМИ ВАГОНАМИ
-┌───┬───┬───┬───┬───┬───┬───┬───┐
-│ 1 │ 2 │ 3 │ 4 │ 5 │   │   │   │  ← есть пустые места
-└───┴───┴───┴───┴───┴───┴───┴───┘
-
-✓ Можно добавлять в конец быстро (O(1))
-✓ Когда места нет — удваиваем состав
-✗ Иногда нужно "пересаживать" всех (resize)
-```
-
----
-
-## Терминология
-
-| Термин | Определение |
-|--------|-------------|
-| **Array** | Коллекция элементов одного типа в contiguous memory |
-| **String** | Последовательность символов (обычно immutable) |
-| **Index** | Позиция элемента в массиве (начиная с 0) |
-| **Contiguous** | Элементы расположены подряд в памяти |
-| **Dynamic Array** | Массив с автоматическим увеличением размера |
-| **Subarray** | Непрерывная часть массива |
-| **Substring** | Непрерывная часть строки |
-| **In-place** | Модификация без дополнительной памяти O(1) |
-| **Immutable** | Объект нельзя изменить после создания |
-
----
-
-## Array: как работает под капотом
-
-### Memory Layout
-
-```
-ARRAY В ПАМЯТИ:
-
-arr = [10, 20, 30, 40, 50]
-
-Address:    0x1000  0x1004  0x1008  0x100C  0x1010
-            ┌───────┬───────┬───────┬───────┬───────┐
-Value:      │  10   │  20   │  30   │  40   │  50   │
-            └───────┴───────┴───────┴───────┴───────┘
-Index:         0       1       2       3       4
-
-Доступ к arr[3]:
-  address = base_address + index × element_size
-  address = 0x1000 + 3 × 4 = 0x100C
-  → O(1) доступ!
-```
-
-### Static vs Dynamic Arrays
-
-```
-STATIC ARRAY (fixed size):
-┌───┬───┬───┬───┬───┐
-│ 1 │ 2 │ 3 │ 4 │ 5 │  size = 5, нельзя добавить
-└───┴───┴───┴───┴───┘
-
-DYNAMIC ARRAY (grows automatically):
-
-Шаг 1: size=4, capacity=4
-┌───┬───┬───┬───┐
-│ 1 │ 2 │ 3 │ 4 │
-└───┴───┴───┴───┘
-
-Шаг 2: add(5) → capacity exceeded → DOUBLE capacity
-┌───┬───┬───┬───┬───┬───┬───┬───┐
-│ 1 │ 2 │ 3 │ 4 │ 5 │   │   │   │  capacity = 8
-└───┴───┴───┴───┴───┴───┴───┴───┘
-
-Amortized O(1) для добавления!
-```
-
-### Time Complexity
-
-| Operation | Static | Dynamic | Notes |
-|-----------|--------|---------|-------|
-| Access `arr[i]` | O(1) | O(1) | Direct memory access |
-| Search | O(n) | O(n) | Linear scan |
-| Search (sorted) | O(log n) | O(log n) | Binary search |
-| Insert at end | N/A | O(1)* | Amortized |
-| Insert at middle | O(n) | O(n) | Shift elements |
-| Delete at end | N/A | O(1) | No shift |
-| Delete at middle | O(n) | O(n) | Shift elements |
-
----
-
-## String: особенности работы
-
-### Immutability
-
-```
-IMMUTABLE STRING:
-
-s = "hello"
-s = s + " world"  // Создаётся НОВАЯ строка!
-
-Memory:
-  "hello"        → остаётся в памяти (garbage collected)
-  "hello world"  → новый объект
-
-ПРОБЛЕМА: Конкатенация в цикле = O(n²)
-
-for i in range(n):
-    s = s + char  # Каждая итерация создаёт новую строку!
-
-Итого: 1 + 2 + 3 + ... + n = O(n²)
-```
-
-### StringBuilder решение
-
-**Kotlin:**
+Assignment can create another reference to the same mutable object. A shallow copy creates new outer storage while retaining references to nested mutable objects. A deep-enough copy for one contract may require copying rows or elements too; “deep copy” has no useful meaning until the shared objects and required independence are specified.
 
 ```kotlin
-// ПЛОХО: O(n²)
-var result = ""
-for (char in chars) {
-    result += char
-}
+fun main() {
+    val original = intArrayOf(10, 20)
+    val alias = original
+    alias[0] = 99
+    check(original[0] == 99)
 
-// ХОРОШО: O(n)
-val sb = StringBuilder()
-for (char in chars) {
-    sb.append(char)
-}
-val result = sb.toString()
+    val separate = original.copyOf()
+    separate[0] = 7
+    check(original[0] == 99 && separate[0] == 7)
 
-// ЛУЧШЕ: Kotlin idiom
-val result = chars.joinToString("")
+    val rows = arrayOf(intArrayOf(1, 2))
+    val outerCopy = rows.copyOf()
+    outerCopy[0][0] = 8
+    check(rows[0][0] == 8)
+}
 ```
 
-**Java:**
+The `val` bindings in that example cannot be reassigned, but their arrays remain mutable. [Kotlin's collection interfaces](https://kotlinlang.org/docs/collections-overview.html) also distinguish read-only access from mutation operations. A `List` view of a mutable owner can observe later owner changes. Read-only access is not a guarantee that the referenced object is an immutable snapshot.
 
-```java
-// ПЛОХО: O(n²)
-String result = "";
-for (char c : chars) {
-    result += c;
-}
-
-// ХОРОШО: O(n)
-StringBuilder sb = new StringBuilder();
-for (char c : chars) {
-    sb.append(c);
-}
-String result = sb.toString();
+```mermaid
+flowchart LR
+  A["rows"] --> OuterA["Original outer array"]
+  B["outerCopy"] --> OuterB["Copied outer array"]
+  OuterA --> Shared["Same mutable row: initially 1, 2"]
+  OuterB --> Shared
+  Shared --> Change["Changing row element 0 to 8 is visible through both"]
 ```
 
-**Python:**
+Python has the same nested-aliasing trap when repetition copies references. Its [programming FAQ](https://docs.python.org/3/faq/programming.html#how-do-i-create-a-multidimensional-list) explains why independently created rows are needed:
 
 ```python
-# ПЛОХО: O(n²)
-result = ""
-for char in chars:
-    result += char
+bad = [[0] * 2] * 3
+bad[0][0] = 9
+assert [row[0] for row in bad] == [9, 9, 9]
 
-# ХОРОШО: O(n)
-result = "".join(chars)
-
-# ИЛИ: list accumulator
-parts = []
-for char in chars:
-    parts.append(char)
-result = "".join(parts)
+good = [[0] * 2 for _ in range(3)]
+good[0][0] = 9
+assert [row[0] for row in good] == [9, 0, 0]
 ```
 
-### String Pool (Java/Kotlin)
+Because a copy creates independent storage, that independence has a cost. Copying `n` slots takes linear work in that slot model, and copying nested payloads can take more. Returning a live view avoids some copying, but it changes ownership and lifetime expectations because later mutations may be visible through both references. [[memory-safety-ownership]] and [[memory-layout-marshalling]] extend this distinction to foreign interfaces, buffers and resource lifetimes.
 
-```
-STRING POOL:
+## A string's logical units are not its physical backing layout
 
-String s1 = "hello";  // создаётся в pool
-String s2 = "hello";  // берётся из pool
+Java, Kotlin and Python strings are immutable at their public string interface. Rebinding a variable after concatenation creates or selects a new value; it does not mutate the original string through every alias. [MIT's treatment of mutability](https://web.mit.edu/6.005/www/fa16/classes/09-immutability/) explains the distinction between references and objects. Immutability can simplify sharing, but a mutable object that contains a string or an unsynchronized owner of a variable does not thereby become thread-safe.
 
-s1 == s2  // true (same object)
+Do not infer a universal character-array backing store from that logical behavior. [Java `String`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/String.html) exposes UTF-16 indices; [Kotlin `Char`](https://kotlinlang.org/docs/characters.html) represents one UTF-16 code unit. Python [text sequences](https://docs.python.org/3/library/stdtypes.html#sequence-types-list-tuple-range) expose code points. Neither an API's unit nor its immutability alone specifies physical allocation, compression or garbage-collection timing.
 
-String s3 = new String("hello");  // новый объект в heap
-s1 == s3  // false (different objects)
-s1.equals(s3)  // true (same content)
-```
+For `😀a😀`, the JVM string length is five UTF-16 units, while Python's length is three code points. Reversing units can break surrogate pairs. Reversing code points preserves those pairs as characters in the decoded sequence, but can still split a user-perceived character composed of multiple code points. [Unicode grapheme segmentation](https://www.unicode.org/reports/tr29/) supplies a further layer when an editor or product contract needs visible-character boundaries.
 
----
+Case, punctuation, whitespace and normalization are also policy decisions. A case-sensitive exact palindrome treats `Aa` differently from `aa`. Precomposed `é` and `e` followed by a combining acute accent are different code-point sequences; [Unicode normalization](https://www.unicode.org/reports/tr15/) defines transformations that can make canonically equivalent sequences comparable. A function should declare whether it transforms input and whether returned offsets refer to the original or transformed text, because normalization or tokenization can change the sequence that an offset names.
 
-## Two Pointers Technique
+### Equality and interning need language-specific operators
 
-### Pattern 1: Opposite Direction
+In Java, `==` on string references tests identity, whereas `.equals` tests string contents. The [Java specification on literals](https://docs.oracle.com/javase/specs/jls/se17/html/jls-3.html#jls-3.10.5) defines interning for literals and string-valued constant expressions. `new String("hello")` is a distinct object with equal contents; invoking `intern()` returns its canonical pooled representative. Runtime-built equal strings are not a reason to use identity for content comparison.
 
-```
-СХОДЯЩИЕСЯ УКАЗАТЕЛИ:
+[Kotlin equality](https://kotlinlang.org/docs/equality.html) uses `==` for structural equality through `equals`, and `===` for reference identity. Arrays are a special practical case: use `contentEquals` or the appropriate deep-content operation instead of expecting `==` to compare their elements. Python likewise uses `==` for value equality and `is` for identity; incidental string interning must not become an application-level equality rule.
 
-Задача: Проверить palindrome
+Interning does not make a string a compile-time constant, nor does immutability guarantee that a discarded value is reclaimed immediately. An interned literal or another alias may keep a value reachable. Separate the language's equality contract from an observed allocation or pool optimization.
 
-  l                   r
-  ↓                   ↓
-  r   a   c   e   c   a   r
-  ↓                   ↓
-  ✓ match             ✓
+### Construct output without repeatedly rebuilding every prefix
 
-      l           r
-      ↓           ↓
-  r   a   c   e   c   a   r
-      ↓           ↓
-      ✓ match     ✓
+If each append constructs and copies a complete immutable result, the work to build lengths one through `n` is `1+2+…+n` copied units. A growable builder or collection of pieces followed by one join avoids that repeated-prefix model. Compilers can optimize particular expressions, so this is a reasoned construction strategy rather than a benchmark claim about every `+=` expression.
 
-          l   r
-          ↓   ↓
-  r   a   c   e   c   a   r
-          ↓   ↓
-          ✓ match
+The [Kotlin builder fixture](../examples/ComplexityLab.kt) and [Java counterpart](../examples/ArrayStringJava.java) provide complete examples. Python uses `"".join(parts)` after collecting string pieces. Include the total output length in the cost: joining ten very large pieces is not constant work merely because the piece count is ten. A builder also does not remove the storage needed for the finished output.
 
-              l
-              r
-          → PALINDROME!
-```
+## Two boundaries become an algorithm only with an invariant
 
-**Kotlin:**
+The phrase “two pointers” often means two integer indices rather than raw memory pointers. Moving them in opposite directions can compare mirrored positions; moving a read and write position forwards can compact an array; maintaining an interval can support a sliding window. Their correctness comes from what each movement safely discards or preserves, not from the number of variables.
+
+### Compare mirrored symbols for a palindrome
+
+Maintain `left` and `right` at the two unverified ends. If their symbols differ, the sequence is not an exact palindrome. Otherwise both positions are verified and the boundaries move inward. When the boundaries meet or cross, every mirrored pair has matched. Empty and single-symbol sequences satisfy this exact definition without a special read from the first element.
+
+The [Kotlin implementation](../examples/ArrayStrings.kt) supplies both `isPalindromeUnits` and `isPalindromeCodePoints`. The unit version returns false for `😀a😀` because its mirrored surrogate units differ, while the code-point version returns true. The code-point adapter materializes an integer array, so it uses linear extra storage. The [Python counterpart](../examples/array_strings.py) operates directly on code points, and the [Java example](../examples/ArrayStringJava.java) intentionally names its unit semantics.
+
+With constant-time unit indexing, the inward scan takes linear worst-case work and constant extra indices. A normalized or grapheme-based variant must include preprocessing and mapping costs. “Ignore everything except letters and numbers” is another specification, not a silent improvement to the exact algorithm.
+
+### Compact a sorted array into a valid prefix
+
+For `[1,1,2,2,3,4,4]`, require a sorted input and retain one representative of each run. Compaction returns a logical length four with valid prefix `[1,2,3,4]`; the original backing array still has seven slots. Its remaining suffix is unspecified. A caller must use the returned length rather than treating the entire physical array as the answer.
+
+Maintain the invariant that positions `[0,write)` hold the distinct values of the already-read prefix in order. When the next value differs from the last written value, copy it to position `write` and advance `write`; otherwise skip it. Because `write` never exceeds the read position, the algorithm never overwrites an unread element. This is assignment, not swapping the duplicate somewhere useful.
+
+The implementation validates sortedness before mutation. That adds a linear read pass without changing the overall linear bound, and it gives invalid inputs a clear failure policy. On `[1,2,1]`, merely removing adjacent duplicates would not produce one representative per value. The sort precondition is what connects local run detection to global uniqueness.
 
 ```kotlin
-fun isPalindrome(s: String): Boolean {
-    var left = 0
-    var right = s.length - 1
+import arraysstrings.*
 
-    while (left < right) {
-        if (s[left] != s[right]) return false
-        left++
-        right--
-    }
-    return true
+fun main() {
+    val values = intArrayOf(1, 1, 2, 2, 3, 4, 4)
+    val length = compactSorted(values)
+    check(length == 4)
+    check(values.take(length) == listOf(1, 2, 3, 4))
+    check(values.size == 7)
+
+    val destination = intArrayOf(1, 3, 5, 0, 0, 0)
+    mergeInto(destination, 3, intArrayOf(2, 4, 6), 3)
+    check(destination.contentEquals(intArrayOf(1, 2, 3, 4, 5, 6)))
 }
 ```
 
-**Java:**
+### Merge sorted inputs without overwriting unread values
 
-```java
-public boolean isPalindrome(String s) {
-    int left = 0;
-    int right = s.length() - 1;
+A forward merge into fresh output selects the smaller current value, then advances that input's index. The output prefix is sorted and contains exactly the consumed values. It takes linear work in the two lengths and output storage proportional to their sum.
 
-    while (left < right) {
-        if (s.charAt(left) != s.charAt(right)) {
-            return false;
-        }
-        left++;
-        right--;
-    }
-    return true;
-}
-```
+When the first array already has spare destination slots, merge **backwards**, because a forward write could overwrite a value that has not yet been read. Let its first `m` elements and the source's first `n` elements be sorted. Compare their largest remaining values and write the larger at the last unfilled destination position. The filled suffix is final; writing there preserves the unread first-array prefix. Any unconsumed source values must be copied, while an unconsumed first-array prefix is already in place.
 
-**Python:**
+The checked `mergeInto` validates lengths, sorted prefixes and destination capacity before changing values. It rejects a source that is the same array as the destination, because the simple argument assumes distinct storage. Elements after the logical output interval are preserved. The bound includes validation and remains `O(m+n)` time with constant auxiliary indices. Stability for tagged records would need a declared equality rule; indistinguishable integer values alone cannot demonstrate it.
 
-```python
-def is_palindrome(s: str) -> bool:
-    left, right = 0, len(s) - 1
+## Sliding windows update a maintained interval
 
-    while left < right:
-        if s[left] != s[right]:
-            return False
-        left += 1
-        right -= 1
+A fixed-width sum can subtract the outgoing value and add the incoming value. For `[1,4,2,10,2,3,1,0,20]` and width four, the first sums are 17, 18 and 17; the maximum is 24 for `[3,1,0,20]`. Require the highlighted result to contain exactly four entries, not a vaguely highlighted longer region.
 
-    return True
-```
+`maxFixedSum` requires `1≤width≤size`. It initializes the best value from the first real window, so all-negative inputs work; zero is not a safe default maximum. It returns a `Long` and widens operands **before** subtracting them. An `Int` subtraction can overflow before a later conversion to `Long` has any opportunity to help.
 
-### Pattern 2: Same Direction (Slow/Fast)
+A variable-width minimum-sum window needs a stronger assumption. Require a positive target and nonnegative values. Extend right to add available sum; whenever the sum reaches the target, record the current length and shrink from the left to look for a shorter valid interval. For `[2,3,1,2,4,3]` and target seven, the shortest length is two from `[4,3]`. Return zero when no nonempty interval qualifies.
 
-```
-МЕДЛЕННЫЙ И БЫСТРЫЙ УКАЗАТЕЛИ:
+Nonnegativity makes the movement safe: removing values cannot increase the sum, so removing more cannot restore validity after an ending position's window drops below target. Increasing right is the useful next move. Negative values break that argument. For `[1,-1,5]` and target five, the ordinary nonnegative algorithm can stop shrinking at sum four after removing the first one, so it misses the single-element `[5]`. The implementation rejects negative inputs instead of pretending the template covers them.
 
-Задача: Remove duplicates from sorted array
+A window's maintained aggregate also matters. Subtracting an outgoing value updates a sum, but not a maximum whose unique largest value just left the window. [[sliding-window-pattern|Monotonic deques for window extrema]] develops a candidate structure for window extrema. A template that expands and shrinks boundaries is an organizational aid; it needs an invariant and appropriate aggregate operations for the actual problem.
 
-slow
-fast
- ↓
-[1, 1, 2, 2, 3, 4, 4]
+The sum of any possible JVM `IntArray` fits within `Long`: its length is at most `Int.MAX_VALUE`, each within the signed Int range. The examples therefore use Long for window and prefix totals under this specific input type, not as a promise that every collection of arbitrary Long values has a safe Long sum. Python counterparts use exact integer arithmetic and retain the same nonnegative-window contract.
 
-slow    fast
- ↓       ↓
-[1, 1, 2, 2, 3, 4, 4]
- ↑
- arr[fast] != arr[slow], swap
+## Reversal and rotation preserve elements while changing positions
 
-   slow    fast
-    ↓       ↓
-[1, 2, 2, 2, 3, 4, 4]
-         ↑
-    arr[fast] = 2 = arr[slow], skip
+Swapping two valid positions with a temporary variable is easy to trace and also works when both positions are equal. XOR tricks obscure the invariant and can destroy a value when the locations alias. The checked helper validates both positions before writing; reversal then swaps mirrored positions inside a half-open range until they meet.
 
-   slow       fast
-    ↓          ↓
-[1, 2, 2, 2, 3, 4, 4]
-            ↑
-    arr[fast] = 3 != arr[slow], swap
+For a right rotation by distance `k`, reduce the distance modulo the nonempty length using a nonnegative remainder. This chapter accepts any signed Int distance: negative distances mean rotation in the opposite direction. Empty input is a no-op, so it never evaluates a remainder with divisor zero. `Int.MIN_VALUE` also needs care; negating it in Int would overflow, so the implementation uses `Math.floorMod(k,n)` directly.
 
-      slow       fast
-       ↓          ↓
-[1, 2, 3, 2, 3, 4, 4]
-               ...
-
-Результат: [1, 2, 3, 4, _, _, _]
-           ↑──────────↑
-           unique elements
-```
-
-**Kotlin:**
+If the input is split as `A B`, where `B` has the final `shift` entries, the target is `B A`. Reversing everything produces `reverse(B) reverse(A)`; reversing each of those two regions then produces `B A`. This proves the three-reversal method while keeping constant auxiliary slots and linear work. No extra rotated output is required.
 
 ```kotlin
-fun removeDuplicates(nums: IntArray): Int {
-    if (nums.isEmpty()) return 0
+import arraysstrings.*
 
-    var slow = 0
+fun main() {
+    val values = IntArray(7) { it + 1 }
+    rotateRight(values, 3)
+    check(values.contentEquals(intArrayOf(5, 6, 7, 1, 2, 3, 4)))
+    rotateRight(intArrayOf(), Int.MIN_VALUE)
 
-    for (fast in 1 until nums.size) {
-        if (nums[fast] != nums[slow]) {
-            slow++
-            nums[slow] = nums[fast]
-        }
-    }
-
-    return slow + 1
+    val colors = intArrayOf(2, 0, 2, 1, 1, 0)
+    sortThree(colors)
+    check(colors.contentEquals(intArrayOf(0, 0, 1, 1, 2, 2)))
 }
 ```
 
-**Java:**
+“In-place” here means modifying the supplied array with constant auxiliary storage. It does not mean no work, no temporary variable or safe concurrent mutation through every alias. A copying API can be preferable when the caller needs the original ordering; that is a different ownership contract and requires output storage.
 
-```java
-public int removeDuplicates(int[] nums) {
-    if (nums.length == 0) return 0;
+### Partition three values with four regions
 
-    int slow = 0;
+The Dutch national flag algorithm sorts values restricted to zero, one and two. Maintain `[0,low)` as zeros, `[low,mid)` as ones, `[mid,high]` as unknown and `(high,n)` as twos. At each step inspect `values[mid]` and reduce the unknown region.
 
-    for (int fast = 1; fast < nums.length; fast++) {
-        if (nums[fast] != nums[slow]) {
-            slow++;
-            nums[slow] = nums[fast];
-        }
-    }
+If it is zero, exchange it with `low`, then advance both low and mid. If it is one, advance mid. If it is two, exchange it with high and decrement high, **without advancing mid**, because the value moved in from the high end is still unclassified. Advancing mid in that branch can skip an unknown value and leave the array incorrectly partitioned.
 
-    return slow + 1;
-}
-```
-
-**Python:**
-
-```python
-def remove_duplicates(nums: list[int]) -> int:
-    if not nums:
-        return 0
-
-    slow = 0
-
-    for fast in range(1, len(nums)):
-        if nums[fast] != nums[slow]:
-            slow += 1
-            nums[slow] = nums[fast]
-
-    return slow + 1
-```
-
-### Pattern 3: Two Arrays
+```mermaid
+flowchart TB
+  Start["Initialize low and mid to 0; high to n minus 1"] --> Regions["Maintain zeros | ones | unknown | twos"]
+  Regions -->|mid is at most high| Inspect["Inspect the first unknown value at mid"]
+  Regions -->|mid is greater than high| Done["Partition complete"]
+  Inspect --> Zero["0: swap with low; advance low and mid"]
+  Inspect --> One["1: advance mid"]
+  Inspect --> Two["2: swap with high; decrease high"]
+  Zero --> Regions
+  One --> Regions
+  Two --> Regions
 
 ```
-СЛИЯНИЕ SORTED ARRAYS:
 
-arr1 = [1, 3, 5]
-         ↑ i
+The unknown region shrinks by one each iteration, so the loop terminates after linear classification work. The supplied function validates the alphabet before mutation; an unexpected seven is rejected while leaving input unchanged. A missing default branch in an unchecked version could otherwise leave all indices unchanged forever. Although it sorts this restricted alphabet, it does not preserve the relative order of arbitrary tagged records with equal keys and does not extend directly to every integer value.
 
-arr2 = [2, 4, 6]
-         ↑ j
+## Prefix totals convert interval sums into subtraction
 
-Compare arr1[i] vs arr2[j]:
-  1 < 2 → add 1, i++
+Define a prefix array with one extra boundary: `P[0]=0` and `P[i+1]=P[i]+values[i]`. Then the half-open interval sum is `P[until]-P[from]`. Both prefixes contain the same earlier entries; subtracting cancels them and leaves exactly the requested interval. Empty intervals work automatically because their endpoints select the same prefix total.
 
-arr1 = [1, 3, 5]
-            ↑ i
-
-arr2 = [2, 4, 6]
-         ↑ j
-
-Compare: 3 > 2 → add 2, j++
-
-...
-
-Result: [1, 2, 3, 4, 5, 6]
-```
-
-**Kotlin:**
+For `[1,2,3,4,5]`, prefixes are `[0,1,3,6,10,15]`. The interval `[1,4)` contains two, three and four, so its sum is `10-1=9`. This convention avoids a special `from==0` subtraction and permits an empty input with one stored zero.
 
 ```kotlin
-fun merge(nums1: IntArray, m: Int, nums2: IntArray, n: Int) {
-    var i = m - 1
-    var j = n - 1
-    var k = m + n - 1
+import arraysstrings.*
 
-    while (j >= 0) {
-        if (i >= 0 && nums1[i] > nums2[j]) {
-            nums1[k--] = nums1[i--]
-        } else {
-            nums1[k--] = nums2[j--]
-        }
-    }
+fun main() {
+    val source = intArrayOf(1, 2, 3, 4, 5)
+    val totals = PrefixTotals(source)
+    check(totals.sum(1, 4) == 9L)
+    check(totals.sum(2, 2) == 0L)
+    source[0] = 99
+    check(totals.sum(0, 5) == 15L)
+    check(countTargetSubarrays(intArrayOf(0, 0, 0), 0) == 6L)
 }
 ```
 
----
+`PrefixTotals` creates a private Long prefix snapshot, validates range boundaries and does not expose its backing array. Changing the source later does not update the snapshot. Building takes linear work and storage; each valid query takes constant arithmetic work under the Long model. Frequent updates change the tradeoff: [[fenwick-tree]] or [[segment-tree]] can support suitable dynamic queries, while [[code-explained-from-zero|The beginner prefix-sum examples]] develops more static uses.
 
-## Sliding Window Technique
+### Count target-sum subarrays using earlier prefixes
 
-### Fixed Size Window
+A nonempty interval ending at the current position has sum `target` exactly when its earlier prefix equals `currentPrefix-target`. Store the **number** of occurrences of each earlier prefix. Add that frequency to the answer, then record the current prefix. Checking before recording prevents the current boundary from matching itself as an empty interval when the target is zero.
 
-```
-FIXED WINDOW: Max sum of k elements
+Initialize frequency zero to one for the boundary before the first element. Without that seed, intervals beginning at index zero disappear from the count. A set is insufficient because equal prefixes can occur at multiple distinct boundaries. Three zeros have six nonempty zero-sum intervals, not one and not three. Unlike the simple minimum-sum window, this prefix-frequency argument permits negative input values.
 
-arr = [1, 4, 2, 10, 2, 3, 1, 0, 20]
-k = 4
+The implementation returns Long counts as well as using Long totals. For 100,000 zeros, the answer is `100000*100001/2=5,000,050,000`, beyond Int. The maximum possible number of intervals in a JVM IntArray also fits Long. Expected linear dictionary work assumes suitable key hashing; the complete correctness argument concerns frequency multiplicity and boundary order.
 
-Step 1: Calculate initial window sum
-[1, 4, 2, 10] = 17
- └────────┘
+## Search for a substring with an explicit empty-pattern rule
 
-Step 2: Slide window
-   [4, 2, 10, 2] = 18  (remove 1, add 2)
-    └────────┘
+A naive matcher tries each possible start and compares the pattern until a mismatch or complete match. Its worst-case comparison work is `O((n-m+1)m)` for a nonempty pattern with `m≤n`, often summarized as `O(nm)`. A long repeated prefix followed by a mismatch can force much of that work at successive starts. A longer-than-text pattern returns minus one immediately in the supplied implementation.
 
-Step 3: Continue sliding
-      [2, 10, 2, 3] = 17
-       └────────┘
+Define the empty pattern to match at zero even when the text is empty. Both naive and KMP versions follow that rule before reading a pattern element. The earlier unguarded KMP fragment could index `pattern[0]` for an empty pattern. A standard boundary convention removes that bug and makes differential comparison with the JVM `indexOf` contract meaningful.
 
-...
+### KMP reuses a matched border
 
-Max sum = 24 (window [10, 2, 3, 1, 0, 20] — wait, k=4!)
-Actually: [3, 1, 0, 20] = 24
-```
+Suppose a matched pattern prefix has length `j`, but the next symbol mismatches. Restarting from scratch forgets what was already matched. KMP instead asks for the longest proper prefix of that matched region that is also its suffix. Such a **border** can remain matched after the failure; any longer candidate has already been ruled out by the prefix table.
 
-**Kotlin:**
+Let `lps[i]` be the longest proper border length of `pattern[0..i]`. For `ababaca`, the table is `[0,0,1,2,3,0,1]`. After matching `ababa`, a mismatch can fall from length five to length three, then to length one if necessary. These are border lengths, not arbitrary guesses or text positions.
+
+The supplied `prefixFunction` constructs that table. When extending a border fails, it follows the border of the current border with `matched=lps[matched-1]`; if an extension succeeds, it increases matched by one. During text search, the same fallback preserves the already-proved suffix match without moving the text index backwards. On a full match, return the start of the first occurrence.
 
 ```kotlin
-fun maxSumSubarray(arr: IntArray, k: Int): Int {
-    if (arr.size < k) return -1
+import arraysstrings.*
 
-    // Initial window sum
-    var windowSum = arr.take(k).sum()
-    var maxSum = windowSum
-
-    // Slide the window
-    for (i in k until arr.size) {
-        windowSum += arr[i] - arr[i - k]
-        maxSum = maxOf(maxSum, windowSum)
-    }
-
-    return maxSum
+fun main() {
+    check(prefixFunction("ababaca").contentEquals(intArrayOf(0, 0, 1, 2, 3, 0, 1)))
+    check(kmpSearchUnits("abababaca", "ababaca") == 2)
+    check(kmpSearchUnits("abc", "") == 0)
+    check(kmpSearchUnits("😀a", "a") == 2)
+    check(!isPalindromeUnits("😀a😀"))
+    check(isPalindromeCodePoints("😀a😀"))
 }
 ```
 
-### Variable Size Window
+For table construction and search, successful advances increase the matched length only a bounded number of times, while each fallback strictly decreases it. Charging decreases to earlier increases gives total `O(n+m)` work with `O(m)` prefix storage. The argument does not claim that every individual text position triggers only one comparison; one position can cause several fallbacks.
 
-```
-VARIABLE WINDOW: Minimum subarray with sum >= target
+These functions return **UTF-16-unit offsets** because that is the chosen JVM string representation. The `a` after one emoji starts at offset two, although it is the second code point. A matcher for code-point or grapheme positions needs tokenization and possibly an offset map. An arbitrary unit-pattern can also describe an isolated surrogate; restricting to well-formed user text is a separate input policy.
 
-arr = [2, 3, 1, 2, 4, 3]
-target = 7
+[Sedgewick and Wayne's substring-search chapter](https://algs4.cs.princeton.edu/53substring/) compares naive search, KMP, Rabin–Karp and Boyer–Moore variants. Their linked [DFA-based KMP implementation](https://algs4.cs.princeton.edu/53substring/KMP.java.html) uses a radix-sized transition table whose default radix is 256. This chapter's prefix-function implementation has different storage and accepts general JVM code units; do not copy one variant's alphabet limit or complexity statement onto the other.
 
-[2] = 2 < 7 → expand
-[2, 3] = 5 < 7 → expand
-[2, 3, 1] = 6 < 7 → expand
-[2, 3, 1, 2] = 8 >= 7 → found! length=4, try to shrink
-   [3, 1, 2] = 6 < 7 → need to expand
-   [3, 1, 2, 4] = 10 >= 7 → found! length=4, shrink
-      [1, 2, 4] = 7 >= 7 → found! length=3, shrink
-         [2, 4] = 6 < 7 → expand
-         [2, 4, 3] = 9 >= 7 → found! length=3, shrink
-            [4, 3] = 7 >= 7 → found! length=2 ← ANSWER!
-```
+Rabin–Karp uses rolling fingerprints to identify candidate matches. A hash collision does not prove string equality, so a verified matcher compares candidate contents; many collisions can worsen its runtime. The [authored implementation](https://algs4.cs.princeton.edu/53substring/RabinKarp.java.html) distinguishes that check explicitly. Boyer–Moore variants use mismatch information to skip candidates. These are further study topics, not a ranking in which one method wins every input or library workload.
 
-**Kotlin:**
+## Anagrams count units after the text policy is fixed
 
-```kotlin
-fun minSubArrayLen(target: Int, nums: IntArray): Int {
-    var left = 0
-    var sum = 0
-    var minLength = Int.MAX_VALUE
+Two strings are exact anagrams when the chosen token sequences contain the same multiplicities, regardless of order. Sorting and comparing tokens takes `O(n log n)` comparison work for bounded-cost tokens, with storage depending on the sorting implementation. A frequency map can take expected linear token work with storage proportional to distinct tokens.
 
-    for (right in nums.indices) {
-        sum += nums[right]
+For lowercase ASCII `a..z`, a 26-entry counter is sufficient. The supplied `anagramLowercase` validates that alphabet **before** subtracting `'a'` to form an index. Without that restriction, uppercase letters or accented characters can access an invalid slot. Equal length alone does not establish equal multiplicities, while an alphabet-sized array is not a generic Unicode solution.
 
-        while (sum >= target) {
-            minLength = minOf(minLength, right - left + 1)
-            sum -= nums[left]
-            left++
-        }
-    }
+The Kotlin code-point version counts decoded JVM code points; Python [the checked counterpart](../examples/array_strings.py) counts its string iteration units. By default, `é` and `e` plus combining acute are not equal-token anagrams. The Python API offers an explicit `normalize_nfc=True` policy that normalizes both inputs first. It does not silently case-fold, strip spaces or segment graphemes. Normalization can change code-point count, so validate length only after the transformations required by the contract.
 
-    return if (minLength == Int.MAX_VALUE) 0 else minLength
-}
+An anagram predicate and a palindrome predicate also ask different questions. Every permutation preserves anagram counts, but most permutations destroy mirrored order. Tests should distinguish them: `ab` and `ba` are anagrams, while neither is an exact palindrome. Naming the required relation is more useful than recognizing that both examples involve strings.
+
+## Practice by changing one assumption at a time
+
+Before coding, decide whether input is sorted, mutable, aliased, empty, rectangular or restricted to an alphabet. Decide whether the output is a physical collection, a valid prefix length, an interval, a count or an offset into a particular text representation. Those choices produce meaningful tests: empty arrays, a single element, repeated values, negative sums, all-negative fixed windows, invalid widths, shared rows, empty patterns, supplementary characters and combining marks.
+
+A useful progression is to derive a mirrored comparison, then prefix compaction, backward merge, fixed sums, a nonnegative minimum window, rotation, three-region partition, prefix queries, prefix-frequency counting and KMP. For each, write the region invariant, explain why indices progress, and predict a failure when an assumption is removed. These are transfer exercises, not a fixed schedule or a claim that a certain percentage of interviews uses arrays.
+
+Additional problems extend the same reasoning: stock profit maintains a best earlier purchase; product-except-self combines prefix and suffix products under an overflow contract; Kadane's algorithm defines the best interval ending at each position; merge intervals needs an ordering and endpoint policy; 3Sum adds duplicate handling to sorted pair elimination; container-with-most-water needs a proof that a discarded side cannot improve the optimum. Minimum-window substring needs required symbol frequencies rather than the unique-symbol condition. These deserve their own derivations rather than being labeled universally linear because they use two indices.
+
+For deeper study, [Thomas Cormen's author page](https://www.cs.dartmouth.edu/~thc/) identifies the fourth edition and authors of *Introduction to Algorithms*, with errata and teaching material. The authored Princeton booksite supplies runnable source and variant-specific explanations. Use textbooks for sustained proofs and documentation for actual language semantics. An accessible source link is a starting point for reading, not certification that every claim in an associated chapter was checked.
+
+## Run and inspect the examples
+
+The [Kotlin module](../examples/ArrayStrings.kt) includes every algorithm developed here. Its [66 named conditions](../examples/ArrayStringChecks.kt) compare results with independently structured bounded references: ordinary sorting, modular position mapping, exhaustive direct intervals, JVM `indexOf` and proper-prefix border enumeration. They check refusal-before-mutation contracts and counts beyond Int as well as ordinary answers. Many samples inside an oracle remain one named condition.
+
+The [Python suite](../examples/test_array_strings.py) has 25 named cases that connect index rules and aliasing to row construction, immutability and code-point behavior, then check compaction, minimum windows and anagrams. The [Java fixture](../examples/ArrayStringJava.java) checks twelve conditions that include interning and the original language counterparts. The [combined runner](../examples/check_array_strings.py) binds the chapter fragments and final source hashes to completed executions. The [evidence record](../../../900-system/_audits/arrays-strings-checks-2026-10-31.json) retains exact scope, source receipts and visual checks.
+
+```bash
+cd 100-foundations/cs-fundamentals/examples
+python3 -m unittest -v test_array_strings.py
+python3 array_strings.py
 ```
 
-**Java:**
+The native runner uses the local read-only Kotlin compiler cache; it does not install a compiler or change the default Java configuration. The examples execute on Kotlin/JVM and Java 17. Their numeric and text-unit reasoning is explicit, while no physical array layout, mobile runtime, other Kotlin target, benchmark or grapheme segmenter is inferred from those runs.
 
-```java
-public int minSubArrayLen(int target, int[] nums) {
-    int left = 0;
-    int sum = 0;
-    int minLength = Integer.MAX_VALUE;
+> [!question]- Why does copying the outer matrix not isolate its rows?
+> Both outer arrays retain references to the same row objects. Copy the rows needed by the independence contract, and consider deeper referents if row elements are themselves mutable objects.
 
-    for (int right = 0; right < nums.length; right++) {
-        sum += nums[right];
+> [!question]- Why does compaction return a length instead of a shorter array?
+> It writes a valid prefix into existing storage. Fixed array length does not change, and the remaining suffix is outside the result contract.
 
-        while (sum >= target) {
-            minLength = Math.min(minLength, right - left + 1);
-            sum -= nums[left];
-            left++;
-        }
-    }
+> [!question]- Why does the Dutch flag algorithm keep mid unchanged after swapping with high?
+> The incoming value was unknown. It must be classified before mid can advance, while decreasing high has already made progress.
 
-    return minLength == Integer.MAX_VALUE ? 0 : minLength;
-}
-```
+> [!question]- Why do prefix-frequency counts handle negative values when the simple sum window does not?
+> The equality of two prefix totals is algebraic and does not require monotone sums. The window's safe movement rule relies on nonnegative values.
 
-**Python:**
+> [!question]- Why does an empty-pattern test matter even after a KMP proof?
+> The search proof assumes a valid pattern position. The empty case needs its own contract before indexing, and this implementation returns zero before constructing or accessing pattern state.
 
-```python
-def min_sub_array_len(target: int, nums: list[int]) -> int:
-    left = 0
-    total = 0
-    min_length = float('inf')
+Continue with [[linked-lists]] for node-based sequences, [[hash-tables]] for lookup assumptions, [[two-pointers-pattern]] and [[sliding-window-pattern]] for more region proofs, and [[string-algorithms]] for deeper text-search methods. [[cs-fundamentals-overview]] connects these topics to the wider learning route.
 
-    for right in range(len(nums)):
-        total += nums[right]
-
-        while total >= target:
-            min_length = min(min_length, right - left + 1)
-            total -= nums[left]
-            left += 1
-
-    return 0 if min_length == float('inf') else min_length
-```
-
-### Sliding Window Template
-
-```
-УНИВЕРСАЛЬНЫЙ ШАБЛОН:
-
-def sliding_window(s):
-    window = {}  # или set, counter
-    left = 0
-    result = 0
-
-    for right in range(len(s)):
-        # 1. Expand: add s[right] to window
-        window[s[right]] = window.get(s[right], 0) + 1
-
-        # 2. Contract: while window is invalid
-        while window_is_invalid():
-            window[s[left]] -= 1
-            if window[s[left]] == 0:
-                del window[s[left]]
-            left += 1
-
-        # 3. Update result
-        result = max(result, right - left + 1)
-
-    return result
-```
-
----
-
-## In-Place Algorithms
-
-### Swap Elements
-
-```kotlin
-// XOR swap (classic, but use temp for clarity)
-fun swap(arr: IntArray, i: Int, j: Int) {
-    val temp = arr[i]
-    arr[i] = arr[j]
-    arr[j] = temp
-}
-
-// Kotlin also syntax
-arr[i] = arr[j].also { arr[j] = arr[i] }
-```
-
-### Reverse Array
-
-**Kotlin:**
-
-```kotlin
-fun reverse(arr: IntArray) {
-    var left = 0
-    var right = arr.size - 1
-
-    while (left < right) {
-        val temp = arr[left]
-        arr[left] = arr[right]
-        arr[right] = temp
-        left++
-        right--
-    }
-}
-```
-
-### Rotate Array
-
-```
-ROTATE RIGHT by k:
-
-[1, 2, 3, 4, 5, 6, 7], k = 3
-
-Step 1: Reverse all
-[7, 6, 5, 4, 3, 2, 1]
-
-Step 2: Reverse first k
-[5, 6, 7, 4, 3, 2, 1]
-
-Step 3: Reverse rest
-[5, 6, 7, 1, 2, 3, 4] ← RESULT
-```
-
-**Kotlin:**
-
-```kotlin
-fun rotate(nums: IntArray, k: Int) {
-    val n = nums.size
-    val shift = k % n
-
-    fun reverse(start: Int, end: Int) {
-        var l = start
-        var r = end
-        while (l < r) {
-            val temp = nums[l]
-            nums[l] = nums[r]
-            nums[r] = temp
-            l++
-            r--
-        }
-    }
-
-    reverse(0, n - 1)
-    reverse(0, shift - 1)
-    reverse(shift, n - 1)
-}
-```
-
-### Dutch National Flag (3-way partition)
-
-```
-DUTCH NATIONAL FLAG: Sort 0s, 1s, 2s
-
-[2, 0, 2, 1, 1, 0]
-
-low = 0, mid = 0, high = 5
-
-mid=0: arr[0]=2 → swap with high, high--
-[0, 0, 2, 1, 1, 2], low=0, mid=0, high=4
-
-mid=0: arr[0]=0 → low++, mid++
-[0, 0, 2, 1, 1, 2], low=1, mid=1, high=4
-
-mid=1: arr[1]=0 → low++, mid++
-[0, 0, 2, 1, 1, 2], low=2, mid=2, high=4
-
-mid=2: arr[2]=2 → swap with high, high--
-[0, 0, 1, 1, 2, 2], low=2, mid=2, high=3
-
-mid=2: arr[2]=1 → mid++
-[0, 0, 1, 1, 2, 2], low=2, mid=3, high=3
-
-mid=3: arr[3]=1 → mid++
-[0, 0, 1, 1, 2, 2] ← SORTED!
-```
-
-**Kotlin:**
-
-```kotlin
-fun sortColors(nums: IntArray) {
-    var low = 0
-    var mid = 0
-    var high = nums.size - 1
-
-    while (mid <= high) {
-        when (nums[mid]) {
-            0 -> {
-                swap(nums, low, mid)
-                low++
-                mid++
-            }
-            1 -> {
-                mid++
-            }
-            2 -> {
-                swap(nums, mid, high)
-                high--
-            }
-        }
-    }
-}
-
-fun swap(arr: IntArray, i: Int, j: Int) {
-    val temp = arr[i]
-    arr[i] = arr[j]
-    arr[j] = temp
-}
-```
-
----
-
-## Prefix Sum Technique
-
-### Concept
-
-```
-ARRAY:      [1, 2, 3, 4, 5]
-PREFIX SUM: [1, 3, 6, 10, 15]
-             ↑  ↑  ↑   ↑   ↑
-             1  1+2 1+2+3 ...
-
-Sum of subarray [i, j] = prefix[j] - prefix[i-1]
-
-Example: sum of [1, 3] (indices)
-         = prefix[3] - prefix[0]
-         = 10 - 1 = 9
-         = 2 + 3 + 4 = 9 ✓
-```
-
-**Kotlin:**
-
-```kotlin
-fun buildPrefixSum(nums: IntArray): IntArray {
-    val prefix = IntArray(nums.size)
-    prefix[0] = nums[0]
-
-    for (i in 1 until nums.size) {
-        prefix[i] = prefix[i - 1] + nums[i]
-    }
-
-    return prefix
-}
-
-fun rangeSum(prefix: IntArray, i: Int, j: Int): Int {
-    return if (i == 0) prefix[j] else prefix[j] - prefix[i - 1]
-}
-```
-
-### Application: Subarray Sum Equals K
-
-**Kotlin:**
-
-```kotlin
-fun subarraySum(nums: IntArray, k: Int): Int {
-    val prefixCount = mutableMapOf(0 to 1)
-    var sum = 0
-    var count = 0
-
-    for (num in nums) {
-        sum += num
-        count += prefixCount.getOrDefault(sum - k, 0)
-        prefixCount[sum] = prefixCount.getOrDefault(sum, 0) + 1
-    }
-
-    return count
-}
-```
-
----
-
-## String Pattern Matching
-
-### Naive Algorithm
-
-```kotlin
-// O(n × m) time
-fun naiveSearch(text: String, pattern: String): Int {
-    val n = text.length
-    val m = pattern.length
-
-    for (i in 0..n - m) {
-        var j = 0
-        while (j < m && text[i + j] == pattern[j]) {
-            j++
-        }
-        if (j == m) return i
-    }
-
-    return -1
-}
-```
-
-### KMP Algorithm (O(n + m))
-
-```kotlin
-fun kmpSearch(text: String, pattern: String): Int {
-    val lps = buildLPS(pattern)
-    var i = 0  // text index
-    var j = 0  // pattern index
-
-    while (i < text.length) {
-        if (text[i] == pattern[j]) {
-            i++
-            j++
-            if (j == pattern.length) {
-                return i - j  // Found
-            }
-        } else if (j > 0) {
-            j = lps[j - 1]
-        } else {
-            i++
-        }
-    }
-
-    return -1
-}
-
-fun buildLPS(pattern: String): IntArray {
-    val lps = IntArray(pattern.length)
-    var length = 0
-    var i = 1
-
-    while (i < pattern.length) {
-        if (pattern[i] == pattern[length]) {
-            length++
-            lps[i] = length
-            i++
-        } else if (length > 0) {
-            length = lps[length - 1]
-        } else {
-            lps[i] = 0
-            i++
-        }
-    }
-
-    return lps
-}
-```
-
----
-
-## Anagram Detection
-
-### Using Sorting
-
-```kotlin
-// O(n log n)
-fun isAnagram(s: String, t: String): Boolean {
-    return s.toCharArray().sorted() == t.toCharArray().sorted()
-}
-```
-
-### Using Frequency Count
-
-```kotlin
-// O(n)
-fun isAnagram(s: String, t: String): Boolean {
-    if (s.length != t.length) return false
-
-    val count = IntArray(26)
-
-    for (i in s.indices) {
-        count[s[i] - 'a']++
-        count[t[i] - 'a']--
-    }
-
-    return count.all { it == 0 }
-}
-```
-
----
-
-## Common Interview Problems
-
-### By Pattern
-
-| Pattern | Problems |
-|---------|----------|
-| Two Pointers | Two Sum II, 3Sum, Container With Most Water |
-| Sliding Window | Longest Substring Without Repeating, Min Window Substring |
-| Prefix Sum | Subarray Sum Equals K, Range Sum Query |
-| In-place | Rotate Array, Move Zeroes, Remove Duplicates |
-| Binary Search | Search in Rotated Array, Find Peak Element |
-
-### Must-Know Problems
-
-| # | Problem | Pattern | Difficulty |
-|---|---------|---------|------------|
-| 1 | Two Sum | HashMap | Easy |
-| 2 | Best Time to Buy and Sell Stock | Single Pass | Easy |
-| 3 | Contains Duplicate | HashSet | Easy |
-| 4 | Product of Array Except Self | Prefix/Suffix | Medium |
-| 5 | Maximum Subarray | Kadane's Algorithm | Medium |
-| 6 | Merge Intervals | Sort + Scan | Medium |
-| 7 | 3Sum | Two Pointers | Medium |
-| 8 | Container With Most Water | Two Pointers | Medium |
-| 9 | Longest Substring Without Repeating | Sliding Window | Medium |
-| 10 | Minimum Window Substring | Sliding Window | Hard |
-
----
-
-## Corner Cases Checklist
-
-### Array Corner Cases
-
-```
-□ Empty array []
-□ Single element [1]
-□ Two elements [1, 2]
-□ All same elements [1, 1, 1, 1]
-□ Negative numbers [-1, -2, 3]
-□ Integer overflow (sum of large numbers)
-□ Sorted vs unsorted
-□ Even vs odd length
-```
-
-### String Corner Cases
-
-```
-□ Empty string ""
-□ Single character "a"
-□ All same characters "aaaa"
-□ Palindrome "aba"
-□ Case sensitivity "Aa" vs "aa"
-□ Spaces and special characters "a b c"
-□ Unicode characters
-□ Very long strings (memory)
-```
-
----
-
-## Interview Tips
-
-### Before Coding
-
-1. **Clarify duplicates** — есть ли дубликаты и как их обрабатывать?
-2. **Clarify sorting** — отсортирован ли массив?
-3. **Clarify in-place** — нужно ли модифицировать in-place?
-4. **Edge cases** — пустой массив, один элемент?
-
-### During Coding
-
-1. **Index bounds** — проверяй `i < arr.length`
-2. **Off-by-one** — `<` vs `<=`
-3. **Integer overflow** — используй `long` для сумм
-4. **String immutability** — используй StringBuilder
-
-### Complexity Analysis
-
-```
-ARRAY OPERATIONS CHEAT SHEET:
-
-Access:        O(1)
-Search:        O(n) unsorted, O(log n) sorted
-Insert/Delete: O(n) middle, O(1) end
-Sort:          O(n log n)
-Two Pointers:  O(n)
-Sliding Window: O(n)
-Prefix Sum:    O(n) build, O(1) query
-```
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Массив и список — одно и то же" | **Нет.** Массив = contiguous memory, O(1) доступ. Список = узлы со ссылками, O(n) доступ. ArrayList внутри использует массив. |
-| "ArrayList медленный из-за resize" | **Редко.** Resize происходит редко (удвоение capacity). Амортизированная сложность add() = O(1). На практике ArrayList быстрее LinkedList почти всегда. |
-| "LinkedList лучше для вставок" | **Только если есть ссылка на узел.** Без ссылки сначала O(n) поиск, потом O(1) вставка. ArrayList с его cache locality часто быстрее. |
-| "Строки можно изменять" | **В большинстве языков — нет.** Java, Kotlin, Python — strings immutable. Изменение создаёт новый объект. Используй StringBuilder. |
-| "str += char в цикле — это O(n)" | **Это O(n²)!** Каждая конкатенация создаёт новую строку. 1+2+3+...+n = O(n²). Используй StringBuilder или join(). |
-| "Все операции с массивом O(1)" | **Только доступ по индексу.** Поиск = O(n), вставка/удаление = O(n). Не путай доступ и поиск! |
-| "Индексы начинаются с 1" | **Почти везде с 0.** C, Java, Python, Kotlin, JavaScript — с 0. Lua, MATLAB — с 1 (редкость). |
-| "Two Pointers работает только с sorted arrays" | **Нет.** Работает и с unsorted: palindrome check, partition, Dutch flag. Sorted нужен для specific задач типа Two Sum II. |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Как применяется в массивах/строках |
-|--------------|-----------------------------------|
-| **Contiguous Memory** | Элементы массива хранятся подряд в памяти. Адрес элемента = base + index × size. Это даёт O(1) доступ. |
-| **Cache Locality** | Последовательные элементы попадают в одну cache line. Iteration по массиву очень быстра — данные уже в кэше CPU. |
-| **Pointer Arithmetic** | arr[i] = *(arr + i). Компилятор преобразует индекс в сдвиг указателя. Работает за O(1). |
-| **Random Access** | Доступ к любому элементу за одинаковое время. Противоположность sequential access (как в LinkedList). |
-| **Amortized Analysis** | ArrayList.add() обычно O(1), иногда O(n) при resize. В среднем по серии операций — O(1). |
-| **Immutability** | Строки неизменяемы для thread safety и оптимизаций (string interning, hash caching). Trade-off: безопасность vs производительность при модификациях. |
-| **Space-Time Trade-off** | Prefix sum: O(n) предобработка + O(1) запросы vs O(1) память + O(n) на каждый запрос. |
-
----
-
-## Связи
-
-- [[big-o-complexity]] — анализ сложности операций
-- [[problem-solving-framework]] — как подходить к задачам
-- [[patterns/two-pointers-pattern]] — детальный разбор two pointers
-- [[patterns/sliding-window-pattern]] — детальный разбор sliding window
-- [[data-structures/hash-tables]] — для O(1) lookup
-
----
-
-## Связь с другими темами
-
-**[[big-o-complexity]]** — анализ сложности операций с массивами и строками является отправной точкой для изучения Big O. Доступ по индексу O(1), линейный поиск O(n), бинарный поиск O(log n), сортировка O(n log n) -- все эти базовые сложности проще всего понять именно на примере массивов. Понимание амортизированного анализа (amortized O(1) для dynamic array append) тоже начинается здесь. Big O рекомендуется изучить параллельно с массивами или чуть раньше.
-
-**[[problem-solving-framework]]** — фреймворк решения алгоритмических задач особенно важен для array/string задач, которые составляют до 90% интервью-задач. Последовательность "понять задачу -> brute force -> оптимизировать -> edge cases" помогает не застревать на сложных задачах. Массивы и строки -- идеальный контекст для отработки этого фреймворка, поскольку задачи варьируются от Easy до Hard. Изучить фреймворк стоит до массового решения задач.
-
-**[[two-pointers-pattern]]** — техника двух указателей является одним из ключевых паттернов для задач на массивы и строки. Сходящиеся указатели (palindrome check, two sum в sorted array, container with most water), параллельные указатели (remove duplicates, merge sorted arrays), slow/fast pointer (linked list cycle) -- все они оперируют индексами массива. Глубокое понимание массивов (contiguous memory, O(1) доступ) необходимо для эффективного применения паттерна.
-
-**[[sliding-window-pattern]]** — скользящее окно является расширением техники двух указателей и применяется к задачам на подмассивы и подстроки: maximum sum subarray, longest substring without repeating characters, minimum window substring. Ключевая идея -- инкрементальное обновление окна (добавить справа, убрать слева) вместо пересчёта с нуля. Понимание массивов, строк и их сложностей -- обязательный prerequisite для sliding window.
-
----
-
-## Источники
-
-### Теоретические основы
-- **Cormen, Leiserson, Rivest & Stein (2009). "Introduction to Algorithms (CLRS)."** — формальное изложение массивов, строк и алгоритмов сортировки; строковые алгоритмы (KMP, Rabin-Karp) с доказательствами корректности; фундамент для понимания сложности операций
-- **Knuth, D. (1997). "The Art of Computer Programming, Vol. 1: Fundamental Algorithms."** — формализация массива как фундаментальной структуры данных, анализ адресной арифметики и моделей памяти
-- **Sedgewick & Wayne (2011). "Algorithms, 4th Edition."** — строковые алгоритмы с визуализациями: сортировки строк (radix sort), tries, substring search, регулярные выражения; отличные иллюстрации для интуитивного понимания
-- **Tarjan, R. (1985). "Amortized Computational Complexity."** — формальное обоснование амортизированного анализа, применяемого к динамическим массивам (стратегия удвоения буфера)
-
-### Практические руководства
-- **Aziz, Lee & Prakash (2015). "Elements of Programming Interviews."** — обширная коллекция array и string задач для подготовки к интервью с разбором решений; задачи ранжированы по сложности; паттерны two pointers, sliding window, prefix sum представлены через практические примеры
-- [Tech Interview Handbook - Array](https://www.techinterviewhandbook.org/algorithms/array/) — cheatsheet
-- [Tech Interview Handbook - String](https://www.techinterviewhandbook.org/algorithms/string/) — cheatsheet
-- [GeeksforGeeks - Two Pointers](https://www.geeksforgeeks.org/dsa/two-pointers-technique/) — tutorial
-- [GeeksforGeeks - Sliding Window](https://www.geeksforgeeks.org/dsa/window-sliding-technique/) — tutorial
-- [Labuladong - Sliding Window](https://labuladong.online/algo/en/essential-technique/sliding-window-framework/) — template
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему доступ к элементу массива по индексу занимает O(1), а вставка в начало -- O(n)?
-> Массив хранит элементы в непрерывной памяти. Зная адрес начала и размер элемента, адрес любого элемента вычисляется арифметически за O(1). Вставка в начало требует сдвига всех n элементов вправо, отсюда O(n).
-
-> [!question]- У тебя строка длиной 100000 символов и нужно добавить символ в середину. Массив символов или связный список -- что выбрать и почему?
-> Для единичной вставки массив потребует O(n) на сдвиг, но на практике он быстрее из-за cache locality. Связный список даёт O(1) вставку при известной позиции, но O(n) на поиск позиции. Для частых вставок в середину -- связный список, для единичных -- массив.
-
-> [!question]- Почему конкатенация строк в цикле через += даёт O(n^2), а StringBuilder -- O(n)?
-> Строки в большинстве языков иммутабельны. Каждое += создаёт новую строку, копируя предыдущую: 1+2+...+n = O(n^2). StringBuilder использует изменяемый буфер с амортизированным O(1) на append.
-
-> [!question]- В чём преимущество cache locality массивов перед связными списками?
-> Элементы массива расположены в непрерывной памяти, что позволяет CPU загружать целые cache lines. Узлы связного списка разбросаны по памяти, каждое обращение -- потенциальный cache miss. На современном железе это может давать разницу в 10-100 раз.
-
----
-
-## Ключевые карточки
-
-Какова сложность основных операций массива?
-?
-Access по индексу: O(1). Search: O(n). Insert в конец: амортизированно O(1). Insert в начало/середину: O(n). Delete: O(n).
-
-Что такое contiguous memory и почему она важна?
-?
-Элементы массива расположены в непрерывной области памяти. Это обеспечивает O(1) доступ по индексу через адресную арифметику и эффективное использование CPU cache.
-
-Почему строки иммутабельны в Java/Kotlin/Python?
-?
-Иммутабельность обеспечивает безопасность в многопоточных программах, позволяет кэшировать hash-код, и используется как ключ в HashMap. Для изменяемых строк используют StringBuilder.
-
-Какие два паттерна чаще всего применяются с массивами?
-?
-Two Pointers (два указателя) для sorted arrays и пар, и Sliding Window (скользящее окно) для subarray/substring задач. Оба дают O(n) вместо O(n^2).
-
-Чем отличается ArrayList от обычного массива?
-?
-ArrayList -- динамический массив, автоматически увеличивающий размер при переполнении. Вставка в конец амортизированно O(1) за счёт удвоения буфера. Обычный массив имеет фиксированный размер.
-
-Что такое prefix sum массив?
-?
-Массив, где prefix[i] = сумма элементов от 0 до i-1. Позволяет вычислять сумму любого подотрезка за O(1): sum(l,r) = prefix[r+1] - prefix[l]. Построение за O(n).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-
-|-------------|------|-------|
-
-| Следующий шаг | [[data-structures/linked-lists]] | Альтернативная структура хранения последовательностей |
-
-| Углубиться | [[patterns/two-pointers-pattern]] | Главный паттерн работы с массивами |
-
-| Смежная тема | [[data-structures/hash-tables]] | Быстрый поиск на основе массивов |
-
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-
-*Обновлено: 2026-01-06 — добавлены педагогические секции (интуиция, типичные ошибки, ментальные модели)*
-
----
-
-[[algorithms/recursion-fundamentals|← Recursion]] | [[data-structures/linked-lists|Linked Lists →]]
+[[big-o-complexity|← Complexity analysis]] | [[linked-lists|Linked lists →]]

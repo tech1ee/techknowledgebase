@@ -1,7 +1,7 @@
 ---
-title: "Продвинутые строковые алгоритмы"
+title: Advanced String Patterns
 created: 2026-02-08
-modified: 2026-02-13
+modified: 2026-11-01
 type: deep-dive
 status: published
 difficulty: advanced
@@ -15,2059 +15,588 @@ cs-foundations:
 prerequisites:
   - "[[arrays-strings]]"
   - "[[hash-tables]]"
-  - "[[trees-binary]]"
+  - "[[tries]]"
+related:
+  - "[[string-algorithms]]"
+  - "[[string-advanced]]"
+  - "[[two-pointers-pattern]]"
+  - "[[sliding-window-pattern]]"
+aliases:
+  - Продвинутые строковые алгоритмы
+reading_time: 70
 tags:
   - topic/cs-fundamentals
   - type/deep-dive
   - level/advanced
   - interview
-related:
-  - "[[two-pointers-pattern]]"
-  - "[[sliding-window-pattern]]"
-reading_time: 64
-difficulty: 7
 ---
 
 # String Algorithms Advanced
 
-## Теоретические основы
+Searching a text becomes easier when earlier comparisons leave useful evidence. A border records a prefix that already matches a suffix; a Z-box records a verified copy of the beginning; a rolling fingerprint records a window’s polynomial value. The important step is deciding which evidence remains valid after the next token arrives, because a plausible shortcut can otherwise skip real matches or report positions outside the text.
 
-> **Задача поиска подстроки (string matching)** — формально: дан текст `T[1..n]` и паттерн `P[1..m]`, найти все вхождения `P` в `T`. Наивный алгоритм — `O(nm)`, оптимальные — `O(n + m)`.
+This chapter develops the original eight families: prefix functions, KMP, Z-functions, Rabin–Karp, Aho–Corasick, suffix arrays, LCP and Manacher. Read [[string-algorithms]] for the basic matching contract and [[string-advanced]] for frozen dictionary indexes, radix suffix construction and direct odd/even radii. Here the transitions explain why the comparison-sort and transformed-string variants work, while counterexamples show when another representation is needed.
 
-### Формальная модель строкового поиска
+Complete [Python pattern extensions](../examples/string_pattern_models.py) and [Kotlin extensions](../examples/StringPatterns.kt) accompany the explanations. They reuse the checked [matching companions](../examples/string_models.py) and [index companions](../examples/string_index_models.py); the native equivalents are [StringAlgorithms.kt](../examples/StringAlgorithms.kt) and [StringIndexes.kt](../examples/StringIndexes.kt). These shared implementations keep related chapters on the same empty-match and output conventions.
 
-Строка — последовательность символов из конечного алфавита `Σ`. Поиск подстроки эквивалентен нахождению всех сдвигов `s`, таких что `T[s+1..s+m] = P[1..m]`. Все эффективные алгоритмы основаны на **предобработке** паттерна или текста, исключающей повторные сравнения.
+## Decide what a position measures
 
-### Ключевые алгоритмы
+For a text of length `n` and a pattern of length `m`, an occurrence starts at `i` when `text[i:i+m]` equals the pattern. All-match APIs include overlapping starts: `AAA` occurs at `0,1,2` in `AAAAA`. An empty pattern matches all `n+1` boundaries, while a nonempty pattern longer than the text has no occurrence.
 
-| Алгоритм | Идея | Предобработка | Поиск | Автор |
-|----------|------|---------------|-------|-------|
-| **KMP** | Prefix function — максимальный префикс = суффикс | `O(m)` | `O(n)` | Knuth, Morris, Pratt (1977) |
-| **Rabin-Karp** | Rolling hash: `h(s[i..j]) = Σ s[k] * p^k mod q` | `O(m)` | `O(n)` ожид., `O(nm)` worst | Rabin & Karp (1987) |
-| **Z-function** | `Z[i]` = длина наибольшего подстроки от `i`, совпадающей с префиксом | `O(n)` | `O(n)` | — |
-| **Aho-Corasick** | Trie + failure links — множественный поиск | `O(Σm_i)` | `O(n + z)` | Aho & Corasick (1975) |
+Python strings are [sequences of Unicode code points](https://docs.python.org/3/library/stdtypes.html#text-sequence-type-str). Kotlin/JVM [Char values](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/-char/) and [String indexes](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html) use UTF-16 units. Searching for `a` in `😀a😀a` therefore returns `1,3` in these Python examples and `2,5` in the Kotlin examples. Both results follow their declared coordinate system.
 
-### Rolling Hash (Rabin-Karp)
+Neither coordinate system necessarily identifies a visible character. [Unicode UAX #29](https://www.unicode.org/reports/tr29/) defines extended grapheme clusters; canonical normalization is another operation, exposed by [unicodedata.normalize](https://docs.python.org/3/library/unicodedata.html). The same current documentation describes `iter_graphemes`, added in Python 3.15, whose items carry source boundaries. Examples here run on Python 3.14 and operate on code points; applications using that newer API must select the corresponding runtime.
 
-Ключевая идея: хеш окна длины `m` пересчитывается за `O(1)` при сдвиге на один символ: `h(i+1) = (h(i) - T[i] * p^(m-1)) * p + T[i+m]`. Коллизии хешей требуют верификации, но на практике редки при правильном выборе базы и модуля — см. [[hash-tables]], [[sliding-window-pattern]].
+If a search transforms text, preserve the route back to source positions. Normalizing a decomposed accent can change token counts, and case folding can expand one code point into several, so a highlight offset in transformed text cannot simply be applied to the original string. A code-unit palindrome can even end inside a surrogate pair; human-facing palindrome analysis should tokenize into code points or grapheme clusters before applying the equality algorithm.
 
----
-
-## TL;DR
-
-Продвинутые строковые алгоритмы решают задачи поиска подстрок и паттернов за линейное время. **KMP** и **Z-функция** — поиск одного паттерна за O(n+m). **Rabin-Karp** — rolling hash для множественного поиска. **Aho-Corasick** — поиск множества паттернов за O(n+m+z). **Suffix Array** — все подстроки за O(n log n) построение. **Manacher** — все палиндромы за O(n). Ключевая идея: **предобработка паттерна/текста** позволяет избежать повторных сравнений.
-
----
-
-## Часть 1: Интуиция без кода
-
-> **Цель:** понять ИДЕИ продвинутых строковых алгоритмов до любого кода.
-
-### Почему наивный поиск неэффективен?
-
-Представь, что ты ищешь слово "AAAB" в тексте "AAAAAAAAAB":
-
-```
-Наивный подход:
-Текст:   A A A A A A A A A B
-Паттерн: A A A B
-         ✓ ✓ ✓ ✗ — не совпало, сдвигаем на 1
-
-Текст:   A A A A A A A A A B
-Паттерн:   A A A B
-           ✓ ✓ ✓ ✗ — опять не совпало...
-
-И так 7 раз подряд! Каждый раз сравниваем 4 символа.
-Всего: 7 × 4 = 28 сравнений для текста длины 10.
-В худшем случае: O(n × m) сравнений.
+```mermaid
+flowchart LR
+  A["Original text and source offsets"] --> B["Choose bytes, UTF-16 units, code points or graphemes"]
+  B --> C["Optional normalization or folding with an offset map"]
+  C --> D["Run exact token matching"]
+  D --> E["Map reported spans back to the source"]
 ```
 
-**Проблема:** мы "забываем" информацию, полученную при предыдущих сравнениях!
+## A border lets KMP continue after a mismatch
 
-### Ключевой инсайт всех продвинутых алгоритмов
+The prefix value `pi[i]` is the length of the longest proper prefix of `s[0:i+1]` that is also its suffix. “Proper” excludes the entire prefix itself. For `abcabc`, the values are `[0,0,0,1,2,3]`; for `aabaaab`, they are `[0,1,0,1,2,2,3]`.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ГЛАВНАЯ ИДЕЯ: НЕ НАЧИНАЙ С НУЛЯ                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Наивный подход:                                                 │
-│    При несовпадении → сдвинь на 1, начни сравнение заново       │
-│    Забываем всё, что узнали → O(n×m)                            │
-│                                                                  │
-│  Умный подход:                                                   │
-│    При несовпадении → используй СТРУКТУРУ паттерна              │
-│    Знаем, что уже совпало → пропускаем повторные сравнения      │
-│    → O(n+m)                                                      │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+Suppose `j` tokens currently match and the next token disagrees. A shorter candidate must be a border of that matched prefix, so follow `j = pi[j-1]` until a candidate can extend or `j` reaches zero. Trying an arbitrary smaller length would forget the very equality that justifies reusing previous work.
 
-### Аналогия 1: Поиск по отпечатку пальца (Rabin-Karp)
-
-Ты детектив, ищешь преступника по отпечатку пальца:
-
-```
-Глупый способ:
-  Для каждого человека в базе:
-    Сравни каждую линию отпечатка (долго!)
-
-Умный способ (хеширование):
-  Вычисли "хеш" отпечатка преступника (короткий код)
-  Для каждого человека:
-    Сравни хеши (быстро — одно число!)
-    Если хеши совпали — проверь детально
-
-Rolling hash — ещё умнее:
-  При переходе к следующему человеку:
-    Не вычисляй хеш заново
-    Обнови хеш: убери старый палец, добавь новый
-    → O(1) на каждого человека!
-```
-
-### Аналогия 2: Таблица переходов (KMP)
-
-Представь, что ты учишь робота искать слово "ABCDABD":
-
-```
-Наивный робот:
-  - Совпало "ABCDAB", но потом 'D' ≠ 'C'
-  - Робот: "Эх, начну сначала с позиции 1..."
-
-Умный робот (KMP):
-  - Совпало "ABCDAB", но потом 'D' ≠ 'C'
-  - Робот смотрит в таблицу подсказок:
-    "Я уже знаю, что совпало 'ABCDAB'.
-     Внутри есть 'AB' в начале И в конце!
-     Значит, могу продолжить с позиции 2 ('AB'),
-     не сравнивая эти буквы заново!"
-```
-
-**Таблица подсказок (prefix function)** — это предвычисленная информация о структуре паттерна.
-
-### Аналогия 3: Z-функция как самоподобие
-
-Z-функция для строки показывает, насколько каждая позиция "похожа на начало":
-
-```
-Строка: a a b a a b c
-        ↑
-        Начало
-
-Z[0] = не определена (вся строка)
-Z[1] = 1  (начинается с 'a', как и строка, но 'ab' ≠ 'aa')
-Z[2] = 0  (начинается с 'b' ≠ 'a')
-Z[3] = 4  (начинается с 'aaba', как и строка!)
-Z[4] = 1  (начинается с 'a')
-Z[5] = 0  (начинается с 'b')
-Z[6] = 0  (начинается с 'c')
-
-Визуализация совпадений с началом:
-Позиция 3: a a b a a b c
-                     ↓↓↓↓ совпадает с началом
-           a a b a
-```
-
-### Аналогия 4: Aho-Corasick как GPS-навигатор
-
-Представь, что ты ищешь несколько слов в тексте одновременно:
-
-```
-Слова для поиска: "he", "she", "his", "hers"
-Текст: "ushers"
-
-Наивный подход:
-  Пройди текст 4 раза (для каждого слова)
-  → O(n × k) где k — количество слов
-
-Aho-Corasick (автомат):
-  Построй "GPS-навигатор" из всех слов:
-
-       root
-      / | \
-     h  s  ...
-    /|   \
-   e i    h
-   |       \
-   r        e
-   |        |
-   s        r
-
-  "Failure links" — если заехал в тупик,
-  куда перепрыгнуть, чтобы не начинать сначала.
-
-  Проходим текст ОДИН раз, находим ВСЕ слова!
-  → O(n + m + z) где z — число совпадений
-```
-
-### Аналогия 5: Suffix Array как словарь
-
-Suffix Array — это "словарь" всех суффиксов строки:
-
-```
-Строка: "banana$"
-
-Все суффиксы:         После сортировки:
-0: banana$            6: $
-1: anana$             5: a$
-2: nana$              3: ana$
-3: ana$               1: anana$
-4: na$                0: banana$
-5: a$                 4: na$
-6: $                  2: nana$
-
-Suffix Array: [6, 5, 3, 1, 0, 4, 2]
-
-Теперь бинарный поиск по подстрокам работает за O(m log n)!
-Ищем "ana": находим диапазон [2, 3] в sorted suffixes.
-```
-
-### Аналогия 6: Manacher как зеркало
-
-Manacher использует свойство симметрии палиндромов:
-
-```
-Строка: a b a c a b a
-              ↑
-        Центр большого палиндрома (вся строка)
-
-Если мы знаем, что "abacaba" — палиндром с центром в 'c':
-- Левая часть = зеркальное отражение правой
-- Палиндром с центром в 'a' (позиция 1) = палиндром с центром в 'a' (позиция 5)!
-
-Не надо проверять заново — используем симметрию!
-```
-
----
-
-## Часть 2: Prefix Function (основа KMP)
-
-### Что такое Prefix Function?
-
-**Prefix Function π[i]** — длина наибольшего собственного префикса строки s[0..i], который также является суффиксом.
-
-```
-"Собственный" = не равен всей строке
-
-s = "abcabc"
-
-π[0] = 0  (для первого символа всегда 0)
-π[1] = 0  "ab": нет общего prefix/suffix
-π[2] = 0  "abc": нет общего prefix/suffix
-π[3] = 1  "abca": "a" = prefix и suffix
-π[4] = 2  "abcab": "ab" = prefix и suffix
-π[5] = 3  "abcabc": "abc" = prefix и suffix
-
-Результат: [0, 0, 0, 1, 2, 3]
-```
-
-### Визуализация
-
-```
-s = "aabaaab"
-
-Позиция:  0 1 2 3 4 5 6
-Строка:   a a b a a a b
-π:        0 1 0 1 2 2 3
-
-Объяснение π[5] = 2:
-Подстрока: "aabaa|a"
-                   ↑ позиция 5
-Prefix "aa" = Suffix "aa" ✓
-Длина = 2
-```
-
-### Ключевое свойство: π[i+1] ≤ π[i] + 1
-
-```
-Почему?
-
-Если π[i] = k, то s[0..k-1] = s[i-k+1..i]
-
-Для π[i+1]:
-- Максимум можно "продлить" совпадение на 1 символ
-- Если s[k] = s[i+1], то π[i+1] = k + 1
-- Если s[k] ≠ s[i+1], надо искать более короткий prefix
-
-Это даёт амортизированную сложность O(n)!
-```
-
-### Реализация Kotlin
-
-```kotlin
-/**
- * Prefix Function (failure function)
- * Time: O(n), Space: O(n)
- */
-fun prefixFunction(s: String): IntArray {
-    val n = s.length
-    val pi = IntArray(n)
-
-    for (i in 1 until n) {
-        var j = pi[i - 1]
-
-        // Ищем более короткий prefix, пока не найдём совпадение
-        while (j > 0 && s[i] != s[j]) {
-            j = pi[j - 1]
-        }
-
-        // Если символы совпали — увеличиваем длину
-        if (s[i] == s[j]) {
-            j++
-        }
-
-        pi[i] = j
-    }
-
-    return pi
-}
-
-// Пример
-fun main() {
-    val pi = prefixFunction("abcabc")
-    println(pi.toList())  // [0, 0, 0, 1, 2, 3]
-}
-```
-
-### Реализация Python
+The bound `pi[i+1] <= pi[i]+1` explains the amortization. An extension increases the retained length by one, while every fallback decreases it; across the scan, the total downward movement is bounded by earlier upward movement. A mismatch does not restart the text cursor.
 
 ```python
-def prefix_function(s: str) -> list[int]:
-    """
-    Prefix Function (failure function)
-    Time: O(n), Space: O(n)
-    """
-    n = len(s)
-    pi = [0] * n
+from string_models import prefix_function, kmp_search, KMPMatcher
 
-    for i in range(1, n):
-        j = pi[i - 1]
-
-        # Find shorter prefix that matches suffix
-        while j > 0 and s[i] != s[j]:
-            j = pi[j - 1]
-
-        # If characters match, extend the prefix
-        if s[i] == s[j]:
-            j += 1
-
-        pi[i] = j
-
-    return pi
-
-
-# Example
-if __name__ == "__main__":
-    print(prefix_function("abcabc"))  # [0, 0, 0, 1, 2, 3]
+assert prefix_function('abcabc') == (0, 0, 0, 1, 2, 3)
+assert prefix_function('aabaaab') == (0, 1, 0, 1, 2, 2, 3)
+assert kmp_search('abacabacaba', 'aba').positions == (0, 4, 8)
+matcher = KMPMatcher('aba')
+assert matcher.feed('ab') + matcher.feed('') + matcher.feed('aba') == (0, 2)
 ```
 
----
+For `ABCDABD`, a mismatch after `ABCDAB` preserves its border `AB`. The next comparison continues after those two already matched tokens. After it reports a complete match, KMP follows the final border so that overlaps remain discoverable; resetting the retained length to zero would miss occurrences of `AAA` in `AAAAA`.
 
-## Часть 3: KMP Algorithm
+### Concatenation needs a separator outside both inputs
 
-### Идея алгоритма
+An alternative computes the prefix function of `pattern + separator + text`. A separator absent from both inputs prevents the prefix value in the text portion from extending beyond `m`; a value equal to `m` then marks a complete occurrence. The [authored prefix-function derivation](https://cp-algorithms.com/string/prefix-function.html) states that separator requirement explicitly.
 
-KMP (Knuth-Morris-Pratt) использует prefix function для умного сдвига при несовпадении:
-
-```
-Текст:     a b a b c a b c a b a b a b d
-Паттерн:   a b a b d
-           ↑ ↑ ↑ ↑ ✗ (несовпадение на 'd' vs 'c')
-
-Наивно: сдвинуть паттерн на 1 позицию вправо
-
-KMP: π[3] = 2, значит "ab" в начале паттерна = "ab" в конце совпавшей части
-     Можем сдвинуть паттерн так, чтобы этот "ab" совпал!
-
-Текст:     a b a b c a b c a b a b a b d
-Паттерн:       a b a b d
-               ↑ ↑ (уже знаем, что совпадает!)
-```
-
-### Реализация через конкатенацию
-
-Элегантный способ — объединить паттерн и текст через разделитель:
-
-```
-pattern = "aba"
-text = "abacaba"
-combined = "aba#abacaba"
-
-Вычисляем prefix function для combined:
-Позиция:  0 1 2 3 4 5 6 7 8 9 10
-Строка:   a b a # a b a c a b a
-π:        0 0 1 0 1 2 3 0 1 2 3
-                      ↑     ↑
-                  Совпадения (π = len(pattern))
-```
-
-### Реализация Kotlin
-
-```kotlin
-/**
- * KMP Pattern Matching
- * Time: O(n + m), Space: O(m)
- */
-fun kmpSearch(text: String, pattern: String): List<Int> {
-    if (pattern.isEmpty()) return emptyList()
-
-    val combined = "$pattern#$text"
-    val pi = prefixFunction(combined)
-    val result = mutableListOf<Int>()
-    val m = pattern.length
-
-    for (i in (m + 1) until combined.length) {
-        if (pi[i] == m) {
-            // Найдено совпадение на позиции i - 2*m в исходном тексте
-            result.add(i - 2 * m)
-        }
-    }
-
-    return result
-}
-
-/**
- * KMP с явным автоматом (более эффективно по памяти)
- */
-fun kmpSearchOptimized(text: String, pattern: String): List<Int> {
-    if (pattern.isEmpty()) return emptyList()
-
-    val pi = prefixFunction(pattern)
-    val result = mutableListOf<Int>()
-    var j = 0  // Текущая позиция в паттерне
-
-    for (i in text.indices) {
-        // Ищем подходящую позицию в паттерне
-        while (j > 0 && text[i] != pattern[j]) {
-            j = pi[j - 1]
-        }
-
-        if (text[i] == pattern[j]) {
-            j++
-        }
-
-        if (j == pattern.length) {
-            result.add(i - j + 1)
-            j = pi[j - 1]  // Продолжаем поиск
-        }
-    }
-
-    return result
-}
-
-// Пример
-fun main() {
-    val matches = kmpSearch("abacabacaba", "aba")
-    println(matches)  // [0, 4, 8]
-}
-```
-
-### Реализация Python
+A literal `#` is insufficient for arbitrary input. With text `a` and pattern `#a`, the unsafe construction can report `-1`; with text `aa#a` and pattern `a`, it can miss the final occurrence even though the pattern contains no hash character. A private object token solves that issue in Python because no string code point can equal it.
 
 ```python
-def kmp_search(text: str, pattern: str) -> list[int]:
-    """
-    KMP Pattern Matching using concatenation
-    Time: O(n + m), Space: O(n + m)
-    """
+from string_models import prefix_function
+
+def kmp_concatenated(text, pattern):
+    if not isinstance(text, str) or not isinstance(pattern, str):
+        raise ValueError('string text and pattern required')
     if not pattern:
-        return []
-
-    combined = pattern + "#" + text
+        return tuple(range(len(text) + 1))
+    combined = list(pattern) + [object()] + list(text)
     pi = prefix_function(combined)
     m = len(pattern)
+    return tuple(i - m - m for i in range(m + 1, len(combined)) if pi[i] == m)
 
-    result = []
-    for i in range(m + 1, len(combined)):
-        if pi[i] == m:
-            result.append(i - 2 * m)
-
-    return result
-
-
-def kmp_search_optimized(text: str, pattern: str) -> list[int]:
-    """
-    KMP with explicit automaton (memory efficient)
-    Time: O(n + m), Space: O(m)
-    """
-    if not pattern:
-        return []
-
-    pi = prefix_function(pattern)
-    result = []
-    j = 0  # Current position in pattern
-
-    for i in range(len(text)):
-        # Find appropriate position in pattern
-        while j > 0 and text[i] != pattern[j]:
-            j = pi[j - 1]
-
-        if text[i] == pattern[j]:
-            j += 1
-
-        if j == len(pattern):
-            result.append(i - j + 1)
-            j = pi[j - 1]  # Continue searching
-
-    return result
-
-
-# Example
-if __name__ == "__main__":
-    print(kmp_search("abacabacaba", "aba"))  # [0, 4, 8]
+assert kmp_concatenated('a', '#a') == ()
+assert kmp_concatenated('aa#a', 'a') == (0, 1, 3)
+assert kmp_concatenated('abc', '') == (0, 1, 2, 3)
 ```
 
----
+The Kotlin extension uses integer token `-1` between nonnegative UTF-16 unit values. Concatenation stores `O(n+m)` tokens and prefix values; streaming KMP retains `O(m)` pattern state, while separately allocated output grows with the number of reported starts. Calling both variants “constant memory” or assigning the concatenated implementation the streaming bound would conceal their different representations.
 
-## Часть 4: Z-Function
-
-### Что такое Z-функция?
-
-**Z[i]** — длина наибольшего общего префикса строки s и её суффикса, начинающегося с позиции i.
-
-```
-s = "aabxaab"
-
-Z[0] = undefined (или 0, или len(s))
-Z[1] = 1    "abxaab" имеет общий prefix "a" со строкой
-Z[2] = 0    "bxaab" не начинается с 'a'
-Z[3] = 0    "xaab" не начинается с 'a'
-Z[4] = 3    "aab" = prefix "aab" ✓
-Z[5] = 1    "ab" имеет общий prefix "a"
-Z[6] = 0    "b" не начинается с 'a'
-
-Результат: [-, 1, 0, 0, 3, 1, 0]
+```mermaid
+flowchart LR
+  A["Matched prefix length j"] --> B["Next token disagrees"]
+  B --> C["Follow pi[j-1], a proven shorter border"]
+  C --> D["Extend a matching border or reach zero"]
+  D --> E["After a full match, retain its border for overlaps"]
 ```
 
-### Z-Box оптимизация
+## A Z-box reuses a verified prefix interval
 
-```
-Ключевая идея: поддерживаем "Z-box" [l, r] —
-самый правый отрезок, совпадающий с префиксом.
+`Z[i]` measures how many tokens from position `i` agree with the beginning. This companion sets `Z[0]=n`; zero is another common convention, provided formulas use it consistently. For `aabaabc`, the array is `[7,1,0,3,1,0,0]`: the suffix at position three begins `aab`, then its `c` disagrees with the prefix’s next `a`.
 
-Если i находится внутри [l, r]:
-- Мы знаем, что s[l..r] = s[0..r-l]
-- Значит s[i..r] = s[i-l..r-l]
-- Можем использовать уже вычисленное Z[i-l]!
-
-     l         i         r
-     ↓         ↓         ↓
-s:   [=========|=========]
-     ↑                   ↑
-     Этот отрезок = начало строки
-
-Если Z[i-l] < r - i + 1:
-    Z[i] = Z[i-l]  (полностью помещается в box)
-Иначе:
-    Начинаем с r - i + 1 и расширяем
-```
-
-### Реализация Kotlin
-
-```kotlin
-/**
- * Z-Function
- * Time: O(n), Space: O(n)
- */
-fun zFunction(s: String): IntArray {
-    val n = s.length
-    val z = IntArray(n)
-    var l = 0
-    var r = 0
-
-    for (i in 1 until n) {
-        if (i < r) {
-            // Внутри Z-box: используем уже вычисленное значение
-            z[i] = minOf(r - i, z[i - l])
-        }
-
-        // Расширяем Z[i] сравнением символов
-        while (i + z[i] < n && s[z[i]] == s[i + z[i]]) {
-            z[i]++
-        }
-
-        // Обновляем Z-box если вышли за границу
-        if (i + z[i] > r) {
-            l = i
-            r = i + z[i]
-        }
-    }
-
-    return z
-}
-
-/**
- * Pattern matching using Z-function
- */
-fun zSearch(text: String, pattern: String): List<Int> {
-    val combined = "$pattern#$text"
-    val z = zFunction(combined)
-    val m = pattern.length
-
-    return z.indices
-        .filter { i -> i > m && z[i] == m }
-        .map { i -> i - m - 1 }
-}
-
-// Пример
-fun main() {
-    println(zFunction("aabxaab").toList())  // [0, 1, 0, 0, 3, 1, 0]
-    println(zSearch("abacabacaba", "aba"))  // [0, 4, 8]
-}
-```
-
-### Реализация Python
+Maintain a half-open box `[left,right)` known to equal a prefix. Inside the box, initialize `Z[i]` with `min(right-i, Z[i-left])`. A copied match wholly inside the box is already settled; a match reaching the boundary can extend by direct comparison. Each successful extension beyond the known frontier moves `right` forward, which bounds total new comparisons because the scan never moves that frontier backward.
 
 ```python
-def z_function(s: str) -> list[int]:
-    """
-    Z-Function
-    Time: O(n), Space: O(n)
-    """
-    n = len(s)
-    z = [0] * n
-    l, r = 0, 0
+from string_models import z_search
 
-    for i in range(1, n):
-        if i < r:
-            # Inside Z-box: use already computed value
-            z[i] = min(r - i, z[i - l])
+def z_function(s):
+    n=len(s);z=[0]*n
+    if n:z[0]=n
+    left=right=0
+    for i in range(1,n):
+        if i<right:z[i]=min(right-i,z[i-left])
+        while i+z[i]<n and s[z[i]]==s[i+z[i]]:z[i]+=1
+        if i+z[i]>right:left,right=i,i+z[i]
+    return tuple(z)
 
-        # Extend Z[i] by comparing characters
-        while i + z[i] < n and s[z[i]] == s[i + z[i]]:
-            z[i] += 1
-
-        # Update Z-box if extended beyond
-        if i + z[i] > r:
-            l = i
-            r = i + z[i]
-
-    return z
-
-
-def z_search(text: str, pattern: str) -> list[int]:
-    """Pattern matching using Z-function"""
-    combined = pattern + "#" + text
-    z = z_function(combined)
-    m = len(pattern)
-
-    return [i - m - 1 for i in range(m + 1, len(z)) if z[i] == m]
-
-
-# Example
-if __name__ == "__main__":
-    print(z_function("aabxaab"))  # [0, 1, 0, 0, 3, 1, 0]
-    print(z_search("abacabacaba", "aba"))  # [0, 4, 8]
+assert z_function('aabaabc') == (7, 1, 0, 3, 1, 0, 0)
+assert z_search('aa#a', 'a') == (0, 1, 3)
+assert z_search('abacabacaba', 'aba') == (0, 4, 8)
 ```
 
-### KMP vs Z-function
+The [Z-function derivation](https://cp-algorithms.com/string/z-function.html) uses this exclusive right boundary. Mixing its code test `i < right` with an explanation that calls `right` inclusive introduces an off-by-one error into the proof, even when a memorized implementation happens to work. KMP retains suffix evidence; Z retains a prefix-aligned interval. Both avoid repeated comparisons, but their state variables express different equalities.
 
-| Аспект | KMP (Prefix Function) | Z-Function |
-|--------|----------------------|------------|
-| Определение | Длина prefix = suffix | Длина совпадения с началом |
-| Направление | "Смотрит назад" | "Смотрит вперёд" |
-| Применение | Pattern matching, автоматы | Pattern matching, сжатие строк |
-| Код | Немного сложнее | Проще для понимания |
-| Связь | π можно получить из Z и наоборот | |
-
----
-
-## Часть 5: Rabin-Karp (Rolling Hash)
-
-### Идея алгоритма
-
-Вместо посимвольного сравнения используем **хеш-функцию**:
-
-```
-Паттерн: "abc"  → hash("abc") = 12345
-Текст:   "xabcd"
-
-Скользящее окно:
-  "xab" → hash = 98765 ≠ 12345 (пропускаем)
-  "abc" → hash = 12345 = 12345 (проверяем детально!)
-  "bcd" → hash = 54321 ≠ 12345 (пропускаем)
+```mermaid
+flowchart LR
+  A["Known prefix copy [left,right)"] --> B["i lies inside the box"]
+  B --> C["Seed min(right-i, Z[i-left])"]
+  C --> D["Compare only beyond the reusable bound"]
+  D --> E["Extend right when new equality is established"]
 ```
 
-### Polynomial Hash
+## Fingerprints filter candidates; verification establishes equality
 
-```
-hash(s) = s[0] * p^(n-1) + s[1] * p^(n-2) + ... + s[n-1] * p^0  (mod M)
+For token value `v(c)`, use a polynomial `h = v(c0)b^(m-1) + ... + v(c[m-1])`, reduced modulo `q`. Removing the oldest token and appending the next gives
 
-где p — простое число (обычно 31 или 37)
-    M — большое простое число (обычно 10^9 + 7)
+`next = ((current - old*b^(m-1))*b + fresh) mod q`.
 
-Пример: s = "abc", p = 31, M = 10^9 + 7
-hash = 'a' * 31^2 + 'b' * 31^1 + 'c' * 31^0
-     = 97 * 961 + 98 * 31 + 99 * 1
-     = 93217 + 3038 + 99
-     = 96354
-```
+The companions encode tokens as their numeric value plus one. The base need not be prime for this recurrence to be correct; collision behaviour depends on the parameter distribution and input model. A fixed polynomial fingerprint is not a cryptographic digest.
 
-### Rolling Hash: O(1) обновление
+[Princeton’s Rabin–Karp source](https://algs4.cs.princeton.edu/53substring/RabinKarp.java.html) verifies a candidate character by character before accepting a first occurrence. For an all-occurrence search, let `H` be the number of equal-hash candidate windows. Verification costs up to `O(mH)` in addition to fingerprint updates, and genuine occurrences contribute to `H` just as collisions do.
 
-```
-Окно сдвигается вправо:
-  Убираем первый символ, добавляем новый
+In an all-`a` text, every width-`m` window is a real match, so direct verification performs exactly `m(n-m+1)` equality tests. Randomizing the fingerprint cannot remove those true candidates. KMP can still scan the same input in linear work because it reuses equality between overlapping occurrences.
 
-hash("abc") → hash("bcd")
+![Counted equality tests for verified rolling hashes and KMP](../figures/string-pattern-verification-cost.png)
 
-Старый: 'a'*p^2 + 'b'*p + 'c'
-Новый:  'b'*p^2 + 'c'*p + 'd'
+The figure counts comparisons in the actual companions for a synthetic text of 128 `a` tokens. It measures algorithm work, with preprocessing outside the plotted scan count; it does not measure elapsed time or establish a production throughput ranking.
 
-Формула обновления:
-new_hash = (old_hash - old_char * p^(m-1)) * p + new_char
+### Prefix fingerprints support random substring queries
 
-Одна операция вместо m!
-```
-
-### Проблема коллизий (Birthday Paradox)
-
-```
-Вероятность коллизии (два разных текста с одинаковым хешем):
-
-Для M = 10^9 и n = 10^5 строк:
-P(collision) ≈ n^2 / (2 * M) ≈ 0.5%
-
-Решения:
-1. Двойное хеширование (два разных p и M)
-2. При совпадении хеша — проверка посимвольно
-3. Рандомизация p в runtime
-```
-
-### Реализация Kotlin
-
-```kotlin
-/**
- * Rabin-Karp Pattern Matching with Rolling Hash
- * Time: O(n + m) average, O(nm) worst case
- * Space: O(1)
- */
-class RabinKarp(
-    private val base: Long = 31L,
-    private val mod: Long = 1_000_000_007L
-) {
-
-    fun search(text: String, pattern: String): List<Int> {
-        if (pattern.isEmpty() || pattern.length > text.length) {
-            return emptyList()
-        }
-
-        val m = pattern.length
-        val result = mutableListOf<Int>()
-
-        // Вычисляем p^(m-1) для удаления первого символа
-        var pPow = 1L
-        repeat(m - 1) { pPow = pPow * base % mod }
-
-        // Хеш паттерна
-        var patternHash = 0L
-        for (c in pattern) {
-            patternHash = (patternHash * base + (c - 'a' + 1)) % mod
-        }
-
-        // Хеш первого окна
-        var windowHash = 0L
-        for (i in 0 until m) {
-            windowHash = (windowHash * base + (text[i] - 'a' + 1)) % mod
-        }
-
-        // Проверяем первое окно
-        if (windowHash == patternHash && text.substring(0, m) == pattern) {
-            result.add(0)
-        }
-
-        // Скользящее окно
-        for (i in m until text.length) {
-            // Удаляем первый символ окна
-            val oldChar = text[i - m] - 'a' + 1
-            windowHash = (windowHash - oldChar * pPow % mod + mod) % mod
-
-            // Сдвигаем и добавляем новый символ
-            val newChar = text[i] - 'a' + 1
-            windowHash = (windowHash * base + newChar) % mod
-
-            // Проверяем совпадение
-            if (windowHash == patternHash) {
-                val start = i - m + 1
-                if (text.substring(start, start + m) == pattern) {
-                    result.add(start)
-                }
-            }
-        }
-
-        return result
-    }
-
-    /**
-     * Множественный поиск с предвычислением prefix хешей
-     */
-    fun prefixHashes(s: String): Pair<LongArray, LongArray> {
-        val n = s.length
-        val h = LongArray(n + 1)    // prefix hashes
-        val p = LongArray(n + 1)     // powers of base
-
-        p[0] = 1
-        for (i in 0 until n) {
-            h[i + 1] = (h[i] * base + (s[i] - 'a' + 1)) % mod
-            p[i + 1] = p[i] * base % mod
-        }
-
-        return h to p
-    }
-
-    /**
-     * Хеш подстроки s[l..r] за O(1)
-     */
-    fun substringHash(
-        prefixHash: LongArray,
-        powers: LongArray,
-        l: Int,
-        r: Int
-    ): Long {
-        val hash = (prefixHash[r + 1] - prefixHash[l] * powers[r - l + 1] % mod + mod) % mod
-        return hash
-    }
-}
-
-// Пример
-fun main() {
-    val rk = RabinKarp()
-    println(rk.search("abacabacaba", "aba"))  // [0, 4, 8]
-}
-```
-
-### Реализация Python
+Precompute `h[i+1]=(h[i]*b+v(text[i])) mod q` and powers `p[k]=b^k mod q`. The half-open substring fingerprint is `(h[r]-h[l]*p[r-l]) mod q`. This takes a constant number of modular operations after linear preprocessing, while the arrays themselves occupy linear storage.
 
 ```python
-class RabinKarp:
-    """
-    Rabin-Karp Pattern Matching with Rolling Hash
-    Time: O(n + m) average, O(nm) worst case
-    Space: O(1)
-    """
+from string_pattern_models import PrefixHashes
+from string_models import rabin_karp, polynomial_hash
 
-    def __init__(self, base: int = 31, mod: int = 10**9 + 7):
-        self.base = base
-        self.mod = mod
-
-    def search(self, text: str, pattern: str) -> list[int]:
-        if not pattern or len(pattern) > len(text):
-            return []
-
-        m = len(pattern)
-        result = []
-
-        # Compute p^(m-1) for removing first character
-        p_pow = pow(self.base, m - 1, self.mod)
-
-        # Pattern hash
-        pattern_hash = 0
-        for c in pattern:
-            pattern_hash = (pattern_hash * self.base + ord(c) - ord('a') + 1) % self.mod
-
-        # First window hash
-        window_hash = 0
-        for i in range(m):
-            window_hash = (window_hash * self.base + ord(text[i]) - ord('a') + 1) % self.mod
-
-        # Check first window
-        if window_hash == pattern_hash and text[:m] == pattern:
-            result.append(0)
-
-        # Sliding window
-        for i in range(m, len(text)):
-            # Remove first character of window
-            old_char = ord(text[i - m]) - ord('a') + 1
-            window_hash = (window_hash - old_char * p_pow) % self.mod
-
-            # Shift and add new character
-            new_char = ord(text[i]) - ord('a') + 1
-            window_hash = (window_hash * self.base + new_char) % self.mod
-
-            # Check match
-            if window_hash == pattern_hash:
-                start = i - m + 1
-                if text[start:start + m] == pattern:
-                    result.append(start)
-
-        return result
-
-    def prefix_hashes(self, s: str) -> tuple[list[int], list[int]]:
-        """Precompute prefix hashes for O(1) substring hash queries"""
-        n = len(s)
-        h = [0] * (n + 1)  # prefix hashes
-        p = [1] * (n + 1)  # powers of base
-
-        for i in range(n):
-            h[i + 1] = (h[i] * self.base + ord(s[i]) - ord('a') + 1) % self.mod
-            p[i + 1] = p[i] * self.base % self.mod
-
-        return h, p
-
-    def substring_hash(
-        self,
-        prefix_hash: list[int],
-        powers: list[int],
-        l: int,
-        r: int
-    ) -> int:
-        """Hash of substring s[l..r] in O(1)"""
-        return (prefix_hash[r + 1] - prefix_hash[l] * powers[r - l + 1]) % self.mod
-
-
-# Example
-if __name__ == "__main__":
-    rk = RabinKarp()
-    print(rk.search("abacabacaba", "aba"))  # [0, 4, 8]
+index = PrefixHashes('ababa')
+assert index.substring_hash(0, 3) == polynomial_hash('aba')
+assert index.equal_ranges(0, 3, 2, 5)
+collision = PrefixHashes('abba', base=1, modulus=2)
+assert collision.substring_hash(0, 2) == collision.substring_hash(2, 4)
+assert not collision.equal_ranges(0, 2, 2, 4)
+assert rabin_karp('xAb', 'Ab').positions == (1,)
+assert rabin_karp('aaaa', 'aa').comparisons == 6
 ```
 
----
+The collision is deliberate: `ab` and `ba` share the chosen fingerprint but are unequal. `equal_ranges` first checks length and fingerprint, then verifies tokens; equality therefore remains exact while its worst-case verification is linear in range length. Python integers and Kotlin `BigInteger` prevent accidental fixed-width overflow, but arithmetic costs depend on operand bit length when the modulus grows.
 
-## Часть 6: Aho-Corasick Algorithm
+Under an independent uniform-hash idealization, `k` items have about `k(k-1)/(2q)` colliding pairs and collision probability approximately `1-exp(-k(k-1)/(2q))`. With `k=100,000` and `q=10^9`, those quantities are about five pairs and 99.3 percent. Double hashing can reduce random collisions under an appropriate independence model; it does not make a universal fixed-input error probability or eliminate exact verification cost.
 
-### Проблема
-
-Найти все вхождения множества паттернов {p1, p2, ..., pk} в тексте T.
-
-```
-Паттерны: ["he", "she", "his", "hers"]
-Текст: "ushers"
-
-Ответ:
-  - "she" на позиции 1
-  - "he" на позиции 2
-  - "hers" на позиции 2
+```mermaid
+flowchart LR
+  A["Window fingerprint differs"] --> B["Skip token verification"]
+  C["Window fingerprint equals target"] --> D["Check actual tokens"]
+  D --> E["Report only equal sequences"]
+  D --> F["Reject a collision"]
 ```
 
-### Идея алгоритма
+## Aho–Corasick retains dictionary-prefix state
 
-1. **Построить Trie** из всех паттернов
-2. **Добавить Failure Links** (suffix links) — как в KMP, но для дерева
-3. **Пройти текст один раз**, переходя по автомату
+When many fixed patterns must be scanned against incoming texts, build a trie and failure links for the dictionary. After consuming a text prefix, the current state denotes its longest suffix that is also a dictionary prefix. A failure transition changes that retained context without consuming another text token.
 
-```
-Trie для ["he", "she", "his", "hers"]:
+For `he`, `she`, `his`, `hers`, text `ushers` reports `she` at one, `he` at two and `hers` at two. At state `she`, the failure context `he` supplies an additional output and a route to `her` when `r` arrives. A local terminal flag alone would miss suffix-pattern matches.
 
-         root
-        / | \
-       h  s  ...
-      /|   \
-     e i    h
-     |       \
-     r        e
-     |
-     s
+The [authored Aho–Corasick treatment](https://cp-algorithms.com/string/aho_corasick.html) explains output links. Store each pattern ID at its own terminal state and follow exit links to other terminal failure ancestors; each reported terminal then pays for the reporting traversal. Copying every inherited output list can greatly increase retained state, and rerunning that append-based build can duplicate reports.
 
-Failure links (показаны ---→):
-
-         root ←─────────┐
-        / | \           │
-       h  s  ...        │
-      /|   \            │
-     e i    h ─────→ h  │
-     ↓       \      ↓   │
-     r        e ──→ e   │
-     ↓                  │
-     s ────────────────→┘
-```
-
-### Реализация Kotlin
-
-```kotlin
-/**
- * Aho-Corasick Algorithm
- * Time: O(n + m + z) where z is number of matches
- * Space: O(m * alphabet_size)
- */
-class AhoCorasick {
-    private data class Node(
-        val children: MutableMap<Char, Int> = mutableMapOf(),
-        var fail: Int = 0,
-        var output: MutableList<Int> = mutableListOf()  // Индексы паттернов
-    )
-
-    private val nodes = mutableListOf(Node())
-    private val patterns = mutableListOf<String>()
-
-    /**
-     * Добавить паттерн в Trie
-     */
-    fun addPattern(pattern: String) {
-        var curr = 0
-        for (c in pattern) {
-            if (c !in nodes[curr].children) {
-                nodes[curr].children[c] = nodes.size
-                nodes.add(Node())
-            }
-            curr = nodes[curr].children[c]!!
-        }
-        nodes[curr].output.add(patterns.size)
-        patterns.add(pattern)
-    }
-
-    /**
-     * Построить failure links (BFS)
-     */
-    fun build() {
-        val queue = ArrayDeque<Int>()
-
-        // Первый уровень: все дети root имеют fail = 0
-        for ((_, child) in nodes[0].children) {
-            queue.add(child)
-        }
-
-        while (queue.isNotEmpty()) {
-            val curr = queue.removeFirst()
-
-            for ((c, child) in nodes[curr].children) {
-                queue.add(child)
-
-                // Ищем failure link
-                var fail = nodes[curr].fail
-                while (fail != 0 && c !in nodes[fail].children) {
-                    fail = nodes[fail].fail
-                }
-
-                nodes[child].fail = nodes[fail].children[c] ?: 0
-
-                // Копируем output из failure link (suffix matches)
-                nodes[child].output.addAll(nodes[nodes[child].fail].output)
-            }
-        }
-    }
-
-    /**
-     * Поиск всех паттернов в тексте
-     * Returns: List of (position, pattern_index)
-     */
-    fun search(text: String): List<Pair<Int, String>> {
-        val result = mutableListOf<Pair<Int, String>>()
-        var curr = 0
-
-        for (i in text.indices) {
-            val c = text[i]
-
-            // Переходим по failure links пока не найдём переход
-            while (curr != 0 && c !in nodes[curr].children) {
-                curr = nodes[curr].fail
-            }
-
-            curr = nodes[curr].children[c] ?: 0
-
-            // Собираем все совпадения
-            for (patternIdx in nodes[curr].output) {
-                val pattern = patterns[patternIdx]
-                result.add(i - pattern.length + 1 to pattern)
-            }
-        }
-
-        return result
-    }
-}
-
-// Пример
-fun main() {
-    val ac = AhoCorasick()
-    ac.addPattern("he")
-    ac.addPattern("she")
-    ac.addPattern("his")
-    ac.addPattern("hers")
-    ac.build()
-
-    val matches = ac.search("ushers")
-    for ((pos, pattern) in matches) {
-        println("'$pattern' at position $pos")
-    }
-    // 'she' at position 1
-    // 'he' at position 2
-    // 'hers' at position 2
-}
-```
-
-### Реализация Python
+The shared companion freezes its dictionary at construction. Its compressed alphabet has size `sigma` and its trie has `S` states, so dense transition completion pays `O(M+S*sigma)` work after alphabet preparation, where `M` is total pattern length. Reporting takes `O(n+z)` expected scan work under its map-lookup model, and storing `z` results costs `O(z)` output space.
 
 ```python
-from collections import deque
-from typing import List, Tuple
+from string_index_models import AhoCorasick
 
-
-class AhoCorasick:
-    """
-    Aho-Corasick Algorithm
-    Time: O(n + m + z) where z is number of matches
-    Space: O(m * alphabet_size)
-    """
-
-    def __init__(self):
-        self.nodes = [{"children": {}, "fail": 0, "output": []}]
-        self.patterns = []
-
-    def add_pattern(self, pattern: str) -> None:
-        """Add pattern to Trie"""
-        curr = 0
-        for c in pattern:
-            if c not in self.nodes[curr]["children"]:
-                self.nodes[curr]["children"][c] = len(self.nodes)
-                self.nodes.append({"children": {}, "fail": 0, "output": []})
-            curr = self.nodes[curr]["children"][c]
-
-        self.nodes[curr]["output"].append(len(self.patterns))
-        self.patterns.append(pattern)
-
-    def build(self) -> None:
-        """Build failure links using BFS"""
-        queue = deque()
-
-        # First level: all children of root have fail = 0
-        for child in self.nodes[0]["children"].values():
-            queue.append(child)
-
-        while queue:
-            curr = queue.popleft()
-
-            for c, child in self.nodes[curr]["children"].items():
-                queue.append(child)
-
-                # Find failure link
-                fail = self.nodes[curr]["fail"]
-                while fail != 0 and c not in self.nodes[fail]["children"]:
-                    fail = self.nodes[fail]["fail"]
-
-                self.nodes[child]["fail"] = self.nodes[fail]["children"].get(c, 0)
-
-                # Copy output from failure link (suffix matches)
-                self.nodes[child]["output"].extend(
-                    self.nodes[self.nodes[child]["fail"]]["output"]
-                )
-
-    def search(self, text: str) -> List[Tuple[int, str]]:
-        """
-        Search for all patterns in text
-        Returns: List of (position, pattern)
-        """
-        result = []
-        curr = 0
-
-        for i, c in enumerate(text):
-            # Follow failure links until we find a transition
-            while curr != 0 and c not in self.nodes[curr]["children"]:
-                curr = self.nodes[curr]["fail"]
-
-            curr = self.nodes[curr]["children"].get(c, 0)
-
-            # Collect all matches
-            for pattern_idx in self.nodes[curr]["output"]:
-                pattern = self.patterns[pattern_idx]
-                result.append((i - len(pattern) + 1, pattern))
-
-        return result
-
-
-# Example
-if __name__ == "__main__":
-    ac = AhoCorasick()
-    ac.add_pattern("he")
-    ac.add_pattern("she")
-    ac.add_pattern("his")
-    ac.add_pattern("hers")
-    ac.build()
-
-    matches = ac.search("ushers")
-    for pos, pattern in matches:
-        print(f"'{pattern}' at position {pos}")
-    # 'she' at position 1
-    # 'he' at position 2
-    # 'hers' at position 2
+patterns = ['he', 'she', 'his', 'hers', 'he', '']
+index = AhoCorasick(patterns)
+matcher = index.matcher()
+reports = matcher.feed('us') + matcher.feed('') + matcher.feed('hers')
+assert {(m.pattern_id, m.start, m.end) for m in reports if patterns[m.pattern_id]} == {
+    (1, 1, 4), (0, 2, 4), (4, 2, 4), (3, 2, 6)}
+assert sum(m.pattern_id == 5 for m in reports) == 7
+assert reports == index.search('ushers') == index.search('ushers')
+assert sum(map(len, index.outputs)) == len(patterns)
 ```
 
----
+Duplicate dictionary entries retain distinct IDs, empty patterns match boundaries, and each matcher owns its streaming state. These choices are useful for labelled rules; a dictionary keyed by pattern text may instead deliberately coalesce duplicates. [The official Rust aho-corasick documentation](https://docs.rs/aho-corasick/latest/aho_corasick/) also distinguishes overlapping, leftmost-first and leftmost-longest semantics, so select the report policy before assuming which matches an application receives.
 
-## Часть 7: Suffix Array
-
-### Что такое Suffix Array?
-
-**Suffix Array** — отсортированный массив всех суффиксов строки, представленный их начальными индексами.
-
-```
-s = "banana$"  ($ — sentinel, меньше всех букв)
-
-Суффиксы:
-0: banana$
-1: anana$
-2: nana$
-3: ana$
-4: na$
-5: a$
-6: $
-
-Отсортированные:
-6: $         (позиция 0 в sorted)
-5: a$        (позиция 1)
-3: ana$      (позиция 2)
-1: anana$    (позиция 3)
-0: banana$   (позиция 4)
-4: na$       (позиция 5)
-2: nana$     (позиция 6)
-
-Suffix Array: SA = [6, 5, 3, 1, 0, 4, 2]
+```mermaid
+flowchart LR
+  A["Consume e at state sh"] --> B["State she reports she"]
+  B -.->|"failure"| C["State he also reports he"]
+  C -->|"r"| D["State her"]
+  D -->|"s"| E["State hers reports hers"]
 ```
 
-### Алгоритмы построения
+## Suffix order turns a fixed text into an index
 
-| Алгоритм | Сложность | Описание |
-|----------|-----------|----------|
-| Наивная сортировка | O(n² log n) | Сортируем суффиксы напрямую |
-| Prefix Doubling | O(n log² n) | Manber-Myers, doubling |
-| DC3 / Skew | O(n) | Kärkkäinen-Sanders |
-| SA-IS | O(n) | Induced Sorting |
+A suffix array stores starting positions in lexicographic suffix order. For `banana`, it is `[5,3,1,0,4,2]`; with a least sentinel appended as `banana$`, it becomes `[6,5,3,1,0,4,2]`. A literal sentinel must actually satisfy its ordering and uniqueness assumptions. The comparison-doubling implementation avoids that input restriction by ranking missing second blocks below real ones.
 
-### Prefix Doubling (O(n log² n))
+When ranks already order prefixes of length `k`, their pairs `(rank[i], rank[i+k])` order length-`2k` prefixes because the first differing half determines the new order. Comparison sorting costs `O(n log n)` per round and there are `O(log n)` rounds, yielding `O(n log² n)`. Stable counting/radix passes reduce each round to linear work, as explained in the [suffix-array derivation](https://cp-algorithms.com/string/suffix-array.html) and implemented separately in [[string-advanced]].
 
-```
-Идея: сортируем суффиксы по первым 2^k символам на каждой итерации.
+```python
+from string_pattern_models import ComparisonSuffixIndex, comparison_suffix_array
 
-Шаг k=0: сортируем по первому символу
-Шаг k=1: сортируем по первым 2 символам
-Шаг k=2: сортируем по первым 4 символам
-...
-До k = ⌈log₂ n⌉
-
-На каждом шаге используем результат предыдущего:
-  Ключ сортировки для суффикса i = (rank[i], rank[i + 2^(k-1)])
-  → две "половинки" уже отсортированы!
+index = ComparisonSuffixIndex('banana')
+assert comparison_suffix_array('banana$') == (6, 5, 3, 1, 0, 4, 2)
+assert index.sa == (5, 3, 1, 0, 4, 2)
+assert index.lcp == (0, 1, 3, 0, 0, 2)
+assert index.interval('ana') == (1, 3)
+assert index.find_all('ana') == (3, 1)
+assert index.find_all('ana', text_order=True) == (1, 3)
+assert index.find_any('ana') == 3
+assert index.distinct_count() == 15 and index.longest_repeated() == 'ana'
+assert ComparisonSuffixIndex('').longest_repeated() == ''
 ```
 
-### Реализация Kotlin
+All suffixes starting with a given pattern form a contiguous rank interval. Two binary searches locate its half-open bounds, and each ordinary comparison inspects up to `m` tokens, so returning `z` matches costs `O(m log(n+1)+z)` work. Sorting matches into text order adds `O(z log(z+1))`, and an arbitrary suffix hit does not establish the earliest text occurrence.
+
+### Kasai transfers a lower bound between neighbouring suffixes
+
+Set `LCP[0]=0` and let `LCP[r]` compare suffixes at ranks `r-1` and `r`. Removing the first token of two suffixes sharing `h` tokens leaves tails sharing `h-1`; the new suffix’s lexicographic neighbour preserves that lower bound even if those two tails are no longer adjacent. Kasai scans text starts and extends from the reusable height rather than comparing each adjacent pair from zero.
+
+The height decreases at most once per text step and increases only during successful extensions, so total comparison work is linear. This proof assumes a valid suffix order, so the companion constructs and owns that order instead of accepting an arbitrary caller array under an unexplained linear-time promise. Merely storing LCP values does not implement faster pattern search; LCP-accelerated binary search needs additional query machinery.
+
+A suffix beginning at `SA[r]` contributes `n-SA[r]` candidate prefixes. Its first `LCP[r]` prefixes already occurred earlier in suffix order and are therefore duplicates, so `n(n+1)/2-sum(LCP)` counts the distinct nonempty substrings. The maximum LCP gives a longest repeated substring, with overlaps allowed. Native accumulation widens each term before summation; for 65,537 repeated `a` units, an `Int` sum would overflow even though the correct distinct count is only 65,537.
+
+```mermaid
+block-beta
+  columns 4
+  h0["Rank"] h1["Start"] h2["Suffix"] h3["LCP previous"]
+  a0["0"] a1["5"] a2["a"] a3["0"]
+  b0["1"] b1["3"] b2["ana"] b3["1"]
+  c0["2"] c1["1"] c2["anana"] c3["3"]
+  d0["3"] d1["0"] d2["banana"] d3["0"]
+  e0["4"] e1["4"] e2["na"] e3["0"]
+  f0["5"] f1["2"] f2["nana"] f3["2"]
+```
+
+## Manacher compresses palindrome occurrences around centres
+
+A palindrome equals its reversal under the chosen token equality. Inserting separators converts even and odd centres into one representation: `abba` becomes `#a#b#b#a#`. The radius is the number of transformed positions reached on either side of the centre, and its value also gives the corresponding original palindrome length.
+
+Maintain the centre and right boundary of the furthest-reaching known palindrome. A mirrored radius supplies a reusable lower bound inside that boundary, but clip it at the boundary before expanding; symmetry alone does not establish equality in previously unexamined text. As with Z, successful extensions advance a frontier, so all radii take linear aggregate work.
+
+```python
+def transformed_radii(text):
+    if not isinstance(text, str):
+        raise ValueError('string required')
+    # Both compared positions have the same parity. Literal # is allowed in text.
+    tokens = ['#']
+    for c in text:
+        tokens.extend((c, '#'))
+    radii = [0] * len(tokens)
+    centre = right = 0
+    for i in range(len(tokens)):
+        if i < right:
+            radii[i] = min(right - i, radii[2 * centre - i])
+        while (i - radii[i] - 1 >= 0 and i + radii[i] + 1 < len(tokens)
+               and tokens[i - radii[i] - 1] == tokens[i + radii[i] + 1]):
+            radii[i] += 1
+        if i + radii[i] > right:
+            centre, right = i, i + radii[i]
+    return tuple(radii)
+
+from string_pattern_models import longest_palindrome, count_palindromes
+
+assert transformed_radii('') == (0,)
+assert longest_palindrome('babad') == 'bab'
+assert longest_palindrome('cbbd') == 'bb'
+assert count_palindromes('aaa') == 6
+assert longest_palindrome('#a#') == '#a#'
+assert count_palindromes('##') == 3
+```
+
+Unlike a concatenated matching separator, the explicit-bounds Manacher separator may occur in the input. Every compared pair has the same transformed parity: separators compare with separators, and original tokens compare with original tokens. This parity argument explains why `#a#` is valid rather than merely hoping a punctuation choice never occurs.
+
+For transformed centre `c` and radius `r`, the original start is `(c-r)//2`, and the length is `r`. Centre `c` contributes `(r+1)//2` nonempty palindrome occurrences. Radii therefore support longest-span and count queries in linear work, although an all-`a` string has `n(n+1)/2` actual palindrome occurrences and materializing their spans takes quadratic output.
+
+The [Manacher derivation](https://cp-algorithms.com/string/manacher.html) also presents direct odd/even radii, implemented in the shared index companion. Neither representation is the only linear-time palindrome structure; a palindromic tree answers different questions about distinct palindromes and online extension.
+
+```mermaid
+flowchart LR
+  A["Mirror radius inside known palindrome"] --> B["Clip at the known right boundary"]
+  B --> C["Expand by actual equality tests"]
+  C --> D["Update furthest-reaching centre"]
+  D --> E["Radii encode occurrences without listing every span"]
+```
+
+## Turn the query contract into a practical choice
+
+| Workload | Useful representation | Cost that must remain visible |
+| --- | --- | --- |
+| One pattern, streaming text | KMP borders | Pattern state plus emitted matches |
+| Prefix equality across a sequence | Z-box | Whole processed sequence and Z array |
+| Many equal-length fingerprint candidates | Verified Rabin–Karp | Every candidate verification, including true matches |
+| Random substring fingerprints | Prefix hashes | Linear arrays; equality still needs verification |
+| Fixed dictionary, arriving texts | Aho–Corasick | Alphabet representation, match semantics and output |
+| Fixed text, many later queries | Suffix array and LCP | Builder variant, pattern comparisons and result order |
+| Longest/count of palindrome occurrences | Manacher radii | Token choice and compressed versus materialized output |
+
+There is no universal pattern-count threshold at which Aho–Corasick becomes mandatory. Pattern lengths, text reuse, output density, alphabet size, allocation overhead and an existing library’s optimized search all affect the decision. [Princeton’s search overview](https://algs4.cs.princeton.edu/53substring/) and [suffix-array implementation](https://algs4.cs.princeton.edu/63suffix/SuffixArray.java.html) expose concrete algorithms and contracts; they do not replace a measurement on the application’s workload.
+
+Grid word search adds a different constraint. On a two-cell board `a,b`, a walk can spell `aba` only by revisiting the first cell; a no-reuse word-search task must reject it. Use trie-guided [[dfs-bfs-patterns]] with path-local visited state. A failure automaton over a linear token stream does not enforce board adjacency or cell ownership.
+
+Similarly, plain exact matching does not interpret `?` as a wildcard or decide semantic similarity. An anchored wildcard method needs separate candidate verification and a cost analysis. In [[400-ai-ml/02-core-skills/retrieval-and-rag-foundations]], these indexes can support exact terminology detection or source-span lookup, while semantic retrieval uses a different representation and relevance objective.
+
+```mermaid
+flowchart TB
+  Q["What remains fixed?"] -->|"Pattern"| K["KMP or Z for exact equality"]
+  Q -->|"Dictionary"| A["Aho with explicit report semantics"]
+  Q -->|"Text"| S["Suffix index for later pattern queries"]
+  P["Palindrome occurrence queries"] --> M["Manacher radii and span/count formulas"]
+```
+
+## Practice by proving a boundary case
+
+```python
+from string_pattern_models import repeated_substring_pattern, ComparisonSuffixIndex, longest_palindrome
+from string_models import kmp_search
+
+assert kmp_search('banana', 'ana').positions[0] == 1
+assert repeated_substring_pattern('abab')
+assert not repeated_substring_pattern('ababa')
+assert not repeated_substring_pattern('')
+assert ComparisonSuffixIndex('aaaa').longest_repeated() == 'aaa'
+assert ComparisonSuffixIndex('banana').distinct_count() == 15
+assert longest_palindrome('abba') == 'abba'
+```
+
+A nonempty string repeats a shorter block exactly when some positive shift `i<n` divides `n` and satisfies `i+Z[i]=n`. A long border alone is insufficient: `ababa` has border `aba` but is not an exact repetition of a shorter block. For duplicate substrings, decide whether overlaps count before reusing the maximum-LCP formula.
+
+| Exercise | Derive or check |
+| --- | --- |
+| [First occurrence](https://leetcode.com/problems/find-the-index-of-the-first-occurrence-in-a-string/) | Empty needle, first text position and KMP fallback |
+| [Longest palindrome](https://leetcode.com/problems/longest-palindromic-substring/) | Even centre, ties and token units |
+| [Repeated substring pattern](https://leetcode.com/problems/repeated-substring-pattern/) | Divisibility as well as a border |
+| [Shortest palindrome](https://leetcode.com/problems/shortest-palindrome/) | Reversed text and a genuinely safe matching separator |
+| [Repeated string match](https://leetcode.com/problems/repeated-string-match/) | Repetition bounds before choosing a matcher |
+| [Longest duplicate substring](https://leetcode.com/problems/longest-duplicate-substring/) | Overlap policy, LCP and actual builder cost |
+| [Distinct echo substrings](https://leetcode.com/problems/distinct-echo-substrings/) | Fingerprint candidates versus exact distinctness |
+| [Word search II](https://leetcode.com/problems/word-search-ii/) | Trie prefixes plus grid-path constraints |
+| [Palindromic substrings](https://leetcode.com/problems/palindromic-substrings/) | Occurrence count rather than distinct strings |
+| [Longest happy prefix](https://leetcode.com/problems/longest-happy-prefix/) | Proper borders rather than the entire string |
+
+## A complete native companion
+
+The native program below retains comparison doubling and Kasai together with substring fingerprints, transformed radii and practice wrappers. Its imports use the shared native matching and frozen-dictionary implementations; compile it with both linked companions. Positions remain UTF-16 units, and `BigInteger` modular arithmetic has its actual bit cost.
 
 ```kotlin
-/**
- * Suffix Array Construction (Prefix Doubling)
- * Time: O(n log² n) with simple sort, O(n log n) with radix sort
- * Space: O(n)
- */
-fun buildSuffixArray(s: String): IntArray {
-    val n = s.length
-    val sa = IntArray(n) { it }
-    var rank = IntArray(n) { s[it].code }
-    var tmp = IntArray(n)
+package stringpatternstudy
 
-    var k = 1
-    while (k < n) {
-        // Сравнение суффиксов по паре (rank[i], rank[i + k])
-        val comparator = Comparator<Int> { i, j ->
-            if (rank[i] != rank[j]) {
-                rank[i] - rank[j]
-            } else {
-                val ri = if (i + k < n) rank[i + k] else -1
-                val rj = if (j + k < n) rank[j + k] else -1
-                ri - rj
-            }
-        }
+import java.math.BigInteger
+import stringstudy.prefixFunction
+import stringstudy.zFunction
+import stringstudy.kmpSearch
+import stringstudy.rabinKarp
+import stringindexstudy.AhoCorasick
 
-        // Сортируем суффиксы
-        val sortedSa = sa.sortedWith(comparator)
-        for (i in 0 until n) sa[i] = sortedSa[i]
-
-        // Обновляем ранги
-        tmp[sa[0]] = 0
-        for (i in 1 until n) {
-            tmp[sa[i]] = tmp[sa[i - 1]]
-            if (comparator.compare(sa[i - 1], sa[i]) < 0) {
-                tmp[sa[i]]++
-            }
-        }
-        rank = tmp.also { tmp = rank }
-
-        // Ранняя остановка если все ранги уникальны
-        if (rank[sa[n - 1]] == n - 1) break
-
-        k *= 2
+private fun prefixTokens(s: IntArray): IntArray {
+    val pi = IntArray(s.size)
+    for (i in 1 until s.size) {
+        var j = pi[i - 1]
+        while (j > 0 && s[i] != s[j]) j = pi[j - 1]
+        if (s[i] == s[j]) j++
+        pi[i] = j
     }
-
-    return sa
+    return pi
 }
 
-/**
- * Бинарный поиск паттерна в тексте через Suffix Array
- * Time: O(m log n) where m is pattern length
- */
-fun searchWithSuffixArray(text: String, sa: IntArray, pattern: String): Int {
-    val n = text.length
-    val m = pattern.length
-
-    var lo = 0
-    var hi = n - 1
-
-    while (lo <= hi) {
-        val mid = (lo + hi) / 2
-        val suffix = text.substring(sa[mid], minOf(sa[mid] + m, n))
-
+fun kmpConcatenated(text: String, pattern: String): List<Int> {
+    if (pattern.isEmpty()) return (0..text.length).toList()
+    val size = Math.addExact(Math.addExact(pattern.length, 1), text.length)
+    val tokens = IntArray(size) { i ->
         when {
-            suffix < pattern -> lo = mid + 1
-            suffix > pattern -> hi = mid - 1
-            else -> return sa[mid]  // Найдено
+            i < pattern.length -> pattern[i].code
+            i == pattern.length -> -1
+            else -> text[i - pattern.length - 1].code
         }
     }
-
-    return -1  // Не найдено
+    val pi = prefixTokens(tokens)
+    return (pattern.length + 1 until size).filter { pi[it] == pattern.length }
+        .map { it - pattern.length - pattern.length }
 }
 
-// Пример
-fun main() {
-    val text = "banana"
-    val sa = buildSuffixArray(text)
-    println("SA: ${sa.toList()}")  // [5, 3, 1, 0, 4, 2]
-
-    println(searchWithSuffixArray(text, sa, "ana"))  // 1 или 3
-    println(searchWithSuffixArray(text, sa, "nan"))  // 2
-}
-```
-
-### Реализация Python
-
-```python
-def build_suffix_array(s: str) -> list[int]:
-    """
-    Suffix Array Construction (Prefix Doubling)
-    Time: O(n log² n), Space: O(n)
-    """
-    n = len(s)
-    sa = list(range(n))
-    rank = [ord(c) for c in s]
-
-    k = 1
-    while k < n:
-        # Compare suffixes by pair (rank[i], rank[i + k])
-        def compare_key(i: int) -> tuple[int, int]:
-            return (rank[i], rank[i + k] if i + k < n else -1)
-
-        sa.sort(key=compare_key)
-
-        # Update ranks
-        tmp = [0] * n
-        for i in range(1, n):
-            tmp[sa[i]] = tmp[sa[i - 1]]
-            if compare_key(sa[i - 1]) < compare_key(sa[i]):
-                tmp[sa[i]] += 1
-        rank = tmp
-
-        # Early termination if all ranks are unique
-        if rank[sa[n - 1]] == n - 1:
-            break
-
-        k *= 2
-
-    return sa
-
-
-def search_with_suffix_array(text: str, sa: list[int], pattern: str) -> int:
-    """
-    Binary search for pattern using Suffix Array
-    Time: O(m log n)
-    """
-    n = len(text)
-    m = len(pattern)
-
-    lo, hi = 0, n - 1
-
-    while lo <= hi:
-        mid = (lo + hi) // 2
-        suffix = text[sa[mid]:sa[mid] + m]
-
-        if suffix < pattern:
-            lo = mid + 1
-        elif suffix > pattern:
-            hi = mid - 1
-        else:
-            return sa[mid]  # Found
-
-    return -1  # Not found
-
-
-# Example
-if __name__ == "__main__":
-    text = "banana"
-    sa = build_suffix_array(text)
-    print(f"SA: {sa}")  # [5, 3, 1, 0, 4, 2]
-
-    print(search_with_suffix_array(text, sa, "ana"))  # 1 or 3
-    print(search_with_suffix_array(text, sa, "nan"))  # 2
-```
-
----
-
-## Часть 8: LCP Array (Kasai's Algorithm)
-
-### Что такое LCP Array?
-
-**LCP Array** — массив длин наибольших общих префиксов между соседними суффиксами в отсортированном порядке (Suffix Array).
-
-```
-s = "banana"
-SA = [5, 3, 1, 0, 4, 2]
-
-Отсортированные суффиксы:
-SA[0] = 5: a
-SA[1] = 3: ana
-SA[2] = 1: anana
-SA[3] = 0: banana
-SA[4] = 4: na
-SA[5] = 2: nana
-
-LCP[i] = LCP(SA[i-1], SA[i]):
-LCP[0] = undefined (или 0)
-LCP[1] = LCP("a", "ana") = 1
-LCP[2] = LCP("ana", "anana") = 3
-LCP[3] = LCP("anana", "banana") = 0
-LCP[4] = LCP("banana", "na") = 0
-LCP[5] = LCP("na", "nana") = 2
-
-LCP Array: [-, 1, 3, 0, 0, 2]
-```
-
-### Kasai's Algorithm (O(n))
-
-```
-Ключевое наблюдение:
-Если LCP(SA[rank[i]-1], SA[rank[i]]) = h,
-то LCP(SA[rank[i+1]-1], SA[rank[i+1]]) ≥ h - 1
-
-Почему?
-- Убираем первый символ от обоих суффиксов
-- Относительный порядок сохраняется (почти)
-- Общий префикс уменьшается максимум на 1
-
-Итого: h может уменьшиться n раз и увеличиться n раз
-→ O(n) амортизированно
-```
-
-### Реализация Kotlin
-
-```kotlin
-/**
- * Kasai's Algorithm for LCP Array
- * Time: O(n), Space: O(n)
- */
-fun buildLcpArray(s: String, sa: IntArray): IntArray {
-    val n = s.length
-    val rank = IntArray(n)
-    val lcp = IntArray(n)
-
-    // Обратный массив: rank[i] = позиция суффикса i в SA
-    for (i in 0 until n) {
-        rank[sa[i]] = i
+class PrefixHashes(
+    private val text: String,
+    private val base: BigInteger = BigInteger.valueOf(31),
+    private val modulus: BigInteger = BigInteger.valueOf(1_000_000_007)
+) {
+    private val hashes: Array<BigInteger>
+    private val powers: Array<BigInteger>
+    init {
+        require(modulus >= BigInteger.TWO && base > BigInteger.ZERO && base < modulus)
+        val size = Math.addExact(text.length, 1)
+        hashes = Array(size) { BigInteger.ZERO }
+        powers = Array(size) { BigInteger.ONE }
+        for (i in text.indices) {
+            hashes[i + 1] = (hashes[i] * base + BigInteger.valueOf(text[i].code.toLong() + 1)).mod(modulus)
+            powers[i + 1] = (powers[i] * base).mod(modulus)
+        }
     }
+    private fun range(start: Int, end: Int) { require(start >= 0 && start <= end && end <= text.length) }
+    fun substringHash(start: Int, end: Int): BigInteger {
+        range(start, end)
+        return (hashes[end] - hashes[start] * powers[end - start]).mod(modulus)
+    }
+    fun equalRanges(a: Int, b: Int, c: Int, d: Int): Boolean {
+        range(a, b); range(c, d)
+        if (b - a != d - c || substringHash(a, b) != substringHash(c, d)) return false
+        for (i in 0 until b - a) if (text[a + i] != text[c + i]) return false
+        return true
+    }
+}
 
-    var h = 0
-    for (i in 0 until n) {
-        if (rank[i] > 0) {
-            val j = sa[rank[i] - 1]  // Предыдущий суффикс в SA
+private fun comparisonSuffixArray(text: String): IntArray {
+    val n = text.length
+    var sa = (0 until n).toList()
+    var rank = IntArray(n) { text[it].code }
+    var width = 1
+    while (width < n) {
+        fun second(i: Int) = if (i < n - width) rank[i + width] else -1
+        val order = Comparator<Int> { a, b ->
+            val first = rank[a].compareTo(rank[b])
+            if (first != 0) first else second(a).compareTo(second(b))
+        }
+        sa = sa.sortedWith(order)
+        val fresh = IntArray(n)
+        for (r in 1 until n) fresh[sa[r]] = fresh[sa[r - 1]] + if (order.compare(sa[r - 1], sa[r]) != 0) 1 else 0
+        rank = fresh
+        if (rank[sa.last()] == n - 1) break
+        width = Math.multiplyExact(width, 2)
+    }
+    return sa.toIntArray()
+}
 
-            // Расширяем LCP
-            while (i + h < n && j + h < n && s[i + h] == s[j + h]) {
-                h++
+class ComparisonSuffixIndex(private val text: String) {
+    private val sa = comparisonSuffixArray(text)
+    private val lcp = IntArray(text.length)
+    val suffixes: IntArray get() = sa.copyOf()
+    val prefixes: IntArray get() = lcp.copyOf()
+    init {
+        val rank = IntArray(text.length)
+        for (r in sa.indices) rank[sa[r]] = r
+        var height = 0
+        for (i in text.indices) {
+            if (rank[i] == 0) { height = 0; continue }
+            val j = sa[rank[i] - 1]
+            while (height < text.length - maxOf(i, j) && text[i + height] == text[j + height]) height++
+            lcp[rank[i]] = height
+            if (height > 0) height--
+        }
+    }
+    fun interval(pattern: String): Pair<Int, Int> {
+        fun compare(start: Int): Int {
+            for (j in pattern.indices) {
+                if (j == text.length - start) return -1
+                val c = text[start + j].compareTo(pattern[j])
+                if (c != 0) return c
             }
-
-            lcp[rank[i]] = h
-
-            // h может уменьшиться максимум на 1
-            if (h > 0) h--
+            return 0
         }
+        fun bound(upper: Boolean): Int {
+            var lo = 0; var hi = sa.size
+            while (lo < hi) {
+                val mid = lo + (hi - lo) / 2
+                val c = compare(sa[mid])
+                if (c < 0 || upper && c == 0) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+        return bound(false) to bound(true)
     }
-
-    return lcp
-}
-
-/**
- * Поиск самой длинной повторяющейся подстроки
- */
-fun longestRepeatedSubstring(s: String): String {
-    val sa = buildSuffixArray(s)
-    val lcp = buildLcpArray(s, sa)
-
-    val maxLcpIdx = lcp.indices.maxByOrNull { lcp[it] } ?: return ""
-    val maxLcp = lcp[maxLcpIdx]
-
-    return if (maxLcp > 0) {
-        s.substring(sa[maxLcpIdx], sa[maxLcpIdx] + maxLcp)
-    } else ""
-}
-
-// Пример
-fun main() {
-    val s = "banana"
-    val sa = buildSuffixArray(s)
-    val lcp = buildLcpArray(s, sa)
-
-    println("SA:  ${sa.toList()}")   // [5, 3, 1, 0, 4, 2]
-    println("LCP: ${lcp.toList()}")  // [0, 1, 3, 0, 0, 2]
-    println("Longest repeated: ${longestRepeatedSubstring(s)}")  // "ana"
-}
-```
-
-### Реализация Python
-
-```python
-def build_lcp_array(s: str, sa: list[int]) -> list[int]:
-    """
-    Kasai's Algorithm for LCP Array
-    Time: O(n), Space: O(n)
-    """
-    n = len(s)
-    rank = [0] * n
-    lcp = [0] * n
-
-    # Inverse array: rank[i] = position of suffix i in SA
-    for i in range(n):
-        rank[sa[i]] = i
-
-    h = 0
-    for i in range(n):
-        if rank[i] > 0:
-            j = sa[rank[i] - 1]  # Previous suffix in SA
-
-            # Extend LCP
-            while i + h < n and j + h < n and s[i + h] == s[j + h]:
-                h += 1
-
-            lcp[rank[i]] = h
-
-            # h can decrease by at most 1
-            if h > 0:
-                h -= 1
-
-    return lcp
-
-
-def longest_repeated_substring(s: str) -> str:
-    """Find the longest repeated substring"""
-    sa = build_suffix_array(s)
-    lcp = build_lcp_array(s, sa)
-
-    max_lcp_idx = max(range(len(lcp)), key=lambda i: lcp[i])
-    max_lcp = lcp[max_lcp_idx]
-
-    return s[sa[max_lcp_idx]:sa[max_lcp_idx] + max_lcp] if max_lcp > 0 else ""
-
-
-# Example
-if __name__ == "__main__":
-    s = "banana"
-    sa = build_suffix_array(s)
-    lcp = build_lcp_array(s, sa)
-
-    print(f"SA:  {sa}")   # [5, 3, 1, 0, 4, 2]
-    print(f"LCP: {lcp}")  # [0, 1, 3, 0, 0, 2]
-    print(f"Longest repeated: {longest_repeated_substring(s)}")  # "ana"
-```
-
----
-
-## Часть 9: Manacher's Algorithm
-
-### Проблема
-
-Найти все палиндромные подстроки или самый длинный палиндром за O(n).
-
-### Идея алгоритма
-
-```
-1. Преобразуем строку, вставляя разделители:
-   "abba" → "#a#b#b#a#"
-
-   Теперь все палиндромы имеют нечётную длину!
-
-2. Вычисляем d[i] — радиус палиндрома с центром в i.
-
-3. Используем симметрию:
-   Если мы внутри уже найденного палиндрома,
-   используем зеркальное значение!
-
-     l     mirror    c     i       r
-     |       |       |     |       |
-     [=======|=======|=====|=======]
-             ↑       ↑     ↑
-     d[mirror] уже известно!
-     d[i] ≥ min(d[mirror], r - i)
-```
-
-### Реализация Kotlin
-
-```kotlin
-/**
- * Manacher's Algorithm
- * Time: O(n), Space: O(n)
- * Returns: array of palindrome radii for transformed string
- */
-fun manacher(s: String): IntArray {
-    // Преобразуем: "abc" → "#a#b#c#"
-    val t = StringBuilder("#")
-    for (c in s) {
-        t.append(c).append('#')
+    fun findAll(pattern: String, textOrder: Boolean = false): List<Int> {
+        if (pattern.isEmpty()) return (0..text.length).toList()
+        val (lo, hi) = interval(pattern)
+        val result = (lo until hi).map { sa[it] }
+        return if (textOrder) result.sorted() else result
     }
-    val transformed = t.toString()
-    val n = transformed.length
+    fun findAny(pattern: String): Int {
+        if (pattern.isEmpty()) return 0
+        val (lo, hi) = interval(pattern)
+        return if (lo < hi) sa[lo] else -1
+    }
+    fun distinctCount(): Long = text.length.toLong() * (text.length.toLong() + 1) / 2 - lcp.sumOf { it.toLong() }
+    fun longestRepeated(): String {
+        val r = lcp.indices.maxByOrNull { lcp[it] } ?: return ""
+        return text.substring(sa[r], sa[r] + lcp[r])
+    }
+}
 
-    val d = IntArray(n)  // d[i] = радиус палиндрома
-    var c = 0  // Центр текущего "самого правого" палиндрома
-    var r = 0  // Правая граница
-
+fun transformedRadii(text: String): IntArray {
+    val n = Math.addExact(Math.multiplyExact(text.length, 2), 1)
+    val tokens = CharArray(n) { i -> if (i % 2 == 0) '#' else text[i / 2] }
+    val radii = IntArray(n)
+    var centre = 0; var right = 0
     for (i in 0 until n) {
-        if (i < r) {
-            // Используем симметрию
-            val mirror = 2 * c - i
-            d[i] = minOf(r - i, d[mirror])
-        }
-
-        // Пробуем расширить
-        while (i - d[i] - 1 >= 0 &&
-               i + d[i] + 1 < n &&
-               transformed[i - d[i] - 1] == transformed[i + d[i] + 1]) {
-            d[i]++
-        }
-
-        // Обновляем границы если вышли за r
-        if (i + d[i] > r) {
-            c = i
-            r = i + d[i]
-        }
+        if (i < right) radii[i] = minOf(right - i, radii[(2L * centre - i).toInt()])
+        while (i - radii[i] - 1 >= 0 && radii[i] < n - i - 1 && tokens[i - radii[i] - 1] == tokens[i + radii[i] + 1]) radii[i]++
+        if (i + radii[i] > right) { centre = i; right = i + radii[i] }
     }
-
-    return d
+    return radii
 }
-
-/**
- * Найти самый длинный палиндром
- */
-fun longestPalindrome(s: String): String {
-    if (s.isEmpty()) return ""
-
-    val d = manacher(s)
-    var maxRadius = 0
-    var centerIdx = 0
-
-    for (i in d.indices) {
-        if (d[i] > maxRadius) {
-            maxRadius = d[i]
-            centerIdx = i
-        }
+fun longestPalindrome(text: String): String {
+    val radii = transformedRadii(text)
+    val centre = radii.indices.maxByOrNull { radii[it] }!!
+    val start = (centre - radii[centre]) / 2
+    return text.substring(start, start + radii[centre])
+}
+fun countPalindromes(text: String): Long = transformedRadii(text).sumOf { (it.toLong() + 1) / 2 }
+fun repeatedSubstringPattern(text: String): Boolean {
+    val z = zFunction(text)
+    return (1 until text.length).any { text.length % it == 0 && z[it] == text.length - it }
+}
+fun strStr(text: String, pattern: String): Int {
+    if (pattern.isEmpty()) return 0
+    val pi = prefixFunction(pattern); var j = 0
+    for (i in text.indices) {
+        while (j > 0 && text[i] != pattern[j]) j = pi[j - 1]
+        if (text[i] == pattern[j]) j++
+        if (j == pattern.length) return i - j + 1
     }
-
-    // Преобразуем обратно в индексы исходной строки
-    val start = (centerIdx - maxRadius) / 2
-    val end = start + maxRadius
-
-    return s.substring(start, end)
-}
-
-/**
- * Подсчитать все палиндромные подстроки
- */
-fun countPalindromes(s: String): Long {
-    val d = manacher(s)
-    var count = 0L
-
-    for (i in d.indices) {
-        // Каждый радиус d[i] соответствует (d[i] + 1) / 2 палиндромам
-        // (делим на 2 из-за вставленных #)
-        count += (d[i] + 1) / 2
-    }
-
-    return count
-}
-
-// Пример
-fun main() {
-    println(longestPalindrome("babad"))  // "bab" или "aba"
-    println(longestPalindrome("cbbd"))   // "bb"
-    println(countPalindromes("aaa"))     // 6: "a"(3), "aa"(2), "aaa"(1)
-}
-```
-
-### Реализация Python
-
-```python
-def manacher(s: str) -> list[int]:
-    """
-    Manacher's Algorithm
-    Time: O(n), Space: O(n)
-    Returns: array of palindrome radii for transformed string
-    """
-    # Transform: "abc" → "#a#b#c#"
-    t = "#" + "#".join(s) + "#"
-    n = len(t)
-
-    d = [0] * n  # d[i] = palindrome radius
-    c = 0  # Center of current "rightmost" palindrome
-    r = 0  # Right boundary
-
-    for i in range(n):
-        if i < r:
-            # Use symmetry
-            mirror = 2 * c - i
-            d[i] = min(r - i, d[mirror])
-
-        # Try to expand
-        while (i - d[i] - 1 >= 0 and
-               i + d[i] + 1 < n and
-               t[i - d[i] - 1] == t[i + d[i] + 1]):
-            d[i] += 1
-
-        # Update boundaries if extended beyond r
-        if i + d[i] > r:
-            c = i
-            r = i + d[i]
-
-    return d
-
-
-def longest_palindrome(s: str) -> str:
-    """Find the longest palindromic substring"""
-    if not s:
-        return ""
-
-    d = manacher(s)
-    max_radius = max(d)
-    center_idx = d.index(max_radius)
-
-    # Convert back to original string indices
-    start = (center_idx - max_radius) // 2
-    end = start + max_radius
-
-    return s[start:end]
-
-
-def count_palindromes(s: str) -> int:
-    """Count all palindromic substrings"""
-    d = manacher(s)
-    # Each radius d[i] corresponds to (d[i] + 1) // 2 palindromes
-    return sum((r + 1) // 2 for r in d)
-
-
-# Example
-if __name__ == "__main__":
-    print(longest_palindrome("babad"))  # "bab" or "aba"
-    print(longest_palindrome("cbbd"))   # "bb"
-    print(count_palindromes("aaa"))     # 6: "a"(3), "aa"(2), "aaa"(1)
-```
-
----
-
-## Часть 10: Сравнение алгоритмов
-
-### Таблица сложностей
-
-| Алгоритм | Время построения | Время запроса | Память | Применение |
-|----------|-----------------|---------------|--------|------------|
-| **Naive** | - | O(nm) | O(1) | Простые случаи |
-| **KMP** | O(m) | O(n) | O(m) | Один паттерн |
-| **Z-function** | O(n+m) | O(n+m) | O(n+m) | Один паттерн |
-| **Rabin-Karp** | O(m) | O(n) avg | O(1) | Множественный поиск |
-| **Aho-Corasick** | O(Σm) | O(n + z) | O(Σm·|Σ|) | Много паттернов |
-| **Suffix Array** | O(n log n) | O(m log n) | O(n) | Все подстроки |
-| **Suffix Array + LCP** | O(n log n) | O(m + log n) | O(n) | Подстроки + LCP |
-| **Manacher** | O(n) | - | O(n) | Палиндромы |
-
-### Какой алгоритм выбрать?
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ДЕРЕВО РЕШЕНИЙ                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Сколько паттернов ищем?                                        │
-│  ├─ Один паттерн                                                │
-│  │  ├─ Простой случай, короткий текст → Naive                  │
-│  │  ├─ Нужна гарантия O(n+m) → KMP или Z-function              │
-│  │  └─ Множество поисков в одном тексте → Suffix Array         │
-│  │                                                              │
-│  ├─ Несколько паттернов (2-10)                                  │
-│  │  ├─ Хотим простоту → Rabin-Karp                              │
-│  │  └─ Хотим скорость → Aho-Corasick                           │
-│  │                                                              │
-│  └─ Много паттернов (>10)                                       │
-│     └─ Обязательно Aho-Corasick                                │
-│                                                                 │
-│  Ищем палиндромы?                                               │
-│  └─ Manacher (единственный O(n) алгоритм)                      │
-│                                                                 │
-│  Ищем все вхождения всех подстрок?                             │
-│  └─ Suffix Array + LCP                                         │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 11: Типичные задачи
-
-### Задача 1: Pattern Matching (LeetCode 28)
-
-**Условие:** Найти первое вхождение needle в haystack.
-
-```kotlin
-// KMP решение
-fun strStr(haystack: String, needle: String): Int {
-    if (needle.isEmpty()) return 0
-
-    val pi = prefixFunction(needle)
-    var j = 0
-
-    for (i in haystack.indices) {
-        while (j > 0 && haystack[i] != needle[j]) {
-            j = pi[j - 1]
-        }
-        if (haystack[i] == needle[j]) j++
-        if (j == needle.length) return i - j + 1
-    }
-
     return -1
 }
-```
+fun longestPalindromeSubstring(text: String) = longestPalindrome(text)
+fun longestDupSubstring(text: String) = ComparisonSuffixIndex(text).longestRepeated()
+fun countDistinctSubstrings(text: String) = ComparisonSuffixIndex(text).distinctCount()
 
-### Задача 2: Longest Palindromic Substring (LeetCode 5)
-
-**Условие:** Найти самую длинную палиндромную подстроку.
-
-```kotlin
-// Manacher решение — O(n)
-fun longestPalindromeSubstring(s: String): String {
-    return longestPalindrome(s)  // Используем Manacher
+fun main() {
+    check(kmpConcatenated("aa#a", "a") == listOf(0, 1, 3))
+    check(kmpConcatenated("a", "#a").isEmpty())
+    check(kmpSearch("aaaa", "aa").positions == listOf(0, 1, 2))
+    check(rabinKarp("xAb", "Ab").positions == listOf(1))
+    val h = PrefixHashes("abba", BigInteger.ONE, BigInteger.TWO)
+    check(h.substringHash(0, 2) == h.substringHash(2, 4) && !h.equalRanges(0, 2, 2, 4))
+    val index = ComparisonSuffixIndex("banana")
+    check(index.suffixes.toList() == listOf(5, 3, 1, 0, 4, 2))
+    check(index.prefixes.toList() == listOf(0, 1, 3, 0, 0, 2))
+    check(index.findAll("ana", true) == listOf(1, 3))
+    check(ComparisonSuffixIndex("").longestRepeated() == "")
+    check(countPalindromes("aaa") == 6L && longestPalindrome("cbbd") == "bb")
+    check(strStr("banana", "ana") == 1 && repeatedSubstringPattern("abab"))
+    check(AhoCorasick(listOf("he", "she")).search("she").size == 2)
+    println("12 Kotlin string-pattern main assertions passed")
 }
 ```
 
-### Задача 3: Repeated Substring Pattern (LeetCode 459)
+## Check the invariant before memorizing the name
 
-**Условие:** Проверить, можно ли составить строку из повторений подстроки.
+> [!question]- Why must the concatenated KMP separator be absent from both inputs?
+> It caps a text-side prefix value at the pattern length. A repeated separator can extend that match across the boundary, corrupting the occurrence formula. A private object or an out-of-alphabet integer restores the proof.
 
-```kotlin
-// Z-function решение
-fun repeatedSubstringPattern(s: String): Boolean {
-    val n = s.length
-    val z = zFunction(s)
+> [!question]- Why can the explicit-bounds Manacher separator appear in the input?
+> Its compared positions always have the same parity. That is a different invariant from the concatenated matcher’s boundary barrier.
 
-    for (i in 1 until n) {
-        // Если s можно разбить на (n/i) копий подстроки длины i
-        if (n % i == 0 && i + z[i] == n) {
-            return true
-        }
-    }
+> [!question]- Why can verified rolling hashes be slow without a single false collision?
+> Every genuine all-occurrence candidate is also verified. Repeated text can produce `n-m+1` complete comparisons of length `m`.
 
-    return false
-}
-```
+> [!question]- Why is a suffix-array hit insufficient for a first-occurrence task?
+> Suffix order is lexicographic order, not text order. Find the interval and minimize its starts, or use a first-match scanner.
 
-### Задача 4: Word Search II (LeetCode 212)
+> [!question]- Which parts of Aho–Corasick are shared between independent streams?
+> The frozen dictionary index is shared. Each stream owns its current state and consumed-token offset; output IDs and empty-boundary rules belong to the API contract.
 
-**Условие:** Найти все слова из словаря в сетке букв (Boggle).
+## Roots and further study
 
-```kotlin
-// Aho-Corasick + DFS (или Trie + DFS для сетки)
-// Aho-Corasick полезен когда ищем в длинном тексте
-```
+[Dan Gusfield’s 1997 book](https://api.crossref.org/works/10.1017/CBO9780511574931), *Algorithms on Strings, Trees and Sequences*, develops the surrounding theory. [Maxime Crochemore and Wojciech Rytter’s *Jewels of Stringology*](https://api.crossref.org/works/10.1142/4838) was published in 2002. Those records establish bibliography; the derivations and executable variants in this chapter are identified separately. [Cormen’s author page](https://www.cs.dartmouth.edu/~thc/) provides the CLRS book and errata route; its third edition’s string-matching chapter supplies another route into automata, KMP and hashing.
 
-### Задача 5: Longest Duplicate Substring (LeetCode 1044)
+The original supplementary navigation remains useful for comparison: [USACO’s searching guide](https://usaco.guide/adv/string-search), [community hashing notes](https://codeforces.com/blog/entry/100027), [Brilliant’s KMP exposition](https://brilliant.org/wiki/knuth-morris-pratt-algorithm/), [suffix-array background](https://en.wikipedia.org/wiki/Suffix_array) and [a Manacher walkthrough](https://www.geeksforgeeks.org/manachers-algorithm-linear-time-longest-palindromic-substring-part-1/). Follow the primary implementation and proof links when assessing a specific guarantee.
 
-**Условие:** Найти самую длинную повторяющуюся подстроку.
-
-```kotlin
-// Suffix Array + LCP решение — O(n log n)
-fun longestDupSubstring(s: String): String {
-    return longestRepeatedSubstring(s)
-}
-
-// Альтернатива: Binary Search + Rabin-Karp — O(n log n)
-```
-
-### Задача 6: Distinct Substrings (SPOJ DISUBSTR)
-
-**Условие:** Подсчитать количество различных подстрок.
-
-```kotlin
-fun countDistinctSubstrings(s: String): Long {
-    val n = s.length
-    val sa = buildSuffixArray(s)
-    val lcp = buildLcpArray(s, sa)
-
-    // Всего подстрок: n*(n+1)/2
-    // Вычитаем дубликаты (суммы LCP)
-    val total = n.toLong() * (n + 1) / 2
-    val duplicates = lcp.sum().toLong()
-
-    return total - duplicates
-}
-```
-
----
-
-## Часть 12: Мифы и заблуждения
-
-### Миф 1: "KMP всегда лучше наивного поиска"
-
-**Реальность:** Для коротких паттернов (<10 символов) и случайных текстов наивный поиск часто быстрее из-за:
-- Cache locality
-- Отсутствия overhead на построение prefix function
-- Expected O(n) для случайных данных
-
-### Миф 2: "Rabin-Karp ненадёжен из-за коллизий"
-
-**Реальность:**
-- С двойным хешированием вероятность ложного срабатывания: ~10^-18
-- Всегда проверяем совпадение посимвольно при равных хешах
-- Monte Carlo версия (без проверки) опасна, Las Vegas — безопасна
-
-### Миф 3: "Suffix Array сложнее Suffix Tree"
-
-**Реальность:**
-- Suffix Array проще в реализации
-- Занимает меньше памяти (4n vs 20n+ байт)
-- С LCP array решает те же задачи
-- Suffix Tree нужен только для специфических задач (Ukkonen online)
-
-### Миф 4: "Z-function и KMP — это одно и то же"
-
-**Реальность:**
-- Концептуально разные: Z смотрит "вперёд", π смотрит "назад"
-- Z-function проще для понимания
-- KMP проще конвертировать в конечный автомат
-- Можно преобразовать друг в друга, но это не тривиально
-
-### Миф 5: "Aho-Corasick нужен только для антивирусов"
-
-**Реальность:** Применения:
-- Поисковые системы (подсветка ключевых слов)
-- Фильтрация контента
-- Биоинформатика (поиск мотивов ДНК)
-- Лексический анализ в компиляторах
-
----
-
-## Часть 13: Interview Tips
-
-### Распознавание паттерна
-
-| Ключевые слова в условии | Алгоритм |
-|--------------------------|----------|
-| "Find pattern in text" | KMP, Z-function |
-| "All occurrences" | KMP, Rabin-Karp |
-| "Multiple patterns" | Aho-Corasick |
-| "Longest palindrome" | Manacher |
-| "Repeated substring" | Suffix Array, Z-function |
-| "All distinct substrings" | Suffix Array + LCP |
-| "Pattern matching with wildcards" | Rabin-Karp модификация |
-
-### Оптимизации для интервью
-
-1. **Начинай с наивного решения** — O(nm), объясни почему неэффективно
-2. **Объясни идею** — "используем структуру паттерна"
-3. **Если забыл детали KMP** — используй Z-function (проще)
-4. **Rolling hash** — полезен для многих вариаций задач
-
-### Частые ошибки
-
-1. **Off-by-one в Z-function:** i начинается с 1, не с 0
-2. **Модульная арифметика в Rabin-Karp:** не забывай +mod перед %
-3. **Sentinel в Suffix Array:** добавляй $ или используй comparator
-4. **Manacher:** возврат к исходным индексам (делить на 2)
-
----
-
-## Практические задачи (LeetCode)
-
-| Задача | Алгоритм | Сложность |
-|--------|----------|-----------|
-| [28. Find the Index of the First Occurrence](https://leetcode.com/problems/find-the-index-of-the-first-occurrence-in-a-string/) | KMP, Z-function | Easy |
-| [5. Longest Palindromic Substring](https://leetcode.com/problems/longest-palindromic-substring/) | Manacher, DP | Medium |
-| [459. Repeated Substring Pattern](https://leetcode.com/problems/repeated-substring-pattern/) | KMP, Z-function | Easy |
-| [214. Shortest Palindrome](https://leetcode.com/problems/shortest-palindrome/) | KMP, Z-function | Hard |
-| [686. Repeated String Match](https://leetcode.com/problems/repeated-string-match/) | Rabin-Karp | Medium |
-| [1044. Longest Duplicate Substring](https://leetcode.com/problems/longest-duplicate-substring/) | Suffix Array, Binary Search + Hash | Hard |
-| [1316. Distinct Echo Substrings](https://leetcode.com/problems/distinct-echo-substrings/) | Rolling Hash | Hard |
-| [212. Word Search II](https://leetcode.com/problems/word-search-ii/) | Trie, Aho-Corasick idea | Hard |
-| [647. Palindromic Substrings](https://leetcode.com/problems/palindromic-substrings/) | Manacher | Medium |
-| [1392. Longest Happy Prefix](https://leetcode.com/problems/longest-happy-prefix/) | KMP prefix function | Hard |
-
----
-
-## Ссылки и источники
-
-- [CP-Algorithms: String Processing](https://cp-algorithms.com/string/)
-- [cp-algorithms: Prefix Function (KMP)](https://cp-algorithms.com/string/prefix-function.html)
-- [cp-algorithms: Z-Function](https://cp-algorithms.com/string/z-function.html)
-- [cp-algorithms: Aho-Corasick](https://cp-algorithms.com/string/aho_corasick.html)
-- [cp-algorithms: Suffix Array](https://cp-algorithms.com/string/suffix-array.html)
-- [cp-algorithms: Manacher's Algorithm](https://cp-algorithms.com/string/manacher.html)
-- [USACO Guide: String Searching](https://usaco.guide/adv/string-search)
-- [Codeforces: Polynomial Hashing Analysis](https://codeforces.com/blog/entry/100027)
-- [Brilliant: KMP Algorithm](https://brilliant.org/wiki/knuth-morris-pratt-algorithm/)
-- [Wikipedia: Suffix Array](https://en.wikipedia.org/wiki/Suffix_array)
-- [GeeksforGeeks: Manacher's Algorithm](https://www.geeksforgeeks.org/manachers-algorithm-linear-time-longest-palindromic-substring-part-1/)
-
----
-
-## Связь с другими темами
-
-### [[two-pointers-pattern]]
-Two Pointers используется в базовых строковых задачах (проверка палиндрома, reverse string), а продвинутые строковые алгоритмы решают те же классы задач, но для более сложных случаев. Например, Manacher's algorithm находит все палиндромные подстроки за O(n), тогда как наивный two-pointer подход требует O(n^2). Понимание two-pointer подхода формирует интуицию для перехода к продвинутым методам: если two pointers недостаточно быстры, значит нужна предобработка (prefix function, Z-function, hashing).
-
-### [[sliding-window-pattern]]
-Sliding Window и строковые алгоритмы тесно связаны через концепцию «окна» по тексту. Rabin-Karp использует rolling hash — по сути скользящее окно фиксированного размера, где хеш пересчитывается за O(1) при сдвиге. Многие задачи на строки (longest substring without repeating characters, minimum window substring) решаются именно sliding window. Продвинутые алгоритмы вроде KMP и Aho-Corasick можно рассматривать как «умное скользящее окно», которое не возвращается назад при несовпадении.
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему KMP предобрабатывает паттерн в failure function, а не текст?
-> Паттерн обычно короче текста. Failure function (prefix function) pi[i] = длина наибольшего собственного префикса-суффикса pattern[0..i]. При несовпадении на позиции j: сдвигаем паттерн на j-pi[j-1] позиций, не возвращаемся в тексте. Текст проходится за один проход O(n), предобработка паттерна O(m). Итого O(n+m).
-
-> [!question]- Как Rabin-Karp использует rolling hash и почему возможны ложные срабатывания?
-> Rolling hash: hash(s[i+1..i+m]) вычисляется из hash(s[i..i+m-1]) за O(1) (вычитаем первый символ, умножаем на base, добавляем новый). Hash collision: разные строки могут дать одинаковый hash. Решение: при совпадении hash — проверяем посимвольно. Вероятность collision: 1/MOD. Два hash-а снижают до 1/MOD^2.
-
-> [!question]- Задача: найти все вхождения набора из K паттернов в тексте. Почему Aho-Corasick лучше K отдельных KMP?
-> K отдельных KMP: O(n*K + sum(m_i)). Aho-Corasick: O(n + sum(m_i) + z), где z = число вхождений. Строим trie из всех паттернов + suffix links (аналог failure function). Один проход по тексту находит все вхождения всех паттернов. Применение: множественный поиск, фильтрация, антивирусы.
-
-## Ключевые карточки
-
-Что такое KMP алгоритм?
-?
-Knuth-Morris-Pratt: поиск подстроки за O(n+m). Предобработка: prefix function pi[i] = длина наибольшего собственного prefix==suffix для pattern[0..i]. Поиск: при несовпадении сдвигаем на основе pi, не возвращаемся в тексте. Один проход по тексту.
-
-Что такое Z-функция?
-?
-Z[i] = длина наибольшей подстроки начиная с i, совпадающей с префиксом строки. Z-функция для 'P$T' (P=pattern, T=text): позиции где Z[i] == len(P) = вхождения P в T. O(n+m). Альтернатива KMP, проще в реализации.
-
-Как работает Rabin-Karp?
-?
-Rolling hash: hash окна длины m. Сдвиг: O(1) для нового hash. Совпадение hash -> проверка строк. Средний O(n+m), worst O(nm). Преимущество: легко расширить на множественный поиск (несколько паттернов одной длины).
-
-Что такое Suffix Array?
-?
-Отсортированный массив всех суффиксов строки (по индексам). Построение: O(n log n) или O(n). Бинарный поиск подстроки: O(m log n). LCP Array (Longest Common Prefix): находит повторяющиеся подстроки. Компактнее Suffix Tree.
-
-Что такое Manacher's Algorithm?
-?
-Нахождение всех палиндромов за O(n). Идея: используем уже найденные палиндромы для ускорения. Для каждой позиции i вычисляем радиус наибольшего палиндрома с центром в i. Трюк: обрабатываем чётные и нечётные длины единообразно (вставка спецсимволов).
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[competitive/competitive-programming-overview]] | Применение в соревнованиях |
-| Углубиться | [[algorithms/string-advanced]] | String algorithms — теория |
-| Смежная тема | [[data-structures/tries]] | Trie — основа Aho-Corasick |
-| Обзор | [[patterns/patterns-overview]] | Вернуться к карте паттернов |
-
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- Cormen, Leiserson, Rivest & Stein (2009). *Introduction to Algorithms (CLRS).* — глава 32 (String Matching): формальное изложение Rabin-Karp, KMP и автоматного подхода; доказательства корректности и анализ сложности каждого алгоритма
-- Gusfield (1997). *Algorithms on Strings, Trees, and Sequences.* — наиболее полное академическое изложение строковых алгоритмов: suffix trees, suffix arrays, Aho-Corasick
-
-### Практические руководства
-
-- Crochemore & Rytter (2003). *Jewels of Stringology.* — элегантные строковые алгоритмы с математическими доказательствами; глубокий разбор Z-function, prefix function и их связи; для продвинутого уровня
+Continue to [[code-explained-advanced]] for implementation analysis, [[competitive/competitive-programming-overview]] for contest application, or [[patterns/patterns-overview]] to compare this family with other patterns. [[two-pointers-pattern]] supplies direct palindrome checks, [[sliding-window-pattern]] explains fingerprint window movement, and [[tries]] supplies the dictionary-prefix representation.

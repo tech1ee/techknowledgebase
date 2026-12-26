@@ -1,0 +1,13 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "vector_helpers.glsl"
+layout(local_size_x=1) in;
+layout(set=0,binding=0) uniform Triangle { vec4 p0; vec4 p1; vec4 p2; } mesh;
+layout(set=0,binding=1) buffer Result { vec4 normalAndValid; } outputData;
+void main() {
+    vec3 e1 = safeUnit(mesh.p1.xyz - mesh.p0.xyz);
+    vec3 e2 = safeUnit(mesh.p2.xyz - mesh.p0.xyz);
+    vec3 N = safeUnit(cross(e1,e2));
+    // Zero flag reports missing/degenerate direction; no fabricated up normal.
+    outputData.normalAndValid = vec4(N, dot(N,N) > 0.0 ? 1.0 : 0.0);
+}

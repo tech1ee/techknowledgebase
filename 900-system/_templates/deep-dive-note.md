@@ -1,7 +1,7 @@
 ---
 title: "{{title}}: как это работает"
-created: {{date}}
-modified: {{date}}
+created: "{{date}}"
+modified: "{{date}}"
 type: deep-dive
 status: draft
 confidence: medium
@@ -16,7 +16,7 @@ prerequisites:
 primary_sources:
   - url: ""
     title: ""
-    accessed: {{date}}
+    accessed: "{{date}}"
 reading_time:
 difficulty:
 ---

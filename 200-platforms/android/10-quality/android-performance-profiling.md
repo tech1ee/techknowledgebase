@@ -1,976 +1,200 @@
 ---
-title: "Профилирование производительности Android"
+title: "Android performance profiling: a measured path from symptom to cause"
 created: 2025-12-25
-modified: 2026-02-13
+modified: 2026-11-06
 type: deep-dive
+status: published
 area: android
 confidence: high
-cs-foundations: [profiling, sampling, tracing, memory-analysis]
+cs-foundations: [profiling, sampling, tracing, measurement, memory-analysis]
 tags:
   - topic/android
   - topic/performance
   - type/deep-dive
   - level/advanced
 related:
+  - "[[android-app-startup-performance]]"
   - "[[android-view-rendering-pipeline]]"
   - "[[android-compose-internals]]"
   - "[[android-process-memory]]"
+  - "[[android-activitythread-internals]]"
 prerequisites:
   - "[[android-activity-lifecycle]]"
   - "[[android-ui-views]]"
   - "[[android-threading]]"
-reading_time: 27
+reading_time: 22
 difficulty: 7
 ---
 
-# Android Performance Profiling
+# Android performance profiling: a measured path from symptom to cause
 
-## Терминология
+An app feels slow when something the user needs is late: a frame misses its presentation window, a screen has no useful content, a tap waits, or the device spends too long awake. Those are symptoms, not diagnoses. “Optimize the main thread,” “reduce allocations,” and “add a cache” are interventions. Without a measurement that connects the symptom to a cause, each can add complexity while leaving the wait unchanged.
 
-| Термин | Значение |
-|--------|----------|
-| **TTID** | Time to Initial Display — время до первого frame |
-| **TTFD** | Time to Full Display — время до полной готовности UI |
-| **Jank** | Пропуск frames, заикания UI |
-| **ANR** | Application Not Responding — зависание > 5 секунд |
-| **Heap Dump** | Снимок памяти со всеми объектами |
-| **Baseline Profile** | Предкомпилированные hot paths для быстрого старта |
-| **R8** | Компилятор для shrinking, obfuscation, optimization |
-| **Perfetto** | Системный tracing tool для глубокого анализа |
+This chapter gives you a repeatable investigation: define the user-visible interval, reproduce it under a recorded workload, collect the least intrusive evidence that can answer the question, locate the critical path, change one cause, and measure again. It maps common symptoms to Android Studio, Perfetto, platform metrics, and production signals; explains what each view can and cannot establish; and supplies small instrumentation examples you can use to make a trace interpretable.
 
----
+## Start with a question the measurement can answer
 
-## Теоретические основы
+Before opening a profiler, write down the scenario. “The app is slow” is not reproducible. “On a Pixel-class device after process death, opening the inbox shows a blank body for about a second before cached messages appear” names a starting condition, action, and observable finish. Also record build type, Android/API version, device, refresh rate where relevant, network state, data volume, and whether the run is cold, warm, or hot. A benchmark that does not establish the state it claims to measure cannot support a comparison.
 
-### Profiling: формальные методы измерения производительности
+Choose the endpoint before choosing the tool. Startup work may be judged at the first displayed frame (**TTID**) or at the point when essential content is usable (**TTFD**). A frame investigation ends at presentation, not when a composable function returns. A memory investigation might end after a navigation cycle and collection opportunity, not at the peak of a temporary allocation burst. These definitions change which work belongs on the critical path.
 
-> **Profiling** — систематическое измерение потребления ресурсов программой. Два фундаментальных метода:
+| Question | Useful observation | Commonly useful evidence |
+|---|---|---|
+| Why is a screen late on a cold launch? | TTID, app-defined TTFD, critical-path slices | Macrobenchmark startup metrics, Android Studio system trace, Perfetto |
+| Why does scrolling stutter? | Frame deadlines and the thread/stage that missed them | Frame timeline/system trace; GPU rendering bars as a quick stage overview |
+| Why does memory keep growing after navigation? | Live objects and retaining paths after a repeatable lifecycle | Heap dumps at matched checkpoints, allocation recording, LeakCanary analysis |
+| Why is an interaction blocked? | Main-thread CPU, I/O, lock wait, Binder wait, or scheduling delay | System trace, thread state and slices, targeted app trace sections, StrictMode in debug |
+| Why does battery use rise in a journey? | Device power rails correlated with the journey and system activity | Power Profiler / On-device Power Rails Monitor (where supported), system trace |
+| Is a request slow or is the UI waiting elsewhere? | Request timeline plus the caller's dependencies and UI thread state | Network Inspector and a system trace; backend timing for the same request |
 
-| Метод | Определение | Overhead | Точность | Android инструмент |
-|-------|------------|----------|----------|-------------------|
-| **Sampling** | Периодический снимок call stack (каждые N мс) | Низкий (~5%) | Статистическая (может пропустить короткие функции) | CPU Profiler (Sample), Perfetto |
-| **Tracing / Instrumentation** | Запись каждого входа/выхода из функции | Высокий (10-100x slowdown) | Точная (каждый вызов зафиксирован) | CPU Profiler (Trace), Method Tracing |
+An instrument can show that two events overlapped; it does not by itself prove which caused the other. State a hypothesis in a falsifiable form: “The inbox misses its first useful display because database initialization runs synchronously on the main thread.” Then decide what observation would support or contradict it. If the main thread is runnable and burning CPU, investigate computation. If it is blocked on a lock, identify the owner and wait chain. If it is sleeping for a response, follow the request and its deadline. Moving code to a worker is helpful only if the main thread was waiting for that work and the moved work remains correct off-thread.
 
-> Выбор между sampling и tracing — это **Heisenberg trade-off**: чем точнее измерение, тем сильнее оно влияет на измеряемую систему. Donald Knuth: *"Premature optimization is the root of all evil"* (*"Structured Programming with go to Statements"*, 1974) — но профилирование — это не преждевременная оптимизация, а обоснованная.
+## A measurement loop that resists false conclusions
 
-### Amdahl's Law и узкие места
+```mermaid
+flowchart LR
+    S[Define user-visible symptom and endpoint] --> R[Reproduce a controlled journey]
+    R --> B[Measure a baseline across representative runs]
+    B --> C[Capture the narrowest useful trace or profile]
+    C --> H[Identify the critical path and form a causal hypothesis]
+    H --> X[Change one cause; preserve correctness]
+    X --> V[Repeat the same workload and compare distributions]
+    V -->|goal met, no regression| D[Document the result and add a guard]
+    V -->|unclear or worse| H
+```
 
-> **Закон Амдала** (1967): ускорение программы ограничено долей кода, которую нельзя распараллелить. Для Android: если 80% времени запуска — последовательная инициализация библиотек (`ContentProvider.onCreate()`), то оптимизация оставшихся 20% даст максимум 1.25x ускорение. Профилирование помогает найти эти 80%.
+Keep the workload and environment comparable. A trace capture, debugger, emulator, thermal throttling, background synchronization, and network variation can all perturb the result. Profilers are not measurement-free, and their cost depends on device, Android Studio version, trace type, sampling interval, event volume, and capture duration. Do not publish a generic “sampling adds 5%” or “tracing is 100 times slower” as a platform constant. Prefer lower-cost sampling or system traces for broad exploration; use instrumented method tracing only for a narrow question when its extra detail justifies its cost. If the tool changes timing enough to alter the behavior you are studying, shorten or narrow the capture, compare with a less intrusive method, and confirm the result in a benchmark without that diagnostic overhead.
 
-### Latency Taxonomy
+Use repeated measurements rather than selecting the best run. For small differences, compare the distribution (for example, median and upper percentiles) and include enough runs to see ordinary variance. Report device and build context with the result. A local trace explains a particular run; a benchmark answers whether a change reliably affects a defined journey. Neither substitutes for the other.
 
-> Основные метрики производительности Android:
+### The critical path is not the sum of every hot method
 
-| Метрика | Определение | Цель (Google рекомендация) |
-|---------|------------|--------------------------|
-| **TTID** (Time to Initial Display) | Время от intent до первого frame | < 500 ms (cold start) |
-| **TTFD** (Time to Full Display) | Время до полной готовности контента | < 1000 ms |
-| **Frame duration** | Время рендеринга одного кадра | < 16.67 ms (60 FPS) / 8.33 ms (120 FPS) |
-| **GC pause** | Время остановки приложения для сборки мусора | < 2 ms (ART CC GC) |
+The UI waits on dependencies. Work outside that dependency chain can consume CPU without delaying the chosen endpoint; a short lock wait on the main thread can delay it even though the waiting thread has almost no CPU samples. Do not add overlapping slice durations as if they were sequential wall-clock time. Amdahl's law offers a useful, bounded intuition: if a measured 1-second interval has 800 ms of serial work that gates the endpoint, making the other 200 ms infinitely fast still cannot cut that interval below 800 ms. In a real Android trace, first establish which work is serial and whether it actually gates the frame; the formula does not identify that path for you.
 
-> **Связь**: Profiling → [[android-app-startup-performance]], Amdahl's Law → [[os-scheduling]], GC → [[jvm-gc-tuning]]
+## Choose a tool by the evidence you need
 
----
+```mermaid
+flowchart LR
+    P[Process memory] --> M[Managed Java/Kotlin heap]
+    P --> N[Native heap]
+    P --> G[Graphics, mappings, stacks, other]
+    M --> H[Heap dump: object graph and retaining paths]
+    N --> A[heapprofd: sampled allocation stacks]
+    G --> R[Use process-memory views and resource-specific evidence]
+```
 
-## ПОЧЕМУ: Зачем профилировать
+| Tool or signal | Good at answering | Limits to keep in view |
+|---|---|---|
+| **Android Studio CPU/system trace** | Which threads ran, slept, blocked, or were scheduled; how app work lines up with frames and system activity | A trace is a time-bounded sample of a scenario, not proof of production frequency. High-volume method instrumentation can perturb the scenario. |
+| **Perfetto** | System-wide timelines, app trace events, scheduling and selected platform data sources; SQL-based trace analysis for repeat investigations | Captured data depends on the trace configuration and device. A missing event may mean it was not enabled or available, not that the event never happened. |
+| **Memory Profiler** | Heap snapshots, Java/Kotlin allocations, object counts and retaining relationships; process memory views | A Java/Kotlin heap dump is not a complete accounting of native, graphics, mapped, and kernel memory. A large allocation count is not automatically a leak. |
+| **Perfetto heapprofd** | Sampled native heap allocation stacks for supported processes/devices | Sampling and data-source support affect what can be observed; it complements rather than replaces Java/Kotlin heap analysis. |
+| **Network Inspector** | Supported app network traffic on a timeline, with request/response details | It is not a general packet capture and does not replace backend spans or explain why the UI thread waits. Supported library/protocol coverage matters. |
+| **Power Profiler / ODPM** | Device power-rail readings correlated with a trace on supported hardware | ODPM rails measure at device level, not per-app energy. Available rails vary by device; attribution requires careful experimental controls. |
+| **Android vitals** | Aggregated stability and quality signals from users/devices in the Play ecosystem | Production signals describe populations and distributions; they rarely provide the exact local call stack needed to diagnose a single cause. |
+| **Macrobenchmark** | Repeatable end-to-end journeys, including startup and frame-related measurements | It measures the journey you encoded. Incorrect setup, unstable environment, or a nonrepresentative journey produces precise answers to the wrong question. |
 
-### Проблемы без профилирования
+Android Studio's older navigation labels and profiler panels change across releases. Current documentation uses names such as **Network Inspector** and **Power Profiler**; use the tool name and supported workflow for the Android Studio version you have installed. For frame stage visualization, **Profile GPU Rendering** can quickly show relative stages for preceding frames. It is an overview, not a diagnosis that “the GPU is slow”: follow an over-budget frame in a system trace to determine whether CPU work, command submission, synchronization, or GPU execution delayed presentation.
+
+## Read traces as timelines, not ranked lists
+
+A CPU profile ranks where sampled or recorded CPU time occurred. It does not directly rank wall-clock latency. Imagine the main thread spends only 4 ms executing a synchronous repository call, then waits 300 ms for a lock held by a worker that is doing disk I/O. The method's CPU sample can look insignificant while the interaction is visibly blocked. A system trace exposes thread state and timing; inspect the wait, identify the lock owner, and follow the dependency. Conversely, moving a CPU-heavy loop to a background thread can protect input responsiveness while leaving total completion time or battery cost unchanged. For the distinction between the framework's `ActivityThread` object and the app's main thread, see [[android-activitythread-internals]].
+
+For jank, select the missed frame on the timeline and follow its work across the app main thread, RenderThread, GPU/fence activity, and scheduler. Check whether the frame's app work began late, ran too long, waited on synchronization, or competed for CPU. Frame budgets depend on the display refresh interval and the platform's scheduling/presentation behavior. A 16 ms reference is a useful intuition for a 60 Hz display, not a universal deadline for every device or every frame; at higher refresh rates the interval is shorter. Android's vitals documentation distinguishes slow frames from frozen frames (the documented categories include roughly 16–700 ms and 700 ms–5 s respectively). These are reporting categories, not a guarantee that a frame under 700 ms feels smooth. Look at the actual timeline and user journey. For how View measurement, layout, drawing, and presentation connect, continue to [[android-view-rendering-pipeline]]; Compose users can compare the pipeline with [[android-compose-internals]].
+
+An ANR is not “any main-thread operation longer than five seconds.” Android has distinct watchdogs and deadlines: an input-dispatch timeout is commonly five seconds, while service, broadcast receiver, job, and foreground-service paths have different rules and platform/version behavior. A five-second input timeout is evidence about one mechanism, not a universal definition for all work. When diagnosing an ANR, start with the report's type and trace, inspect all relevant threads and locks, and use the current [ANR guidance](https://developer.android.com/topic/performance/vitals/anr) for the triggering path.
+
+Use custom slices to make app-specific work visible. A `Trace` section should be narrow, accurately named, balanced, and low-cardinality; do not include user data in trace labels. `try/finally` ensures the end marker is emitted even if the body throws.
 
 ```kotlin
-// "Почему приложение тормозит?"
-// "Откуда memory leaks?"
-// "Почему ANR?"
-// "Почему startup медленный?"
-// Без профилирования — гадание на кофейной гуще
-```
+import android.os.Trace
 
-### Когда профилирование обязательно
-
-| Сценарий | Инструменты |
-|----------|-------------|
-| Jank в UI | Profile GPU Rendering, Perfetto |
-| Memory leaks | LeakCanary, Memory Profiler |
-| Slow startup | Macrobenchmark, Baseline Profiles |
-| Battery drain | Energy Profiler |
-| Network issues | Network Profiler |
-| ANR | Perfetto, StrictMode |
-
-### Аналогия: Медицинская диагностика
-
-```
-Симптомы → Анализы → Диагноз → Лечение
-
-Jank (симптом) → Perfetto (анализ) →
-→ "Главный thread заблокирован" (диагноз) →
-→ Вынести работу в background (лечение)
-```
-
----
-
-## ЧТО: Инструменты профилирования
-
-### Android Studio Profiler
-
-```
-View → Tool Windows → Profiler
-```
-
-| Profiler | Что показывает | Типичные проблемы |
-|----------|----------------|-------------------|
-| **CPU** | Thread activity, call stacks | Блокировки, тяжёлые операции |
-| **Memory** | Heap, allocations, GC | Leaks, excessive allocations |
-| **Network** | Requests, timing, payload | Slow APIs, large payloads |
-| **Energy** | Wake locks, GPS, radio | Battery drain |
-
-### CPU Profiler
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│ Timeline: Threads                                            │
-│ ─────────────────────────────────────────────────────────── │
-│ main      [████████░░░░████████████░░░░░░░]                 │
-│ worker-1  [░░░░████████████░░░░░░░░░░░░░░░]                 │
-│ worker-2  [░░░░░░░░░░░░░░░░████████████░░░]                 │
-│                                                              │
-│ Legend: █ Running  ░ Waiting/Sleeping                        │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Trace Types:**
-
-| Type | Overhead | Precision | Когда |
-|------|----------|-----------|-------|
-| Sample Java | Low | ~100μs | General profiling |
-| Trace Java | High | Exact | Precise timing |
-| Sample C++ | Low | ~100μs | Native code |
-| System Trace | Low | Kernel level | Scheduling, I/O |
-
-### Memory Profiler
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│ Memory: 128 MB                                               │
-│ ┌─────────────────────────────────────────────────────────┐ │
-│ │ Java: 64 MB    Native: 32 MB    Graphics: 24 MB        │ │
-│ │ Code: 4 MB     Stack: 2 MB      Other: 2 MB            │ │
-│ └─────────────────────────────────────────────────────────┘ │
-│                                                              │
-│ [Capture Heap Dump]  [Record Allocations]                   │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Heap Dump показывает:**
-- Все живые объекты
-- Размер каждого объекта (shallow/retained)
-- Reference chains (кто держит объект)
-- Potential leaks
-
-### Perfetto
-
-```bash
-# Record trace
-adb shell perfetto -o /data/misc/perfetto-traces/trace.pb \
-  -t 10s sched freq idle am wm gfx view
-
-# Pull trace
-adb pull /data/misc/perfetto-traces/trace.pb
-
-# Open in browser
-# → ui.perfetto.dev
-```
-
-**Что искать в Perfetto:**
-
-| Track | Показывает |
-|-------|------------|
-| `Choreographer#doFrame` | Frame rendering |
-| `RenderThread` | GPU work |
-| `Binder transactions` | IPC calls |
-| `CPU scheduling` | Thread scheduling |
-| `Expected/Actual Timeline` | Jank detection |
-
-### Profile GPU Rendering
-
-```
-Developer Options → Profile GPU Rendering → On screen as bars
-
-┌─────────────────────────────────────────────────────────────┐
-│ ═══════════════════════ 16ms line ═══════════════════════  │
-│     ║   ║        ║     ║║║   ║                              │
-│  ║  ║   ║ ║      ║     ║║║   ║  ║                           │
-│  ║  ║   ║ ║  ║   ║ ║   ║║║   ║  ║ ║                         │
-│  ║  ║ ║ ║ ║  ║ ║ ║ ║ ║ ║║║ ║ ║  ║ ║ ║                       │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Цвета полос:**
-
-| Цвет | Фаза | Высокая = проблема с |
-|------|------|---------------------|
-| Orange | Input | Touch handlers |
-| Red | Animation | Animators |
-| Yellow | Measure/Layout | View hierarchy |
-| Green | Draw | onDraw() |
-| Purple | Sync/Upload | Bitmaps |
-| Dark Blue | Issue Commands | Draw calls |
-| Light Green | Swap Buffers | GPU load |
-
----
-
-## КАК: Практические сценарии
-
-### 1. LeakCanary — детекция memory leaks
-
-```kotlin
-// build.gradle.kts
-dependencies {
-    debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
-}
-
-// Всё! Автоматически отслеживает:
-// - Activities
-// - Fragments
-// - ViewModels
-// - Views
-// - Services
-```
-
-**Как работает:**
-
-```
-Object destroyed
-       ↓
-WeakReference created
-       ↓
-Wait 5 seconds + GC
-       ↓
-Still reachable? → LEAK!
-       ↓
-Heap dump → analyze → notification
-```
-
-**Типичные leaks:**
-
-```kotlin
-// ❌ Static reference to Activity
-companion object {
-    var activity: MainActivity? = null  // LEAK!
-}
-
-// ❌ Inner class holds outer reference
-class MyActivity : Activity() {
-    inner class MyHandler : Handler() {  // Holds reference to Activity
-        override fun handleMessage(msg: Message) { }
+inline fun <T> traced(name: String, block: () -> T): T {
+    Trace.beginSection(name)
+    return try {
+        block()
+    } finally {
+        Trace.endSection()
     }
 }
 
-// ✅ Static nested class + WeakReference
-class MyActivity : Activity() {
-    class MyHandler(activity: MyActivity) : Handler() {
-        private val activityRef = WeakReference(activity)
-        override fun handleMessage(msg: Message) {
-            activityRef.get()?.doSomething()
-        }
-    }
+// Use around a synchronous operation whose position in the critical path
+// you want to inspect. The slice labels the work; it does not make it faster.
+val rows = traced("Inbox.loadCachedRows") {
+    repository.loadCachedRows()
 }
 ```
 
-### 2. Baseline Profiles — ускорение startup
+Use platform-supported trace APIs and keep section names short (Android's `Trace` API documents a maximum section-name length). For async work that crosses threads, use the appropriate async trace API or trace the producer and consumer separately; a synchronous section cannot represent a dependency that outlives its thread stack.
+
+## Separate memory pressure, allocation churn, and leaks
+
+“Memory is high” has several possible meanings. Java/Kotlin heap objects, native allocations, graphics buffers, memory-mapped files, thread stacks, and other process mappings contribute differently to process memory. Android's memory guidance and Studio tools expose different views; a heap dump answers questions about managed objects and reference chains, while process memory views and native allocation profiles answer different questions. A managed heap dump cannot prove that native or graphics memory is bounded. See [[android-process-memory]] for the relationship between process memory measurements, managed heaps, native allocations, and reclaim.
+
+Use an allocation recording when you suspect short-lived object churn or want allocation call stacks. Use matched heap dumps when you suspect objects remain reachable after the user leaves a screen. Compare after the same navigation sequence and lifecycle point, and allow for expected caches and asynchronous cleanup. In a heap dump, inspect counts, shallow/retained size, and the path that keeps an unexpected object reachable. **Retained size is not simply the object's own byte count**: it depends on what becomes collectible if that object (or its dominator) becomes unreachable.
+
+Counterexample: creating many temporary small objects during scrolling can produce allocation pressure and garbage-collection work without any object being leaked. Conversely, one Activity retained by a singleton callback after navigation may be a leak even if the total heap is modest. These call for different fixes. Reduce churn only if it causes measurable pause or allocation pressure; fix a leak by removing the unintended retaining reference and verifying the lifecycle again.
+
+For native allocation stacks, Perfetto's **heapprofd** samples heap allocations for supported processes. For retained managed objects, Android Studio heap dumps and tools such as [LeakCanary](https://github.com/square/leakcanary) help surface suspected reference-retention paths. LeakCanary watches object lifetimes through its configured watchers and reports suspected leaks for inspection; it does not prove every leak in every app component, and a report must be interpreted against intended ownership and lifecycle. It is a diagnostic, not a substitute for understanding who should release a reference.
+
+## Startup, StrictMode, and production feedback
+
+For startup, distinguish the framework's **TTID** from the app-signaled **TTFD**. TTID is when the first app frame is displayed; TTFD describes the point the app reports as fully drawn/usable. Android cannot infer when your product's essential content is ready. Use `reportFullyDrawn()` only when that declared condition is honestly reached. A blank screen that calls it early makes the metric smaller without making the experience faster. For the full startup path and benchmark setup, see [[android-app-startup-performance]].
+
+For repeatable local measurements, a Macrobenchmark can launch the app in a defined startup mode, collect `StartupTimingMetric`, and optionally produce a system trace. A Baseline Profile is a set of rules that helps ART ahead-of-time compile important code paths; Android's documentation reports an approximately 30% improvement in code execution speed in its described measurement context. Treat that as a documented result, not a promise for every application, device, or startup scenario. Generate profiles from representative journeys, measure the exact target build, and compare both cold and later interactions that matter. Baseline Profiles are different from Startup Profiles, which guide DEX layout during build. Neither removes synchronous I/O or a slow server response from the critical path.
+
+`StrictMode` is a development aid for detecting selected accidental disk/network operations and other policy violations on threads. Enable a narrowly chosen policy in debug or test builds, use detections that fit the investigation, and handle findings deliberately. It is not a production profiler, a complete list of blocking operations, or proof that no main-thread stalls exist.
 
 ```kotlin
-// :baselineprofile module
-// BaselineProfileGenerator.kt
+import android.os.StrictMode
 
-@RunWith(AndroidJUnit4::class)
-class BaselineProfileGenerator {
-    @get:Rule
-    val rule = BaselineProfileRule()
+fun installDebugThreadPolicy() {
+    if (!BuildConfig.DEBUG) return
 
-    @Test
-    fun generate() = rule.collect(
-        packageName = "com.example.app",
-        maxIterations = 15
-    ) {
-        // App startup
-        pressHome()
-        startActivityAndWait()
-
-        // Critical user journeys
-        device.findObject(By.res("main_list")).apply {
-            scroll(Direction.DOWN, 2f)
-            scroll(Direction.UP, 2f)
-        }
-
-        // Open detail screen
-        device.findObject(By.res("item_0")).click()
-        device.waitForIdle()
-    }
-}
-```
-
-```kotlin
-// build.gradle.kts (:app)
-plugins {
-    id("androidx.baselineprofile")
-}
-
-dependencies {
-    baselineProfile(project(":baselineprofile"))
-}
-```
-
-**Результаты:**
-- Startup: 30-40% faster
-- Scroll: 15-25% less jank
-- Applies from first launch (не нужен JIT warmup)
-
-### 3. Macrobenchmark — измерение performance
-
-```kotlin
-// :benchmark module
-@RunWith(AndroidJUnit4::class)
-class StartupBenchmark {
-    @get:Rule
-    val benchmarkRule = MacrobenchmarkRule()
-
-    @Test
-    fun coldStartup() = benchmarkRule.measureRepeated(
-        packageName = "com.example.app",
-        metrics = listOf(StartupTimingMetric()),
-        iterations = 10,
-        startupMode = StartupMode.COLD,
-        setupBlock = {
-            pressHome()
-        }
-    ) {
-        startActivityAndWait()
-    }
-
-    @Test
-    fun scrollPerformance() = benchmarkRule.measureRepeated(
-        packageName = "com.example.app",
-        metrics = listOf(FrameTimingMetric()),
-        iterations = 5,
-        startupMode = StartupMode.WARM
-    ) {
-        startActivityAndWait()
-
-        val list = device.findObject(By.res("main_list"))
-        repeat(5) {
-            list.scroll(Direction.DOWN, 2f)
-            device.waitForIdle()
-        }
-    }
-}
-```
-
-**Вывод:**
-```
-StartupBenchmark_coldStartup
-timeToInitialDisplayMs   min 324.5,   median 342.1,   max 385.2
-timeToFullDisplayMs      min 512.3,   median 548.7,   max 612.4
-
-ScrollBenchmark_scrollPerformance
-frameDurationCpuMs       P50    8.2,   P90   12.4,   P99   18.3
-frameOverrunMs           P50   -4.2,   P90    2.1,   P99    8.7
-```
-
-### 4. R8 — shrinking и optimization
-
-```kotlin
-// build.gradle.kts
-android {
-    buildTypes {
-        release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-        }
-    }
-}
-```
-
-```proguard
-# proguard-rules.pro
-
-# Keep data classes for serialization
--keep class com.example.app.data.model.** { *; }
-
-# Keep Retrofit interfaces
--keep interface com.example.app.network.** { *; }
-
-# Keep enum values
--keepclassmembers enum * { *; }
-
-# Debugging: keep line numbers
--keepattributes SourceFile,LineNumberTable
--renamesourcefileattribute SourceFile
-```
-
-**Проверка размера:**
-```bash
-# Analyze APK
-Android Studio → Build → Analyze APK
-
-# Сравнение
-Before R8: 15 MB
-After R8:  9 MB (-40%)
-```
-
-### 5. StrictMode — детекция проблем в runtime
-
-```kotlin
-// Application.onCreate()
-if (BuildConfig.DEBUG) {
     StrictMode.setThreadPolicy(
         StrictMode.ThreadPolicy.Builder()
             .detectDiskReads()
             .detectDiskWrites()
             .detectNetwork()
             .penaltyLog()
-            .penaltyFlashScreen()  // Visual feedback
-            .build()
-    )
-
-    StrictMode.setVmPolicy(
-        StrictMode.VmPolicy.Builder()
-            .detectLeakedSqlLiteObjects()
-            .detectLeakedClosableObjects()
-            .detectActivityLeaks()
-            .penaltyLog()
             .build()
     )
 }
 ```
 
-### 6. Layout Inspector для Compose
+Call this from debug-only application setup, not from production code. The example detects selected categories and logs them; it does not stop the operation or enforce a latency budget. Policies and penalties can also be configured per thread, so first identify the thread and code path the finding concerns.
 
-```
-Tools → Layout Inspector
+Local profiles and Android vitals answer complementary questions. A local trace can reveal a detailed causal sequence for one controlled run. Android vitals can reveal whether user-perceived crashes, ANRs, startup, rendering, or other quality signals are affecting a population and particular device groups. Production aggregation does not certify the cause of a local trace, and a clean local run does not prove the absence of field regressions. Use the field signal to prioritize a representative reproduction; use controlled traces and benchmarks to test the mechanism; monitor after release.
 
-Compose tab:
-├── Recomposition count (сколько раз)
-├── Skip count (сколько пропущено)
-├── Component tree
-└── State values
-```
+## A worked investigation
 
-**Что искать:**
-- Высокий recomposition count → проблема со stability
-- Низкий skip count → неэффективные параметры
-- Глубокое дерево → potential performance issue
+Suppose a product-detail screen sometimes misses its first frame after a cold launch. A first CPU profile shows that image decoding is expensive, so the team moves decoding to a worker. The benchmark improves on the developer's device. But a system trace from a slow run shows the main thread blocked on a lock while a provider performs synchronous database initialization; the image work starts after the first frame. The image change did not address the reported endpoint. The fix is to defer or redesign the blocking initialization while preserving the provider's required behavior, then rerun the same launch benchmark and inspect a fresh trace. If TTID improves but the content needed for purchase still arrives late, separately measure TTFD and the screen's network/database dependencies.
 
----
+This sequence teaches three habits: look at the thread state, not only the hottest function; connect the intervention to the exact endpoint; and rerun the same scenario after the change. A faster microbenchmark for image decoding is useful evidence about decoding, but it is not evidence that launch improved unless decoding gated the measured launch endpoint.
 
-## Performance Targets
+## A practical decision procedure
 
-### Startup
+1. **Name the user-visible failure** and the exact start/end conditions. Include device, build, API level, and scenario.
+2. **Choose a primary metric** (frame timing, TTID/TTFD, retained objects, request latency, or energy signal). Avoid combining unrelated counters into a single “performance score.”
+3. **Capture an unmodified baseline**. Repeat enough times to understand variation; keep environment and workload stable.
+4. **Select the narrowest adequate tool**. Start with a system trace for scheduling, waits, frame timing, and cross-thread relationships; add heap, allocation, network, or power evidence only when it answers a named question.
+5. **Follow the dependency to its owner.** A blocked thread points toward a wait cause; sampled CPU points toward active computation; a growing retained path points toward ownership; a slow request timeline points toward the client/server path.
+6. **State the expected effect before changing code.** Identify which endpoint should improve and which correctness properties must remain true.
+7. **Repeat the same measurement** on the same build/device class. Compare distributions and check adjacent journeys for regressions in memory, battery, responsiveness, and correctness.
+8. **Keep the result reproducible.** Preserve the benchmark, trace configuration, device/build context, and a short note describing the causal finding. Add a regression guard when a stable test can enforce the user-facing contract.
 
-| Metric | Good | Acceptable | Bad |
-|--------|------|------------|-----|
-| Cold start | < 500ms | < 1s | > 2s |
-| Warm start | < 200ms | < 500ms | > 1s |
-| Hot start | < 100ms | < 200ms | > 500ms |
+Profiling is successful when it replaces a vague complaint with a testable explanation and a measured, correct change. A timeline is evidence, not a verdict; a profiler's output is a view of the data it collected, not a complete model of the app. Good performance work keeps that distinction visible from the first hypothesis through production follow-up.
 
-### Rendering
+## Sources and scope
 
-| Metric | Good | Acceptable | Bad |
-|--------|------|------------|-----|
-| Frame time | < 16ms | < 20ms | > 32ms |
-| Jank frames | < 1% | < 5% | > 10% |
-| Frozen frames | 0% | < 0.1% | > 0.5% |
+- [Android Studio profiling overview](https://developer.android.com/studio/profile/android-profiler)
+- [Record and inspect a system trace](https://developer.android.com/studio/profile/cpu-profiler)
+- [Capture and analyze a heap dump](https://developer.android.com/studio/profile/memory-profiler)
+- [Record Java/Kotlin allocations](https://developer.android.com/studio/profile/record-java-kotlin-allocations)
+- [Android tracing and Perfetto](https://developer.android.com/topic/performance/tracing), [Perfetto Android tracing quickstart](https://perfetto.dev/docs/quickstart/android-tracing), and [native heap profiling](https://perfetto.dev/docs/data-sources/native-heap-profiler)
+- [Android rendering performance and frame categories](https://developer.android.com/topic/performance/vitals/render), [Profile GPU Rendering](https://developer.android.com/topic/performance/rendering/profile-gpu), and [ANR diagnosis](https://developer.android.com/topic/performance/vitals/anr)
+- [Android `StrictMode` reference](https://developer.android.com/reference/android/os/StrictMode), [memory management](https://developer.android.com/topic/performance/memory), and [LeakCanary project documentation](https://github.com/square/leakcanary)
+- [Network Inspector](https://developer.android.com/studio/profile/network-profiler) and [Power Profiler](https://developer.android.com/studio/profile/energy-profiler)
+- [Baseline Profiles overview](https://developer.android.com/topic/performance/baselineprofiles/overview), [Macrobenchmark overview](https://developer.android.com/topic/performance/benchmarking/macrobenchmark-overview), [startup practices](https://developer.android.com/topic/performance/appstartup/best-practices), [Android vitals](https://developer.android.com/topic/performance/vitals), and [startup metrics](https://developer.android.com/topic/performance/vitals/launch-time)
 
-### Stability
-
-| Metric | Good | Acceptable | Bad |
-|--------|------|------------|-----|
-| Crash rate | < 0.5% | < 1% | > 2% |
-| ANR rate | < 0.1% | < 0.47% | > 1% |
-
----
-
-## КОГДА НЕ профилировать
-
-### Debug vs Release
-
-```kotlin
-// ❌ Профилирование debug build
-// Результаты неточные:
-// - Нет R8 optimization
-// - Debugger overhead
-// - Дополнительные assertions
-
-// ✅ Профилирование release build с profileable
-android {
-    buildTypes {
-        release {
-            // Для профилирования в release
-        }
-    }
-}
-```
-
-```xml
-<!-- AndroidManifest.xml -->
-<application
-    android:profileable="true"
-    android:profileableByShell="true">
-```
-
-### Premature Optimization
-
-```kotlin
-// ❌ Оптимизируем без данных
-"Мне кажется, этот метод медленный"
-
-// ✅ Сначала измеряем, потом оптимизируем
-1. Macrobenchmark показывает startup 800ms
-2. Perfetto показывает 400ms в database init
-3. Оптимизируем database init
-4. Проверяем: startup теперь 450ms
-```
-
----
-
-## Типичные ошибки
-
-### 1. Профилирование debug build
-
-```kotlin
-// Debug build:
-// - Нет R8 → больше code
-// - Нет shrinking → больше APK
-// - Debug logging → overhead
-// - ProGuard off → slower execution
-
-// Release build:
-// - Реальные условия пользователя
-// - Точные метрики
-```
-
-### 2. Игнорирование small leaks
-
-```kotlin
-// "Это маленький leak, потом пофиксим"
-// 10 screens × 1MB leak = 10MB → OOM
-
-// ✅ Fix ALL leaks immediately
-debugImplementation("com.squareup.leakcanary:leakcanary-android:2.14")
-```
-
-### 3. Отсутствие Baseline Profiles
-
-```kotlin
-// Без Baseline Profile:
-// - Каждый launch: JIT compilation
-// - Первые 10-20 секунд медленнее
-// - Плохой first impression
-
-// С Baseline Profile:
-// - AOT compilation hot paths
-// - Fast from first launch
-// - 30%+ improvement
-```
-
-### 4. R8 без тестирования
-
-```kotlin
-// R8 может сломать:
-// - Reflection
-// - Serialization
-// - Dynamic class loading
-
-// ✅ Всегда тестируйте release build
-// ✅ Добавляйте keep rules при необходимости
-```
-
----
-
-## Checklist перед релизом
-
-- [ ] LeakCanary не показывает leaks
-- [ ] Baseline Profiles сгенерированы
-- [ ] Macrobenchmark показывает приемлемые метрики
-- [ ] R8 включён и протестирован
-- [ ] StrictMode не находит нарушений
-- [ ] Profile GPU Rendering < 16ms
-- [ ] Memory stable (нет постоянного роста)
-- [ ] ANR rate < 0.47% в Firebase/Play Console
-
----
-
-## ПОЧЕМУ: Глубокое понимание профилирования
-
-### Почему профилирование требует release build?
-
-**Debug build ≠ Production:**
-
-```kotlin
-// Debug build overhead:
-// 1. Logging (Timber, Logcat) → I/O operations
-// 2. Debug metadata → larger APK
-// 3. No R8 optimization → slower code execution
-// 4. Debuggable flag → runtime checks
-// 5. ART optimizations disabled → interpreted code
-
-// Release build:
-// - R8 shrinking/optimization
-// - ProGuard obfuscation
-// - ART AOT compilation
-// - Real-world performance
-
-// Типичная разница:
-// Debug startup: 2.5s
-// Release startup: 1.2s (52% faster!)
-```
-
-**Как профилировать release:**
-
-```kotlin
-// build.gradle.kts
-buildTypes {
-    release {
-        isDebuggable = true  // Временно! Для профилирования
-        isMinifyEnabled = true
-        isShrinkResources = true
-    }
-}
-
-// Или создать отдельный buildType:
-buildTypes {
-    create("benchmark") {
-        initWith(getByName("release"))
-        isDebuggable = true
-        signingConfig = signingConfigs.getByName("debug")
-        matchingFallbacks += listOf("release")
-    }
-}
-```
-
-### Почему Baseline Profiles дают 30%+ улучшения?
-
-**Проблема cold start:**
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ Без Baseline Profile:                                            │
-│                                                                 │
-│ App Launch → JIT Compile → Interpreted → JIT → Optimized Code   │
-│              ─────────────────────────────────────────────────  │
-│              │← Медленно: первые 10-20 секунд неоптимизированы→│ │
-│                                                                 │
-│ С Baseline Profile:                                              │
-│                                                                 │
-│ Install → AOT Compile hot paths → Launch → Fast from start       │
-│           ─────────────────────   │                             │
-│           │← Предкомпилировано →│  │← Сразу быстро            │ │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Что включает Baseline Profile:**
-
-```kotlin
-// Baseline Profile определяет "hot paths":
-// - Startup code (Application.onCreate, MainActivity)
-// - First-screen rendering
-// - Common user journeys
-
-// Эти paths компилируются AOT при установке
-// Остальной код — JIT при необходимости
-```
-
-### Почему memory leaks сложно детектировать?
-
-**Garbage Collection не всё решает:**
-
-```kotlin
-// GC удаляет объекты без references
-// Но если reference существует — объект жив
-
-class BadActivity : Activity() {
-    companion object {
-        var leakedContext: Context? = null  // static reference!
-    }
-
-    override fun onCreate() {
-        leakedContext = this  // Activity никогда не будет собрана
-    }
-}
-
-// GC не может удалить Activity:
-// Root → Companion → leakedContext → Activity → Resources, Views...
-```
-
-**Как LeakCanary находит leaks:**
-
-```kotlin
-// 1. LeakCanary отслеживает Activity/Fragment destruction
-// 2. Ждёт GC (форсирует через Runtime.gc())
-// 3. Проверяет WeakReference на destroyed объект
-// 4. Если объект ещё жив → это leak
-// 5. Делает heap dump и анализирует reference chain
-
-// Анализ heap dump:
-// Root → Field → Field → ... → Leaked Object
-// Показывает ТОЧНЫЙ путь, кто держит reference
-```
-
-### Почему ANR происходит при >5 секундах?
-
-**Main thread — UI thread:**
-
-```kotlin
-// Android использует single-threaded UI model
-// Main thread:
-// - Обрабатывает touch events
-// - Рендерит UI (measure, layout, draw)
-// - Выполняет lifecycle callbacks
-// - Обрабатывает BroadcastReceivers
-
-// Если main thread занят >5 секунд:
-// 1. Touch events не обрабатываются
-// 2. UI не обновляется
-// 3. Пользователь думает "приложение зависло"
-// 4. Android показывает ANR dialog
-
-// BroadcastReceiver: таймаут 10 секунд (foreground) / 60 секунд (background)
-// Service: таймаут 20 секунд (foreground) / 200 секунд (background)
-```
-
-**Perfetto показывает причину:**
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ Perfetto Timeline:                                               │
-│                                                                 │
-│ main thread [████████████████████████████████████████████]       │
-│              │← doHeavyWork() блокирует 7 секунд →│              │
-│                                                                 │
-│ Input events: [XX] [XX] [XX] ← не обработаны                    │
-│                                                                 │
-│ Результат: ANR                                                   │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Advanced: Perfetto для глубокого анализа
-
-### Что такое Perfetto?
-
-```kotlin
-// Perfetto = системный tracer для Android
-// Записывает:
-// - CPU scheduling (какой thread на каком core)
-// - GPU rendering
-// - Memory allocations
-// - Disk I/O
-// - Network activity
-// - Custom trace events
-
-// Более мощный чем Android Studio Profiler
-// Используется Google для анализа Android itself
-```
-
-### Запуск Perfetto trace
-
-```bash
-# Простой trace через ADB
-adb shell perfetto -o /data/misc/perfetto-traces/trace.pb -t 10s sched freq idle
-
-# Или через Android Studio: Profile → Record → System Trace
-```
-
-### Анализ Perfetto trace
-
-```kotlin
-// Открыть в https://ui.perfetto.dev/
-
-// Ключевые метрики:
-// 1. Main thread занятость (должна быть <60%)
-// 2. Frame timing (каждый frame <16ms)
-// 3. GC паузы (должны быть <10ms)
-// 4. Binder transactions (IPC latency)
-// 5. Disk I/O на main thread (должен быть 0!)
-```
-
-### Custom trace events
-
-```kotlin
-// Добавляем свои trace events для анализа
-import android.os.Trace
-
-fun loadData() {
-    Trace.beginSection("loadData")
-    try {
-        val data = repository.getData()
-        Trace.beginSection("processData")
-        processData(data)
-        Trace.endSection()
-    } finally {
-        Trace.endSection()
-    }
-}
-
-// В Perfetto увидим:
-// loadData [███████████████████]
-//   └── processData [████████████]
-```
-
----
-
-## Firebase Performance Monitoring
-
-### Автоматические метрики
-
-```kotlin
-// Firebase собирает автоматически:
-// - App startup time
-// - Screen rendering (slow/frozen frames)
-// - Network request latency
-// - HTTP success rate
-
-// Добавить в build.gradle:
-implementation("com.google.firebase:firebase-perf-ktx:20.5.1")
-```
-
-### Custom traces
-
-```kotlin
-// Измерение конкретных операций
-val trace = Firebase.performance.newTrace("load_user_profile")
-trace.start()
-
-val user = userRepository.loadProfile(userId)
-
-trace.putAttribute("user_type", user.type)
-trace.putMetric("items_count", user.items.size.toLong())
-
-trace.stop()
-
-// В Firebase Console:
-// - Распределение времени выполнения
-// - Breakdown по attributes
-// - Тренды во времени
-```
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Профилирование debug build достаточно" | Debug build в 2-3x медленнее release. R8 optimization, ProGuard, ART AOT — всё это отсутствует в debug. Профилируйте release с debuggable=true |
-| "Memory leak один раз — не страшно" | Leak накапливается при каждом recreation (rotation, navigation). 10 leaks × 1MB = OOM через несколько минут использования |
-| "Baseline Profiles нужны только большим приложениям" | Даже небольшие приложения получают 15-30% улучшение startup. Google рекомендует для ВСЕХ приложений |
-| "ANR = бесконечный цикл" | ANR — это ЛЮБАЯ операция >5 секунд на main thread: disk I/O, network, heavy computation. Даже SharedPreferences.commit() может вызвать ANR |
-| "StrictMode только для development" | StrictMode должен быть включён в debug builds постоянно. Это catching проблем ДО production |
-| "R8 автоматически оптимизирует всё" | R8 не может оптимизировать алгоритмическую сложность. O(n²) останется O(n²). R8 оптимизирует bytecode, не логику |
-| "GPU Profiler показывает GPU проблемы" | Profile GPU Rendering показывает время КАЖДОЙ фазы: measure, layout, draw, sync. Большинство проблем — в measure/layout, не GPU |
-| "Perfetto сложный, достаточно Android Studio" | Android Studio Profiler — simplified view. Perfetto показывает system-wide picture: scheduling, IPC, I/O. Для серьёзных проблем — Perfetto обязателен |
-| "Macrobenchmark заменяет manual testing" | Macrobenchmark измеряет метрики, но не UX. Пользователь может заметить jank, который benchmark пропустит. Используйте оба подхода |
-| "Один раз настроил профилирование — готово" | Performance регрессирует с каждым релизом. CI/CD должен включать benchmark tests. Firebase Performance мониторит production 24/7 |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в Performance Profiling |
-|--------------|-----------------------------------|
-| **Sampling vs Instrumentation** | CPU Profiler использует sampling (периодические snapshot стека) vs instrumentation (вставка кода в каждый метод). Sampling дешевле, но менее точен |
-| **Heap Analysis** | Memory Profiler строит object graph из heap dump. GC roots → reachable objects. Unreachable = garbage. Retained size = объект + всё, что он держит |
-| **Call Graph** | CPU traces визуализируются как flame graph / call tree. Показывает иерархию вызовов и время в каждом методе |
-| **Statistical Profiling** | Sampling даёт статистическую оценку времени. Чем дольше trace, тем точнее результат. Короткие методы могут быть недопредставлены |
-| **Garbage Collection Algorithms** | Android использует concurrent GC (minimal pause). Профилирование показывает GC events и их влияние на latency |
-| **Reference Counting vs Tracing GC** | Java/Kotlin используют tracing GC (mark-sweep). Leaks = объекты достижимые от GC roots, но логически мёртвые |
-| **Time Complexity Analysis** | Profiler показывает WHERE тратится время, но не WHY. Алгоритмическая сложность требует code review (O(n²) в loop = проблема) |
-| **Cache Optimization** | Baseline Profiles = application-level caching. Предкомпилированный код загружается из storage вместо JIT compilation |
-| **Concurrency Profiling** | Thread timeline показывает: running, runnable, sleeping, blocked. Lock contention виден как blocked state |
-| **Distributed Tracing** | Firebase Performance = distributed tracing для мобильных. Correlates client-side с server-side metrics через trace IDs |
-
----
-
-## Связь с другими темами
-
-**[[android-view-rendering-pipeline]]** — понимание rendering pipeline (measure → layout → draw, VSYNC, Choreographer) критично для интерпретации результатов профилирования UI. Когда CPU Profiler показывает блокировку main thread, а GPU Profiling — пропущенные frames, знание pipeline помогает определить, на каком этапе возникает bottleneck: в layout computation, overdraw или sync с GPU. Изучите rendering pipeline перед глубоким анализом UI-производительности.
-
-**[[android-compose-internals]]** — Compose recomposition создаёт уникальные паттерны производительности, отличные от View system. Profiling Compose требует понимания phases (Composition → Layout → Drawing), skippable vs non-skippable composables и Stability. Layout Inspector и Compose-specific metrics в Perfetto раскрывают проблемы, невидимые в стандартном CPU Profiler. Изучите Compose internals для оптимизации Compose UI.
-
-**[[android-process-memory]]** — Memory Profiler и heap dump analysis требуют понимания heap structure, GC roots и процессной модели Android. Знание LMK priorities, OOM adjustment и trim memory callbacks объясняет, почему приложение убивается в фоне и как оптимизировать использование памяти. PSS vs USS метрики, native memory tracking и GC pause analysis — всё базируется на процессной модели.
-
----
-
-## Источники
-
-### Теоретические основы
-| Источник | Применение |
-|----------|-----------|
-| Amdahl G. *Validity of the Single Processor Approach to Achieving Large Scale Computing Capabilities* (1967) | Amdahl's Law — предел ускорения от параллелизации |
-| Graham S. et al. *gprof: A Call Graph Execution Profiler* (1982) | Sampling vs Instrumentation profiling |
-| Knuth D. *Structured Programming with go to Statements* (1974) | "Premature optimization is the root of all evil" |
-
-### Практические руководства
-- [Android Developers — Profile App Performance](https://developer.android.com/studio/profile)
-- [Android Developers — Baseline Profiles](https://developer.android.com/topic/performance/baselineprofiles/overview)
-- [Perfetto Documentation](https://perfetto.dev/docs/)
-- [LeakCanary Documentation](https://square.github.io/leakcanary/)
-
-### Книги
-- Vasavada (2019). *Android Internals*. — ART runtime, GC, heap management.
-- Goetz (2006). *Java Concurrency in Practice*. — threading-проблемы, deadlocks, contention.
-- Meier (2022). *Professional Android*. — Android Studio Profiler, Baseline Profiles, Macrobenchmark.
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему Android Studio Profiler не заменяет Perfetto/Systrace для production profiling?
-> AS Profiler: удобный GUI, но только для debug builds (не оптимизированный код). Production: R8 optimized, другое поведение. Perfetto: работает с release builds, системные traces (scheduler, binder, GPU). Systrace: lightweight, подходит для CI. Макробенчмарки (androidx.benchmark) для автоматизированного profiling release builds.
-
-> [!question]- Сценарий: приложение потребляет 300MB RAM на устройстве с 2GB. Как найти и исправить?
-> 1) Memory Profiler: heap dump, найти крупные allocations. 2) LeakCanary для обнаружения memory leaks. 3) Bitmap analysis: unscaled images (5MB bitmap для 100dp ImageView). 4) Coil/Glide с resize для изображений. 5) WeakReference для кэшей. 6) onTrimMemory() callback для освобождения кэшей. 7) Проверить static references на Context/Activity.
-
-
----
-
-## Ключевые карточки
-
-Какие инструменты профилирования есть?
-?
-CPU: Android Profiler, Perfetto, Systrace. Memory: Memory Profiler, LeakCanary, MAT. Network: Network Profiler, OkHttp Logging. Rendering: GPU Overdraw, Profile GPU Rendering. Battery: Battery Historian. Benchmark: Macrobenchmark, Microbenchmark.
-
-Что такое Perfetto?
-?
-System-wide tracing tool. Показывает: CPU scheduling, binder transactions, GPU rendering, memory allocations. Web UI: ui.perfetto.dev. Для Android: record через adb shell perfetto. Интеграция с Jetpack Benchmark для automated tracing.
-
-Что такое Macrobenchmark?
-?
-Jetpack library для профилирования реальных сценариев: startup time, scroll jank, animation smoothness. Работает с release builds. Генерирует Perfetto traces. CI integration: сравнение с baseline. CompilationMode.Full() для AOT.
-
-Что показывает GPU Overdraw?
-?
-Debug overlay: цвет показывает сколько раз каждый пиксель отрисован. True color: нет overdraw. Blue: 1x. Green: 2x. Pink: 3x. Red: 4+. Цель: максимум 2x для 90% экрана. Убирать лишние backgrounds.
-
-Что такое Baseline Profiles?
-?
-Список hot code paths для AOT компиляции. При первом запуске: ART компилирует эти методы. Результат: 30-50% faster startup. Генерируются через Macrobenchmark. profileinstaller library для delivery. Обязательно для production apps.
-
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[android-memory-leaks]] | Детальный гайд по memory leaks |
-| Углубиться | [[android-app-startup-performance]] | Оптимизация запуска приложения |
-| Смежная тема | [[ios-performance-profiling]] | Instruments в iOS: аналог Android Profiler |
-| Обзор | [[android-overview]] | Вернуться к карте раздела |
-
-
-*Проверено: 2026-01-09 — Педагогический контент проверен*
+Tool names, UI locations, supported trace data sources, platform timeouts, and metric availability vary by Android Studio/AGP/library version, Android release, device, and hardware. The cited documentation was checked on 2026-11-06. Always validate implementation details against the version used by your project. This chapter describes diagnostic methods and does not claim that a local trace predicts every production device or that one optimization has a universal percentage benefit.

@@ -1,7 +1,7 @@
 ---
-title: "Database Monitoring & Security: pg_stat, RLS, encryption"
+title: "Database Monitoring and Security: Observe Work, Enforce Boundaries"
 created: 2025-12-22
-modified: 2026-02-13
+modified: 2026-10-28
 type: concept
 status: published
 confidence: high
@@ -14,1116 +14,226 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[databases-overview]]"
-  - "[[database-design-optimization]]"
-  - "[[security-overview]]"
-  - "[[observability]]"
+  - "databases-overview.md"
+  - "database-design-optimization.md"
+  - "../security/security-overview.md"
+  - "../devops/observability.md"
+  - "databases-backup-recovery.md"
 prerequisites:
-  - "[[databases-sql-fundamentals]]"
-  - "[[databases-transactions-acid]]"
-reading_time: 19
-difficulty: 6
+  - "databases-sql-fundamentals.md"
+  - "databases-transactions-acid.md"
+reading_time: 30
+difficulty: 7
+lang: en
 ---
 
-# Database Monitoring & Security: pg_stat, RLS, encryption
+# Database Monitoring and Security: Observe Work, Enforce Boundaries
 
-> Мониторинг показывает проблемы до того, как они станут инцидентами. Security защищает данные от утечек и несанкционированного доступа.
+A slow database request can be waiting for a connection, executing a costly plan, blocked behind another transaction, or waiting for storage. A successful query can also be a security failure if it returns another tenant's data. Monitoring asks what the system is doing and whether the service meets its contract; security determines which actions are permitted and which failure or compromise boundaries remain protected.
 
----
+This chapter connects PostgreSQL statistics, lock diagnosis, privileges, row-level security, encryption, and audit evidence. The [local security experiment](examples/postgres_security_lab.py) uses real PostgreSQL 17.11 sessions and Node 25.4.0 with `pg` 8.23.1. Primary documentation was checked on 2026-10-28. The fixture has separate restricted logins and private Unix sockets; it exercises database authorization and query behavior, while the network authentication and TLS sections explain separately sourced deployment requirements.
 
-## Теоретические основы
+## Begin with service symptoms and a resource hypothesis
 
-> **Database monitoring** — непрерывный сбор и анализ метрик СУБД для обнаружения проблем до того, как они станут инцидентами. **Database security** — многоуровневая защита данных от несанкционированного доступа, утечек и атак.
+An application needs measurements of successful and failed request latency, throughput, and correctness. Database metrics help explain those outcomes but do not replace them. A high cache-hit ratio does not establish that a checkout meets its latency objective, and low CPU usage does not establish that queries are progressing rather than waiting on locks.
 
-### Четыре категории метрик (USE Method, Gregg 2013)
+Brendan Gregg's [USE method](https://www.brendangregg.com/usemethod.html) asks about **utilization**, **saturation**, and **errors** for each resource. Throughput is a useful additional workload measurement, not a fourth letter in USE. For CPU, utilization measures how busy it is; runnable work waiting for CPU indicates saturation. For a connection pool, occupied slots and queued acquisition requests answer different questions. For storage, capacity, latency, queueing, throughput, and errors each reveal a different limitation.
 
-| Категория | Что измеряет | Ключевые метрики PostgreSQL |
-|-----------|-------------|---------------------------|
-| **Utilization** | Занятость ресурса | CPU %, connections / max_connections, buffer cache hit ratio |
-| **Saturation** | Очередь/перегрузка | Lock waits, disk I/O queue, replication lag |
-| **Errors** | Частота ошибок | Deadlocks, failed transactions, checksum errors |
-| **Throughput** | Объём работы | TPS (transactions/sec), rows read/written |
+PostgreSQL's buffer-cache hit ratio is a reuse measurement rather than CPU or memory utilization. A shared-buffer miss may still be served by the operating-system cache. A lower hit ratio can be reasonable for a large sequential scan, while a high ratio can coexist with expensive CPU work or blocking. There is no universal requirement that every workload remain above 99%. Interpret the measure with query mix and the working set.
 
-### Defense in Depth — модель безопасности БД
+Track the resource boundaries that can stop the service: connection and worker capacity, transaction and lock age, temporary-file spills, data/WAL storage, archive backlog, replication progress, and vacuum/freeze health. Dead-tuple estimates are not exact physical bloat measurements. A long-lived snapshot can prevent cleanup even when the vacuum process is working. [Database Internals Complete](database-internals-complete.md) explains these mechanics, while [Databases Replication Sharding](databases-replication-sharding.md) explains why a single replication-lag number can be misleading.
 
-```
-┌─────────────────────────────────────────────┐
-│ Network: Firewall, VPC, SSL/TLS             │
-│  ┌─────────────────────────────────────────┐ │
-│  │ Authentication: pg_hba.conf, LDAP, SCRAM│ │
-│  │  ┌─────────────────────────────────────┐ │ │
-│  │  │ Authorization: GRANT, REVOKE, Roles │ │ │
-│  │  │  ┌─────────────────────────────────┐ │ │ │
-│  │  │  │ Row-Level: RLS policies         │ │ │ │
-│  │  │  │  ┌─────────────────────────────┐ │ │ │ │
-│  │  │  │  │ Column-Level: Encryption    │ │ │ │ │
-│  │  │  │  │  ┌─────────────────────────┐ │ │ │ │ │
-│  │  │  │  │  │ Audit: pgAudit logging  │ │ │ │ │ │
-│  │  │  │  │  └─────────────────────────┘ │ │ │ │ │
-│  │  │  │  └─────────────────────────────┘ │ │ │ │
-│  │  │  └─────────────────────────────────┘ │ │ │
-│  │  └─────────────────────────────────────┘ │ │
-│  └─────────────────────────────────────────┘ │
-└─────────────────────────────────────────────┘
-```
+## Know whether a measurement is a counter, gauge, or distribution
 
-### Принцип наименьших привилегий (Saltzer & Schroeder, 1975)
+A cumulative transaction count is a counter. Compute a rate from a difference over a time interval and account for resets or a changed server identity. A reset interval with incomplete history is unknown, not evidence of zero activity. Current active connections are a gauge and should not be interpreted as a monotonically increasing event count. Latency percentiles require an appropriate distribution or individual measurements; they cannot be recovered from a mean alone.
 
-> Каждый субъект (пользователь, приложение) должен иметь **минимально необходимые** права для выполнения своей задачи. В БД: приложение **не** должно работать от superuser; каждый микросервис — свой пользователь с GRANT только на нужные таблицы.
+The [monitoring arithmetic model](examples/monitoring_models.py) calculates reset-aware rates and distinguishes an empty cache-hit observation from a zero hit fraction. It also demonstrates why averages must be weighted. If one query group spends 100 seconds over 100 calls and another spends 100 seconds over one call, the combined mean is $200/101$ seconds, about 1.98 seconds. Averaging the two group means gives 50.5 seconds and answers a different question. Neither value gives the 99th percentile.
 
-### OWASP Top 10 угроз для БД
+Keep units explicit. PostgreSQL execution-time statistics are commonly reported in milliseconds; a monitoring system may expose seconds. A rate of accumulated query-seconds is aggregate execution time per elapsed second, not the duration of one query. Concurrent requests can make it exceed one without implying an impossible clock measurement. Likewise, execution time can include waiting and is not simply CPU consumption.
 
-| Угроза | Защита в PostgreSQL |
-|--------|-------------------|
-| **SQL Injection** | Prepared statements (parameterized queries) |
-| **Broken Authentication** | SCRAM-SHA-256, certificate auth |
-| **Sensitive Data Exposure** | TDE, column encryption, SSL in transit |
-| **Broken Access Control** | RLS, GRANT/REVOKE, pg_hba.conf |
-| **Security Misconfiguration** | CIS Benchmark, pg_hba.conf audit |
+The [PostgreSQL statistics manual](https://www.postgresql.org/docs/current/monitoring-stats.html) explains update timing, snapshot behavior, permissions, and field definitions. Some cumulative statistics are updated when work completes and may be cached within an observing transaction. Repeatedly querying from one long observer transaction can therefore produce a misleadingly static view. Record reset timestamps and observation windows, and use a suitable fresh snapshot when diagnosing changes.
 
-> **См. также**: [[security-overview]] — общие принципы безопасности, [[observability]] — системы наблюдаемости
+## Use aggregate query statistics to choose the next investigation
 
----
+`pg_stat_statements` groups normalized statement executions and exposes call counts, elapsed execution totals, rows, and block activity. It requires compatible extension installation and preload configuration; `CREATE EXTENSION` alone does not replace the server startup requirement. Its tracking settings, entry limits, eviction, and permissions determine what is actually visible, so “it records every query forever” is false.
 
-## TL;DR
+The diagnostic in [Database Design Optimization](database-design-optimization.md) uses current fields such as `total_exec_time` and `mean_exec_time`. Rank by aggregate time when looking for a large share of workload cost, by frequency when looking for repeated round trips, and by a carefully interpreted latency distribution when investigating user-visible tail latency. A normalized statement can cover both a small tenant and a large tenant, so its average can hide parameter-sensitive behavior.
 
-**Мониторинг:**
-- `pg_stat_statements` — статистика запросов (must have)
-- `pg_stat_activity` — текущие сессии и запросы
-- Алерты на: slow queries, connections, replication lag, disk space
+Block hits and reads help characterize work, but a read is not necessarily a physical disk access. Temporary blocks indicate spill-related work that may warrant investigating memory and query shape. Checkpoint, WAL, and vacuum activity also consume resources outside the apparent foreground query. An index change that improves one read can increase write and maintenance work elsewhere.
 
-**Security:**
-- **RLS** — Row-Level Security для multi-tenant
-- **Encryption at rest** — TDE или filesystem encryption
-- **Encryption in transit** — SSL/TLS обязательно
-- **Least privilege** — минимальные права для каждого пользователя
+Use `EXPLAIN` and, in a suitable environment, `EXPLAIN (ANALYZE, BUFFERS)` to test the hypothesis suggested by the statistics. The latter executes the statement. It is a plan and execution observation, not a distributed trace or a risk-free production inspection. Application traces should separately connect pool acquisition, database calls, retries, and other service dependencies. A query ID is useful correlation data within its documented scope, not a globally permanent identity across all servers and versions.
 
----
+Resetting query statistics is a state change that destroys part of the observation window. Do it deliberately when a controlled measurement requires it, not as a routine first step during an incident. Preserve the evidence needed to compare before and after a deployment.
 
-## Часть 1: Интуиция без кода
+## Read session state and wait state together
 
-### Аналогия 1: Охранная система здания (Defense in Depth)
+`pg_stat_activity` reports sessions and their current or most recent activity. The session state `active` does not mean “currently consuming CPU”: an active statement can be waiting for a lock or I/O. An `idle in transaction` session is not executing a statement, but can still retain locks or an old snapshot. An ordinary `idle` pooled connection has different implications.
 
-Безопасность БД работает как многоуровневая охрана небоскрёба:
-
-```
-ЗДАНИЕ = БАЗА ДАННЫХ
-
-Уровень 1: ЗАБОР + КПП (Network security)
-┌─────────────────────────────────────────────────────────┐
-│  • Firewall — кто может даже подойти?                   │
-│  • VPN — только свои сети                               │
-│  • SSL/TLS — шифрованный канал                          │
-└────────────────────────┬────────────────────────────────┘
-                         ▼
-Уровень 2: РЕСЕПШН (Authentication)
-┌─────────────────────────────────────────────────────────┐
-│  • pg_hba.conf — кто может войти?                       │
-│  • SCRAM-SHA-256 — проверка пароля                      │
-│  • Сертификаты — проверка личности                      │
-└────────────────────────┬────────────────────────────────┘
-                         ▼
-Уровень 3: ПРОПУСК НА ЭТАЖ (Authorization - RBAC)
-┌─────────────────────────────────────────────────────────┐
-│  • GRANT/REVOKE — какие таблицы доступны?               │
-│  • Роли — уборщик не зайдёт в серверную                 │
-│  • Схемы — отделы изолированы                           │
-└────────────────────────┬────────────────────────────────┘
-                         ▼
-Уровень 4: КЛЮЧ ОТ КАБИНЕТА (Row-Level Security)
-┌─────────────────────────────────────────────────────────┐
-│  • RLS — видишь только СВОИ документы в шкафу           │
-│  • Даже войдя в кабинет, не откроешь чужой сейф        │
-└─────────────────────────────────────────────────────────┘
-
-Уровень 5: КАМЕРЫ + СИГНАЛИЗАЦИЯ (Monitoring + Audit)
-┌─────────────────────────────────────────────────────────┐
-│  • pg_stat_statements — кто что делал?                  │
-│  • pgAudit — журнал всех действий                       │
-│  • Алерты — кто-то ломится в 3 ночи!                    │
-└─────────────────────────────────────────────────────────┘
-```
-
-**Ключевая идея:** Если взломали один уровень — остальные всё ещё защищают.
-
-### Аналогия 2: Фейсконтроль в VIP-клубе (Row-Level Security)
-
-Представь ночной клуб с разными зонами:
-
-```
-БЕЗ RLS (проверка на входе):
-┌─────────────────────────────────────────────────────────┐
-│  Охранник: "Ты в списке VIP?"                           │
-│  Гость: "Да!"                                           │
-│  Охранник: "Проходи куда хочешь..."                     │
-│                                                         │
-│  Проблема: Охранник забыл спросить → гость везде!       │
-│           (забыл WHERE tenant_id = ?)                   │
-└─────────────────────────────────────────────────────────┘
-
-С RLS (браслет на руке):
-┌─────────────────────────────────────────────────────────┐
-│  На входе: "Вот тебе КРАСНЫЙ браслет"                   │
-│                                                         │
-│  ┌───────────────┐  ┌───────────────┐                   │
-│  │ Зона VIP      │  │ Зона Premium  │                   │
-│  │ 🔴 КРАСНЫЕ    │  │ 🔵 СИНИЕ      │                   │
-│  │ только        │  │ только        │                   │
-│  └───────────────┘  └───────────────┘                   │
-│                                                         │
-│  Турникет АВТОМАТИЧЕСКИ не пустит синего в красную!    │
-│  Невозможно "забыть проверить"                          │
-└─────────────────────────────────────────────────────────┘
-
-В PostgreSQL:
-SET app.current_tenant = 'red';   -- Браслет
-SELECT * FROM orders;              -- Турникет фильтрует автоматически
-```
-
-### Аналогия 3: Банковский сейф (Encryption Layers)
-
-Три уровня защиты ценностей:
-
-```
-Уровень 1: ДВЕРЬ БАНКА (Encryption in Transit)
-┌─────────────────────────────────────────────────────────┐
-│  Бронированные двери = SSL/TLS                          │
-│                                                         │
-│  Клиент ────[шифрованный канал]────▶ Банк               │
-│                                                         │
-│  Защищает ОТ: подслушивания, man-in-the-middle         │
-└─────────────────────────────────────────────────────────┘
-
-Уровень 2: ХРАНИЛИЩЕ (Encryption at Rest)
-┌─────────────────────────────────────────────────────────┐
-│  Стены хранилища = Filesystem/TDE encryption            │
-│                                                         │
-│  Даже если украли диск → данные зашифрованы            │
-│                                                         │
-│  Защищает ОТ: кражи оборудования, доступа к файлам     │
-└─────────────────────────────────────────────────────────┘
-
-Уровень 3: ИНДИВИДУАЛЬНЫЕ ЯЧЕЙКИ (Column-level encryption)
-┌─────────────────────────────────────────────────────────┐
-│  Личный сейф с вашим ключом = pgcrypto                  │
-│                                                         │
-│  SSN:     pgp_sym_encrypt('123-45-6789', 'my-key')     │
-│  Card:    pgp_sym_encrypt('4111...', 'my-key')         │
-│                                                         │
-│  Даже DBA не может прочитать без ключа!                 │
-│                                                         │
-│  Защищает ОТ: инсайдеров, компрометации DBA            │
-└─────────────────────────────────────────────────────────┘
-```
-
-### Аналогия 4: Больница с медкартами (Least Privilege)
-
-В больнице не все имеют доступ ко всем картам:
-
-```
-┌─────────────────────────────────────────────────────────┐
-│  УБОРЩИК (guest)                                        │
-│  • Может: войти в здание                                │
-│  • Нельзя: читать карты, назначать лечение             │
-│                                                         │
-│  МЕДСЕСТРА (app_user)                                   │
-│  • Может: читать карты своего отделения                │
-│  • Может: записывать показания                          │
-│  • Нельзя: менять диагнозы, удалять записи             │
-│                                                         │
-│  ВРАЧ (doctor_role)                                     │
-│  • Может: читать/писать карты своих пациентов          │
-│  • Может: ставить диагнозы                              │
-│  • Нельзя: удалять старые записи                        │
-│                                                         │
-│  ГЛАВВРАЧ (admin)                                       │
-│  • Может: всё в рамках больницы                         │
-│  • Нельзя: удалять архивные записи                      │
-│                                                         │
-│  МИНЗДРАВ (superuser)                                   │
-│  • Может: вообще всё                                    │
-│  • Использовать: ТОЛЬКО в экстренных случаях!          │
-└─────────────────────────────────────────────────────────┘
-
-Приложению дают права МЕДСЕСТРЫ, не ГЛАВВРАЧА!
-```
-
-### Аналогия 5: Видеорегистратор в такси (Monitoring + Audit)
-
-Представь такси с видеорегистратором:
-
-```
-ЗАЧЕМ КАМЕРА?
-┌─────────────────────────────────────────────────────────┐
-│  1. БЕЗОПАСНОСТЬ                                        │
-│     Пассажир ведёт себя адекватнее                      │
-│     (знают что логируем → меньше атак)                  │
-│                                                         │
-│  2. РАЗБОР ИНЦИДЕНТОВ                                   │
-│     "Кто виноват в ДТП?" → смотрим запись               │
-│     (кто сделал DROP TABLE? → pgAudit)                  │
-│                                                         │
-│  3. ОПТИМИЗАЦИЯ                                         │
-│     "Почему всегда пробки на Ленина?" → анализ GPS      │
-│     (почему тормозит? → pg_stat_statements)             │
-│                                                         │
-│  4. СООТВЕТСТВИЕ ТРЕБОВАНИЯМ                            │
-│     Страховая требует видео для выплат                  │
-│     (GDPR/PCI требуют audit logs)                       │
-└─────────────────────────────────────────────────────────┘
-
-pg_stat_statements = Черный ящик рейсов (статистика)
-pgAudit            = Видеозапись (кто, когда, что)
-Slow query log     = GPS трекер (маршруты запросов)
-```
-
----
-
-## Часть 2: Почему это сложно
-
-### Ошибка 1: SQL Injection через конкатенацию строк
-
-**СИМПТОМ:** Строим запрос склеиванием строк с пользовательским вводом.
-
-```python
-# ❌ ОПАСНО — SQL Injection!
-username = request.get("username")
-query = f"SELECT * FROM users WHERE name = '{username}'"
-
-# Атакующий вводит: ' OR '1'='1
-# Получается: SELECT * FROM users WHERE name = '' OR '1'='1'
-# Результат: ВСЕ пользователи!
-
-# Атакующий вводит: '; DROP TABLE users; --
-# Получается: SELECT * FROM users WHERE name = ''; DROP TABLE users; --'
-# Результат: Таблица удалена!
-```
-
-**РЕШЕНИЕ:** Всегда использовать параметризованные запросы:
-
-```python
-# ✅ БЕЗОПАСНО — Prepared Statement
-cursor.execute(
-    "SELECT * FROM users WHERE name = %s",
-    (username,)
-)
-# PostgreSQL обрабатывает username как ДАННЫЕ, не как КОД
-```
-
-### Ошибка 2: Superuser для приложения
-
-**СИМПТОМ:** Приложение подключается как `postgres` superuser.
-
-```
-Почему это плохо:
-┌─────────────────────────────────────────────────────────┐
-│  SQL Injection + Superuser = ПОЛНЫЙ КОНТРОЛЬ            │
-│                                                         │
-│  Атакующий может:                                       │
-│  • DROP DATABASE                                        │
-│  • CREATE ROLE с любыми правами                         │
-│  • COPY ... TO '/etc/passwd' (читать файлы!)           │
-│  • CREATE EXTENSION для выполнения кода                 │
-│                                                         │
-│  Компрометация приложения = компрометация ВСЕГО        │
-└─────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```sql
--- Отдельная роль с минимальными правами
-CREATE ROLE app_user LOGIN PASSWORD 'secure';
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_user;
--- НЕ давать: CREATE, DROP, TRUNCATE, REFERENCES, TRIGGER
-```
-
-### Ошибка 3: Нет мониторинга slow queries
-
-**СИМПТОМ:** Узнают о проблемах от пользователей: "Сайт тормозит!"
-
-```
-БЕЗ МОНИТОРИНГА:
-┌──────────────────────────────────────────────────────────┐
-│ День 1: Запрос 100ms → норма                             │
-│ День 7: Запрос 500ms → никто не заметил                 │
-│ День 30: Запрос 5s → "сайт лагает"                      │
-│ День 31: Запрос 30s → timeout, инцидент!                │
-│                                                          │
-│ Пользователь жалуется РАНЬШЕ чем DBA узнаёт             │
-└──────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```sql
--- Включить pg_stat_statements
-CREATE EXTENSION pg_stat_statements;
-
--- Алерт на медленные запросы
--- Prometheus: pg_stat_statements_seconds_total > threshold
-```
-
-### Ошибка 4: RLS без FORCE для владельца таблицы
-
-**СИМПТОМ:** Включили RLS, но owner таблицы видит все строки.
+This query separates statement age from transaction age for client backends:
 
 ```sql
--- Создали таблицу как app_owner
-CREATE TABLE orders (...);
-
--- Включили RLS
-ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
-
--- Создали policy
-CREATE POLICY tenant_isolation ON orders
-    USING (tenant_id = current_setting('app.tenant'));
-
--- Но app_owner (владелец) ИГНОРИРУЕТ RLS!
--- По умолчанию owner обходит политики
-```
-
-**РЕШЕНИЕ:**
-```sql
--- Принудительно включить RLS для владельца
-ALTER TABLE orders FORCE ROW LEVEL SECURITY;
-
--- Или использовать отдельную роль для приложения
-GRANT SELECT, INSERT, UPDATE, DELETE ON orders TO app_user;
--- app_user НЕ owner → RLS работает
-```
-
-### Ошибка 5: Логирование sensitive данных
-
-**СИМПТОМ:** В логах видны пароли, номера карт, персональные данные.
-
-```
-# ❌ Плохо — postgresql.conf
-log_statement = 'all'
-
-# В логах:
-# SELECT * FROM users WHERE password = 'secret123'
-# INSERT INTO payments (card_number) VALUES ('4111-1111-1111-1111')
-
-# Логи утекли → утекли все секреты!
-```
-
-**РЕШЕНИЕ:**
-- `log_statement = 'ddl'` вместо `'all'`
-- Использовать pgAudit с фильтрацией
-- Маскировать sensitive поля в приложении
-- Шифровать sensitive данные (pgcrypto)
-
-### Ошибка 6: SSL отключён или sslmode=disable
-
-**СИМПТОМ:** Данные передаются в открытом виде.
-
-```
-БЕЗ SSL:
-┌────────┐                              ┌────────┐
-│ Client │ ─── plain text ───────────▶ │ Server │
-└────────┘     "password123"           └────────┘
-                    │
-                    ▼
-             🔓 Атакующий читает
-               всё в открытом виде!
-
-С SSL:
-┌────────┐                              ┌────────┐
-│ Client │ ─── 🔒 encrypted ─────────▶ │ Server │
-└────────┘     "A#$%^&*encrypted"      └────────┘
-                    │
-                    ▼
-             🔒 Атакующий видит мусор
-```
-
-**РЕШЕНИЕ:**
-```bash
-# pg_hba.conf — ТРЕБОВАТЬ SSL
-hostssl all all 0.0.0.0/0 scram-sha-256
-
-# Клиент — проверять сертификат
-psql "sslmode=verify-full sslrootcert=ca.crt"
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Defense in Depth (Эшелонированная оборона)
-
-```
-                    АТАКА
-                      │
-                      ▼
-┌─────────────────────────────────────────────────────────┐
-│ Layer 1: NETWORK                                        │
-│ Firewall, VPN, IP whitelist                             │
-│ 90% атак отсеивается                                    │
-└────────────────────────┬────────────────────────────────┘
-                         │ 10% прошло
-                         ▼
-┌─────────────────────────────────────────────────────────┐
-│ Layer 2: AUTHENTICATION                                 │
-│ Strong passwords, MFA, certificate                      │
-│ 90% из оставшихся отсеивается                          │
-└────────────────────────┬────────────────────────────────┘
-                         │ 1% прошло
-                         ▼
-┌─────────────────────────────────────────────────────────┐
-│ Layer 3: AUTHORIZATION                                  │
-│ RBAC, least privilege                                   │
-│ 90% из оставшихся отсеивается                          │
-└────────────────────────┬────────────────────────────────┘
-                         │ 0.1% прошло
-                         ▼
-┌─────────────────────────────────────────────────────────┐
-│ Layer 4: ROW-LEVEL SECURITY                             │
-│ Даже с доступом видят только свои данные               │
-│ 90% из оставшихся отсеивается                          │
-└────────────────────────┬────────────────────────────────┘
-                         │ 0.01% прошло
-                         ▼
-┌─────────────────────────────────────────────────────────┐
-│ Layer 5: ENCRYPTION                                     │
-│ Даже украв данные — не прочитают                       │
-└─────────────────────────────────────────────────────────┘
-
-Каждый слой уменьшает риск на порядок!
-```
-
-### Модель 2: Матрица прав доступа
-
-```
-┌───────────────┬────────┬────────┬────────┬────────┬────────┐
-│ Роль          │ SELECT │ INSERT │ UPDATE │ DELETE │ DDL    │
-├───────────────┼────────┼────────┼────────┼────────┼────────┤
-│ app_readonly  │   ✅   │   ❌   │   ❌   │   ❌   │   ❌   │
-├───────────────┼────────┼────────┼────────┼────────┼────────┤
-│ app_user      │   ✅   │   ✅   │   ✅   │   ❌   │   ❌   │
-├───────────────┼────────┼────────┼────────┼────────┼────────┤
-│ app_admin     │   ✅   │   ✅   │   ✅   │   ✅   │   ❌   │
-├───────────────┼────────┼────────┼────────┼────────┼────────┤
-│ migration     │   ✅   │   ✅   │   ✅   │   ✅   │   ✅   │
-├───────────────┼────────┼────────┼────────┼────────┼────────┤
-│ superuser     │   ✅   │   ✅   │   ✅   │   ✅   │   ✅*  │
-└───────────────┴────────┴────────┴────────┴────────┴────────┘
-
-* superuser только для emergency, никогда для приложения!
-
-ПРАВИЛО: Приложение НИКОГДА не должно иметь DELETE или DDL
-         если это не критически необходимо.
-```
-
-### Модель 3: CIA Triad для БД
-
-```
-                    CONFIDENTIALITY
-                    (Конфиденциальность)
-                         ▲
-                        ╱ ╲
-                       ╱   ╲
-            RLS       ╱     ╲      Encryption
-            RBAC     ╱       ╲     pgcrypto
-            SSL     ╱ DATABASE╲    TDE
-                   ╱  SECURITY ╲
-                  ╱─────────────╲
-                 ╱               ╲
-                ▼                 ▼
-         INTEGRITY            AVAILABILITY
-         (Целостность)        (Доступность)
-
-         • Constraints        • Replication
-         • Transactions       • Backup/PITR
-         • Checksums          • Monitoring
-         • Audit logs         • Connection pooling
-
-Вопрос к каждому решению:
-• Confidentiality: Кто может ВИДЕТЬ данные?
-• Integrity: Кто может ИЗМЕНИТЬ данные?
-• Availability: Будут ли данные ДОСТУПНЫ?
-```
-
-### Модель 4: Observability Stack для БД
-
-```
-                 ┌─────────────────────────────────────┐
-                 │           DASHBOARDS                │
-                 │    Grafana, DataDog, NewRelic       │
-                 └──────────────────┬──────────────────┘
-                                    │
-        ┌───────────────────────────┼───────────────────────────┐
-        │                           │                           │
-        ▼                           ▼                           ▼
-┌───────────────┐         ┌───────────────┐         ┌───────────────┐
-│    METRICS    │         │    LOGS       │         │    TRACES     │
-├───────────────┤         ├───────────────┤         ├───────────────┤
-│pg_stat_        │         │ Slow query   │         │ Query plans   │
-│statements     │         │ log           │         │               │
-│               │         │               │         │ pg_stat_      │
-│pg_stat_       │         │ pgAudit       │         │ activity      │
-│activity       │         │               │         │               │
-│               │         │ Error log     │         │ EXPLAIN       │
-│Prometheus     │         │               │         │ ANALYZE       │
-│postgres_      │         │               │         │               │
-│exporter       │         │               │         │               │
-└───────────────┘         └───────────────┘         └───────────────┘
-
-METRICS: Что происходит? (числа)
-LOGS:    Почему это произошло? (текст)
-TRACES:  Как именно это происходило? (последовательность)
-```
-
-### Модель 5: Security Checklist по приоритету
-
-```
-ПРИОРИТЕТ 1: КРИТИЧНО (сделай сегодня)
-┌─────────────────────────────────────────────────────────┐
-│ □ SSL/TLS включён и обязателен                         │
-│ □ Prepared statements везде (no SQL injection)         │
-│ □ Приложение НЕ использует superuser                   │
-│ □ Пароли сильные, SCRAM-SHA-256                        │
-│ □ Firewall: только нужные IP/порты                     │
-└─────────────────────────────────────────────────────────┘
-
-ПРИОРИТЕТ 2: ВАЖНО (сделай на этой неделе)
-┌─────────────────────────────────────────────────────────┐
-│ □ pg_stat_statements включён                           │
-│ □ Slow query log настроен (> 1s)                       │
-│ □ Алерты на connections, disk, replication             │
-│ □ Least privilege для всех ролей                       │
-│ □ Backup проверен (restore test)                       │
-└─────────────────────────────────────────────────────────┘
-
-ПРИОРИТЕТ 3: ХОРОШО (сделай в этом месяце)
-┌─────────────────────────────────────────────────────────┐
-│ □ RLS для multi-tenant                                 │
-│ □ pgAudit для compliance                               │
-│ □ Encryption at rest (filesystem/TDE)                  │
-│ □ Column encryption для PII (pgcrypto)                 │
-│ □ Регулярный security audit                            │
-└─────────────────────────────────────────────────────────┘
-```
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **pg_stat_statements** | Extension для статистики по запросам |
-| **pg_stat_activity** | Системный view текущих сессий |
-| **Slow query log** | Логирование медленных запросов |
-| **RLS** | Row-Level Security — ограничение по строкам |
-| **TDE** | Transparent Data Encryption — шифрование данных |
-| **Column-level encryption** | Шифрование отдельных колонок (pgcrypto) |
-| **SSL/TLS** | Шифрование соединения |
-| **Audit log** | Журнал действий пользователей |
-| **Connection pooling** | Пул соединений (PgBouncer, pgpool) |
-
----
-
-## Мониторинг: что отслеживать
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 КЛЮЧЕВЫЕ МЕТРИКИ БД                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  PERFORMANCE                                                    │
-│  ├── Query response time (p50, p95, p99)                       │
-│  ├── Queries per second (QPS)                                  │
-│  ├── Slow queries count                                        │
-│  └── Cache hit ratio (> 99% норма)                             │
-│                                                                 │
-│  CONNECTIONS                                                    │
-│  ├── Active connections                                        │
-│  ├── Idle connections                                          │
-│  ├── Waiting connections (blocked)                             │
-│  └── Connection errors                                         │
-│                                                                 │
-│  REPLICATION                                                    │
-│  ├── Replication lag (bytes/seconds)                           │
-│  ├── WAL generation rate                                       │
-│  └── Replica status                                            │
-│                                                                 │
-│  RESOURCES                                                      │
-│  ├── CPU usage                                                 │
-│  ├── Memory usage                                              │
-│  ├── Disk I/O (read/write IOPS)                               │
-│  ├── Disk space (data + WAL)                                   │
-│  └── Table/index bloat                                         │
-│                                                                 │
-│  LOCKS                                                          │
-│  ├── Lock wait time                                            │
-│  ├── Deadlocks count                                           │
-│  └── Long-running transactions                                 │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## pg_stat_statements: статистика запросов
-
-### Установка и настройка
-
-```sql
--- Включить extension
-CREATE EXTENSION pg_stat_statements;
-
--- postgresql.conf
-shared_preload_libraries = 'pg_stat_statements'
-pg_stat_statements.track = all
-pg_stat_statements.max = 10000
-```
-
-### Полезные запросы
-
-```sql
--- ✅ Топ-10 самых медленных запросов (по общему времени)
-SELECT
-    substring(query, 1, 100) as query,
-    calls,
-    round(total_exec_time::numeric, 2) as total_time_ms,
-    round(mean_exec_time::numeric, 2) as avg_time_ms,
-    round((100 * total_exec_time / sum(total_exec_time) OVER ())::numeric, 2) as pct
-FROM pg_stat_statements
-ORDER BY total_exec_time DESC
-LIMIT 10;
-
--- ✅ Запросы с наибольшим количеством вызовов
-SELECT
-    substring(query, 1, 100) as query,
-    calls,
-    round(mean_exec_time::numeric, 2) as avg_time_ms,
-    rows
-FROM pg_stat_statements
-ORDER BY calls DESC
-LIMIT 10;
-
--- ✅ Запросы с большим количеством прочитанных блоков (I/O intensive)
-SELECT
-    substring(query, 1, 100) as query,
-    calls,
-    shared_blks_read + shared_blks_hit as total_blks,
-    round(100.0 * shared_blks_hit / nullif(shared_blks_read + shared_blks_hit, 0), 2) as cache_hit_pct
-FROM pg_stat_statements
-ORDER BY shared_blks_read DESC
-LIMIT 10;
-
--- ✅ Сбросить статистику
-SELECT pg_stat_statements_reset();
-```
-
----
-
-## pg_stat_activity: текущие сессии
-
-```sql
--- ✅ Все активные запросы
-SELECT
-    pid,
-    usename,
-    client_addr,
-    state,
-    wait_event_type,
-    wait_event,
-    now() - query_start as duration,
-    substring(query, 1, 100) as query
+SELECT pid, usename, application_name, state,
+       wait_event_type, wait_event,
+       clock_timestamp() - query_start AS statement_age,
+       clock_timestamp() - xact_start AS transaction_age
 FROM pg_stat_activity
-WHERE state = 'active'
-ORDER BY query_start;
+WHERE backend_type = 'client backend'
+  AND pid <> pg_backend_pid()
+ORDER BY xact_start NULLS LAST;
+```
 
--- ✅ Долгие запросы (> 5 минут)
-SELECT
-    pid,
-    usename,
-    now() - query_start as duration,
-    query
-FROM pg_stat_activity
-WHERE state = 'active'
-AND query_start < now() - interval '5 minutes';
+For an idle session, `query_start` refers to its last query rather than a currently running statement; interpret the age with `state`. `clock_timestamp()` supplies the current wall time rather than a transaction-fixed `now()`. Permissions may hide other users' details. A dedicated monitoring role using appropriately scoped predefined privileges is preferable to distributing superuser credentials. [Predefined monitoring roles](https://www.postgresql.org/docs/current/predefined-roles.html) explain the access supplied by `pg_monitor` and its related roles.
 
--- ✅ Заблокированные запросы
-SELECT
-    blocked.pid as blocked_pid,
-    blocked.query as blocked_query,
-    blocking.pid as blocking_pid,
-    blocking.query as blocking_query
-FROM pg_stat_activity blocked
-JOIN pg_stat_activity blocking ON blocking.pid = ANY(pg_blocking_pids(blocked.pid))
+To identify lock blockers, use the database's blocking relationship rather than guessing from a large joined lock table:
+
+```sql
+SELECT blocked.pid AS blocked_pid,
+       blocked.application_name AS blocked_application,
+       blocking.pid AS blocking_pid,
+       blocking.state AS blocking_state
+FROM pg_stat_activity AS blocked
+JOIN pg_stat_activity AS blocking
+  ON blocking.pid = ANY(pg_blocking_pids(blocked.pid))
 WHERE blocked.wait_event_type = 'Lock';
-
--- ✅ Убить долгий запрос
-SELECT pg_cancel_backend(pid);      -- Мягко (отмена запроса)
-SELECT pg_terminate_backend(pid);   -- Жёстко (убить сессию)
 ```
 
----
+The local experiment starts one transaction that updates a row and then waits for its next command. Another session attempts to update the same row. The monitoring connection observes the second session as active with a lock wait and the first as idle in transaction. The blocker is therefore the session that appears to be doing less foreground work.
 
-## Slow Query Log
-
-```bash
-# postgresql.conf
-
-# Логировать запросы дольше 1 секунды
-log_min_duration_statement = 1000
-
-# Логировать все запросы (осторожно, много логов!)
-# log_statement = 'all'
-
-# Включить статистику в лог
-log_duration = on
-log_lock_waits = on
-
-# Формат лога для парсинга
-log_line_prefix = '%t [%p]: [%l-1] user=%u,db=%d,app=%a,client=%h '
+```mermaid
+sequenceDiagram
+    participant H as Holder
+    participant W as Waiter
+    participant M as Monitor
+    H->>H: BEGIN and update row
+    H->>H: Wait for next command<br/>transaction remains open
+    W->>W: Update same row waits
+    M->>W: Inspect state and blocking PID
+    M->>H: Identify idle transaction holding lock
+    M->>W: Cancel this fixture statement
+    W-->>M: SQLSTATE 57014<br/>connection remains usable
+    H->>H: ROLLBACK releases lock
 ```
 
-### Анализ логов
+`pg_cancel_backend()` requests cancellation of the current statement; `pg_terminate_backend()` terminates the session. Neither should be applied indiscriminately to every old session. Understand the owner, operation, transaction state, retry behavior, and expected impact first. The fixture cancels only its known waiter and verifies SQLSTATE `57014`, continued connection use, and release of the holder's uncommitted change after rollback. Inside an explicit transaction, an error may leave that transaction aborted until rollback even though the connection itself remains alive.
 
-```bash
-# pgBadger — анализатор логов PostgreSQL
-pgbadger /var/log/postgresql/postgresql-16-main.log -o report.html
+## Alerts should identify an actionable condition
 
-# Открыть отчёт
-open report.html
-```
+Alert on user impact and on credible precursors to failure. A low-space warning should measure available bytes on the actual filesystem or volume holding data, WAL, or temporary files. `pg_database_size()` divided by an invented `data_directory_size` setting is not a filesystem-capacity measurement. The [node exporter](https://github.com/prometheus/node_exporter) exposes filesystem measurements on supported systems; labels, mount selection, reserved space, and exporter versions need to match the deployment.
 
----
+A connection alert should consider usable capacity, reserved access, pool queues, and sustained demand. An arbitrary count of one hundred has little meaning across different deployments. Replication alerts should distinguish stale reads, retained WAL, and replica eligibility, while archive alerts should connect failure/backlog to the recovery objective. An old last-replayed timestamp on an idle replica is not by itself proof of a freshness problem.
 
-## Алерты
+Prometheus expressions must use metrics that the installed exporter actually emits. A rule can parse correctly while matching no series because its metric or labels were guessed. Validate syntax and representative series, then test firing and resolution. The [alerting-rule documentation](https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/) explains persistence through `for` and labels; that duration is a policy choice, not a substitute for an incident response.
 
-```yaml
-# Prometheus + Alertmanager пример
+Every actionable alert needs an owner and a next diagnostic step. Include the affected instance, failure boundary, and relevant context without exposing sensitive query text. Test missing telemetry as well as threshold crossings. An exporter that cannot connect to the database can otherwise leave a dashboard looking calm because no fresh values are arriving.
 
-groups:
-  - name: postgres
-    rules:
-      # Высокая загрузка connections
-      - alert: PostgresConnectionsHigh
-        expr: pg_stat_activity_count > 100
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "High number of connections ({{ $value }})"
+## Separate connection authentication from database authorization
 
-      # Replication lag
-      - alert: PostgresReplicationLag
-        expr: pg_replication_lag_seconds > 60
-        for: 5m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Replication lag is {{ $value }}s"
+Network controls determine which clients can reach the server. PostgreSQL's `pg_hba.conf` selects an authentication rule from connection type, address, database, and role. The first matching rule is used; authentication failure does not fall through to a later rule. A `hostssl` entry permits matching TLS connections, but an earlier or separate broad `host` entry can still permit non-TLS traffic. Adding one secure-looking line does not establish the whole policy. [Client authentication rules](https://www.postgresql.org/docs/current/auth-pg-hba-conf.html) define this behavior.
 
-      # Disk space
-      - alert: PostgresDiskSpace
-        expr: pg_database_size_bytes / pg_settings_value{name="data_directory_size"} > 0.8
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Database using > 80% of disk space"
+SCRAM-SHA-256 is the preferred password authentication method among PostgreSQL's documented password mechanisms, subject to client compatibility. The retrieved current manual marks MD5 password support deprecated. Changing `password_encryption` affects newly set passwords; it does not magically rewrite every existing verifier. Plan credential rotation and client compatibility together. [Password authentication](https://www.postgresql.org/docs/current/auth-password.html) explains the transition.
 
-      # Slow queries
-      - alert: PostgresSlowQueries
-        expr: rate(pg_stat_statements_seconds_total[5m]) > 1
-        for: 10m
-        labels:
-          severity: warning
-```
+Authentication answers which database identity connected. Authorization answers which actions that identity can perform. The runtime role should receive the privileges its workload needs on specific objects. Schema `USAGE`, table privileges, sequence privileges where required, function execution, and database connection privileges are separate. `GRANT ALL ON DATABASE` does not grant all table privileges, and granting `CREATE` on a schema does not make a migration role owner of every existing table.
 
----
+Owners can alter or drop their objects and control their policies, so application runtime access should normally be separate from object ownership and migration authority. A read-only reporting role and a monitoring role also need different access: reading business tables is not the same privilege as reading statistics. [Object privileges](https://www.postgresql.org/docs/current/ddl-priv.html) define these distinctions.
 
-## Security: Row-Level Security (RLS)
+Default privileges apply to future objects created by the specified/current creator role under the documented scope. They do not retroactively fix existing tables, nor automatically inherit every role membership's default policy at object creation. An application can therefore work until a migration creates a new table under a different owner. Review grants and ownership as part of migration verification. [Default privileges](https://www.postgresql.org/docs/current/sql-alterdefaultprivileges.html) provide the exact rules.
 
-### Концепция
+## Row-level security adds a predicate, not an identity provider
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ROW-LEVEL SECURITY                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Без RLS (application-level):                                  │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │ SELECT * FROM orders WHERE tenant_id = 'acme';           │  │
-│  │                                                          │  │
-│  │ Проблемы:                                                │  │
-│  │ • Забыл добавить WHERE → утечка данных                  │  │
-│  │ • Каждый запрос нужно проверять                         │  │
-│  └──────────────────────────────────────────────────────────┘  │
-│                                                                 │
-│  С RLS (database-level):                                       │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │ SELECT * FROM orders;  -- RLS автоматически фильтрует   │  │
-│  │                                                          │  │
-│  │ Преимущества:                                            │  │
-│  │ • Невозможно забыть фильтр                              │  │
-│  │ • Централизованное управление                           │  │
-│  │ • Защита от SQL injection                               │  │
-│  └──────────────────────────────────────────────────────────┘  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+Row-level security, or RLS, can filter rows and reject writes even when an application query omits a tenant predicate. It supplements ordinary privileges: a role still needs permission to access the table. When RLS is enabled and no applicable policy exists, ordinary access is default-deny. Policies can apply to specific commands and roles.
 
-### Настройка RLS
+The fixture uses a single policy on `lesson.document`:
 
 ```sql
--- 1. Включить RLS на таблице
-ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
-
--- 2. Создать policy для SELECT
-CREATE POLICY orders_tenant_isolation ON orders
-    FOR SELECT
-    USING (tenant_id = current_setting('app.current_tenant'));
-
--- 3. Создать policy для INSERT
-CREATE POLICY orders_tenant_insert ON orders
-    FOR INSERT
-    WITH CHECK (tenant_id = current_setting('app.current_tenant'));
-
--- 4. Создать policy для UPDATE/DELETE
-CREATE POLICY orders_tenant_modify ON orders
-    FOR ALL
-    USING (tenant_id = current_setting('app.current_tenant'))
-    WITH CHECK (tenant_id = current_setting('app.current_tenant'));
-
--- Использование из приложения
-SET app.current_tenant = 'acme';
-SELECT * FROM orders;  -- Видит только orders для 'acme'
-```
-
-### RLS для ролей
-
-```sql
--- Policy на основе роли пользователя
-CREATE POLICY admin_all ON orders
-    FOR ALL
-    TO admins
-    USING (true);  -- Админы видят всё
-
-CREATE POLICY user_own ON orders
-    FOR SELECT
-    TO users
-    USING (user_id = current_user_id());
-```
-
----
-
-## Encryption
-
-### Encryption in Transit (SSL/TLS)
-
-```bash
-# postgresql.conf
-ssl = on
-ssl_cert_file = '/etc/ssl/certs/server.crt'
-ssl_key_file = '/etc/ssl/private/server.key'
-ssl_ca_file = '/etc/ssl/certs/ca.crt'
-
-# pg_hba.conf — требовать SSL
-hostssl all all 0.0.0.0/0 scram-sha-256
-
-# Клиент
-psql "host=db.example.com dbname=mydb sslmode=verify-full sslrootcert=ca.crt"
-```
-
-### Encryption at Rest
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                ENCRYPTION AT REST                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  1. FILESYSTEM-LEVEL (рекомендуется)                           │
-│     • LUKS (Linux)                                             │
-│     • BitLocker (Windows)                                      │
-│     • EBS encryption (AWS)                                     │
-│     • Cloud KMS (GCP, Azure)                                   │
-│                                                                 │
-│     ✅ Прозрачно для PostgreSQL                                 │
-│     ✅ Защищает все данные                                      │
-│     ✅ Минимальный overhead                                     │
-│                                                                 │
-│  2. COLUMN-LEVEL (pgcrypto)                                    │
-│     • Шифрование отдельных полей                               │
-│     • Ключи в приложении                                       │
-│                                                                 │
-│     ✅ Гранулярный контроль                                     │
-│     ❌ Нельзя индексировать/искать                              │
-│     ❌ Overhead на каждую операцию                              │
-│                                                                 │
-│  3. TDE (Transparent Data Encryption)                          │
-│     • Enterprise PostgreSQL (EDB)                              │
-│     • Или через pg_tde extension                               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Column-level encryption с pgcrypto
-
-```sql
--- Включить extension
-CREATE EXTENSION pgcrypto;
-
--- Шифрование при вставке
-INSERT INTO users (email, ssn_encrypted)
-VALUES (
-    'user@example.com',
-    pgp_sym_encrypt('123-45-6789', 'my-secret-key')
+CREATE POLICY tenant_rows ON lesson.document
+USING (
+    tenant_id = nullif(current_setting('app.tenant_id', true), '')::integer
+)
+WITH CHECK (
+    tenant_id = nullif(current_setting('app.tenant_id', true), '')::integer
 );
-
--- Дешифрование при чтении
-SELECT
-    email,
-    pgp_sym_decrypt(ssn_encrypted, 'my-secret-key') as ssn
-FROM users;
-
--- ⚠️ Никогда не храни ключ в БД!
--- Передавай через приложение или SET параметр
 ```
 
----
+`USING` determines which existing rows can be seen or targeted. `WITH CHECK` constrains the row being inserted or the new row produced by an update. The missing-setting argument and `nullif` make absent or reset-to-empty context evaluate without matching tenant rows in this integer example. Malformed nonempty context produces an error; it is not a reason to allow broader access. The surrounding fixture creates the table, role grants, and enabled RLS state before this statement.
 
-## Least Privilege
-
-```sql
--- ✅ Создать отдельных пользователей для разных задач
-
--- Application user (только CRUD)
-CREATE ROLE app_user LOGIN PASSWORD 'secure_password';
-GRANT CONNECT ON DATABASE mydb TO app_user;
-GRANT USAGE ON SCHEMA public TO app_user;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_user;
-
--- Read-only user (для отчётов)
-CREATE ROLE report_user LOGIN PASSWORD 'another_password';
-GRANT CONNECT ON DATABASE mydb TO report_user;
-GRANT USAGE ON SCHEMA public TO report_user;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO report_user;
-
--- Migration user (только DDL)
-CREATE ROLE migration_user LOGIN PASSWORD 'migration_password';
-GRANT CONNECT ON DATABASE mydb TO migration_user;
-GRANT ALL ON SCHEMA public TO migration_user;
-
--- ❌ НЕ ДЕЛАЙ ТАК
--- GRANT ALL PRIVILEGES ON DATABASE mydb TO app_user;
+```mermaid
+flowchart LR
+    Q[Statement under a database role] --> G{Object privilege granted?}
+    G -->|No| X[Reject]
+    G -->|Yes| P[Apply policies for this command]
+    P -->|Existing rows| U[USING selects visible or target rows]
+    U --> R[Permitted read or existing target]
+    P -->|New row| C{WITH CHECK accepts new row?}
+    C -->|No| X
+    C -->|Yes| W[Accept permitted write]
 ```
 
----
+The diagram describes an ordinary role subject to the policy; read-only statements do not take the new-row branch. The [RLS documentation](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) and [policy reference](https://www.postgresql.org/docs/current/sql-createpolicy.html) define command-specific behavior.
 
-## Audit Logging
+A tenant setting is only as trustworthy as the component allowed to set it. The restricted application login in the lab can set `app.tenant_id` to another value and then see that tenant's rows. This deliberately demonstrates that a mutable session setting is not authenticated identity. Such a policy can defend against accidentally missing a filter when trusted application code derives the context from authenticated authorization; it does not isolate mutually hostile direct SQL users who can choose that same context. Stronger boundaries require an identity and privilege design that those users cannot forge.
 
-```sql
--- pgAudit extension
-CREATE EXTENSION pgaudit;
+For a shared connection pool, set context locally within the transaction on the same checked-out connection, before relevant queries. The fixture uses parameterized `set_config(..., true)` and verifies that transaction-local context expires afterward. A session-wide `SET` can survive release to the next borrower. Clearing a setting is useful hygiene, but it does not repair a design that trusts caller-supplied tenant identity. [Database Design Optimization](database-design-optimization.md) demonstrates the underlying pool behavior.
 
--- postgresql.conf
-pgaudit.log = 'ddl, role, write'
-pgaudit.log_catalog = off
-pgaudit.log_relation = on
+### Test the bypasses and combinations explicitly
 
--- Логирует:
--- ddl: CREATE, ALTER, DROP
--- role: GRANT, REVOKE, CREATE ROLE
--- write: INSERT, UPDATE, DELETE
--- read: SELECT
--- all: всё
+Table owners normally bypass RLS. `FORCE ROW LEVEL SECURITY` makes an ordinary owner subject to it, but superusers and roles with `BYPASSRLS` still bypass the row-security system. The fixture verifies all three cases. The owner also retains authority to change policy, so using the owner as the runtime identity defeats the intended separation even when one query appears filtered.
+
+Multiple permissive policies combine through `OR`; adding a broad `USING (true)` read policy can widen access unexpectedly. Restrictive policies constrain applicable permissive access through `AND`, but do not independently grant access without a permissive policy. The experiment temporarily adds a broad policy to demonstrate the exposure, then adds a restrictive tenant guard and observes the narrower result. It removes those temporary policies afterward.
+
+RLS does not govern every operation. Table-wide `TRUNCATE` and `REFERENCES` privileges are outside its row filtering, and integrity checks can expose information through errors. The runtime role in the lab is denied `TRUNCATE` by ordinary privileges. Views, privileged functions, partition access paths, backup identities, and replication paths deserve separate review rather than assuming every route has the same current role and policy context.
+
+A `SECURITY DEFINER` function executes with its owner's privileges and can deliberately cross a boundary. Its implementation needs a trusted `search_path`, controlled inputs, and restricted execution grants. PostgreSQL's [function-security guidance](https://www.postgresql.org/docs/current/sql-createfunction.html) explains why writable schemas and the temporary schema must not let an attacker replace referenced objects, and why default `PUBLIC` execution rights may need revocation in the creation transaction. RLS is not a substitute for reviewing those privileged entry points.
+
+## Parameter binding preserves the boundary between data and SQL
+
+A query template and its bound values are separate inputs to the database protocol. The fixture sends a title containing quotes, a Boolean expression, and a destructive-looking statement as a parameter. It returns no matching rows and leaves the table intact. The text is a value, not an extension of the SQL grammar.
+
+This does not mean that parameter binding handles every dynamic fragment. Table names, column names, and sort keywords generally need an allowlisted structural choice or the driver's safe identifier-composition mechanism. Concatenating an untrusted identifier into a query is not repaired by binding its other values. An ORM's raw-query escape hatch can also reintroduce injection. [OWASP's SQL injection prevention guidance](https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html) distinguishes parameterized values, safe structural choices, and least privilege.
+
+RLS may limit the damage of a query-construction bug under a properly constrained identity, but it is not SQL injection prevention. Injection can alter the query's behavior within granted privileges, call accessible functions, change writable session state, or consume resources. Use both a safe query interface and a deliberate privilege boundary, then test unauthorized operations rather than relying on a slogan such as “the ORM makes it safe.”
+
+## Encryption protects a particular exposure boundary
+
+TLS protects data in transit when the client and server negotiate the intended connection and authenticate the endpoint appropriately. With libpq, `sslmode=verify-full` verifies the certificate chain and server hostname against the configured trust. `sslmode=require` is not a clear substitute for explicit hostname verification; its compatibility behavior around an existing root certificate should not be relied upon as policy. [libpq TLS documentation](https://www.postgresql.org/docs/current/libpq-ssl.html) explains the modes.
+
+Server-side TLS configuration, client trust roots, hostname/SAN matching, credential rotation, and network access rules must agree. Encrypting traffic to an unverified endpoint can leave a man-in-the-middle opportunity. Password challenge-response such as SCRAM also does not encrypt all subsequent query data by itself. A private local Unix socket has a different protection boundary from a remote TCP connection; the lab deliberately uses the former and makes no TLS-handshake claim.
+
+Disk or filesystem encryption protects storage under its stated key and access assumptions, such as loss of an unmounted device. Once mounted, the operating system presents decrypted data to authorized processes. It does not stop a database administrator from issuing an allowed query, nor automatically encrypt an exported dump, a copied log, or a backup stored elsewhere. [PostgreSQL encryption options](https://www.postgresql.org/docs/current/encryption-options.html) explain the distinction.
+
+Transparent data encryption is also a distribution/version-specific capability. Do not imply that every stock PostgreSQL installation has an interchangeable built-in TDE switch. For example, the current [Percona pg_tde documentation](https://docs.percona.com/pg-tde/) states that it relies on Percona Server for PostgreSQL patches and is packaged with its supported distribution. Evaluate coverage of table/index/WAL/temp data, backup behavior, key rotation, and restore dependencies for the actual implementation.
+
+Server-side `pgcrypto` receives plaintext and keys while executing its functions. Keeping the key in an application configuration file does not prevent a privileged server operator from encountering it when the application sends it to that server. The [pgcrypto documentation](https://www.postgresql.org/docs/current/pgcrypto.html) explicitly requires trust in system and database administrators for this use; if that is outside the threat model, encryption must occur outside that trust boundary. The fixture encrypts and decrypts dummy text through server-side functions to make the boundary tangible.
+
+Client-side or application-level encryption can keep plaintext keys away from the database, but it changes search, indexing, validation, key recovery, and rotation. Deterministic representations or auxiliary search tokens can leak equality or other patterns. Encryption should therefore be designed around the data's use and threat model, not presented as a universally free layer that makes every compromised administrator harmless. Password verification also needs a password-hashing design rather than reversible encryption merely because an encryption function is available.
+
+## Audit evidence is different from performance telemetry
+
+`pg_stat_statements` aggregates execution statistics. It is not a complete chronology of who changed every business record. A slow-query log captures executions selected by a threshold, not every security-relevant operation. Application traces connect request activity but may be sampled. Audit requirements need their own event model and coverage decisions.
+
+pgAudit supplies detailed database audit logging under configured statement classes and object settings. It requires compatible installation and preload configuration; `CREATE EXTENSION` participates in its DDL auditing setup. Its [project documentation](https://github.com/pgaudit/pgaudit) explains parameter logging, role behavior, limitations, and configuration. Decide which events are needed and where they are retained, then test those events, including denied attempts where the relevant facility supports them.
+
+A logged statement is not necessarily a committed business effect. A later rollback can undo its database changes, while an attempted operation may still be useful audit evidence. Correlate database events with transaction outcomes and authenticated application identities without assuming that a shared database login identifies the human actor. Privileged operators can also affect local logging, so an evidence design may require independent collection, restricted retention controls, and detection of gaps.
+
+Logs can contain secrets in SQL literals, bound parameters, errors, object definitions, or application annotations. Changing `log_statement` from `all` to `ddl` is not automatic redaction: DDL and other configuration statements can contain sensitive values too. Parameter binding prevents SQL grammar injection but does not guarantee that parameters are never logged. Configure logging and parameter limits deliberately, test representative sensitive flows with dummy values, and protect the resulting logs as sensitive data.
+
+A legal or contractual audit requirement cannot be reduced to “install pgAudit and compliance is complete.” Determine required events, access restrictions, retention, deletion rules, and evidence integrity in the actual context. This chapter establishes technical capabilities and boundaries rather than certifying a deployment against a regulation.
+
+## Reproduce the boundary tests
+
+Install the pinned Node driver in a disposable directory, then run the owned-cluster fixture from the vault root:
+
+```bash
+npm install --prefix /tmp/tech-security-runtime --ignore-scripts --no-audit --no-fund pg@8.23.1
+python3 300-systems/databases/examples/postgres_security_lab.py \
+  --node-pg /tmp/tech-security-runtime/node_modules/pg
+python3 -m unittest discover -s 300-systems/databases/examples \
+  -p test_recovery_monitoring.py -v
 ```
 
-### Пример audit log
+The [Node contract](examples/postgres_security_contract.cjs) passes twenty-six actual checks: denied table access and owner-role escalation, default-deny RLS, missing context, tenant filtering, rejected cross-tenant insertion and movement, hidden foreign rows, an allowed update, denied truncate/DDL, owner and superuser behavior, permissive/restrictive composition, mutable-context impersonation, context expiry, bound hostile-looking data, table survival, server-side encryption, observed blocking, targeted cancellation, connection reuse, and rollback. The helper creates separate application and denied logins inside a private temporary cluster and removes it after stopping the server. No user database or external service is contacted.
 
-```
-2025-01-15 14:30:00 UTC [12345]: AUDIT: SESSION,1,1,DDL,CREATE TABLE,,,
-    "CREATE TABLE secrets (id int, data text)",<none>
-2025-01-15 14:31:00 UTC [12345]: AUDIT: SESSION,2,1,WRITE,INSERT,public,secrets,
-    "INSERT INTO secrets VALUES (1, 'secret')",<none>
-```
+The eleven standard-library tests combine four archive-publication cases from [Databases Backup Recovery](databases-backup-recovery.md) with seven monitoring-arithmetic cases. They verify units and negative cases; they do not validate a particular exporter, alert deployment, TLS configuration, or audit collector. Extend the real fixture with the privilege and context transitions your application actually uses rather than assuming these cases exhaust every access path.
 
----
+For a practical review, trace one request from authenticated application identity to its database role, tenant context, SQL construction, row policy, and returned representation. Then trace a failure from user-visible latency to pool wait, session state, lock or I/O wait, and the diagnostic evidence. An effective design can explain both paths without granting the monitoring service the application's data privileges or treating a successful SQL statement as proof of authorization.
 
-## Связи
-
-- [[databases-overview]] — карта раздела
-- [[database-design-optimization]] — оптимизация запросов
-- [[security-overview]] — общая безопасность
-- [[observability]] — мониторинг систем
-
----
-
-## Источники
-
-### Теоретические основы
-- Saltzer J., Schroeder M. (1975). *The Protection of Information in Computer Systems*. — Принцип наименьших привилегий и другие принципы безопасности
-- Gregg B. (2013). *Systems Performance*. — USE Method для мониторинга ресурсов
-- OWASP (2021). *Top 10 Web Application Security Risks*. — SQL injection, broken auth и другие угрозы БД
-
-### Практические руководства
-- [PostgreSQL Monitoring Statistics](https://www.postgresql.org/docs/current/monitoring-stats.html)
-- [pg_stat_statements](https://www.postgresql.org/docs/current/pgstatstatements.html)
-- [PostgreSQL Row Security Policies](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
-- [pgAudit](https://www.pgaudit.org/)
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему pg_stat_statements — первый инструмент для диагностики медленных запросов?
-> pg_stat_statements собирает статистику по ВСЕМ запросам: количество вызовов, total/mean time, rows, shared blocks hit/read. Позволяет найти Top-N самых медленных запросов и самых частых. Без него — только slow query log с порогом, который пропускает частые средне-медленные запросы (100 мс * 10000 вызовов = 1000 секунд CPU в сумме).
-
-> [!question]- Почему prepared statements защищают от SQL injection, а строковая конкатенация — нет?
-> SQL injection: пользователь вводит '; DROP TABLE users;-- в поле формы. При конкатенации строка вставляется в SQL как код. Prepared statements (parameterized queries) отделяют SQL-структуру от данных: БД получает шаблон и параметры отдельно, данные никогда не интерпретируются как SQL-код. Это единственная надёжная защита.
-
-> [!question]- Что такое Row Level Security (RLS) и когда его применять вместо фильтрации в приложении?
-> RLS — политики на уровне БД, фильтрующие строки по текущему пользователю: ALTER TABLE orders ENABLE ROW LEVEL SECURITY; CREATE POLICY user_orders ON orders USING (user_id = current_user_id()). Преимущество: защита на уровне БД — даже при баге в приложении данные других пользователей недоступны. Применять для multi-tenant систем, когда безопасность данных критична.
-
-> [!question]- Какие метрики PostgreSQL нужно мониторить в первую очередь?
-> Cache hit ratio (pg_stat_database: blks_hit / (blks_hit + blks_read) > 99%), active connections vs max_connections, transaction rate, replication lag, table bloat (dead tuples), lock waits, disk I/O wait. Красные флаги: cache hit < 95%, connections > 80% max, replication lag > 10 секунд.
-
----
-
-## Ключевые карточки
-
-Что показывает pg_stat_statements?
-?
-Расширение PostgreSQL, собирающее статистику запросов: calls, total_time, mean_time, rows, shared_blocks_hit/read. Позволяет найти самые медленные и самые частые запросы. Обязательно для production.
-
-Что такое RLS (Row Level Security)?
-?
-Механизм PostgreSQL для фильтрации строк по политикам на уровне БД. Каждый пользователь видит только свои данные без фильтрации в приложении. Защита от ошибок в коде приложения.
-
-Что такое SQL Injection и как защититься?
-?
-Атака через вставку SQL-кода в пользовательский ввод: ' OR 1=1; DROP TABLE users;--. Защита: prepared statements (параметризованные запросы), ORM, input validation. НИКОГДА не конкатенировать пользовательский ввод с SQL.
-
-Что такое Encryption at Rest и in Transit?
-?
-At Rest: шифрование данных на диске (TDE в PostgreSQL, LUKS, encrypted EBS). In Transit: шифрование соединения с БД через SSL/TLS. Оба необходимы для compliance (GDPR, PCI DSS) и защиты от физического доступа.
-
-Что такое принцип Least Privilege для БД?
-?
-Каждому пользователю/сервису — минимально необходимые права. Приложение: SELECT/INSERT/UPDATE, не SUPERUSER. Миграции: отдельный пользователь с DDL-правами. Мониторинг: read-only роль. Уменьшает ущерб при компрометации.
-
-Что показывает pg_stat_activity?
-?
-Текущие активные соединения и запросы: PID, state (active/idle/waiting), query, wait_event, query_start. Используется для диагностики: заблокированные запросы, длинные транзакции, idle in transaction connections.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[cloud-databases-complete]] | Managed monitoring и security в облаке |
-| Углубиться | [[database-design-optimization]] | Оптимизация найденных медленных запросов |
-| Смежная тема | [[security-fundamentals]] | Общие принципы безопасности приложений |
-| Смежная тема | [[observability]] | Prometheus, Grafana, distributed tracing |
-| Обзор | [[databases-overview]] | Вернуться к карте раздела |
-
----
-
-*Обновлено: 2026-01-09 — добавлены педагогические секции (5 аналогий: охранная система/defense in depth, VIP-клуб/RLS, банковский сейф/encryption, больница/least privilege, видеорегистратор/audit; 6 типичных ошибок включая SQL injection; 5 ментальных моделей безопасности) | PostgreSQL 16*
+Saltzer and Schroeder's [*The Protection of Information in Computer Systems*](https://web.mit.edu/Saltzer/www/publications/protection/) provides the roots of least privilege and related protection principles. Gregg's *Systems Performance* supplies a disciplined resource-analysis framework. Continue with [Security Fundamentals](../security/security-fundamentals.md), [Security Overview](../security/security-overview.md), and [Observability](../devops/observability.md) for the wider methods, [Database Design Optimization](database-design-optimization.md) for query and pool design, and [Databases Backup Recovery](databases-backup-recovery.md) for recovery evidence. [Cloud Databases Complete](cloud-databases-complete.md) and [Databases Overview](databases-overview.md) connect these responsibilities to managed services and the broader learning route.

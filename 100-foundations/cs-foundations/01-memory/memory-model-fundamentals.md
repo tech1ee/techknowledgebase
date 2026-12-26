@@ -1,9 +1,11 @@
 ---
-title: "Модель памяти: Stack и Heap"
+title: "Program memory: storage, lifetime and allocation"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 23
+area: cs-foundations
+confidence: high
+reading_time: 25
 difficulty: 5
 status: published
 tags:
@@ -15,742 +17,163 @@ related:
   - "[[reference-counting-arc]]"
   - "[[kmp-memory-management]]"
 prerequisites:
-  - "[[cpu-architecture-basics]]"
+  - "[[code-explained-from-zero]]"
+  - "[[os-processes-threads]]"
 ---
 
-# Модель памяти: Stack и Heap
+# Program memory: storage, lifetime and allocation
 
-> **TL;DR:** Программа использует два типа памяти. Stack — быстрый, автоматический, но маленький; работает как стопка тарелок (последняя положенная — первая снятая). Heap — большой, гибкий, но медленный и требует уборки. Stack для временных данных внутри функции. Heap для данных, которые живут дольше одного вызова.
+A function returns an object, another function borrows an array, and a worker updates a variable declared by its caller. All can be valid. Returning a pointer to an already-dead local object is different: the pointer does not extend that object's lifetime. The useful first question is therefore how long the object remains valid and who may access it, before asking which implementation region holds it.
 
----
+Start with variables and calls in [[code-explained-from-zero]], then use [[os-processes-threads]] for execution and shared address spaces. This chapter connects language objects to allocation and runtime implementation. [[os-memory-management]] explains the separate OS questions of address translation, backing, residency and protection; [[os-synchronization]] explains ordering between concurrent accesses.
 
-## Теоретические основы: формальный базис модели памяти
+## Distinguish scope, lifetime, storage and access
 
-### Stack: формальная модель
+**Scope** determines where a name can be used in source. **Lifetime** determines when an object exists for valid access. **Storage duration** describes how its storage is retained. **Ownership or borrowing rules** determine who must preserve that lifetime and which accesses are allowed. These concepts interact, but they are not synonyms.
 
-> **Определение:** Stack — LIFO (Last In, First Out) структура данных, формально определённая операциями: push(x), pop() → x, peek() → x. В контексте памяти: call stack хранит **activation records** (stack frames), каждая содержит: параметры функции, локальные переменные, адрес возврата, сохранённые регистры.
+C provides a concrete vocabulary: automatic, static, thread and allocated storage durations. A block-local automatic object's lifetime is tied to the applicable block execution; a static object can persist across calls; a thread-local object has a distinct instance for each thread; allocated storage is retained until it is released under the allocation API. The [public C11 committee draft, §6.2.4 and §7.22.3](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf), defines these contracts. It is a committee draft reference, not a claim that a final ISO edition was retrieved.
 
-**ALGOL 60** (Backus, Naur et al., 1960) — первый язык с **блочной структурой** (block scoping) и рекурсией, потребовавший stack для управления вызовами. До этого (Fortran) вся память выделялась статически.
+A pointer or reference designates something; creating another pointer does not necessarily create another object or another owner. In C, freeing an allocation ends its lifetime even if several pointer variables still contain related values. Assigning `NULL` to one variable does not repair every alias. In a managed runtime, a strong reference can instead contribute to reachability or retention, according to that runtime's rules. The source-level contract matters more than the shared word “reference.”
 
-### Heap: формальная модель
-
-> **Определение:** Heap (в контексте memory management) — область памяти для **динамической аллокации** блоков произвольного размера с произвольным временем жизни. Формально: allocate(n) → ptr, free(ptr).
-
-**Проблема фрагментации:** После серии alloc/free возникают "дырки" — свободные блоки, разбросанные по heap. Задача аллокатора — найти подходящий блок. Это задача **bin packing** (NP-hard в общем случае).
-
-Стратегии аллокации:
-| Стратегия | Описание | Фрагментация |
-|-----------|----------|--------------|
-| **First Fit** | Первый подходящий блок | Умеренная |
-| **Best Fit** | Наименьший подходящий блок | Много мелких дырок |
-| **Buddy System** (Knowlton, 1965) | Блоки размером 2ᵏ, разбиение/слияние | Внутренняя (до 50%) |
-
-### Escape Analysis: формальная основа оптимизации
-
-> **Определение:** Escape analysis — статический анализ компилятора, определяющий, может ли объект быть доступен за пределами scope создания. Если нет ("не убегает"), объект можно аллоцировать на stack вместо heap.
-
-Три уровня "побега":
-1. **NoEscape** — объект используется только в текущей функции → stack allocation
-2. **ArgEscape** — объект передаётся в аргумент, но не сохраняется → возможна stack allocation
-3. **GlobalEscape** — объект доступен глобально → heap allocation обязательна
-
-JVM HotSpot реализует escape analysis с Java 6 (2006), что позволяет **scalar replacement** — полное устранение объекта, замена его полей на локальные переменные.
-
-### Связи
-
-- [[garbage-collection-explained]] — автоматическое управление heap
-- [[reference-counting-arc]] — альтернатива GC для heap
-- [[cpu-architecture-basics]] — аппаратная поддержка stack (SP регистр)
-
----
-
-## Зачем это знать
-
-Когда ты пишешь `val user = User("John")` в Kotlin, что происходит? Где хранится `user`? Где хранится сам объект `User`? Почему иногда программа падает с `StackOverflowError`, а иногда с `OutOfMemoryError`?
-
-Без понимания модели памяти ты будешь:
-- Не понимать, почему рекурсия "взрывается"
-- Удивляться утечкам памяти
-- Не понимать разницу между JVM и Kotlin/Native
-
-Это фундамент. После этого материала Garbage Collection и ARC станут понятны.
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Stack** | Область памяти для локальных переменных и вызовов функций | Стопка тарелок: кладёшь сверху, берёшь сверху |
-| **Heap** | Область памяти для объектов с динамическим временем жизни | Склад: ставишь куда хочешь, сам следишь за порядком |
-| **Stack frame** | Блок памяти для одного вызова функции | Один лист в блокноте для одной задачи |
-| **Stack pointer** | Указатель на текущую "верхушку" стека | Закладка "читать здесь" |
-| **Allocation** | Выделение памяти | Бронирование места |
-| **Deallocation** | Освобождение памяти | Освобождение места |
-| **Fragmentation** | Дробление свободной памяти на мелкие куски | Дырки в сыре |
-| **Allocator** | Подсистема, управляющая выделением и освобождением блоков heap-памяти | Администратор склада, решающий куда поставить груз |
-| **Escape analysis** | Анализ компилятора, определяющий покидает ли объект scope функции | Решение менеджера: документ на стол или в архив |
-
----
-
-## ПОЧЕМУ память разделена на Stack и Heap
-
-### Проблема: разные данные живут по-разному
-
-Представь программу как офис. Есть два типа документов:
-
-**Тип 1: Черновики.** Написал, использовал, выбросил. Нужны только пока работаешь над задачей. Таких — большинство.
-
-**Тип 2: Договоры.** Подписал, положил в архив. Нужны долго, к ним обращаются разные отделы.
-
-Хранить их одинаково — неэффективно. Черновики можно на стол, быстро взял и выбросил. Договоры — в шкаф, с каталогом.
-
-Так же и с памятью:
-- **Локальные переменные** — черновики. Нужны только внутри функции.
-- **Объекты** — договоры. Могут передаваться между функциями, жить долго.
-
-### Историческая справка
-
-**1950-е, Fortran:** Вся память выделялась при компиляции. Размер массива? Укажи заранее. Рекурсия? Невозможна. Просто, но негибко.
-
-**1958, ALGOL 60:** Появился stack. Функции могут вызывать друг друга, каждая получает свой "блок" памяти. Рекурсия стала возможной. Революция.
-
-**1960-е, Lisp:** Появился heap. Данные могут жить дольше функции. Появился Garbage Collection — автоматическая уборка.
-
-**1970-е, C:** Stack + Heap, но без GC. Программист сам управляет heap через `malloc`/`free`.
-
-Сегодня эта модель — стандарт. JVM, .NET, Go, Rust, Kotlin/Native — все используют stack и heap.
-
-> **Ключевая идея:** Разделение на stack и heap — не произвольное техническое решение. Это следствие фундаментального наблюдения: данные в программе имеют два радикально разных паттерна времени жизни, и оптимизировать оба одновременно одним механизмом невозможно.
-
----
-
-## ЧТО такое Stack
-
-### Принцип работы: LIFO
-
-Stack работает по принципу LIFO — Last In, First Out. Последний вошёл — первый вышел.
-
-```
-Аналогия: стопка тарелок
-
-     ┌─────────┐
-     │ Тарелка │  ← Последняя положенная
-     ├─────────┤
-     │ Тарелка │
-     ├─────────┤
-     │ Тарелка │  ← Первая положенная
-     └─────────┘
-
-Можешь взять только верхнюю.
-Чтобы достать нижнюю — сними все сверху.
+```mermaid
+flowchart LR
+    S["Select and preserve the lifetime contract"] --> A["Caller-owned automatic object alive"]
+    A --> B["Helper or worker borrows access"]
+    B --> C["Borrowed work completes; worker joined if needed"]
+    C --> D["Caller may end object lifetime"]
+    D --> E["Later access through old pointer is invalid"]
+    S --> F["Allocator creates separately retained object"]
+    F --> G["Creating function returns"]
+    G --> H["Owner still uses live allocation"]
+    H --> I["Release ends allocated lifetime"]
 ```
 
-Почему именно так? Потому что функции работают вложенно: `main()` вызывает `processUser()`, та вызывает `validateEmail()`. Когда `validateEmail()` завершается, её данные больше не нужны — снимаем "тарелку". Потом `processUser()` завершается — снимаем следующую.
+Lifetime alone is insufficient for concurrent access: two threads can still race on a live object. Conversely, automatic storage is not inherently inaccessible to another thread. A caller can pass a pointer to a worker, preserve the object's lifetime, and coordinate access correctly. The native example does exactly that and joins the worker before the caller's objects expire. Each thread's call stack belongs to its execution context, but those stacks inhabit the shared process address space.
 
-### Stack Frame
+## What a call stack represents
 
-Каждый вызов функции создаёт **stack frame** — блок памяти с:
-- Параметрами функции
-- Локальными переменными
-- Адресом возврата (куда вернуться после завершения)
+Nested ordinary calls need to retain enough state to resume their callers. A conventional activation record can hold saved state, local storage and information needed for return; an implementation can keep some arguments and values in registers instead. Inlining and tail-call transformations can remove or reshape physical frames. A source-level call is therefore not a promise of one fixed-size machine frame.
 
-```
-STACK при вызове validateEmail() из processUser() из main()
+The last-in, first-out arrangement fits ordinary nested returns: the newest active call completes before its caller resumes. Reclaiming a contiguous frame can be inexpensive because the implementation knows which region is no longer needed. This does not mean stack data has no metadata, every function needs only one instruction to allocate it, or stack access is intrinsically faster than access to the same cached memory elsewhere.
 
-    Высокие адреса
-    ┌─────────────────────┐
-    │   main()            │ ← Первый вызов
-    │   - args            │
-    │   - user            │
-    ├─────────────────────┤
-    │   processUser()     │ ← Второй вызов
-    │   - userId          │
-    │   - result          │
-    │   - return address  │
-    ├─────────────────────┤
-    │   validateEmail()   │ ← Текущий (верхушка)
-    │   - email           │
-    │   - isValid         │
-    │   - return address  │
-    └─────────────────────┘ ← Stack Pointer
-    Низкие адреса
+The JVM makes the distinction especially explicit. Its specification describes per-thread JVM stacks and frames, permits fixed or dynamically expanding stacks, and allows implementation freedom such as heap-allocated frames and noncontiguous stack memory. It also defines other runtime areas besides stacks and the heap. See [JVMS §2.5–2.6](https://docs.oracle.com/javase/specs/jvms/se27/html/jvms-2.html). The abstract JVM operand stack is not simply the native machine's stack pointer.
 
-    Stack растёт ВНИЗ (от высоких адресов к низким)
-```
+Deep recursion, large automatic objects and implementation frame requirements can exhaust a stack budget. The available size and recursion depth depend on runtime settings, platform ABI, optimization and thread configuration. Replacing recursion with iteration can move state into an explicit data structure rather than eliminate its cost. Tail-call optimization only changes the relevant cases when the language and compiler support the transformation.
 
-### ПОЧЕМУ Stack быстрый: глубокое объяснение
+Suspending a coroutine also complicates the simple “one call, one temporary frame” picture. State needed after suspension must survive the suspension under the runtime's representation. That may involve continuation objects or other retained state; it cannot be inferred solely from the lexical nesting of the source. Continue with [[async-models-overview]] after the lifetime concepts are clear.
 
-На поверхности ответ прост: "потому что одна инструкция". Но почему одной инструкции достаточно? Чтобы это понять, нужно увидеть разницу на уровне принципов, а не только деталей реализации.
+## Values and references describe behavior before placement
 
-**Принцип 1: Предсказуемость порядка.**
-
-Stack работает строго по LIFO. Это значит, что следующий свободный адрес всегда известен заранее — он равен текущему значению stack pointer. Не нужен поиск, не нужен каталог свободных мест, не нужна проверка "а не занято ли тут". Выделить память на stack — это буквально вычесть число из регистра процессора. Одна арифметическая операция, один такт.
-
-Представь это как блокнот, в котором ты пишешь сверху вниз. Следующая свободная строка — всегда та, на которой стоит карандаш. Не нужно листать, не нужно искать.
-
-**Принцип 2: Пространственная локальность (spatial locality).**
-
-Когда процессор обращается к адресу в памяти, он загружает в кэш не один байт, а целую строку (cache line, обычно 64 байта). Если следующее обращение попадёт в ту же строку — данные уже в кэше. Это называется cache hit, и он в 50-100 раз быстрее, чем обращение к основной памяти (RAM).
-
-Stack идеально использует эту особенность. Все данные текущей функции лежат рядом — параметры, локальные переменные, адрес возврата. Когда процессор загрузил одну переменную, соседние уже в кэше. Функция работает с данными, которые физически расположены в последовательных ячейках памяти.
-
-**Принцип 3: Отсутствие фрагментации.**
-
-Фрагментация — это когда свободная память разбита на мелкие несмежные куски. Stack никогда не фрагментируется, потому что освобождение происходит в строго обратном порядке. Это как если бы ты всегда вырывал из блокнота только последний написанный лист. Дырок внутри не бывает.
-
-**Принцип 4: Нет синхронизации.**
-
-Каждый поток (thread) имеет собственный stack. Два потока никогда не борются за один участок stack-памяти. Это означает, что не нужны блокировки, мьютексы и другие механизмы синхронизации, которые сами по себе стоят десятки и сотни тактов процессора.
-
-> **Ключевая идея:** Stack быстрый не потому что "так сделали". Он быстрый потому что его ограничения (строгий LIFO, фиксированный размер, одна владелец-поток) делают все операции тривиальными. Ограничения — это не недостаток, а источник производительности.
-
-В терминах Брайанта и О'Халларона (CS:APP), stack использует "temporal locality" (недавно использованные данные нужны снова) и "spatial locality" (соседние данные нужны вместе) — два столпа, на которых построена вся иерархия памяти в современных компьютерах.
-
-### Ограничения Stack
-
-- **Фиксированный размер.** Обычно 1MB на поток. Превысил — `StackOverflowError`.
-- **Только LIFO.** Нельзя освободить данные "из середины".
-- **Локальный для потока.** Каждый поток имеет свой stack. Нельзя передать данные напрямую.
-
----
-
-Мы разобрали, как работает Stack — быстрый, но ограниченный. Но что делать, когда данные не вписываются в LIFO-модель? Когда объект создаётся в одной функции, но нужен в другой? Здесь на сцену выходит Heap.
-
-## ЧТО такое Heap
-
-### Принцип работы: свободное размещение
-
-Heap — это "склад". Ты просишь место, система находит свободный участок и даёт тебе адрес.
-
-```
-Аналогия: пляж
-
-┌─────────────────────────────────────────┐
-│  ПЛЯЖ (Heap)                            │
-│                                         │
-│  [Занято]    [Свободно]    [Занято]     │
-│     ↑                         ↑         │
-│   Чьё-то        Можно      Чьё-то      │
-│   полотенце    занять      полотенце    │
-│                                         │
-│  [Свободно]  [Занято]  [Свободно]       │
-│                                         │
-└─────────────────────────────────────────┘
-
-- Ставишь вещи где хочешь (где есть место)
-- Забираешь когда хочешь
-- Если не уберёшь — будет захламлено
-```
-
-### Как работают аллокаторы: кто решает куда поставить объект
-
-Когда ты пишешь `new User()` или `malloc(100)`, за кулисами работает **аллокатор** (allocator) — подсистема, которая находит подходящий свободный блок в heap. Это не так просто, как кажется.
-
-Аллокатор поддерживает **список свободных блоков** (free list) — цепочку записей о том, где в heap есть незанятые участки и какого они размера. Когда приходит запрос на N байт, аллокатор должен выбрать, какой именно свободный блок отдать. Здесь существует несколько стратегий, каждая со своими компромиссами.
-
-**Стратегия First-Fit: "первый подходящий".**
-
-Аллокатор идёт по списку свободных блоков с начала и берёт первый, который достаточно велик. Быстро? Да — часто не нужно просматривать весь список. Но со временем в начале списка накапливаются мелкие "огрызки" от предыдущих разделений. Каждый запрос начинает с перебора этих маленьких блоков, прежде чем найдёт подходящий.
-
-Представь это как парковку, где ты всегда начинаешь искать место от входа. Ближайшие к входу места заняты мелкими машинами, и тебе приходится ехать дальше, даже если на дальних рядах полно свободного пространства.
-
-**Стратегия Best-Fit: "наиболее подходящий".**
-
-Аллокатор просматривает весь список и выбирает блок, размер которого наиболее близок к запрошенному. Кажется идеальным — минимум потерь. Но есть две проблемы. Во-первых, нужно просмотреть все свободные блоки, что дорого. Во-вторых, от каждого разделения остаются крошечные "хвосты", которые слишком малы для чего-либо полезного. Это парадокс: стремление к экономии создаёт ещё больше мусора.
-
-**Стратегия Buddy System: "приятельская система".**
-
-Эта элегантная стратегия, описанная Кнутом в "The Art of Computer Programming", делит память на блоки, размеры которых — степени двойки: 16, 32, 64, 128, 256 байт и так далее. Когда нужен блок, скажем, 50 байт, аллокатор выделяет блок 64 байта (ближайшая степень двойки). Если свободного блока 64 байт нет — он разделяет блок 128 байт на два "приятеля" по 64.
-
-```
-Buddy System: разделение блока 256 байт для запроса 50 байт
-
-Шаг 0: [_______________256_______________]
-
-Шаг 1: [______128______][______128______]
-         разделили на двух "приятелей"
-
-Шаг 2: [__64__][__64__][______128______]
-         разделили левого приятеля
-
-Шаг 3: [ЗАНЯТ][__64__][______128______]
-         выделили 64 байта (ближайшая степень ≥ 50)
-
-При освобождении:
-Шаг 4: [__64__][__64__][______128______]
-         приятели свободны — сливаем!
-
-Шаг 5: [______128______][______128______]
-         сливаем дальше!
-
-Шаг 6: [_______________256_______________]
-         полностью восстановлено
-```
-
-Главное преимущество Buddy System — простота слияния (coalescing). Когда блок освобождается, аллокатор проверяет его "приятеля" (buddy) — парный блок того же размера. Если приятель тоже свободен, они сливаются в блок вдвое больше. Процесс повторяется рекурсивно. Это резко снижает фрагментацию.
-
-Недостаток — **внутренняя фрагментация**: запросил 50 байт, получил 64. 14 байт потеряно внутри блока. Но этот компромисс часто оправдан, потому что внешняя фрагментация (невозможность выделить большой непрерывный блок) — гораздо серьёзнее.
-
-> **Для любознательных:** Ядро Linux использует Buddy System для управления физическими страницами памяти. Приложения получают heap через аллокаторы пользовательского пространства (glibc malloc, jemalloc, tcmalloc), которые запрашивают страницы у ядра и нарезают их на мелкие блоки. Это двухуровневая система.
-
-### Проблема: фрагментация
-
-Со временем heap становится "дырявым":
-
-```
-После многих allocation/deallocation:
-
-┌───┬─────┬───┬───────┬───┬─────┬───┐
-│ X │     │ X │       │ X │     │ X │
-└───┴─────┴───┴───────┴───┴─────┴───┘
-    ↑         ↑           ↑
-  50 байт  100 байт    75 байт свободно
-
-Всего свободно: 225 байт
-Но запросить 200 байт НЕЛЬЗЯ — нет непрерывного куска!
-
-Это — внешняя фрагментация.
-```
-
-Есть ещё **внутренняя фрагментация**: система выделяет чуть больше, чем просили (для выравнивания или служебных данных). Buddy System — классический пример: запросил 33 байта, получил 64.
-
-Фрагментация — одна из фундаментальных проблем управления памятью. Таненбаум в "Modern Operating Systems" сравнивает это с проблемой пакования чемодана: вещи разного размера трудно уложить без зазоров, и чем чаще ты перекладываешь вещи, тем больше пустых промежутков образуется.
-
-### ПОЧЕМУ Heap медленнее: системный взгляд
-
-Теперь, когда мы понимаем как работает stack и как работают аллокаторы heap, можно глубоко разобрать, почему heap медленнее. Дело не только в "поиске свободного места" — причины системные.
-
-**Причина 1: Вычислительная сложность аллокации.**
-
-Stack allocation — одна арифметическая инструкция (сдвиг указателя). Heap allocation — это вызов аллокатора, который должен: пройти по списку свободных блоков, выбрать подходящий, возможно разделить его, обновить метаданные. Даже в лучшем случае это десятки инструкций. В худшем — сотни.
-
-**Причина 2: Непредсказуемость расположения.**
-
-Объекты на heap разбросаны по памяти. Когда программа обращается к объекту A, потом к объекту B, они могут находиться в разных cache lines, на разных страницах памяти. Процессор загружает cache line (64 байта), но если объект B далеко — это cache miss. Обращение к основной памяти (RAM) вместо кэша L1 — это разница между 1 наносекундой и 100 наносекундами. Сто раз медленнее.
-
-На stack все данные функции рядом. На heap — разброс, и кэш процессора работает неэффективно.
-
-**Причина 3: Синхронизация между потоками.**
-
-Heap общий для всех потоков. Когда два потока одновременно пытаются выделить память, аллокатор должен гарантировать, что они не получат один и тот же блок. Для этого нужны блокировки (locks), а каждая блокировка — это десятки тактов процессора на захват и освобождение, плюс возможное ожидание, если блокировка уже захвачена другим потоком.
-
-Современные аллокаторы (jemalloc, tcmalloc) используют thread-local arenas — каждый поток имеет собственную область heap для мелких аллокаций. Это снижает конкуренцию, но не устраняет её полностью.
-
-**Причина 4: Метаданные и bookkeeping.**
-
-Каждый выделенный блок heap хранит метаданные: размер, флаги, указатели на соседние свободные блоки. Эти метаданные тоже занимают память и требуют обновления. На stack метаданных нет — размер frame известен компилятору заранее.
-
-> **Контекст Брайанта и О'Халларона:** В CS:APP (Computer Systems: A Programmer's Perspective) авторы показывают, что даже лучшие аллокаторы общего назначения тратят 30-60% времени на bookkeeping при интенсивных аллокациях. Это не баг — это фундаментальная цена гибкости.
-
-### Преимущества Heap
-
-- **Гибкий размер.** Ограничен только доступной памятью.
-- **Любой порядок освобождения.** Можно удалить объект из "середины".
-- **Общий для потоков.** Объекты доступны из любого потока.
-- **Долгоживущие данные.** Переживают завершение функции.
-
----
-
-Мы разобрали, как устроены Stack и Heap по отдельности. Но в реальной программе они работают вместе — ссылки на stack указывают на объекты в heap. Как именно это устроено?
-
-## КАК Stack и Heap работают вместе
-
-### Типичный сценарий в JVM/Kotlin
-
-Рассмотрим простую функцию на Kotlin. Обрати внимание: переменная `user` на stack — это не сам объект, а лишь адрес (ссылка) на объект в heap. Это критическое различие.
-
-```kotlin
-fun createUser(name: String): User {
-    val age = 25           // примитив → stack
-    val user = User(name, age)  // объект → heap, ссылка → stack
-    return user            // возвращаем ссылку
-}
-```
-
-Этот код демонстрирует типичную картину: примитивные значения вроде `age` живут на stack, а объекты — в heap. Переменная `user` на stack занимает 8 байт (размер указателя на 64-битной системе) и хранит адрес реального объекта в heap.
-
-```
-STACK                           HEAP
-┌─────────────────┐            ┌─────────────────┐
-│ createUser()    │            │                 │
-│   name: ref ────┼────────────┼──→ "John"       │
-│   age: 25       │            │                 │
-│   user: ref ────┼────────────┼──→ User {       │
-│                 │            │      name: ref  │
-│                 │            │      age: 25    │
-└─────────────────┘            │    }            │
-                               └─────────────────┘
-```
-
-**Что где хранится:**
-
-| Данные | Где | Почему |
-|--------|-----|--------|
-| `age = 25` (примитив) | Stack | Маленький, короткоживущий |
-| `user` (ссылка) | Stack | Это просто адрес, 8 байт |
-| `User(...)` (объект) | Heap | Может жить после завершения функции |
-| `"John"` (строка) | Heap | Объект, переживает функцию |
-
-### Что происходит при возврате из функции
-
-1. Stack frame `createUser()` удаляется
-2. Переменная `user` (ссылка) исчезает
-3. Но объект `User` в heap остаётся!
-4. Если возвращённую ссылку кто-то сохранит — объект живёт
-5. Если никто не сохранит — объект станет "мусором" (для GC)
-
----
-
-## Escape Analysis: как компилятор решает куда поместить объект
-
-### Что такое escape analysis
-
-Мы сказали, что объекты идут в heap, а примитивы — на stack. Но это упрощение. Современные компиляторы и JIT-компиляторы (в частности HotSpot JVM) умеют анализировать, **действительно ли объект нуждается в heap**. Этот анализ называется escape analysis — анализ "убегания".
-
-Суть проста: если объект создаётся внутри функции и никогда не покидает её — зачем ему heap? Можно разместить его на stack, и он автоматически исчезнет при возврате из функции. Быстрее, без нагрузки на сборщик мусора.
-
-### Как компилятор рассуждает: пошаговый разбор
-
-Представь, что компилятор — это менеджер офиса, который решает: положить документ на стол (stack) или отправить в архив (heap). Он задаёт серию вопросов.
-
-**Вопрос 1: Возвращается ли объект из функции?**
-
-Если функция возвращает ссылку на объект — объект "убегает" (escapes). Вызывающий код получит ссылку, и объект должен жить после завершения функции. Значит, только heap.
-
-**Вопрос 2: Присваивается ли объект полю другого объекта?**
-
-Если объект сохраняется в поле другого heap-объекта, он "убегает" через этого хозяина. Другой код может получить доступ к нему позже. Heap.
-
-**Вопрос 3: Передаётся ли объект в другой поток?**
-
-Если ссылка на объект передаётся другому потоку, объект живёт в общей памяти и не может быть на stack (stack — per-thread). Heap.
-
-**Вопрос 4: Передаётся ли объект в метод, который компилятор не может проанализировать?**
-
-Если объект передаётся в виртуальный метод или внешнюю библиотеку — компилятор не знает, что с ним произойдёт. На всякий случай — heap.
-
-```
-Escape Analysis: дерево решений
-
-  Объект создан внутри функции
-  │
-  ├── Возвращается из функции? ──── ДА → HEAP
-  │
-  ├── Сохраняется в поле объекта? ─ ДА → HEAP
-  │
-  ├── Передаётся другому потоку? ── ДА → HEAP
-  │
-  ├── Передаётся в непрозрачный
-  │   метод (virtual, native)? ──── ДА → HEAP
-  │
-  └── Ничего из вышеперечисленного?
-      │
-      └── STACK (или scalar replacement)
-          Объект разбирается на поля,
-          каждое поле — отдельная переменная на stack
-```
-
-### Scalar Replacement: объект превращается в набор переменных
-
-Самая агрессивная оптимизация escape analysis — **scalar replacement**. Если объект не убегает и компилятор знает все его поля, он может вообще не создавать объект. Вместо этого каждое поле становится отдельной локальной переменной на stack.
-
-Представим следующий код. Мы создаём объект `Point`, но используем его только локально для вычисления расстояния.
-
-```kotlin
-fun distance(x1: Int, y1: Int, x2: Int, y2: Int): Double {
-    val p = Point(x2 - x1, y2 - y1)  // Объект Point
-    return sqrt((p.x * p.x + p.y * p.y).toDouble())
-}
-```
-
-JIT-компилятор видит: `Point` не убегает. После scalar replacement код превращается примерно в это (внутри JVM, не Kotlin):
-
-```kotlin
-fun distance(x1: Int, y1: Int, x2: Int, y2: Int): Double {
-    val p_x = x2 - x1   // Бывшее поле p.x — теперь просто переменная
-    val p_y = y2 - y1   // Бывшее поле p.y — теперь просто переменная
-    return sqrt((p_x * p_x + p_y * p_y).toDouble())
-}
-```
-
-Результат: никакой аллокации вообще. Ни на stack, ни на heap. Поля объекта стали обычными переменными, возможно даже живущими в регистрах процессора. Это самый быстрый путь.
-
-### Ограничения escape analysis
-
-Escape analysis — мощная оптимизация, но она работает не всегда:
-
-- **Полиморфизм.** Если метод виртуальный, JIT не знает, какая реализация будет вызвана. Анализ невозможен.
-- **Размер объекта.** Слишком большие объекты не размещаются на stack (ограничение реализации).
-- **Сложные потоки управления.** Try-catch блоки, сложные ветвления усложняют анализ.
-- **JIT warmup.** Escape analysis — оптимизация JIT-компилятора. В первые вызовы (до warmup) объект всё равно пойдёт в heap.
-
-> **Важно:** Escape analysis — это оптимизация, а не гарантия. Программист не должен полагаться на неё. Пиши код корректно, а JIT оптимизирует где сможет. Ты не контролируешь, применится ли escape analysis к конкретному объекту.
-
----
-
-## Различия в разных платформах
-
-### JVM (Android, Backend)
-
-```
-┌─────────────────────────────────────────┐
-│                JVM                       │
-├──────────────┬──────────────────────────┤
-│    Stack     │         Heap             │
-│  (per thread)│       (shared)           │
-├──────────────┼──────────────────────────┤
-│ - Примитивы  │ - Все объекты            │
-│ - Ссылки     │ - Массивы                │
-│ - Параметры  │ - Строки                 │
-│              │                          │
-│ Размер: -Xss │ Размер: -Xms, -Xmx       │
-│ Default: 1MB │ Default: varies          │
-├──────────────┴──────────────────────────┤
-│ Управление heap: Garbage Collector      │
-│ (G1, ZGC, Shenandoah)                   │
-└─────────────────────────────────────────┘
-```
-
-### Kotlin/Native (iOS)
-
-```
-┌─────────────────────────────────────────┐
-│           Kotlin/Native                  │
-├──────────────┬──────────────────────────┤
-│    Stack     │         Heap             │
-│  (per thread)│       (shared)           │
-├──────────────┼──────────────────────────┤
-│ - Примитивы  │ - Все объекты            │
-│ - Struct-ы   │ - Classes                │
-│ - Параметры  │                          │
-├──────────────┴──────────────────────────┤
-│ Управление heap:                        │
-│ - Tracing GC (с Kotlin 1.7.20)          │
-│ - Ранее: ARC + freeze model             │
-└─────────────────────────────────────────┘
-```
-
-### C/C++ (Native)
-
-```
-┌─────────────────────────────────────────┐
-│              Native C/C++                │
-├──────────────┬──────────────────────────┤
-│    Stack     │         Heap             │
-├──────────────┼──────────────────────────┤
-│ - Локальные  │ - malloc() / new         │
-│   переменные │ - Ручное управление      │
-│ - Автоматич. │ - free() / delete        │
-│   очистка    │                          │
-├──────────────┴──────────────────────────┤
-│ Управление heap: ПРОГРАММИСТ            │
-│ Забыл free() = утечка памяти            │
-│ Двойной free() = undefined behavior     │
-└─────────────────────────────────────────┘
-```
-
----
-
-## Распространённые заблуждения
-
-### 1. Stack Overflow
-
-**Причина:** Слишком глубокая рекурсия или большие локальные массивы.
-
-Каждый рекурсивный вызов — это новый stack frame. Если рекурсия уходит на тысячи уровней в глубину, stack frame'ы накапливаются, и stack заканчивается. Это не баг языка — это фундаментальное ограничение фиксированного размера stack.
-
-```kotlin
-// Каждый рекурсивный вызов добавляет ~50-100 байт stack frame
-// При stack 1MB это ≈ 10 000 - 20 000 вызовов
-fun factorial(n: Long): Long {
-    if (n <= 1) return 1
-    return n * factorial(n - 1)  // Новый frame на каждый вызов
-}
-factorial(100000) // → StackOverflowError
-```
-
-Этот код демонстрирует, что даже простая рекурсия без локальных переменных может исчерпать stack. Решение — итерация вместо рекурсии, или `tailrec` в Kotlin, который компилятор превращает в цикл.
-
-### 2. Возврат указателя на локальную переменную (C/C++)
+Consider this valid C fragment from the [complete native lab](examples/object_lifetime_lab.c):
 
 ```c
-// Когда функция завершается, stack frame уничтожается
-// Переменная x жила в этом frame — её адрес теперь невалиден
-int* dangerous() {
-    int x = 42;
-    return &x;  // x исчезнет после возврата!
+struct point { int x, y; };
+static struct point make_point(void) {
+    struct point value = {3, 4};
+    return value;
 }
-
-int* p = dangerous();
-*p = 10;  // Undefined behavior! Память уже не наша.
-```
-
-В Kotlin/Java этой проблемы нет — объекты на heap, ссылки безопасны.
-
-### 3. Утечки памяти (Memory Leaks)
-
-**Heap без GC (C/C++):**
-```c
-void leak() {
-    int* p = malloc(1000);
-    // Забыли free(p)! Память занята, но недоступна
+static void move_copy(struct point value) {
+    value.x = 99;
+    (void)value;
+}
+static void move_borrow(struct point *value) {
+    value->x = 9;
 }
 ```
 
-**Heap с GC (Java/Kotlin):** Утечки тоже возможны, если держишь ссылки на ненужные объекты.
+Returning `struct point` by value produces a valid result; it does not return a pointer requiring the original local object to stay alive. Passing that struct by value gives the called function its own parameter value. Passing a pointer to a live caller object instead allows the helper to mutate that caller object, subject to the access contract. An optimizer can implement these semantics without materializing every source variable at an address.
 
-```kotlin
-// Статический список — никогда не очищается GC,
-// потому что ссылка от companion object → список → элементы
-object Cache {
-    private val items = mutableListOf<Data>()
-    fun add(data: Data) { items.add(data) }
-}
+Swift similarly distinguishes value semantics for structures and enumerations from class-reference semantics. Value semantics does not require an immediate deep physical copy of every backing byte: copy-on-write implementations can preserve the visible behavior while sharing backing storage until a mutation requires separation. A value can also contain a reference to another object. The [Swift structures/classes guide](https://raw.githubusercontent.com/swiftlang/swift-book/main/TSPL.docc/LanguageGuide/ClassesAndStructures.md) explains the language distinction; it is not a universal stack-placement rule.
+
+In Kotlin, `val` prevents reassignment of the property or variable through that declaration; it does not make the referenced object's entire graph immutable. Two variables can designate the same mutable object, and updating through one can be observed through the other. Consult [Kotlin properties](https://kotlinlang.org/docs/properties.html), then trace the object rather than assuming a read-only binding makes all reachable state read-only.
+
+A primitive value can be a local, an object field or an array element. Boxing and compiler transformations can alter its representation. A managed reference is also not guaranteed to be an eight-byte exposed machine pointer: runtime encoding and layout choices matter. The native fixture reports eight-byte pointers and an eight-byte `point` on its tested platform; those are observations about that C environment, not Kotlin, Swift or every JVM configuration.
+
+## Dynamic allocation separates lifetime from one call
+
+An allocator grants a block of storage under a particular size, alignment and release contract. A function can return ownership of such a block, allowing its caller to use it after the allocating function returns. The native lab's `make_values` allocates three integers, initializes them and returns the pointer. The caller checks allocation success, reads the live values, demonstrates a second alias, and releases the allocation exactly once.
+
+A local pointer variable's lifetime and the allocated object's lifetime are separate. When the local pointer goes out of scope without releasing or transferring its allocation, the allocation can remain retained but become unreachable to the application. When the allocation is released too early, the pointer's source name may still be in scope but its target no longer exists. These are different failure modes.
+
+Not every allocator searches one global linked list or takes one global lock for every request. Thread-local allocation paths, size classes, arenas, bump allocation and larger backing mappings provide different tradeoffs. Releasing an object to an allocator also need not immediately reduce process RSS or return pages to the OS. [[os-memory-management]] explains why reserved, committed or resident populations cannot be reduced to a live-object byte count.
+
+The allocator's policy affects reuse and locality, while the application's data structure affects access patterns. A dynamically allocated contiguous array can have excellent spatial locality; a local array of pointers can lead to scattered objects. Compare allocation cost and subsequent access cost separately. Claims about universal cache-line sizes, nanosecond ratios or bookkeeping percentages need a specified machine and measured workload.
+
+## Fragmentation is a concrete allocation constraint
+
+**Internal slack** is space reserved within a granted block beyond the requested payload, for example because of alignment or a size class. **External fragmentation** means available free ranges cannot satisfy a required contiguous request despite enough aggregate free space. Neither concept implies that every practical allocation request requires solving a general NP-hard packing problem; an online allocator follows a chosen policy under its constraints.
+
+The [finite arena model](examples/allocation_model.py) keeps address-ordered free ranges, rounds requested sizes to its declared alignment, splits the selected range and coalesces adjacent free ranges on release. It supports first fit and best fit, with a lower-address tie rule. It does not represent a production allocator, OS page tables, compaction or thread synchronization.
+
+Run this Python excerpt from the chapter's `examples` directory so the retained model is on the import path.
+
+```python
+from allocation_model import Arena
+
+arena = Arena(capacity=32)
+blocks = [arena.allocate(8) for _ in range(4)]
+arena.release(blocks[0])
+arena.release(blocks[2])
+assert arena.statistics()["total_free"] == 16
+assert arena.statistics()["largest_free"] == 8
+assert arena.allocate(12) is None
+arena.release(blocks[1])
+assert arena.statistics()["largest_free"] == 24
+assert arena.allocate(20).start == 0
 ```
 
-Этот код показывает, что GC защищает от use-after-free, но не от логических утечек. Объекты формально "достижимы" через статическую ссылку, поэтому GC считает их живыми, хотя программа их больше не использует.
+After releasing blocks zero and two, the free ranges are `[0,8)` and `[16,24)`, separated by live allocations. Releasing block one joins adjacent free ranges into `[0,24)`. This explains both the refusal and the later success without treating “free memory” as a single scalar.
 
-### 4. Миф: "Примитивы всегда на stack"
+With an eight-byte alignment, a nine-byte request reserves sixteen bytes and has seven bytes of internal slack. A power-of-two buddy scheme uses a different rounding and merge rule: a 33-byte request rounded to a 64-byte block has 31 unused payload bytes. A statement about “less than half wasted” depends on using reserved size as the denominator and on the scheme's assumptions; 31/33 is a very different fraction. Buddy pairs must also meet the scheme's adjacency and size rules before merging.
 
-Это упрощение. На самом деле:
+Best fit is not universally best for the next requests. The tests start from free holes of sizes 24 and 16, separated by live allocations. A request for 12 selects the 24-byte hole with first fit and the 16-byte hole with best fit. If requests for 16 and then 12 follow, the first-fit trace succeeds where the best-fit trace is fragmented. Change the future sequence and the preference can change. OSTEP's checked [free-space management chapter](https://pages.cs.wisc.edu/~remzi/OSTEP/vm-freespace.pdf) develops splitting, coalescing and these policies.
 
-| Ситуация | Где хранится |
-|----------|--------------|
-| Локальная переменная `val x = 5` | Stack |
-| Поле класса `class User(val age: Int)` | Heap (внутри объекта) |
-| Элемент массива `intArrayOf(1,2,3)` | Heap (массив — объект) |
-| Boxing `val x: Int? = 5` | Heap (обёртка Integer) |
+## Escape analysis can remove a representation, not change semantics
 
-### 5. Миф: "Heap всегда медленнее"
+Escape analysis asks how an object can become reachable outside a region or computation, enabling optimizations when the compiler can establish sufficient facts. One possible optimization is scalar replacement: operations on an object become operations on its component values, so no corresponding heap allocation remains in generated code. That is different from promising to move every nonescaping object onto a physical stack.
 
-Современные аллокаторы очень оптимизированы:
-- **Thread-local allocation buffers (TLAB)** в JVM — почти как stack
-- **Bump-pointer allocation** — простое увеличение указателя
-- **Escape analysis** — JIT может перенести объект на stack
+The JDK 27 HotSpot performance documentation explicitly distinguishes allocation elimination from stack allocation in its described server-compiler escape analysis. Its categories are analysis results with implementation-specific uses, not a language law mapping every object to a mandatory region. See [HotSpot performance enhancements](https://docs.oracle.com/en/java/javase/27/vm/java-hotspot-virtual-machine-performance-enhancements.html).
 
-TLAB — это маленький кусочек heap, зарезервированный за конкретным потоком. Аллокация внутри TLAB — это просто сдвиг указателя, без блокировок. По скорости это приближается к stack allocation. Только когда TLAB заканчивается, нужна синхронизация для получения нового.
+A compiler can retain an allocation when it cannot establish an optimization's preconditions; a caller must still observe the required program behavior. Inlining, compilation mode and runtime profiling can change the generated representation. Benchmarking a source fragment that produces no observable result can instead measure an optimized-away computation. First inspect the operation being measured and its artifact; do not use an object-looking source expression as proof that an allocation happened.
 
----
+This also explains why a universal “heap allocation is slow, stack allocation is fast” table is misleading. Some fast allocation paths mostly advance a pointer; some frame growth touches new pages or triggers limits. Reclamation, synchronization, metadata, locality and peak live memory remain costs, but they belong to a particular runtime path. The language contract is the stable foundation; a measurement establishes a narrower implementation fact.
 
-Мы разобрали, ГДЕ живут данные и КАК память организована. Но кто убирает объекты из heap, когда они больше не нужны? Если stack чистит себя сам (при выходе из функции), то за heap должен кто-то следить. Этот вопрос ведёт нас к двум фундаментальным подходам: Garbage Collection и Reference Counting.
+## Detect lifetime failures without inventing defined outcomes
 
-## Связь с другими темами
+The [sanitizer fixture](examples/lifetime_counterexamples.c) deliberately attempts heap use-after-free, stack use-after-return and double release in separate instrumented child processes. These are invalid C programs. A returned integer, apparently successful exit or repeated-looking address would not make them valid, and a different compiler can behave differently because undefined behavior has no portable output contract.
 
-### [[garbage-collection-explained]] — Автоматическая уборка heap
+AddressSanitizer detects the attempted invalid accesses in the final checked build. The initial optimized double-free fragment was eliminated before it produced the expected report; the runner correctly refused that result. The final diagnostic fixture uses volatile indirect release calls to retain the attempted operations. This is a controlled way to observe the sanitizer, not a way to make the underlying invalid access defined or guarantee that every bug is detected.
 
-Garbage Collection — ответ на вопрос "кто убирает heap". GC-алгоритмы (mark-and-sweep, copying, generational) используют те самые свойства heap, которые мы разобрали: непредсказуемый порядок освобождения, граф ссылок между объектами, фрагментацию. Понимание heap из этого материала — обязательная основа для понимания GC. Без знания того, как устроен free list и фрагментация, невозможно понять, зачем GC делает compaction.
+The [Clang AddressSanitizer guide](https://clang.llvm.org/docs/AddressSanitizer.html) describes instrumentation, stack-use-after-return support and limitations. Instrumentation and exercised paths matter. A quiet run proves neither general memory safety nor the absence of logically retained objects. The negative examples disable core dumps only in their own children and do not run against a service or foreign allocation.
 
-### [[reference-counting-arc]] — Подсчёт ссылок как альтернатива GC
+Managed references reduce many manual lifetime hazards, but retained graphs can still cause logical leaks, and foreign pointers or unsafe interfaces retain their own contracts. A tracing collector may correctly preserve an object reachable from an unnecessary global cache. A foreign buffer can expire even while the managed wrapper remains reachable. GC, ARC, ownership and explicit resource cleanup answer overlapping but different questions; follow [[garbage-collection-explained]], [[reference-counting-arc]] and [[memory-safety-ownership]].
 
-Reference Counting — другой ответ на тот же вопрос. Вместо периодического обхода графа объектов, каждый объект сам знает, сколько ссылок на него указывает. Когда счётчик обнуляется — объект удаляется немедленно. ARC (Automatic Reference Counting) в Swift автоматизирует этот процесс. Это особенно важно для KMP: на JVM работает GC, а на iOS Kotlin/Native взаимодействует с ARC-миром Swift.
+## Separate the language view from runtime and OS accounting
 
-### [[kmp-memory-management]] — Практика управления памятью в KMP
+```mermaid
+flowchart LR
+    A["Language: values, objects, references and lifetime"] --> B["Runtime/compiler: frames, registers, allocation and reclamation"]
+    B --> C["OS: virtual mappings, backing, permissions and residency"]
+    C --> D["Machine: caches, physical memory and devices"]
+    E["Synchronization and access rules"] --> A
+    E --> B
+```
 
-В Kotlin Multiplatform один и тот же Kotlin-код работает на разных платформах с разными моделями памяти. Этот материал объясняет, как различия между JVM GC и Kotlin/Native GC влияют на архитектуру shared-кода. Понимание stack/heap — предпосылка для осмысленного выбора между shared и platform-specific решениями.
+Current Kotlin/Native stores objects in a shared heap and uses tracing GC; it does not switch Kotlin objects to Swift ARC merely because the target is iOS. Swift/Objective-C interop adds a bridge between different reclamation systems. The already-checked [Native memory documentation](https://kotlinlang.org/docs/native-memory-manager.html) and [ARC integration guide](https://kotlinlang.org/docs/native-arc-integration.html) establish that distinction. Sharing a heap still requires correct synchronization for shared mutation.
 
----
+A JVM heap budget, Native live-object count, allocator-retained capacity and process/cgroup memory charge measure different populations. Thread stacks, native buffers, generated code, metadata and mappings can remain outside the heap figure a developer is watching. When memory grows, identify the population, then explain which lifetime or allocation policy retains it. Do not assume a GC invocation must shrink RSS or that free bytes in one arena satisfy a request in another.
 
-## Ключевые выводы
+## Run the examples and identify what they establish
 
-1. **Stack** — быстрый, автоматический, LIFO. Для локальных переменных и вызовов функций.
+The models use the Python standard library; the native C runner targets the tested macOS/Xcode command-line environment. From this chapter's directory:
 
-2. **Heap** — гибкий, общий, требует управления. Для объектов с динамическим временем жизни.
+```bash
+python3 -m unittest discover -s examples -p 'test_allocation_model.py' -v
+python3 examples/check_object_lifetime.py
+```
 
-3. **Stack быстрый** потому что его ограничения (LIFO, per-thread, фиксированный размер) делают все операции тривиальными и дружественными к кэшу.
+Seventeen model tests cover capacity conservation, alignment, both fragmentation kinds, policy-sensitive traces, coalescing, stale/foreign releases and deterministic mixed operations. A 200-operation trace per policy is one property-style test, not hundreds of separately counted cases. The model's generation-tagged allocation objects describe cooperative bookkeeping, not native pointer validity or security capabilities.
 
-4. **Heap медленный** из-за поиска свободных блоков, фрагментации, необходимости синхронизации и плохой пространственной локальности.
+The optimized C11/pthread program passes fourteen assertions for value copying, borrowing, allocated lifetime, static state and thread-local instances. A worker accesses a caller's automatic object under a valid lifetime and join protocol. Three separate instrumented children exit with the expected AddressSanitizer markers. These are separate evidence classes, not 31 new unit tests or a benchmark. The [execution record](../../../900-system/_audits/language-memory-checks-2026-10-30.json) retains final outputs and the initial diagnostic-preparation correction.
 
-5. **Аллокаторы** (first-fit, best-fit, buddy system) — это компромиссы между скоростью аллокации, фрагментацией и использованием памяти.
-
-6. **Escape analysis** позволяет JIT-компилятору размещать объекты на stack вместо heap, когда объект не "убегает" из функции.
-
-7. **StackOverflowError** = переполнение stack (рекурсия, большие локальные данные).
-
-8. **OutOfMemoryError** = нехватка heap (много объектов, утечки).
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- **Knuth, D. (1997). "The Art of Computer Programming, Vol. 1." Section 2.5.** — Исчерпывающее описание алгоритмов динамической аллокации: First Fit, Best Fit, Buddy System. Математически строгий анализ фрагментации
-- **Knowlton, K.C. (1965). "A Fast Storage Allocator." CACM.** — Buddy System: аллокация блоками размером 2ᵏ с O(log n) split/merge
-- **Backus, J. et al. (1960). "Report on the Algorithmic Language ALGOL 60."** — Первый язык с блочной структурой и рекурсией, потребовавший call stack
-
-### Практические руководства
-
-- **Bryant, R. & O'Hallaron, D. (2015). Computer Systems: A Programmer's Perspective.** — Главы 9-10: иерархия памяти, виртуальная память, динамическая аллокация
-- **Tanenbaum, A. (2014). Modern Operating Systems.** — Глава 3: управление памятью на уровне ОС
-- [CS225 Illinois: Stack and Heap Memory](https://courses.grainger.illinois.edu/cs225/fa2022/resources/stack-heap/) — академический курс
-- [Kotlin Docs: Native Memory Manager](https://kotlinlang.org/docs/native-memory-manager.html) — официальная документация
-
----
-
-## Проверь себя
-
-> [!question]- Почему stack быстрее heap, и в каких сценариях это преимущество не играет роли?
-> Stack быстрее, потому что аллокация — просто сдвиг указателя (одна инструкция CPU), а данные лежат последовательно (cache-friendly). Heap требует поиска свободного блока и работы аллокатора. Преимущество не играет роли, когда: (1) размер данных неизвестен при компиляции, (2) данные должны жить дольше функции, (3) данные должны быть доступны из нескольких потоков.
-
-> [!question]- Ты написал рекурсивную функцию, которая крашится на глубине 10000 вызовов. Какой механизм вызвал crash и как это связано со stack?
-> Crash вызван Stack Overflow. Каждый рекурсивный вызов создаёт новый stack frame (локальные переменные, return address, saved registers). Stack имеет фиксированный размер (обычно 1-8 MB). При 10000 вызовах стек переполняется, и ОС генерирует SIGSEGV/StackOverflowError. Решения: tail recursion (если язык поддерживает), итеративный алгоритм, или увеличение размера стека.
-
-> [!question]- Чем отличается модель памяти Kotlin на JVM, Native и JavaScript?
-> JVM: объекты на managed heap, GC с поколениями, object header 12-16 байт. Native: собственный heap с tracing GC (ранее был freeze model), нет JVM overhead. JavaScript: V8 heap с generational GC, все объекты — JS objects. Практическое следствие: один и тот же Kotlin-код может потреблять разное количество памяти на разных платформах из-за разницы в object layout и GC-стратегиях.
-
-> [!question]- Почему Escape Analysis важен для производительности, и как он связан с решением stack vs heap?
-> Escape Analysis — анализ компилятора, определяющий, "убегает" ли объект из scope функции. Если объект не убегает (используется только внутри функции), компилятор может аллоцировать его на stack вместо heap. Это устраняет: аллокацию на heap, нагрузку на GC, indirection при доступе. JVM HotSpot и Kotlin/Native используют escape analysis для оптимизации.
-
----
-
-## Ключевые карточки
-
-Что такое Stack и чем он отличается от Heap?
-?
-Stack — область памяти с LIFO-порядком для локальных переменных и вызовов функций. Аллокация мгновенная (сдвиг указателя). Heap — область для динамически аллоцируемых объектов, живущих произвольное время. Аллокация дороже (поиск свободного блока).
-
----
-
-Что такое Stack Frame?
-?
-Область стека, выделяемая для одного вызова функции. Содержит: return address, saved registers, локальные переменные, аргументы (если не в регистрах). Создаётся при вызове, уничтожается при возврате.
-
----
-
-Что такое Escape Analysis?
-?
-Анализ компилятора, определяющий, используется ли объект только внутри функции (не "убегает"). Если не убегает — можно аллоцировать на stack вместо heap, что быстрее и не нагружает GC.
-
----
-
-Почему объекты на JVM имеют overhead 12-16 байт?
-?
-Каждый JVM-объект содержит Object Header: Mark Word (8 байт, хранит hashcode, GC info, lock state) + Class Pointer (4 байта с compressed oops). Итого 12 байт минимум + padding до кратности 8.
-
----
-
-Что такое Memory-Mapped Files?
-?
-Файл проецируется в виртуальное адресное пространство процесса. Чтение/запись файла выглядит как работа с памятью. ОС автоматически загружает страницы с диска по требованию (demand paging). Эффективно для больших файлов.
-
----
-
-Как аллокаторы находят свободный блок на heap?
-?
-Основные стратегии: First Fit (первый подходящий), Best Fit (наименьший подходящий), Worst Fit (наибольший). Free list хранит свободные блоки. Buddy System делит память на степени двойки. Slab Allocator использует пулы фиксированного размера.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[garbage-collection-explained]] | Узнать, как автоматически освобождается heap-память |
-| Углубиться | [[memory-safety-ownership]] | Изучить ownership модели и гарантии безопасности |
-| Смежная тема | [[cpu-architecture-basics]] | Понять cache hierarchy и почему locality важна |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Remzi and Andrea Arpaci-Dusseau's checked OSTEP [memory API chapter](https://pages.cs.wisc.edu/~remzi/OSTEP/vm-api.pdf) connects allocation and release failures to the interface. These two OSTEP chapters are the book-reading scope here. Continue to [[garbage-collection-explained]] for reachability and collectors, [[reference-counting-arc]] for retained relationships, and [[memory-safety-ownership]] for access and release rules. Revisit [[compilation-pipeline]] when a claim depends on generated code, and [[kmp-memory-management]] when tracing a Kotlin object across an Apple interop boundary.

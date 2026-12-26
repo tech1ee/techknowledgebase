@@ -1,0 +1,46 @@
+package topopatterns
+import graphintro.Graph
+import graphintro.Edge
+import java.math.BigInteger
+private fun graph(n: Int,edges: List<Pair<Int,Int>>)=Graph(n,edges.map { Edge(it.first,it.second) },true)
+fun main() {
+    val names=mutableListOf<String>()
+    fun verify(name: String,okay: Boolean) { check(okay) { name };names.add(name) }
+    fun rejects(action: ()->Unit)=try { action();false }catch(_: IllegalArgumentException) { true }
+    val example=graph(5,listOf(0 to 1,0 to 2,1 to 2,1 to 3,1 to 4,2 to 3))
+    verify("FIFO order retains original trace",kahn(example).order==listOf(0,1,2,4,3))
+    verify("heap gives lexical extension",kahn(example,true).order==listOf(0,1,2,3,4))
+    verify("multiple available choices",kahn(example).unique==false)
+    verify("unique chain",kahn(graph(3,listOf(0 to 1,1 to 2))).unique==true)
+    verify("empty graph has one order",kahn(graph(0,emptyList()))==Topology(emptyList(),emptyList(),emptyList(),true))
+    val blocked=kahn(graph(5,listOf(0 to 1,1 to 0,1 to 2,3 to 4)))
+    verify("cycle blocks descendants",blocked.order==null && blocked.blocked==listOf(0,1,2))
+    verify("partial prefix is diagnostic",blocked.prefix==listOf(3,4) && blocked.unique==null)
+    verify("parallel count balance",kahn(graph(2,listOf(0 to 1,0 to 1))).order==listOf(0,1))
+    verify("self loop rejects",kahn(graph(1,listOf(0 to 0))).order==null)
+    verify("directed graph required",rejects { kahn(Graph(2,listOf(Edge(0,1)))) })
+    verify("course prerequisite orientation",findOrder(3,listOf(1 to 0,2 to 1))==listOf(0,1,2))
+    verify("course empty success",canFinish(0,emptyList()) && findOrder(0,emptyList())==emptyList<Int>())
+    verify("course DFS reverse finish",findOrderDFS(3,listOf(1 to 0,2 to 1))==listOf(0,1,2))
+    verify("course DFS cycle",findOrderDFS(2,listOf(1 to 0,0 to 1))==null)
+    verify("course endpoint validation",rejects { findOrder(2,listOf(2 to 0)) })
+    verify("DFS deep reviewed frames",findOrderDFS(5000,(0..4998).map { it+1 to it })==(0..4999).toList())
+    val shortcut=graph(4,listOf(0 to 1,1 to 2,2 to 3,0 to 3))
+    verify("generation is longest dependency rank",generations(shortcut)==listOf(listOf(0),listOf(1),listOf(2),listOf(3)) && shortcut.bfs(0).distance[3]==1)
+    verify("generation empty and cyclic",generations(graph(0,emptyList()))==emptyList<List<Int>>() && generations(graph(1,listOf(0 to 0)))==null)
+    val signed=Graph(3,listOf(Edge(0,1,BigInteger.valueOf(-5)),Edge(0,1,BigInteger.valueOf(-2))),true)
+    verify("signed longest parallel route",longestRoute(signed,0,1)?.cost==BigInteger.valueOf(-2) && longestRoute(signed,0,1)?.edgeIds==listOf(1))
+    verify("longest unreachable and empty route",longestRoute(signed,0,2)==null && longestRoute(signed,0,0)?.vertices==listOf(0))
+    verify("longest rejects cycles",rejects { longestRoute(graph(2,listOf(0 to 1,1 to 0)),0,1) })
+    val diamond=graph(4,listOf(0 to 1,0 to 2,1 to 3,2 to 3))
+    val durations=listOf(3L,2L,5L,4L).map { BigInteger.valueOf(it) };val schedule=criticalPath(diamond,durations)
+    verify("earliest starts and finishes",schedule.starts.map { it.toInt() }==listOf(0,3,3,8) && schedule.finishes.map { it.toInt() }==listOf(3,5,8,12))
+    verify("critical source to sink witness",schedule.path==listOf(0,2,3) && schedule.makespan==BigInteger.valueOf(12))
+    val zero=criticalPath(graph(2,listOf(0 to 1)),listOf(BigInteger.ZERO,BigInteger.ZERO))
+    verify("zero durations retain full chain",zero.path==listOf(0,1) && zero.makespan==BigInteger.ZERO)
+    verify("empty schedule",criticalPath(graph(0,emptyList()),emptyList())==Critical(emptyList(),emptyList(),BigInteger.ZERO,emptyList()))
+    val huge=BigInteger.TEN.pow(100)
+    verify("exact large schedule arithmetic",criticalPath(graph(2,listOf(0 to 1)),listOf(huge,huge)).makespan==huge+huge)
+    verify("duration domain",rejects { criticalPath(graph(1,emptyList()),listOf(BigInteger.valueOf(-1))) } && rejects { criticalPath(graph(1,emptyList()),emptyList()) })
+    println("{\"named_Kotlin_conditions\":${names.size},\"names\":[${names.joinToString(",") { "\"$it\"" }}]}")
+}

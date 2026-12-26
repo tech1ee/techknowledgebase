@@ -1,1287 +1,249 @@
 ---
-title: "Transactions & ACID: уровни изоляции, блокировки, deadlocks"
+title: "Transactions and ACID: Isolation, Conflicts, and Recovery"
 created: 2025-12-22
-modified: 2026-02-13
+modified: 2026-10-27
+sources_checked: 2026-10-27
+lang: en
 type: deep-dive
 status: published
-confidence: high
+difficulty: 6
 tags:
   - topic/databases
-  - transactions
-  - acid
-  - isolation
-  - locks
   - type/deep-dive
   - level/intermediate
-related:
-  - "[[databases-overview]]"
-  - "[[databases-sql-fundamentals]]"
-  - "[[architecture-distributed-systems]]"
 prerequisites:
-  - "[[databases-sql-fundamentals]]"
-reading_time: 28
-difficulty: 6
+  - "databases-sql-fundamentals.md"
+related:
+  - "databases-fundamentals-complete.md"
+  - "../architecture/architecture-distributed-systems.md"
+  - "../architecture/distributed-transactions-2pc-saga.md"
+  - "../../400-ai-ml/05-production/ai-service-boundaries.md"
+sources:
+  - https://www.postgresql.org/docs/current/transaction-iso.html
+  - https://www.postgresql.org/docs/current/explicit-locking.html
+  - https://www.postgresql.org/docs/current/wal-async-commit.html
+  - https://www.sqlite.org/isolation.html
 ---
 
-# Transactions & ACID: уровни изоляции, блокировки, deadlocks
+# Transactions and ACID: Isolation, Conflicts, and Recovery
 
-> Транзакция — группа операций, которые выполняются как единое целое: либо все успешно, либо ни одна. ACID гарантирует целостность данных даже при сбоях и конкурентном доступе.
+Two customers try to reserve the last item in stock. Each request reads a quantity of one, decides that a reservation is possible, and writes zero. Every individual statement is valid, yet the application may promise the same item twice. The problem is not SQL syntax; it is the relationship between observations and concurrent changes.
 
----
+Transactions provide a framework for reasoning about those changes, but “use a transaction” is not a complete design. You need to know which invariant the transaction preserves, which concurrent observations are allowed, and what happens when it conflicts or the client loses the commit response. This chapter works through those questions with reproducible PostgreSQL schedules.
 
-## TL;DR
+Read [Databases Sql Fundamentals](databases-sql-fundamentals.md) first. The examples here rely on understanding predicates, affected rows, and the difference between an application-computed value and an expression evaluated by the database.
 
-- **ACID** — Atomicity, Consistency, Isolation, Durability
-- **Уровни изоляции** — Read Uncommitted → Read Committed → Repeatable Read → Serializable
-- **Аномалии** — Dirty Read, Non-Repeatable Read, Phantom Read, Lost Update
-- **Блокировки** — Shared (чтение), Exclusive (запись), Row-level, Table-level
-- **Deadlock** — взаимная блокировка, решается таймаутом или detection
-- **Оптимистичные блокировки** — version/timestamp вместо locks
+## Give ACID a precise scope
 
----
+**Atomicity** concerns the transaction's logical database changes: they commit together or are rolled back according to the database's transaction semantics. It does not mean that no physical log record was written, that every generated identifier is reused after rollback, or that an email sent during the transaction is undone. PostgreSQL sequence increments, for example, are not rolled back with the transaction.
 
-## Теоретические основы: формальный базис транзакций
+**Consistency** means preserving the intended invariants when correct transactions execute. The database can enforce declared constraints, but it does not infer every business rule. A transaction that intentionally inserts the wrong price can commit atomically and durably. ACID does not make incorrect application logic correct.
 
-### ACID: происхождение термина
+**Isolation** determines how concurrent transactions interact and what they observe. Serializable isolation is a strong target, but many transactions run at weaker levels. A database can provide transactions while allowing anomalies that matter to a particular application.
 
-> **Определение (Härder & Reuter, 1983):** Термин ACID введён Тео Хердером и Андреасом Ройтером в статье "Principles of Transaction-Oriented Database Recovery". Это не просто мнемоника — каждое свойство формально определено:
+**Durability** describes the survival of committed changes under the configured failure model. Logs, storage flushing, replication, and recovery settings contribute to that guarantee. PostgreSQL's [asynchronous commit documentation](https://www.postgresql.org/docs/current/wal-async-commit.html) explicitly describes a configuration that can acknowledge a transaction before its log is durably flushed, risking recent data loss after a crash.
 
-| Свойство | Формальное определение | Обеспечивается |
-|----------|----------------------|----------------|
-| **Atomicity** | Транзакция T = {op₁, ..., opₙ} — либо все opᵢ применены, либо ни одна. Нет частичного состояния | WAL (Write-Ahead Log), undo-log |
-| **Consistency** | Если DB удовлетворяет инвариантам I до T, то DB удовлетворяет I после T. Формально: I(DB) ∧ T → I(DB') | Constraints, triggers, application logic |
-| **Isolation** | Параллельное выполнение T₁‖T₂ эквивалентно некоторому последовательному порядку T₁;T₂ или T₂;T₁ | Locks, MVCC, SSI |
-| **Durability** | После COMMIT состояние сохранено даже при crash. Формально: committed(T) → persisted(effects(T)) | WAL + fsync, replication |
+These properties apply to a defined boundary. A local SQL transaction does not automatically include a separate payment API, queue, or vector service. [Ai Service Boundaries](../../400-ai-ml/05-production/ai-service-boundaries.md) follows the failure window between a database commit and an external effect.
 
-### Serializability: золотой стандарт изоляции
+## Observe a transaction without assuming serial execution
 
-> **Определение (Eswaran et al., 1976):** Расписание (schedule) S набора транзакций {T₁, ..., Tₙ} **сериализуемо** (serializable), если его результат эквивалентен результату некоторого последовательного (serial) расписания тех же транзакций.
+A **serial** execution runs transactions one after another. A **serializable** concurrent execution has an effect equivalent to some valid serial ordering of the committed transactions. Serializable does not mean that the engine literally runs only one transaction at a time.
 
-**Conflict Serializability** (Papadimitriou, 1979): Две операции **конфликтуют**, если обращаются к одному объекту и хотя бы одна — запись. Расписание conflict-serializable ⟺ его **граф конфликтов** (precedence graph) ацикличен.
+An isolation anomaly is a difference that cannot be understood under the expected observation rules. A dirty read observes another transaction's uncommitted change. A nonrepeatable read sees a previously read row change. A phantom concerns a changed set of rows satisfying a predicate. A serialization anomaly is broader: the committed result does not correspond to any permitted serial ordering.
 
-```
-Граф конфликтов для T₁ и T₂:
+Level names should be interpreted through the actual DBMS. The [PostgreSQL isolation documentation](https://www.postgresql.org/docs/current/transaction-iso.html) gives these relevant behaviors:
 
-  T₁: R(A) W(A)          R(B) W(B)
-  T₂:           R(A) W(A)           R(B)
+| PostgreSQL level | Ordinary read view | Important consequence |
+|---|---|---|
+| Read uncommitted | Implemented as read committed | It does not permit dirty reads in PostgreSQL |
+| Read committed | A new snapshot for each statement | Two reads in one transaction can see another transaction's intervening commit |
+| Repeatable read | A stable snapshot from the first non-transaction-control statement | Stable reads, but serialization anomalies such as write skew remain possible |
+| Serializable | Snapshot behavior plus dependency checks | Transactions may abort to prevent a nonserializable committed outcome |
 
-  Конфликты: T₁→T₂ (W(A)→R(A)), T₂→T₁ (W(A)→R(B)?  нет)
-  Граф: T₁ → T₂ (ациклический) → Сериализуемо как T₁;T₂
-```
+All levels also let a transaction observe its own prior changes. PostgreSQL repeatable read prevents phantom reads even though the SQL standard's minimum requirements for that name permit them. Do not transfer this table unchanged to another engine.
 
-### Двухфазная блокировка (2PL)
+## Run deterministic two-connection experiments
 
-> **Теорема (Eswaran et al., 1976):** Если каждая транзакция соблюдает протокол двухфазной блокировки — фаза роста (acquiring locks) и фаза сжатия (releasing locks) — то любое допустимое расписание сериализуемо.
+The [PostgreSQL isolation lab](examples/postgres_isolation_lab.py) creates its own randomly named schema, opens two connections, and controls the order of statements. It removes that schema when finished. Run it against a disposable learning database using an explicit connection string:
 
-Это **необходимое и достаточное** условие для гарантии serializability через блокировки.
-
-### Уровни изоляции: формальные аномалии
-
-Berenson et al. (1995), "A Critique of ANSI SQL Isolation Levels" — ключевая работа, показавшая, что стандарт SQL-92 определяет изоляцию через **аномалии**, а не через serializability:
-
-| Аномалия | Формально | Допускается на уровне |
-|----------|-----------|----------------------|
-| **Dirty Read** | T₂ читает данные, записанные незакоммиченной T₁ | Read Uncommitted |
-| **Non-Repeatable Read** | T₁ читает X дважды, между чтениями T₂ изменяет X | Read Committed |
-| **Phantom Read** | T₁ читает набор строк дважды, между чтениями T₂ вставляет строку | Repeatable Read |
-| **Write Skew** | T₁ и T₂ читают пересекающиеся данные и пишут в непересекающиеся — оба проходят проверку, но вместе нарушают инвариант | Snapshot Isolation |
-
-**Snapshot Isolation** (SI) — не входит в стандарт SQL, но де-факто используется в PostgreSQL (Repeatable Read = SI). SI предотвращает phantom reads, но допускает write skew.
-
-### Связи
-
-- [[databases-fundamentals-complete]] — реляционная модель и RA
-- [[sql-databases-complete]] — MVCC реализация
-- [[architecture-distributed-systems]] — распределённые транзакции (2PC, Saga)
-- [[synchronization-primitives]] — аналогия: блокировки в БД = mutex в concurrency
-
----
-
-## Часть 1: Интуиция без кода
-
-> Транзакции — это как контракт с базой данных: "Или делаешь всё как я сказал, или ничего не делаешь".
-
-### Аналогия 1: Банковский перевод — суть ACID
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ПЕРЕВОД ДЕНЕГ: ВСЁ ИЛИ НИЧЕГО                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Вы переводите 1000₽ другу                                     │
-│                                                                  │
-│   ┌──────────────────────────────────────────────────────────┐  │
-│   │  ШАГ 1: Списать 1000₽ с вашего счёта                     │  │
-│   │  ШАГ 2: Зачислить 1000₽ на счёт друга                    │  │
-│   └──────────────────────────────────────────────────────────┘  │
-│                                                                  │
-│   БЕЗ ТРАНЗАКЦИИ:                                               │
-│   ┌──────────┐          ┌──────────┐                            │
-│   │ Вы       │          │ Друг     │                            │
-│   │ 10,000₽  │          │ 5,000₽   │                            │
-│   └────┬─────┘          └──────────┘                            │
-│        │ -1000₽                                                  │
-│        ▼                                                         │
-│   ┌──────────┐          ┌──────────┐                            │
-│   │ Вы       │  💥СБОЙ! │ Друг     │                            │
-│   │ 9,000₽   │          │ 5,000₽   │  ← Деньги пропали!        │
-│   └──────────┘          └──────────┘                            │
-│                                                                  │
-│   С ТРАНЗАКЦИЕЙ (ACID):                                         │
-│   ┌──────────┐          ┌──────────┐                            │
-│   │ Вы       │          │ Друг     │                            │
-│   │ 10,000₽  │          │ 5,000₽   │                            │
-│   └────┬─────┘          └──────────┘                            │
-│        │ BEGIN TRANSACTION                                       │
-│        │ -1000₽ (но ещё не commit)                              │
-│        │ 💥СБОЙ!                                                 │
-│        │ ROLLBACK — автоматически                               │
-│        ▼                                                         │
-│   ┌──────────┐          ┌──────────┐                            │
-│   │ Вы       │          │ Друг     │                            │
-│   │ 10,000₽  │          │ 5,000₽   │  ← Всё на месте!          │
-│   └──────────┘          └──────────┘                            │
-│                                                                  │
-│   ATOMICITY = "Всё или ничего"                                  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+```sh
+python3.12 -m venv .venv-postgres-lab
+.venv-postgres-lab/bin/python -m pip install 'psycopg[binary]==3.3.6'
+.venv-postgres-lab/bin/python \
+  300-systems/databases/examples/postgres_isolation_lab.py \
+  --dsn 'host=127.0.0.1 port=5432 dbname=learning'
 ```
 
-### Аналогия 2: Mutex и семафор — изоляция транзакций
+Use the connection details of your learning database; the command does not create that database or configure its credentials. The lab was tested on 2026-10-27 with PostgreSQL 17.11, Python 3.12.10, and psycopg 3.3.6 in an isolated local cluster. No production database was used.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│           ТРАНЗАКЦИИ КАК ПОТОКИ В ПРОГРАММИРОВАНИИ               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Знакомо?                                                       │
-│                                                                  │
-│   Thread 1:          Thread 2:                                   │
-│   count = 10         count = 10  (оба читают одно значение)     │
-│   count = count + 1  count = count + 2                          │
-│   // count = 11      // count = 12                              │
-│                                                                  │
-│   Ожидали: 10 + 1 + 2 = 13                                      │
-│   Получили: 12 (потеряли +1!)                                   │
-│                                                                  │
-│   В многопоточности: Mutex, Semaphore                           │
-│   В базах данных:    Locks, Isolation Levels                    │
-│                                                                  │
-│   ┌───────────────────────────────────────────────────────────┐ │
-│   │  Программирование     │    База данных                    │ │
-│   ├───────────────────────┼───────────────────────────────────┤ │
-│   │  Mutex                │    Exclusive Lock                 │ │
-│   │  ReadWriteLock        │    Shared/Exclusive Lock          │ │
-│   │  volatile             │    Read Committed                 │ │
-│   │  synchronized block   │    Serializable                   │ │
-│   │  Version check        │    Optimistic Locking             │ │
-│   └───────────────────────┴───────────────────────────────────┘ │
-│                                                                  │
-│   ISOLATION = "Защита от параллельного доступа"                 │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+Expected output:
+
+```text
+READ COMMITTED reads: 100 90
+REPEATABLE READ reads: 100 100
+stale read-modify-write: 90
+conditional reservation: (0,) None
+REPEATABLE READ write skew: active= 0 serialization_failure= False
+SERIALIZABLE write skew: active= 1 serialization_failure= True
 ```
 
-### Аналогия 3: Последний билет на концерт — конкурентный доступ
+These are controlled schedules, not a throughput benchmark. Their purpose is to make a particular interleaving reproducible without depending on timing luck or arbitrary sleeps.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              БРОНИРОВАНИЕ ПОСЛЕДНЕГО БИЛЕТА                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Ситуация: Остался 1 билет. Маша и Петя нажимают "Купить"      │
-│   одновременно.                                                  │
-│                                                                  │
-│   БЕЗ ИЗОЛЯЦИИ (READ UNCOMMITTED):                              │
-│   ┌─────────────────────┐  ┌─────────────────────┐              │
-│   │ Маша:               │  │ Петя:               │              │
-│   │ SELECT остаток → 1  │  │ SELECT остаток → 1  │              │
-│   │ "Есть билет!"       │  │ "Есть билет!"       │              │
-│   │ UPDATE остаток = 0  │  │ UPDATE остаток = 0  │              │
-│   │ "Куплено!"          │  │ "Куплено!"          │              │
-│   └─────────────────────┘  └─────────────────────┘              │
-│                                                                  │
-│   Результат: Оба "купили" один билет. Скандал на входе.        │
-│                                                                  │
-│   С ИЗОЛЯЦИЕЙ (SERIALIZABLE):                                   │
-│   ┌─────────────────────┐  ┌─────────────────────┐              │
-│   │ Маша:               │  │ Петя:               │              │
-│   │ SELECT ... FOR      │  │ (ждёт, пока Маша    │              │
-│   │ UPDATE → 1          │  │  освободит строку)  │              │
-│   │ UPDATE остаток = 0  │  │        ⏳            │              │
-│   │ COMMIT              │  │ SELECT ... → 0      │              │
-│   │ "Куплено!"          │  │ "Билетов нет"       │              │
-│   └─────────────────────┘  └─────────────────────┘              │
-│                                                                  │
-│   Результат: Маша купила, Петя получил честный отказ.           │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+## A snapshot changes what a repeated read sees
 
-### Аналогия 4: Светофоры — deadlock
+The first experiment starts with quantity 100. Connection A begins a transaction and reads it. Connection B changes the quantity to 90 and commits. A then reads again before ending its transaction.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  DEADLOCK = ПРОБКА НА ПЕРЕКРЁСТКЕ                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│              🚗A                                                  │
-│               │                                                  │
-│               │ хочет вправо                                     │
-│               ▼                                                  │
-│       ──────►┌───┐◄──────                                       │
-│       🚗D    │ X │    🚗B                                         │
-│       хочет  └───┘   хочет                                       │
-│       вниз     ▲     влево                                       │
-│               │                                                  │
-│               │                                                  │
-│              🚗C                                                  │
-│              хочет вверх                                         │
-│                                                                  │
-│   Каждая машина:                                                 │
-│   • Держит свою полосу (lock на row)                            │
-│   • Ждёт, пока освободится следующая                            │
-│                                                                  │
-│   A ждёт B → B ждёт C → C ждёт D → D ждёт A                     │
-│   DEADLOCK! Никто не может двигаться.                           │
-│                                                                  │
-│   Решение в жизни: Кто-то сдаёт назад (ROLLBACK)               │
-│   Решение в БД:    Система выбирает "жертву" и откатывает       │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+At read committed, A sees 100 and then 90 because each statement gets a new snapshot. At repeatable read, A sees 100 both times because its snapshot remains stable. B's change still exists; A simply continues to read the version visible to its transaction.
 
-### Аналогия 5: Google Docs — MVCC (версии вместо блокировок)
+A stable snapshot is useful for a report that must not combine incompatible moments in time. It is not necessarily a current view of the world. A long-running transaction can continue seeing an old policy or inventory state after a newer value commits, and retained old versions can also have operational costs.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│           MVCC КАК ИСТОРИЯ ВЕРСИЙ В GOOGLE DOCS                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Традиционная блокировка (Microsoft Word на сетевом диске):    │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ Файл открыт пользователем Иван. Только чтение.          │   │
-│   │ [OK]                                                     │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│   😤 Пока Иван не закроет — никто не может редактировать       │
-│                                                                  │
-│   MVCC (как Google Docs):                                       │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  Версия 1 (09:00): "Привет мир"        ← Иван начал      │   │
-│   │  Версия 2 (09:05): "Привет, мир!"      ← Иван редактирует│   │
-│   │  Версия 3 (09:10): "Привет, мир! Как"  ← Иван продолжает │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   Пока Иван редактирует (Версия 3), Мария открывает документ:   │
-│   • Мария видит Версию 2 (последнюю закоммиченную)             │
-│   • Иван продолжает работать с Версией 3                        │
-│   • Никто никого не блокирует!                                  │
-│                                                                  │
-│   В PostgreSQL:                                                  │
-│   • xmin = номер транзакции, создавшей строку                   │
-│   • xmax = номер транзакции, удалившей/обновившей строку        │
-│   • Каждая транзакция видит свой "snapshot"                     │
-│                                                                  │
-│   MVCC = "Readers don't block writers, writers don't block      │
-│           readers"                                               │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+Multi-version concurrency control, or MVCC, supports such snapshots by retaining versions and applying visibility rules. It does not mean “no locks.” Writes still conflict, schema changes can require locks, and old versions need eventual cleanup. MVCC is a family of implementation techniques, not an isolation level by itself.
 
----
+## Repair stale read-modify-write logic
 
-## Часть 2: Почему это сложно — типичные ошибки
+The second experiment reads 100 into two application variables. Each request intends to subtract 10. A writes 90; B then writes its independently computed 90. The final quantity is 90, although two decrements should have produced 80.
 
-### Ошибка 1: "У меня транзакция — race condition невозможен!"
+In the lab, the reads and writes are separate transactions, making the stale-value problem explicit. Merely wrapping arbitrary code in transactions at read committed does not make every read-modify-write pattern safe. Choose a concurrency strategy appropriate to the invariant.
 
-**СИМПТОМ:** "Два пользователя купили один товар" несмотря на BEGIN/COMMIT
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│       ТРАНЗАКЦИЯ ≠ АВТОМАТИЧЕСКАЯ ЗАЩИТА ОТ RACE CONDITION       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ❌ НЕПРАВИЛЬНО (Read Committed — default!):                    │
-│                                                                  │
-│   Transaction A:              Transaction B:                     │
-│   BEGIN;                      BEGIN;                             │
-│   SELECT stock FROM           SELECT stock FROM                  │
-│   products WHERE id=1;        products WHERE id=1;               │
-│   → stock = 1                 → stock = 1                        │
-│                                                                  │
-│   -- Оба видят stock=1!                                         │
-│                                                                  │
-│   UPDATE products             UPDATE products                    │
-│   SET stock = 0               SET stock = 0                      │
-│   WHERE id = 1;               WHERE id = 1;                      │
-│   COMMIT;                     COMMIT;                            │
-│                                                                  │
-│   Результат: Оба "успешно" продали товар!                       │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```sql
--- ✅ ВАРИАНТ 1: SELECT FOR UPDATE (блокировка строки)
-BEGIN;
-SELECT stock FROM products WHERE id = 1 FOR UPDATE;
--- Теперь вторая транзакция ждёт!
-UPDATE products SET stock = stock - 1 WHERE id = 1 AND stock > 0;
-COMMIT;
-
--- ✅ ВАРИАНТ 2: Атомарное обновление с проверкой
-UPDATE products SET stock = stock - 1
-WHERE id = 1 AND stock > 0
-RETURNING stock;
--- Если вернул 0 строк — товар закончился
-
--- ✅ ВАРИАНТ 3: SERIALIZABLE isolation
-BEGIN ISOLATION LEVEL SERIALIZABLE;
-SELECT stock FROM products WHERE id = 1;
-UPDATE products SET stock = stock - 1 WHERE id = 1;
-COMMIT; -- При конфликте: ERROR: could not serialize access
-```
-
-### Ошибка 2: Неправильный уровень изоляции
-
-**СИМПТОМ:** "Отчёт показывает неконсистентные данные"
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ОТЧЁТ С READ COMMITTED                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Отчёт: "Сумма всех балансов"                                  │
-│                                                                  │
-│   SELECT SUM(balance) FROM accounts WHERE type = 'savings';     │
-│   → $100,000                                                     │
-│                                                                  │
-│   -- Пока отчёт выполняется, происходит перевод:                │
-│   -- account_1 → account_2 (оба в savings)                      │
-│                                                                  │
-│   SELECT SUM(balance) FROM accounts WHERE type = 'checking';    │
-│   → $50,000                                                      │
-│                                                                  │
-│   Итого: $150,000                                                │
-│                                                                  │
-│   Но реальная сумма: $149,000! (или $151,000)                   │
-│   Деньги "посчитались дважды" или "пропали" в момент перевода   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```sql
--- ✅ Для отчётов используй REPEATABLE READ
-BEGIN ISOLATION LEVEL REPEATABLE READ;
-SELECT SUM(balance) FROM accounts WHERE type = 'savings';
-SELECT SUM(balance) FROM accounts WHERE type = 'checking';
-COMMIT;
--- Оба SELECT видят один и тот же snapshot
-```
-
-### Ошибка 3: Deadlock из-за неправильного порядка блокировок
-
-**СИМПТОМ:** "ERROR: deadlock detected"
+For a simple bounded reservation, let the database evaluate the update predicate and arithmetic together:
 
 ```sql
--- ❌ ПРОБЛЕМА: Разный порядок блокировки
-
--- Session 1:                   -- Session 2:
-BEGIN;                          BEGIN;
-UPDATE accounts                 UPDATE accounts
-SET balance = balance - 100     SET balance = balance - 50
-WHERE id = 1;                   WHERE id = 2;
--- Заблокировали id=1           -- Заблокировали id=2
-
-UPDATE accounts                 UPDATE accounts
-SET balance = balance + 100     SET balance = balance + 50
-WHERE id = 2;                   WHERE id = 1;
--- Ждём id=2... 💀              -- Ждём id=1... 💀
--- DEADLOCK!
+UPDATE stock
+SET quantity = quantity - 1
+WHERE id = 1 AND quantity >= 1
+RETURNING quantity;
 ```
 
-**РЕШЕНИЕ:**
-```sql
--- ✅ ВСЕГДА блокируй в одном порядке (по возрастанию ID)
-BEGIN;
--- Сначала определяем порядок
-SELECT * FROM accounts
-WHERE id IN (1, 2)
-ORDER BY id  -- Важно!
-FOR UPDATE;
+Starting from one, the first successful reservation returns zero. The next returns no row because the predicate is no longer satisfied. The application must treat the zero-row result as “reservation not performed,” not as a successful reservation with a missing display value.
 
--- Теперь безопасно обновляем в любом порядке
-UPDATE accounts SET balance = balance - 100 WHERE id = 1;
-UPDATE accounts SET balance = balance + 100 WHERE id = 2;
-COMMIT;
-```
+A row-level `CHECK (quantity >= 0)` is still useful as a backstop. The conditional update expresses the intended operation, while the constraint rejects invalid stored states from other write paths. Their responsibilities complement each other.
 
-### Ошибка 4: "SERIALIZABLE = последовательное выполнение"
-
-**СИМПТОМ:** "Установил SERIALIZABLE, но всё равно deadlock"
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│     SERIALIZABLE ≠ ПОСЛЕДОВАТЕЛЬНОЕ ВЫПОЛНЕНИЕ                   │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   SERIALIZABLE гарантирует:                                     │
-│   "Результат ВЫГЛЯДИТ так, будто транзакции выполнились         │
-│    последовательно"                                              │
-│                                                                  │
-│   НЕ гарантирует:                                               │
-│   "Транзакции БУДУТ выполняться последовательно"                │
-│                                                                  │
-│   На практике:                                                   │
-│   • Транзакции выполняются параллельно                          │
-│   • При конфликте — одна откатывается                           │
-│   • "ERROR: could not serialize access"                         │
-│                                                                  │
-│   ⚠️ Твоя обязанность: обработать ошибку и retry!              │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```kotlin
-// ✅ Всегда добавляй retry logic для SERIALIZABLE
-fun transferMoney(fromId: Long, toId: Long, amount: BigDecimal) {
-    repeat(3) { attempt ->
-        try {
-            transactionTemplate.execute {
-                // SERIALIZABLE transaction
-                accountRepository.transfer(fromId, toId, amount)
-            }
-            return // Успех
-        } catch (e: SerializationFailureException) {
-            if (attempt == 2) throw e
-            Thread.sleep(Random.nextLong(10, 100)) // Случайная задержка
-        }
-    }
-}
-```
-
-### Ошибка 5: Слишком длинная транзакция
-
-**СИМПТОМ:** "Приложение периодически зависает" / "Lock timeout"
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ДЛИННАЯ ТРАНЗАКЦИЯ = ПРОБЛЕМЫ                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ❌ АНТИПАТТЕРН:                                                │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ BEGIN;                                                   │   │
-│   │ SELECT * FROM orders FOR UPDATE;   ← Заблокировали!     │   │
-│   │ -- вызов внешнего API (2-5 секунд)                      │   │
-│   │ -- обработка данных (1 секунда)                         │   │
-│   │ -- отправка email (0.5 секунд)                          │   │
-│   │ UPDATE orders SET status = 'processed';                 │   │
-│   │ COMMIT;                                                  │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   Проблемы:                                                      │
-│   • Блокировка держится 3-6 секунд                              │
-│   • Другие транзакции ждут                                      │
-│   • Риск deadlock растёт                                        │
-│   • MVCC накапливает версии → bloat                             │
-│                                                                  │
-│   ✅ ПРАВИЛО: Транзакция < 1 секунды                            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```kotlin
-// ✅ Разделяй бизнес-логику и транзакции
-
-// 1. Читаем данные (короткая транзакция)
-val order = transactionTemplate.execute {
-    orderRepository.findByIdForProcessing(orderId)
-}
-
-// 2. Вызываем внешние сервисы (БЕЗ транзакции)
-val paymentResult = paymentService.charge(order.amount)
-val emailResult = emailService.sendConfirmation(order)
-
-// 3. Обновляем статус (короткая транзакция)
-transactionTemplate.execute {
-    orderRepository.markAsProcessed(orderId, paymentResult.id)
-}
-```
-
-### Ошибка 6: Отсутствие retry logic
-
-**СИМПТОМ:** "Иногда операции просто не выполняются"
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│         БЕЗ RETRY = ПОТЕРЯ ОПЕРАЦИЙ                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Сценарий:                                                      │
-│   1. Транзакция A и B конкурируют за ресурс                     │
-│   2. Deadlock detected → транзакция B откатывается              │
-│   3. ❌ Код не обрабатывает ошибку                               │
-│   4. Пользователь видит "Что-то пошло не так"                   │
-│   5. Операция потеряна!                                         │
-│                                                                  │
-│   Типы ошибок, требующих retry:                                 │
-│   • Deadlock detected                                           │
-│   • Serialization failure (SERIALIZABLE)                        │
-│   • Lock timeout                                                │
-│   • Connection lost (transient)                                 │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```kotlin
-// ✅ Retry с exponential backoff
-@Retryable(
-    include = [DeadlockException::class, SerializationFailureException::class],
-    maxAttempts = 3,
-    backoff = Backoff(delay = 100, multiplier = 2.0, random = true)
-)
-@Transactional(isolation = Isolation.SERIALIZABLE)
-fun criticalOperation() {
-    // ...
-}
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: ACID как контракт
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ACID — КОНТРАКТ МЕЖДУ ТОБОЙ И БД                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │                  КОНТРАКТ ACID                           │   │
-│   ├─────────────────────────────────────────────────────────┤   │
-│   │                                                          │   │
-│   │  БД ГАРАНТИРУЕТ:                 ТЫ ОБЕСПЕЧИВАЕШЬ:       │   │
-│   │                                                          │   │
-│   │  [A] Всё или ничего             Корректную логику       │   │
-│   │      (при сбое — rollback)      отката в приложении     │   │
-│   │                                                          │   │
-│   │  [C] Constraints соблюдены      Правильные constraints   │   │
-│   │      (FK, CHECK, UNIQUE)        в схеме БД              │   │
-│   │                                                          │   │
-│   │  [I] Изоляция на выбранном      Выбор подходящего       │   │
-│   │      уровне                     уровня изоляции         │   │
-│   │                                                          │   │
-│   │  [D] Данные на диске после      Обработку ошибок        │   │
-│   │      COMMIT                     при записи              │   │
-│   │                                                          │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   ⚠️ БД даёт инструменты. Использовать их правильно — твоя     │
-│      ответственность!                                           │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 2: Уровни изоляции — спектр компромиссов
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              СПЕКТР УРОВНЕЙ ИЗОЛЯЦИИ                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Меньше защиты ◄─────────────────────────────► Больше защиты   │
-│   Выше скорость ◄─────────────────────────────► Ниже скорость   │
-│                                                                  │
-│   ┌──────────────┬──────────────┬──────────────┬──────────────┐ │
-│   │    READ      │    READ      │  REPEATABLE  │ SERIALIZABLE │ │
-│   │  UNCOMMITTED │  COMMITTED   │    READ      │              │ │
-│   ├──────────────┼──────────────┼──────────────┼──────────────┤ │
-│   │ Dirty Read   │      ✗       │      ✗       │      ✗       │ │
-│   │ Non-Repeat   │ Non-Repeat   │      ✗       │      ✗       │ │
-│   │ Phantom      │ Phantom      │   Phantom*   │      ✗       │ │
-│   │ Lost Update  │ Lost Update  │      ✗       │      ✗       │ │
-│   ├──────────────┼──────────────┼──────────────┼──────────────┤ │
-│   │  Никогда     │   Default    │   Отчёты,    │   Критичные  │ │
-│   │  не исп.     │   для OLTP   │   аналитика  │   операции   │ │
-│   └──────────────┴──────────────┴──────────────┴──────────────┘ │
-│                                                                  │
-│   * В PostgreSQL REPEATABLE READ также защищает от Phantom      │
-│     благодаря MVCC (Snapshot Isolation)                         │
-│                                                                  │
-│   Правило большого пальца:                                      │
-│   • 90% случаев: READ COMMITTED + правильные locks              │
-│   • 9% случаев:  REPEATABLE READ для консистентных отчётов      │
-│   • 1% случаев:  SERIALIZABLE для критичных операций            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 3: Матрица совместимости блокировок
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              СОВМЕСТИМОСТЬ БЛОКИРОВОК                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│         │ Хочу SHARED │ Хочу EXCLUSIVE │ Хочу UPDATE │           │
-│   ──────┼─────────────┼────────────────┼─────────────┤           │
-│   SHARED│     ✓       │       ✗        │      ✓      │           │
-│   EXCLUS│     ✗       │       ✗        │      ✗      │           │
-│   UPDATE│     ✓       │       ✗        │      ✗      │           │
-│                                                                  │
-│   SHARED (FOR SHARE):                                           │
-│   • "Я читаю, не меняйте"                                       │
-│   • Другие могут читать                                         │
-│   • Никто не может писать                                       │
-│                                                                  │
-│   EXCLUSIVE (FOR UPDATE):                                       │
-│   • "Я собираюсь изменить"                                      │
-│   • Никто не может ни читать*, ни писать                        │
-│   • * В MVCC другие видят старую версию                         │
-│                                                                  │
-│   UPDATE LOCK (SQL Server):                                     │
-│   • "Я читаю, возможно изменю"                                  │
-│   • Предотвращает deadlock при read-then-write                  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 4: Дерево решений — Optimistic vs Pessimistic
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│         ВЫБОР СТРАТЕГИИ БЛОКИРОВКИ                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│                 Конфликты частые?                                │
-│                       │                                          │
-│           ┌───────────┴───────────┐                             │
-│           │                       │                             │
-│          Да                      Нет                            │
-│           │                       │                             │
-│           ▼                       ▼                             │
-│   ┌───────────────┐       ┌───────────────┐                    │
-│   │  PESSIMISTIC  │       │  OPTIMISTIC   │                    │
-│   │  SELECT FOR   │       │  version +    │                    │
-│   │  UPDATE       │       │  retry        │                    │
-│   └───────────────┘       └───────────────┘                    │
-│                                   │                             │
-│                           Операция долгая?                      │
-│                                   │                             │
-│                       ┌───────────┴───────────┐                │
-│                       │                       │                │
-│                      Да                      Нет               │
-│                       │                       │                │
-│                       ▼                       ▼                │
-│               ┌───────────────┐       ┌───────────────┐        │
-│               │  OPTIMISTIC   │       │  Любой        │        │
-│               │  (не держать  │       │  подойдёт     │        │
-│               │  lock долго)  │       │               │        │
-│               └───────────────┘       └───────────────┘        │
-│                                                                  │
-│   Примеры:                                                       │
-│   • Редактирование документа (UI) → OPTIMISTIC                  │
-│   • Списание денег (много конкурентов) → PESSIMISTIC            │
-│   • Инкремент счётчика → Атомарный UPDATE (без lock)            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 5: Временная шкала MVCC
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              MVCC: КТО ЧТО ВИДИТ                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Время →   T1    T2    T3    T4    T5    T6    T7              │
-│             │     │     │     │     │     │     │               │
-│   Tx100:    ├BEGIN─────────────────────COMMIT─┤                 │
-│             │     │     │     │     │     │                     │
-│   Tx101:    │     ├BEGIN─────────────────────COMMIT─┤           │
-│             │     │     │     │     │                │           │
-│   Tx102:    │     │     ├BEGIN─────────────COMMIT─┤  │           │
-│             │     │     │     │     │     │     │    │           │
-│   ─────────────────────────────────────────────────────         │
-│                                                                  │
-│   Строка "balance":                                             │
-│   ┌────────┬────────┬──────────────────────────────────────┐    │
-│   │  xmin  │  xmax  │  value                                │    │
-│   ├────────┼────────┼──────────────────────────────────────┤    │
-│   │  100   │  102   │  1000  (создана Tx100, удалена Tx102) │    │
-│   │  102   │   -    │  1500  (создана Tx102)                │    │
-│   └────────┴────────┴──────────────────────────────────────┘    │
-│                                                                  │
-│   Что видит каждая транзакция:                                  │
-│   • Tx100: balance = 1000 (свою версию)                         │
-│   • Tx101: balance = 1000 (Tx102 ещё не committed)              │
-│   • Tx102: balance = 1500 (свои изменения)                      │
-│   • После T6: все видят balance = 1500                          │
-│                                                                  │
-│   Старая версия (1000) будет удалена VACUUM после того,         │
-│   как все транзакции, которые могли её видеть, завершатся       │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **Transaction** | Группа операций с ACID гарантиями |
-| **COMMIT** | Зафиксировать изменения (permanent) |
-| **ROLLBACK** | Откатить все изменения транзакции |
-| **Isolation Level** | Степень изоляции транзакций друг от друга |
-| **Lock** | Блокировка ресурса для предотвращения конфликтов |
-| **Deadlock** | Взаимная блокировка (A ждёт B, B ждёт A) |
-| **MVCC** | Multi-Version Concurrency Control — версии вместо блокировок |
-| **Optimistic Locking** | Проверка версии при записи, без блокировок |
-| **Pessimistic Locking** | Блокировка ресурса заранее |
-| **WAL** | Write-Ahead Log — журнал для durability |
-
----
-
-## ACID: четыре свойства
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                         ACID                                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ ATOMICITY (Атомарность)                                 │   │
-│  │ Всё или ничего. Если одна операция падает —            │   │
-│  │ откатываются ВСЕ операции транзакции.                  │   │
-│  │                                                         │   │
-│  │ Перевод денег: списание + зачисление = атомарно        │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ CONSISTENCY (Консистентность)                           │   │
-│  │ БД переходит из одного валидного состояния в другое.   │   │
-│  │ Constraints, triggers, foreign keys соблюдаются.       │   │
-│  │                                                         │   │
-│  │ Баланс не может быть отрицательным (constraint)        │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ ISOLATION (Изоляция)                                    │   │
-│  │ Параллельные транзакции не влияют друг на друга.       │   │
-│  │ Каждая видит консистентный snapshot данных.            │   │
-│  │                                                         │   │
-│  │ Два пользователя редактируют один документ             │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ DURABILITY (Долговечность)                              │   │
-│  │ После COMMIT данные сохранены навсегда.                │   │
-│  │ Даже при сбое питания, краше сервера.                  │   │
-│  │                                                         │   │
-│  │ WAL (Write-Ahead Log) обеспечивает recovery            │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Уровни изоляции
-
-### Аномалии чтения
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    АНОМАЛИИ ЧТЕНИЯ                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  DIRTY READ (Грязное чтение)                                    │
-│  ────────────────────────────                                   │
-│  Tx1: UPDATE balance = 0     ← ещё не commit                   │
-│  Tx2: SELECT balance → 0     ← видит uncommitted данные!       │
-│  Tx1: ROLLBACK               ← Tx2 прочитал "фантом"           │
-│                                                                 │
-│  NON-REPEATABLE READ (Неповторяемое чтение)                    │
-│  ──────────────────────────────────────────                    │
-│  Tx1: SELECT balance → 100                                      │
-│  Tx2: UPDATE balance = 50; COMMIT                               │
-│  Tx1: SELECT balance → 50    ← другое значение!                │
-│                                                                 │
-│  PHANTOM READ (Фантомное чтение)                               │
-│  ───────────────────────────────                               │
-│  Tx1: SELECT * WHERE age > 18 → 10 rows                        │
-│  Tx2: INSERT INTO users (age=25); COMMIT                        │
-│  Tx1: SELECT * WHERE age > 18 → 11 rows  ← новая строка!       │
-│                                                                 │
-│  LOST UPDATE (Потерянное обновление)                           │
-│  ────────────────────────────────────                          │
-│  Tx1: SELECT balance → 100                                      │
-│  Tx2: SELECT balance → 100                                      │
-│  Tx1: UPDATE balance = 100 + 10; COMMIT                         │
-│  Tx2: UPDATE balance = 100 + 20; COMMIT  ← перезаписал Tx1!    │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Матрица изоляции
-
-| Уровень | Dirty Read | Non-Repeatable | Phantom | Lost Update |
-|---------|:----------:|:--------------:|:-------:|:-----------:|
-| Read Uncommitted | ✗ | ✗ | ✗ | ✗ |
-| Read Committed | ✓ | ✗ | ✗ | ✗ |
-| Repeatable Read | ✓ | ✓ | ✗* | ✓ |
-| Serializable | ✓ | ✓ | ✓ | ✓ |
-
-*PostgreSQL Repeatable Read также защищает от Phantom благодаря MVCC
-
-### Уровни в PostgreSQL
+Another strategy is optimistic version checking:
 
 ```sql
--- Установить уровень для транзакции
-BEGIN;
-SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
--- операции
-COMMIT;
-
--- Или сразу
-BEGIN ISOLATION LEVEL SERIALIZABLE;
--- операции
-COMMIT;
-
--- Уровень по умолчанию (Read Committed)
-SHOW default_transaction_isolation;
+UPDATE documents
+SET body = $1, version = version + 1
+WHERE document_id = $2 AND version = $3
+RETURNING version;
 ```
 
-### Когда какой уровень
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│              ВЫБОР УРОВНЯ ИЗОЛЯЦИИ                             │
-├────────────────────────────────────────────────────────────────┤
-│                                                                │
-│  READ COMMITTED (default в PostgreSQL)                         │
-│  • Большинство OLTP приложений                                │
-│  • Каждый SELECT видит только committed данные                 │
-│  • Баланс производительности и безопасности                   │
-│                                                                │
-│  REPEATABLE READ                                               │
-│  • Отчёты, где важна консистентность snapshot                 │
-│  • Финансовые операции с несколькими чтениями                 │
-│  • Long-running transactions                                   │
-│                                                                │
-│  SERIALIZABLE                                                  │
-│  • Критические финансовые операции                            │
-│  • Когда логика зависит от нескольких чтений                  │
-│  • ⚠️ Может откатывать транзакции (serialization failure)     │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Блокировки (Locks)
-
-### Типы блокировок
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     ТИПЫ БЛОКИРОВОК                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  По типу доступа:                                              │
-│  ┌────────────────┐   ┌────────────────┐                       │
-│  │ SHARED (S)     │   │ EXCLUSIVE (X)  │                       │
-│  │ • Для чтения   │   │ • Для записи   │                       │
-│  │ • Совместимы   │   │ • Блокирует    │                       │
-│  │   между собой  │   │   все другие   │                       │
-│  └────────────────┘   └────────────────┘                       │
-│                                                                 │
-│  Совместимость:                                                │
-│  ┌─────────┬───────────┬───────────┐                           │
-│  │         │ Shared(S) │Exclusive(X)                           │
-│  ├─────────┼───────────┼───────────┤                           │
-│  │Shared   │    ✓      │    ✗      │                           │
-│  │Exclusive│    ✗      │    ✗      │                           │
-│  └─────────┴───────────┴───────────┘                           │
-│                                                                 │
-│  По гранулярности:                                             │
-│  • Row-level  — блокировка строки (default в PostgreSQL)       │
-│  • Page-level — блокировка страницы (8KB)                      │
-│  • Table-level — блокировка всей таблицы                       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Явные блокировки в PostgreSQL
-
-```sql
--- ✅ Блокировка строк для обновления
-SELECT * FROM accounts WHERE id = 1 FOR UPDATE;
--- Другие транзакции не смогут UPDATE эту строку
-
--- ✅ FOR UPDATE NOWAIT — не ждать, сразу ошибка если заблокировано
-SELECT * FROM accounts WHERE id = 1 FOR UPDATE NOWAIT;
-
--- ✅ FOR UPDATE SKIP LOCKED — пропустить заблокированные строки
--- Полезно для очередей задач
-SELECT * FROM tasks
-WHERE status = 'pending'
-ORDER BY created_at
-LIMIT 1
-FOR UPDATE SKIP LOCKED;
-
--- ✅ FOR SHARE — shared lock (разрешает чтение, блокирует запись)
-SELECT * FROM orders WHERE user_id = 1 FOR SHARE;
-
--- ✅ Блокировка таблицы
-LOCK TABLE accounts IN EXCLUSIVE MODE;
-```
-
-### Пример: безопасный перевод денег
-
-```sql
--- ❌ НЕПРАВИЛЬНО: race condition
-BEGIN;
-SELECT balance FROM accounts WHERE id = 1;  -- 100
--- Другая транзакция тоже читает 100 и списывает
-UPDATE accounts SET balance = balance - 50 WHERE id = 1;
-COMMIT;
-
--- ✅ ПРАВИЛЬНО: блокировка строки
-BEGIN;
-SELECT balance FROM accounts WHERE id = 1 FOR UPDATE;  -- блокируем
--- Теперь другие транзакции ждут
-UPDATE accounts SET balance = balance - 50 WHERE id = 1;
-COMMIT;
-
--- ✅ ПРАВИЛЬНО: атомарное обновление
-UPDATE accounts
-SET balance = balance - 50
-WHERE id = 1 AND balance >= 50;  -- проверка в WHERE
-
--- Проверяем сколько строк обновлено
--- Если 0 — недостаточно средств
-```
-
----
-
-## Deadlocks
-
-### Как возникает deadlock
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                       DEADLOCK                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Transaction A                Transaction B                     │
-│  ─────────────                ─────────────                     │
-│  1. LOCK row 1 ✓              1. LOCK row 2 ✓                   │
-│  2. Wait for row 2...         2. Wait for row 1...              │
-│       ↓                             ↓                           │
-│       └──────── DEADLOCK ───────────┘                           │
-│                                                                 │
-│  PostgreSQL обнаруживает deadlock и откатывает одну транзакцию │
-│  ERROR: deadlock detected                                       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Пример deadlock
-
-```sql
--- Session 1                      -- Session 2
-BEGIN;                            BEGIN;
-UPDATE accounts SET               UPDATE accounts SET
-  balance = balance - 10            balance = balance - 20
-WHERE id = 1;                     WHERE id = 2;
--- Заблокировали id=1             -- Заблокировали id=2
-
-UPDATE accounts SET               UPDATE accounts SET
-  balance = balance + 10            balance = balance + 20
-WHERE id = 2;                     WHERE id = 1;
--- Ждём id=2...                   -- Ждём id=1... DEADLOCK!
-```
-
-### Как избежать deadlocks
-
-```sql
--- ✅ РЕШЕНИЕ 1: Единый порядок блокировки
--- Всегда блокируй ресурсы в одном порядке (например, по ID)
-
-BEGIN;
--- Сортируем ID: 1, 2
-SELECT * FROM accounts WHERE id IN (1, 2) ORDER BY id FOR UPDATE;
-UPDATE accounts SET balance = balance - 10 WHERE id = 1;
-UPDATE accounts SET balance = balance + 10 WHERE id = 2;
-COMMIT;
-
--- ✅ РЕШЕНИЕ 2: Timeout
-SET lock_timeout = '5s';  -- Не ждать дольше 5 секунд
-
--- ✅ РЕШЕНИЕ 3: NOWAIT — сразу ошибка
-SELECT * FROM accounts WHERE id = 1 FOR UPDATE NOWAIT;
--- ERROR: could not obtain lock on row
-
--- ✅ РЕШЕНИЕ 4: Retry logic в приложении
--- При deadlock detected — retry транзакцию
-```
-
----
-
-## MVCC (Multi-Version Concurrency Control)
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                         MVCC                                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Вместо блокировок — версии данных                             │
-│                                                                 │
-│  Строка в PostgreSQL:                                          │
-│  ┌─────────┬─────────┬────────────────────────────┐            │
-│  │ xmin    │ xmax    │ data                       │            │
-│  │ (создал)│ (удалил)│                            │            │
-│  ├─────────┼─────────┼────────────────────────────┤            │
-│  │ 100     │ -       │ {"balance": 100}           │ ← v1       │
-│  │ 105     │ -       │ {"balance": 150}           │ ← v2       │
-│  └─────────┴─────────┴────────────────────────────┘            │
-│                                                                 │
-│  Tx 102 (начался до 105): видит v1 (balance=100)              │
-│  Tx 110 (начался после 105): видит v2 (balance=150)           │
-│                                                                 │
-│  Преимущества:                                                 │
-│  • Readers never block writers                                 │
-│  • Writers never block readers                                 │
-│  • Каждая транзакция видит consistent snapshot                 │
-│                                                                 │
-│  Недостатки:                                                   │
-│  • Старые версии занимают место → нужен VACUUM                 │
-│  • Transaction ID wraparound (каждые 2 млрд транзакций)        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Оптимистичные блокировки
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              OPTIMISTIC vs PESSIMISTIC LOCKING                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  PESSIMISTIC (пессимистичная):                                 │
-│  "Конфликт случится" → блокируем заранее                       │
-│  ┌──────────────────────────────────────┐                      │
-│  │ SELECT * FROM items FOR UPDATE;      │ ← блокировка         │
-│  │ -- работаем с данными                │                      │
-│  │ UPDATE items SET ...;                │                      │
-│  │ COMMIT;                              │ ← освобождение       │
-│  └──────────────────────────────────────┘                      │
-│                                                                 │
-│  OPTIMISTIC (оптимистичная):                                   │
-│  "Конфликт редок" → проверяем при записи                       │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │ SELECT id, name, version FROM items WHERE id = 1;        │  │
-│  │ -- version = 5                                           │  │
-│  │ -- работаем с данными (без блокировки)                   │  │
-│  │ UPDATE items SET name = 'new', version = version + 1     │  │
-│  │ WHERE id = 1 AND version = 5;                            │  │
-│  │ -- Если rows_affected = 0 → кто-то изменил → retry       │  │
-│  └──────────────────────────────────────────────────────────┘  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Реализация в коде
-
-```kotlin
-// ❌ Pessimistic: долгая блокировка
-@Transactional
-fun updateItem(id: Long, newName: String) {
-    val item = repository.findByIdForUpdate(id)  // SELECT FOR UPDATE
-    item.name = newName
-    repository.save(item)
-}
-
-// ✅ Optimistic: версионирование
-@Entity
-class Item(
-    @Id val id: Long,
-    var name: String,
-    @Version var version: Long = 0  // JPA автоматически управляет
-)
-
-@Transactional
-fun updateItem(id: Long, newName: String) {
-    val item = repository.findById(id)
-    item.name = newName
-    repository.save(item)  // При конфликте → OptimisticLockException
-}
-
-// Обработка конфликта
-fun updateWithRetry(id: Long, newName: String, maxRetries: Int = 3) {
-    repeat(maxRetries) { attempt ->
-        try {
-            updateItem(id, newName)
-            return
-        } catch (e: OptimisticLockException) {
-            if (attempt == maxRetries - 1) throw e
-            // Retry with fresh data
-        }
-    }
-}
-```
-
-### Когда что использовать
-
-| Критерий | Pessimistic | Optimistic |
-|----------|-------------|------------|
-| Частые конфликты | ✓ | ✗ |
-| Редкие конфликты | ✗ | ✓ |
-| Длинные транзакции | ✗ | ✓ |
-| Критичные данные | ✓ | ✗ |
-| High concurrency | ✗ | ✓ |
-| Простота | ✓ | ✓ |
-
----
-
-## Практические паттерны
-
-### Идемпотентные операции
-
-```sql
--- Проблема: дублирование при retry
-INSERT INTO payments (id, amount, user_id)
-VALUES (gen_random_uuid(), 100, 1);
--- При retry — создаётся дубликат!
-
--- ✅ Решение: idempotency key
-INSERT INTO payments (idempotency_key, amount, user_id)
-VALUES ('payment-abc-123', 100, 1)
-ON CONFLICT (idempotency_key) DO NOTHING;
--- При retry — ничего не происходит
-```
-
-### Saga Pattern (распределённые транзакции)
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    SAGA PATTERN                                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Заказ товара (3 сервиса):                                     │
-│                                                                 │
-│  1. Order Service    ──▶  Create Order                         │
-│          │                     │                               │
-│          │              success│fail                           │
-│          ▼                     ▼                               │
-│  2. Payment Service  ──▶  Charge Card  ──▶  Refund (compensate)│
-│          │                     │                               │
-│          │              success│fail                           │
-│          ▼                     ▼                               │
-│  3. Inventory Service──▶  Reserve Stock ──▶  Release Stock     │
-│                                                                 │
-│  При ошибке на любом шаге — выполняем компенсирующие действия │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Связи
-
-- [[databases-overview]] — карта раздела
-- [[databases-replication-sharding]] — распределённые транзакции
-- [[architecture-distributed-systems]] — Saga, 2PC
-- [[database-design-optimization]] — производительность
-
----
-
-## Источники
-
-### Теоретические основы
-
-- **Härder, T. & Reuter, A. (1983). "Principles of Transaction-Oriented Database Recovery." ACM Computing Surveys.** — Статья, в которой введён акроним ACID. Формальные определения Atomicity, Consistency, Isolation, Durability
-- **Eswaran, K.P. et al. (1976). "The Notions of Consistency and Predicate Locks in a Database System." CACM.** — Формальное определение serializability и теорема о двухфазной блокировке (2PL)
-- **Papadimitriou, C.H. (1979). "The Serializability of Concurrent Database Updates." JACM.** — Conflict serializability и precedence graph
-- **Berenson, H. et al. (1995). "A Critique of ANSI SQL Isolation Levels." SIGMOD.** — Критический анализ стандарта SQL-92, формальное определение Snapshot Isolation и write skew anomaly
-
-### Практические руководства
-
-- [PostgreSQL MVCC Documentation](https://www.postgresql.org/docs/current/mvcc.html)
-- [PostgreSQL Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html)
-- **Kleppmann, M. (2017). "Designing Data-Intensive Applications."** — Chapter 7: Transactions
-- [Jepsen: Distributed Systems Testing](https://jepsen.io/)
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему Read Committed — уровень изоляции по умолчанию в PostgreSQL, а не Serializable?
-> Serializable гарантирует полную изоляцию, но с высокой ценой: больше блокировок, serialization failures требующих retry, ниже throughput. Read Committed — оптимальный компромисс для большинства приложений: предотвращает dirty reads, достаточно производителен, и non-repeatable reads редко вызывают проблемы в типичных CRUD-операциях.
-
-> [!question]- Как возникает deadlock и как его предотвратить?
-> Deadlock: транзакция A блокирует строку 1 и ждёт строку 2, транзакция B блокирует строку 2 и ждёт строку 1 — обе ждут бесконечно. Предотвращение: всегда блокировать ресурсы в одном и том же порядке (например, по ID), использовать короткие транзакции, применять SELECT FOR UPDATE NOWAIT для быстрого обнаружения. БД автоматически убивает одну из транзакций.
-
-> [!question]- В чём разница между оптимистичной и пессимистичной блокировкой и когда какую применять?
-> Пессимистичная (SELECT FOR UPDATE) — блокирует строку при чтении, другие ждут. Оптимистичная (version/updated_at) — не блокирует, но при UPDATE проверяет, не изменилась ли версия. Пессимистичная — для высокого contention (мало строк, много конкурирующих транзакций). Оптимистичная — для низкого contention (много строк, редкие конфликты).
-
-> [!question]- Почему длинные транзакции — антипаттерн в PostgreSQL?
-> Длинные транзакции держат блокировки, мешая другим запросам. В PostgreSQL они также блокируют VACUUM: мёртвые строки не удаляются, таблица раздувается (bloat). Реплики могут отставать. Правило: транзакция должна быть максимально короткой — выполнить только необходимые SQL-операции без пауз и внешних вызовов.
-
----
-
-## Ключевые карточки
-
-Что означает каждая буква ACID?
-?
-Atomicity — всё или ничего (транзакция целиком или откат). Consistency — данные всегда удовлетворяют constraints. Isolation — параллельные транзакции не видят промежуточных состояний друг друга. Durability — после COMMIT данные сохранены даже при сбое.
-
-Какие аномалии возникают при недостаточной изоляции?
-?
-Dirty read — чтение незакоммиченных данных. Non-repeatable read — повторное чтение даёт другой результат. Phantom read — появляются новые строки при повторном запросе. Lost update — параллельные UPDATE теряют изменения.
-
-Что такое MVCC (Multi-Version Concurrency Control)?
-?
-Механизм, при котором каждая транзакция видит свой snapshot данных. Читатели не блокируют писателей, писатели не блокируют читателей. PostgreSQL хранит несколько версий строки с xmin/xmax метками видимости.
-
-Какие уровни изоляции определяет SQL-стандарт?
-?
-Read Uncommitted (dirty reads), Read Committed (no dirty reads), Repeatable Read (snapshot), Serializable (полная изоляция). Каждый уровень устраняет больше аномалий, но снижает concurrency.
-
-Что такое SELECT FOR UPDATE?
-?
-Пессимистичная блокировка: SELECT ... FOR UPDATE захватывает exclusive lock на выбранные строки до конца транзакции. Другие транзакции ждут. Используется когда нужно гарантировать, что данные не изменятся между чтением и записью.
-
-Что такое Savepoint в транзакции?
-?
-Точка сохранения внутри транзакции: SAVEPOINT sp1; ... ROLLBACK TO sp1. Позволяет откатить часть транзакции без отката всей. Полезно для обработки ошибок внутри длинных транзакций.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[database-design-optimization]] | Оптимизация производительности запросов |
-| Следующий шаг | [[databases-replication-sharding]] | Распределённые транзакции, 2PC, Saga |
-| Углубиться | [[database-internals-complete]] | WAL, MVCC, ARIES под капотом |
-| Смежная тема | [[architecture-distributed-systems]] | Распределённые транзакции, Saga pattern |
-| Обзор | [[databases-overview]] | Вернуться к карте раздела |
-
----
-
-*Проверено: 2025-12-22 | PostgreSQL 16*
-*Обновлено: 2026-01-09 — добавлены педагогические секции (5 аналогий: банковский перевод/ACID, mutex/изоляция, билет на концерт/конкуренция, светофор/deadlock, Google Docs/MVCC; 6 типичных ошибок: race condition в транзакции, неправильный isolation level, deadlock из-за порядка, миф о SERIALIZABLE, длинные транзакции, отсутствие retry; 5 ментальных моделей: ACID как контракт, спектр изоляции, матрица блокировок, optimistic vs pessimistic, временная шкала MVCC)*
+Here `$3` is the version the caller previously read. If another update changed it, no row matches. The application must reload, merge, reject, or retry according to the task; silently ignoring the zero-row result loses the conflict signal. This fragment assumes a `documents` table with the shown columns and uses PostgreSQL parameter syntax.
+
+## See why snapshot isolation allows write skew
+
+Suppose two reviewers are active and the invariant requires at least one to remain active. Alice and Bob each want to become inactive if another reviewer is still available. Both transactions read an active count of two before either writes.
+
+| Step | Transaction A | Transaction B |
+|---|---|---|
+| 1 | Read active count: 2 | |
+| 2 | | Read active count: 2 |
+| 3 | Set Alice inactive and commit | |
+| 4 | | Set Bob inactive and commit |
+
+At PostgreSQL repeatable read, both can commit because they update different rows. The final active count is zero. Each transaction made a decision that seemed valid in its snapshot, but their combined result violates the cross-row invariant.
+
+No serial ordering of these correctly checking transactions would do that. If A completed before B began its check, B would see only one active reviewer and stay active. If B completed first, A would stay active. The concurrent result is therefore a serialization anomaly called **write skew**.
+
+The lab repeats the same schedule at serializable isolation. PostgreSQL detects the problematic dependency pattern and raises a serialization failure for the second transaction in this controlled schedule. One reviewer remains active. In general, do not assume a particular transaction will be chosen as the one that fails.
+
+Serializable execution protects the serial behavior of the transaction logic. If the transaction never checks the invariant and simply sets itself inactive, even a serial execution can violate the rule. The stronger isolation level cannot invent the missing business condition.
+
+### Follow the dependency cycle
+
+For a simple read/write schedule, two operations conflict when they access the same item, at least one writes, and they belong to different transactions. Draw an edge from the earlier transaction to the later one for each such ordering constraint. An acyclic precedence graph characterizes conflict-serializable schedules; a cycle means no serial ordering can preserve all those conflict orders.
+
+The reviewer example creates two opposing constraints: A must precede B to see Bob active, while B must precede A to see Alice active. The cycle `A → B → A` explains why both decisions cannot belong to one serial ordering. Snapshot isolation prevents some write conflicts, but these transactions write different rows.
+
+Two-phase locking prevents such cycles under its lock protocol. Andy Pavlo's [CMU lecture notes on two-phase locking](https://15445.courses.cs.cmu.edu/fall2024/notes/17-twophaselocking.pdf) connect the growing/shrinking rule to serializability and deadlocks. Conflict serializability is a specific formal criterion; do not equate it with every broader notion of equivalent execution.
+
+## Retry the whole decision after a serialization failure
+
+A serialization failure means the transaction's observations and decisions cannot safely be committed in that interleaving. Retry the entire transaction from a fresh snapshot, including the reads that led to the write. Repeating only the last SQL statement can reuse an obsolete decision.
+
+PostgreSQL uses SQLSTATE `40001` for serialization failures. The application should have a bounded retry policy, recognize retryable errors by their documented codes, and record repeated conflicts. Add backoff where appropriate, but do not treat every exception as transient.
+
+Keep irreversible external actions outside a blindly retried transaction body. If the transaction calls a payment API and then fails serialization, retrying the body can repeat the payment. Instead, design a durable operation record, outbox, or provider-supported idempotency flow with reconciliation. [Distributed Transactions 2Pc Saga](../architecture/distributed-transactions-2pc-saga.md) develops coordination across service boundaries.
+
+A lost connection during `COMMIT` creates another kind of uncertainty: the client may not know whether the commit succeeded. Do not equate missing acknowledgment with rollback. A durable operation key and a later status lookup can resolve the outcome without inventing a second business operation.
+
+## Use locks for a defined invariant
+
+`SELECT ... FOR UPDATE` locks selected rows against conflicting operations until the transaction ends. It can support a read-then-update sequence when the relevant records are known and the lock covers the invariant. The [PostgreSQL locking documentation](https://www.postgresql.org/docs/current/explicit-locking.html) describes the lock modes and conflicts.
+
+A row lock on Alice alone does not protect the earlier “at least one active reviewer” condition against Bob updating a different row. Possible designs include locking an appropriate shared coordination row, locking the complete relevant set in a consistent order with carefully chosen semantics, or using serializable transactions. Predicate changes and newly inserted rows require particular attention; locking today's matching rows is not automatically a lock on every future row that could match.
+
+Keep transactions short enough to avoid holding locks while waiting for user input or a slow network call. A database connection occupied by an idle transaction can retain locks and versions without doing useful work. Transaction duration is an operational design variable, not merely a code-style issue.
+
+Two-phase locking is a classical protocol: acquire locks during a growing phase, then release them during a shrinking phase without acquiring new ones afterward. It is sufficient for conflict serializability under its locking assumptions. It is not a necessary condition for every serializable execution or the only way to implement serializable isolation. PostgreSQL's serializable snapshot approach illustrates a different mechanism.
+
+Two-phase **locking** and two-phase **commit** solve different problems. The former concerns concurrency control; the latter coordinates a commit decision across participants. Similar names do not make them interchangeable.
+
+## Diagnose deadlocks rather than calling every wait a deadlock
+
+A lock wait occurs when one transaction waits for a resource another holds. A deadlock requires a cycle of dependencies. For example, A holds row 1 and wants row 2, while B holds row 2 and wants row 1. Neither can proceed without one giving up.
+
+PostgreSQL detects deadlocks and aborts one involved transaction. The chosen victim is not something the application should depend on. Retry the appropriate unit of work after rollback when the operation remains valid, and investigate repeated deadlocks as a design problem.
+
+Consistent lock acquisition order reduces a common source of cycles. If every transfer locks the lower account ID before the higher one, two transfers are less likely to acquire the same pair in opposite order. This is not a universal proof of deadlock freedom when other resources and transaction paths exist, but it makes the dependency structure easier to reason about.
+
+Timeouts bound waiting; they are not proof that a deadlock occurred. A slow transaction can cause a lock timeout without any cycle. Inspect the blocking transactions, their statements, and transaction age before choosing a remedy.
+
+## Connect durability to recovery
+
+Write-ahead logging records information needed for recovery before corresponding data-page changes are considered durable under the protocol. After a crash, recovery can reconstruct a consistent state from durable log and data. This does not require every dirty data page to be written to its final location before every commit.
+
+The exact guarantee depends on storage behavior and configuration. Disabling or weakening required synchronization changes the failure model. Asynchronous replication adds another question: does a failover target contain every commit acknowledged by the former primary? A successful local commit and a replicated durable commit are different contracts.
+
+Backups and retained logs address historical recovery. Replication may copy an accidental deletion or corrupted application update, so it cannot replace a tested restore process. Recovery objectives should specify acceptable data loss and restoration time, then be exercised rather than assumed.
+
+SQLite demonstrates that implementation details matter. Its [isolation documentation](https://www.sqlite.org/isolation.html) explains serialized writes and WAL-mode snapshot behavior. A SQLite concurrency demonstration is not evidence that PostgreSQL, MySQL, and a distributed database share identical transaction schedules.
+
+## Apply the same reasoning to AI actions
+
+An agent may choose which order to inspect, but the order service should preserve its invariants independently of the model. A model-generated “approved” flag cannot bypass authorization or turn an outdated read into a valid write. Use current domain state at the commit boundary.
+
+For a refund, distinguish the user's intent, the model's tool request, the service's operation record, and the payment provider's confirmed state. Those events can occur at different times and can be retried separately. A database transaction can make the local operation record reliable while a reconciliation process handles the external outcome.
+
+The practical question is always: which component owns the truth about this effect, and how can a later attempt determine what happened? [Ai Service Boundaries](../../400-ai-ml/05-production/ai-service-boundaries.md) and [Ai Agents Advanced](../../400-ai-ml/03-advanced/ai-agents-advanced.md) connect that question to tool calls, retries, and final user-facing claims.
+
+## Exercises that distinguish the guarantees
+
+> **Change the write-skew schedule:**
+> Run the isolation lab and inspect the two transactions. Move B's first read until after A commits, then predict the active count if the application checks the count before updating. Explain why changing the schedule can remove the anomaly without proving that the original implementation was safe under every schedule.
+
+<details>
+<summary>Does repeatable read mean every transaction sees the newest committed data?</summary>
+
+No. It preserves a transaction's snapshot. That stability can intentionally hide commits that occurred after the snapshot was established.
+
+</details>
+
+<details>
+<summary>Why does locking the row being updated not always preserve an invariant?</summary>
+
+The invariant may depend on other rows or on a predicate over a changing set. Two transactions can update different rows while making incompatible decisions from overlapping reads.
+
+</details>
+
+<details>
+<summary>Why must a serialization retry include the reads?</summary>
+
+The rejected transaction's decisions depended on an interleaving that could not safely commit. A fresh transaction needs fresh observations before deciding what to write.
+
+</details>
+
+<details>
+<summary>Does a timeout during commit establish that nothing changed?</summary>
+
+No. The commit may have succeeded before the acknowledgment was lost. Resolve the operation through durable identity and status rather than assuming failure.
+
+</details>
+
+<details>
+<summary>Can ACID prevent a wrong refund amount supplied by application code?</summary>
+
+Only if a declared constraint or correct transaction rule rejects it. Atomic and durable storage of an incorrect amount remains incorrect.
+
+</details>
+
+Use the [PostgreSQL concurrency-control manual](https://www.postgresql.org/docs/current/transaction-iso.html) as the implementation reference for the tested schedules. Continue with [Distributed Transactions 2Pc Saga](../architecture/distributed-transactions-2pc-saga.md) for multi-service coordination and [Database Design Optimization](database-design-optimization.md) for expressing invariants and access patterns in the schema.

@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 33
-difficulty: 5
 status: published
 difficulty: intermediate
 target-role: [senior, tech-lead, em]
@@ -27,7 +26,6 @@ prerequisites:
   - "[[ic-vs-management]]"
   - "[[em-fundamentals]]"
 ---
-
 # Engineering Manager: роль и обязанности
 
 > **TL;DR:** Engineering Manager (EM) — это people-focused leader. Главная ответственность: **развитие людей** и **delivery команды**. EM не обязательно лучший технический специалист — он лучший в том, чтобы сделать команду эффективной.

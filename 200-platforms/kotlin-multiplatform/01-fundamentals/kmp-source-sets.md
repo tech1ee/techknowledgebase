@@ -22,8 +22,8 @@ cs-foundations:
 status: published
 reading_time: 52
 difficulty: 3
+type: concept
 ---
-
 # KMP Source Sets: организация кода для разных платформ
 
 > **TL;DR:** Source set — папка с кодом + dependencies + compiler options. commonMain для всего общего, platformMain для платформо-специфичного. Dependencies добавляются через `sourceSets { commonMain.dependencies { } }`. Иерархия: platform видит common, common НЕ видит platform. Default hierarchy template автоматически создаёт intermediate source sets (iosMain, appleMain, nativeMain). dependsOn связывает source sets в иерархию.

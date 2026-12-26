@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: comparison
 status: published
-difficulty: intermediate
 teaches:
   - sbi-model
   - coin-model
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 14
 difficulty: 5
 ---
-
 # Feedback Frameworks: какую модель выбрать и когда
 
 > **TL;DR:** Нет "лучшего" feedback framework — есть подходящий для ситуации. SBI — для быстрой коррекции, COIN — для developmental conversations, DESC — для assertive requests, STAR — для structured reviews, CEDAR — для collaborative dialog. Ключевая идея: выбирай framework по цели, не по привычке.

@@ -16,9 +16,9 @@ prerequisites:
   - "[[kmp-ci-cd]]"
   - "[[kmp-gradle-deep-dive]]"
 related:
-  - [kmp-gradle-deep-dive]]
+  - "[[kmp-gradle-deep-dive]]"
   - "[[kmp-ci-cd]]"
-  - "[[kmp-third-party-libs]"
+  - "[[kmp-third-party-libs]]"
 cs-foundations:
   - package-management
   - digital-signatures
@@ -27,8 +27,8 @@ cs-foundations:
 status: published
 reading_time: 23
 difficulty: 6
+type: concept
 ---
-
 # KMP Library Publishing
 
 > **TL;DR:** KMP библиотеки публикуются в Maven Central (Android/JVM) + SPM/CocoaPods (iOS). Используй vanniktech/gradle-maven-publish-plugin для Maven Central. KMMBridge от Touchlab автоматизирует XCFramework → SPM. Публикуй с одного хоста чтобы избежать дубликатов. GPG signing обязателен для Maven Central. После релиза артефакты доступны через 15-30 минут.

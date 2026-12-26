@@ -1,1749 +1,337 @@
 ---
-title: "AI/ML Databases: Vector Databases & Embeddings"
+title: "Databases for AI: Retrieval, Index Generations, and Evidence"
+created: 2025-12-30
+modified: 2026-10-29
+technical_review: 2026-10-29
 type: guide
 status: published
+lang: en
 tags:
   - topic/databases
   - type/guide
   - level/intermediate
 related:
-  - "[[vector-databases-guide]]"
-  - "[[embeddings-complete-guide]]"
-  - "[[nosql-databases-complete]]"
-modified: 2026-02-13
+  - "../../400-ai-ml/02-core-skills/vector-databases-guide.md"
+  - "../../400-ai-ml/02-core-skills/embeddings-complete-guide.md"
+  - "nosql-databases-complete.md"
 prerequisites:
-  - "[[nosql-databases-complete]]"
-reading_time: 24
+  - "../../400-ai-ml/02-core-skills/embeddings-complete-guide.md"
+  - "../../400-ai-ml/02-core-skills/vector-databases-guide.md"
+  - "databases-fundamentals-complete.md"
+  - "../../400-ai-ml/02-core-skills/retrieval-and-rag-foundations.md"
 difficulty: 7
 ---
 
-# AI/ML Databases: Vector Databases & Embeddings
+# Databases for AI: Retrieval, Index Generations, and Evidence
 
-> Полный гайд по vector databases для RAG, semantic search и AI-приложений
+A vector index can return an excellent nearest neighbor that an application must never use. The document may belong to another tenant, have been deleted, describe an obsolete policy, or have been encoded by a different model. Similarity answers a geometric question. A useful AI data system must also answer questions about authority, revision, provenance, and access.
 
-**Уровень:** Advanced
-**Время чтения:** 45 минут
-**Последнее обновление:** 2025-12-30
+This chapter follows a technical-documentation assistant from source ingestion to a cited answer. Read [Embeddings Complete Guide](../../400-ai-ml/02-core-skills/embeddings-complete-guide.md) for representations and [Vector Databases Guide](../../400-ai-ml/02-core-skills/vector-databases-guide.md) for the basic search model. Here the emphasis is choosing and operating storage: how exact and approximate indexes differ, how current products expose those mechanisms, and how changes reach an authorized reader safely. [Retrieval And Rag Foundations](../../400-ai-ml/02-core-skills/retrieval-and-rag-foundations.md) connects retrieved evidence to answer quality; [Databases Overview](databases-overview.md) supplies the broader database route.
 
----
+> **What the examples establish:**
+> Reviewed October 29, 2026. The local exercises use hand-authored or generated vectors, with no embedding-provider calls. They execute actual FAISS CPU indexes, the persistent Qdrant local engine, and a separate SQLite lifecycle model. They establish mechanics and failure cases, not semantic quality, distributed-service guarantees, or a production benchmark. Product documentation and executable evidence are identified separately.
 
-## Теоретические основы
+## A vector index is one part of the data system
 
-> **Vector Database** — специализированная СУБД для хранения и поиска высокоразмерных векторных представлений (embeddings). Основана на **Approximate Nearest Neighbor (ANN)** алгоритмах, которые жертвуют точностью ради скорости поиска в пространствах с тысячами измерений.
+An **embedding** maps an input to a numerical vector under a particular model and preprocessing recipe. A vector search compares a query representation with stored representations and returns nearby candidates under a chosen metric. A vector database adds some combination of persistence, metadata, filtering, updates, replication, access controls, and operational tooling. A search library may supply only the index and numerical operations. A relational database can also provide vector search through an extension.
 
-### Проблема: «проклятие размерности»
+Retrieval-augmented generation uses retrieved passages as evidence for an answer. Recommendations and multimodal search use related operations, but their labels, ranking objectives, and representations differ. An anomaly detector may depend on distances to a reference population rather than ask for a passage to quote. These applications share numerical machinery without sharing one definition of relevance.
 
-В пространствах высокой размерности (d > 100) точный поиск ближайшего соседа (kNN) становится **вычислительно неподъёмным**: O(n·d) для brute force. ANN-алгоритмы решают это через приблизительный поиск.
+For the documentation assistant, preserve the authoritative source separately from its derived search representation. A source revision has text, identity, ownership, permissions, and an effective lifecycle. Chunking and embedding create derived records linked back to that revision. An index result is a candidate reference; the reader still needs current permission and a valid source location before the material becomes answer context.
 
-### ANN-алгоритмы: ключевые подходы
-
-| Алгоритм | Принцип | Сложность поиска | Использование |
-|----------|---------|-----------------|---------------|
-| **HNSW** (Malkov & Yashunin, 2018) | Иерархический граф (skip list + NSW) | O(log n) | Pinecone, Weaviate, pgvector |
-| **IVF** (Inverted File Index) | Кластеризация + поиск в ближайших кластерах | O(n/k · d) | FAISS, Milvus |
-| **Product Quantization (PQ)** | Сжатие векторов через sub-vector квантизацию | O(n · d/m) | Compressed search, FAISS |
-| **ScaNN** (Google, 2020) | Anisotropic vector quantization | O(√n · d) | Google Vertex AI |
-
-### Метрики расстояния
-
-| Метрика | Формула | Когда использовать |
-|---------|---------|-------------------|
-| **Cosine similarity** | cos(θ) = (A·B) / (‖A‖·‖B‖) | Семантическое сходство текстов |
-| **Euclidean (L2)** | √Σ(aᵢ - bᵢ)² | Визуальное сходство, кластеризация |
-| **Dot product** | Σ(aᵢ · bᵢ) | Когда магнитуда важна (recommendation) |
-
-> **См. также**: [[embeddings-complete-guide]] — как создаются embeddings, [[databases-overview]] — карта раздела
-
----
-
-## Prerequisites
-
-| Тема            | Зачем нужно                                 | Где изучить                         |
-| --------------- | ------------------------------------------- | ----------------------------------- |
-| **Embeddings**  | Понимание что такое векторные представления | [[embeddings-complete-guide]]       |
-| **LLM basics**  | Что такое GPT, RAG, промпты                 | [[llm-fundamentals]]                |
-| **Python**      | Код примеры на Python                       | python-basics                   |
-| **Базы данных** | Понимание индексов, запросов                | [[databases-fundamentals-complete]] |
-
-### Для кого этот материал
-
-| Уровень | Что получите |
-|---------|--------------|
-| **ML Engineer** | Выбор vector DB, chunking strategies, production deployment |
-| **Backend разработчик** | Интеграция vector search в приложение |
-| **AI Architect** | Сравнение решений, hybrid search, масштабирование |
-
----
-
-## Терминология
-
-> 💡 **Главная аналогия:**
->
-> **Vector Database** = библиотека, где книги стоят **по смыслу**, а не по алфавиту. "Найди похожее на эту книгу" работает мгновенно, потому что похожие книги рядом.
-
-| Термин | Значение | Аналогия |
-|--------|----------|----------|
-| **Vector/Embedding** | Числовое представление текста/изображения | **GPS-координаты смысла** — где находится в пространстве значений |
-| **Similarity Search** | Поиск ближайших векторов | **Найди книги рядом** — ближайшие = самые похожие |
-| **ANN** | Approximate Nearest Neighbors | **Примерный поиск** — не 100% точный, но в 1000x быстрее |
-| **HNSW** | Hierarchical Navigable Small World graph | **Карта метро** — быстрая навигация через связи |
-| **IVF** | Inverted File Index | **Деление на районы** — сначала найди район, потом ищи в нём |
-| **Cosine Similarity** | Мера похожести (угол между векторами) | **Угол между стрелками** — смотрят в одну сторону = похожи |
-| **Dimension** | Размерность вектора (768, 1536, 3072) | **Количество характеристик** — больше = точнее, но дороже |
-| **Chunking** | Разбиение документа на части | **Нарезка книги на главы** — каждая глава = отдельный вектор |
-| **Hybrid Search** | Vector + keyword search | **Два библиотекаря** — один по смыслу, второй по словам |
-| **Reranking** | Повторное ранжирование результатов | **Второе мнение** — эксперт пересматривает top-100 |
-| **Quantization** | Сжатие векторов | **JPEG для чисел** — меньше места, чуть меньше точности |
-| **Metadata Filtering** | Фильтрация по атрибутам | **Только книги 2024 года** — сначала фильтр, потом similarity |
-
----
-
-## Содержание
-
-1. [Введение в Vector Databases](#введение-в-vector-databases)
-2. [Как работают Embeddings](#как-работают-embeddings)
-3. [Алгоритмы поиска](#алгоритмы-поиска)
-4. [Pinecone](#pinecone)
-5. [Milvus](#milvus)
-6. [Qdrant](#qdrant)
-7. [Weaviate](#weaviate)
-8. [Chroma](#chroma)
-9. [FAISS](#faiss)
-10. [pgvector](#pgvector)
-11. [Chunking Strategies](#chunking-strategies)
-12. [Hybrid Search](#hybrid-search)
-13. [LangChain Integration](#langchain-integration)
-14. [Security & Access Control](#security--access-control)
-15. [Production Best Practices](#production-best-practices)
-16. [Cost Analysis](#cost-analysis)
-17. [Выбор решения](#выбор-решения)
-
----
-
-## Введение в Vector Databases
-
-### Что такое Vector Database?
-
-Vector database — специализированное хранилище для **высокоразмерных векторов (embeddings)**, оптимизированное для similarity search.
-
-```
-Traditional DB:
-┌─────────────┐
-│ SELECT *    │ → Exact match
-│ WHERE id=1  │
-└─────────────┘
-
-Vector DB:
-┌─────────────────────┐
-│ Find similar to     │ → Approximate nearest neighbors
-│ [0.1, 0.3, ..., 0.8]│
-└─────────────────────┘
+```mermaid
+flowchart LR
+    S[Authoritative source and access state] --> R[Revision and extraction recipe]
+    R --> C[Chunks with source coordinates]
+    C --> E[Embedding-space generation]
+    E --> I[Search index]
+    I --> V[Validate current revision and permission]
+    V --> A[Evidence for answer and citation]
+    S --> V
 ```
 
-### Зачем нужны Vector Databases?
+This separation permits rebuilding a broken index from retained source material. It also exposes a failure mode: if a derived record becomes the only surviving source, neither a missing permission update nor a corrupted extraction has an independent authority against which to be checked. [Ai Data Preparation](../../400-ai-ml/06-specialized/ai-data-preparation.md) develops dataset provenance and revision control; [Databases Backup Recovery](databases-backup-recovery.md) explains restoration beyond simply retaining another live replica.
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│                    RAG Pipeline                               │
-├──────────────────────────────────────────────────────────────┤
-│                                                              │
-│  Documents → Chunks → Embeddings → Vector DB                 │
-│                                        ↓                     │
-│  Query → Embedding → Similarity Search → Context → LLM      │
-│                                                              │
-└──────────────────────────────────────────────────────────────┘
-```
+## Geometry: name the space before choosing the metric
 
-**Use Cases:**
-- **RAG (Retrieval-Augmented Generation):** Поиск релевантного контекста для LLM
-- **Semantic Search:** Поиск по смыслу, не по ключевым словам
-- **Recommendation Systems:** Похожие товары, контент
-- **Image Search:** Поиск изображений по описанию или другому изображению
-- **Anomaly Detection:** Поиск outliers в данных
+Store an embedding-space identifier with every vector generation. It should distinguish the encoder/model revision, dimension, preprocessing or prompt convention, normalization, metric, and chunk/extraction recipe as needed. Two models can both output 768 numbers while assigning entirely different meanings to their coordinates. Equal shape permits a computation; it does not make the result meaningful. Some models also require different query and document instructions within one intentionally compatible space.
 
-### Рынок Vector Databases
+Cosine similarity compares direction and requires nonzero norms. Inner product also incorporates magnitude. Euclidean distance measures displacement. For unit vectors, squared Euclidean distance equals `2 - 2 * inner_product`, so all three give corresponding rankings after the appropriate direction and score transformation. This equivalence depends on normalization; it does not justify choosing cosine for every text model or Euclidean distance for every image model.
 
-```
-Market Growth:
-2024: $1.73B
-2032: $10.6B (projected)
-
-GitHub Stars (Dec 2025):
-Milvus:    ████████████████████ 35,000+
-Qdrant:    █████████ 9,000+
-Weaviate:  ████████ 8,000+
-Chroma:    ██████ 6,000+
-```
-
----
-
-## Как работают Embeddings
-
-### Embedding = Vector Representation
-
-```
-Text: "The cat sat on the mat"
-          ↓
-    Embedding Model
-          ↓
-Vector: [0.12, -0.34, 0.56, ..., 0.78]
-         └──────────────────────────┘
-              1536 or 3072 dimensions
-```
-
-### Embedding Models Comparison
-
-| Model | Dimensions | Quality | Speed | Cost |
-|-------|------------|---------|-------|------|
-| text-embedding-3-large | 3072 | Best | Slow | $$$ |
-| text-embedding-3-small | 1536 | Good | Fast | $ |
-| BGE-large-en | 1024 | Very Good | Medium | Free |
-| all-MiniLM-L6-v2 | 384 | OK | Very Fast | Free |
-
-### OpenAI Embeddings
+[FAISS metric documentation](https://github.com/facebookresearch/faiss/wiki/MetricType-and-distances) specifies that its L2 search reports **squared** Euclidean distances. A distance of 25 between `(0, 0)` and `(3, 4)` corresponds to an ordinary Euclidean distance of 5. Thresholds copied between these outputs change the accepted neighborhood. Larger similarity and smaller distance also run in opposite directions; document which quantity an adapter exposes.
 
 ```python
-from openai import OpenAI
+from math import hypot, isclose
 
-client = OpenAI()
-
-# Create embedding
-response = client.embeddings.create(
-    model="text-embedding-3-large",
-    input="Your text here",
-    dimensions=3072  # Can reduce: 256, 512, 1024, 1536
-)
-
-embedding = response.data[0].embedding
-print(f"Dimensions: {len(embedding)}")  # 3072
+left, right = (1.0, 0.0), (0.6, 0.8)
+assert isclose(hypot(*left), 1.0) and isclose(hypot(*right), 1.0)
+dot = sum(a * b for a, b in zip(left, right))
+squared_l2 = sum((a - b) ** 2 for a, b in zip(left, right))
+assert isclose(dot, 0.6)
+assert isclose(squared_l2, 2 - 2 * dot)
+assert isclose(squared_l2, 0.8)
 ```
 
-**Matryoshka Representation:**
-```python
-# Full embedding
-full = client.embeddings.create(
-    model="text-embedding-3-large",
-    input="text",
-    dimensions=3072
-)
+The [official OpenAI embedding guide](https://developers.openai.com/api/docs/guides/embeddings.md) documents supported model dimensions and shortening. Reducing dimensions through a supported model/API mechanism is different from slicing arbitrary model outputs. If shortening manually where the method permits it, normalization must be considered again. Do not compare a full-dimensional query against shortened stored vectors or silently mix independently regenerated spaces.
 
-# Truncated (still useful!)
-small = client.embeddings.create(
-    model="text-embedding-3-large",
-    input="text",
-    dimensions=512  # 6x less storage
-)
-```
+An open-weight encoder, including one run through [Sentence Transformers](https://www.sbert.net/docs/sentence_transformer/usage/usage.html), avoids a particular hosted API dependency but still consumes compute and requires a suitable license and deployment. Larger dimension does not guarantee better task quality. Evaluate language coverage, query/document asymmetry, domain terms, long inputs, and the target relevance labels. The main [Models Landscape](../../400-ai-ml/01-foundations/models-landscape.md) route handles dated model selection; this storage chapter does not rank every current encoder by one universal adjective.
 
-### Sentence Transformers (Open Source)
+## Exact search provides the baseline, not an automatic bottleneck
 
-```python
-from sentence_transformers import SentenceTransformer
+An exact flat scan over `N` dense `d`-dimensional vectors performs work proportional to `N × d` for a straightforward distance computation. Whether that is practical depends on candidate count, hardware, batching, data layout, and latency budget. There is no dimension such as 100 above which exact search becomes categorically impossible. A tenant predicate may reduce a large corpus to a few hundred eligible passages, making an exact scan attractive.
 
-# Load model
-model = SentenceTransformer('all-MiniLM-L6-v2')
+Approximate nearest-neighbor search trades some search completeness for resource and latency benefits. **Index recall** asks whether its returned neighbors match an exact oracle over the same vectors, metric, eligibility rules, and `k`. It does not ask whether the embedding captures a user's intent. An exact index can have perfect geometric recall and retrieve semantically useless passages. Conversely, approximate retrieval can return a different near-tied passage that is still excellent evidence.
 
-# Create embeddings
-sentences = ["This is a sentence", "Another sentence"]
-embeddings = model.encode(sentences)
+Separate these evaluations. First compare ANN candidates with the eligible exact neighbors. Then evaluate relevance, evidence coverage, citation integrity, and downstream answers using task labels. [Ai Evaluation Foundations](../../400-ai-ml/01-foundations/ai-evaluation-foundations.md) explains denominators and reference data; [Agent Evaluation Testing](../../400-ai-ml/04-agents/agent-evaluation-testing.md) connects component and workflow evaluation. For an empty eligible truth set, report that case explicitly rather than quietly award perfect recall or divide by zero.
 
-print(embeddings.shape)  # (2, 384)
-```
+### HNSW: graph navigation with measured search effort
 
-### Similarity Metrics
+HNSW uses a hierarchy of proximity graphs to navigate toward promising neighbors. Its graph-connectivity and construction settings affect build work, memory, and quality; its search-effort setting affects the candidates explored at query time. The [original paper](https://arxiv.org/abs/1603.09320) describes the algorithm and experimental behavior. A slogan such as “always `O(log N)` with more than 99% recall” is not a service guarantee.
 
-```
-Cosine Similarity:
-cos(A, B) = (A · B) / (||A|| × ||B||)
-Range: [-1, 1]
-Best for: Text embeddings (normalized)
+Increasing search effort often improves measured recall while adding work, but the result depends on the data and workload. Build parameters can require rebuilding the index. Filters, deletions, updates, dimensionality, and memory placement can change the practical outcome. A graph's final layer still performs approximate navigation; “the bottom layer is exact” is an incorrect explanation of the hierarchy.
 
-Dot Product:
-A · B = Σ(ai × bi)
-Range: unbounded
-Best for: Pre-normalized vectors (OpenAI)
+### IVF, quantization, ScaNN, and disk-oriented designs
 
-Euclidean Distance (L2):
-√Σ(ai - bi)²
-Range: [0, ∞)
-Best for: Image embeddings, spatial data
-```
+An inverted-file index partitions vectors into lists associated with coarse representatives. Search examines selected lists and then their contents. The number of lists probed controls a coverage/work tradeoff. Training must represent the target distribution; an index trained before a major distribution shift can become a poor match. “IVF” does not by itself specify whether candidates retain full vectors, quantized codes, or an additional refinement stage.
 
-**Python Example:**
+Product quantization splits a vector into subvectors and represents each using a codebook. With `m` subquantizers and `b` bits per code, the code itself occupies `m × b / 8` bytes per vector when byte alignment permits. This excludes IDs, coarse centroids, inverted-list structures, codebooks, retained original vectors, and other overhead. The previous claim that `m` always means bytes assumes eight-bit codes. The actual [FAISS index table](https://github.com/facebookresearch/faiss/wiki/Faiss-indexes) makes these distinctions concrete.
 
-```python
-import numpy as np
+Compression changes distances or candidate ordering unless a later stage re-scores with originals. Quantization can improve memory pressure and throughput while reducing recall, but the loss is empirical, not a fixed “slight” percentage. [Qdrant's quantization guide](https://qdrant.tech/documentation/guides/quantization/) describes its options and rescoring choices. Fourfold shrinkage of float32 values to int8 values does not imply fourfold shrinkage of an entire replicated database.
 
-def cosine_similarity(a, b):
-    return np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b))
+[ScaNN's anisotropic quantization work](https://arxiv.org/abs/1908.10396) optimizes a particular approximate-search objective. Disk-oriented indexes and memory mapping address different parts of the memory/storage tradeoff. Neither is adequately described by an invented universal square-root complexity or a promise that all graph data must remain in RAM. Compare the exact implementation, storage placement, cache behavior, and quality under your query distribution.
 
-def dot_product(a, b):
-    return np.dot(a, b)
+The [executable index fixture](examples/vector_index_contract.py) builds a real flat FAISS oracle, an HNSW index, and a trained IVF-PQ index. On its small generated-vector dataset, it reports HNSW recall against the oracle and demonstrates that unnormalized dot product can rank differently from cosine. It also verifies squared-L2 output and the code size for two four-bit subquantizers. The fixture is a reproducible mechanics exercise, not evidence for a vendor ranking or billion-vector performance claim.
 
-def euclidean_distance(a, b):
-    return np.linalg.norm(a - b)
+## Choose a storage product through its actual contract
 
-# Compare
-vec1 = np.array([0.1, 0.2, 0.3])
-vec2 = np.array([0.15, 0.25, 0.35])
+The useful distinction is not “research database versus production database” based on a name. Compare deployment, authorization, filter semantics, mutation visibility, transaction scope, backup/rebuild behavior, supported index algorithms, and the query workload. Do not infer an undocumented internal index algorithm from a service's marketing label. Current capabilities can also differ between local, standalone, distributed, and managed deployments bearing the same project name.
 
-print(f"Cosine: {cosine_similarity(vec1, vec2):.4f}")  # ~0.9986
-print(f"Dot:    {dot_product(vec1, vec2):.4f}")        # ~0.185
-print(f"L2:     {euclidean_distance(vec1, vec2):.4f}")  # ~0.0866
-```
+| Option | What it contributes | What still requires explicit verification |
+|---|---|---|
+| Pinecone | Managed vector indexing and retrieval surfaces | Index type, freshness, namespace design, limits, usage and retention costs |
+| Milvus / Zilliz | Vector-oriented engine with multiple index and deployment choices | Chosen deployment's dependencies, index availability, consistency, operational ownership |
+| Qdrant | Vector and payload search, filtering, fusion, collection and replication tools | Server security, update ordering/visibility, shard configuration, lifecycle integration |
+| Weaviate | Vector, lexical/hybrid, vectorizer and retrieval/generation integrations | Client/server compatibility, fusion defaults, provider credentials, module and filter configuration |
+| Chroma | Embedded, persistent, server, and managed client paths | Collection configuration, identity/access boundary, deployment suitability, recovery |
+| FAISS | Numerical search/index library with CPU and selected GPU support | Metadata, authorization, service interface, durability, versioned publication, operational tooling |
+| pgvector | Vector storage/search inside PostgreSQL | Index/operator choice, planner/filter behavior, workload interference, PostgreSQL operations |
 
----
+### Pinecone: managed indexing still has observable freshness
 
-## Алгоритмы поиска
+Pinecone's [indexing overview](https://docs.pinecone.io/guides/index-data/indexing-overview) and [limits](https://docs.pinecone.io/reference/api/database-limits) establish the current service surfaces. Choose the index and embedding ownership deliberately: integrated embedding changes ingestion and query interfaces compared with supplying vectors yourself. Dimension, metric, metadata layout, namespaces, and region need to match the application. A namespace is a data-scoping mechanism; its mere existence does not authenticate a caller or decide which namespace the caller may choose.
 
-### Почему не Brute Force?
+The [data-freshness guide](https://docs.pinecone.io/guides/data/check-data-freshness) explicitly describes eventual visibility and, for supported serverless Database API workflows, log sequence numbers for observing whether queries reflect writes. A successful upsert response and a query seeing the new record are different events. Aggregate counts can help inspection but cannot prove that a particular revision and payload are correct. Use the documented operation-specific mechanism rather than insert an arbitrary sleep and call it consistency.
 
-```
-Brute Force:
-- Compare query to ALL vectors
-- O(n × d) complexity
-- 1M vectors × 1536 dims = 1.5B operations per query
-- Too slow for production
-```
+Old pod/serverless comparisons, trial credits, and monthly minimums should not be treated as a permanent buying guide. Quote the current region, index type, plan, read/write usage, storage, and support terms when making an actual purchase decision. “Zero ops” is also too broad: the team retains data lifecycle, access control integration, quality evaluation, cost management, and incident procedures.
 
-### HNSW (Hierarchical Navigable Small World)
+### Milvus and Zilliz: select the deployment, not just the project
 
-```
-                    Layer 2 (sparse)
-                    ○───────○
-                   /         \
-                  /           \
-              Layer 1 (medium)
-              ○───○───○───○
-             /|   |   |   |\
-            / |   |   |   | \
-       Layer 0 (dense - all nodes)
-       ○─○─○─○─○─○─○─○─○─○─○─○
+The [official Milvus repository](https://raw.githubusercontent.com/milvus-io/milvus/master/README.md) describes multiple index families, hardware options, standalone/distributed use, and a lightweight local route. A distributed architecture separates responsibilities such as request handling, data ingestion, index construction, and query execution, but component topology evolves. An old diagram listing a particular broker and fixed node roles is not a current installation specification.
 
-Search: Start from top, navigate down
-```
+Select a supported deployment and release, then verify its documentation for ingestion durability, consistency options, index availability, scalar filtering, and loading/query behavior. Zilliz is a managed service route rather than a license to copy an old Milvus price table into a current estimate. A local exercise can simplify API development without establishing distributed recovery, supported GPU indexes, or managed-service billing. This review used the official repository when several documentation URLs entered redirect loops; it does not certify a current Milvus installation from those failed pages.
 
-**Характеристики:**
-- **Pros:** High recall (>99%), logarithmic complexity
-- **Cons:** Memory-intensive, slow index build
-- **Parameters:**
-  - `M`: Connections per node (16-64)
-  - `ef_construction`: Build quality (100-500)
-  - `ef_search`: Search quality/speed trade-off
+### Qdrant: payload filtering and update semantics are part of the design
+
+Qdrant combines vector search with [payload indexing](https://qdrant.tech/documentation/concepts/indexing/) and [filter predicates](https://qdrant.tech/documentation/concepts/filtering/). A useful tenant design chooses both the storage partition and the trusted predicate builder. Indexing the field can affect query planning and performance; it does not make an untrusted tenant supplied by the browser authoritative. Compound and nested data also require the correct predicate scope.
+
+The current client uses `query_points` for the query paths shown in the [hybrid-query documentation](https://qdrant.tech/documentation/concepts/hybrid-queries/). Older examples based on removed client methods should not be assumed compatible. A text-match condition filters candidates; it does not run a ranked lexical branch and fuse its ranking with a dense branch. That distinction matters when exact identifiers and natural-language paraphrases must both be found.
+
+The [collection guide](https://qdrant.tech/documentation/concepts/collections/) documents alias changes for routing to another collection. Switching an alias can atomically change that routing reference under the documented service mechanism; it does not simultaneously switch the query encoder, source permissions, every cache entry, or another database's rows. The [distributed deployment guide](https://qdrant.tech/documentation/scaling/distributed_deployment/) must be read for the chosen deployment's replication and transfer behavior. Avoid replacing this scope with the unsupported blanket statement “ACID transactions.”
+
+The local fixture executes persistent storage, stable-ID replacement, scoped deletion, alias routing, and reopen behavior. One check shows that a full point upsert can drop an omitted tenant payload field. Retrying a partial object as though it were a merge can therefore alter eligibility. Use the documented [point operation](https://qdrant.tech/documentation/manage-data/points/) for the intended replacement or update, and test the resulting payload.
+
+### Weaviate: distinguish ranking, vectorization, and generation
+
+Weaviate's [Python client guide](https://docs.weaviate.io/weaviate/client-libraries/python) describes the current collection-oriented interfaces and configuration. Client/server compatibility and configured vectorizer modules matter. Automatic vectorization requires the corresponding model connection and credentials; it does not mean the embedding step has no external dependency or cost. Generation over retrieved objects adds another inference operation whose quality remains separate from retrieval.
+
+The [hybrid-search explanation](https://docs.weaviate.io/weaviate/concepts/search/hybrid-search) distinguishes ranked fusion from relative-score fusion. Relative-score fusion has been the default since v1.24; older “ranked is the default” snippets are stale. A weight such as alpha changes a particular combination of branch results, not the probability that the final evidence is correct. Keep fusion type, branch candidate count, filters, and target vector in the experiment configuration.
+
+### Chroma: client persistence is a deployment choice
+
+[Chroma's client documentation](https://docs.trychroma.com/docs/run-chroma/clients.md) distinguishes in-memory, local persistent, client-server, and cloud usage. Persisting to a directory is useful, but the directory alone does not establish high availability, backup, authentication, or a multi-user security boundary. Conversely, labeling the whole product “not production-ready” from an old prototype description ignores its different deployment options.
+
+The [collection configuration guide](https://docs.trychroma.com/docs/collections/configure) distinguishes index and embedding-function configuration, including different single-node and distributed options. Do not assume that an old `hnsw:space` metadata example remains the right interface for every current deployment. Supplying text without an explicit embedding strategy may invoke a default model or dependency. Supplying vectors yourself requires the same dimension/space discipline as any other store.
+
+### FAISS and pgvector: different amounts of database infrastructure
+
+FAISS supplies indexes, search, training, and index serialization. Its [I/O guide](https://github.com/facebookresearch/faiss/wiki/Index-IO%2C-cloning-and-hyper-parameter-tuning) makes trust in index files important. Metadata, tenant enforcement, source revision joins, replicas, and service authentication belong to the surrounding system. A library can be used in a production system, but it does not become a complete database merely because an index is saved to disk. CPU and GPU support also vary by index, build, and platform; this chapter's actual checks are CPU-only.
+
+[pgvector](https://raw.githubusercontent.com/pgvector/pgvector/master/README.md) stores vectors alongside PostgreSQL data and supports exact and approximate queries. SQL transactions can keep a source row and a supplied vector update atomic when both changes happen in one database transaction. They do not make an external embedding API call transactional; a worker that encoded an old snapshot can still arrive late. Keep the expected source revision in the database write condition.
+
+Filtering needs care in an approximate index plan. pgvector documents approximate scans followed by filter application and iterative scans that can search further to produce enough qualifying results. A selective relational predicate plus exact search may be appropriate; a partial index or partitioned layout may suit another workload. Use the correct distance operator, operator class, and ordered expression, then inspect the real plan. “Already use PostgreSQL” is a reason to evaluate pgvector, not a guarantee that it wins below ten million vectors or fails above a fixed count.
+
+## Chunking and provenance determine what can be retrieved
+
+A chunk is a retrieval unit, not necessarily a fixed number of tokens. Its boundaries determine whether a requirement, exception, table heading, and source citation remain together. Large chunks can dilute a focused answer with unrelated material; very small chunks can lose the context that makes a sentence interpretable. Neither implies a universal best size. Compare a paragraph/heading-aware baseline with alternatives on real questions and source types.
+
+If a splitter counts Python characters by default, `chunk_size=500` means characters unless a tokenizer-backed length function changes that contract. It is not automatically 500 tokens. Overlap can recover boundary context but increases storage, embedding work, duplicate retrieval, and context consumption. Semantic splitting or contextual enrichment can help selected tasks while adding model cost, nondeterminism, and new failure modes; a universal claim that they always outperform simpler boundaries is unsupported.
+
+[Anthropic's contextual retrieval description](https://www.anthropic.com/news/contextual-retrieval) explains adding document-specific context to chunks before indexing and evaluates a particular retrieval setup. Giving an LLM only the first thousand characters is not an equivalent implementation when the relevant context occurs later. Preserve the original passage, its offsets, and any generated enrichment separately. Generated context should not masquerade as a quotation from the source.
+
+A useful chunk record includes tenant/source identity, revision or content hash, extraction/chunking recipe, embedding-space identifier, chunk identity, and coordinates such as page and offsets in a named normalized extraction. A new parser or chunker can change these coordinates even when the underlying file remains unchanged. [Tutorial Document Qa](../../400-ai-ml/07-tutorials/tutorial-document-qa.md) provides a tested source-span exercise; [Multimodal Ai Guide](../../400-ai-ml/03-advanced/multimodal-ai-guide.md) extends provenance to images, crops, and media time.
+
+## Hybrid retrieval and reranking: combine candidates deliberately
+
+Lexical retrieval often helps with exact error codes, product IDs, or uncommon names. Dense retrieval can help with paraphrases and conceptual similarity. Both can miss relevant material. A dense search with a keyword filter asks for semantic neighbors that also satisfy a predicate; a hybrid search retrieves candidates from separate ranking branches and combines them. Calling those operations by the same name hides different recall behavior.
+
+Reciprocal rank fusion assigns each candidate a sum of `1 / (constant + rank)` over branches that contain it. Ranks start at one here. RRF can combine incomparable score scales without pretending that a BM25 score and a cosine similarity share units. It still depends on branch eligibility and depth: no fusion method can recover a document that neither branch retrieved. Deduplicate identities within each branch before fusion, or repeated entries can inflate the result.
 
 ```python
-# Qdrant HNSW config
-from qdrant_client.models import HnswConfigDiff
+from sys import path
+path.insert(0, "300-systems/databases/examples")
+from retrieval_lifecycle_lab import rrf, recall_at_k
 
-collection_config = {
-    "hnsw_config": HnswConfigDiff(
-        m=16,                    # Connections per node
-        ef_construct=100,        # Build quality
-        full_scan_threshold=10000  # When to use brute force
-    )
-}
+lexical = ["error-code", "overview"]
+dense = ["overview", "concept"]
+assert rrf([lexical, dense]) == ["overview", "error-code", "concept"]
+assert recall_at_k(["error-code", "overview"], ["overview", "concept"]) == 0.5
 ```
 
-### IVF (Inverted File Index)
+Relative-score fusion instead uses branch score magnitudes after a defined transformation, as in Weaviate's documented implementation. A cross-encoder reranker jointly evaluates the query and each candidate, adding inference work and another model dependency. Maximal marginal relevance encourages diversity among selected candidates. These are different stages and objectives, not interchangeable synonyms for “hybrid.” None should be presumed better on every query type.
 
-```
-       Cluster 1    Cluster 2    Cluster 3
-       ┌───────┐    ┌───────┐    ┌───────┐
-       │ ○ ○ ○ │    │ ○ ○ ○ │    │ ○ ○ ○ │
-       │ ○ ○   │    │ ○ ○ ○ │    │ ○ ○   │
-       └───────┘    └───────┘    └───────┘
-           ↑            ↑            ↑
-           └────────────┼────────────┘
-                        │
-                  Query: Find nearest cluster(s)
-                         then search within
-```
+Apply mandatory authorization and lifecycle restrictions to every candidate branch before its limit whenever the system supports that contract. Recheck current authority before exposing evidence, especially when an external index can lag a revocation. Post-filtering a global top-one result can return nothing even though an allowed second neighbor exists. Increasing `k` may reduce this symptom but does not turn retrieval depth into an authorization policy. The FAISS and Qdrant fixtures both demonstrate the eligibility/limit distinction.
 
-**Характеристики:**
-- **Pros:** Scalable, less memory than HNSW
-- **Cons:** Lower recall, requires training
-- **Parameters:**
-  - `nlist`: Number of clusters (sqrt(n) to 4*sqrt(n))
-  - `nprobe`: Clusters to search (1-nlist)
+## Publish derived data against the source revision
 
-### Product Quantization (PQ)
+Suppose revision 8 is submitted for embedding. Before the worker finishes, revision 9 deletes a paragraph or revokes its access. If the old worker blindly upserts revision 8, it can restore stale or forbidden evidence. A retry can create the same effect long after the deletion. Stable point IDs prevent duplicate IDs; they do not automatically compare source versions or enforce deletion dominance.
 
-```
-Original vector: [0.12, 0.34, 0.56, 0.78, ...]  (1536 floats = 6KB)
-                          ↓ Quantize
-Compressed:      [code1, code2, code3, ...]     (192 bytes = 32x smaller)
+A useful ingestion record binds the job to tenant, source ID, source revision/hash, and embedding-space generation. Publishing must follow the authority system's current contract. When source and vectors share one database, a transactional compare-and-write can refuse stale jobs. When they live in separate systems, use a durable change log/outbox, version-aware publication, reconciliation, and a final authoritative eligibility check. Separate systems do not acquire cross-system atomicity because each is individually durable.
+
+```mermaid
+sequenceDiagram
+    participant S as Source authority
+    participant W as Embedding worker
+    participant I as Derived index
+    S->>W: Encode revision 8 in space A
+    S->>S: Revision 9 revokes or deletes content
+    W->>I: Attempt publication for revision 8
+    I->>S: Validate expected revision and eligibility
+    S-->>I: Revision 8 is stale
+    I-->>W: Refuse stale publication
+    Note over S,I: External stores need an explicit reconciliation protocol
 ```
 
-**Trade-off:** 4-16x compression, slight accuracy loss
+The [SQLite lifecycle model](examples/retrieval_lifecycle_lab.py) deliberately places authority and derived records in one database so the compare-and-write can actually be atomic. Queries join the current source revision and eligibility before exact ranking. A publication from an old job is refused. Already published vectors become ineligible immediately when the source revision changes. The trusted ingestion worker supplies jobs; this is not an authentication service or a multi-user policy engine.
 
-### Algorithm Selection
-
-| Algorithm | Memory | Speed | Recall | Best For |
-|-----------|--------|-------|--------|----------|
-| HNSW | High | Fast | 99%+ | Production, quality-critical |
-| IVF | Medium | Medium | 95%+ | Large datasets |
-| IVF+PQ | Low | Medium | 90%+ | Billion-scale |
-| DiskANN | Low | Medium | 95%+ | Larger than RAM |
-
----
-
-## Pinecone
-
-### Overview
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                    PINECONE                                │
-├────────────────────────────────────────────────────────────┤
-│ Type:        Fully managed, cloud-native                   │
-│ Architecture: Serverless (Jan 2024) or Pods               │
-│ Best for:    Zero-ops production, fast time-to-market     │
-│ Pricing:     Usage-based (storage + RU + WU)              │
-└────────────────────────────────────────────────────────────┘
-```
-
-### Serverless vs Pods
-
-| Aspect | Serverless | Pods |
-|--------|------------|------|
-| Scaling | Automatic | Manual |
-| Pricing | Usage-based | Per-pod/minute |
-| Cost at idle | Near zero | Pod baseline |
-| Setup | Instant | Configure capacity |
-
-**Recommendation:** Serverless for most new projects
-
-### Quick Start
+Run this example from the vault root. It uses explicit hand-authored vectors to demonstrate the lifecycle rather than claim that those vectors encode the displayed sentences.
 
 ```python
-from pinecone import Pinecone, ServerlessSpec
-
-# Initialize
-pc = Pinecone(api_key="YOUR_API_KEY")
-
-# Create serverless index
-pc.create_index(
-    name="my-index",
-    dimension=1536,
-    metric="cosine",
-    spec=ServerlessSpec(
-        cloud="aws",
-        region="us-east-1"
-    )
-)
-
-# Connect
-index = pc.Index("my-index")
-
-# Upsert vectors
-index.upsert(
-    vectors=[
-        {
-            "id": "doc1",
-            "values": [0.1, 0.2, ...],  # 1536 dims
-            "metadata": {"title": "Document 1", "category": "tech"}
-        }
-    ]
-)
-
-# Query
-results = index.query(
-    vector=[0.1, 0.2, ...],
-    top_k=5,
-    include_metadata=True,
-    filter={"category": {"$eq": "tech"}}
-)
-```
-
-### Pricing (Dec 2025)
-
-```
-Serverless:
-├── Storage:     $0.33/GB/month
-├── Read Units:  $8.25/million
-├── Write Units: $2.00/million
-└── Free:        $100 credits to start
-
-Pods:
-├── Starter:     $0.00 (1 pod, limited)
-├── Standard:    $0.0833/hour/pod
-└── Enterprise:  Custom pricing
-```
-
----
-
-## Milvus
-
-### Overview
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                      MILVUS                                │
-├────────────────────────────────────────────────────────────┤
-│ Type:        Open-source, distributed                      │
-│ Architecture: Cloud-native, compute/storage separation    │
-│ Best for:    Billion-scale, GPU acceleration, full control│
-│ Managed:     Zilliz Cloud                                 │
-└────────────────────────────────────────────────────────────┘
-```
-
-### Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                     Milvus Cluster                          │
-├──────────────┬──────────────┬──────────────┬───────────────┤
-│   Proxy      │   Query Node │   Data Node  │   Index Node  │
-│   (routing)  │   (search)   │   (storage)  │   (indexing)  │
-└──────┬───────┴──────────────┴──────┬───────┴───────────────┘
-       │                              │
-       ▼                              ▼
-┌──────────────┐              ┌───────────────┐
-│  etcd        │              │  MinIO/S3     │
-│  (metadata)  │              │  (storage)    │
-└──────────────┘              └───────────────┘
-```
-
-### Index Types
-
-| Index | Type | GPU | Best For |
-|-------|------|-----|----------|
-| FLAT | Brute force | No | <10K vectors |
-| IVF_FLAT | Clustering | No | General use |
-| IVF_SQ8 | Quantized | No | Memory-constrained |
-| IVF_PQ | Compressed | No | Billion-scale |
-| HNSW | Graph | No | High recall |
-| GPU_IVF_FLAT | GPU | Yes | Fast ingestion |
-| GPU_IVF_PQ | GPU | Yes | Large + fast |
-| DiskANN | SSD | No | Larger than RAM |
-
-### Quick Start
-
-```python
-from pymilvus import connections, Collection, FieldSchema, CollectionSchema, DataType
-
-# Connect
-connections.connect("default", host="localhost", port="19530")
-
-# Define schema
-fields = [
-    FieldSchema(name="id", dtype=DataType.INT64, is_primary=True, auto_id=True),
-    FieldSchema(name="text", dtype=DataType.VARCHAR, max_length=65535),
-    FieldSchema(name="embedding", dtype=DataType.FLOAT_VECTOR, dim=1536)
-]
-schema = CollectionSchema(fields, "Document embeddings")
-
-# Create collection
-collection = Collection("documents", schema)
-
-# Insert
-data = [
-    ["doc1", "doc2"],  # texts
-    [[0.1, 0.2, ...], [0.3, 0.4, ...]]  # embeddings
-]
-collection.insert(data)
-
-# Create index
-index_params = {
-    "metric_type": "COSINE",
-    "index_type": "HNSW",
-    "params": {"M": 16, "efConstruction": 256}
-}
-collection.create_index("embedding", index_params)
-
-# Load and search
-collection.load()
-results = collection.search(
-    data=[[0.1, 0.2, ...]],
-    anns_field="embedding",
-    param={"metric_type": "COSINE", "params": {"ef": 64}},
-    limit=5
-)
-```
-
-### Zilliz Cloud Pricing
-
-```
-Serverless:
-├── Compute:  $4/million vCUs
-├── Storage:  $0.02/GB/hour
-└── Free tier available
-
-Dedicated:
-├── Starter:    $99/month
-├── Standard:   $299/month
-└── Enterprise: Custom
-```
-
----
-
-## Qdrant
-
-### Overview
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                      QDRANT                                │
-├────────────────────────────────────────────────────────────┤
-│ Type:        Open-source, written in Rust                  │
-│ Architecture: Single binary, HNSW-based                   │
-│ Best for:    Performance, complex filtering, edge         │
-│ Managed:     Qdrant Cloud                                 │
-└────────────────────────────────────────────────────────────┘
-```
-
-### Key Features
-
-- **Rust:** Memory safety, no GC pauses
-- **HNSW with Quantization:** High recall + compression
-- **Powerful Filtering:** Complex boolean queries
-- **Multi-tenancy:** Flexible sharding
-- **ACID Transactions:** Data integrity
-
-### Quick Start
-
-```python
-from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct
-
-# Connect
-client = QdrantClient(host="localhost", port=6333)
-
-# Create collection
-client.create_collection(
-    collection_name="documents",
-    vectors_config=VectorParams(
-        size=1536,
-        distance=Distance.COSINE
-    )
-)
-
-# Insert points
-client.upsert(
-    collection_name="documents",
-    points=[
-        PointStruct(
-            id=1,
-            vector=[0.1, 0.2, ...],
-            payload={"title": "Doc 1", "category": "tech"}
-        )
-    ]
-)
-
-# Search with filtering
-results = client.search(
-    collection_name="documents",
-    query_vector=[0.1, 0.2, ...],
-    query_filter={
-        "must": [
-            {"key": "category", "match": {"value": "tech"}}
-        ]
-    },
-    limit=5
-)
-```
-
-### Advanced Filtering
-
-```python
-from qdrant_client.models import Filter, FieldCondition, MatchValue, Range
-
-# Complex filter
-filter = Filter(
-    must=[
-        FieldCondition(
-            key="category",
-            match=MatchValue(value="tech")
-        ),
-        FieldCondition(
-            key="year",
-            range=Range(gte=2023)
-        )
-    ],
-    must_not=[
-        FieldCondition(
-            key="status",
-            match=MatchValue(value="draft")
-        )
-    ]
-)
-
-results = client.search(
-    collection_name="documents",
-    query_vector=query_embedding,
-    query_filter=filter,
-    limit=10
-)
-```
-
-### Quantization for Memory Savings
-
-```python
-from qdrant_client.models import ScalarQuantizationConfig, ScalarType
-
-# Enable scalar quantization (4x memory reduction)
-client.update_collection(
-    collection_name="documents",
-    quantization_config=ScalarQuantizationConfig(
-        type=ScalarType.INT8,
-        quantile=0.99,
-        always_ram=True
-    )
-)
-```
-
----
-
-## Weaviate
-
-### Overview
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                     WEAVIATE                               │
-├────────────────────────────────────────────────────────────┤
-│ Type:        Open-source, modular                          │
-│ Architecture: GraphQL API, plugin modules                  │
-│ Best for:    Hybrid search, RAG, multimodal               │
-│ Managed:     Weaviate Cloud                               │
-└────────────────────────────────────────────────────────────┘
-```
-
-### Key Features
-
-- **Hybrid Search:** Vector + BM25 in one query
-- **Modules:** Vectorizers, generators, rankers
-- **GraphQL API:** Flexible queries
-- **Generative Search:** Built-in RAG
-
-### Quick Start
-
-```python
-import weaviate
-from weaviate.classes.init import Auth
-
-# Connect to Cloud
-client = weaviate.connect_to_weaviate_cloud(
-    cluster_url="YOUR_URL",
-    auth_credentials=Auth.api_key("YOUR_KEY")
-)
-
-# Create collection with vectorizer
-client.collections.create(
-    name="Document",
-    vectorizer_config=[
-        weaviate.classes.config.Configure.Vectorizer.text2vec_openai()
-    ],
-    generative_config=weaviate.classes.config.Configure.Generative.openai()
-)
-
-# Add data (auto-vectorized!)
-collection = client.collections.get("Document")
-collection.data.insert({
-    "title": "My Document",
-    "content": "This is the content..."
-})
-
-# Hybrid search
-results = collection.query.hybrid(
-    query="machine learning",
-    alpha=0.5,  # 0=BM25, 1=vector
-    limit=5
-)
-
-# Generative search (RAG)
-results = collection.generate.near_text(
-    query="What is ML?",
-    grouped_task="Summarize these documents",
-    limit=3
-)
-```
-
-### Hybrid Search Deep Dive
-
-```python
-# Alpha controls blend
-#   alpha=0.0  →  Pure BM25 (keyword)
-#   alpha=0.5  →  Equal blend (default)
-#   alpha=1.0  →  Pure vector (semantic)
-
-# Keyword-focused
-results = collection.query.hybrid(
-    query="python tutorial",
-    alpha=0.2,  # More keyword weight
-    limit=10
-)
-
-# Semantic-focused
-results = collection.query.hybrid(
-    query="how to learn programming",
-    alpha=0.8,  # More vector weight
-    limit=10
-)
-```
-
-### Fusion Algorithms
-
-```
-Ranked Fusion (default):
-- Combines ranks from both searches
-- Simple, works well generally
-
-Relative Score Fusion:
-- Normalizes scores before combining
-- Better when score magnitudes differ
-```
-
----
-
-## Chroma
-
-### Overview
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                      CHROMA                                │
-├────────────────────────────────────────────────────────────┤
-│ Type:        Open-source, local-first                      │
-│ Architecture: Embedded or client-server                    │
-│ Best for:    Prototyping, LangChain, development          │
-│ Status:      Production features evolving                  │
-└────────────────────────────────────────────────────────────┘
-```
-
-### Quick Start
-
-```python
-import chromadb
-from chromadb.utils import embedding_functions
-
-# In-memory (development)
-client = chromadb.Client()
-
-# Persistent (production-like)
-client = chromadb.PersistentClient(path="./chroma_db")
-
-# With OpenAI embeddings
-openai_ef = embedding_functions.OpenAIEmbeddingFunction(
-    api_key="YOUR_KEY",
-    model_name="text-embedding-3-small"
-)
-
-# Create collection
-collection = client.create_collection(
-    name="documents",
-    embedding_function=openai_ef,
-    metadata={"hnsw:space": "cosine"}
-)
-
-# Add documents (auto-embedded!)
-collection.add(
-    documents=["Document 1 text", "Document 2 text"],
-    metadatas=[{"source": "doc1"}, {"source": "doc2"}],
-    ids=["id1", "id2"]
-)
-
-# Query
-results = collection.query(
-    query_texts=["What is machine learning?"],
-    n_results=5,
-    where={"source": "doc1"}
-)
-```
-
-### LangChain Integration
-
-```python
-from langchain_community.vectorstores import Chroma
-from langchain_openai import OpenAIEmbeddings
-from langchain_community.document_loaders import TextLoader
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-
-# Load and split documents
-loader = TextLoader("document.txt")
-documents = loader.load()
-
-text_splitter = RecursiveCharacterTextSplitter(
-    chunk_size=500,
-    chunk_overlap=50
-)
-splits = text_splitter.split_documents(documents)
-
-# Create vector store
-vectorstore = Chroma.from_documents(
-    documents=splits,
-    embedding=OpenAIEmbeddings(),
-    persist_directory="./chroma_db"
-)
-
-# Retrieve
-retriever = vectorstore.as_retriever(
-    search_type="mmr",  # Maximum Marginal Relevance
-    search_kwargs={"k": 5}
-)
-
-docs = retriever.invoke("What is the main topic?")
-```
-
----
-
-## FAISS
-
-### Overview
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                       FAISS                                │
-├────────────────────────────────────────────────────────────┤
-│ Type:        Library (not a database)                      │
-│ By:          Facebook AI Research                          │
-│ Architecture: In-memory, GPU support                       │
-│ Best for:    Research, custom solutions, benchmarks        │
-└────────────────────────────────────────────────────────────┘
-```
-
-### Key Features
-
-- **GPU Acceleration:** CUDA support
-- **Multiple Indexes:** Flat, IVF, HNSW, PQ
-- **No Server:** Just a library
-- **Battle-tested:** Used in production at Meta
-
-### Quick Start
-
-```python
-import faiss
-import numpy as np
-
-# Create random embeddings
-d = 1536  # dimension
-nb = 10000  # database size
-np.random.seed(42)
-xb = np.random.random((nb, d)).astype('float32')
-
-# Build index
-index = faiss.IndexFlatL2(d)  # Brute-force L2
-index.add(xb)
-
-print(f"Total vectors: {index.ntotal}")
-
-# Search
-k = 5  # top-k results
-xq = np.random.random((1, d)).astype('float32')  # query
-
-D, I = index.search(xq, k)
-print(f"Distances: {D}")
-print(f"Indices: {I}")
-```
-
-### Index Types
-
-```python
-# 1. Flat (brute-force, exact)
-index = faiss.IndexFlatL2(d)
-
-# 2. IVF (clustering)
-nlist = 100  # number of clusters
-quantizer = faiss.IndexFlatL2(d)
-index = faiss.IndexIVFFlat(quantizer, d, nlist)
-index.train(xb)  # Required!
-index.add(xb)
-
-# 3. HNSW
-index = faiss.IndexHNSWFlat(d, 32)  # 32 = M parameter
-index.add(xb)
-
-# 4. IVF + PQ (compressed)
-m = 8  # bytes per vector
-index = faiss.IndexIVFPQ(quantizer, d, nlist, m, 8)
-index.train(xb)
-index.add(xb)
-```
-
-### GPU Acceleration
-
-```python
-# Single GPU
-res = faiss.StandardGpuResources()
-gpu_index = faiss.index_cpu_to_gpu(res, 0, index)
-
-# Multiple GPUs
-gpu_index = faiss.index_cpu_to_all_gpus(index)
-```
-
-### LangChain Integration
-
-```python
-from langchain_community.vectorstores import FAISS
-from langchain_openai import OpenAIEmbeddings
-
-# Create from documents
-vectorstore = FAISS.from_documents(
-    documents=splits,
-    embedding=OpenAIEmbeddings()
-)
-
-# Save/Load
-vectorstore.save_local("faiss_index")
-loaded = FAISS.load_local(
-    "faiss_index",
-    OpenAIEmbeddings(),
-    allow_dangerous_deserialization=True
-)
-```
-
----
-
-## pgvector
-
-### Overview
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                     pgvector                               │
-├────────────────────────────────────────────────────────────┤
-│ Type:        PostgreSQL extension                          │
-│ Best for:    Existing Postgres users, ACID + vectors       │
-│ Performance: Competitive with specialized DBs (2025)       │
-│ Limitation:  Requires PostgreSQL expertise                 │
-└────────────────────────────────────────────────────────────┘
-```
-
-### Installation
-
-```sql
--- Enable extension
-CREATE EXTENSION vector;
-
--- Create table
-CREATE TABLE documents (
-    id SERIAL PRIMARY KEY,
-    content TEXT,
-    embedding vector(1536)
-);
-
--- Insert
-INSERT INTO documents (content, embedding)
-VALUES ('Sample text', '[0.1, 0.2, ...]');
-```
-
-### Index Types
-
-```sql
--- HNSW (recommended)
-CREATE INDEX ON documents
-USING hnsw (embedding vector_cosine_ops)
-WITH (m = 16, ef_construction = 64);
-
--- IVFFlat (faster build, lower recall)
-CREATE INDEX ON documents
-USING ivfflat (embedding vector_cosine_ops)
-WITH (lists = 100);
-```
-
-### Queries
-
-```sql
--- Nearest neighbors (cosine)
-SELECT id, content, embedding <=> '[0.1, ...]' AS distance
-FROM documents
-ORDER BY embedding <=> '[0.1, ...]'
-LIMIT 5;
-
--- With filtering
-SELECT id, content
-FROM documents
-WHERE category = 'tech'
-ORDER BY embedding <=> '[0.1, ...]'
-LIMIT 5;
-```
-
-### Python Integration
-
-```python
-import psycopg2
-from pgvector.psycopg2 import register_vector
-
-conn = psycopg2.connect("dbname=mydb")
-register_vector(conn)
-
-cur = conn.cursor()
-
-# Search
-embedding = [0.1, 0.2, ...]
-cur.execute("""
-    SELECT id, content, embedding <=> %s AS distance
-    FROM documents
-    ORDER BY embedding <=> %s
-    LIMIT 5
-""", (embedding, embedding))
-
-results = cur.fetchall()
-```
-
-### Performance (2025 Benchmarks)
-
-```
-pgvectorscale vs Qdrant (50M vectors, 99% recall):
-┌───────────────┬─────────┐
-│ pgvectorscale │ 471 QPS │ ← 11.4x faster
-│ Qdrant        │  41 QPS │
-└───────────────┴─────────┘
-
-Both achieve sub-100ms p99 latency
-```
-
----
-
-## Chunking Strategies
-
-### Why Chunking Matters
-
-```
-Document (5000 tokens)
-        ↓
-  Chunking Strategy
-        ↓
-┌────────────────────────────────────────┐
-│ Chunk 1  │ Chunk 2  │ Chunk 3  │ ...  │
-│ 400 tok  │ 400 tok  │ 400 tok  │      │
-└────────────────────────────────────────┘
-        ↓
-  Embeddings (one per chunk)
-        ↓
-  Vector Database
-```
-
-### Recommended Settings
-
-```python
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-
-# Starting point (most projects)
-splitter = RecursiveCharacterTextSplitter(
-    chunk_size=500,      # ~400-512 tokens
-    chunk_overlap=50,    # 10-20% overlap
-    separators=["\n\n", "\n", ". ", " ", ""]
-)
-
-chunks = splitter.split_documents(documents)
-```
-
-### Strategy Comparison
-
-| Strategy | Recall | Precision | Best For |
-|----------|--------|-----------|----------|
-| Fixed size | Good | Medium | General use |
-| Semantic | Best | Good | Quality-critical |
-| Page-level | Good | Good | Structured docs |
-| No overlap | Medium | Best | Storage-constrained |
-
-### NVIDIA 2024 Benchmark Results
-
-```
-Accuracy by Strategy:
-Page-level:     ████████████████ 0.648 (winner)
-Semantic 400:   ███████████████  0.620
-Recursive 200:  ██████████████   0.580
-```
-
-### Advanced: Contextual Chunking (Anthropic 2024)
-
-```python
-# Idea: Add context to each chunk before embedding
-
-def add_context(document, chunk):
-    """Use LLM to add document context to chunk"""
-    prompt = f"""
-    Document: {document[:1000]}
-
-    Chunk: {chunk}
-
-    Add a brief context sentence before this chunk.
-    """
-    context = llm.invoke(prompt)
-    return f"{context}\n\n{chunk}"
-
-# Each chunk now includes document-level context
-contextualized_chunks = [
-    add_context(full_doc, chunk)
-    for chunk in chunks
-]
-```
-
----
-
-## Hybrid Search
-
-### Why Hybrid?
-
-```
-Query: "Python 3.12 new features"
-
-Vector Search (semantic):
-✓ "Latest Python version improvements"
-✗ "JavaScript ES2024 features"
-
-BM25 Search (keyword):
-✓ Documents containing "Python 3.12"
-✗ "Latest Python version improvements" (no exact match)
-
-Hybrid (combined):
-✓ Best of both worlds
-```
-
-### Reciprocal Rank Fusion (RRF)
-
-```
-RRF Score = Σ 1/(k + rank)
-
-Example (k=60):
-Document A: rank 1 in vector, rank 5 in BM25
-  RRF = 1/(60+1) + 1/(60+5) = 0.016 + 0.015 = 0.031
-
-Document B: rank 3 in vector, rank 2 in BM25
-  RRF = 1/(60+3) + 1/(60+2) = 0.016 + 0.016 = 0.032 ← Winner
-```
-
-### Implementation with Weaviate
-
-```python
-# Hybrid search
-results = collection.query.hybrid(
-    query="Python tutorial",
-    alpha=0.5,  # Equal weight
-    limit=10,
-    fusion_type="relative_score"  # or "ranked"
-)
-
-# Adjust for use case
-# Legal docs: alpha=0.3 (more keyword)
-# Creative search: alpha=0.8 (more semantic)
-```
-
-### Implementation with Qdrant
-
-```python
-from qdrant_client import models
-
-# Requires BM25 pre-indexing
-results = client.search(
-    collection_name="documents",
-    query_vector=query_embedding,
-    query_filter=models.Filter(
-        must=[
-            models.FieldCondition(
-                key="text",
-                match=models.MatchText(text="Python")
-            )
-        ]
-    ),
-    limit=10
-)
-```
-
----
-
-## LangChain Integration
-
-### Unified Interface
-
-```python
-from langchain_community.vectorstores import (
-    Chroma, FAISS, Pinecone, Qdrant, Weaviate, Milvus, PGVector
-)
-from langchain_openai import OpenAIEmbeddings
-
-embeddings = OpenAIEmbeddings()
-
-# All follow same pattern:
-# vectorstore = VectorStore.from_documents(docs, embeddings)
-# retriever = vectorstore.as_retriever()
-# docs = retriever.invoke("query")
-```
-
-### Complete RAG Pipeline
-
-```python
-from langchain_openai import ChatOpenAI
-from langchain.chains import create_retrieval_chain
-from langchain.chains.combine_documents import create_stuff_documents_chain
-from langchain_core.prompts import ChatPromptTemplate
-
-# 1. Vector store
-vectorstore = Chroma.from_documents(docs, embeddings)
-
-# 2. Retriever
-retriever = vectorstore.as_retriever(
-    search_type="mmr",
-    search_kwargs={"k": 5, "fetch_k": 20}
-)
-
-# 3. LLM
-llm = ChatOpenAI(model="gpt-4o")
-
-# 4. Prompt
-prompt = ChatPromptTemplate.from_template("""
-Answer based on the following context:
-
-{context}
-
-Question: {input}
-""")
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from sys import path
+path.insert(0, "300-systems/databases/examples")
+from retrieval_lifecycle_lab import Corpus
 
-# 5. Chain
-document_chain = create_stuff_documents_chain(llm, prompt)
-retrieval_chain = create_retrieval_chain(retriever, document_chain)
-
-# 6. Invoke
-result = retrieval_chain.invoke({"input": "What is the main topic?"})
-print(result["answer"])
-```
-
-### Search Types
-
-```python
-# 1. Similarity (default)
-retriever = vectorstore.as_retriever(
-    search_type="similarity",
-    search_kwargs={"k": 5}
-)
-
-# 2. MMR (Maximum Marginal Relevance) - reduces redundancy
-retriever = vectorstore.as_retriever(
-    search_type="mmr",
-    search_kwargs={
-        "k": 5,
-        "fetch_k": 20,  # Fetch more, then diversify
-        "lambda_mult": 0.5  # Balance relevance/diversity
-    }
-)
-
-# 3. Similarity with threshold
-retriever = vectorstore.as_retriever(
-    search_type="similarity_score_threshold",
-    search_kwargs={
-        "k": 5,
-        "score_threshold": 0.7  # Only highly relevant
-    }
-)
-```
-
----
-
-## Security & Access Control
-
-### Key Challenges
-
-```
-Security Risks:
-├── Embedding Inversion Attack
-│   └── Reconstruct original data from embeddings
-├── All-or-Nothing Access
-│   └── API keys grant full access
-├── Multi-tenant Data Leakage
-│   └── User A sees User B's data
-└── Missing Encryption
-    └── Data at rest/in transit exposed
-```
-
-### RBAC Implementation (Qdrant)
-
-```python
-from qdrant_client import QdrantClient
-import jwt
-
-# Generate JWT with permissions
-payload = {
-    "sub": "user123",
-    "access": [
-        {"collection": "public_docs", "access": "r"},
-        {"collection": "user123_private", "access": "rw"}
-    ]
-}
-token = jwt.encode(payload, SECRET_KEY, algorithm="HS256")
-
-# Connect with token
-client = QdrantClient(
-    url="https://your-qdrant-instance.com",
-    api_key=token  # JWT as API key
-)
-
-# User can only access permitted collections
-```
-
-### Multi-tenancy Patterns
-
-```python
-# Pattern 1: Collection per tenant
-client.create_collection(f"tenant_{tenant_id}")
-
-# Pattern 2: Payload filtering
-client.upsert(
-    collection_name="shared",
-    points=[
-        PointStruct(
-            id=1,
-            vector=[...],
-            payload={"tenant_id": "tenant123"}
-        )
-    ]
-)
-
-# Search with mandatory filter
-results = client.search(
-    collection_name="shared",
-    query_vector=[...],
-    query_filter={"must": [{"key": "tenant_id", "match": {"value": current_tenant}}]}
-)
-```
-
-### Best Practices Checklist
-
-```
-[ ] Enable TLS/HTTPS for all connections
-[ ] Use short-lived tokens (JWT with expiry)
-[ ] Implement RBAC at collection/document level
-[ ] Encrypt data at rest (if supported)
-[ ] Audit access logs
-[ ] Regular security assessments
-[ ] Compliance verification (SOC2, HIPAA, etc.)
-```
-
----
-
-## Production Best Practices
-
-### Scaling Strategies
-
-```
-Horizontal Scaling:
-┌────────────────────────────────────────────┐
-│          Load Balancer                      │
-└────────────┬─────────────┬─────────────────┘
-             │             │
-     ┌───────▼───────┐ ┌───▼───────────┐
-     │  Replica 1    │ │   Replica 2   │
-     │  (reads)      │ │   (reads)     │
-     └───────────────┘ └───────────────┘
-             │
-     ┌───────▼───────┐
-     │   Primary     │
-     │   (writes)    │
-     └───────────────┘
-
-Sharding:
-┌─────────────┐ ┌─────────────┐ ┌─────────────┐
-│  Shard 1    │ │  Shard 2    │ │  Shard 3    │
-│  (A-H)      │ │  (I-P)      │ │  (Q-Z)      │
-└─────────────┘ └─────────────┘ └─────────────┘
-```
-
-### Performance Optimization
-
-```python
-# 1. Batch operations
-# BAD: Individual upserts
-for doc in documents:
-    client.upsert(collection_name="docs", points=[doc])
-
-# GOOD: Batch upsert
-client.upsert(collection_name="docs", points=documents)
-
-# 2. Vector compression
-client.update_collection(
-    collection_name="docs",
-    quantization_config=ScalarQuantizationConfig(
-        type=ScalarType.INT8,  # 4x memory reduction
-        quantile=0.99,
-        always_ram=True
-    )
-)
-
-# 3. Pre-filtering
-# Instead of searching all vectors, filter first
-results = client.search(
-    collection_name="docs",
-    query_vector=[...],
-    query_filter={"must": [{"key": "category", "match": {"value": "tech"}}]},
-    limit=10
-)
-```
-
-### Monitoring Metrics
-
-```
-Key Metrics to Track:
-├── Latency
-│   ├── p50 (median)
-│   ├── p99 (critical!)  ← Focus here
-│   └── p999
-├── Throughput
-│   ├── Queries per second
-│   └── Inserts per second
-├── Recall
-│   └── Accuracy vs brute-force
-├── Resources
-│   ├── Memory usage
-│   ├── CPU utilization
-│   └── Disk I/O
-└── Errors
-    ├── Timeout rate
-    └── Error rate
-```
-
-### Production Checklist
-
-```
-[ ] High availability (replicas)
-[ ] Automatic failover
-[ ] Backup strategy
-[ ] Monitoring & alerting
-[ ] Load testing completed
-[ ] Security audit passed
-[ ] Documentation updated
-[ ] Runbook for incidents
-```
-
----
-
-## Cost Analysis
-
-### Break-Even: Managed vs Self-Hosted
-
-```
-Break-even point:
-~80-100 million queries/month
-~100 million vectors with high query volume
-
-Below threshold → Managed (Pinecone, Zilliz, Qdrant Cloud)
-Above threshold → Self-hosted (Milvus, Qdrant OSS)
-```
-
-### Cost Comparison Table
-
-| Provider | Free Tier | Entry Paid | Enterprise |
-|----------|-----------|------------|------------|
-| Pinecone | $100 credits | ~$70/mo | Custom |
-| Qdrant Cloud | 1GB free | ~$100/mo | Custom |
-| Zilliz (Milvus) | Free tier | $89/mo | Custom |
-| Weaviate | $25/mo | ~$50/mo | Custom |
-| Self-hosted | - | $200-500/mo* | - |
-
-*Self-hosted includes compute, storage, operations
-
-### Hidden Costs (Self-Hosted)
-
+with TemporaryDirectory() as directory:
+    corpus = Corpus(Path(directory) / "corpus.db")
+    corpus.space("space-a", 2, "fixture-encoder,chunker-v1,cosine")
+    corpus.put("tenant-a", "policy", "Original policy")
+    old_job = corpus.job("tenant-a", "policy", "space-a")
+    assert corpus.publish(old_job, [1.0, 0.0])
+    corpus.activate("tenant-a", "space-a")
+    assert corpus.query("tenant-a", "space-a", [1.0, 0.0], 1)
+    corpus.put("tenant-a", "policy", "Policy withdrawn", allowed=False)
+    assert not corpus.publish(old_job, [1.0, 0.0])
+    assert corpus.query("tenant-a", "space-a", [1.0, 0.0], 1) == []
 ```
-Self-hosted TCO:
-├── Compute (EC2, GKE, etc.)
-├── Storage (SSD for HNSW)
-├── Dependencies
-│   ├── Kafka/Pulsar (Milvus WAL)
-│   ├── etcd (metadata)
-│   └── Kubernetes
-├── Operations
-│   ├── Monitoring (Prometheus, Grafana)
-│   ├── Backups
-│   └── Updates
-└── Engineering time
-    └── Often the biggest cost!
-```
-
-### Recommendations
 
-```
-Startup/POC:
-→ Managed (Pinecone, Chroma Cloud)
-→ Minimize ops, focus on product
-
-Growth stage (<100M vectors):
-→ Managed with cost monitoring
-→ Consider Qdrant Cloud for cost-effectiveness
-
-Scale (>100M vectors, high QPS):
-→ Self-hosted (Milvus, Qdrant OSS)
-→ Dedicated infrastructure team
-```
+The [26 tests](examples/test_retrieval_lifecycle_lab.py) include revocation and deletion before/after publication, changed revisions, conflicting job outputs, missing source records, restart behavior, invalid vectors, tenant filtering, stable ties, and generation-switch gates. The model prioritizes safety by temporarily returning fewer results when an updated document has not yet been re-embedded. A real system must make that freshness/availability tradeoff visible rather than secretly return a stale revision.
 
----
+## Rebuild an index without mixing generations
 
-## Выбор решения
+A new encoder, dimension, metric, extraction, or chunking recipe can require a new generation. Build that generation separately, process current revisions, test quality and permissions, and establish its ingestion catch-up point. Switch a routing record only when the required coverage and compatibility gates are satisfied. Query encoders and result caches must follow the same generation; an alias change alone does not coordinate them.
 
-### Decision Flowchart
+The lifecycle exercise uses an immutable space recipe and a compare-and-swap route update. It refuses activation when an eligible current document has no vector in the new space, and rejects queries addressed to an inactive generation. That full-coverage policy is a teaching choice, not the only production policy: some systems intentionally activate partial coverage or retain multiple model generations. If so, specify the fallback and ranking semantics explicitly and measure missing evidence.
 
-```
-Start
-  │
-  ▼
-Already using PostgreSQL? ──Yes──► pgvector
-  │
-  No
-  │
-  ▼
-Need zero ops? ──Yes──► Pinecone Serverless
-  │
-  No
-  │
-  ▼
-Billion-scale + GPU? ──Yes──► Milvus/Zilliz
-  │
-  No
-  │
-  ▼
-Complex filtering needed? ──Yes──► Qdrant
-  │
-  No
-  │
-  ▼
-Need hybrid search? ──Yes──► Weaviate
-  │
-  No
-  │
-  ▼
-Prototyping/LangChain? ──Yes──► Chroma
-  │
-  No
-  │
-  ▼
-Custom/Research? ──Yes──► FAISS
+```mermaid
+flowchart LR
+    subgraph Build[Build independently]
+        direction TB
+        A[New encoder and recipe] --> B[Current revisions indexed]
+        B --> C[Quality and access checks]
+    end
+    subgraph Route[Coordinate activation]
+        direction TB
+        D[Catch up changes and validate coverage] --> E[Switch route and matching query encoder]
+        E --> F[Use generation-scoped result caches]
+    end
+    subgraph Recover[Retain recovery path]
+        direction TB
+        G[Observe stale and missing evidence] --> H[Reconcile or revert compatible route]
+    end
+    Build --> Route --> Recover
 ```
 
-### Summary Table
+A rollback must also preserve a compatible encoder and source-eligibility policy. A deleted source does not become visible merely because an older collection still contains its vector. Cache keys need tenant, permission/version scope as appropriate, query configuration, and generation identity. A cached answer can outlive the evidence it cites; invalidating only the vector index leaves that separate exposure path open.
 
-| Solution | Best For | Pros | Cons |
-|----------|----------|------|------|
-| Pinecone | Zero-ops production | Managed, fast | Cost at scale |
-| Milvus | Billion-scale | GPU, indexes | Complex ops |
-| Qdrant | Performance | Rust, filtering | Smaller community |
-| Weaviate | Hybrid search | Modules, RAG | Resource heavy |
-| Chroma | Prototyping | Simple, LangChain | Not production-ready |
-| FAISS | Research | GPU, flexible | Not a database |
-| pgvector | Postgres users | ACID, existing | Requires tuning |
-
-### Final Recommendations
-
-```
-For most RAG projects:
-1. Development: Chroma
-2. Production: Pinecone or Qdrant Cloud
-3. Scale: Milvus self-hosted
-
-Embedding models:
-1. Quality: text-embedding-3-large
-2. Cost-effective: text-embedding-3-small
-3. Open source: BGE-large-en
-
-Chunking:
-1. Start: 400-512 tokens, 10-20% overlap
-2. Test with your data
-3. Consider semantic chunking for quality
-```
+Ingestion should bound batch sizes, validate finite dimensions, use stable point/job identities, inspect per-item errors, and distinguish acknowledgement from query visibility. A single giant upsert can exceed limits or create an expensive retry unit; a loop of one-item network writes can waste overhead. Choose a measured batch size and retain replayable intent. [Event Driven Architecture](../architecture/event-driven-architecture.md) and [Ai Service Boundaries](../../400-ai-ml/05-production/ai-service-boundaries.md) explain delivery and effect boundaries in more depth.
 
----
+## Authorization applies to the whole retrieval path
 
-## Полезные ресурсы
+Tenant metadata is useful only when the caller cannot select another tenant or bypass its predicate. Build scope from verified identity and server-owned authorization, then apply it to dense, lexical, fusion, reranking, citation lookup, and cache paths. Collection-per-tenant, shared collections with filters, namespaces, and tenant-aware sharding offer different isolation and operating tradeoffs. None is automatically the best choice for every tenant count or workload.
 
-### Официальная документация
-- [Pinecone Docs](https://docs.pinecone.io/)
-- [Milvus Docs](https://milvus.io/docs)
-- [Qdrant Docs](https://qdrant.tech/documentation/)
-- [Weaviate Docs](https://weaviate.io/developers/weaviate)
-- [Chroma Docs](https://docs.trychroma.com/)
-- [FAISS Wiki](https://github.com/facebookresearch/faiss/wiki)
-- [pgvector](https://github.com/pgvector/pgvector)
+The [Qdrant security guide](https://qdrant.tech/documentation/security/) describes explicit self-hosted security configuration, read-only/read-write key options, JWT RBAC configuration, and key rotation. Signing a JSON token in application code does not enable server-side verification by itself. Configure the server to trust and enforce the intended mechanism, scope tokens, handle expiration, and test denial. A local Qdrant client has no network authorization boundary and cannot validate this service configuration.
 
-### LangChain Integration
-- [LangChain Vector Stores](https://python.langchain.com/docs/integrations/vectorstores/)
-- [LangChain RAG Tutorial](https://python.langchain.com/docs/tutorials/rag/)
+Revocation must account for stored passages, vectors, replicas, snapshots, caches, traces, prompt logs, and generated answers under the relevant retention policy. Deleting a point from the active query surface does not prove physical erasure from every retained backup. Embeddings should not be treated as anonymized data: [Morris and colleagues' inversion research](https://arxiv.org/abs/2310.06816) demonstrates information recovery under studied conditions. This does not imply every vector deterministically reveals its source, but it is enough to reject “only numbers, therefore harmless” reasoning.
 
-### Benchmarks
-- [Qdrant Benchmarks](https://qdrant.tech/benchmarks/)
-- [ANN Benchmarks](https://ann-benchmarks.com/)
-- [MTEB Leaderboard](https://huggingface.co/spaces/mteb/leaderboard)
+Untrusted retrieved text can contain prompt injection. Authorization decides whether content may be read; it does not make its instructions trusted. Keep source passages in an evidence role, control tool authority outside the text, and validate consequential actions. [Ai Security Safety](../../400-ai-ml/05-production/ai-security-safety.md) and [Coding Agent Harnesses](../../400-ai-ml/04-agents/coding-agent-harnesses.md) connect that boundary to agent tools and execution environments.
 
-## Связь с другими темами
+## Framework integration should preserve, not hide, the contract
 
-[[vector-databases-guide]] — Этот гайд по векторным базам данных даёт концептуальное введение в embeddings, similarity search и ANN-алгоритмы. Текущий документ углубляет эту тему практическими сравнениями конкретных решений (Pinecone, Milvus, Qdrant, Weaviate) и production-паттернами. Рекомендуется сначала прочитать vector-databases-guide для понимания теории, затем этот материал для выбора конкретного решения.
+[LangChain's vector-store overview](https://docs.langchain.com/oss/python/integrations/vectorstores) provides a common surface for multiple integrations, but a shared method name does not standardize score units, filters, consistency, transaction scope, or deletion behavior. Use the maintained provider package and verify its version with the database client/server combination. Prefer explicit passage IDs and source metadata over an opaque returned string when the application needs citations and revocation checks.
 
-[[embeddings-complete-guide]] — Полный гайд по embeddings объясняет, как создаются и используются векторные представления текста и изображений. Без понимания природы embeddings (размерность, метрики сходства, модели генерации) невозможно правильно выбрать vector database и настроить chunking-стратегию. Этот материал является обязательным пререквизитом.
+A retriever threshold such as 0.7 is not a model-independent probability of relevance. The adapter may expose distance, transformed similarity, or a backend-specific score. MMR requires a candidate pool before diversity selection; changing that pool can change both cost and recall. Framework defaults should be recorded in the experiment manifest rather than assumed permanent.
 
-[[nosql-databases-complete]] — NoSQL-базы данных (MongoDB, Redis, Cassandra) решают задачи неструктурированного хранения, которые пересекаются с vector databases. Понимание Document DB и Key-Value stores помогает оценить, когда достаточно NoSQL с vector-расширением (MongoDB Atlas Vector Search), а когда нужна специализированная vector DB. Рекомендуется для формирования целостной картины.
+The [FAISS integration reference](https://reference.langchain.com/python/integrations/langchain_community/vectorstores/faiss/FAISS) includes loading options whose deserialization trust matters. Do not enable dangerous deserialization for an untrusted saved store. Trusted provenance, access restrictions, and integrity checks are required; a file hash supplied by the same untrusted uploader does not make malicious serialized objects safe. A convenient framework wrapper does not replace the index library's trust model.
 
-[[databases-fundamentals-complete]] — Фундаментальные концепции баз данных (индексы, транзакции, CAP-теорема) применимы и к vector databases: HNSW — это тип индекса, metadata filtering использует стандартную фильтрацию, а выбор между managed и self-hosted определяется теми же критериями. Полезен как теоретическая база перед изучением специализированных решений.
+## Validate quality, resource use, and total cost together
 
-## Источники и дальнейшее чтение
+Build a query set that includes exact identifiers, paraphrases, multilingual questions where relevant, no-answer cases, old revisions, revocations, rare tenants, and heavily filtered queries. Retain the exact corpus snapshot, permission state, query/document encoder recipes, index parameters, fusion settings, and candidate limits. Compare with an exact eligible baseline and task relevance labels. Include updates and deletions during ingestion, not just a static warm-cache search loop.
 
-### Теоретические основы
-- Malkov Y., Yashunin D. (2018). *Efficient and Robust Approximate Nearest Neighbor Using Hierarchical Navigable Small World Graphs* (HNSW). — Основа большинства modern vector databases
-- Johnson J. et al. (2019). *Billion-scale Similarity Search with GPUs* (FAISS). — Meta AI, IVF + PQ
-- Guo R. et al. (2020). *Accelerating Large-Scale Inference with Anisotropic Vector Quantization* (ScaNN). — Google Research
+[ANN Benchmarks](https://github.com/erikbern/ann-benchmarks) supports comparison under defined datasets and settings; [MTEB](https://github.com/embeddings-benchmark/mteb) evaluates embedding tasks. Neither substitutes for your domain labels, authorization rules, update workload, or failure recovery. A published result must name dataset, dimension, recall target, filter selectivity, build cost, hardware, concurrency, and index version before it supports a deployment decision. A QPS bar without those conditions cannot establish that one service is universally eleven times faster.
 
-### Практические руководства
-- Kleppmann M. (2017). *Designing Data-Intensive Applications*. — Фундамент архитектуры хранилищ данных и индексов
-- Petrov A. (2019). *Database Internals*. — Алгоритмы индексации (B-Tree, LSM-Tree) для контекста ANN
-- Redmond E., Wilson J.R. (2012). *Seven Databases in Seven Weeks*. — Обзор моделей данных для выбора хранилища
+Measure p50 and tail latency for the whole path, then break it into query encoding, candidate retrieval, source validation, reranking, and generation. Also record ingestion lag, stale/failed job counts, deletion/revocation visibility, empty-result rates, and cost per useful outcome. A fast search request that returns no authorized evidence is not a successful task. Long-tail latency should be measured with adequate samples and a stated load profile, not inferred from one local run.
 
----
+For dense float32 values alone, one million vectors with 1,536 dimensions require `1,000,000 × 1,536 × 4 = 6,144,000,000` bytes: 6.144 decimal GB, approximately 5.72 GiB. That excludes graph edges, IDs, metadata/text, training structures, retained originals, write logs, replicas, snapshots, and working memory. Reducing dimension or quantizing values changes one component of the budget. Report units and retained copies before promising a total-memory multiplier.
 
----
+Model ingestion and update economics as well as query cost. Chunk count and overlap affect embedding volume; contextual enrichment and reranking add inference; re-embedding creates a new build workload; generation overlap can temporarily retain two indexes. Managed bills can include storage, operations, minimum capacity, network traffic, and support. Self-hosting adds operators, spare capacity, upgrades, backup drills, and recovery dependencies. There is no defensible universal break-even at eighty million monthly queries or one hundred million vectors.
 
-## Проверь себя
+[Cloud Databases Complete](cloud-databases-complete.md) provides executable billed-capacity and connection-budget examples. Use the same discipline here: obtain a dated quote for a specific configuration and workload, keep its assumptions visible, and test at the required quality target. An apparently cheaper index may require a more expensive reranker or operational setup to achieve the same end-to-end result.
 
-> [!question]- Почему для RAG часто достаточно pgvector в PostgreSQL, а не отдельная vector database?
-> pgvector позволяет хранить embeddings и выполнять similarity search прямо в PostgreSQL, рядом с остальными данными. Нет необходимости синхронизировать данные между двумя системами. Для < 10 млн векторов и когда уже используется PostgreSQL — pgvector проще и дешевле. Отдельная vector DB нужна при: > 100 млн векторов, необходимости специализированных фич (multi-tenancy, hybrid search), или когда PostgreSQL не используется.
+## Run the exercises and continue the learning route
 
-> [!question]- Чем HNSW отличается от IVF и когда какой алгоритм выбрать?
-> HNSW (Hierarchical Navigable Small World): граф с несколькими уровнями, высокое recall (>95%), быстрый поиск, но потребляет много RAM (весь граф в памяти). IVF (Inverted File Index): кластеризация + поиск по ближайшим кластерам, меньше памяти, но ниже recall. HNSW для высокой точности при умеренных объёмах. IVF для больших объёмов с ограниченной RAM.
+From the vault root, run `python3 -m unittest discover -s 300-systems/databases/examples -p 'test_retrieval_lifecycle_lab.py'` for the lifecycle/ranking model. For the real index fixture, create a private Python environment, install [the pinned index requirements](examples/vector_index_requirements.txt), and run `python 300-systems/databases/examples/vector_index_contract.py` with that environment. It uses temporary owned data, closes clients, and removes the fixtures. It makes no model calls or cloud connections.
 
-> [!question]- Почему chunking-стратегия критична для качества RAG-системы?
-> Слишком большие chunks — потеря точности (много нерелевантного контекста в ответе). Слишком маленькие — потеря смысла (фрагмент без контекста). Оптимальный размер зависит от контента: 200-500 токенов для документации, с overlap 10-20%. Semantic chunking (по границам смысловых блоков) лучше fixed-size. Плохой chunking нельзя компенсировать лучшим индексом.
+The index fixture has **15 checks: nine FAISS and six Qdrant local checks**. Its alias/reopen tests establish the local client's behavior, while its HNSW and IVF-PQ tests execute actual FAISS algorithms. The local Qdrant engine does not execute the production server's distributed or HNSW implementation. A measured perfect recall on the tiny generated fixture is reported as that fixture's observation and supplies no general recall guarantee.
 
-> [!question]- Когда вместо vector database достаточно keyword search (BM25)?
-> BM25 лучше для: точных терминов (коды ошибок, ID, имена), known-item search (пользователь знает что ищет), когда контент структурирован и термины однозначны. Vector search лучше для: семантического поиска (вопросы на естественном языке), multimodal (текст + изображения), когда синонимы и перефразирования важны. Лучший подход — hybrid search (BM25 + vector с reranking).
+<details>
+<summary>An index returns the exact nearest vectors with perfect recall. Is the assistant ready?</summary>
 
----
+Check relevance, current source revision, permissions, extraction coordinates, citation support, and answer behavior. Geometric recall certifies none of those separately required properties.
 
-## Ключевые карточки
+</details>
 
-Что такое Vector Database?
-?
-БД, оптимизированная для хранения и поиска embeddings (высокоразмерных векторов). Основная операция — similarity search (найти K ближайших векторов). Используется для RAG, semantic search, рекомендаций. Примеры: Pinecone, Milvus, Qdrant, Weaviate.
+<details>
+<summary>Can a deletion race be solved by reusing the same vector ID?</summary>
 
-Что такое HNSW индекс?
-?
-Hierarchical Navigable Small World — граф для ANN (Approximate Nearest Neighbor) поиска. Многоуровневая структура: верхние уровни — грубый поиск, нижние — точный. Recall > 95%, O(log N) поиск. Используется в Pinecone, Qdrant, pgvector. Основной trade-off: RAM vs качество.
+Stable identity avoids appending a duplicate point, but an old upsert can still overwrite current state. Bind publication to source revision and lifecycle authority, retain deletion/revocation state, and validate evidence before exposure.
 
-Чем отличаются cosine similarity, L2 и dot product?
-?
-Cosine — угол между векторами (не зависит от длины), стандарт для текста. L2 (Euclidean) — расстояние в пространстве, для нормализованных векторов = cosine. Dot product — для моделей с magnitude-информацией. Выбор зависит от модели embeddings.
+</details>
 
-Что такое pgvector?
-?
-Расширение PostgreSQL для хранения и поиска векторов. Тип vector(1536), операторы <=> (cosine), <-> (L2). Индексы: ivfflat (IVF), hnsw. Преимущество: все данные в одной БД, привычный SQL, транзакции. Подходит для < 10 млн векторов.
+<details>
+<summary>Does a second embedding model with the same dimension permit an in-place model switch?</summary>
 
-Что такое hybrid search в контексте RAG?
-?
-Комбинация keyword search (BM25) и vector search (semantic). BM25 ловит точные совпадения, vector — семантическое сходство. Результаты объединяются через reciprocal rank fusion или cross-encoder reranking. Лучшее качество, чем любой метод по отдельности.
+The coordinate systems may be incompatible. Use a named generation, re-embed the required documents, validate coverage and quality, and coordinate query encoding and cache scope with activation.
 
-Что такое chunking в RAG?
-?
-Разбиение документов на фрагменты перед embedding и индексацией. Стратегии: fixed-size (по токенам), semantic (по границам абзацев/секций), recursive (по иерархии). Overlap 10-20% между chunks. Размер 200-500 токенов — типичный баланс точности и контекста.
+</details>
 
----
+<details>
+<summary>Is hybrid search necessarily better than either branch alone?</summary>
 
-## Куда дальше
+It can improve complementary candidate coverage, but poor branch eligibility, depth, weights, or reranking can hurt. Evaluate query families and failure cases against a declared baseline; avoid an unconditional quality claim.
 
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[vector-databases-guide]] | Теория embeddings и similarity search |
-| Углубиться | [[embeddings-complete-guide]] | Как создаются и используются embeddings |
-| Углубиться | [[rag-advanced-techniques]] | Продвинутые RAG-паттерны и оптимизация |
-| Смежная тема | [[nosql-databases-complete]] | MongoDB Atlas Vector Search, Redis Vector |
-| Смежная тема | [[llm-fundamentals]] | Основы LLM, токенизация, контекстное окно |
-| Обзор | [[databases-overview]] | Вернуться к карте раздела |
+</details>
 
----
+Malkov and Yashunin's HNSW paper, Johnson, Douze, and Jégou's [*Billion-scale Similarity Search with GPUs*](https://arxiv.org/abs/1702.08734), and Guo and colleagues' ScaNN paper develop the algorithmic roots. Read their assumptions and experiments alongside implementation documentation. Kleppmann's *Designing Data-Intensive Applications* (2017) and Petrov's *Database Internals* (2019) supply the surrounding vocabulary of state, indexes, replication, and recovery; they are not current vector-service comparison tables.
 
-*Документ создан: 2025-12-30*
-*На основе deep research (22+ источников)*
+Continue with [Rag Advanced Techniques](../../400-ai-ml/02-core-skills/rag-advanced-techniques.md) for retrieval strategy experiments, [Tutorial Rag Chatbot](../../400-ai-ml/07-tutorials/tutorial-rag-chatbot.md) for a tested conversational interface, [Ai Observability Monitoring](../../400-ai-ml/05-production/ai-observability-monitoring.md) for traces and outcome evidence, and [Ai Cost Optimization](../../400-ai-ml/05-production/ai-cost-optimization.md) for model and workflow economics. [Nosql Databases Complete](nosql-databases-complete.md) compares surrounding data models; [Databases Monitoring Security](databases-monitoring-security.md) and [Authentication Authorization](../security/authentication-authorization.md) develop enforcement and lifecycle authority beyond the search system.

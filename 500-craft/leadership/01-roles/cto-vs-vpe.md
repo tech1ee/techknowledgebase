@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 31
-difficulty: 6
 status: published
 difficulty: intermediate
 target-role: [senior, tech-lead, em, director, vpe, cto]
@@ -25,7 +24,6 @@ prerequisites:
   - "[[engineering-manager]]"
   - "[[tech-lead-role]]"
 ---
-
 # CTO vs VP Engineering: ключевые различия
 
 > **TL;DR:** CTO — про **что** строить (технологическая стратегия, инновации, внешнее представительство). VP Engineering — про **как** строить (delivery, процессы, люди). В стартапе до 50 человек часто одна роль. После — обычно разделяются.

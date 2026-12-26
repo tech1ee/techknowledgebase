@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: intermediate
 teaches:
   - emotional-validation
   - perspective-taking
@@ -22,7 +21,6 @@ prerequisites:
 reading_time: 12
 difficulty: 5
 ---
-
 # Empathetic Listening: когда важнее понять человека, чем решить проблему
 
 > **TL;DR:** Empathetic listening = active listening + эмоциональная настройка. Фокус не на словах, а на чувствах за ними. Ключевая идея: validation — признание чувств человека легитимными без согласия/несогласия с ними. Применяется в: 1-on-1 с frustrated коллегой, conflict resolution, mentoring, support conversations.

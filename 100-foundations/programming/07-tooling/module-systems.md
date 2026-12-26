@@ -1,10 +1,14 @@
 ---
-title: "Module Systems: модульность в Kotlin/JVM"
+title: "Module Systems: Boundaries, Visibility, and Dependency Direction"
 created: 2026-01-09
-modified: 2026-02-19
+modified: 2026-11-06
+aliases:
+  - "Module Systems: модульность в Kotlin/JVM"
 type: concept
-status: published
+status: reviewed
 confidence: high
+lang: en
+sources_checked: 2026-11-06
 tags:
   - programming/modules
   - topic/jvm
@@ -20,1164 +24,274 @@ related:
   - "[[android-modularization]]"
 prerequisites:
   - "[[solid-principles]]"
-reading_time: 18
+reading_time: 19
 difficulty: 5
 ---
 
-# Module Systems: модульность в Kotlin/JVM
+# Module systems: boundaries, visibility, and dependency direction
 
-> **TL;DR:** Модульная система позволяет разбивать код на независимые части с явными зависимостями и контролируемыми границами. В Kotlin/JVM модульность реализуется на нескольких уровнях: visibility modifiers (`internal`, `public`, `private`), Gradle multi-module проекты (`api` vs `implementation`), JPMS (`module-info.java`), и Kotlin Multiplatform (`expect`/`actual`). Хорошая модульность = низкая связанность + высокая связность + чёткие границы API.
+A team adds a feature, and the change compiles on the developer's machine. In the next release, a small edit to an unrelated feature triggers a large rebuild. A consumer discovers that a helper class was accidentally part of the library's public API. A project called `core` now imports nearly every other project, so it is no longer a stable foundation.
 
----
+These are symptoms of unclear boundaries. A **module** groups implementation behind a contract and declares how other parts may depend on it. The word *module* is overloaded, though: a Kotlin compilation module, a Gradle project, a published artifact, a Java Platform Module System (JPMS) module, and a Kotlin Multiplatform source set have different scopes. Naming the scope is the first step toward reasoning correctly.
 
-## Теоретические основы
+By the end of this chapter, you should be able to choose a boundary around a changeable design decision, distinguish language visibility from build and runtime boundaries, keep dependencies pointed in deliberate directions, and inspect the actual compile/runtime graph instead of inferring it from folder names.
 
-> **Модульная система** — механизм декомпозиции программы на независимые единицы (модули) с явными зависимостями и контролируемыми границами видимости. Формализована Парнасом (1972) через принцип **information hiding**.
+## Start with a boundary and its consumer
 
-### Формальные свойства модуля
+Suppose a networking component needs a JSON codec. It may expose a small function such as `decodeUser(bytes)` while keeping the codec and parsing details private. A caller depends on the behavior and result type; it does not need to know which parser, cache, or transport the component uses.
 
-| Свойство | Определение | Метрика |
-|----------|-------------|---------|
-| **Encapsulation** | Модуль скрывает «design decision» за интерфейсом | Отношение public/total API |
-| **High cohesion** | Элементы модуля функционально связаны | Число внутренних зависимостей |
-| **Low coupling** | Модули минимально зависят друг от друга | Ce (efferent coupling) |
-| **Explicit dependencies** | Все зависимости объявлены | Нет скрытых зависимостей |
-
-### Уровни модульности в Kotlin/JVM
-
-```
-Visibility modifiers:  private → internal → protected → public
-                       (файл)    (модуль)   (подтипы)   (все)
-         ↓
-Gradle modules:        implementation (скрыто)  vs  api (транзитивно)
-         ↓
-JPMS (Java 9+):        module-info.java → exports / requires
-         ↓
-KMP:                   expect/actual → platform-specific модули
+```mermaid
+flowchart LR
+    CALLER[Consumer] --> CONTRACT[Small public contract]
+    subgraph MODULE[Module boundary]
+        CONTRACT --> ADAPTER[Internal adapter]
+        ADAPTER --> DETAIL[Parser and transport details]
+    end
 ```
 
-> **См. также**: [[coupling-cohesion]] — метрики связанности, [[build-systems-theory]] — сборка модулей, [[solid-principles]] — SRP на уровне модулей
+A boundary is useful when it protects a decision that may change. It is not automatically useful merely because a folder, class, or package has been given a new name. A good first question is: **which caller should be able to change independently, and what is the smallest stable contract it needs?**
 
----
+Parnas's information-hiding paper is a historical foundation for this approach: modules should hide design decisions likely to change, rather than simply partitioning work into arbitrary functions. That idea is still useful, but the best boundary depends on the actual change patterns, ownership, deployment and toolchain of a project. Do not turn the historical principle into a universal module count or a numeric coupling target.
 
-## Исторический контекст
+## One word, several scopes
 
-Идея модульности в программировании формализована **David Parnas** в знаковой статье *"On the Criteria To Be Used in Decomposing Systems into Modules"* (1972). Parnas показал, что декомпозиция должна основываться на **information hiding** — каждый модуль скрывает "design decision", а не просто группирует код по функциональности. Этот принцип остаётся фундаментом модульного проектирования.
+| Term | What it bounds | Example | What it is not |
+|---|---|---|---|
+| Kotlin compilation module | Declarations visible to a Kotlin compilation; `internal` uses this scope | Main source set compiled as one Gradle project | A package or a security boundary |
+| Gradle project | A build unit with its own tasks and declared project dependencies | `:feature:billing` | A JPMS module or necessarily a published library |
+| Published artifact | A versioned file and metadata consumed by another build | `com.example:billing-api:2.1` | A source folder |
+| JPMS named module | A Java runtime/compiler unit described by `module-info.java`, with readability and exports | `requires com.example.codec;` | A replacement for every classpath or package rule |
+| Kotlin Multiplatform source set | Code shared by a set of declared compilation targets | `commonMain`, `jvmMain` | A Gradle project by itself |
+| JavaScript package/module | Package metadata and language-level import/export rules | Node.js ESM package | The same thing as a Gradle or JPMS module |
 
-Ранние языки реализовывали модульность по-разному. **Modula-2** (Niklaus Wirth, 1978) ввёл явное разделение на definition module (интерфейс) и implementation module. **Ada** (1983) использовал packages с public/private секциями. **C** до сих пор использует примитивную модульность через header files (.h) и compilation units (.c) — подход, известный своей хрупкостью (include guards, forward declarations).
+These scopes can line up, but they need not. A Gradle project may compile several Kotlin source sets; one project may publish multiple artifacts; a JPMS module can be built inside a Gradle project; and one KMP project contains several source sets. Never infer visibility or dependency behavior from a directory name alone.
 
-В **Java-мире** модульность на уровне языка появилась лишь в **Java 9** (2017) с **JPMS** (Java Platform Module System, Project Jigsaw) — после 10 лет разработки. JPMS добавил `module-info.java` с явными `requires`/`exports`, решив проблему "classpath hell", когда любой публичный класс был доступен из любой точки приложения. До JPMS единственный механизм ограничения доступа — `package-private` visibility в Java, что было слишком мелкозернистым.
+A useful picture is a graph, not a stack of increasingly large boxes:
 
-**Kotlin** (2016+) привнёс ключевое нововведение — модификатор видимости `internal`, который ограничивает доступ рамками модуля компиляции (Gradle module, Maven artifact). Это дало разработчикам инструмент для определения границ API без необходимости использовать JPMS. В сочетании с Gradle multi-module проектами (`api` vs `implementation`) это создаёт мощную многоуровневую систему модульности.
-
-В **JavaScript** модульность долго отсутствовала: до 2009 года весь код жил в глобальном scope. **CommonJS** (2009) решил проблему для Node.js через `require()`/`module.exports`. **ES Modules** (2015) стандартизировал модульную систему с статическим анализом (tree shaking). Эта эволюция параллельна JVM-миру, но с принципиально другим подходом: JS-модули — файловые, JVM-модули — пакетные/JAR-based.
-
-```
-1972: Parnas — "Information Hiding" (теория)
-        │
-1978: Modula-2 — definition/implementation modules
-        │
-1995: Java — packages + package-private visibility
-        │
-2004: Maven — артефакты как единицы распространения
-        │
-2007: Gradle — multi-project builds с api/implementation
-        │
-2016: Kotlin — internal visibility modifier
-        │
-2017: Java 9 JPMS — module-info.java (requires/exports)
-        │
-2020+: Kotlin Multiplatform — expect/actual для кроссплатформы
+```mermaid
+flowchart TB
+    SRC[Source declarations] --> KOT[Kotlin compilation module]
+    KOT --> PROJ[Gradle project and task graph]
+    PROJ --> ART[Published artifact and metadata]
+    ART --> JPMS[Optional JPMS descriptor and runtime module]
+    SRC -. target-specific source sets .-> KMP[Kotlin Multiplatform source sets]
 ```
 
----
+A project can enforce a boundary at more than one layer. Each layer answers a different question: who may name a declaration, what enters a consumer's compile classpath, which packages a Java module exports, or which implementation a platform target supplies.
 
-## Интуиция: 5 аналогий
+## Kotlin visibility: language-level access
 
-### 1. Модули как LEGO
-```
-БЕЗ модулей:
-  Один огромный кусок пластика
-  Изменить часть = сломать всё
+Kotlin has four visibility modifiers. `public` is the default. The exact scope depends on where a declaration appears.
 
-С модулями:
-  Отдельные кубики LEGO
-  Каждый кубик:
-  - Имеет чёткий интерфейс (пупырышки)
-  - Работает независимо
-  - Можно заменить на другой
-
-Хороший модуль = хороший LEGO-кубик
-```
-
-### 2. Модули как комнаты в доме
-```
-┌─────────────────────────────────────────┐
-│                  ДОМ                     │
-│  ┌─────────┐  ┌─────────┐  ┌─────────┐ │
-│  │ Кухня   │  │Гостиная │  │ Спальня │ │
-│  │         │──│         │──│         │ │
-│  └─────────┘  └─────────┘  └─────────┘ │
-└─────────────────────────────────────────┘
-
-Каждая комната (модуль):
-- Имеет своё назначение (ответственность)
-- Имеет двери (public API)
-- Стены = internal — видно внутри, но не снаружи
-- Не нужно проходить через спальню, чтобы попасть на кухню
-
-Плохая архитектура: все комнаты проходные (всё public)
-```
-
-### 3. Public API как витрина магазина
-```
-┌────────────────────────────────────────┐
-│           ВИТРИНА (public)             │
-│  ┌──────┐  ┌──────┐  ┌──────┐        │
-│  │ fun  │  │class │  │const │        │
-│  └──────┘  └──────┘  └──────┘        │
-├────────────────────────────────────────┤
-│          СКЛАД (internal/private)     │
-│    helpers, utils, internal state     │
-│    Другие модули НЕ ВИДЯТ             │
-└────────────────────────────────────────┘
-
-public = выставить в витрину (доступно всем)
-internal = видно сотрудникам (внутри модуля)
-private = личный сейф (только в файле/классе)
-```
-
-### 4. Зависимость как контракт
-```
-Модуль :feature-auth зависит от :core-network:
-
-// core-network (публичный API)
-class NetworkClient {
-    fun get(url: String): Response  // ← контракт
-}
-
-// feature-auth (потребитель)
-class AuthRepository(
-    private val client: NetworkClient  // Зависит от контракта
-)
-
-Если :core-network изменит внутренности — :feature-auth продолжит работать
-Если :core-network изменит public API — :feature-auth сломается
-
-Loose coupling = зависимость от контракта, не от реализации
-```
-
-### 5. Циклические зависимости как deadlock
-```
-:module-a зависит от :module-b
-:module-b зависит от :module-a
-
-         ┌───────┐
-    ┌───►│   A   │────┐
-    │    └───────┘    │
-    │                 ▼
-    │    ┌───────┐
-    └────│   B   │◄───┘
-         └───────┘
-
-Что компилировать первым?
-- A нужен B → жди B
-- B нужен A → жди A
-→ Gradle: "Circular dependency between projects"
-
-Решение: выделить общую часть в :module-common
-```
-
----
-
-## Уровни модульности в Kotlin/JVM
-
-В Kotlin/JVM модульность работает на нескольких уровнях, от самого мелкого к самому крупному:
-
-```
-УРОВЕНЬ 1: Visibility modifiers (язык)
-  private → protected → internal → public
-
-УРОВЕНЬ 2: Packages (JVM)
-  com.myapp.core.api vs com.myapp.core.internal
-
-УРОВЕНЬ 3: Gradle modules (build system)
-  :core, :feature-auth, :feature-profile
-  api vs implementation зависимости
-
-УРОВЕНЬ 4: JPMS (Java Platform Module System)
-  module-info.java: requires/exports
-
-УРОВЕНЬ 5: Kotlin Multiplatform
-  expect/actual: commonMain → androidMain / iosMain
-```
-
----
-
-## Kotlin visibility modifiers как границы модуля
-
-### Четыре модификатора
+| Modifier | Top-level declaration | Class member | Practical use |
+|---|---|---|---|
+| `public` | Visible wherever the declaration is otherwise available | Visible to callers permitted by the containing type | Deliberate library or module API |
+| `internal` | Visible within the same Kotlin compilation module | Same module, subject to the containing type's visibility | Collaborating source inside one compilation boundary |
+| `protected` | Not allowed for a top-level declaration | Available to the declaring class and its subclasses, with Kotlin's member-access rules | An inheritance extension point when inheritance is intended |
+| `private` | Visible in the declaring file | Visible within the declaring class; nested declarations have their own enclosing-scope rules | Keep implementation local |
 
 ```kotlin
-// ═══ УРОВЕНЬ ФАЙЛА (top-level declarations) ═══
+package sample.network
 
-public fun apiFunction() { ... }        // Видно всем (по умолчанию)
-internal fun moduleHelper() { ... }     // Видно только в этом Gradle-модуле
-private fun fileOnly() { ... }          // Видно только в этом файле
-// protected нельзя для top-level
+import sample.codec.CodecEngine
+import sample.model.UserId
 
-// ═══ УРОВЕНЬ КЛАССА ═══
+internal class RequestPolicy(val timeoutMillis: Long = 2_000)
 
-class UserRepository {
-    public fun getUser(id: String): User { ... }     // API модуля
-    internal fun invalidateCache() { ... }            // Для использования внутри модуля
-    protected fun onDataChanged() { ... }             // Для наследников
-    private fun queryDatabase(id: String): User { ... } // Только этот класс
-}
-```
+class UserClient {
+    private val codec = CodecEngine()
+    private val policy = RequestPolicy()
 
-### internal — ключ к модульности в Kotlin
-
-```kotlin
-// ═══ Модуль :core-network ═══
-
-// Публичный API модуля (видно потребителям)
-public class NetworkClient(
-    private val baseUrl: String
-) {
-    public fun get(url: String): Response = executeRequest(Request.Get(url))
-    public fun post(url: String, body: RequestBody): Response = executeRequest(Request.Post(url, body))
-}
-
-// Внутренняя реализация (НЕ видна потребителям)
-internal class RetryInterceptor(
-    private val maxRetries: Int = 3
-) {
-    internal fun intercept(request: Request): Response {
-        repeat(maxRetries) { attempt ->
-            try {
-                return executeRaw(request)
-            } catch (e: IOException) {
-                if (attempt == maxRetries - 1) throw e
-            }
-        }
-        throw IllegalStateException("Unreachable")
-    }
-}
-
-internal fun executeRequest(request: Request): Response {
-    // Детали реализации, скрытые от внешнего мира
-    val interceptor = RetryInterceptor()
-    return interceptor.intercept(request)
-}
-```
-
-```kotlin
-// ═══ Модуль :feature-auth (потребитель) ═══
-
-class AuthRepository(private val client: NetworkClient) {
-
-    fun login(credentials: Credentials): AuthToken {
-        val response = client.post("/auth/login", credentials.toBody())
-        //
-        // client.executeRequest(...)  // ❌ ОШИБКА: internal, не виден
-        // RetryInterceptor()          // ❌ ОШИБКА: internal class
-        //
-        return response.parseAs<AuthToken>()
+    fun encode(id: UserId): ByteArray {
+        require(policy.timeoutMillis > 0)
+        return codec.encode(id.value)
     }
 }
 ```
 
-### Как internal работает на JVM
+The example has a public argument type and an internal helper. `internal` means **the same Kotlin compilation module**, not “the same package,” “the same repository,” or “the same application process.” More precisely, Kotlin defines a module as a set of files compiled together. A Gradle source set is typically such a compilation; the Kotlin Gradle plugin also configures the test source set as a friend that can access the main source set's `internal` declarations. A different project is not that friend by default, which is what the companion test demonstrates.
 
-```
-ПРОБЛЕМА: JVM не имеет концепции "internal"
+For JVM targets, do not treat `internal` as a security boundary or assume Java sees the same source-level restriction. Kotlin's Java-interoperability documentation says internal declarations become public in bytecode and member names are mangled; public members declared on an internal class are not mangled and remain callable from Java. This is a compiler/API interoperability detail, not protection for secrets. Enforce security at the trust boundary with authorization and process/OS controls.
 
-РЕШЕНИЕ: Kotlin использует name mangling
+### Visibility is not package organization
 
-Kotlin код:
-  internal fun helper() { ... }
+A Kotlin package names declarations and provides an import namespace. It does not grant the same access semantics as Java's package-private access. Moving a Kotlin declaration to a different package does not turn `internal` into a different scope. Conversely, two Gradle projects can use similar package names while remaining different Kotlin compilation modules.
 
-Скомпилированный байткод:
-  public fun helper$mymodule() { ... }  // Имя "испорчено"
+In Java, a member or top-level type without an access modifier has package access: code in the same package can access it, subject to other rules. `private`, `protected`, and `public` then refine access. This package rule is distinct from JPMS exports. A public class in a package not exported by a named module is not available to an ordinary requiring module just because its Java modifier says `public`.
 
-Java-код из другого модуля:
-  // Технически можно вызвать helper$mymodule()
-  // Но IDE не предложит, и это явный code smell
+## Gradle `api` and `implementation`: consumer classpaths
 
-ВЫВОД: internal — enforcement на уровне компилятора Kotlin,
-       а не на уровне JVM
-```
-
-### internal vs package-private (Java)
-
-```
-JAVA package-private (default):
-  Видно в том же пакете
-  ПРОБЛЕМА: пакет может быть "размазан" по нескольким JAR
-
-  com.mylib.internal.Helper  // Если кто-то создаст такой же пакет
-                              // в своём проекте — увидит Helper!
-
-KOTLIN internal:
-  Видно в том же модуле компиляции (Gradle module)
-  Не зависит от пакетной структуры
-  Модуль = единица компиляции = JAR
-
-  Это СИЛЬНЕЕ чем package-private:
-  - Пакеты не влияют на видимость
-  - Невозможно "подсмотреть" из другого JAR
-  - Чёткая граница = Gradle module boundary
-```
-
----
-
-## Gradle модули: api vs implementation
-
-### Что такое Gradle module
-
-```
-myproject/
-├── settings.gradle.kts          # Перечисляет все модули
-├── build.gradle.kts             # Root project
-├── core/
-│   ├── network/
-│   │   ├── build.gradle.kts     # :core:network
-│   │   └── src/main/kotlin/
-│   └── database/
-│       ├── build.gradle.kts     # :core:database
-│       └── src/main/kotlin/
-├── feature/
-│   ├── auth/
-│   │   ├── build.gradle.kts     # :feature:auth
-│   │   └── src/main/kotlin/
-│   └── profile/
-│       ├── build.gradle.kts     # :feature:profile
-│       └── src/main/kotlin/
-└── app/
-    ├── build.gradle.kts         # :app (собирает всё вместе)
-    └── src/main/kotlin/
-```
+A Gradle project dependency connects build projects. For libraries using the Java Library plugin, `api` and `implementation` control whether a dependency contributes to a consumer's compile API. They do not change Kotlin's `internal` rule and they do not by themselves decide whether a dependency is present at runtime.
 
 ```kotlin
-// settings.gradle.kts
-rootProject.name = "myproject"
-
-include(":core:network")
-include(":core:database")
-include(":feature:auth")
-include(":feature:profile")
-include(":app")
-```
-
-### api vs implementation: ключевое различие
-
-```kotlin
-// ═══ :core:network/build.gradle.kts ═══
-plugins {
-    kotlin("jvm")
-    `java-library`  // Необходим для api scope
-}
+plugins { kotlin("jvm"); `java-library` }
 
 dependencies {
-    // api — тип из OkHttp ВИДЕН потребителям :core:network
-    api("com.squareup.okhttp3:okhttp:4.12.0")
-
-    // implementation — Moshi СКРЫТ от потребителей
-    implementation("com.squareup.moshi:moshi:1.15.0")
+    api(project(":model"))
+    implementation(project(":codec"))
 }
 ```
 
-```kotlin
-// ═══ :core:network — публичный API ═══
-// OkHttp тип в публичном API → зависимость должна быть api
-class NetworkClient(
-    val httpClient: OkHttpClient  // OkHttp тип виден потребителям
-) {
-    fun get(url: String): Response { ... }
-}
+Use `api` when a consumer must compile against a type that your library exposes in a public signature or intentionally re-exports. Use `implementation` when consumers need the library but should not compile directly against that dependency through this library's API. Both dependencies can still be needed at runtime by the library.
 
-// Moshi используется только внутри → implementation достаточно
-internal class JsonParser {
-    private val moshi = Moshi.Builder().build()  // Moshi не течёт наружу
-    fun <T> parse(json: String, type: Class<T>): T = ...
-}
-```
+A public signature is a clue, not the only design test. If a method returns a third-party type, callers may need that type on their compile classpath. You can intentionally expose it, or wrap it in a type you own. Hiding a type by changing `api` to `implementation` does not make the public signature well-designed; it may simply make consumers fail to compile.
 
-```kotlin
-// ═══ :feature:auth/build.gradle.kts ═══
-dependencies {
-    implementation(project(":core:network"))
-}
+The Gradle Java Library documentation describes this separation and the downstream compile-classpath effect. Its performance benefit is conditional: a smaller exposed API can reduce recompilation when internal dependencies change, but it does not guarantee that every build becomes faster. Task inputs, project structure, incremental compilation, plugins, and actual source use still matter. See [[build-systems-theory]] for build invalidation and [[dependency-resolution]] for how requested versions become a resolved graph.
 
-// ═══ :feature:auth — использование ═══
-class AuthRepository(private val client: NetworkClient) {
-    fun login(): AuthToken {
-        val response = client.get("/auth/me")
-        // client.httpClient — OkHttpClient, доступен (api scope)
+### Runnable classpath example
 
-        // JsonParser()  // ❌ internal — не видно
-        // Moshi.Builder() // ❌ implementation — не видно из :feature:auth
-        return parseResponse(response)
-    }
-}
-```
+The companion [Gradle lab](module-systems-lab/README.txt) contains a small multi-project Kotlin build. `:network` exposes a `:model` type through `api` while using `:codec` through `implementation`. The consumer can compile against `UserId`, but an attempt to import `RequestPolicy` fails because it is Kotlin `internal`; a separate negative build demonstrates that changing `:model` to `implementation` also removes the transitive compile access the sample intentionally needs.
 
-### Влияние на время сборки
+The central lesson is two independent checks:
 
-```
-СЦЕНАРИЙ: изменился OkHttp (api зависимость :core:network)
+1. **Language access:** Is the declaration visible from this Kotlin compilation? `internal` and `private` answer this.
+2. **Dependency exposure:** Is the dependency available on the consumer's compile classpath? `api` and `implementation` answer this for a Gradle library.
 
-С api:
-  :core:network изменился
-      → :feature:auth перекомпилируется     (видит OkHttp)
-      → :feature:profile перекомпилируется  (видит OkHttp)
-      → :app перекомпилируется
+A consumer can pass one check and fail the other. A dependency can resolve correctly but be hidden from compilation; a dependency can be exposed on a classpath while a Kotlin declaration remains `internal`.
 
-С implementation:
-  :core:network изменился
-      → :feature:auth НЕ перекомпилируется  (не видит внутренности)
-      → :feature:profile НЕ перекомпилируется
-      → :app может не перекомпилироваться
+## JPMS: named Java modules
 
-ПРАВИЛО: Чем меньше api зависимостей, тем быстрее incremental build
-```
-
-### Типичная структура build.gradle.kts для Kotlin модуля
-
-```kotlin
-// feature/auth/build.gradle.kts
-plugins {
-    kotlin("jvm")
-    `java-library`
-}
-
-dependencies {
-    // Публичные зависимости (типы в API)
-    api(project(":core:model"))        // Domain модели в сигнатурах
-
-    // Скрытые зависимости (реализация)
-    implementation(project(":core:network"))   // Сетевой слой
-    implementation(project(":core:database"))  // Хранилище
-
-    // Только для компиляции
-    compileOnly("javax.annotation:javax.annotation-api:1.3.2")
-
-    // Тесты
-    testImplementation(kotlin("test"))
-    testImplementation("io.mockk:mockk:1.13.8")
-}
-```
-
-### Convention plugins для единообразия
-
-```kotlin
-// buildSrc/src/main/kotlin/kotlin-library-conventions.gradle.kts
-plugins {
-    kotlin("jvm")
-    `java-library`
-}
-
-kotlin {
-    jvmToolchain(17)
-}
-
-dependencies {
-    testImplementation(kotlin("test"))
-    testImplementation("io.mockk:mockk:1.13.8")
-}
-
-tasks.test {
-    useJUnitPlatform()
-}
-
-// Теперь в каждом модуле:
-// build.gradle.kts
-plugins {
-    id("kotlin-library-conventions")
-}
-
-dependencies {
-    // Только специфичные зависимости модуля
-    implementation(project(":core:network"))
-}
-```
-
----
-
-## Java Platform Module System (JPMS)
-
-### Основы JPMS
+The Java Platform Module System arrived in Java 9. A named module has a `module-info.java` descriptor. `requires` declares readability of another module; `exports` makes a package available to other modules that can read it. `opens` supports reflective access under the module system and is not interchangeable with `exports`.
 
 ```java
-// module-info.java (в корне src/main/java)
-module com.myapp.core {
-    // Зависимости
-    requires java.base;                    // Неявно (всегда есть)
-    requires transitive java.sql;          // Транзитивная: потребители тоже видят java.sql
-    requires kotlin.stdlib;                // Kotlin stdlib
-
-    // Экспорт пакетов
-    exports com.myapp.core.api;            // Публичный API
-    exports com.myapp.core.model;          // Публичные модели
-
-    // Ограниченный экспорт (qualified export)
-    exports com.myapp.core.spi to com.myapp.plugins;
-
-    // Для рефлексии (Gson, Jackson, Spring)
-    opens com.myapp.core.model to com.google.gson;
-
-    // Service Provider Interface
-    uses com.myapp.core.spi.StorageProvider;
-    provides com.myapp.core.spi.StorageProvider
-        with com.myapp.core.internal.FileStorageProvider;
+module org.example.core {
+    exports com.example.core.api;
 }
 ```
 
-### JPMS vs Kotlin internal
+The example exports an API package and grants a specific module reflective access to a persistence package. A package not exported by a named module is not part of its ordinary accessible API. JPMS has named, automatic and unnamed-module cases; many Java applications and libraries still use the classpath. Adding a descriptor is an explicit modularity choice, not a one-line cure for every dependency conflict or legacy classpath problem.
 
-```
-JPMS (Java 9+):
-  ✅ Контроль на уровне JVM (runtime enforcement)
-  ✅ Ограничение рефлексии (opens)
-  ✅ Service Provider Interface
-  ❌ Сложно настроить с Kotlin
-  ❌ Многие библиотеки не поддерживают
-  ❌ Контроль на уровне пакетов (пакет = экспортируемый или нет)
+JPMS and Kotlin visibility compose rather than replace one another. A Kotlin `public` declaration may still be inside a package that a named Java module does not export. An exported package may contain Kotlin `internal` declarations unavailable to Kotlin callers in another compilation. Build tooling determines whether a dependency is placed on the classpath or module path and how descriptors are compiled.
 
-Kotlin internal:
-  ✅ Просто использовать (один keyword)
-  ✅ Контроль на уровне деклараций (класс, функция)
-  ✅ Хорошо работает с Gradle modules
-  ❌ Не enforcement на уровне JVM (name mangling)
-  ❌ Java-код может обойти (через mangled имена)
-  ❌ Нет контроля рефлексии
+The [OpenJDK JEP 261](https://openjdk.org/jeps/261) describes the Java 9 module-system design; the [Java Language Specification's access-control section](https://docs.oracle.com/javase/specs/jls/se17/html/jls-6.html#jls-6.6) describes Java declaration access. Keep language access, module readability, package exports, and Gradle dependency exposure as separate questions.
 
-РЕКОМЕНДАЦИЯ для Kotlin проектов:
-  1. internal + Gradle modules = основной механизм
-  2. JPMS — если нужен runtime enforcement или library for Java consumers
-```
+## Kotlin Multiplatform: source sets and platform implementations
 
-### JPMS в Kotlin проекте
+A Kotlin Multiplatform project has a set of targets and source sets. `commonMain` holds code compilable for the project's supported target set; platform source sets contain code that uses target-specific APIs. The source-set hierarchy expresses which code is shared by which targets. It does not mean that every source file is compiled for every platform.
+
+`expect`/`actual` is one mechanism for declarations whose implementation differs by platform. A common source set can declare an expected function, while target source sets provide corresponding actual declarations:
 
 ```kotlin
-// build.gradle.kts
-plugins {
-    kotlin("jvm")
-}
+// commonMain
+expect fun platformLabel(): String
 
-// Kotlin компилирует module-info.java автоматически,
-// если файл находится в src/main/java/module-info.java
+// jvmMain
+actual fun platformLabel(): String = "JVM"
 
-tasks.compileJava {
-    // module-info.java компилируется после Kotlin
-    dependsOn(tasks.compileKotlin)
-
-    // Добавляем Kotlin-классы в module path
-    options.compilerArgs.addAll(listOf(
-        "--patch-module", "com.myapp.core=${tasks.compileKotlin.get().destinationDirectory.asFile.get()}"
-    ))
-}
+// jsMain
+actual fun platformLabel(): String = "JavaScript"
 ```
+
+The compiler checks that the declarations correspond for the configured targets. The snippet is illustrative: a real project must enable the targets and source sets it uses. Current Kotlin guidance also favors ordinary interfaces and dependency injection for many application abstractions; `expect`/`actual` is most useful when a common declaration needs a platform-specific implementation or API. Do not add it merely to encode a product-level interface that could be passed as an ordinary dependency.
+
+KMP's boundary question is “which source set can compile this code?” not “which Gradle project can access this class?” A single project may contain `commonMain`, `jvmMain`, `androidMain`, `iosMain`, and test source sets; platform support depends on the targets configured by that build. Follow the current [expect/actual documentation](https://kotlinlang.org/docs/multiplatform/multiplatform-expect-actual.html), [project configuration guide](https://kotlinlang.org/docs/multiplatform/multiplatform-project-configuration.html), and [sharing code across platforms](https://kotlinlang.org/docs/multiplatform/multiplatform-share-on-platforms.html) for the current model and limitations.
+
+## Android project modularization
+
+Android modularization can help separate feature ownership, reusable components, build configuration and test boundaries. It can also add dependency declarations, configuration and maintenance overhead. Google's guidance explicitly treats modularization as a trade-off: not every project needs more modules, and gains depend on the codebase and the boundary quality.
+
+A common direction is for feature modules to depend on stable shared contracts or platform-neutral core components, while shared modules do not depend back on features. A data module can own a repository implementation; a domain module may hold business contracts/use cases when that separation has real value; the app module assembles features. These names are conventions, not a required architecture.
+
+```mermaid
+flowchart BT
+    APP[Application assembly] --> FEATURE[Feature modules]
+    FEATURE --> CONTRACT[Stable contracts]
+    FEATURE --> DATA[Data implementations]
+    DATA --> CONTRACT
+    PLATFORM[Platform and framework adapters] --> CONTRACT
+```
+
+Do not mechanically extract one Gradle project per package, screen or class. A boundary should have a reason: independent change, ownership, reuse, platform isolation, visibility enforcement, or a measured build bottleneck. If changes routinely require edits in many supposedly independent modules, the boundary may be misplaced or the contract too weak.
+
+The [Android modularization guide](https://developer.android.com/topic/modularization) explains benefits and costs; its [common patterns](https://developer.android.com/topic/modularization/patterns) describe example module roles. Treat them as patterns to evaluate against a real dependency graph, not a mandatory `app/core/data/domain/feature` template.
+
+## Dependency direction and cycles
+
+A healthy module graph makes dependencies explicit and, for ordinary layered application architecture, usually acyclic. If `:feature-a` depends on `:feature-b` and `:feature-b` depends on `:feature-a`, both features may be coupled to each other's implementation and changes become difficult to isolate. In a Gradle build, actual project/task cycles can prevent the relevant task graph from being scheduled; the exact failure depends on the cycle and build configuration. The broader design problem exists even when a tool can compile the code in some order.
+
+```text
+Problem:         feature A  ↔  feature B
+
+Option 1:        feature A  →  shared contract  ←  feature B
+Option 2:        feature A  →  public API of feature B
+                 (only if that ownership direction is intentional)
+```
+
+Extracting a shared contract helps only when the contract has a stable owner and useful meaning. A `common` or `utils` module that imports both features merely moves the cycle. Another option is to invert the dependency: define a port at the boundary that needs the capability, and provide an adapter from the other side. This is the connection to Dependency Inversion, while `api`/`implementation` and Kotlin visibility are build/language controls, not DIP itself.
+
+### Six failure patterns
+
+| Symptom | Why the boundary is weak | Better next step |
+|---|---|---|
+| Two project modules form a cycle | Each needs the other's implementation or ownership is unclear | Identify the shared concept; move a stable contract to a lower-level owner or choose one direction |
+| `internal` code leaks through a published API | A declaration meant for one compilation appears in a consumer-visible signature or generated artifact | Inspect the compiled/public API and publication metadata; expose a deliberate type or wrap the detail |
+| One `:core` project contains unrelated features and depends on every feature | The “foundation” is not stable and changes fan out | Split by cohesive responsibilities and dependency direction, not by arbitrary size |
+| Nearly every dependency uses `api` | Implementation details become part of downstream compile graphs | Use `implementation` by default; promote to `api` only for intentional compile-time API exposure |
+| Packages are mistaken for enforced module boundaries | Naming suggests isolation that the compiler/build does not enforce | Use a real boundary at the relevant layer: visibility, project dependency, JPMS export, or package publication |
+| Feature modules depend directly on one another in both directions | Feature ownership and integration contracts are entangled | Depend on a stable contract or let the application assembly coordinate them |
+
+**Counterexample:** A tiny app with two screens and no independent ownership may be clearer as one Gradle project with well-named packages and internal APIs. Creating many modules just to follow a diagram can make navigation and build configuration harder without providing useful isolation.
+
+## Design principles that help choose boundaries
+
+These principles are lenses, not an algorithm that calculates a correct module graph:
+
+- **Information hiding:** place a volatile decision behind an interface callers can rely on. Do not hide a stable, trivial value if the wrapper only creates ceremony.
+- **Cohesion:** keep code together when it changes to satisfy the same capability or invariant. A module with several unrelated reasons to change may contain several responsibilities.
+- **Coupling:** count not only dependency edges but also how much a caller must know and how often changes cross the boundary. A single edge to an unstable concrete API can be more costly than several edges to small stable contracts.
+- **Acyclic direction:** prefer a graph where lower-level contracts do not import high-level features. This makes ownership and build order easier to reason about, though some plugin or event systems intentionally use runtime registration rather than direct compile-time edges.
+- **Small public surface:** every public type, function, package export or transitive compile dependency constrains future change. Keep the surface no larger than consumers need, but do not hide a type that is intentionally part of the contract.
+- **Stable abstractions:** a stable API should not leak unstable implementation types without a reason. “Abstract” does not mean “interface everywhere”; a simple value type can be a better contract than an artificial hierarchy.
+
+A useful review starts from observed change: select a recent feature or defect and trace which files, modules, APIs, build configurations and tests had to change. If one small change repeatedly crosses a boundary, ask whether the boundary is wrong, the public contract too broad, or the system's natural coordination requirement. A modular design does not eliminate coordination; it makes the intended coordination visible.
+
+## Packages and JavaScript modules: keep the comparison scoped
+
+Packages organize names. In Kotlin and Java, package naming does not itself create a Gradle project or a JPMS export. In JavaScript, ECMAScript modules use `import` and `export`, and Node.js applies package and file-format rules to decide how source is interpreted. Those are language/runtime module rules, not JVM access modifiers.
+
+Historically, CommonJS provided `require` and `module.exports` in Node.js before native ECMAScript module support became practical. Today Node.js supports both CommonJS and ES modules, with package metadata and file extensions affecting interpretation; its [CommonJS documentation](https://nodejs.org/api/modules.html) covers the other module format. Do not repeat the old claim that JavaScript “has no modules” or that ES modules automatically guarantee tree shaking: static import syntax makes analysis possible, but actual elimination depends on the bundler and its understanding of the module graph and side effects.
+
+The [Node.js ECMAScript module documentation](https://nodejs.org/api/esm.html) is the relevant runtime reference. The comparison is useful only at the level of contracts and import boundaries; Node's package rules are not equivalents of Kotlin `internal`, Gradle `api`, or JPMS `exports`.
+
+## A practical boundary review
+
+Before extracting or publishing a module, answer these questions:
+
+1. What decision or capability is the module responsible for?
+2. Who will consume it, and what types must those callers compile against?
+3. Which declarations are public, internal, package-private, exported, or platform-specific—and at which layer?
+4. Does the build expose only intentional dependencies on consumers' compile classpaths?
+5. Can the dependency graph be drawn in one direction without a cycle? If not, is that cycle an intentional runtime protocol or an ownership problem?
+6. What independent change, test, release or team boundary will this module make easier?
+7. What new build, metadata, publication and versioning work will the boundary require?
+8. Is there evidence that extra modules solve a real problem, or are they only following a template?
+
+A module boundary is successful when it lets a consumer depend on a small contract while implementation can change at the pace its owner needs. That is a design outcome to observe over time, not a property guaranteed by the number of Gradle projects.
+
+## Check your understanding
+
+1. Name four meanings of *module* in this chapter. Which one defines Kotlin `internal` visibility?
+2. Why is `internal` not a substitute for a security boundary?
+3. What is the independent purpose of Gradle `api` versus Kotlin `internal`?
+4. If a public library method exposes a type from another artifact, what compile-classpath decision may its consumer require? What alternative design could hide that type?
+5. What is the difference between a Java package access rule and a JPMS `exports` directive?
+6. When should a feature module depend on another feature, and what is a safer default when ownership should remain independent?
+7. Give one reason *not* to split a small application into many Gradle projects.
+
+## Connections and further reading
+
+- [[dependency-resolution]] explains which versions and variants enter a resolved configuration. This chapter explains which module contracts and scopes expose those artifacts to callers.
+- [[build-systems-theory]] explains how Gradle project edges affect task graphs, invalidation and build work.
+- [[solid-principles]] connects dependency direction to the Dependency Inversion Principle; a build visibility setting is not that design principle.
+- [[android-modularization]] develops Android-specific module types, build costs and architecture decisions.
+- Kotlin's official guides: [visibility modifiers](https://kotlinlang.org/docs/visibility-modifiers.html), [packages and imports](https://kotlinlang.org/docs/packages.html), [Java interoperability](https://kotlinlang.org/docs/java-to-kotlin-interop.html), [expect/actual declarations](https://kotlinlang.org/docs/multiplatform/multiplatform-expect-actual.html), [multiplatform project configuration](https://kotlinlang.org/docs/multiplatform/multiplatform-project-configuration.html), and [sharing code across platforms](https://kotlinlang.org/docs/multiplatform/multiplatform-share-on-platforms.html).
+- Gradle's [Java Library Plugin](https://docs.gradle.org/current/userguide/java_library_plugin.html) documents `api` and `implementation`; [multi-project builds](https://docs.gradle.org/current/userguide/multi_project_builds.html) describes project structure and dependency relationships.
+- The [Java Platform Module System JEP](https://openjdk.org/jeps/261) and [Java Language Specification, access control](https://docs.oracle.com/javase/specs/jls/se17/html/jls-6.html#jls-6.6) define distinct module and language-level rules.
+- Android's [modularization guide](https://developer.android.com/topic/modularization) and [common patterns](https://developer.android.com/topic/modularization/patterns) discuss benefits, costs and examples.
+- Node.js documents [ECMAScript modules](https://nodejs.org/api/esm.html) and [CommonJS modules](https://nodejs.org/api/modules.html); those runtime rules should not be mapped one-to-one onto JVM scopes.
+- Parnas, D. L. (1972). “On the Criteria To Be Used in Decomposing Systems into Modules.” *Communications of the ACM*, 15(12), 1053–1058. [https://doi.org/10.1145/361598.361623](https://doi.org/10.1145/361598.361623). The publisher route was unavailable during this review; the DOI is included as a bibliographic reference, not as a claim that the full paper was inspected.
+- The [companion lab](module-systems-lab/README.txt) demonstrates Kotlin compilation visibility, transitive compile exposure and JPMS package exports using local examples.
 
 ---
 
-## Kotlin Multiplatform: expect/actual
-
-### Кроссплатформенная модульность
-
-```kotlin
-// ═══ commonMain — общий код (платформонезависимый) ═══
-
-// expect = "я ожидаю, что каждая платформа предоставит реализацию"
-expect class Platform {
-    val name: String
-    val version: String
-}
-
-expect fun createHttpClient(): HttpClient
-
-expect fun currentTimeMillis(): Long
-
-// Общая бизнес-логика, использующая expect-декларации
-class AnalyticsTracker(private val platform: Platform) {
-    fun trackEvent(event: String) {
-        val timestamp = currentTimeMillis()
-        val client = createHttpClient()
-        client.post("/analytics", mapOf(
-            "event" to event,
-            "platform" to platform.name,
-            "version" to platform.version,
-            "timestamp" to timestamp
-        ))
-    }
-}
-```
-
-```kotlin
-// ═══ androidMain — Android реализация ═══
-
-actual class Platform {
-    actual val name: String = "Android"
-    actual val version: String = "${Build.VERSION.SDK_INT}"
-}
-
-actual fun createHttpClient(): HttpClient = OkHttpClient()
-
-actual fun currentTimeMillis(): Long = System.currentTimeMillis()
-```
-
-```kotlin
-// ═══ iosMain — iOS реализация ═══
-
-actual class Platform {
-    actual val name: String = "iOS"
-    actual val version: String = UIDevice.current.systemVersion
-}
-
-actual fun createHttpClient(): HttpClient = NSURLSessionClient()
-
-actual fun currentTimeMillis(): Long =
-    (NSDate().timeIntervalSince1970 * 1000).toLong()
-```
-
-### Структура KMP модуля
-
-```
-shared/
-├── build.gradle.kts
-└── src/
-    ├── commonMain/kotlin/       ← Общий код + expect
-    │   └── com/myapp/shared/
-    │       ├── Platform.kt
-    │       └── Analytics.kt
-    ├── commonTest/kotlin/       ← Общие тесты
-    ├── androidMain/kotlin/      ← actual для Android
-    │   └── com/myapp/shared/
-    │       └── Platform.android.kt
-    ├── iosMain/kotlin/          ← actual для iOS
-    │   └── com/myapp/shared/
-    │       └── Platform.ios.kt
-    └── jvmMain/kotlin/          ← actual для JVM (server)
-        └── com/myapp/shared/
-            └── Platform.jvm.kt
-```
-
-```kotlin
-// shared/build.gradle.kts
-plugins {
-    kotlin("multiplatform")
-}
-
-kotlin {
-    androidTarget()
-    iosArm64()
-    iosSimulatorArm64()
-    jvm()
-
-    sourceSets {
-        commonMain.dependencies {
-            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
-            implementation("io.ktor:ktor-client-core:2.3.0")
-        }
-        androidMain.dependencies {
-            implementation("io.ktor:ktor-client-okhttp:2.3.0")
-        }
-        iosMain.dependencies {
-            implementation("io.ktor:ktor-client-darwin:2.3.0")
-        }
-    }
-}
-```
-
----
-
-## Организация пакетов в Kotlin/JVM
-
-### Стратегия пакетирования
-
-```
-ПЛОХО — плоская структура:
-com.myapp/
-├── UserRepository.kt
-├── UserService.kt
-├── OrderRepository.kt
-├── OrderService.kt
-├── NetworkClient.kt
-├── DatabaseHelper.kt
-└── ... 200 файлов в одном пакете
-
-ХОРОШО — по feature/layer:
-com.myapp/
-├── core/
-│   ├── network/
-│   │   ├── NetworkClient.kt       (public)
-│   │   ├── RetryInterceptor.kt    (internal)
-│   │   └── RequestBuilder.kt      (internal)
-│   └── database/
-│       ├── AppDatabase.kt         (public)
-│       └── MigrationHelper.kt     (internal)
-├── feature/
-│   ├── auth/
-│   │   ├── AuthRepository.kt      (public)
-│   │   ├── TokenManager.kt        (internal)
-│   │   └── CredentialValidator.kt  (internal)
-│   └── profile/
-│       ├── ProfileRepository.kt   (public)
-│       └── AvatarProcessor.kt     (internal)
-└── di/
-    └── AppModule.kt               (internal)
-```
-
-### Правила именования и организации
-
-```kotlin
-// ПРАВИЛО 1: Пакет = модуль ответственности
-// Каждый пакет — это мини-модуль с чётким назначением
-
-// ПРАВИЛО 2: Public API на верхнем уровне пакета
-package com.myapp.core.network
-
-public class NetworkClient { ... }         // ← Публичный API
-public data class NetworkConfig { ... }    // ← Публичная конфигурация
-
-// ПРАВИЛО 3: Internal implementation в подпакетах или тут же
-internal class ConnectionPool { ... }      // ← Реализация, скрыта
-
-// ПРАВИЛО 4: Один публичный класс = один файл (по конвенции)
-// NetworkClient.kt, NetworkConfig.kt
-
-// ПРАВИЛО 5: Extension functions в отдельном файле
-// Extensions.kt или NetworkExtensions.kt
-internal fun Response.isRetryable(): Boolean = code in 500..599
-```
-
----
-
-## Android модульность
-
-Модульность в Android-проектах — это применение Gradle multi-module подхода с учётом специфики Android (activities, fragments, resources, manifest merging). Подробнее: [[android-modularization]].
-
-### Типичная архитектура модулей Android
-
-```
-┌─────────────────────────────────────────────────┐
-│                    :app                          │
-│          (Application, DI, Navigation)           │
-├───────────┬───────────┬──────────┬──────────────┤
-│:feature   │:feature   │:feature  │:feature      │
-│:auth      │:profile   │:feed     │:settings     │
-├───────────┴───────────┴──────────┴──────────────┤
-│              :core:ui (Compose/Design System)    │
-├────────────┬────────────┬───────────────────────┤
-│:core       │:core       │:core                   │
-│:network    │:database   │:model                  │
-├────────────┴────────────┴───────────────────────┤
-│              :core:common (utils, extensions)    │
-└─────────────────────────────────────────────────┘
-
-Правила:
-- :feature модули НЕ зависят друг от друга
-- :core модули НЕ зависят от :feature
-- :app собирает всё через DI
-- Навигация между features через :core:navigation
-```
-
-```kotlin
-// feature/auth/build.gradle.kts
-plugins {
-    id("com.android.library")
-    kotlin("android")
-}
-
-dependencies {
-    implementation(project(":core:network"))
-    implementation(project(":core:model"))
-    implementation(project(":core:ui"))
-
-    // НЕ зависит от других features!
-    // implementation(project(":feature:profile"))  // ❌ Запрещено
-}
-```
-
----
-
-## Частые ошибки: 6 проблем
-
-### ❌ Ошибка 1: Циклические зависимости между модулями
-
-**Симптом:** `Circular dependency between projects ':module-a' and ':module-b'`
-
-```kotlin
-// ПЛОХО:
-// :module-a/build.gradle.kts
-dependencies {
-    implementation(project(":module-b"))
-}
-
-// :module-b/build.gradle.kts
-dependencies {
-    implementation(project(":module-a"))  // ❌ Цикл!
-}
-
-// ХОРОШО — выделить общую часть:
-// :module-common — общие интерфейсы и модели
-interface UserProvider {
-    fun getUser(id: String): User
-}
-
-// :module-a зависит от :module-common
-class UserService : UserProvider { ... }
-
-// :module-b зависит от :module-common
-class OrderService(private val userProvider: UserProvider) { ... }
-```
-
-**Решение:** Dependency Inversion — выделить интерфейсы в общий модуль, зависеть от абстракций.
-
----
-
-### ❌ Ошибка 2: Утечка internal API
-
-**Симптом:** Потребители модуля используют внутренние классы
-
-```kotlin
-// ПЛОХО — всё public по умолчанию:
-package com.myapp.core.network
-
-class NetworkClient { ... }          // API
-class RetryInterceptor { ... }       // Должен быть internal!
-class ConnectionPool { ... }         // Должен быть internal!
-fun buildRequest(): Request { ... }  // Должен быть internal!
-
-// ХОРОШО — явные границы:
-public class NetworkClient { ... }           // API — public
-internal class RetryInterceptor { ... }      // Реализация — internal
-internal class ConnectionPool { ... }        // Реализация — internal
-internal fun buildRequest(): Request { ... } // Helper — internal
-```
-
-**Решение:** По умолчанию делай `internal`, переводи в `public` только то, что является частью API модуля.
-
----
-
-### ❌ Ошибка 3: Монолитный модуль (God module)
-
-**Симптом:** Один модуль на 500+ классов, все зависят от него
-
-```kotlin
-// ПЛОХО — монолитный :core на 500 классов:
-// :core/build.gradle.kts
-dependencies {
-    api("com.squareup.okhttp3:okhttp:4.12.0")
-    api("com.squareup.moshi:moshi:1.15.0")
-    api("androidx.room:room-runtime:2.6.0")
-    api("io.ktor:ktor-client-core:2.3.0")
-    // ... ещё 50 зависимостей
-}
-// Изменение ЛЮБОЙ строки → пересборка ВСЕГО
-
-// ХОРОШО — разбить по ответственности:
-// :core:network — OkHttp, Ktor
-// :core:database — Room, SQLDelight
-// :core:model — domain модели (только data classes, нет зависимостей)
-// :core:common — утилиты, extensions
-```
-
-**Решение:** Single Responsibility для модулей. Каждый модуль имеет одну причину для изменения.
-
----
-
-### ❌ Ошибка 4: Злоупотребление api вместо implementation
-
-**Симптом:** Медленная инкрементальная сборка, всё перекомпилируется
-
-```kotlin
-// ПЛОХО — всё через api:
-dependencies {
-    api(project(":core:network"))     // Все зависимости :core:network течь потребителям
-    api(project(":core:database"))    // То же самое
-    api("com.google.guava:guava:31.0")
-}
-
-// ХОРОШО — api только для публичных типов:
-dependencies {
-    api(project(":core:model"))       // Типы из :core:model в сигнатурах
-    implementation(project(":core:network"))   // Скрыто
-    implementation(project(":core:database"))  // Скрыто
-    implementation("com.google.guava:guava:31.0")  // Скрыто
-}
-```
-
-**Правило:** Используй `api` ТОЛЬКО если тип из зависимости появляется в публичных сигнатурах (параметры, возвращаемые значения, наследование).
-
----
-
-### ❌ Ошибка 5: Отсутствие границ модуля
-
-**Симптом:** Модули есть, но любой класс доступен из любого модуля
-
-```kotlin
-// ПЛОХО — модуль :core:database, всё public:
-public class AppDatabase { ... }
-public class UserDao { ... }
-public class MigrationHelper { ... }
-public fun rawQuery(sql: String): Cursor { ... }  // Опасно!
-
-// Любой feature-модуль может:
-val helper = MigrationHelper()  // Не должен!
-rawQuery("DROP TABLE users")     // Точно не должен!
-
-// ХОРОШО — чёткие границы:
-public class AppDatabase {
-    public fun userDao(): UserDao
-}
-public interface UserDao {
-    public suspend fun getUser(id: String): User?
-    public suspend fun insertUser(user: User)
-}
-internal class UserDaoImpl : UserDao { ... }
-internal class MigrationHelper { ... }
-internal fun rawQuery(sql: String): Cursor { ... }
-```
-
-**Решение:** Публичный API модуля — интерфейсы. Реализация — internal.
-
----
-
-### ❌ Ошибка 6: Feature модули зависят друг от друга
-
-**Симптом:** Изменение в :feature:auth ломает :feature:profile
-
-```kotlin
-// ПЛОХО:
-// :feature:profile зависит от :feature:auth
-dependencies {
-    implementation(project(":feature:auth"))  // ❌ Coupling между features
-}
-
-// Теперь :feature:profile знает про AuthToken, LoginScreen...
-// Рефакторинг auth ломает profile
-
-// ХОРОШО — через core модуль или навигацию:
-// :core:auth-api — только интерфейсы и модели
-interface AuthStateProvider {
-    fun isAuthenticated(): Boolean
-    fun getCurrentUser(): User?
-}
-
-// :feature:profile зависит от :core:auth-api
-dependencies {
-    implementation(project(":core:auth-api"))
-}
-
-// :feature:auth реализует :core:auth-api
-class AuthStateProviderImpl : AuthStateProvider { ... }
-```
-
-**Решение:** Features общаются через абстракции в core модулях.
-
----
-
-## Ментальные модели: 5 принципов
-
-### 1. Cohesion vs Coupling
-
-```
-HIGH COHESION (хорошо):
-  Модуль делает ОДНО дело хорошо
-  Все части модуля связаны логически
-
-  :core:network →
-  - NetworkClient
-  - RequestBuilder
-  - ResponseParser
-  - RetryInterceptor
-  ← Всё про сетевое взаимодействие!
-
-LOW COUPLING (хорошо):
-  Модули минимально зависят друг от друга
-  Изменение в A не ломает B
-
-  :feature:auth ──interface──► :core:network
-                 (не impl!)
-```
-
-### 2. Принцип наименьшего знания
-
-```
-Модуль должен знать МИНИМУМ о других модулях
-
-ПЛОХО:
-  // :feature:auth знает про внутренности :core:database
-  val db = AppDatabase.getInstance()
-  db.openHelper.writableDatabase.execSQL("INSERT ...")
-
-ХОРОШО:
-  // :feature:auth знает только про UserDao
-  val user = userDao.getUser(id)
-```
-
-### 3. Stable Abstractions Principle
-
-```
-Стабильные модули должны быть абстрактными
-Нестабильные могут быть конкретными
-
-         Абстрактный ←───────────────→ Конкретный
-              │                              │
-        :core:model/             :feature:auth/
-        :core:auth-api/          :feature:profile/
-              │                              │
-         Редко меняется              Часто меняется
-              │                              │
-          Много зависящих            Мало зависящих
-```
-
-### 4. Acyclic Dependencies
-
-```
-Зависимости должны быть АЦИКЛИЧЕСКИМИ (DAG)
-
-✅ ХОРОШО:
-  :app → :feature:auth → :core:network → :core:model
-                       → :core:database → :core:model
-
-❌ ПЛОХО:
-  :feature:auth → :feature:profile
-       ↑                │
-       └────────────────┘
-```
-
-### 5. Interface Segregation для модулей
-
-```
-Лучше много маленьких модулей, чем один большой
-
-ПЛОХО:
-  :core (всё в одном — 500 классов, 80 зависимостей)
-
-ХОРОШО:
-  :core:network    (сетевой слой)
-  :core:database   (хранилище)
-  :core:model      (domain модели — 0 зависимостей!)
-  :core:common     (утилиты)
-  :core:ui         (design system)
-```
-
----
-
-## Историческая справка: модули в JavaScript
-
-Для полноты картины — эволюция модулей в JavaScript, принципиально отличающаяся от JVM-подхода:
-
-```javascript
-// CommonJS (Node.js, 2009) — синхронный, runtime
-const math = require('./math');        // Динамический
-module.exports = { add: (a, b) => a + b };
-
-// ES Modules (ES6, 2015) — статический, compile-time
-import { add } from './math.js';       // Статический анализ
-export const add = (a, b) => a + b;    // Tree shaking возможен
-```
-
-| Аспект | CommonJS | ESM | Kotlin/Gradle |
-|--------|----------|-----|---------------|
-| **Единица** | Файл | Файл | Gradle module (набор файлов) |
-| **Видимость** | module.exports | export/import | public/internal/private |
-| **Анализ** | Runtime | Static | Static (compile-time) |
-| **Tree shaking** | Нет | Да | N/A (JVM classpath) |
-| **Транзитивность** | Нет | Нет | api vs implementation |
-
----
-
-## Проверь себя
-
-> [!question]- Чем `internal` в Kotlin отличается от `package-private` в Java?
-> `internal` — видно в пределах одного модуля компиляции (Gradle module, JAR). Не зависит от пакетной структуры. `package-private` (Java default) — видно в пределах одного пакета, но пакет может быть "размазан" по нескольким JAR, что нарушает инкапсуляцию. `internal` строже: модуль = чёткая граница, невозможно "подсмотреть" из другого JAR, создав одноимённый пакет.
-
-> [!question]- Когда использовать `api`, а когда `implementation` в Gradle?
-> `api` — только если тип из зависимости появляется в публичных сигнатурах модуля (параметры, возвращаемые значения, публичные свойства, наследование). `implementation` — во всех остальных случаях. Чем меньше `api` зависимостей, тем быстрее incremental build: изменение `implementation`-зависимости не вызывает перекомпиляцию потребителей модуля.
-
-> [!question]- Как решить циклическую зависимость между Gradle модулями?
-> Три стратегии: (1) выделить общие интерфейсы и модели в отдельный модуль `:common`, от которого зависят оба; (2) Dependency Inversion — модуль A зависит от интерфейса в `:common`, модуль B реализует этот интерфейс; (3) пересмотреть архитектуру — циклические зависимости часто сигнализируют о нарушении SRP и необходимости перегруппировки ответственностей.
-
-> [!question]- Сценарий: у вас Kotlin-библиотека с internal классами. Java-потребитель вызывает эти классы. Как это возможно и как защититься?
-> Kotlin компилирует `internal` в `public` на уровне JVM байткода, добавляя name mangling (суффикс с именем модуля). Java-код технически может вызвать `helper$mymodule()`. Защита: (1) JPMS module-info.java с exports только нужных пакетов; (2) ProGuard/R8 для обфускации internal классов; (3) организационно — code review и линтинг.
-
----
-
-## Связи
-
-- [[build-systems-theory]] — Build system непосредственно работает с module boundaries: Gradle multi-project build отражает модульную структуру. Incremental build возможен только при чётких границах модулей: если изменился модуль A, пересобираются только A и зависящие от него модули
-- [[dependency-resolution]] — Module system определяет "контракт" (что экспортируется), а dependency resolution определяет "какую версию контракта использовать". JPMS `requires` объявляет зависимость между модулями, а Gradle разрешает конкретные артефакты
-- [[solid-principles]] — Принципы SOLID определяют качество модульного дизайна. SRP: модуль имеет одну причину для изменения. ISP: лучше много маленьких модулей. DIP: зависимость от абстракций (api vs implementation). Information hiding Parnas (1972) — прямой предшественник SOLID
-- [[android-modularization]] — Практическая модульность в Android-проектах: app/feature/core архитектура, navigation между features, manifest merging, resource namespacing
-
----
-
-## Источники и дальнейшее чтение
-
-Parnas D.L. (1972). *"On the Criteria To Be Used in Decomposing Systems into Modules."* Communications of the ACM. — Основополагающая статья о модульности. Parnas показал, что правильная декомпозиция основана на information hiding (сокрытии design decisions), а не на функциональной декомпозиции. Каждый модуль должен скрывать одно решение, которое может измениться.
-
-Martin R.C. (2017). *"Clean Architecture: A Craftsman's Guide to Software Structure and Design."* — Развивает идеи Parnas. Главы о Component Principles (REP, CCP, CRP) и Component Coupling (ADP, SDP, SAP) дают практические правила проектирования модулей и управления зависимостями.
-
-- [Kotlin Visibility Modifiers](https://kotlinlang.org/docs/visibility-modifiers.html) — официальная документация по public, internal, protected, private
-- [Gradle: Declaring Dependencies Between Subprojects](https://docs.gradle.org/current/userguide/declaring_dependencies_between_subprojects.html) — api vs implementation, project dependencies
-- [Gradle: The Java Library Plugin](https://docs.gradle.org/current/userguide/java_library_plugin.html) — детали api/implementation scopes
-- [Android Modularization Patterns](https://developer.android.com/topic/modularization/patterns) — официальное руководство Google по модульности в Android
-- [JPMS Quick Start](https://openjdk.org/projects/jigsaw/quick-start) — введение в Java Platform Module System
-- [Mastering API Visibility in Kotlin](https://zsmb.co/mastering-api-visibility-in-kotlin/) — практическое руководство по видимости в Kotlin
-
----
-
----
-
-## Ключевые карточки
-
-Что такое information hiding по Parnas и как оно связано с модулями?
-?
-David Parnas (1972) показал, что декомпозиция на модули должна основываться на сокрытии design decisions, а не на группировке по функциональности. Каждый модуль скрывает одно решение, которое может измениться (формат данных, алгоритм, протокол). В Kotlin/JVM: `internal` скрывает реализацию модуля, `public` — его API.
-
-Чем `internal` в Kotlin отличается от `package-private` в Java?
-?
-`internal` — видимость в пределах модуля компиляции (Gradle module/JAR). Не зависит от пакетов. `package-private` — видимость в пределах пакета, но пакет может быть в нескольких JAR (split package). `internal` строже: модуль = чёткая компиляционная единица. На JVM internal реализован через name mangling (public с суффиксом модуля).
-
-Когда использовать api vs implementation в Gradle?
-?
-`api` — тип зависимости появляется в публичных сигнатурах модуля (параметры функций, return types, базовые классы). `implementation` — зависимость используется только внутри. Правило: по умолчанию `implementation`, переключай на `api` только при необходимости. Меньше `api` = быстрее incremental build, потому что изменение `implementation`-зависимости не перекомпилирует потребителей.
-
-Как решить циклическую зависимость между Gradle модулями?
-?
-Три стратегии: (1) выделить общие интерфейсы/модели в модуль `:common`, от которого зависят оба; (2) Dependency Inversion — один модуль зависит от интерфейса в `:common`, другой реализует; (3) пересмотреть архитектуру — цикл часто означает нарушение SRP. Gradle не позволяет циклические зависимости — build упадёт с ошибкой.
-
-Что такое JPMS и когда его использовать в Kotlin проекте?
-?
-JPMS (Java 9) — модульная система на уровне JVM с runtime enforcement. module-info.java объявляет requires (зависимости) и exports (публичные пакеты). Использовать в Kotlin: (1) при создании библиотек для Java-потребителей; (2) когда нужен runtime enforcement доступа; (3) для контроля рефлексии (opens). Для внутренних проектов обычно достаточно internal + Gradle modules.
-
-Как expect/actual в Kotlin Multiplatform реализует кроссплатформенную модульность?
-?
-В commonMain объявляется expect-декларация (контракт без реализации). Каждая платформа (androidMain, iosMain) предоставляет actual-реализацию. Компилятор гарантирует, что все expect имеют actual на каждой целевой платформе. Это information hiding на уровне платформ: общий код не знает деталей реализации, работая с абстрактным контрактом.
-
-Почему feature-модули не должны зависеть друг от друга?
-?
-Зависимость :feature:A от :feature:B создаёт coupling: изменения в B могут сломать A. Это затрудняет независимую разработку, тестирование и навигацию. Решение: features общаются через абстракции в core модулях (:core:auth-api содержит интерфейс, :feature:auth реализует, :feature:profile потребляет интерфейс). DI связывает на уровне :app.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[dependency-resolution]] | Как разрешаются конфликты версий между модулями |
-| Углубиться | [[android-modularization]] | Практическая модульность в Android-проектах с Gradle |
-| Смежная тема | [[build-systems-theory]] | Как build system работает с границами модулей |
-| Обзор | [[programming-overview]] | Вернуться к карте раздела Programming |
-
----
-
-*Проверено: 2026-02-19*
-
----
-
-[[programming-overview|← Programming]] | [[build-systems-theory|Build Systems →]]
+*Last substantively reviewed: 2026-11-06.*

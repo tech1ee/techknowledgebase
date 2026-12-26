@@ -1,0 +1,2 @@
+# Optional figure reproduction;tested Matplotlib version.
+matplotlib==3.11.2

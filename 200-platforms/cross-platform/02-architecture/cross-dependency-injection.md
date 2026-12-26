@@ -20,8 +20,8 @@ related:
   - "[[android-dependency-injection]]"
   - "[[ios-dependency-injection]]"
   - "[[dependency-injection-fundamentals]]"
+modified: 2026-12-26
 ---
-
 # Dependency Injection: iOS vs Android
 
 ## TL;DR: Сравнительная таблица

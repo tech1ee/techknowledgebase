@@ -1,7 +1,7 @@
 ---
-title: "Паттерн циклической сортировки (Cyclic Sort)"
+title: "Cyclic Sort and Dense-Key Placement"
 created: 2026-02-08
-modified: 2026-02-13
+modified: 2026-11-01
 type: deep-dive
 status: published
 difficulty: intermediate
@@ -27,1320 +27,347 @@ related:
   - "[[arrays-strings]]"
   - "[[hash-tables]]"
 reading_time: 56
-difficulty: 4
 ---
 
 # Cyclic Sort Pattern
 
-## Теоретические основы
+A small integer can describe both a value and the array position reserved for it. For values `1..n`, reserve index `value-1`; for values `0..n-1`, reserve index `value`. Repeatedly exchanging an eligible value with the occupant of its home builds a useful placement without allocating a separate membership table. What the placement proves depends on the input domain and the query, so the same loop does not unconditionally sort every bounded array.
 
-> **Cyclic Sort** — алгоритм сортировки на месте для массивов, содержащих значения из ограниченного диапазона `[1, n]` (или `[0, n-1]`). Основан на идее: каждый элемент помещается на «своё место» — значение `v` ставится на индекс `v - 1`.
+Begin with [[arrays-strings]], [[sorting-algorithms]] and [[big-o-complexity]]. The chapter develops full permutation sorting, one missing value, all missing values, one duplicate, duplicate reports, the first missing positive and a duplicate/missing pair. [[fast-slow-pointers-pattern]] supplies a read-only alternative for the bounded duplicate problem, while [[hash-tables]] supplies more general membership and frequency representations.
 
-### Связь с теорией перестановок
+## A home address is a domain contract
 
-Массив значений `[1, n]` — это перестановка. Каждая перестановка разлагается на циклы: элемент `a[i]` указывает на позицию, куда он должен встать, образуя цепочку swap'ов. Алгоритм следует по циклам перестановки, ставя каждый элемент на место за один swap.
+An array of length `n` containing each value `1..n` exactly once is a permutation. Its home mapping is bijective, so following destinations decomposes the positions into disjoint cycles. Merely saying that every value lies in `1..n` does not establish a permutation because repetitions can leave some homes absent.
 
-### Сравнение с Counting Sort
+For a multiset, the useful postcondition is that every present value has one representative at its home. Extra occurrences remain elsewhere, and the whole array need not be sorted. For `[3,3,1,1]`, the supplied placement yields `[1,3,3,1]`: values 1 and 3 have homes, while positions for 2 and 4 remain mismatched. An earlier skipped mismatch can also be filled later, so the general invariant is about permanently settled homes rather than an entirely correct processed prefix.
 
-| Свойство | Cyclic Sort | Counting Sort |
-|----------|-------------|---------------|
-| Диапазон значений | Строго `[1, n]` или `[0, n-1]` | Произвольный `[min, max]` |
-| Доп. память | `O(1)` — in-place | `O(k)`, где k = диапазон |
-| Сложность | `O(n)` — каждый элемент перемещается не более одного раза | `O(n + k)` |
-| Бонус | После сортировки легко найти пропущенные/дублирующиеся элементы | Только сортировка |
+| Query | Input and home rule | Meaning of a mismatch |
+|---|---|---|
+| Permutation sorting | Each `1..n` exactly once; home `v-1` | Invalid permutation if any remain. |
+| All missing values | Length `n`, values in `1..n`; home `v-1` | The index’s expected value is absent. |
+| One missing value | `n` distinct values from `0..n`; place only `v<n` at `v` | The index is missing; `n` has no physical home. |
+| First missing positive | Arbitrary integers; place only `1<=v<=n` | The first expected positive value is absent. |
 
-Cyclic Sort оптимален для задач типа *Find Missing Number*, *Find All Duplicates*, *First Missing Positive* — см. [[sorting-algorithms]], [[arrays-strings]].
+Dense intervals can also be translated by a known offset, but compressing arbitrary sparse keys requires its own work and storage. UUIDs or huge scattered identifiers do not become constant-size array addresses merely because they are identifiers. The query can nevertheless justify ignoring large values, as the first-missing-positive proof below demonstrates.
 
----
+## A successful swap settles a home permanently
 
-## TL;DR
+Read the current value at cursor i again. Check its range before computing a home index, then swap only when that home does not already hold the same value. Keep `i` unchanged after a swap because the displaced occupant still needs examination. Advance only when the current value is outside this query’s range or its home already holds an equal representative.
 
-Cyclic Sort — паттерн для массивов с числами в диапазоне [1, n] или [0, n-1]. **Ключевая идея:** каждое число ставится на "своё место" (число i на индекс i-1). После сортировки легко найти пропущенные/дублирующиеся элементы. **Сложность: O(n) время, O(1) память.** Идеален для: Find Missing Number, Find All Duplicates, First Missing Positive. Это "скрытая жемчужина" — мало кто знает, но решает целый класс задач!
-
----
-
-## Часть 1: Интуиция без кода
-
-> **Цель:** понять ИДЕЮ Cyclic Sort до любого кода.
-
-### Ты уже знаешь этот паттерн
-
-Этот паттерн встречается в повседневной жизни:
-
-| Ситуация | Как это работает | Паттерн |
-|----------|------------------|---------|
-| **Расстановка книг на полке** | Книга №5 должна стоять на 5-м месте | Index = Value |
-| **Нумерация в гардеробе** | Номерок 42 → вешалка 42 | Direct mapping |
-| **Рассадка по билетам** | Билет место 7 → садись на место 7 | In-place placement |
-| **Сортировка карточек 1-10** | Карточка 3 идёт на 3-ю позицию | Cyclic swap |
-
-### Аналогия 1: Гардероб в театре
-
-```
-Представь гардероб с вешалками 1-5. Пришли пальто с номерками.
-
-Вешалки:    [ _ ][ _ ][ _ ][ _ ][ _ ]
-Позиции:      1    2    3    4    5
-
-Пальто пришли в случайном порядке:
-  Номерок 3, Номерок 1, Номерок 4, Номерок 5, Номерок 2
-
-ЗАДАЧА: Развесить каждое пальто на СВОЮ вешалку.
-
-СПОСОБ 1 (наивный):
-  Для каждого пальто: найди нужную вешалку, повесь
-  Если вешалка занята — ??? сложно!
-
-СПОСОБ 2 (Cyclic Sort):
-  Берёшь первое пальто (номерок 3)
-  Оно должно быть на вешалке 3
-  На вешалке 3 сейчас пальто с номерком 4
-  МЕНЯЕШЬ ИХ местами!
-  Теперь у тебя в руках пальто 4, а 3 на месте.
-  Пальто 4 должно быть на вешалке 4...
-  Продолжаешь пока текущее пальто не на своём месте.
-
-После прохода: все пальто на своих вешалках!
+```mermaid
+flowchart LR
+ A["One iteration with i < n: read current value"] --> B{"Eligible for a physical home?"}
+ B -- No --> C["Advance i"]
+ B -- Yes --> D["Cache home index"] --> E{"Home already holds the value?"}
+ E -- Yes --> C
+ E -- No --> F["Swap; re-examine the same i"] --> A
 ```
 
-### Аналогия 2: Музыкальные стулья наоборот
+Let `F` count positions already containing their expected home value. A successful swap sends value `v` to its home, whose old occupant was different. It cannot evict an already correct value, because a correct occupant there would also be `v` and the equality guard would prevent the swap. The source position was not correct either; if it were, its home would be itself. Thus `F` increases by at least one and never decreases.
 
-```
-Есть 5 стульев и 5 игроков с номерами 1-5.
-Все сидят на случайных стульях.
-Нужно: каждый игрок на стуле со своим номером.
-
-Стулья:   [3] [1] [5] [2] [4]   (кто где сидит)
-Позиции:   0   1   2   3   4
-
-Шаг 1: Смотрим позицию 0. Там игрок 3.
-       Игрок 3 должен быть на позиции 2 (3-1=2).
-       Меняем местами: [5] [1] [3] [2] [4]
-                        ↑       ↑
-
-Шаг 2: Теперь на позиции 0 игрок 5.
-       Игрок 5 должен быть на позиции 4.
-       Меняем: [4] [1] [3] [2] [5]
-                ↑               ↑
-
-Шаг 3: На позиции 0 игрок 4.
-       Игрок 4 должен быть на позиции 3.
-       Меняем: [2] [1] [3] [4] [5]
-                ↑           ↑
-
-Шаг 4: На позиции 0 игрок 2.
-       Игрок 2 должен быть на позиции 1.
-       Меняем: [1] [2] [3] [4] [5]
-                ↑   ↑
-
-Шаг 5: На позиции 0 игрок 1. Он на месте! Переходим к позиции 1.
-       Все уже на местах!
-
-Результат: [1] [2] [3] [4] [5]
-```
-
-### Аналогия 3: Поиск пропавшего ученика
-
-```
-В классе 5 парт с номерами 1-5.
-Пришли ученики: 1, 2, 4, 5 (ученик 3 отсутствует).
-
-СПОСОБ 1 (HashSet):
-  Запомни всех пришедших
-  Проверь, кого нет
-  → O(n) памяти
-
-СПОСОБ 2 (Cyclic Sort):
-  Рассади каждого на СВОЮ парту:
-    Ученик 1 → парта 1
-    Ученик 2 → парта 2
-    Ученик 4 → парта 4
-    Ученик 5 → парта 5
-
-  Парты: [1][2][_][4][5]
-              ↑
-          Парта 3 пуста!
-
-  Ответ: ученик 3 отсутствует.
-  → O(1) памяти!
-```
-
-### Главный инсайт: Почему это работает?
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    КЛЮЧЕВОЕ НАБЛЮДЕНИЕ                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  УСЛОВИЕ: Массив содержит числа от 1 до n (или 0 до n-1)       │
-│                                                                 │
-│  СВОЙСТВО: Каждое число i МОЖЕТ быть на позиции i-1            │
-│            (или i для диапазона 0 до n-1)                       │
-│                                                                 │
-│  ИДЕЯ:                                                          │
-│    Вместо сортировки сравнениями (O(n log n))                  │
-│    Просто СТАВЬ каждое число на своё место! (O(n))             │
-│                                                                 │
-│  ПОСЛЕ СОРТИРОВКИ:                                              │
-│    nums[i] == i + 1 для всех i                                  │
-│    ИЛИ nums[i] != i + 1 → значит i+1 пропущено/дублировано     │
-│                                                                 │
-│  ПРИМЕР:                                                        │
-│    Вход: [3, 1, 5, 4, 2]                                        │
-│    После Cyclic Sort: [1, 2, 3, 4, 5]                          │
-│                                                                 │
-│    Вход: [3, 1, 5, 4, 1] (есть дубликат, нет 2)                │
-│    После Cyclic Sort: [1, 1, 3, 4, 5]                          │
-│                              ↑                                  │
-│                      nums[1] != 2, значит 2 пропущено          │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 2: Почему Cyclic Sort бывает сложен?
-
-> **Цель:** понять типичные трудности и как их избежать.
-
-### Когда применим Cyclic Sort?
-
-**Cyclic Sort применим ТОЛЬКО если:**
-
-| Условие | Пример | Альтернатива если нет |
-|---------|--------|----------------------|
-| Числа в диапазоне [1, n] или [0, n-1] | [3, 1, 2, 5, 4] | Обычная сортировка |
-| Известен размер диапазона | n = 5, числа 1-5 | HashSet |
-| Нужно найти аномалии (missing/duplicate) | Кто пропущен? | HashSet |
-| Требуется O(1) память | Embedded systems | Если O(n) ok — HashSet |
-
-### Типичные трудности
-
-#### 1. Когда менять, а когда идти дальше?
-
-```kotlin
-// ЛОГИКА:
-while (nums[i] != nums[correctIndex]) {
-    swap(nums, i, correctIndex)  // Ставим на место
-}
-// Только когда текущий элемент на месте ИЛИ дубликат — идём дальше
-
-// ПРИМЕР: [3, 1, 2]
-// i=0: nums[0]=3, correctIndex=2
-//      nums[0] != nums[2] (3 != 2), SWAP → [2, 1, 3]
-// i=0: nums[0]=2, correctIndex=1
-//      nums[0] != nums[1] (2 != 1), SWAP → [1, 2, 3]
-// i=0: nums[0]=1, correctIndex=0
-//      nums[0] == nums[0], STOP внутренний цикл, i++
-```
-
-#### 2. Диапазон [1, n] vs [0, n-1]
-
-```kotlin
-// Диапазон [1, n]:
-// Число num должно быть на индексе num - 1
-val correctIndex = nums[i] - 1
-
-// Диапазон [0, n-1]:
-// Число num должно быть на индексе num
-val correctIndex = nums[i]
-
-// ОШИБКА — перепутать:
-val correctIndex = nums[i]  // Для [1,n] это НЕПРАВИЛЬНО!
-// nums[i] = 5, correctIndex = 5, но массив длины 5 → IndexOutOfBounds!
-```
-
-#### 3. Обработка дубликатов
-
-```kotlin
-// БЕЗ проверки на дубликаты — бесконечный цикл!
-while (nums[i] != i + 1) {
-    swap(nums, i, nums[i] - 1)  // Если дубликат — вечный swap!
-}
-
-// ПРАВИЛЬНО — проверяй, не дубликат ли:
-while (nums[i] != i + 1 && nums[i] != nums[nums[i] - 1]) {
-    swap(nums, i, nums[i] - 1)
-}
-// Если nums[i] == nums[correctIndex] — это дубликат, пропускаем
-```
-
-#### 4. Числа вне диапазона
-
-```kotlin
-// First Missing Positive: числа могут быть отрицательными или > n
-
-// ОШИБКА:
-val correctIndex = nums[i] - 1  // Для -5: correctIndex = -6 → crash!
-
-// ПРАВИЛЬНО — проверяй диапазон:
-if (nums[i] > 0 && nums[i] <= n && nums[i] != nums[nums[i] - 1]) {
-    swap(nums, i, nums[i] - 1)
-}
-```
-
-### Что отличает новичка от эксперта
-
-| Новичок | Эксперт |
-|---------|---------|
-| Не проверяет дубликаты | Сравнивает nums[i] с nums[correctIndex] |
-| Путает индексацию [1,n] и [0,n-1] | Явно пишет correctIndex = nums[i] - 1 |
-| Не обрабатывает числа вне диапазона | Проверяет границы перед swap |
-| Использует HashSet | Знает, что O(1) памяти возможно |
-
----
-
-## Часть 3: Ментальные модели для Cyclic Sort
-
-> **Цель:** дать разные способы ДУМАТЬ о паттерне.
-
-### Модель 1: "Прямое отображение"
-
-**Идея:** Число i должно быть на индексе i-1. Нет сортировки сравнениями!
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ПРЯМОЕ ОТОБРАЖЕНИЕ                           │
-│                                                                 │
-│   Число:   1  2  3  4  5                                        │
-│            ↓  ↓  ↓  ↓  ↓                                        │
-│   Индекс:  0  1  2  3  4                                        │
-│                                                                 │
-│   Формула: correctIndex = value - 1                             │
-│                                                                 │
-│   Вход:  [3, 1, 5, 4, 2]                                        │
-│           ↓  ↓  ↓  ↓  ↓                                         │
-│          [2][0][4][3][1]  ← куда должно попасть                 │
-│                                                                 │
-│   Просто ПЕРЕСТАВЬ каждый элемент на своё место!               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 2: "Цепочка перестановок"
-
-**Идея:** Один swap может запустить цепочку — продолжай пока не замкнётся.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ЦЕПОЧКА ПЕРЕСТАНОВОК                         │
-│                                                                 │
-│   Вход: [3, 2, 1]                                               │
-│                                                                 │
-│   i=0: nums[0]=3, должен быть на индексе 2                     │
-│         [3, 2, 1] → swap(0, 2) → [1, 2, 3]                     │
-│          ↑     ↑                                                │
-│                                                                 │
-│   i=0: nums[0]=1, должен быть на индексе 0 ✓ УЖЕ НА МЕСТЕ!     │
-│                                                                 │
-│   Переходим к i=1, i=2 — всё на местах.                        │
-│                                                                 │
-│   ПРИМЕР С ЦЕПОЧКОЙ: [5, 4, 3, 2, 1]                           │
-│                                                                 │
-│   i=0: 5→idx4, swap → [1, 4, 3, 2, 5]                          │
-│   i=0: 1→idx0 ✓                                                 │
-│   i=1: 4→idx3, swap → [1, 2, 3, 4, 5]                          │
-│   i=1: 2→idx1 ✓                                                 │
-│   i=2: 3→idx2 ✓                                                 │
-│   i=3: 4→idx3 ✓                                                 │
-│   i=4: 5→idx4 ✓                                                 │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 3: "Поиск аномалий"
-
-**Идея:** После сортировки любая "неправильная" позиция = аномалия.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                      ПОИСК АНОМАЛИЙ                             │
-│                                                                 │
-│   После Cyclic Sort: nums[i] должен == i + 1                    │
-│                                                                 │
-│   ПРИМЕР: Найти пропущенное число                               │
-│   Вход: [4, 3, 2, 6, 1] (n=5, но есть 6, нет 5)                │
-│                                                                 │
-│   После Cyclic Sort: [1, 2, 3, 4, 6]                           │
-│                                    ↑                            │
-│                        nums[4]=6, но должно быть 5             │
-│                                                                 │
-│   Аномалия на индексе 4 → пропущено число 5                    │
-│                                                                 │
-│   ПРИМЕР: Найти дубликат                                        │
-│   Вход: [3, 1, 3, 2] (есть два 3, нет 4)                       │
-│                                                                 │
-│   После Cyclic Sort: [1, 2, 3, 3]                              │
-│                              ↑                                  │
-│                   nums[3]=3, но должно быть 4                   │
-│                                                                 │
-│   Аномалия: 3 повторяется, 4 пропущено                         │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-У тебя массив из миллиона ID пользователей (от 1 до 1000000). Нужно найти, какие ID не используются. Памяти мало — нельзя создать HashSet.
-
-- **HashSet:** O(n) памяти = 4+ MB
-- **Cyclic Sort:** O(1) памяти = 8 байт!
-
-**Где используется:**
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| **Базы данных** | Проверка последовательности ID | Gap detection в auto-increment |
-| **Файловые системы** | Поиск свободных блоков | Bitmap альтернатива |
-| **Сети** | Отслеживание packet sequence | TCP packet ordering |
-| **Embedded** | Ресурсы ограничены | IoT устройства |
-| **Тестирование** | Проверка покрытия тест-кейсов | Какие кейсы пропущены |
-
-**Статистика:**
-- Входит в "Grokking the Coding Interview" как Pattern #5
-- LeetCode: 15+ задач с этим паттерном
-- "Скрытая жемчужина" — многие не знают, но очень полезен
-
----
-
-## Prerequisites (Что нужно знать)
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Массивы** | Основная структура | [[arrays-strings]] |
-| **In-place алгоритмы** | Концепция модификации без доп. памяти | [[sorting-algorithms]] |
-| **Big O нотация** | Понимание O(1) space | [[big-o-complexity]] |
-| **Swap операция** | Базовая операция паттерна | Основы программирования |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь, что у тебя 5 игрушечных машинок с номерами 1, 2, 3, 4, 5. Но они лежат не по порядку в коробке с ячейками.
-
-Твоя задача: положить каждую машинку в ячейку с её номером!
-
-```
-Ячейки:    [_1_][_2_][_3_][_4_][_5_]
-
-Машинки лежат: [3][1][5][4][2]
-
-Берёшь машинку 3 из ячейки 1.
-Смотришь: ячейка 3 занята машинкой 5.
-Меняешь их местами!
-
-[5][1][3][4][2]
-
-Теперь в руках машинка 5.
-Ячейка 5 занята машинкой 2.
-Меняешь!
-
-[2][1][3][4][5]
-
-В руках машинка 2.
-Ячейка 2 занята машинкой 1.
-Меняешь!
-
-[1][2][3][4][5]
-
-Готово! Все машинки на своих местах!
-```
-
-### Формальное определение
-
-**Cyclic Sort** — алгоритм сортировки для массивов с элементами из известного ограниченного диапазона [1, n] или [0, n-1], который размещает каждый элемент на его "правильную" позицию за один проход, достигая O(n) времени и O(1) памяти.
-
-**Ключевые свойства:**
-- **Ограниченный диапазон:** элементы от 1 до n (или от 0 до n-1)
-- **Прямое отображение:** число i должно быть на индексе i-1
-- **In-place:** не требует дополнительной памяти
-- **Линейное время:** O(n) несмотря на вложенный while
-
-**Варианты задач:**
-
-```
-1. Cyclic Sort (базовый)
-   Вход: массив [1..n] в случайном порядке
-   Выход: отсортированный массив
-
-2. Find Missing Number
-   Вход: массив [0..n], одно число пропущено
-   Выход: пропущенное число
-
-3. Find All Missing Numbers
-   Вход: массив [1..n], возможны дубликаты
-   Выход: все пропущенные числа
-
-4. Find Duplicate
-   Вход: массив [1..n], одно число дублируется
-   Выход: дублирующееся число
-
-5. Find All Duplicates
-   Вход: массив [1..n], некоторые дублируются
-   Выход: все дублирующиеся числа
-
-6. First Missing Positive
-   Вход: любой массив целых чисел
-   Выход: первое пропущенное положительное число
-```
-
----
-
-## Терминология
-
-| Термин | Определение | Пример |
-|--------|-------------|--------|
-| **Correct Position** | Позиция, где должен быть элемент | Для числа 5 → индекс 4 |
-| **Cyclic Swap** | Обмен элемента с элементом на его правильной позиции | swap(i, nums[i]-1) |
-| **Anomaly** | Элемент не на своём месте после сортировки | nums[i] != i + 1 |
-| **In-place** | Без дополнительной памяти | O(1) space |
-| **Range** | Диапазон возможных значений | [1, n] или [0, n-1] |
-| **Missing** | Число из диапазона, отсутствующее в массиве | [1,3,3] → missing 2 |
-| **Duplicate** | Число, встречающееся более одного раза | [1,2,2] → duplicate 2 |
-
----
-
-## Как это работает?
-
-### Задача 1: Базовый Cyclic Sort
-
-```
-Вход: [3, 1, 5, 4, 2]
-Выход: [1, 2, 3, 4, 5]
-
-Алгоритм:
-  Для каждой позиции i:
-    Пока nums[i] не на своём месте:
-      Поменяй nums[i] с элементом на его правильной позиции
-
-Пошаговая симуляция:
-
-i = 0:
-  nums = [3, 1, 5, 4, 2]
-  nums[0] = 3, correct position = 2
-  nums[0] != nums[2]? 3 != 5 → SWAP
-  nums = [5, 1, 3, 4, 2]
-
-  nums[0] = 5, correct position = 4
-  nums[0] != nums[4]? 5 != 2 → SWAP
-  nums = [2, 1, 3, 4, 5]
-
-  nums[0] = 2, correct position = 1
-  nums[0] != nums[1]? 2 != 1 → SWAP
-  nums = [1, 2, 3, 4, 5]
-
-  nums[0] = 1, correct position = 0
-  nums[0] == i + 1? 1 == 1 → на месте, i++
-
-i = 1, 2, 3, 4: все элементы уже на местах
-
-Результат: [1, 2, 3, 4, 5]
-```
-
-### Задача 2: Find Missing Number
-
-```
-Вход: [3, 0, 1] (диапазон [0, n], n=3, пропущено одно)
-Выход: 2
-
-Алгоритм:
-  1. Cyclic Sort (для [0, n-1] диапазона)
-  2. Найди позицию, где nums[i] != i
-
-Пошаговая симуляция:
-
-i = 0:
-  nums = [3, 0, 1]
-  nums[0] = 3, но 3 >= n → пропускаем (вне диапазона для индексации)
-  i++
-
-i = 1:
-  nums[1] = 0, correct position = 0
-  nums[1] != nums[0]? 0 != 3 → SWAP
-  nums = [0, 3, 1]
-
-  nums[1] = 3 >= n → пропускаем
-  i++
-
-i = 2:
-  nums[2] = 1, correct position = 1
-  nums[2] != nums[1]? 1 != 3 → SWAP
-  nums = [0, 1, 3]
-
-  nums[2] = 3 >= n → пропускаем
-  i++
-
-После сортировки: [0, 1, 3]
-
-Проверяем: nums[i] == i?
-  nums[0] = 0 ✓
-  nums[1] = 1 ✓
-  nums[2] = 3 ≠ 2 → ПРОПУЩЕНО 2!
-
-Ответ: 2
-```
-
-### Задача 3: Find All Duplicates
-
-```
-Вход: [4, 3, 2, 7, 8, 2, 3, 1] (диапазон [1, n], n=8)
-Выход: [2, 3] (дубликаты)
-
-Алгоритм:
-  1. Cyclic Sort (с проверкой на дубликаты)
-  2. Найди позиции, где nums[i] != i + 1
-
-После Cyclic Sort: [1, 2, 3, 4, 3, 2, 7, 8]
-                    ↑  ↑  ↑  ↑  ↑  ↑  ↑  ↑
-                    1  2  3  4  ?  ?  7  8
-
-Проверяем:
-  nums[4] = 3 ≠ 5 → 3 дубликат
-  nums[5] = 2 ≠ 6 → 2 дубликат
-
-Ответ: [2, 3]
-```
-
-### Задача 4: First Missing Positive
-
-```
-Вход: [3, 4, -1, 1] (любые числа!)
-Выход: 2 (первое пропущенное положительное)
-
-Особенность: числа могут быть отрицательными или > n
-
-Алгоритм:
-  1. Cyclic Sort, но игнорируем числа <= 0 или > n
-  2. Найди первую позицию, где nums[i] != i + 1
-
-Пошаговая симуляция:
-
-n = 4
-i = 0:
-  nums = [3, 4, -1, 1]
-  nums[0] = 3, correct = 2
-  3 > 0 && 3 <= 4 && nums[0] != nums[2]? → SWAP
-  nums = [-1, 4, 3, 1]
-
-  nums[0] = -1 <= 0 → пропускаем
-  i++
-
-i = 1:
-  nums[1] = 4, correct = 3
-  4 > 0 && 4 <= 4 && nums[1] != nums[3]? → SWAP
-  nums = [-1, 1, 3, 4]
-
-  nums[1] = 1, correct = 0
-  1 > 0 && 1 <= 4 && nums[1] != nums[0]? → SWAP
-  nums = [1, -1, 3, 4]
-
-  nums[1] = -1 <= 0 → пропускаем
-  i++
-
-i = 2, 3: уже на местах
-
-После сортировки: [1, -1, 3, 4]
-
-Проверяем nums[i] == i + 1:
-  nums[0] = 1 ✓
-  nums[1] = -1 ≠ 2 → ПЕРВОЕ ПРОПУЩЕННОЕ = 2!
-
-Ответ: 2
-```
-
----
-
-## Сложность операций
-
-| Задача | Время | Память | Примечание |
-|--------|-------|--------|------------|
-| Cyclic Sort | O(n) | O(1) | Каждый элемент перемещается max 1 раз |
-| Find Missing Number | O(n) | O(1) | Sort + scan |
-| Find All Missing | O(n) | O(1)* | *Не считая output |
-| Find Duplicate | O(n) | O(1) | Sort + scan |
-| Find All Duplicates | O(n) | O(1)* | *Не считая output |
-| First Missing Positive | O(n) | O(1) | Hardest! |
-
-**Почему O(n), если есть вложенный while?**
-
-```
-Каждый элемент перемещается МАКСИМУМ ОДИН РАЗ!
-
-Вход: [5, 4, 3, 2, 1]
-
-Элемент 5: позиция 0 → 4 (1 перемещение)
-Элемент 1: позиция 4 → 0 (1 перемещение)
-Элемент 4: позиция 1 → 3 (1 перемещение)
-Элемент 2: позиция 3 → 1 (1 перемещение)
-Элемент 3: уже на месте (0 перемещений)
-
-Всего: n-1 swap'ов для n элементов = O(n)
-
-Даже если внутренний while выполняется несколько раз за одну итерацию,
-СУММАРНОЕ количество swap'ов = n-1 максимум.
-```
-
----
-
-## Реализация
-
-### Kotlin
-
-```kotlin
-// ═══════════════════════════════════════════════════════════════════════════
-// БАЗОВЫЙ CYCLIC SORT
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Сортирует массив с числами [1, n] за O(n) времени и O(1) памяти.
- *
- * ИДЕЯ: Число i должно быть на индексе i-1.
- *       Меняем местами пока не окажется на своём месте.
- */
-fun cyclicSort(nums: IntArray) {
-    var i = 0
-    while (i < nums.size) {
-        val correctIndex = nums[i] - 1  // Число 3 → индекс 2
-
-        if (nums[i] != nums[correctIndex]) {
-            // Элемент не на месте — меняем
-            nums.swap(i, correctIndex)
-        } else {
-            // Элемент на месте — идём дальше
-            i++
-        }
-    }
-}
-
-private fun IntArray.swap(i: Int, j: Int) {
-    val temp = this[i]
-    this[i] = this[j]
-    this[j] = temp
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// FIND MISSING NUMBER (LeetCode 268)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Находит пропущенное число в массиве [0, n].
- *
- * ПРИМЕР: [3, 0, 1] → 2 пропущено
- *
- * ИДЕЯ: Cyclic Sort для диапазона [0, n-1], затем найди где nums[i] != i.
- */
-fun missingNumber(nums: IntArray): Int {
-    var i = 0
-    val n = nums.size
-
-    // Cyclic Sort: число num должно быть на индексе num
-    while (i < n) {
-        val num = nums[i]
-        if (num < n && nums[num] != num) {
-            nums.swap(i, num)
-        } else {
-            i++
-        }
-    }
-
-    // Найди пропущенное
-    for (j in 0 until n) {
-        if (nums[j] != j) return j
-    }
-
-    return n  // Пропущено n
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// FIND ALL MISSING NUMBERS (LeetCode 448)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Находит все пропущенные числа в массиве [1, n] с дубликатами.
- *
- * ПРИМЕР: [4, 3, 2, 7, 8, 2, 3, 1] → [5, 6]
- */
-fun findDisappearedNumbers(nums: IntArray): List<Int> {
-    var i = 0
-
-    // Cyclic Sort с обработкой дубликатов
-    while (i < nums.size) {
-        val correctIndex = nums[i] - 1
-
-        if (nums[i] != nums[correctIndex]) {
-            nums.swap(i, correctIndex)
-        } else {
-            i++
-        }
-    }
-
-    // Собираем пропущенные
-    val result = mutableListOf<Int>()
-    for (j in nums.indices) {
-        if (nums[j] != j + 1) {
-            result.add(j + 1)
-        }
-    }
-
-    return result
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// FIND DUPLICATE (LeetCode 287)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Находит дублирующееся число в массиве [1, n] с n+1 элементами.
- *
- * ПРИМЕР: [1, 3, 4, 2, 2] → 2
- *
- * NOTE: Эту задачу также можно решить через Fast/Slow Pointers!
- */
-fun findDuplicate(nums: IntArray): Int {
-    var i = 0
-
-    while (i < nums.size) {
-        if (nums[i] != i + 1) {
-            val correctIndex = nums[i] - 1
-
-            if (nums[i] != nums[correctIndex]) {
-                nums.swap(i, correctIndex)
-            } else {
-                // nums[i] == nums[correctIndex] — нашли дубликат!
-                return nums[i]
-            }
-        } else {
-            i++
-        }
-    }
-
-    return -1
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// FIND ALL DUPLICATES (LeetCode 442)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Находит все дубликаты в массиве [1, n].
- *
- * ПРИМЕР: [4, 3, 2, 7, 8, 2, 3, 1] → [2, 3]
- */
-fun findDuplicates(nums: IntArray): List<Int> {
-    var i = 0
-
-    // Cyclic Sort
-    while (i < nums.size) {
-        val correctIndex = nums[i] - 1
-
-        if (nums[i] != nums[correctIndex]) {
-            nums.swap(i, correctIndex)
-        } else {
-            i++
-        }
-    }
-
-    // Собираем дубликаты
-    val result = mutableListOf<Int>()
-    for (j in nums.indices) {
-        if (nums[j] != j + 1) {
-            result.add(nums[j])
-        }
-    }
-
-    return result
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// FIRST MISSING POSITIVE (LeetCode 41) — HARD!
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Находит первое пропущенное положительное число.
- *
- * ПРИМЕР: [3, 4, -1, 1] → 2
- *         [7, 8, 9, 11, 12] → 1
- *
- * КЛЮЧ: Игнорируем числа <= 0 и > n, применяем Cyclic Sort к остальным.
- */
-fun firstMissingPositive(nums: IntArray): Int {
-    val n = nums.size
-    var i = 0
-
-    while (i < n) {
-        val num = nums[i]
-        val correctIndex = num - 1
-
-        // Проверяем: число в диапазоне [1, n] и не на своём месте?
-        if (num in 1..n && nums[correctIndex] != num) {
-            nums.swap(i, correctIndex)
-        } else {
-            i++
-        }
-    }
-
-    // Находим первое несоответствие
-    for (j in 0 until n) {
-        if (nums[j] != j + 1) {
-            return j + 1
-        }
-    }
-
-    return n + 1  // Все [1, n] на местах → ответ n+1
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// FIND CORRUPT PAIR (Missing & Duplicate)
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Находит пару (дубликат, пропущенное) в массиве [1, n].
- *
- * ПРИМЕР: [3, 1, 2, 5, 2] → [2, 4] (2 дубликат, 4 пропущено)
- */
-fun findCorruptPair(nums: IntArray): IntArray {
-    var i = 0
-
-    while (i < nums.size) {
-        val correctIndex = nums[i] - 1
-
-        if (nums[i] != nums[correctIndex]) {
-            nums.swap(i, correctIndex)
-        } else {
-            i++
-        }
-    }
-
-    // Найди аномалию
-    for (j in nums.indices) {
-        if (nums[j] != j + 1) {
-            return intArrayOf(nums[j], j + 1)  // [duplicate, missing]
-        }
-    }
-
-    return intArrayOf(-1, -1)
-}
-```
-
-### Python
+This potential argument bounds successful swaps by n, while the cursor advances exactly n times. That proves linear work under constant-cost integer access without assuming each occurrence moves only once. The optional diagnostic trace copies whole arrays and can instead retain quadratic data; those snapshots are not part of the ordinary constant-workspace scan.
 
 ```python
-from typing import List
-
-# ═══════════════════════════════════════════════════════════════════════════
-# БАЗОВЫЙ CYCLIC SORT
-# ═══════════════════════════════════════════════════════════════════════════
-
-def cyclic_sort(nums: List[int]) -> None:
-    """
-    Сортирует массив с числами [1, n] за O(n) времени, O(1) памяти.
-    """
-    i = 0
-    while i < len(nums):
-        correct_index = nums[i] - 1
-
-        if nums[i] != nums[correct_index]:
-            nums[i], nums[correct_index] = nums[correct_index], nums[i]
-        else:
-            i += 1
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FIND MISSING NUMBER (LeetCode 268)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def missing_number(nums: List[int]) -> int:
-    """
-    Находит пропущенное число в массиве [0, n].
-
-    Пример: [3, 0, 1] → 2
-    """
-    i, n = 0, len(nums)
-
-    while i < n:
-        num = nums[i]
-        if num < n and nums[num] != num:
-            nums[i], nums[num] = nums[num], nums[i]
-        else:
-            i += 1
-
-    for j in range(n):
-        if nums[j] != j:
-            return j
-
-    return n
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FIND ALL MISSING NUMBERS (LeetCode 448)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def find_disappeared_numbers(nums: List[int]) -> List[int]:
-    """
-    Находит все пропущенные числа в массиве [1, n].
-
-    Пример: [4, 3, 2, 7, 8, 2, 3, 1] → [5, 6]
-    """
-    i = 0
-    while i < len(nums):
-        correct_index = nums[i] - 1
-
-        if nums[i] != nums[correct_index]:
-            nums[i], nums[correct_index] = nums[correct_index], nums[i]
-        else:
-            i += 1
-
-    return [j + 1 for j in range(len(nums)) if nums[j] != j + 1]
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FIND ALL DUPLICATES (LeetCode 442)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def find_duplicates(nums: List[int]) -> List[int]:
-    """
-    Находит все дубликаты в массиве [1, n].
-
-    Пример: [4, 3, 2, 7, 8, 2, 3, 1] → [2, 3]
-    """
-    i = 0
-    while i < len(nums):
-        correct_index = nums[i] - 1
-
-        if nums[i] != nums[correct_index]:
-            nums[i], nums[correct_index] = nums[correct_index], nums[i]
-        else:
-            i += 1
-
-    return [nums[j] for j in range(len(nums)) if nums[j] != j + 1]
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FIRST MISSING POSITIVE (LeetCode 41)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def first_missing_positive(nums: List[int]) -> int:
-    """
-    Находит первое пропущенное положительное число.
-
-    Пример: [3, 4, -1, 1] → 2
-    """
-    n = len(nums)
-    i = 0
-
-    while i < n:
-        num = nums[i]
-        correct_index = num - 1
-
-        if 1 <= num <= n and nums[correct_index] != num:
-            nums[i], nums[correct_index] = nums[correct_index], nums[i]
-        else:
-            i += 1
-
-    for j in range(n):
-        if nums[j] != j + 1:
-            return j + 1
-
-    return n + 1
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FIND CORRUPT PAIR
-# ═══════════════════════════════════════════════════════════════════════════
-
-def find_corrupt_pair(nums: List[int]) -> List[int]:
-    """
-    Находит [дубликат, пропущенное] в массиве [1, n].
-
-    Пример: [3, 1, 2, 5, 2] → [2, 4]
-    """
-    i = 0
-    while i < len(nums):
-        correct_index = nums[i] - 1
-
-        if nums[i] != nums[correct_index]:
-            nums[i], nums[correct_index] = nums[correct_index], nums[i]
-        else:
-            i += 1
-
-    for j in range(len(nums)):
-        if nums[j] != j + 1:
-            return [nums[j], j + 1]
-
-    return [-1, -1]
+from cyclic_placement_models import place
+values = [3, 1, 5, 4, 2]
+report = place(values, trace=True)
+assert report.swaps == 3 and report.advances == 5
+assert [event[3] for event in report.events] == [
+    (5, 1, 3, 4, 2), (2, 1, 3, 4, 5), (1, 2, 3, 4, 5)
+]
+assert values == [1, 2, 3, 4, 5]
 ```
 
----
-
-## Когда применять Cyclic Sort?
-
-### Сигналы для распознавания
-
-```
-Используй Cyclic Sort, если:
-
-✅ Массив содержит числа в диапазоне [1, n] или [0, n-1]
-✅ "Найти пропущенное число"
-✅ "Найти дубликат"
-✅ "Найти все пропущенные/дубликаты"
-✅ "First missing positive"
-✅ Требуется O(1) дополнительной памяти
-✅ Можно модифицировать входной массив
-
-НЕ используй Cyclic Sort, если:
-
-❌ Числа вне диапазона (негативные, > n) — используй HashSet
-❌ Нельзя модифицировать массив — используй HashSet или битовую маску
-❌ Диапазон неизвестен — используй сортировку или HashMap
-❌ Нужна стабильная сортировка — Cyclic Sort не стабильна
+```mermaid
+flowchart LR
+ A["[3,1,5,4,2]; F = 1"] --> B["[5,1,3,4,2]; F = 2"] --> C["[2,1,3,4,5]; F = 3"] --> D["[1,2,3,4,5]; F = 5"]
 ```
 
-### Шаблон решения
+In this trace, the occurrence of 5 moves from index 2 to index 0 and then to index 4. It therefore moves twice before it becomes permanent. The final swap settles two homes, so neither “every occurrence moves once” nor “every swap fixes exactly one position” is the correct proof.
 
+Python’s [assignment rules](https://docs.python.org/3/reference/simple_stmts.html#assignment-statements) also explain why caching the destination matters. In `a[i], a[a[i]-1] = a[a[i]-1], a[i]`, right-hand values are evaluated first but targets are assigned left to right. Assigning `a[i]` changes the expression used for the second target. On `[2,3,1]` with `i=0`, that shortcut produces `[3,3,2]` and loses a value. Caching `j=a[i]-1` before `a[i],a[j]=a[j],a[i]` is safe; the examples cache that index before assignment.
+
+## Permutation cycles count swaps, not every kind of write
+
+For a genuine permutation, a cycle of length `L` needs exactly `L-1` swaps in this placement algorithm. If the permutation has `c` cycles including fixed points, the total is `n-c`, not always `n-1`. A swap can increase a permutation’s cycle count by at most one, while the identity permutation has n cycles, so n-c is also a lower bound on unrestricted swaps. The reversed five-element input `[5,4,3,2,1]` has two two-cycles and one fixed point, so it needs two swaps. The original `[3,1,5,2,4]` example is a five-cycle and needs four.
+
+Fewest unrestricted swaps and fewest array assignments are different objectives. On `[2,3,1]`, two swaps perform four logical array stores, while holding one displaced value allows a three-store rotation. This counts source-level stores rather than physical flash writes or measured runtime, because representation and execution can change the actual hardware cost.
+
+```mermaid
+flowchart TB
+ subgraph cycle["Permutation [2,3,1]: one cycle of length 3"]
+  direction LR
+  X["Index 0: value 2"] --> Y["Index 1: value 3"] --> Z["Index 2: value 1"] --> X
+ end
+ cycle --> B["Swap placement: L-1 = 2 swaps; four array stores"]
+ subgraph rotation["Hold one displaced value"]
+  direction LR
+  C["Hold 2; write index 1 = 2; hold 3"] --> D["Write index 2 = 3; hold 1"] --> E["Write index 0 = 1; three stores"]
+ end
+ cycle --> rotation
 ```
-1. ОПРЕДЕЛИ диапазон:
-   [1, n] → correctIndex = nums[i] - 1
-   [0, n-1] → correctIndex = nums[i]
 
-2. CYCLIC SORT:
-   i = 0
-   while i < n:
-       correctIndex = nums[i] - 1  (или nums[i] для [0, n-1])
+The linear bound relies on direct integer addressing, even though the code still performs equality and range comparisons. It therefore does not contradict the comparison-only sorting lower bound. MIT’s [linear-time sorting route](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-fall-2011/resources/mit6_006f11_lec07/) and [lecture notes](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-fall-2011/bf7d79105762bf79bbc0925438e1468a_MIT6_006F11_lec07.pdf) derive that distinction. Sedgewick–Wayne’s [key-indexed counting material](https://algs4.cs.princeton.edu/51radix/) develops a different integer-key algorithm that accumulates frequencies and supports stable redistribution with extra storage.
 
-       if nums[i] в диапазоне AND nums[i] != nums[correctIndex]:
-           swap(i, correctIndex)
-       else:
-           i++
+Key-only counting sort for a range of K keys uses K counters and O(n+K) work; stable redistribution of records commonly also materializes n output records. Dense home placement instead uses the input slots as membership state, so it trades ownership and domain restrictions for those counters.
 
-3. НАЙДИ аномалии:
-   for j in 0..n:
-       if nums[j] != j + 1:  (или j для [0, n-1])
-           // j+1 пропущено, nums[j] дубликат
+A full permutation has distinct keys, so equal-key stability is vacuous there. Extending home placement to labelled duplicate records does not establish stable ordering: `[2A,2B,1C]` can become `[1C,2B,2A]`. Choose a sorting algorithm and storage policy that actually preserve equal-key order when the payloads make it meaningful.
+
+## One missing value has one more candidate than slots
+
+For `n` array positions and distinct values from `0..n`, the candidate universe contains `n+1` values but only `n` physical homes. Value n has no physical home. It remains valid input, so the placement leaves it as a sentinel while putting every smaller present value at its own index. Afterward, the first position not containing its own index is the missing value; if all positions match, the missing value is `n`.
+
+```mermaid
+flowchart LR
+ A["Input [3,0,1]; n = 3; values 0..3"] --> B["Skip 3; place 0: [0,3,1]"] --> C["Skip 3; place 1: [0,1,3]"] --> D["Index 2 mismatches; missing 2; index 3 does not exist"]
 ```
 
----
+The checked function validates the range before mutation and verifies distinctness after placement. On a valid input, every mismatch must contain sentinel `n`, and there can be at most one such position. Another value at a mismatch proves a repeated key, while multiple sentinel positions prove repeated `n`. This gives a complete linear check without allocating a set, although a shape error can be discovered after the array was rearranged.
 
-## Частые ошибки и как их избежать
+The example `[4,3,2,6,1]` illustrates why declaring the universe matters. It is invalid for the length-five `0..5` single-missing contract, but its first missing positive is legitimately 5. It also has one missing value in the different universe `1..6`; that interpretation needs an explicitly shifted mapping rather than silently changing the range.
 
-### Ошибка 1: Бесконечный цикл из-за дубликатов
+## Missing homes and duplicate reports answer different questions
+
+For length `n` with values in `1..n`, every mismatch `a[i] != i+1` proves that `i+1` is absent. The value occupying that mismatch is an extra occurrence, because its own home already holds the same value. A value occurring `r` times therefore appears `r-1` times in this excess-occurrence report.
+
+On the original `[4,3,2,7,8,2,3,1]`, placement gives `[1,2,3,4,3,2,7,8]`. The missing values are `[5,6]`, while the mismatch scan emits duplicate values `[3,2]`. A problem allowing arbitrary result order accepts that output; a sorted displayed answer must not be mistaken for the scan’s actual order.
+
+```mermaid
+flowchart LR
+ A["[1,1,1,1]: one canonical home and three extras"] --> B["Missing homes: 2,3,4"]
+ A --> C["Excess occurrences: 1,1,1"]
+ A --> D["Unique repeated values: 1"]
+```
+
+Under an at-most-twice promise, excess occurrences already list each repeated value once. For arbitrary multiplicities, the supplied unique-report variant temporarily negates a repeated value’s canonical home when it is first reported. A negative home means that value was already emitted, while taking the magnitude lets the scan recognize marked canonical positions correctly. Its [finally cleanup](https://docs.python.org/3/reference/compound_stmts.html#finally) restores positive keys even if reporting exits exceptionally, while retaining the placement rather than restoring the original order.
+
+The input keys are positive and bounded. Negating one therefore cannot create `Int.MIN_VALUE`, and cleanup can restore its magnitude without losing an original negative sign. It is a separate technique from ignoring arbitrary negatives in first-missing-positive search. A k-value result uses O(k) output slots. A single accumulation pass also avoids the hidden intermediate index list that chaining `filter().map()` would retain.
+
+```python
+from cyclic_placement_models import disappeared, excess_duplicates, find_duplicates, corrupt_pair
+assert disappeared([4, 3, 2, 7, 8, 2, 3, 1]) == [5, 6]
+assert excess_duplicates([1, 1, 1, 1]) == [1, 1, 1]
+assert find_duplicates([1, 1, 1, 1]) == [1]
+assert find_duplicates([4, 3, 2, 7, 8, 2, 3, 1]) == [3, 2]
+assert corrupt_pair([3, 1, 2, 5, 2]) == (2, 4)
+assert corrupt_pair([1, 2, 3]) is None
+```
+
+A single duplicate/missing pair is exactly one mismatched position after bounded placement. The checked function returns `(duplicate,missing)`, returns no pair on a full permutation and rejects multiple missing homes. The Kotlin adapter preserves the original `[-1,-1]` no-corruption convention, while Python uses `None`. These are explicit absence contracts rather than candidate keys.
+
+## First missing positive ignores keys for a reason
+
+For any `n` integers, the smallest absent positive lies in `1..n+1`: if all first `n` positives are present, the next one is absent. Only values `1..n` need physical homes, so zero, negatives and larger values can be left as displaced occupants. The [MEX exposition](https://cp-algorithms.com/sequences/mex.html) gives the related zero-based smallest-absent-value bound.
+
+```mermaid
+flowchart LR
+ A["3,4,-1,1"] --> B["-1,4,3,1"] --> C["-1,1,3,4"] --> D["1,-1,3,4"] --> E["First mismatch at index 1; answer 2"]
+```
+
+Check eligibility before indexing, then recompute the home after every swap. A skipped negative occupant does not imply a duplicate positive value, so the bounded-multiset interpretation of every mismatch cannot be reused blindly. The examples `[3,4,-1,1]` and `[7,8,9,11,12]` return 2 and 1, respectively; empty input returns 1.
+
+The native program checks the range before subtracting an index and returns `Long` so the possible `n+1` answer is widened before addition. Kotlin’s [numeric rules](https://kotlinlang.org/docs/numbers.html) explain why widening after an overflow is too late. An old implementation that computed an unused wrapped index but guarded its dereference can still be correct; checking before subtraction states the indexing proof more directly.
+
+## Mutation, validation and alternative representations
+
+The in-place permutation API validates types and ranges before writes, but verifies the stronger permutation shape after rearrangement. It can therefore reject `[2,2,1]` after changing it to `[1,2,2]`. A copy adapter provides caller-preserving success and failure with corresponding linear storage. Read-only access and constant auxiliary words are different requirements, so caller choice should make both visible.
+
+```mermaid
+flowchart LR
+ A["Range/type phase"] --> B["Invalid [2,1,0]: reject before writes"]
+ A --> C["Valid range: [2,2,1]"] --> D["Place [1,2,2]; reject non-permutation shape"]
+ E["Copy adapter"] --> F["Run the same checks on owned copy; original stays unchanged"]
+```
+
+The caller must own the mutable array exclusively during placement or sign marking, because aliases can observe intermediate homes and negative markers.
+
+The early-return duplicate finder uses `n+1` positions containing `1..n`. The duplicate can be returned immediately. Placement of the remaining values is then unfinished, because the equality test already supplies the promised witness. Floyd’s alternative follows a stable implicit successor relation without modifying that input. In-place placement sends v to index v-1, whereas the read-only reduction uses a[i] as its next index; their input promises overlap but their transitions and mutation contracts differ.
+
+XOR-based methods also have more scope than “one missing number only”: suitable promises allow partitioning checksums to recover several anomaly candidates. They still need a multiplicity and disambiguation proof, and a checksum alone is not a general missing-value or frequency report. See [[bit-manipulation]] for those contracts rather than assuming every placement query has an interchangeable XOR solution.
+
+Backend identifiers need a semantic universe before any batch gap report is meaningful. [PostgreSQL sequences](https://www.postgresql.org/docs/current/functions-sequence.html) can legitimately leave gaps after aborted or conflicting inserts, so an absent identifier is not by itself evidence of a missing committed record. [TCP sequence arithmetic](https://www.rfc-editor.org/rfc/rfc9293.html) wraps modulo its sequence space and uses receive-window rules; dense-key array placement does not implement that protocol ordering. Snapshot ownership and application meaning remain separate from a local integer permutation.
+
+## Complete native program and further study
+
+Save the following as `CyclicPlacement.kt`, compile with `kotlinc CyclicPlacement.kt -include-runtime -d placement.jar`, then run `java -jar placement.jar`. The complete program defines every helper and includes the seven core families, a copy adapter and unique/excess duplicate reports. Kotlin’s [array documentation](https://kotlinlang.org/docs/arrays.html) explains content comparison and mutation, which the checks use explicitly.
 
 ```kotlin
-// НЕПРАВИЛЬНО:
-while (nums[i] != i + 1) {
-    swap(i, nums[i] - 1)  // Бесконечный цикл если дубликат!
+package cyclicplacement
+
+private fun IntArray.swap(i: Int, j: Int) {
+    val held = this[i]
+    this[i] = this[j]
+    this[j] = held
 }
 
-// ПРАВИЛЬНО:
-while (nums[i] != i + 1 && nums[i] != nums[nums[i] - 1]) {
-    swap(i, nums[i] - 1)
+private fun bounded(a: IntArray, low: Int, high: Int) {
+    require(a.all { it in low..high }) { "key outside declared range" }
+}
+
+// A swap fills a new home; only a non-swap advances the scan cursor.
+private fun place(a: IntArray, base: Int = 1) {
+    var i = 0
+    while (i < a.size) {
+        val value = a[i]
+        val inside = if (base == 1) value >= 1 && value <= a.size
+                     else value >= 0 && value < a.size
+        if (inside) {
+            val target = value - base
+            if (a[target] != value) {
+                a.swap(i, target)
+                continue
+            }
+        }
+        i++
+    }
+}
+
+fun cyclicSort(a: IntArray) {
+    bounded(a, 1, a.size)
+    place(a)
+    require(a.indices.all { a[it] == it + 1 }) {
+        "not a permutation; input may already be rearranged"
+    }
+}
+
+fun sortedPermutationCopy(a: IntArray): IntArray = a.copyOf().also { cyclicSort(it) }
+
+fun missingNumber(a: IntArray): Int {
+    val n = a.size
+    bounded(a, 0, n)
+    place(a, base = 0)
+    var missing = -1
+    for (i in a.indices) {
+        if (a[i] != i) {
+            require(a[i] == n && missing == -1) {
+                "keys are not distinct; input may be rearranged"
+            }
+            missing = i
+        }
+    }
+    return if (missing == -1) n else missing
+}
+
+fun findDisappearedNumbers(a: IntArray): List<Int> {
+    bounded(a, 1, a.size)
+    place(a)
+    val result = mutableListOf<Int>()
+    for (i in a.indices) if (a[i] != i + 1) result.add(i + 1)
+    return result
+}
+
+fun findDuplicate(a: IntArray): Int {
+    require(a.size >= 2)
+    bounded(a, 1, a.size - 1)
+    var i = 0
+    while (i < a.size) {
+        val value = a[i]
+        if (value == i + 1) i++
+        else {
+            val target = value - 1
+            if (a[target] == value) return value
+            a.swap(i, target)
+        }
+    }
+    error("pigeonhole invariant violated")
+}
+
+fun excessDuplicates(a: IntArray): List<Int> {
+    bounded(a, 1, a.size)
+    place(a)
+    val result = mutableListOf<Int>()
+    for (i in a.indices) if (a[i] != i + 1) result.add(a[i])
+    return result
+}
+
+// Home-slot signs deduplicate reports, then finally restores positive keys.
+fun findDuplicates(a: IntArray): List<Int> {
+    bounded(a, 1, a.size)
+    place(a)
+    val result = mutableListOf<Int>()
+    try {
+        for (i in a.indices) {
+            val value = if (a[i] < 0) -a[i] else a[i]
+            if (value != i + 1) {
+                val home = value - 1
+                if (a[home] > 0) {
+                    result.add(value)
+                    a[home] = -a[home]
+                }
+            }
+        }
+        return result
+    } finally {
+        for (i in a.indices) if (a[i] < 0) a[i] = -a[i]
+    }
+}
+
+// Long represents the n+1 answer without relying on practical array-size limits.
+fun firstMissingPositive(a: IntArray): Long {
+    place(a)
+    for (i in a.indices) if (a[i] != i + 1) return i.toLong() + 1
+    return a.size.toLong() + 1
+}
+
+fun findCorruptPair(a: IntArray): IntArray {
+    bounded(a, 1, a.size)
+    place(a)
+    var duplicate = -1
+    var missing = -1
+    for (i in a.indices) {
+        if (a[i] != i + 1) {
+            require(missing == -1) { "multiple missing keys; input may be rearranged" }
+            duplicate = a[i]
+            missing = i + 1
+        }
+    }
+    return intArrayOf(duplicate, missing)
+}
+
+fun main() {
+    val a = intArrayOf(3, 1, 5, 4, 2)
+    cyclicSort(a)
+    check(a.contentEquals(intArrayOf(1, 2, 3, 4, 5)))
+    check(missingNumber(intArrayOf(3, 0, 1)) == 2)
+    check(findDisappearedNumbers(intArrayOf(4, 3, 2, 7, 8, 2, 3, 1)) == listOf(5, 6))
+    check(findDuplicate(intArrayOf(1, 3, 4, 2, 2)) == 2)
+    check(findDuplicates(intArrayOf(4, 3, 2, 7, 8, 2, 3, 1)).toSet() == setOf(2, 3))
+    check(firstMissingPositive(intArrayOf(3, 4, -1, 1)) == 2L)
+    check(findCorruptPair(intArrayOf(3, 1, 2, 5, 2)).contentEquals(intArrayOf(2, 4)))
+    val original = intArrayOf(3, 1, 2)
+    check(sortedPermutationCopy(original).contentEquals(intArrayOf(1, 2, 3)) && original[0] == 3)
+    println("8 Kotlin cyclic-placement main assertions passed")
 }
 ```
 
-### Ошибка 2: Перепутать диапазон
-
-```kotlin
-// Для [1, n]:
-val correctIndex = nums[i] - 1
-
-// Для [0, n-1]:
-val correctIndex = nums[i]
-
-// НЕ перепутай! Для [1, n] без -1 будет IndexOutOfBounds.
+```python
+from cyclic_placement_models import first_missing_positive, missing_number, find_duplicate_in_place
+assert missing_number([3, 0, 1]) == 2
+assert first_missing_positive([3, 4, -1, 1]) == 2
+assert first_missing_positive([]) == 1
+assert find_duplicate_in_place([1, 3, 4, 2, 2]) == 2
 ```
 
-### Ошибка 3: Не проверять границы для First Missing Positive
-
-```kotlin
-// НЕПРАВИЛЬНО:
-val correctIndex = nums[i] - 1  // Для nums[i] = -5: correctIndex = -6!
-
-// ПРАВИЛЬНО:
-if (nums[i] in 1..n && nums[nums[i] - 1] != nums[i]) {
-    swap(i, nums[i] - 1)
-}
+```python
+from cyclic_placement_models import place, permutation_copy
+values = [2, 3, 1]
+assert 2 * place(values).swaps == 4  # Logical stores in guarded two-slot swaps.
+rotation = [2, 3, 1]
+held = rotation[0]
+held, rotation[1] = rotation[1], held
+held, rotation[2] = rotation[2], held
+rotation[0] = held
+assert rotation == [1, 2, 3]  # Three array stores; held is a scalar local.
+original = [3, 1, 2]
+assert permutation_copy(original) == [1, 2, 3]
+assert original == [3, 1, 2]
 ```
 
----
+Use Thomas Cormen’s [book and errata route](https://www.cs.dartmouth.edu/~thc/) and Steven Skiena’s [Algorithm Design Manual site](https://www.algorist.com/) to connect permutation cycles, integer sorting and representation choices to broader algorithm design. The runnable [[../examples/cyclic_placement_models.py|Python models]] provide all families and optional placement certificates; run `python3 check_cyclic_placement.py` from the examples directory for the model suite, four fragments and complete Kotlin program.
 
-## Связанные паттерны
+These practice links provide learning routes when their input promises are read carefully: [268: Missing Number](https://leetcode.com/problems/missing-number/), [448: All Disappeared Numbers](https://leetcode.com/problems/find-all-numbers-disappeared-in-an-array/), [287: Duplicate Number](https://leetcode.com/problems/find-the-duplicate-number/), [442: All Duplicates](https://leetcode.com/problems/find-all-duplicates-in-an-array/), [645: Set Mismatch](https://leetcode.com/problems/set-mismatch/), [41: First Missing Positive](https://leetcode.com/problems/first-missing-positive/) and [765: Couples Holding Hands](https://leetcode.com/problems/couples-holding-hands/). The couples problem minimizes swaps until each assigned pair sits together; that goal differs from sorting every identifier.
 
-| Паттерн | Связь | Когда использовать вместо Cyclic Sort |
-|---------|-------|--------------------------------------|
-| [[hash-tables]] | Альтернатива для поиска | Когда O(n) память допустима |
-| [[fast-slow-pointers-pattern]] | Альтернатива для Find Duplicate | Когда нельзя модифицировать массив |
-| [[sorting-algorithms]] | Общая сортировка | Когда диапазон неизвестен |
-| [[bit-manipulation]] | Битовые операции | XOR для missing number |
+> [!question]- Why does a repeated value stop a swap rather than force another one?
+> Its home already holds a representative, so another equal-value swap would not increase the settled-home potential. Advance the cursor and interpret the remaining mismatch according to the query’s input and output contract.
 
----
-
-## Практические задачи
-
-### Уровень: Лёгкий
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 268 | [Missing Number](https://leetcode.com/problems/missing-number/) | Базовый Cyclic Sort [0, n] |
-| 448 | [Find All Numbers Disappeared](https://leetcode.com/problems/find-all-numbers-disappeared-in-an-array/) | Sort + scan |
-
-### Уровень: Средний
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 287 | [Find the Duplicate Number](https://leetcode.com/problems/find-the-duplicate-number/) | Cyclic Sort или Fast/Slow |
-| 442 | [Find All Duplicates](https://leetcode.com/problems/find-all-duplicates-in-an-array/) | Sort + collect duplicates |
-| 645 | [Set Mismatch](https://leetcode.com/problems/set-mismatch/) | Find [duplicate, missing] |
-
-### Уровень: Сложный
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 41 | [First Missing Positive](https://leetcode.com/problems/first-missing-positive/) | Ignore out-of-range |
-| 765 | [Couples Holding Hands](https://leetcode.com/problems/couples-holding-hands/) | Cyclic sort пар |
-
----
-
-## Мифы и реальность
-
-### Миф 1: "Cyclic Sort — это O(n²) из-за вложенного while"
-
-**Реальность:**
-Каждый элемент перемещается МАКСИМУМ 1 раз.
-Суммарно n-1 swap → O(n).
-
-### Миф 2: "HashSet проще и так же эффективен"
-
-**Реальность:**
-- HashSet: O(n) время, O(n) память
-- Cyclic Sort: O(n) время, O(1) память
-
-Для embedded систем или больших данных это КРИТИЧНО.
-
-### Миф 3: "Cyclic Sort только для сортировки"
-
-**Реальность:**
-Основное применение — НЕ сортировка, а поиск аномалий:
-- Missing numbers
-- Duplicates
-- First missing positive
-
-### Миф 4: "Всегда можно заменить на XOR"
-
-**Реальность:**
-XOR работает только для:
-- ОДНОГО пропущенного числа
-- Без дубликатов
-
-Cyclic Sort работает для ВСЕХ вариантов.
-
----
-
-## Ключевые выводы
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     CYCLIC SORT PATTERN                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  КОГДА:                                                         │
-│  • Массив с числами [1, n] или [0, n-1]                         │
-│  • Найти пропущенные / дубликаты                                │
-│  • Требуется O(1) память                                        │
-│                                                                 │
-│  КАК:                                                           │
-│  • Число i ставим на индекс i-1                                 │
-│  • Меняем пока nums[i] != nums[correctIndex]                    │
-│  • После сортировки: nums[i] != i+1 → аномалия                  │
-│                                                                 │
-│  СЛОЖНОСТЬ:                                                     │
-│  • Время: O(n) — каждый элемент перемещается max 1 раз          │
-│  • Память: O(1) — in-place                                      │
-│                                                                 │
-│  КЛЮЧЕВОЕ УСЛОВИЕ:                                              │
-│  • Проверяй nums[i] != nums[correctIndex] чтобы избежать        │
-│    бесконечного цикла при дубликатах!                           │
-│                                                                 │
-│  ПРОВЕРКА ПОНИМАНИЯ:                                            │
-│  • Почему O(n), если есть вложенный while?                      │
-│  • Как обработать числа вне диапазона?                          │
-│  • Чем отличается [1,n] от [0,n-1]?                             │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Связь с другими темами
-
-### [[sorting-algorithms]]
-Cyclic Sort — это специализированный алгоритм сортировки, работающий за O(n) для массивов с элементами в ограниченном диапазоне. В отличие от comparison-based алгоритмов (Merge Sort, Quick Sort) с нижней границей O(n log n), Cyclic Sort использует свойство index-value mapping и не выполняет сравнений. Понимание классических сортировок помогает оценить, когда Cyclic Sort применим и почему он быстрее: он эксплуатирует конкретное свойство данных, недоступное общим алгоритмам. Связь с Counting Sort — оба достигают линейного времени за счёт ограничений на входные данные.
-
-### [[arrays-strings]]
-Cyclic Sort работает исключительно с массивами и требует понимания индексации, swap-операций и in-place модификации. Ключевая идея паттерна — маппинг значения на индекс (число i на позицию i-1) — напрямую опирается на свойство random access массивов за O(1). Без уверенного владения массивами невозможно понять, почему swap `nums[i]` с `nums[nums[i]-1]` корректно ставит элемент на своё место. Arrays & Strings формирует фундамент для всех паттернов, работающих с позиционным доступом.
-
-### [[hash-tables]]
-Hash-таблицы — это альтернативный подход к задачам, которые решает Cyclic Sort: поиск дубликатов, пропущенных элементов, подсчёт частот. HashSet решает Find Missing Number за O(n) времени и O(n) памяти, тогда как Cyclic Sort — за O(n) времени и O(1) памяти. Понимание обоих подходов позволяет выбирать оптимальный инструмент: hash-таблицы универсальнее, но Cyclic Sort выигрывает по памяти для массивов с числами в фиксированном диапазоне.
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Cyclic Sort работает за O(n), хотя внутри while-цикла есть swap?
-> Каждый swap ставит ровно один элемент на своё место. Максимум n-1 swap за всё время работы. Amortized analysis: хотя inner while может сделать несколько swaps, суммарно по всем итерациям outer for — не более n. Каждый элемент перемещается максимум один раз.
-
-> [!question]- Задача: найти все пропущенные числа в массиве [1,n]. Почему Cyclic Sort лучше HashSet?
-> HashSet: O(n) время, O(n) память. Cyclic Sort: O(n) время, O(1) память. После сортировки 'на месте' — один проход: если nums[i] != i+1, то i+1 пропущен. In-place решение не требует дополнительной памяти. Паттерн: число i должно быть на позиции i-1.
-
-> [!question]- Как модифицировать Cyclic Sort для нахождения дубликатов?
-> При сортировке: если nums[i] != i+1 и nums[nums[i]-1] == nums[i], это дубликат (число уже на своём месте, а мы видим его копию). Не swap, а фиксируем дубликат и идём дальше. Для Find All Duplicates: собираем все такие случаи. O(n) время, O(1) память.
-
-## Ключевые карточки
-
-Что такое Cyclic Sort?
-?
-Паттерн для массивов с числами в диапазоне [1,n] или [0,n-1]. Идея: число i ставим на позицию i-1. Цикл: while nums[i] != i+1: swap(nums[i], nums[nums[i]-1]). O(n) время, O(1) память. После сортировки легко найти missing/duplicate.
-
-Какие задачи решает Cyclic Sort?
-?
-1) Find Missing Number (268). 2) Find All Missing Numbers (448). 3) Find Duplicate (287). 4) Find All Duplicates (442). 5) First Missing Positive (41). 6) Set Mismatch (645). Все — O(n) время, O(1) доп. память.
-
-Как решить First Missing Positive за O(n)?
-?
-Cyclic Sort модификация: для значений в [1,n] ставим на место. Игнорируем числа <= 0 и > n. После сортировки: первый индекс i где nums[i] != i+1 — ответ i+1. Если все на месте — ответ n+1.
-
-Чем Cyclic Sort отличается от обычной сортировки?
-?
-Обычная сортировка: O(n log n), работает с любыми данными. Cyclic Sort: O(n), только для чисел в известном диапазоне [1,n]. Не comparison-based, а index-based: число i -> позиция i-1. Это pigeonhole principle в действии.
-
-Когда Cyclic Sort НЕ применим?
-?
-1) Числа не в диапазоне [1,n] или [0,n-1]. 2) Массив содержит отрицательные числа. 3) Числа с большим диапазоном (нельзя использовать как индекс). 4) Нужен порядок, а не missing/duplicate. В этих случаях: HashSet или сортировка.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[patterns/top-k-elements-pattern]] | Top K Elements через Heap |
-| Углубиться | [[algorithms/sorting-algorithms]] | Теория сортировок подробно |
-| Смежная тема | [[data-structures/arrays-strings]] | Массивы — основа паттерна |
-| Обзор | [[patterns/patterns-overview]] | Вернуться к карте паттернов |
-
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- Cormen, Leiserson, Rivest & Stein (2009). *Introduction to Algorithms (CLRS).* — глава 8 (Sorting in Linear Time): формальное доказательство нижней границы O(n log n) для comparison-based сортировок и описание линейных алгоритмов, к которым концептуально относится Cyclic Sort
-- Skiena (2020). *The Algorithm Design Manual.* — раздел о permutation cycles: теоретическая основа Cyclic Sort
-
-### Практические руководства
-
-- Sedgewick & Wayne (2011). *Algorithms.* — визуализации сортировок и анализ in-place алгоритмов; помогает понять, почему swap-based подходы корректны и эффективны
+Continue to [[top-k-elements-pattern]] for a different objective: select a ranked subset rather than place every eligible key at a predetermined address. Return to [[patterns-overview|the pattern map]] when comparing the required ownership, domain and result-size assumptions.

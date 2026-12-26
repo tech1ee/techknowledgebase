@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 30
-difficulty: 5
 status: published
 difficulty: intermediate
 target-role: [senior, staff, tech-lead, em]
@@ -23,7 +22,6 @@ related:
 prerequisites:
   - "[[tech-lead-role]]"
 ---
-
 # IC Track vs Management Track: как выбрать
 
 > **TL;DR:** IC (Individual Contributor) track ведёт к Staff → Principal → Distinguished Engineer. Management track — к EM → Director → VP. Это **не** вопрос "лучше/хуже" — это разные роли с разным фокусом.

@@ -1,11 +1,11 @@
 ---
-title: "REST API: от диссертации Филдинга до production"
+title: "REST and HTTP Resource Contracts: State, Retries, and Evolution"
 created: 2026-02-10
-modified: 2026-02-10
+modified: 2026-10-28
 type: deep-dive
 status: published
-confidence: high
-sources_verified: true
+reviewed: 2026-10-28
+verification_scope: "Fielding and HTTP specifications; executable SQLite contract and schema checks"
 tags:
   - topic/architecture
   - architecture/api
@@ -14,14 +14,18 @@ tags:
   - type/deep-dive
   - level/intermediate
 related:
-  - "[[api-design]]"
-  - "[[api-graphql-deep-dive]]"
-  - "[[api-grpc-deep-dive]]"
-  - "[[api-modern-patterns]]"
-  - "[[network-http-evolution]]"
-  - "[[caching-strategies]]"
-  - "[[architecture-resilience-patterns]]"
-  - "[[security-api-protection]]"
+  - "api-design.md"
+  - "api-graphql-deep-dive.md"
+  - "api-grpc-deep-dive.md"
+  - "api-modern-patterns.md"
+  - "../networking/02-protocols/network-http-evolution.md"
+  - "caching-strategies.md"
+  - "architecture-resilience-patterns.md"
+  - "../security/security-api-protection.md"
+prerequisites:
+  - "api-design.md"
+  - "../networking/02-protocols/network-http-evolution.md"
+  - "../databases/databases-transactions-acid.md"
 cs-foundations:
   - client-server
   - statelessness
@@ -29,1216 +33,292 @@ cs-foundations:
   - idempotency
   - content-negotiation
   - uniform-interface
-reading_time: 28
+reading_time: 30
 difficulty: 6
+lang: en
 ---
 
-# REST API: от диссертации Филдинга до production
+# REST and HTTP Resource Contracts: State, Retries, and Evolution
 
-В 2000 году Рой Филдинг защитил докторскую в UC Irvine. Он не изобретал новую технологию — он описал, *почему* Web уже работает. Шесть архитектурных ограничений, которые он вывел, стали фундаментом REST. Ирония в том, что большинство «RESTful» API нарушают минимум три из них.
+A resource-oriented API becomes useful when a client can explain what happened and what it may safely do next. Naming a route `/orders` is the easy part. The harder questions appear when two people edit the same order, a response disappears after creation, a list changes between pages, or a previously available action becomes forbidden.
 
----
+This chapter follows an order through those situations. It distinguishes REST as an architectural style from the more common practice of building resource-oriented HTTP APIs. It then implements a small local contract whose effects and receipts share a database transaction. The aim is to connect protocol terms to observable behavior rather than certify a design by counting nouns in URLs.
 
-## Теоретические основы
+Read [Api Design](api-design.md) for the broader choice between HTTP resources, GraphQL, and RPC. [Network Http Evolution](../networking/02-protocols/network-http-evolution.md) provides HTTP semantics and framing. [Databases Transactions Acid](../databases/databases-transactions-acid.md) supplies the transaction concepts used in the lab. The examples are order records in a learning database; they do not send payments, contact an external service, or implement authentication.
 
-> **REST (Representational State Transfer)** — архитектурный стиль для распределённых гипермедиа-систем, определённый шестью ограничениями (constraints). Формализован Роем Филдингом в докторской диссертации (2000) как модель архитектуры World Wide Web.
+## REST is a set of architectural constraints
 
-### Шесть ограничений REST (формальное определение)
+Roy Fielding's [dissertation, chapter 5](https://ics.uci.edu/~fielding/pubs/dissertation/rest_arch_style.htm), derives REST by adding constraints and examining their architectural effects. The purpose is not to decree a preferred JSON format. The constraints shape how components interact and how independently they can evolve.
 
-Филдинг вывел REST индуктивно — начав с «null style» (без ограничений) и добавляя constraints:
+Client–server separation assigns different responsibilities to components. A client can present an order while the server manages its authoritative state. This does not require the server to return only raw JSON; HTML representations and browser code are compatible with the Web-oriented motivation. Changing storage behind a stable interface is an example of the separation working.
 
-| # | Constraint | Формальное определение | Архитектурный эффект |
-|---|-----------|----------------------|---------------------|
-| 1 | **Client-Server** | Разделение ответственности: UI ≠ хранение данных | Независимая эволюция сторон |
-| 2 | **Stateless** | Каждый запрос содержит ВСЮ информацию для обработки | Горизонтальное масштабирование |
-| 3 | **Cache** | Ответ должен явно указывать кэшируемость | Снижение нагрузки, улучшение latency |
-| 4 | **Uniform Interface** | 4 sub-constraints (см. ниже) | Упрощение архитектуры за счёт единообразия |
-| 5 | **Layered System** | Клиент не знает, общается ли с конечным сервером | Прокси, CDN, load balancer — прозрачны |
-| 6 | **Code-on-Demand** *(optional)* | Сервер может отправить исполняемый код | Расширяемость клиента (JavaScript) |
+Stateless interaction requires each request to supply the information needed to understand it without relying on hidden conversational context from earlier requests. This is different from saying that the server has no state. Orders, permissions, idempotency receipts, and cached representations can all exist on the server. A request identifying an order can be understood using that resource's current state.
 
-**Uniform Interface** (ключевой constraint) включает:
-- **Identification of resources** — URI идентифицирует ресурс
-- **Manipulation through representations** — клиент работает с представлениями, не с ресурсами напрямую
-- **Self-descriptive messages** — сообщение содержит всё для интерпретации (Content-Type, методы)
-- **HATEOAS** — гипермедиа как движок состояния приложения
+A server-local session that says “the next request means step three of the wizard” creates a different interaction dependency from a request explicitly naming the workflow resource and operation. A shared session store can solve a practical routing problem without automatically proving REST conformance. A JWT also does not magically remove all server dependencies: permission checks, revocation, and resource state may still require lookups. Choose session and token designs for their actual security and operational properties.
 
-### Richardson Maturity Model (2008)
+Cache constraints let a response be understood as reusable or non-reusable under defined conditions. The HTTP mapping provides explicit cache directives and also rules for implicit cacheability. There is no universal ninety-percent cache hit rate and no rule that every `GET` response is automatically reusable by every cache. Response status, fields, authorization, freshness, and cache configuration matter.
 
-Leonard Richardson формализовал степень «RESTfulness» API:
+The uniform interface has four parts: identifying resources, manipulating them through representations, self-descriptive messages, and hypermedia as the engine of application state. A resource is a concept the server exposes, not necessarily a database row. `/current-exchange-rate` can identify one changing resource; `/orders/42` can expose a representation assembled from several tables.
 
-```
-Level 0: The Swamp of POX       — один URI, один метод (RPC через HTTP)
-Level 1: Resources               — множество URI, один метод
-Level 2: HTTP Verbs              — URI + правильные методы + статус-коды
-Level 3: Hypermedia Controls     — HATEOAS (полный REST по Филдингу)
-```
+Layering permits intermediaries with defined responsibilities. A client need not understand the origin's whole deployment topology. This is not a promise that proxies are undetectable or semantically irrelevant: a cache, gateway, or TLS terminator must preserve the contract it handles. Optional code on demand allows a server to extend a client's behavior through executable code. Its optional status is why “all six are mandatory” is an inaccurate formulation.
 
-> Большинство «RESTful» API останавливаются на Level 2. Филдинг в 2008 году написал: «Если engine of application state не управляется гипертекстом, это не REST API» (rant post).
+The Richardson maturity model is a useful descriptive ladder: a single RPC-like endpoint, distinct resources, use of HTTP methods and statuses, then hypermedia controls. It is not a complete proof of every REST constraint or a score of business suitability. An API can have links and still mishandle caching or conversational state. Conversely, a deliberately RPC-oriented service can be appropriate without pretending to be REST.
 
-### Формальные свойства HTTP-методов
+## Model resources around the domain
 
-| Метод | Safe | Idempotent | Cacheable | Семантика |
-|-------|------|------------|-----------|-----------|
-| GET | Да | Да | Да | Чтение представления ресурса |
-| HEAD | Да | Да | Да | Метаданные ресурса |
-| POST | Нет | Нет | Условно | Создание / произвольное действие |
-| PUT | Нет | Да | Нет | Полная замена ресурса |
-| PATCH | Нет | Нет | Нет | Частичное обновление |
-| DELETE | Нет | Да | Нет | Удаление ресурса |
+An order representation might contain its identifier, items, status, and selected totals. It should expose what consumers need, not every storage column or internal workflow flag. Keeping storage details private allows the implementation to add an outbox, split tables, or change indexing without requiring every client to change.
 
-**Idempotency** — формальное свойство: f(f(x)) = f(x). PUT и DELETE идемпотентны: повторный вызов даёт тот же результат. POST — нет.
-
-> **См. также**: [[api-design]] — сравнение REST/GraphQL/gRPC, [[api-graphql-deep-dive]] — альтернатива REST, [[network-http-evolution]] — HTTP протокол
-
----
-
-
-
-| Тема | Зачем нужна | Где изучить |
-|------|-------------|-------------|
-| **HTTP протокол** | REST построен поверх HTTP — методы, статусы, заголовки | [[network-http-evolution]] |
-| **JSON** | Основной формат обмена данными в REST API | Базовые знания |
-| **Клиент-серверная архитектура** | Фундаментальное разделение ответственности | [[api-design]] |
-| **Базовое кэширование** | Один из шести REST constraints | [[caching-strategies]] |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **REST** | Representational State Transfer — архитектурный стиль, не протокол | Набор правил проектирования, как ГОСТ для зданий |
-| **Resource** | Любая сущность, к которой можно обратиться по URI | Книга в библиотеке с уникальным шифром |
-| **Representation** | Конкретное представление ресурса (JSON, XML, HTML) | Книга может быть в бумаге, аудио или электронном виде |
-| **URI** | Uniform Resource Identifier — уникальный адрес ресурса | Адрес дома: город/улица/дом/квартира |
-| **Statelessness** | Каждый запрос содержит всю информацию для обработки | Каждый звонок в поддержку — с нуля, оператор не помнит прошлый |
-| **Idempotency** | Повторный запрос даёт тот же результат | Нажатие кнопки лифта: жми 10 раз — приедет один раз |
-| **HATEOAS** | Hypermedia As The Engine Of Application State | Меню сайта — навигация встроена в ответ |
-| **Content Negotiation** | Клиент и сервер договариваются о формате данных | Просишь «то же блюдо, но без глютена» |
-| **ETag** | Entity Tag — хеш версии ресурса для кэширования | Серийный номер на товаре — изменился номер = изменился товар |
-| **Idempotency Key** | Уникальный ключ запроса для безопасного retry | Номер квитанции — повторная оплата по тому же номеру не спишет дважды |
-
----
-
-## Зачем это нужно: история и проблема
-
-### Контекст: Web в конце 1990-х
-
-К 1999 году Web уже обслуживал миллионы пользователей. HTTP/1.0 превратился в HTTP/1.1. Но архитектурных принципов, объясняющих *почему* Web масштабируется, не существовало. Каждый строил распределённые системы по-своему.
-
-Параллельно набирал обороты SOAP — протокол от Microsoft, IBM и других гигантов enterprise-мира. SOAP обещал стандартизированный RPC (Remote Procedure Call) через XML:
-
-```xml
-<!-- SOAP-запрос: получить пользователя -->
-<!-- Обрати внимание на объём XML для простейшей операции -->
-<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
-  <soap:Header>
-    <auth:Token>abc123</auth:Token>
-  </soap:Header>
-  <soap:Body>
-    <GetUser xmlns="http://api.example.com/users">
-      <UserId>123</UserId>
-    </GetUser>
-  </soap:Body>
-</soap:Envelope>
-```
-
-SOAP работал. Oracle, HP, Sun строили на нём enterprise-системы. Но были проблемы:
-
-- **Вербозность**: XML-обёртка раздувала запросы в 5-10 раз
-- **Сложность**: стандарты WS-Security, WS-ReliableMessaging, WS-AtomicTransaction — каждый добавлял слой абстракции
-- **Жёсткая связность**: WSDL-контракты привязывали клиента к серверу намертво
-- **Один endpoint, один метод**: всё шло через POST на один URL — HTTP использовался как транспорт, не как протокол
-
-### Рой Филдинг и рождение REST (2000)
-
-Рой Филдинг не был теоретиком. Он соавтор спецификации HTTP/1.1 (RFC 2616) и один из основателей Apache HTTP Server. Когда он садился за диссертацию, у него были годы практического опыта с протоколом, который уже масштабировался на весь мир.
-
-Диссертация «Architectural Styles and the Design of Network-based Software Architectures» не предлагала новый протокол. Филдинг пошёл в обратном направлении — **вывел архитектурный стиль из работающей системы** (Web), постепенно добавляя ограничения к «чистому» клиент-серверу.
-
-Метод Филдинга:
-1. Начать с нуля — без ограничений
-2. Добавить Client-Server → получить разделение ответственности
-3. Добавить Statelessness → получить масштабируемость
-4. Добавить Cacheability → получить производительность
-5. Добавить Uniform Interface → получить простоту и независимую эволюцию
-6. Добавить Layered System → получить гибкость инфраструктуры
-7. Опционально: Code-on-Demand → получить расширяемость
-
-Результат — шесть ограничений, которые объясняют, почему Web работает. И одновременно — набор принципов для проектирования API, которые масштабируются.
-
-### Почему REST победил SOAP
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                    SOAP vs REST: ПОЧЕМУ REST ПОБЕДИЛ              │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│  SOAP (2000-е)                    REST (2000+)                    │
-│  ──────────────                   ─────────────                   │
-│  XML обязателен                   Любой формат (JSON, XML, HTML)  │
-│  Один URL, один метод (POST)      Разные URL для разных ресурсов  │
-│  WSDL для описания                URI + HTTP-глаголы              │
-│  WS-* стек (сложность)            HTTP-заголовки (простота)       │
-│  Своя система ошибок              HTTP status codes               │
-│  Enterprise-инструменты           curl + браузер                  │
-│                                                                   │
-│  ПЕРЕЛОМНЫЙ МОМЕНТ:                                               │
-│  2006: Amazon Web Services — REST API получает в 6 раз            │
-│  больше трафика, чем SOAP-версия того же сервиса.                 │
-│                                                                   │
-│  2008-2012: Salesforce, eBay, Yahoo, Google, Twitter —             │
-│  все переходят на REST. SOAP остаётся в enterprise-legacy.        │
-│                                                                   │
-│  ГДЕ SOAP ЕЩЁ ЖИВ:                                               │
-│  • Банки (ACID-транзакции через WS-AtomicTransaction)             │
-│  • Госсистемы (СМЭВ в России, legacy-интеграции)                  │
-│  • SAP, Oracle ERP (исторические интерфейсы)                      │
-│  • Здравоохранение (HL7 + SOAP)                                   │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Шесть REST constraints: фундамент архитектуры
-
-Это не «рекомендации» — это **ограничения**, нарушение которых означает, что система не является RESTful. Филдинг неоднократно подчёркивал: если API не реализует все шесть constraints — это не REST, даже если использует JSON поверх HTTP.
-
-```
-┌───────────────────────────────────────────────────────────────────┐
-│                    6 REST CONSTRAINTS                              │
-├───────────────────────────────────────────────────────────────────┤
-│                                                                   │
-│   ┌─────────────┐  ┌──────────────┐  ┌─────────────────┐         │
-│   │  1. Client  │  │ 2. Stateless │  │  3. Cacheable   │         │
-│   │   Server    │  │              │  │                 │         │
-│   │ Разделение  │  │ Каждый запрос│  │ Ответы должны   │         │
-│   │ забот       │→ │ самодостаточ.│→ │ помечаться как   │         │
-│   │             │  │              │  │ кэшируемые      │         │
-│   └─────────────┘  └──────────────┘  └─────────────────┘         │
-│          │                │                    │                   │
-│          ▼                ▼                    ▼                   │
-│   ┌─────────────┐  ┌──────────────┐  ┌─────────────────┐         │
-│   │ 4. Uniform  │  │  5. Layered  │  │ 6. Code on      │         │
-│   │  Interface  │  │   System     │  │   Demand (opt.) │         │
-│   │ Единый      │  │ Клиент не    │  │ Сервер может    │         │
-│   │ интерфейс   │  │ знает, с кем │  │ отправить код   │         │
-│   │ для всех    │  │ говорит      │  │ для выполнения  │         │
-│   └─────────────┘  └──────────────┘  └─────────────────┘         │
-│                                                                   │
-└───────────────────────────────────────────────────────────────────┘
-```
-
-### Constraint 1: Client-Server
-
-**Что:** Клиент и сервер — отдельные компоненты с разной ответственностью. Клиент отвечает за UI и взаимодействие с пользователем. Сервер — за хранение данных и бизнес-логику.
-
-**Почему это работает:** Разделение позволяет развивать клиент и сервер *независимо*. Мобильное приложение, веб-интерфейс и CLI могут использовать один и тот же API. Сервер может мигрировать с PostgreSQL на MongoDB — клиенты об этом не знают.
-
-**На практике:** Этот constraint нарушается реже всего. Но нарушения случаются — например, когда сервер генерирует HTML с встроенным JavaScript для конкретного клиента вместо отдачи данных через API.
-
-### Constraint 2: Statelessness
-
-**Что:** Каждый запрос от клиента к серверу содержит **всю** информацию, необходимую для обработки. Сервер не хранит состояние клиента между запросами.
-
-**Аналогия:** Представь, что каждый раз звонишь в новый колл-центр. Оператор не знает историю твоих предыдущих обращений — ты каждый раз называешь имя, номер заказа, проблему. Неудобно? Да. Но масштабируется: можно добавить 1000 операторов, и любой из них обработает любой звонок.
-
-**Почему это критично для масштабируемости:**
-
-```
-С СОСТОЯНИЕМ НА СЕРВЕРЕ (sessions):
-┌─────────────────────────────────────────────────────┐
-│  Клиент A ──→ Сервер 1 (хранит session A)           │
-│  Клиент B ──→ Сервер 2 (хранит session B)           │
-│                                                      │
-│  Проблема: Клиент A не может пойти на Сервер 2!     │
-│  Нужен sticky sessions или общее хранилище.          │
-│  Добавить сервер 3? Перебалансировать sessions.      │
-└─────────────────────────────────────────────────────┘
-
-БЕЗ СОСТОЯНИЯ (stateless, REST):
-┌─────────────────────────────────────────────────────┐
-│  Клиент A ──→ Любой сервер (токен в заголовке)      │
-│  Клиент B ──→ Любой сервер (токен в заголовке)      │
-│                                                      │
-│  Добавить сервер 3? Просто запусти.                  │
-│  Балансировка? Round-robin, без хитростей.           │
-│  Сервер упал? Следующий запрос — на другой.          │
-└─────────────────────────────────────────────────────┘
-```
-
-**Цена:** Каждый запрос чуть больше (токен авторизации, контекст). Но выигрыш в масштабируемости, надёжности и простоте балансировки несоизмеримо больше.
-
-**Типичное нарушение:** Server-side sessions, привязанные к конкретному серверу. JWT и OAuth-токены решают эту проблему — вся информация о сессии путешествует с запросом.
-
-### Constraint 3: Cacheability
-
-**Что:** Каждый ответ сервера должен явно указывать, можно ли его кэшировать и как долго. Клиент, прокси, CDN — все должны понимать правила кэширования.
-
-**Почему:** Кэширование — главный источник масштабируемости в Web. Без кэширования каждый запрос идёт до origin-сервера. С кэшированием — 90% запросов обслуживаются из промежуточных слоёв.
-
-**HTTP-заголовки кэширования:**
-
-```
-Ответ сервера:
-
-HTTP/1.1 200 OK
-Cache-Control: public, max-age=3600     ← Кэшировать 1 час
-ETag: "abc123"                           ← Версия ресурса
-Last-Modified: Wed, 10 Feb 2026 10:00:00 ← Дата изменения
-Vary: Accept                             ← Кэшировать отдельно
-                                            для разных Accept
-
-Что означают директивы Cache-Control:
-─────────────────────────────────────
-public        → Кэшировать где угодно (CDN, прокси, браузер)
-private       → Только в браузере (данные конкретного пользователя)
-no-cache      → Кэшировать, но проверять свежесть при каждом запросе
-no-store      → НЕ кэшировать вообще (sensitive data)
-max-age=3600  → Свежесть: 3600 секунд (1 час)
-s-maxage=600  → Для shared кэшей (CDN): 600 секунд
-```
-
-**На практике:** GET-запросы кэшируются по умолчанию. POST, PUT, DELETE — нет. Если API не выставляет Cache-Control — поведение непредсказуемо: браузер может кэшировать, а может нет. Явные заголовки убирают эту неопределённость.
-
-### Constraint 4: Uniform Interface
-
-Это **главный** constraint REST. Именно он отличает REST от других архитектурных стилей. Uniform Interface состоит из четырёх суб-ограничений:
-
-**4.1. Идентификация ресурсов (URI)**
-
-Каждый ресурс имеет уникальный URI. Ресурс — не данные в базе, а *концепция*:
-
-```
-/users/123         → Пользователь 123 (конкретный ресурс)
-/users             → Коллекция пользователей
-/users/123/orders  → Заказы пользователя 123 (подколлекция)
-
-Ресурс ≠ строка в базе. Ресурс «текущий курс валюты» —
-один и тот же URI, но данные меняются каждую секунду.
-```
-
-**4.2. Манипуляция через представления**
-
-Клиент не видит внутреннее устройство ресурса. Он работает с *представлением* (JSON, XML, HTML). Чтобы обновить ресурс — отправляешь новое представление:
-
-```
-PUT /users/123
-Content-Type: application/json
-
-{
-  "name": "Иван Петров",
-  "email": "ivan@example.com"
-}
-
-Сервер может хранить это в PostgreSQL, MongoDB, файловой системе —
-клиенту всё равно. Он работает только с JSON-представлением.
-```
-
-**4.3. Self-descriptive messages**
-
-Каждое сообщение содержит всё необходимое для понимания. Content-Type говорит, как парсить тело. Статус-код говорит, что произошло. Заголовки говорят, как кэшировать.
-
-**4.4. HATEOAS** (подробнее ниже — это отдельная большая тема)
-
-Ответ содержит ссылки на доступные действия. Клиент навигирует по API через гиперссылки, а не через зашитые URL.
-
-### Constraint 5: Layered System
-
-**Что:** Клиент не знает, общается ли он напрямую с сервером или через цепочку прокси, CDN, API Gateway, load balancer. Каждый слой видит только соседний.
-
-```
-┌─────────┐     ┌────────┐     ┌─────────┐     ┌────────┐
-│ Клиент  │ ──→ │  CDN   │ ──→ │ API GW  │ ──→ │ Сервер │
-│         │     │        │     │         │     │        │
-│ Не знает│     │ Кэш    │     │ Auth    │     │ Бизнес │
-│ о CDN   │     │ Сжатие │     │ Rate    │     │ логика │
-│         │     │        │     │ Limit   │     │        │
-└─────────┘     └────────┘     └─────────┘     └────────┘
-```
-
-**Почему это ценно:** Можно добавить WAF (Web Application Firewall) между клиентом и сервером — клиент об этом не узнает. Можно переключить API Gateway с Kong на AWS API Gateway. Слои развиваются независимо.
-
-### Constraint 6: Code-on-Demand (опциональный)
-
-**Что:** Сервер может отправить исполняемый код клиенту — JavaScript, Java-апплеты, Flash. Это единственный опциональный constraint.
-
-**На практике:** JavaScript, загружаемый браузером — классический пример. Для REST API используется редко, но технически допустим. Например, сервер может вернуть формулу для вычисления стоимости доставки, вместо того чтобы вычислять её на сервере.
-
----
-
-## Richardson Maturity Model: четыре уровня REST
-
-В 2008 году Леонард Ричардсон предложил модель зрелости REST API. Она помогает оценить, насколько API соответствует REST-принципам. Мартин Фаулер популяризировал эту модель.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              RICHARDSON MATURITY MODEL                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  LEVEL 3: HATEOAS ──────────────────────── «Настоящий REST»     │
-│  │  Гиперссылки в ответах управляют навигацией                  │
-│  │  Клиент не зашивает URL, а следует ссылкам                   │
-│  │  Примеры: PayPal API, Spring HATEOAS                         │
-│  │                                                               │
-│  LEVEL 2: HTTP Verbs ──────────────────── Большинство API       │
-│  │  GET для чтения, POST для создания, PUT/PATCH/DELETE         │
-│  │  Правильные HTTP-статусы (200, 201, 404, 409...)             │
-│  │  Примеры: Stripe, GitHub REST v3, Twilio                     │
-│  │                                                               │
-│  LEVEL 1: Resources ───────────────────── Минимальный REST      │
-│  │  Множество URI, но один HTTP-метод (обычно POST)             │
-│  │  /users/123, /orders/456 — ресурсы разделены                 │
-│  │                                                               │
-│  LEVEL 0: The Swamp of POX ───────────── SOAP-стиль             │
-│     Один endpoint, один метод, XML-tunneling                    │
-│     POST /api → {"action": "getUser", "id": 123}               │
-│     Примеры: XML-RPC, SOAP, legacy enterprise                   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Level 0: The Swamp of POX
-
-```
-POST /api
-Content-Type: application/json
-
-{"action": "getUser", "id": 123}
-{"action": "createUser", "name": "Иван"}
-{"action": "deleteUser", "id": 123}
-
-Всё через POST на один URL.
-HTTP используется как транспорт, не как протокол.
-Типичный SOAP-подход.
-```
-
-### Level 1: Resources
-
-```
-POST /users/123           ← Получить (но почему POST?)
-POST /users               ← Создать
-POST /users/123/delete    ← Удалить (action в URL)
-
-Ресурсы выделены, но HTTP-глаголы игнорируются.
-Шаг вперёд от Level 0, но REST-идиоматики нет.
-```
-
-### Level 2: HTTP Verbs
-
-```
-GET    /users/123         ← Читать
-POST   /users             ← Создать
-PUT    /users/123         ← Полное обновление
-PATCH  /users/123         ← Частичное обновление
-DELETE /users/123         ← Удалить
-
-Правильные статусы: 200, 201, 204, 400, 404, 409
-HTTP-методы определяют семантику операции.
-```
-
-**Реальность:** 95% «REST» API в продакшене — Level 2. И для большинства задач этого достаточно. Stripe, GitHub v3, Twilio, Shopify — все работают на Level 2. Полноценный HATEOAS (Level 3) применяется редко, потому что добавляет сложность без очевидного выигрыша для типичных задач.
-
-### Level 3: HATEOAS
-
-HATEOAS — самый спорный и непонятый аспект REST. Филдинг настаивал, что без HATEOAS API не является RESTful. Разберём подробно.
-
----
-
-## HATEOAS: что это на самом деле
-
-**HATEOAS** = Hypermedia As The Engine Of Application State.
-
-Идея простая: клиент не должен знать URL заранее. Сервер в каждом ответе возвращает ссылки на доступные действия. Клиент *следует* этим ссылкам, как пользователь переходит по ссылкам на веб-сайте.
-
-**Аналогия:** Ты заходишь на сайт. Не вбиваешь URL каждой страницы вручную — кликаешь по ссылкам. Главная → Каталог → Товар → Корзина → Оплата. Каждая страница подсказывает, куда можно пойти дальше. HATEOAS переносит эту идею на API.
-
-### Без HATEOAS (Level 2)
+Define identifiers with a lifecycle. Can an ID be reused after deletion? Can an order move between tenants? Is a URL stable across a change in business status? A client that stores an order reference needs answers to these questions. An ID being difficult to guess is not an authorization mechanism; the server must still verify access to the identified resource.
+
+Use collection routes for listing and creation when they fit the domain. A path such as `/customers/7/orders` can express a customer-scoped collection, but excessive nesting can tie identity to a mutable hierarchy. A separately addressable `/orders/42` may be easier to retain even if relationships change. Plural names, casing, and path depth are consistency conventions rather than protocol laws.
+
+Business actions deserve explicit semantics. Cancelling an order is not necessarily the same as deleting its historical record. One design creates a cancellation request under `/orders/42/cancellations`; another exposes a documented command endpoint. Explain which record is created, what status changes, whether the action is reversible, and how the client discovers completion.
+
+## Hypermedia describes available transitions
+
+Hypermedia lets a representation identify related resources and possible next actions. A client learns an action's target from the response rather than constructing every URL from undocumented patterns. It still needs to understand link relations, representation formats, and the domain meaning of the action.
+
+Here is an illustrative application-specific representation. The `actions` structure is a contract defined for this example, not a claim that arbitrary JSON objects automatically follow HAL or another standardized format:
 
 ```json
-// GET /orders/42
-
 {
-  "id": 42,
+  "id": "42",
   "status": "pending",
-  "total": 1500,
-  "items": [
-    {"product": "Ноутбук", "qty": 1}
-  ]
-}
-
-// Клиент ДОЛЖЕН ЗНАТЬ заранее:
-// - Отменить заказ: DELETE /orders/42
-// - Оплатить: POST /orders/42/payment
-// - Получить товары: GET /products/{id}
-//
-// Эти URL зашиты в клиентском коде.
-// Если сервер изменит URL — клиент сломается.
-```
-
-### С HATEOAS (Level 3)
-
-```json
-// GET /orders/42
-
-{
-  "id": 42,
-  "status": "pending",
-  "total": 1500,
-  "items": [
-    {"product": "Ноутбук", "qty": 1}
-  ],
-  "_links": {
-    "self": {"href": "/orders/42"},
-    "cancel": {"href": "/orders/42", "method": "DELETE"},
-    "payment": {"href": "/orders/42/payment", "method": "POST"},
-    "items": {"href": "/orders/42/items"}
-  }
-}
-```
-
-Клиент не знает URL для оплаты заранее. Он получает их из ответа. Если заказ уже оплачен — ссылка `payment` исчезает, появляется `refund`. Сервер управляет навигацией.
-
-### Реальные примеры HATEOAS
-
-**GitHub API:**
-```json
-// GET https://api.github.com/repos/octocat/Hello-World/issues/1
-
-{
-  "id": 1,
-  "title": "Found a bug",
-  "url": "https://api.github.com/repos/octocat/Hello-World/issues/1",
-  "comments_url": "https://api.github.com/repos/octocat/Hello-World/issues/1/comments",
-  "labels_url": "https://api.github.com/repos/octocat/Hello-World/issues/1/labels{/name}",
-  "events_url": "https://api.github.com/repos/octocat/Hello-World/issues/1/events"
-}
-```
-
-**PayPal API:**
-```json
-// Ответ при создании платежа
-
-{
-  "id": "PAY-123",
-  "state": "created",
-  "links": [
-    {
-      "href": "https://api.paypal.com/v1/payments/PAY-123",
-      "rel": "self",
-      "method": "GET"
-    },
-    {
-      "href": "https://www.paypal.com/cgi-bin/webscr?cmd=_express-checkout&token=EC-123",
-      "rel": "approval_url",
-      "method": "REDIRECT"
-    },
-    {
-      "href": "https://api.paypal.com/v1/payments/PAY-123/execute",
-      "rel": "execute",
-      "method": "POST"
+  "links": {
+    "self": "/orders/42",
+    "items": "/orders/42/items"
+  },
+  "actions": {
+    "request-cancellation": {
+      "href": "/orders/42/cancellations",
+      "method": "POST",
+      "contentType": "application/json"
     }
-  ]
-}
-```
-
-### Почему HATEOAS редко используется полностью
-
-| Аргумент «за» | Аргумент «против» |
-|----------------|-------------------|
-| Loose coupling — сервер может менять URL | Клиенты всё равно зашивают URL (мобильные SDK) |
-| API самодокументируемый | Увеличивает размер payload |
-| Динамическая навигация | Нет стандарта (HAL, JSON:API, Siren — несовместимы) |
-| Сервер контролирует workflow | Сложнее тестировать и дебажить |
-| Легче эволюция API | Мало инструментов и библиотек |
-
-**Практический совет:** Для внутренних API между микросервисами — HATEOAS избыточен. Для публичных API, где клиенты разнообразны и эволюция неизбежна — рассмотри как минимум ссылки пагинации и `self`.
-
----
-
-## Идемпотентность: безопасные повторы
-
-### Что это и почему критично
-
-**Идемпотентность** означает: повторный запрос с теми же параметрами даёт тот же результат. Это не про кэширование — это про **безопасность повторных запросов**.
-
-Почему это критично? Сети ненадёжны:
-
-```
-Сценарий: Клиент отправляет запрос на оплату
-
-Клиент ──── POST /payments ────→ Сервер
-         (создать платёж $100)
-
-Сервер обработал. Списал $100.
-Начал отправлять ответ...
-
-Клиент ←── 504 Gateway Tim... ──── Сервер
-         (ответ не дошёл!)
-
-Клиент не знает: платёж прошёл или нет?
-Если повторить POST — спишется $200!
-```
-
-### Идемпотентность HTTP-методов
-
-| Метод | Идемпотентный? | Безопасный? | Почему |
-|-------|:---:|:---:|--------|
-| **GET** | Да | Да | Только чтение, не меняет состояние |
-| **HEAD** | Да | Да | То же что GET, но без тела ответа |
-| **PUT** | Да | Нет | Полная замена — повторная замена = тот же результат |
-| **DELETE** | Да | Нет | Удалить 1 раз или 10 — ресурс удалён |
-| **PATCH** | Нет | Нет | Зависит от реализации (может быть идемпотентным) |
-| **POST** | **Нет** | Нет | Создание нового ресурса при каждом вызове |
-
-**Безопасный** = не меняет состояние сервера. **Идемпотентный** = повторный вызов не меняет результат.
-
-### PUT vs PATCH: разница в идемпотентности
-
-```json
-// PUT /users/123 — ИДЕМПОТЕНТНЫЙ
-// Полная замена ресурса. Повторный PUT с теми же данными = тот же результат.
-{
-  "name": "Иван",
-  "email": "ivan@example.com",
-  "role": "admin"
-}
-
-// PATCH /users/123 — НЕ ОБЯЗАТЕЛЬНО ИДЕМПОТЕНТНЫЙ
-// Примеры:
-
-// Идемпотентный PATCH (замена поля):
-{"email": "new@example.com"}
-// Повторный вызов → тот же результат ✓
-
-// НЕ идемпотентный PATCH (инкремент):
-{"operation": "increment", "field": "login_count", "value": 1}
-// Первый вызов: login_count = 6
-// Второй вызов: login_count = 7 ← Разный результат!
-```
-
-### Idempotency Keys для POST
-
-POST создаёт новый ресурс при каждом вызове — он не идемпотентен по определению. Для безопасных повторов используют **Idempotency Keys**:
-
-```
-Клиент генерирует уникальный ключ (UUID) для каждой операции
-и отправляет его в заголовке:
-
-POST /payments
-Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000
-Content-Type: application/json
-
-{"amount": 100, "currency": "USD"}
-```
-
-**Как работает на сервере:**
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│               ОБРАБОТКА IDEMPOTENCY KEY                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  1. Запрос приходит с Idempotency-Key: abc-123                  │
-│                                                                  │
-│  2. Проверяем хранилище (Redis):                                │
-│     ┌──────────────────────────────────────────┐                │
-│     │ GET idempotency:abc-123                   │                │
-│     │                                           │                │
-│     │ Ключ НЕ найден → обрабатываем запрос      │                │
-│     │ Ключ найден → возвращаем сохранённый ответ│                │
-│     └──────────────────────────────────────────┘                │
-│                                                                  │
-│  3. Если ключ новый:                                            │
-│     a) Ставим lock: SET idempotency:abc-123 "processing" NX    │
-│     b) Обрабатываем запрос                                      │
-│     c) Сохраняем результат: SET idempotency:abc-123 {response} │
-│     d) Устанавливаем TTL: EXPIRE idempotency:abc-123 86400     │
-│        (24 часа)                                                │
-│                                                                  │
-│  4. Если ключ уже существует:                                   │
-│     a) "processing" → 409 Conflict (запрос ещё выполняется)     │
-│     b) {response} → возвращаем сохранённый ответ                │
-│                                                                  │
-│  ВАЖНО: Кэшировать только 2xx и 409.                            │
-│  НЕ кэшировать 500 — ошибка может быть временной.               │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**IETF-стандарт:** Заголовок `Idempotency-Key` стандартизирован в черновике IETF (draft-ietf-httpapi-idempotency-key-header). MDN уже документирует его. Stripe, Adyen, Google Payments — все используют этот паттерн.
-
-```python
-# Пример: идемпотентный платёжный endpoint (Python/FastAPI)
-
-from fastapi import FastAPI, Header, HTTPException
-import redis
-import json
-import uuid
-
-app = FastAPI()
-cache = redis.Redis()
-
-@app.post("/payments")
-async def create_payment(
-    payment: PaymentRequest,
-    idempotency_key: str = Header(...)  # Обязательный заголовок
-):
-    cache_key = f"idempotency:{idempotency_key}"
-
-    # Проверяем: был ли уже такой запрос?
-    cached = cache.get(cache_key)
-    if cached:
-        return json.loads(cached)  # Возвращаем сохранённый ответ
-
-    # Атомарный lock (NX = только если ключа нет)
-    acquired = cache.set(cache_key, "processing", nx=True, ex=30)
-    if not acquired:
-        raise HTTPException(409, "Запрос уже обрабатывается")
-
-    # Обработка платежа
-    result = await process_payment(payment)
-
-    # Сохраняем результат на 24 часа
-    cache.set(cache_key, json.dumps(result), ex=86400)
-
-    return result
-```
-
----
-
-## Content Negotiation: один ресурс, много представлений
-
-### Что это
-
-Один и тот же ресурс `/users/123` может быть представлен в JSON, XML, HTML, CSV. Content Negotiation — механизм, через который клиент и сервер *договариваются* о формате.
-
-### Как работает
-
-```
-Клиент указывает желаемый формат через Accept:
-
-GET /users/123
-Accept: application/json          ← Хочу JSON
-
-GET /users/123
-Accept: application/xml           ← Хочу XML
-
-GET /users/123
-Accept: text/html                 ← Хочу HTML
-
-GET /users/123
-Accept: application/json, application/xml;q=0.9
-       ↑ Предпочитаю JSON, но XML тоже подойдёт (качество 0.9)
-
-
-Сервер отвечает с Content-Type:
-
-HTTP/1.1 200 OK
-Content-Type: application/json    ← Отдаю JSON
-Vary: Accept                      ← Кэшировать отдельно для каждого Accept
-
-{"id": 123, "name": "Иван"}
-```
-
-### Версионирование через Accept
-
-Некоторые API используют Content Negotiation для версионирования:
-
-```
-GET /users/123
-Accept: application/vnd.myapi.v2+json
-              ↑           ↑    ↑
-              vendor       v2   формат JSON
-
-GitHub использует этот подход:
-Accept: application/vnd.github.v3+json
-```
-
-**Сравнение с URL-версионированием:**
-
-| Критерий | URL (`/v2/users`) | Accept header |
-|----------|:-:|:-:|
-| Простота | Да | Нет — нужен парсинг заголовка |
-| REST-чистота | Нет — версия не часть ресурса | Да — один URI для ресурса |
-| Кэширование | Простое (разные URL) | Нужен Vary: Accept |
-| Дебаг | Видно в логах, URL | Скрыто в заголовках |
-| Популярность | 80% API | 15% API |
-
----
-
-## ETags и условные запросы
-
-### Зачем нужны
-
-Представь: клиент запрашивает список товаров. Список весит 500KB и обновляется раз в час. Без ETags клиент скачивает 500KB каждый запрос. С ETags — сервер отвечает «ничего не изменилось» за 100 байт.
-
-### Strong vs Weak ETags
-
-```
-Strong ETag: "abc123"
-Гарантирует побайтовую идентичность.
-Два ответа с одинаковым Strong ETag — идентичны.
-
-Weak ETag: W/"abc123"
-Гарантирует семантическую эквивалентность.
-Контент может немного отличаться (пробелы, порядок полей),
-но смысл тот же.
-```
-
-### Conditional GET (кэширование)
-
-```
-ПЕРВЫЙ ЗАПРОС:
-
-GET /products
-→ 200 OK
-  ETag: "v42"
-  Content-Length: 512000    ← 500KB данных
-
-ПОВТОРНЫЙ ЗАПРОС:
-
-GET /products
-If-None-Match: "v42"       ← У меня версия v42, есть новее?
-
-Если данные НЕ изменились:
-→ 304 Not Modified          ← 0 байт тела! Используй кэш.
-
-Если данные изменились:
-→ 200 OK
-  ETag: "v43"
-  Content-Length: 515000    ← Новые данные
-```
-
-### Conditional PUT (оптимистичная конкурентность)
-
-ETags решают проблему «потерянных обновлений» — когда два клиента одновременно редактируют один ресурс:
-
-```
-ПРОБЛЕМА (без ETags):
-─────────────────────
-Клиент A: GET /users/123 → {"name": "Иван", "email": "old@mail.com"}
-Клиент B: GET /users/123 → {"name": "Иван", "email": "old@mail.com"}
-
-Клиент A: PUT /users/123 {"name": "Пётр", "email": "old@mail.com"}
-          → 200 OK (сохранил)
-
-Клиент B: PUT /users/123 {"name": "Иван", "email": "new@mail.com"}
-          → 200 OK (перезаписал изменения клиента A!)
-
-Результат: name = "Иван" ← изменение Клиента A потеряно!
-
-
-РЕШЕНИЕ (с ETags):
-──────────────────
-Клиент A: GET /users/123 → ETag: "v1"
-Клиент B: GET /users/123 → ETag: "v1"
-
-Клиент A: PUT /users/123
-          If-Match: "v1"     ← Обновить ТОЛЬКО если версия v1
-          → 200 OK, ETag: "v2"
-
-Клиент B: PUT /users/123
-          If-Match: "v1"     ← Обновить ТОЛЬКО если версия v1
-          → 412 Precondition Failed!  ← Версия уже v2, не v1
-
-Клиент B должен перечитать ресурс, показать diff пользователю,
-и повторить с правильной версией.
-```
-
-### Стратегии генерации ETag
-
-| Стратегия | Когда использовать | Пример |
-|-----------|-------------------|--------|
-| **Хеш контента** | Точная проверка | SHA-256 от JSON |
-| **Версия в БД** | Быстро, если есть version column | `"v42"` |
-| **Timestamp** | Простейший вариант | `"1707566400"` |
-| **Комбинированный** | Связанные ресурсы | `"user:42:orders:7:v3"` |
-
-Подробнее о стратегиях кэширования: [[caching-strategies]]
-
----
-
-## Версионирование: подходы и trade-offs
-
-Сравнение основных стратегий версионирования API — тема, которая уже покрыта в [[api-design]]. Здесь разберём глубже — подход Stripe и эволюционный подход.
-
-### Stripe: date-based versioning (золотой стандарт)
-
-Stripe — пожалуй, лучший пример продуманного версионирования:
-
-```
-Stripe-Version: 2026-01-28.clover    ← Текущая версия
-
-Как это работает:
-1. Каждый аккаунт "привязан" к версии при регистрации
-2. Все запросы по умолчанию используют привязанную версию
-3. Для тестирования новой версии — добавь заголовок:
-   Stripe-Version: 2026-01-28.clover
-4. Когда готов — переключи версию аккаунта в dashboard
-
-Релизный цикл (с 2024):
-─────────────────────────
-• Ежемесячные минорные релизы (без breaking changes)
-• Два раза в год — мажорный релиз с breaking changes
-• Каждый мажорный релиз получает кодовое имя:
-  acacia, basil, clover...
-```
-
-**Почему это работает:**
-- Клиент контролирует момент миграции
-- Можно протестировать новую версию на staging
-- Webhook-payloads тоже версионируются
-- Чёткий changelog: что именно изменилось и как мигрировать
-
-### Эволюционный подход (без версий)
-
-Идея: вместо версий — делать только обратно-совместимые изменения:
-
-```
-МОЖНО (не ломает клиентов):
-──────────────────────────
-✓ Добавить новое поле в ответ
-✓ Добавить новый опциональный параметр
-✓ Добавить новый endpoint
-✓ Добавить новое значение в enum (если клиент толерантен)
-
-НЕЛЬЗЯ (ломает клиентов):
-─────────────────────────
-✗ Удалить поле из ответа
-✗ Изменить тип поля (string → number)
-✗ Переименовать поле
-✗ Сделать опциональный параметр обязательным
-✗ Изменить семантику status code
-```
-
-**Подход Zalando:** API First + эволюция. Вместо версий — строгие правила обратной совместимости. Если нужно breaking change — создаётся новый ресурс (`/users` → `/members`), а старый помечается deprecated.
-
----
-
-## Практические паттерны в production
-
-### REST-дизайн Stripe: эталон индустрии
-
-Stripe часто называют золотым стандартом REST API. Почему?
-
-```
-1. КОНСИСТЕНТНОСТЬ
-   Все ресурсы: POST для создания, GET для чтения
-   Все ответы: одинаковая структура с id, object, created
-   Все ошибки: единый формат с type, code, message, param
-
-2. EXPAND ПАРАМЕТР (решение under-fetching)
-   GET /charges/ch_123                    ← Базовый ответ
-   GET /charges/ch_123?expand[]=customer  ← + данные клиента
-   GET /charges/ch_123?expand[]=customer&expand[]=invoice
-
-   Вместо:
-   GET /charges/ch_123      → charge
-   GET /customers/cus_456   → customer (отдельный запрос)
-
-3. ИДЕМПОТЕНТНОСТЬ ВСТРОЕНА
-   POST /charges
-   Idempotency-Key: unique-key-123
-
-   Stripe хранит результат 24 часа.
-   Повторный запрос = тот же ответ.
-
-4. ПАГИНАЦИЯ
-   GET /charges?limit=10&starting_after=ch_123
-   Cursor-based по умолчанию.
-   Ни один endpoint не использует offset.
-```
-
-### Ошибки Stripe (формат)
-
-```json
-// Каждая ошибка содержит:
-{
-  "error": {
-    "type": "card_error",          // Категория ошибки
-    "code": "card_declined",       // Машиночитаемый код
-    "message": "Your card was declined",  // Для пользователя
-    "param": "number",             // Какой параметр вызвал ошибку
-    "decline_code": "generic_decline",    // Причина отклонения
-    "doc_url": "https://stripe.com/docs/error-codes/card-declined"
   }
 }
 ```
 
-### Фильтрация, сортировка, поиск
+If the order ships, the server can stop advertising cancellation and offer a return workflow instead. This reduces duplicated navigation knowledge, but the server must still check the state and permissions when the action is submitted. A link can become stale between reading and acting. Removing a link from a response is a user-interface hint, not access control.
 
-```
-ФИЛЬТРАЦИЯ (по полям):
-──────────────────────
-GET /orders?status=pending&created_after=2026-01-01
+Hypermedia does not mean the client knows nothing in advance. It needs an entry point and shared meanings for the media type and relations. It also needs to handle unknown controls according to a compatibility policy. [Web Linking, RFC 8288](https://www.rfc-editor.org/rfc/rfc8288.html), provides the relation model for typed links; an application should explain its additional domain relations rather than assume that a URL communicates their meaning.
 
-СОРТИРОВКА:
-──────────
-GET /products?sort=price&order=desc
-GET /products?sort=-price              ← Минус = DESC (альтернативный формат)
+Pagination links are a practical place to begin. Following a server-provided next link lets the server change cursor encoding without requiring client reconstruction. That benefit is lost if clients decode the token, alter its fields, or assemble a next URL using assumptions absent from the contract.
 
-ПОИСК (полнотекстовый):
-──────────────────────
-GET /products?q=ноутбук
+## Methods describe intended effects
 
-ВАЖНО: Не смешивай фильтрацию и поиск!
-─────────────────────────────────────
-Фильтрация → использует индексы БД, точное совпадение
-Поиск → полнотекстовый (Elasticsearch, Meilisearch)
+HTTP safety and idempotence concern intended semantics. Safe methods are essentially read-only in what the client requests, although a server may log access. Idempotent methods have the same intended effect when repeated as when executed once. They need not return the same bytes, status, or timestamp on every repetition. [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) defines these properties.
 
-Если API поддерживает оба — разные параметры:
-GET /products?category=electronics&q=ноутбук
-              ↑ фильтр                ↑ поиск
-```
+| Method | Intended use | Repetition and caching considerations |
+|---|---|---|
+| `GET` | Retrieve a selected representation | Safe and idempotent; reuse depends on cache rules |
+| `HEAD` | Retrieve corresponding response metadata without content | Safe and idempotent; useful for metadata, not proof that an application operation ran |
+| `POST` | Ask the target to process supplied content | Not defined as idempotent; particular operations can provide duplicate handling; caching is possible under specified conditions |
+| `PUT` | Create or replace state at the target with the supplied representation | Defined as idempotent; does not mean overwriting every internal database field |
+| `PATCH` | Apply a patch document | Idempotence depends on the patch semantics and operation; the protocol does not guarantee it |
+| `DELETE` | Remove the association between the target resource and its current functionality | Defined as idempotent; does not prescribe physical erasure of every related record |
 
----
+The mathematical expression `f(f(x)) = f(x)` helps only if `x` represents the relevant intended state. Logs may gain another entry after a repeated deletion, while the intended resource effect remains “removed.” Treating the expression as a promise of byte-identical responses leads to incorrect client expectations.
 
-## Мифы и заблуждения
+`POST` does not necessarily create a new resource on every invocation. It can perform a search too large for a convenient query string, submit a command, or process a representation. The absence of a method-level idempotence guarantee means a generic intermediary cannot assume safe replay. The application can still define a stronger rule for a particular operation.
 
-| Миф | Реальность |
-|-----|------------|
-| **«REST = JSON over HTTP»** | REST — архитектурный стиль с 6 constraints. JSON — лишь один из форматов. REST может работать с XML, HTML, Protocol Buffers, чем угодно. Многие «REST API» — просто HTTP API на Level 2 |
-| **«HATEOAS бесполезен на практике»** | HATEOAS полезен для навигации: пагинация (Link headers), доступные действия (кнопки в UI). PayPal и GitHub успешно используют элементы HATEOAS. Полный HATEOAS действительно избыточен для большинства API |
-| **«PUT и PATCH взаимозаменяемы»** | PUT — полная замена ресурса (отправляешь ВСЁ). PATCH — частичное обновление (отправляешь только изменения). PUT идемпотентен всегда, PATCH — зависит от реализации |
-| **«REST устарел, GraphQL лучше»** | REST и GraphQL решают разные задачи. REST лучше для публичных API (кэширование, простота, стандарты). GraphQL лучше для сложных клиентских запросов. 80%+ публичных API — REST |
-| **«Каждый HTTP API — это REST API»** | REST требует соблюдения constraints. API с одним POST-endpoint, server-side sessions и вызовами вида `/getUser` — это JSON-RPC поверх HTTP, не REST |
-| **«REST всегда медленнее gRPC»** | Да, gRPC быстрее из-за бинарного формата и HTTP/2. Но для публичных API разница в 200ms vs 25ms некритична. Главное — правильное кэширование: закэшированный REST-ответ возвращается за 0ms |
-| **«POST всегда создаёт ресурс»** | POST — для небезопасных операций. Создание — частный случай. POST /users/123/deactivate (действие, не создание) — допустимо, когда нет подходящего HTTP-метода |
-| **«Нужно всегда возвращать 200»** | 70%+ API-багов связаны с неправильными status codes. 200 для ошибок — антипаттерн. Клиентские библиотеки полагаются на HTTP-статусы для обработки ошибок |
-| **«Версионирование через URL — лучший подход»** | Stripe, один из лучших API, использует header-based versioning. URL-версионирование проще, но header-based — гибче. Лучший подход — избегать breaking changes |
+## Partial updates require a patch format
 
----
+`PATCH` is not shorthand for “send whichever JSON fields you feel like sending.” The media type defines how the document modifies the target. [RFC 5789](https://www.rfc-editor.org/rfc/rfc5789.html) requires a patch to be applied atomically: the server must not expose a partially applied result as the successful application of that patch.
 
-## Подводные камни
+[JSON Merge Patch, RFC 7396](https://www.rfc-editor.org/rfc/rfc7396.html), treats object members as updates and uses `null` to remove an existing member. Arrays are replaced as a whole. That makes it convenient for some object-shaped resources but unsuitable when setting a member to literal JSON null must be distinguishable from removing it.
 
-### Камень 1: Over-fetching и Under-fetching
+```http
+PATCH /orders/42 HTTP/1.1
+Host: orders.example.test
+Content-Type: application/merge-patch+json
+If-Match: "order-42-v3"
 
-```
-OVER-FETCHING: API возвращает слишком много
-
-GET /users/123 → 50 полей, клиенту нужно 3
-
-Решения:
-1. Sparse fieldsets: GET /users/123?fields=name,email
-2. Разные endpoints: GET /users/123/profile (лёгкий)
-3. GraphQL (если over-fetching критичен)
-
-UNDER-FETCHING: Нужно несколько запросов
-
-Клиенту нужны: пользователь + заказы + адрес доставки
-
-GET /users/123           → user
-GET /users/123/orders    → orders
-GET /addresses/456       → address
-
-3 запроса вместо 1.
-
-Решения:
-1. Expand/include: GET /users/123?expand=orders,address
-2. Compound documents: один endpoint для связанных данных
-3. BFF (Backend for Frontend): отдельный API для клиента
+{"note":"Leave at reception"}
 ```
 
-### Камень 2: N+1 запросов на клиенте
+[JSON Patch, RFC 6902](https://www.rfc-editor.org/rfc/rfc6902.html), instead defines an ordered list of operations such as `add`, `remove`, `replace`, and `test`, using JSON Pointer paths. Its media type is `application/json-patch+json`. An operation that appends to an array may have a different effect when repeated; a `test` can detect an expected value but must be evaluated within the atomic patch operation.
 
-```
-Клиент запрашивает список заказов:
-
-GET /orders → [{id: 1, user_id: 10}, {id: 2, user_id: 20}, ...]
-
-Для каждого заказа запрашивает пользователя:
-GET /users/10
-GET /users/20
-...
-
-100 заказов = 101 запрос!
-
-Решение: embed/expand на сервере:
-GET /orders?expand=user → [{id: 1, user: {id: 10, name: "Иван"}}, ...]
+```json
+[
+  { "op": "test", "path": "/status", "value": "pending" },
+  { "op": "replace", "path": "/note", "value": "Leave at reception" }
+]
 ```
 
-### Камень 3: Игнорирование идемпотентности для POST
+Schema validation and field authorization still apply. A patch format that can name `/owner`, `/tenant`, or `/price` must not grant an ordinary caller authority to modify those fields. Validate both the requested operation and the resulting domain state. Do not treat a generic object merge as permission to update every property present in a request.
 
-Любой endpoint, который создаёт ресурс или изменяет состояние, должен поддерживать Idempotency-Key. Без этого — потерянные платежи, дубликаты заказов, неконсистентные данные.
+## Conditional updates connect HTTP to database concurrency
 
-### Камень 4: Offset-пагинация на больших данных
+An ETag is an opaque validator chosen by the server. It is not required to be a hash. A strong validator must distinguish changes in the selected representation that matter for strong comparison; a weak validator permits the server's defined equivalence without byte identity. Two unrelated resources having the same tag text does not make them the same resource.
 
-```
-GET /products?offset=1000000&limit=20
+`If-None-Match` is useful for retrieval validation and can produce `304` for a matching GET or HEAD. `If-Match` uses strong comparison and is useful for preventing stale writes. A weak tag is not interchangeable with a strong precondition. A timestamp with coarse resolution may fail to distinguish two rapid updates, so it is not automatically a suitable strong validator.
 
-PostgreSQL: SELECT * FROM products OFFSET 1000000 LIMIT 20
-           ↑ Сканирует 1,000,020 строк, возвращает 20.
-           На миллионе записей — секунды ожидания.
-
-Cursor-based:
-GET /products?cursor=eyJpZCI6MTAwMDAwMH0&limit=20
-
-PostgreSQL: SELECT * FROM products WHERE id > 1000000 LIMIT 20
-           ↑ Использует индекс. Микросекунды.
-```
-
-### Камень 5: Breaking changes без предупреждения
-
-```
-❌ ПЛОХО:
-Понедельник: поле "name" (string)
-Вторник: поле "name" удалено, вместо него "first_name" + "last_name"
-→ ВСЕ клиенты сломались
-
-✅ ХОРОШО (Stripe-подход):
-1. Добавить first_name и last_name (новые поля)
-2. name продолжает работать (deprecated, но функциональный)
-3. Пометить name как deprecated в документации
-4. Через 12 месяцев — удалить name в новой версии
-5. Клиенты мигрируют в своём темпе
+```mermaid
+sequenceDiagram
+    participant A as Editor A
+    participant B as Editor B
+    participant S as Order service
+    A->>S: Read order
+    S-->>A: Representation and ETag v1
+    B->>S: Read order
+    S-->>B: Representation and ETag v1
+    A->>S: Edit with If-Match v1
+    S-->>A: Accepted, representation now v2
+    B->>S: Edit with If-Match v1
+    S-->>B: 412, original edit is stale
+    B->>S: Read v2 and reconcile changes
 ```
 
----
+The comparison and update must share an atomic boundary. Reading version 1, releasing the transaction, and later writing an update leaves a race. A database can express compare-and-swap using a version predicate in the `UPDATE`, or a suitably isolated transaction can check and mutate protected state. Choose a method that preserves the invariant under concurrent writers.
 
-## CS-фундамент
+The local lab uses a short SQLite `BEGIN IMMEDIATE` transaction, reads the current row, compares a strong ETag of its fixed representation, and updates the note and revision before committing. It deliberately accepts one strong tag rather than implementing the entire HTTP `If-Match` grammar. An HTTP adapter would need complete parsing, content negotiation, and status/header mapping.
 
-| Концепция | Применение в REST |
-|-----------|-------------------|
-| **Client-Server** | Фундаментальный constraint REST. Клиент отвечает за UI, сервер — за данные. Разделение позволяет развивать независимо |
-| **Statelessness** | Каждый запрос самодостаточен. Позволяет горизонтальное масштабирование: любой сервер обработает любой запрос |
-| **Caching** | Ответы помечаются как кэшируемые. CDN, прокси, браузер — все могут кэшировать. Главный источник масштабируемости Web |
-| **Idempotency** | GET, PUT, DELETE идемпотентны. POST + Idempotency-Key для безопасных повторов. Математическое свойство: f(f(x)) = f(x) |
-| **Content Negotiation** | Один ресурс — много представлений. Accept/Content-Type заголовки. Связь с полиморфизмом из ООП |
-| **Uniform Interface** | Единый способ взаимодействия для всех ресурсов. Как стандартизированные розетки: любой прибор подключается к любой розетке |
-| **Hash Functions** | ETag = хеш содержимого ресурса. Позволяет сравнивать версии без передачи данных. SHA-256, MD5 для генерации |
-| **Optimistic Concurrency** | If-Match + ETag вместо пессимистичных блокировок. Читаешь версию → обновляешь → если версия изменилась, получаешь 412 |
+If the precondition is required but missing, the application can use `428 Precondition Required`, defined in [RFC 6585](https://www.rfc-editor.org/rfc/rfc6585.html). A supplied but stale tag produces `412`. After a conflict, the client should fetch and reconcile; automatically replacing the stale tag with the newest tag and retrying the same overwrite defeats the protection.
 
----
+The lab hashes canonical JSON for one fixed representation. In a real API, serialization changes, content coding, language variants, and representation projections can affect validator design. A database revision is a strong ETag only if its use preserves the strong-validator requirements for the selected representation.
 
-## Куда дальше
+## A lost response does not erase a completed effect
 
-Если начинаешь изучать API:
-→ [[api-design]] — обзор REST, GraphQL, gRPC: когда что выбрать, базовые паттерны, OAuth, JWT
+Imagine that the service commits an order, starts returning `201`, and the connection closes. The client cannot distinguish this from a request that never reached the service by observing the timeout alone. Sending a fresh creation request may create another order. Giving up may leave an order the user does not know exists.
 
-Если хочешь понять альтернативы REST:
-→ [[api-graphql-deep-dive]] — GraphQL решает проблемы over/under-fetching, но вносит свои сложности: N+1, кэширование, federation
-→ [[api-grpc-deep-dive]] — gRPC для межсервисной коммуникации: в 5-7 раз быстрее REST благодаря бинарному формату и HTTP/2
+An idempotency key associates retries with one intended operation. The client must retain the same key across retries of that intent and use a new key for a genuinely new intent. The server needs a documented scope, request-comparison rule, retention period, concurrency policy, and saved outcome. A key is not a password and does not replace authentication or authorization.
 
-Если хочешь узнать о современных паттернах:
-→ [[api-modern-patterns]] — tRPC (type-safe API без codegen), Webhooks, API Gateway, BFF
+As checked on October 28, 2026, the [IETF Idempotency-Key document](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/) is active draft **08**, updated October 22. It is not a published RFC. The draft specifies a Structured Field string, for example a quoted value:
 
-HTTP-протокол, на котором построен REST:
-→ [[network-http-evolution]] — HTTP/1.1 → HTTP/2 → HTTP/3/QUIC, эволюция протокола и влияние на API
+```http
+Idempotency-Key: "operation-42"
+```
 
-Кэширование (один из REST constraints):
-→ [[caching-strategies]] — Redis, CDN, HTTP-кэширование, стратегии инвалидации
+Existing APIs may use their own syntax and semantics. The teaching lab and its OpenAPI document use a restricted bare token and explicitly label it an application-specific contract; they do not claim conformance to the draft. A client should follow its target API's documentation rather than silently converting header formats based on a generic example.
 
-Безопасность API:
-→ [[security-api-protection]] — Rate limiting, input validation, API keys — защита от злоупотреблений
+### Store intent, effect, and outcome consistently
 
----
+The lab scopes a receipt by tenant, authenticated subject, operation, and key. It normalizes a validated request into canonical JSON. A retry with the same key and equivalent field ordering returns the original response. A retry with different input fails with a documented conflict. Two different keys mean two different intents, even if their bodies happen to be identical.
 
-## Источники
+The essential transaction is:
 
-### Теоретические основы
-- **Fielding R.T. (2000). Architectural Styles and the Design of Network-based Software Architectures. PhD Dissertation, UC Irvine.** — оригинальное определение REST: 6 constraints, derivation process, connector/component model
-- **Richardson L. (2008). Richardson Maturity Model.** — формализация уровней RESTfulness (Level 0-3), описана Fowler
-- **Berners-Lee T., Fielding R., Masinter L. (2005). RFC 3986: Uniform Resource Identifier.** — формальная спецификация URI
-- **Fielding R. et al. (2014). RFC 7231: HTTP/1.1 Semantics and Content.** — формальная семантика HTTP-методов (safe, idempotent, cacheable)
+```text
+BEGIN IMMEDIATE
+  look up receipt for caller + operation + key
+  if found: compare request and return saved outcome
+  otherwise: create order and insert its receipt
+COMMIT
+return the creation response
+```
 
-### Практические руководства
+Both the order and its receipt live in the same SQLite database. A failure before commit rolls both back. If the response disappears after commit, reopening the store and repeating the request finds the receipt. Two concurrent callers with the same scoped key serialize through the write transaction and observe one created order.
 
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [Fielding Dissertation, Chapter 5: REST](https://ics.uci.edu/~fielding/pubs/dissertation/rest_arch_style.htm) | Диссертация | Оригинальное определение REST и 6 constraints |
-| 2 | [Roy Fielding's Misappropriated REST Dissertation](https://twobithistory.org/2020/06/28/rest.html) | Статья | Анализ: что Филдинг имел в виду vs как REST понимают |
-| 3 | [Richardson Maturity Model — Martin Fowler](https://martinfowler.com/articles/richardsonMaturityModel.html) | Статья | Четыре уровня REST-зрелости |
-| 4 | [Zalando RESTful API Guidelines](https://opensource.zalando.com/restful-api-guidelines/) | Стандарт | Enterprise REST: naming, versioning, JSON |
-| 5 | [Microsoft REST API Design Guidance](https://microsoft.github.io/code-with-engineering-playbook/design/design-patterns/rest-api-design-guidance/) | Документация | Design-first, TypeSpec, breaking changes |
-| 6 | [Stripe API Versioning](https://stripe.com/blog/api-versioning) | Блог | Date-based versioning, migration patterns |
-| 7 | [Stripe API v2 Overview](https://docs.stripe.com/api-v2-overview) | Документация | Текущий подход Stripe к API-дизайну |
-| 8 | [IETF: Idempotency-Key Header](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/) | RFC Draft | Стандарт Idempotency-Key заголовка |
-| 9 | [MDN: Idempotency-Key Header](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Idempotency-Key) | Документация | Описание заголовка для разработчиков |
-| 10 | [MDN: HTTP Conditional Requests](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Conditional_requests) | Документация | If-None-Match, If-Match, ETags |
-| 11 | [MDN: HTTP Content Negotiation](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Content_negotiation) | Документация | Accept, Content-Type, Vary |
-| 12 | [REST API Tutorial](https://restfulapi.net/) | Руководство | Практическое объяснение REST constraints |
-| 13 | [Common REST API Design Mistakes — Milan Jovanović](https://www.milanjovanovic.tech/blog/the-5-most-common-rest-api-design-mistakes-and-how-to-avoid-them) | Статья | Типичные ошибки и антипаттерны |
-| 14 | [REST: Myths & Facts — Poornima Nayar](https://poornimanayar.co.uk/blog/rest-myths-facts/) | Статья | Мифы о REST и реальность |
-| 15 | [From SOAP to REST: History of APIs — Treblle](https://treblle.com/blog/from-soap-to-rest-tracing-the-history-of-apis) | Статья | Историческая эволюция API |
-| 16 | [Optimizing REST APIs with ETags — Zuplo](https://zuplo.com/learning-center/optimizing-rest-apis-with-conditional-requests-and-etags) | Руководство | ETags, conditional requests на практике |
-| 17 | [Implementing Idempotency Keys — Zuplo](https://zuplo.com/learning-center/implementing-idempotency-keys-in-rest-apis-a-complete-guide) | Руководство | Полный guide по Idempotency Keys |
-| 18 | [SOAP And REST At Odds — History of the Web](https://thehistoryoftheweb.com/soap-rest-odds/) | Статья | История противостояния SOAP и REST |
-| 19 | [API Versioning Best Practices — Redocly](https://redocly.com/blog/api-versioning-best-practices) | Статья | Сравнение стратегий версионирования |
-| 20 | [AWS: SOAP vs REST](https://aws.amazon.com/compare/the-difference-between-soap-rest/) | Документация | Сравнение SOAP и REST |
+This is stronger than a short-lived Redis lock followed by an external side effect and a later receipt write. In that design, a worker can perform the effect and crash before saving the receipt. Its lock can expire, allowing another worker to repeat the effect. An atomic lock acquisition does not make the whole workflow atomic.
 
----
+The lab does not solve an external payment transaction. If the effect happens at another service, coordinate through its supported operation identifiers, a durable outbox/workflow, and reconciliation. If the remote outcome is unknown, retain that uncertainty rather than declaring failure and issuing a new operation. [Distributed Transactions 2Pc Saga](distributed-transactions-2pc-saga.md) and [Ai Service Boundaries](../../400-ai-ml/05-production/ai-service-boundaries.md) explain these cross-system boundaries.
 
-**Последняя верификация**: 2026-02-10
-**Уровень достоверности**: high
+### A status code is not enough to choose a replay policy
 
----
+The old rule “never save a 500 response” was unsafe. A server error can occur after an effect, before an effect, or while its outcome is uncertain. Retrying blindly based on the status alone can duplicate an operation. Decide which outcomes are authoritative and how unresolved operations are reconciled.
 
-*Проверено: 2026-02-10*
+[Stripe's current idempotency documentation](https://docs.stripe.com/api/idempotent_requests) makes the distinction concrete. For API v1, it describes saving the status and body after execution begins, including `500` responses, while pre-execution validation/concurrency failures are handled differently. It separately describes API v2 retry behavior that can complete failed or partially failed work. Those are provider-specific contracts, not one universal cache rule.
 
----
+Retention also bounds the guarantee. If a receipt is pruned and the same key later arrives, the service may treat it as a new request according to its policy. The lab retains receipts indefinitely to keep the atomicity lesson simple. A production design must define retention, storage cost, expiry behavior, and what a client should do after the retry window has passed.
 
-## Проверь себя
+A replayed creation response is historical evidence of that operation, not necessarily the current resource representation. If the order's note later changes, replaying the creation request can still return its original body and ETag. Fetch the resource to obtain its current state. The lab tests this distinction explicitly.
 
-> [!question]- Компания разрабатывает публичный API для платёжного сервиса. Архитектор предлагает хранить сессии пользователей на сервере (server-side sessions) для "удобства". Почему это нарушает REST и к каким конкретным проблемам приведёт при масштабировании с 1 до 50 серверов?
-> Хранение сессий на сервере нарушает constraint Statelessness. При масштабировании возникают три проблемы: (1) sticky sessions — балансировщик должен направлять клиента на конкретный сервер, где хранится его сессия; (2) при падении сервера все сессии теряются; (3) добавление нового сервера не даёт линейного прироста, потому что нужно перебалансировать сессии. Правильный подход — JWT или OAuth-токены, которые путешествуют с каждым запросом. Любой из 50 серверов обработает любой запрос без знания о предыдущих.
+## Run the order contract and its failure cases
 
-> [!question]- API интернет-магазина возвращает заказ: `GET /orders/42 → {"id": 42, "status": "pending", "total": 1500}`. Клиентское приложение зашивает URL `DELETE /orders/42` для отмены и `POST /orders/42/payment` для оплаты. Оцените этот подход с точки зрения Richardson Maturity Model. Какой уровень? Что потеряно по сравнению с Level 3?
-> Это Level 2 — используются правильные HTTP-методы и отдельные URI для ресурсов, но URL действий зашиты в клиенте. Потеряно: (1) сервер не может динамически управлять доступными действиями — если заказ уже оплачен, клиент всё равно попытается вызвать `payment`; (2) при изменении URL на сервере все клиенты сломаются; (3) бизнес-логика «что можно делать с заказом» дублируется между клиентом и сервером. На Level 3 (HATEOAS) сервер возвращал бы `_links` с доступными действиями, и ссылка `payment` исчезала бы после оплаты.
+From the vault root, use Python 3.10 or newer:
 
-> [!question]- Разработчик утверждает, что PATCH и PUT — это одно и то же, просто PATCH «удобнее». Приведите сценарий, где замена PUT на PATCH приведёт к багу, связанному с идемпотентностью.
-> PUT идемпотентен всегда: полная замена ресурса. Повторный PUT с теми же данными = тот же результат. PATCH может быть не идемпотентным. Сценарий: PATCH с операцией инкремента `{"operation": "increment", "field": "login_count", "value": 1}`. Первый вызов: login_count = 6. Сетевой таймаут, клиент повторяет. Второй вызов: login_count = 7. Третий retry: login_count = 8. С PUT такого не произойдёт — `{"login_count": 6}` при повторе запишет 6 снова. Вывод: PATCH требует дополнительных мер (Idempotency-Key), если операция не является простой заменой поля.
+```sh
+python3 300-systems/architecture/examples/api_contract_lab.py
+python3 -m unittest discover -s 300-systems/architecture/examples -p 'test_*.py'
+```
 
-> [!question]- Микросервис обрабатывает платежи. После успешного списания $100 ответ не дошёл до клиента (504 Gateway Timeout). Клиент повторяет POST-запрос. Как Idempotency-Key предотвращает двойное списание? Почему нельзя кэшировать ответы с кодом 500?
-> При первом запросе сервер сохраняет Idempotency-Key в Redis вместе с результатом (success, $100 списано). При повторном запросе с тем же ключом сервер находит сохранённый результат и возвращает его без повторного списания. Ответы 500 нельзя кэшировать, потому что ошибка может быть временной: сервер мог не завершить операцию (транзакция откатилась, база была недоступна). Если закэшировать 500, повторный запрос вернёт ошибку, хотя операция могла бы успешно выполниться. Кэшируются только 2xx (успех) и 409 (конфликт — запрос ещё обрабатывается).
+The [implementation](examples/api_contract_lab.py) uses only the standard library and creates its demonstration database in a temporary directory. The [tests](examples/test_api_contract_lab.py) use independent temporary databases and controlled clocks. No account credentials or external effects are involved.
 
----
+Expected demonstration output is:
 
-## Ключевые карточки
+```text
+Replay returned the original order: 1
+Stale update: 412 stale_representation
+Current note: Gift
+```
 
-REST — это протокол или архитектурный стиль? В чём разница?
-?
-REST — архитектурный стиль, не протокол. Протокол (HTTP, SOAP) определяет конкретный формат сообщений и правила обмена. Архитектурный стиль — набор ограничений (constraints), которые можно реализовать поверх разных протоколов. REST описывает *принципы*, а не байты на проводе.
+The eighteen tests cover concurrent duplicates, changed payloads, new intent keys, caller scope, invalid inputs, pre-commit failure, reopening storage, stale edits, weak/missing preconditions, tenant isolation, historical receipts, and cursor behavior. These tests check domain invariants. They do not constitute a load test, a distributed-database failover test, or a complete HTTP implementation.
 
-Перечисли 6 REST constraints Филдинга.
-?
-1) Client-Server — разделение ответственности. 2) Statelessness — каждый запрос самодостаточен. 3) Cacheability — ответы помечаются как кэшируемые. 4) Uniform Interface — единый интерфейс для всех ресурсов. 5) Layered System — клиент не знает о промежуточных слоях. 6) Code-on-Demand (опциональный) — сервер может отправить исполняемый код.
+`Scope` represents an already authenticated caller. The fixture enforces tenant filtering, but it does not implement login, token verification, role policy, or field-level authorization. Supplying `Scope` from an untrusted request body would destroy the intended boundary. The example keeps that assumption visible so that readers do not mistake a test fixture for a deployable authorization system.
 
-Что такое HATEOAS и какую проблему он решает?
-?
-HATEOAS (Hypermedia As The Engine Of Application State) — принцип, при котором сервер в каждом ответе возвращает ссылки на доступные действия. Решает проблему жёсткой связности: клиенту не нужно зашивать URL, он следует ссылкам из ответа. Если заказ оплачен — ссылка «оплатить» исчезает, появляется «вернуть».
+## Pagination needs ordering, scope, and a consistency promise
 
-Какие HTTP-методы идемпотентны, а какие нет? Почему это важно?
-?
-Идемпотентны: GET, HEAD, PUT, DELETE — повторный вызов даёт тот же результат. Не идемпотентны: POST (создаёт новый ресурс при каждом вызове), PATCH (зависит от реализации). Это критично для retry-логики в ненадёжных сетях: идемпотентные запросы можно безопасно повторять при таймауте.
+The lab orders results by `created_at DESC, id DESC`. The second field breaks ties between orders created at the same timestamp. Without a deterministic total order, a cursor that remembers only a timestamp can skip or repeat records at the boundary.
 
-Назови 4 уровня Richardson Maturity Model.
-?
-Level 0 (Swamp of POX) — один URL, один метод (POST), как SOAP. Level 1 (Resources) — разные URI, но один HTTP-метод. Level 2 (HTTP Verbs) — правильные методы (GET/POST/PUT/DELETE) и статус-коды. Level 3 (HATEOAS) — гиперссылки в ответах управляют навигацией. 95% production API работают на Level 2.
+Its keyset condition is:
 
-Чем Strong ETag отличается от Weak ETag?
-?
-Strong ETag (`"abc123"`) гарантирует побайтовую идентичность — два ответа с одинаковым Strong ETag полностью идентичны. Weak ETag (`W/"abc123"`) гарантирует лишь семантическую эквивалентность — содержимое может отличаться пробелами или порядком полей, но смысл тот же.
+```sql
+SELECT * FROM orders
+WHERE tenant = ? AND status = ? AND id <= ?
+  AND (created_at, id) < (?, ?)
+ORDER BY created_at DESC, id DESC
+LIMIT ?;
+```
 
-Как работает Idempotency-Key для POST-запросов?
-?
-Клиент генерирует уникальный UUID и отправляет в заголовке `Idempotency-Key`. Сервер проверяет ключ в хранилище (Redis): если ключ новый — обрабатывает запрос и сохраняет результат; если ключ уже есть — возвращает сохранённый ответ без повторной обработки. TTL обычно 24 часа. Кэшируются только 2xx и 409, но не 500.
+All values are bound parameters. The `id <= ?` condition is an insertion watermark captured at the beginning of the traversal. The final two comparison values come from the previous page's last item. Fetching `limit + 1` rows determines whether there is another page without calculating an expensive exact total.
 
-Почему constraint Statelessness критичен для горизонтального масштабирования?
-?
-Без состояния на сервере любой сервер может обработать любой запрос — не нужны sticky sessions или синхронизация сессий между серверами. Добавление нового сервера = просто запуск ещё одного инстанса. Балансировка — round-robin. При падении сервера клиент просто идёт на другой.
+The supporting index begins with tenant and the sort fields. A highly selective status filter might justify a different composite index; that is a query-planning decision to measure. Keyset pagination avoids offset skipping but does not make every query constant-time or guarantee a specific microsecond latency.
 
----
+The cursor contains the sort boundary, tenant, status filter, watermark, format version, and expiry. It is encoded and authenticated with HMAC. The signature protects integrity; the contents are still readable, so the token must not contain secrets merely because it looks opaque. The code compares the signature before accepting the decoded values and checks scope and expiry before querying.
 
-## Куда дальше
+Changing the tenant or filter while reusing the cursor is rejected. Changing the page size within the supported bounds is allowed. The server still applies the current tenant filter on every query; possession of a signed cursor does not grant access to another tenant. A production authorization policy must be re-evaluated as appropriate even if the cursor was issued while the caller had greater access.
 
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[api-graphql-deep-dive]] | Альтернатива REST для сложных запросов, решает over/under-fetching |
-| Углубление | [[api-grpc-deep-dive]] | Бинарный протокол для межсервисной коммуникации, в 5-7 раз быстрее REST |
-| Современные паттерны | [[api-modern-patterns]] | tRPC, Webhooks, API Gateway, BFF — что выходит за рамки REST |
-| Протокол под капотом | [[network-http-evolution]] | HTTP/1.1 → HTTP/2 → HTTP/3: как эволюция протокола влияет на API |
-| Смежная тема | [[caching-strategies]] | Redis, CDN, HTTP-кэширование — один из 6 REST constraints подробно |
-| Безопасность | [[security-api-protection]] | Rate limiting, API keys, input validation — защита REST API |
-| Обзор | [[architecture-overview]] | Карта всех архитектурных тем: от API до распределённых систем |
+The insertion watermark excludes rows with later generated IDs, including a later insert carrying an older timestamp. It does **not** freeze updates or deletions. A note edited between pages appears with its new value, and a row whose status changes may leave the selected set. The fixture tests this counterexample instead of calling its pagination a snapshot.
+
+If an export requires a consistent point-in-time view, use a snapshot or another explicitly defined export mechanism with a bounded lifetime and recovery policy. Holding a database snapshot across a long client interaction can consume resources and delay cleanup. For some workloads, an asynchronous export resource is clearer than pretending ordinary interactive pagination supplies snapshot isolation.
+
+## Representations, negotiation, and caching
+
+`Accept` describes response formats a client can use; `Content-Type` describes the representation actually sent. An unsupported request media type can lead to `415`. A server unable or unwilling to provide an acceptable response representation can use `406` under its negotiation policy. These are different failures.
+
+If a response varies based on `Accept`, relevant cache entries need to distinguish that selection, commonly through `Vary: Accept`. Other dimensions such as language or encoding also require correct handling. Avoid a shared cache key that merges representations intended for different callers or tenants.
+
+For personalized responses, choose cache policy explicitly. `private` restricts shared caching but still allows a private cache under the rules. `no-cache` requires validation before reuse; it does not prohibit storage. `no-store` directs caches not to store the message, but it is not a general-purpose erasure or data-loss-prevention mechanism. [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) is the authoritative reference.
+
+Sparse fields and expansion are resource-API options for reducing over-fetching and under-fetching. A request could select a compact order projection or include a customer summary. These options need limits, authorization, and cache-key treatment. Expanding a collection can reproduce the same N+1 or unbounded-work problem often associated with GraphQL.
+
+Exact filters and full-text search also have different meanings. A filter such as `status=draft` constrains membership; a search query can rank matches according to tokenization and relevance. Both can be implemented by a database or a dedicated search system. It is inaccurate to claim that filtering always uses an index while search necessarily requires Elasticsearch or another external engine.
+
+## Describe the contract without confusing documentation with enforcement
+
+The [OpenAPI document](examples/orders.openapi.json) describes the lab's creation and listing behavior as a proposed HTTP surface. It includes required inputs, bounds, nullable continuation, response types, and the application-specific idempotency header. There is no deployed HTTP server behind its `.example.test` URL.
+
+Its companion [schema checker](examples/check_orders_schema.py) uses the official OpenAPI 3.2 document schema and separately validates the component schemas and concrete outputs with JSON Schema. This separation matters because the official document schema explicitly excludes Schema Object validation. Merely reporting that the outer OpenAPI structure is valid would leave an important gap.
+
+Run in an isolated Python environment with `jsonschema==4.26.0`:
+
+```sh
+python3 -m venv /tmp/encyclopedia-api-schema
+/tmp/encyclopedia-api-schema/bin/pip install jsonschema==4.26.0
+/tmp/encyclopedia-api-schema/bin/python 300-systems/architecture/examples/check_orders_schema.py
+```
+
+The checker accepts actual order and page outputs, rejects a Boolean quantity and an extra input property, and distinguishes a missing `next_cursor` from a present `null` cursor. Its stored [official schema](../../900-system/_audits/openapi-3.2-schema-2025-09-17.json) retains the source identifier. This verifies description structure and selected value contracts, not runtime authentication, HTTP content negotiation, or full format validation.
+
+A deployment needs tests through its actual adapter: malformed JSON, authentication challenges, content types, response headers, body-size limits, timeouts, and client-disconnect behavior. Keep those responsibilities explicit rather than calling a validated schema a production-ready service.
+
+## Evolution is about behavior as well as field names
+
+A compatible change preserves the documented expectations of existing consumers. Removing a field or changing a type is an obvious risk. More subtle changes include ordering, pagination consistency, error categories, defaults, token lifetime, and the interpretation of an omitted value. A new enum member can break a client that exhaustively handles the old set.
+
+An API version can be selected through a path, header, media type, or query parameter. None is inherently “pure REST” or automatically best. The choice affects discovery, tooling, cache variation, and migration. A versioned path does not excuse breaking behavior within that version; a clean unversioned path does not make incompatible changes disappear.
+
+For a migration, publish a before-and-after example, keep old behavior available according to the agreed policy, observe consumer usage, and provide a way to test the new contract. A deprecation warning is not proof that clients have migrated. Redirecting a write endpoint can also change credential or method behavior in some clients, so test the actual migration path.
+
+Provider examples are useful when their scope is retained. Stripe's version and idempotency behavior should be read from its current documentation for the relevant API family. A historical header value or an old statement that every endpoint uses one pagination style is not a durable universal rule. Avoid copying a vendor's complete design when your consumers, failure model, and operations differ.
+
+## Exercises that expose the boundaries
+
+First, run two concurrent creations with the same caller, key, and payload. Explain why the lab produces one order. Then change only the key: two orders are correct because the contract now represents two intents. The server cannot infer that a user accidentally pressed a button twice unless the client preserves the intended operation identity.
+
+Next, read an order twice and submit two different edits with the same original ETag. The first succeeds and the second fails. Explain why silently reading a fresh ETag and repeating the stale overwrite would reintroduce lost updates. Connect that behavior to a conditional SQL update or the lab's transaction.
+
+For pagination, create several orders at one timestamp and walk with a page size of two. Then insert a backdated order after page one and observe that the watermark excludes it. Finally, edit an existing row before the next page and observe its new value. These three cases distinguish deterministic ordering, insertion stability, and snapshot consistency.
+
+For hypermedia, imagine that a cancellation link was issued while an order was pending but the order shipped before the client used it. The server must reject or reinterpret the request under its current rules. The link communicates an available transition at observation time; it does not reserve that transition or override authorization.
+
+Continue with [Database Design Optimization](../databases/database-design-optimization.md) for query planning and [Database Internals Complete](../databases/database-internals-complete.md) for the structures behind indexes. [Architecture Resilience Patterns](architecture-resilience-patterns.md) develops bounded retries and overload behavior, [Distributed Transactions 2Pc Saga](distributed-transactions-2pc-saga.md) addresses effects outside one database, and [Api Modern Patterns](api-modern-patterns.md) connects these contracts to webhooks and gateways. The next API chapters examine GraphQL execution and gRPC lifecycle in detail without assigning universal performance winners.

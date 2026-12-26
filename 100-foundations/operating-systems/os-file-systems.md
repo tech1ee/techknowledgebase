@@ -1,7 +1,7 @@
 ---
-title: "Файловые системы: как данные хранятся на диске"
+title: "Filesystems: names, objects and durable updates"
 created: 2025-12-02
-modified: 2025-12-02
+modified: 2026-10-30
 type: deep-dive
 status: published
 area: operating-systems
@@ -18,1250 +18,180 @@ related:
   - "[[os-io-devices]]"
   - "[[database-design-optimization]]"
 prerequisites:
-  - "[[os-io-devices]]"
+  - "[[os-processes-threads]]"
   - "[[os-memory-management]]"
-reading_time: 45
+reading_time: 30
 difficulty: 7
 ---
 
-# Файловые системы: как данные хранятся на диске
+# Filesystems: names, objects and durable updates
 
-Файловая система — абстракция, превращающая блоки на диске в иерархию файлов и директорий. Она отвечает за организацию данных (где физически лежит файл), метаданные (имя, права, время модификации), и надёжность (что делать при сбое питания). Понимание файловых систем объясняет почему `fsync()` важен для баз данных, почему удаление большого файла может быть мгновенным, и как работает journaling.
+An editor saves a new configuration while a server still has the old file open. After the save, a new reader sees the new configuration, but the server continues reading the old contents. Both observations can be correct: a pathname names an object at lookup time, while an open descriptor retains access to the object it opened.
 
----
+A filesystem organizes names, file objects, metadata and storage, and defines how operations interact with caching and failures. It may use a local block device, a network service or another backing mechanism. Begin with [[os-processes-threads]] for descriptors and [[os-memory-management]] for cached and mapped data. This chapter follows one configuration update from pathname lookup through persistence and recovery; [[os-io-devices]] continues into the device path.
 
-## Теоретические основы
+## Names lead to objects; descriptors retain open state
 
-> **Файловая система** — абстракция, организующая данные на блочных устройствах хранения в иерархию именованных объектов (файлов и директорий) с метаданными и гарантиями целостности.
+A directory associates names with file objects. In a traditional Unix design, the association contains an inode number, while the inode holds the file's type, ownership, permissions, timestamps, size and storage mapping. Multiple directory entries can name the same inode. The useful identity is scoped to a filesystem: an inode number alone is not globally unique, and it can be reused after the object's lifetime ends.
 
-### Формальная модель
+Opening a pathname resolves directory components and creates or obtains an open-file description. A process descriptor refers to that open state. The state includes matters such as the current offset and status flags; it is distinct from the inode and from the descriptor number in a particular process. Duplicated descriptors can share an offset, as the [[os-overview]] lab demonstrates. A separate open usually gives separate open state for the same underlying object. See [POSIX open](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html).
 
-Файловая система определяет:
-1. **Namespace** — иерархия имён (path → inode mapping)
-2. **Storage allocation** — отображение файлов на блоки диска
-3. **Metadata** — inode (permissions, timestamps, size, block pointers)
-4. **Consistency** — гарантии при сбоях (journaling, CoW)
-
-### Ключевые структуры данных
-
-| Структура | Назначение | Файловая система |
-|-----------|-----------|-----------------|
-| **inode** | Метаданные файла + указатели на блоки | ext4, UFS |
-| **B-tree** | Индексация директорий и extent-ов | Btrfs, NTFS, APFS |
-| **Journal** | Лог операций для crash recovery | ext4 (JBD2), NTFS |
-| **Copy-on-Write** | Атомарность через копирование при записи | Btrfs, ZFS, APFS |
-
-### Историческая хронология
-
-| Год | Файловая система | Инновация |
-|-----|-----------------|-----------|
-| 1974 | **Unix FS** (Thompson) | Inode, иерархия директорий |
-| 1984 | **FFS** (McKusick, BSD) | Cylinder groups, оптимизация locality |
-| 1993 | **NTFS** | B-tree, journaling, ACL, streams |
-| 2001 | **ext3** | Journaling для Linux |
-| 2006 | **ZFS** (Sun) | Copy-on-Write, checksums, snapshots |
-| 2008 | **ext4** | Extents, delayed allocation, 1 EB max size |
-| 2017 | **APFS** (Apple) | CoW, encryption, snapshots, space sharing |
-
-> **См. также**: [[os-io-devices]] — I/O подсистема, [[os-memory-management]] — swap и виртуальная память, [[databases-overview]] — БД поверх файловой системы
-
----
-
-## TL;DR
-
-> **Что:** Файловая система = "библиотечный каталог" для диска. Превращает хаос блоков в файлы и папки.
->
-> **Inode:** Каждый файл имеет inode — "паспорт" с метаданными (размер, права, указатели на блоки). Имя файла НЕ в inode, а в директории.
->
-> **Journaling:** Перед изменением записываем намерение в journal. Если crash — можно восстановиться за секунды (vs часы fsck).
->
-> **Page Cache:** Диск медленный → ОС кэширует данные в RAM. write() → cache → return, fsync() → диск.
->
-> **fsync() важен:** Без него данные могут потеряться при crash. Базы данных обязательно используют fsync.
->
-> **VFS:** Единый API для всех ФС (ext4, XFS, NFS) — приложения не зависят от конкретной ФС.
-
----
-
-## Часть 1: Интуиция без кода
-
-### 📚 Аналогия 1: Библиотека (файловая система)
-
-**Файловая система — это библиотечный каталог**, превращающий хаос полок с книгами в организованную систему.
-
-```
-Физический диск (полки с книгами):
-┌───┬───┬───┬───┬───┬───┬───┬───┬───┬───┐
-│ A │ B │ C │ D │ E │ F │ G │ H │ I │ J │ ← Блоки данных (4KB каждый)
-└───┴───┴───┴───┴───┴───┴───┴───┴───┴───┘
-
-Файловая система (библиотечный каталог):
-┌─────────────────────────────────────────────────────────────┐
-│  Superblock: "В нашей библиотеке 1000 книг, 500 полок"      │
-├─────────────────────────────────────────────────────────────┤
-│  Inode #1: размер=3 блока, блоки=[A, C, F]                  │ → файл 1
-│  Inode #2: размер=2 блока, блоки=[B, E]                     │ → файл 2
-│  Inode #3: размер=4 блока, блоки=[D, G, H, I]               │ → файл 3
-├─────────────────────────────────────────────────────────────┤
-│  Директория /home:                                          │
-│    "report.txt"  → inode #1                                 │
-│    "photo.jpg"   → inode #2                                 │
-│    "video.mp4"   → inode #3                                 │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A["Directory entry: config"] --> B["File object A"]
+    C["Directory entry: backup-link"] --> B
+    D["Process descriptor"] --> E["Open-file description: offset and flags"]
+    E --> B
+    F["Symbolic link: text config"] -->|resolve pathname| A
+    B --> G["Metadata and storage mapping"]
 ```
 
-**Ключевой инсайт:** Имя файла НЕ в inode! Директория — это просто таблица "имя → inode".
+The namespace is not necessarily a disk read at every slash. Linux caches directory entries, inodes and file data, and mounts join different filesystems into one visible tree. Its [VFS documentation](https://docs.kernel.org/filesystems/vfs.html) describes the common object and operation interfaces. A common API does not erase differences in case sensitivity, locking, persistence, network failures or supported operations.
 
-### 🪪 Аналогия 2: Паспорт файла (Inode)
+Path lookup also performs permission checks. Traversing a directory requires the applicable search permission; deleting a name involves the parent directory's permissions and constraints, rather than simply the file's write bit. ACLs, mount options and security policy can add further rules. A filesystem interface is therefore both a naming mechanism and an authority boundary.
 
-**Inode — это паспорт файла**, содержащий всё о файле, кроме имени:
+## Hard links, symbolic links and replacement
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    ПАСПОРТ (INODE #42)                       │
-├─────────────────────────────────────────────────────────────┤
-│  Тип: обычный файл                                          │
-│  Размер: 12,345 байт                                        │
-│  Владелец: user (uid=1000)                                  │
-│  Группа: staff (gid=50)                                     │
-│  Права: rwxr-xr-x (755)                                     │
-│                                                             │
-│  Создан: 2024-01-15 10:30:00                                │
-│  Изменён: 2024-06-20 14:15:30                               │
-│  Последний доступ: 2024-06-21 09:00:00                      │
-│                                                             │
-│  Блоки данных: [100, 101, 102, 505, 506]                    │
-│                                                             │
-│  Количество hardlinks: 2                                    │
-│  (два имени указывают на этот inode)                        │
-└─────────────────────────────────────────────────────────────┘
+A hard link adds another name for the same file object. A write through either name changes the same contents. Ordinary hard links cannot join files across filesystems, and directory hard links are constrained to preserve filesystem structure. A symbolic link is a separate object containing pathname text. A relative target is interpreted relative to the link's containing directory; it can resolve across mounts or remain present after its target disappears. Compare [hard-link creation](https://pubs.opengroup.org/onlinepubs/9799919799/functions/link.html) with [symbolic-link behavior](https://man7.org/linux/man-pages/man7/symlink.7.html).
 
-НЕТ ИМЕНИ В INODE! Имя хранится в директории.
-```
+Unlink removes a directory entry. If the last name disappears while a process still has the object open, that process can continue accessing the object until the remaining references are released. Storage reclamation is a later concern; snapshots, clones, mappings, delayed cleanup and allocator behavior complicate any inference from a name disappearing to physical space becoming available. The [unlink contract](https://pubs.opengroup.org/onlinepubs/9799919799/functions/unlink.html) explains the open-reference case.
 
-**Почему это важно:**
-1. `mv file1 file2` — мгновенно (меняется только запись в директории)
-2. Можно иметь несколько имён для одного файла (hardlinks)
-3. `ls -l` показывает данные из inode, а имя — из директории
+Rename changes namespace bindings. Replacing an existing destination lets concurrent lookups see a valid old or new binding at that name, rather than an application-created gap between unlink and creation. An already-open descriptor still refers to the previous object; another hard link to that previous object remains independent of the renamed destination. POSIX specifies [replacement visibility and open references](https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html).
 
-### 📝 Аналогия 3: Черновик заказа (Journal)
+That atomic namespace change is not a multi-file transaction, a durability barrier or a promise of zero execution time. A rename across filesystem boundaries can fail with `EXDEV`; a command such as `mv` may instead perform a copy-and-remove fallback with different failure behavior. A remote operation can also have an uncertain outcome after a lost response. The [Linux rename documentation](https://man7.org/linux/man-pages/man2/rename.2.html) makes those distinctions explicit.
 
-**Journaling — это черновик**, куда записывают намерение перед действием:
+The [owned native lab](examples/filesystem_native_lab.py) makes the differences observable. It creates two hard links and a relative symlink, opens the old object, then replaces one name. New lookups and the symlink see the new bytes, while the held descriptor and remaining hard link see the old bytes. After the final old name is removed, its descriptor still reads successfully with link count zero. The experiment closes only its own descriptors; killing an unrelated process is unnecessary.
 
-```
-Без journaling (crash = катастрофа):
+## Storage mapping: pointers, extents and holes
 
-Операция: создать файл
-1. Обновить bitmap ✓
-2. Записать inode  ← CRASH здесь!
-3. Обновить директорию
+A file's logical byte offsets must map to some backing representation. A classic teaching inode uses direct pointers and several levels of indirect pointer blocks. With 4,096-byte blocks and four-byte pointers, each pointer block contains 1,024 entries. Twelve direct pointers address 49,152 bytes; one indirect level adds 4 MiB, two add 4 GiB, and three add 4 TiB. These are contributions to a declared layout, excluding pointer-block overhead and implementation limits.
 
-Результат: bitmap говорит "блок занят", но файла нет!
-fsck должен проверить ВСЕ блоки = часы на большом диске
+```python
+from filesystem_models import pointer_capacity, extent_lookup
 
-─────────────────────────────────────────────────────────────
-
-С journaling (crash = восстановление за секунды):
-
-1. Записать в journal: "Собираюсь: bitmap+inode+dir"
-2. Обновить bitmap ✓
-3. Записать inode ← CRASH здесь!
-4. Обновить директорию
-5. Удалить запись из journal
-
-При восстановлении:
-- Читаем journal: "Операция не завершена"
-- Откатываем или повторяем
-- Готово за секунды!
+assert pointer_capacity(4096, 4, levels=0) == 49_152
+single = pointer_capacity(4096, 4, levels=1)
+assert single - 49_152 == 4 * 1024**2
+extents = [(0, 100, 3), (8, 900, 2)]
+assert extent_lookup(extents, 2) == 102
+assert extent_lookup(extents, 5) is None  # Hole: no extent backs this logical block.
+assert extent_lookup(extents, 9) == 901
 ```
 
-**Режимы journaling:**
-| Режим | Что журналируется | Скорость | Надёжность |
-|-------|------------------|----------|------------|
-| **metadata** (default ext4) | Только метаданные | Быстро | Файлы OK, данные могут быть мусором |
-| **data=ordered** | Данные записываются ДО метаданных | Средне | Файлы целые, без мусора |
-| **data=journal** | Всё: данные + метаданные | Медленно | Максимальная |
+An extent stores a range mapping instead of one pointer per data block. A contiguous run of logical blocks can therefore need fewer mapping entries; fragmentation splits the run. Modern ext4 supports extent trees, so the classic fifteen-pointer diagram must not be presented as every ext4 file's current layout. The [ext4 inode mapping documentation](https://docs.kernel.org/filesystems/ext4/ifork.html) distinguishes these formats.
 
-### 📋 Аналогия 4: Книга на столе vs в хранилище (Page Cache)
+A hole is an unallocated logical range that reads as zeros; it need not consume physical blocks for every zero byte. Compression, shared extents and metadata add more distinctions between logical size and allocated space. The native lab writes one byte at offset 1 MiB and checks a 1,048,577-byte logical length and zero-filled unwritten range. Its observed allocation is eight 512-byte accounting units. That is one local observation, not a promise that every filesystem allocates the same amount. Linux [stat](https://man7.org/linux/man-pages/man2/stat.2.html) documents size and block accounting separately.
 
-**Page Cache — это стол читателя**: книги из хранилища (диска) лежат на столе (RAM) для быстрого доступа.
+Reflinks and clones can give two distinct files shared backing extents until a write separates their contents. That differs from a hard link, whose names identify the same file. Copy-on-write avoids modifying a shared old extent in place, but it still needs free space and consistent metadata updates. A tiny edit can allocate more than the changed byte count.
 
-```
-RAM в 100,000 раз быстрее диска!
+## A successful write does not settle persistence
 
-Без page cache:
-read() → диск → 10ms → данные
-write() → диск → 10ms → OK
+For ordinary buffered I/O, data can pass through a language buffer, the kernel's page cache, device queues and volatile controller or drive caches. Each layer has a different completion boundary. Flushing a Python or C stream transfers its buffered output toward the OS; it does not alone establish durable storage. A successful `write` can be shorter than requested, and an error may appear during a later synchronization call.
 
-С page cache:
-read() → RAM (cache hit) → 100ns → данные
-write() → RAM → 100ns → OK (диск потом)
-
-┌─────────────────────────────────────────────────────────────┐
-│                         RAM                                  │
-│  ┌─────────────────────────────────────────────────────┐    │
-│  │              PAGE CACHE (~50% свободной RAM)         │    │
-│  │                                                      │    │
-│  │  file.txt:  [page 0] [page 1] [page 2]              │    │
-│  │  data.db:   [page 0] [page 1] ... [page 1000]       │    │
-│  │  log.txt:   [page 0] ← dirty, ещё не на диске       │    │
-│  │                                                      │    │
-│  └─────────────────────────────────────────────────────┘    │
-│                          ↑↓ sync                             │
-├─────────────────────────────────────────────────────────────┤
-│                         ДИСК                                 │
-│                  (медленное хранилище)                       │
-└─────────────────────────────────────────────────────────────┘
-
-write() возвращается СРАЗУ (данные в cache)
-fsync() гарантирует запись на диск
+```mermaid
+flowchart LR
+    A["Application or stream buffer"] -->|flush / write| B["Kernel file state and dirty cache"]
+    B -->|writeback and required ordering| C["Storage stack and device caches"]
+    C -->|honored persistence contract| D["Nonvolatile state"]
+    E["Directory binding"] -->|separate metadata synchronization| C
 ```
 
-**Опасность:** Без fsync() данные могут потеряться при crash!
+Avoid the opposite overstatement that every write always returns after merely copying into RAM. Synchronous flags, direct I/O, memory-backed files, remote protocols and errors change the path. State which API and object are involved. [POSIX write](https://pubs.opengroup.org/onlinepubs/9799919799/functions/write.html) defines returned byte counts and interruption behavior; it is not a universal latency table.
 
-### 🔗 Аналогия 5: Два имени одной книги (Hardlink vs Symlink)
+On Linux, `fsync` synchronizes modified file data and associated metadata, while `fdatasync` can omit metadata unnecessary for retrieving the data. A size change is relevant to retrieval, so “data only” is an inadequate description of `fdatasync`. Synchronizing a file does not necessarily synchronize the directory entry naming it; Linux documents a separate directory synchronization requirement. Errors must remain part of the application's result. See [fsync and fdatasync](https://man7.org/linux/man-pages/man2/fsync.2.html).
 
-```
-HARDLINK: два названия в каталоге → один inode
+The storage stack must honor the requested ordering and persistence operations. A successful API return is meaningful within that contract, but it does not prove that a defective device preserves data under power loss. Conversely, calling every flush useless because hardware can fail discards the contract an application needs. PostgreSQL's [WAL reliability discussion](https://www.postgresql.org/docs/current/wal-reliability.html) explains the cache layers and hardware obligations.
 
-Директория /home/alice:
-  "my_report.txt" → inode #42
+macOS has a further distinction documented in Apple's archived [fsync manual](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fsync.2.html): `F_FULLFSYNC` asks the drive to flush buffered data to permanent storage. That historical manual informs the distinction; it does not certify every current device or mount. The lab observes ordinary file and directory `fsync` completion, without power-loss testing or an `F_FULLFSYNC` claim.
 
-Директория /home/bob:
-  "shared_doc.txt" → inode #42  ← ТОТ ЖЕ inode!
+## Publish a complete replacement, then establish its persistence
 
-- Удаление одного имени не удаляет файл
-- Файл удаляется когда link count = 0
-- Нельзя hardlink на другой раздел
-- Нельзя hardlink на директорию
+For one cooperating writer in a trusted directory, a common local replacement protocol is to create an exclusive temporary file in the destination directory, write the complete new content, synchronize the new file, close it, rename it over the destination, then synchronize the containing directory where supported. Keeping both names in the same directory avoids the cross-filesystem rename problem and leaves one parent directory to consider.
 
-─────────────────────────────────────────────────────────────
+The [complete replacement routine](examples/filesystem_native_lab.py) implements that sequence using directory-relative descriptors rather than changing the process working directory. Its write loop handles partial progress and interruption. It cleans up a temporary file only if this attempt created it; an exclusive-name collision must not authorize unlinking someone else's existing name. The lab explicitly injects that collision.
 
-SYMLINK: записка "файл там-то"
+The routine requests creation mode `0600` for a new inode, subject to the process umask. It does not preserve the old owner's metadata, ACLs, extended attributes, hard-link relationships or open descriptors. An application that needs those properties must specify how to reproduce them safely. The trusted-directory assumption also matters: a single-component filename and random temporary name do not turn this into a hostile-path or multi-writer protocol.
 
-/home/alice/shortcut → "/home/bob/original.txt"
-
-Symlink — это отдельный файл (свой inode),
-содержащий ПУТЬ к другому файлу.
-
-- Можно на другой раздел
-- Можно на директорию
-- Может быть "битым" (если original удалён)
-
-┌──────────────────────────────────────────────────────────┐
-│ $ ls -la /home/alice/                                     │
-│                                                          │
-│ -rw-r--r-- 2 alice staff  1234 my_report.txt            │
-│            ^ link count = 2 (hardlink)                   │
-│                                                          │
-│ lrwxrwxrwx 1 alice staff    20 shortcut -> /home/bob/..  │
-│ ^                               ^ содержимое = путь      │
-│ l = symlink                                              │
-└──────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A["Create exclusive temporary name"] --> B["Write all bytes; sync new file"]
+    B --> C["Close; rename over destination"]
+    C --> D["Sync parent directory"]
+    B -->|failure| E["Old binding retained; remove own temporary"]
+    D -->|failure| F["New binding already visible; persistence uncertain"]
+    D -->|success| G["Protocol completed under storage contract"]
 ```
 
-### 🔢 Численная интуиция
+Before rename, a file-sync failure can be reported while preserving the old binding. After rename, a directory-sync failure occurs after publication: reporting “nothing changed” would be false. The lab injects both failures and checks the visible contents. It does not attempt a compensating rename that would introduce another operation and another failure window. Callers need an explicit policy for an uncertain persistence outcome.
 
-| Операция | HDD | SSD | Page Cache |
-|----------|-----|-----|------------|
-| Random read | 10 ms | 0.1 ms | 0.0001 ms |
-| Sequential read | 100 MB/s | 500 MB/s | 10,000 MB/s |
-| fsync() | 5-10 ms | 0.1-1 ms | N/A |
+The declared crash-order model separates the new inode's bytes from the directory binding. It assumes a previously durable old file and selected whole-object writeback events; it does not emulate a real filesystem or torn sector.
 
-**Пример: база данных с fsync()**
-```
-Без fsync() (опасно!):
-- INSERT → cache → 0.001 ms → "OK"
-- CRASH → данные потеряны!
+```python
+from filesystem_models import ReplacementCut
 
-С fsync() на каждую транзакцию (надёжно, но медленно):
-- INSERT → cache → fsync() → 10 ms → "OK"
-- Max throughput на HDD: ~100 transactions/sec
-
-С group commit (компромисс):
-- Собираем 100 INSERTs → один fsync() → 10 ms
-- Throughput: ~10,000 transactions/sec
+assert ReplacementCut(True, True).outcomes() == {b"old", b"new"}
+assert ReplacementCut(False, True, True).outcomes() == {None, b"new"}
+assert ReplacementCut(True, True, True).outcomes() == {b"new"}
 ```
 
-**Почему ext4 default = metadata journaling:**
-```
-data=journal:  Всё через journal = 2x записи = медленно
-data=ordered:  Данные до метаданных = безопасно, 1x записи
-data=writeback: Без гарантий порядка = быстро, но данные могут быть мусором
-```
+In these positional arguments, the booleans represent a completed file barrier, rename and completed directory barrier. The first case has durable new bytes but no established durable new name. The second establishes the new name without the payload barrier; `None` denotes unknown recovered bytes, not necessarily an absent pathname. The third completes both barriers under the model. Background writeback can make some incomplete protocols appear successful, which explains why repeated normal exits cannot prove crash safety.
 
----
+## Journals and copy-on-write protect filesystem structure
 
-## Часть 2: Почему это сложно
+Allocating a block can change data, an inode and free-space accounting. A crash between those updates can leave the filesystem disagreeing about who owns a block. A journal records a recoverable transaction before its updates are checkpointed to their home locations. Recovery distinguishes a complete committed transaction from an incomplete or invalid record; it does not blindly replay every unfinished intention.
 
-### ❌ Ошибка 1: "write() = данные на диске"
+Ext4's JBD2 journal uses commit records and checksums in that decision. Its default `data=ordered` mode journals metadata and orders relevant data before committing the metadata transaction; `data=writeback` relaxes that ordering, while `data=journal` journals data as well. Fast commits record a smaller metadata delta when the enabled feature and operation permit it. These are [specific ext4 mechanisms](https://docs.kernel.org/filesystems/ext4/journal.html), not generic names for every filesystem's guarantees.
 
-**СИМПТОМ:** Данные потеряны после crash, хотя write() вернул успех.
+Delayed allocation postpones deciding where dirty file data will live, improving allocation opportunities. It does not invalidate ordered mode's contract; it means a successful earlier buffered write was not itself a completed persistence barrier. Nor does switching journal mode automatically make a multi-file application update atomic. Check the [ext4 administration documentation](https://docs.kernel.org/admin-guide/ext4.html) for the actual mode and option interactions rather than changing a live mount to satisfy a slogan.
 
-**ПОЧЕМУ ВОЗНИКАЕТ:** write() возвращается после записи в page cache, не на диск.
+Copy-on-write takes another approach: write new versions of affected structures and publish a consistent root or checkpoint, retaining reachable older versions until they can be reclaimed. This is related to the immutable-version idea in databases, but application durability still needs the filesystem's API contract. Apple's [APFS format reference](https://developer.apple.com/support/downloads/Apple-File-System-Reference.pdf) describes its checkpoint objects and copy-on-write crash protection; the downloaded reference is dated 2020, not a claim to have audited every current APFS implementation detail.
 
-**ДЕМОНСТРАЦИЯ:**
-```c
-// ❌ Опасно: данные могут потеряться
-int fd = open("important.txt", O_WRONLY | O_CREAT, 0644);
-write(fd, data, size);  // → page cache (RAM)
-close(fd);              // Данные всё ещё в RAM!
-// CRASH → данные потеряны
+A log-structured filesystem writes new segments and later cleans segments containing obsolete versions. Cleaning copies still-live data before reclaiming space, introducing a tradeoff between sequential writes, free-space availability and write amplification. That is different from assuming a small journal is the permanent home of all file data. The OSTEP implementation readings below develop both designs.
 
-// ✅ Безопасно: данные на диске
-int fd = open("important.txt", O_WRONLY | O_CREAT, 0644);
-write(fd, data, size);
-fsync(fd);              // → диск (гарантированно)
-close(fd);
-```
+## Compare features through their recovery and operating costs
 
-**ПРАВИЛО:** Для критичных данных (БД, транзакции) ВСЕГДА используй fsync().
+| Family | Mechanism or capability to investigate | Question that matters for a workload |
+|---|---|---|
+| ext4 | Extents, delayed allocation, JBD2 and optional fast commits | Which persistence operations, mount options and workload patterns apply? |
+| XFS | Allocation groups, extent-based allocation and metadata logging | How do concurrency, free space and the supported feature set affect this installation? |
+| Btrfs | Copy-on-write extents, subvolumes, snapshots, checksums and reflinks | Which sharing, integrity, quota and recovery properties are required? |
+| OpenZFS | Pooled storage, checksums, redundancy and snapshots | Can corruption be detected and repaired from a valid redundant copy? |
+| APFS | Containers, space sharing and copy-on-write checkpoint structures | Which platform APIs and volume policies define the application contract? |
+| NTFS | Windows file semantics, metadata logging and access controls | Which Windows durability, permission and compatibility behaviors are required? |
 
----
+The table supplies investigation questions, not a universal performance ranking. Current primary entry points include [XFS administration](https://docs.kernel.org/admin-guide/xfs.html), [Btrfs introduction](https://btrfs.readthedocs.io/en/latest/Introduction.html) and [NTFS overview](https://learn.microsoft.com/en-us/windows-server/storage/file-server/ntfs-overview). A feature present upstream may depend on a particular kernel, driver, format option or deployment policy.
 
-### ❌ Ошибка 2: "Удаление файла мгновенно освобождает место"
+Checksums detect certain corruption; correction requires an intact source of the data and a supported repair procedure. OpenZFS documents [scrubbing and repair with replicated devices](https://openzfs.github.io/openzfs-docs/man/master/8/zpool-scrub.8.html). Redundancy does not restore yesterday's intentionally deleted file. A snapshot preserves a filesystem view but can share the same device and failure domain as its origin; Btrfs explicitly explains why [a snapshot is not an independent backup](https://btrfs.readthedocs.io/en/latest/btrfs-subvolume.html). Application-consistent database recovery may require coordination beyond taking a filesystem snapshot.
 
-**СИМПТОМ:** `rm big_file.txt`, но `df` показывает то же свободное место.
+Free-space diagnosis also needs several populations. Logical file sizes, allocated blocks, metadata, reserved space, quotas, inode availability and snapshot-retained extents answer different questions. A fixed inode pool can run out before data blocks on some formats; dynamic inode allocation does not remove every metadata or quota limit. Gather the relevant mount and workload information before deciding that recreating a filesystem is necessary.
 
-**ПОЧЕМУ ВОЗНИКАЕТ:** Файл удаляется только когда:
-1. Все hardlinks удалены (link count = 0)
-2. Все процессы закрыли файл (open count = 0)
+## Direct and remote I/O retain their own contracts
 
-**ПРИМЕР:**
-```bash
-# Процесс A открывает файл
-tail -f /var/log/huge.log &  # PID 1234, держит файл открытым
+Linux `O_DIRECT` tries to minimize cache effects. Alignment requirements depend on the file, filesystem, device and kernel; supported `statx` queries can provide alignment information. The flag alone does not provide `O_SYNC`'s data-and-required-metadata completion guarantee. It also does not imply that a device has no caches, every read contacts physical media, or filesystem journaling disappears. The [Linux open documentation](https://man7.org/linux/man-pages/man2/open.2.html) explains these boundaries and warns about mixed I/O modes.
 
-# Процесс B удаляет файл
-rm /var/log/huge.log  # Удаляет имя, но НЕ данные!
+A database's buffer pool does not imply direct I/O is its production default. The PostgreSQL documentation retrieved for this review lists `debug_io_direct` with an empty default and describes the feature as developer testing. It supports platform-specific cache-minimizing mechanisms and warns about filesystem support and performance; see [the actual parameter contract](https://www.postgresql.org/docs/current/runtime-config-developer.html). Use the installed database version's configuration, rather than copying a generic assertion about all databases.
 
-# Проверяем
-ls /var/log/huge.log  # "No such file"
-df -h                 # Место НЕ освободилось!
+Database WAL and filesystem journals protect different invariants. WAL can recover a database's records and indexes; a filesystem journal maintains filesystem structures. Neither is eliminated merely by bypassing one cache. Group commit can amortize synchronization over multiple transactions, so a single flush latency is not a universal transactions-per-second limit. SQLite's [atomic commit explanation](https://www.sqlite.org/atomiccommit.html) shows why ordering, file deletion and directory behavior matter to a higher-level transaction protocol.
 
-# Находим "удалённый" файл
-lsof | grep deleted
-# tail 1234 ... /var/log/huge.log (deleted)
+Remote filesystems add client caches, server state, retries and network failure. NFSv4.1 distinguishes unstable writes, data-synchronous writes, file-synchronous writes and COMMIT; write verifiers help clients detect loss of uncommitted data across server events. Read [RFC 8881 §18.3 and §18.32](https://www.rfc-editor.org/rfc/rfc8881.html) for these operations. Those sections were checked here; the full RFC and a live NFS server were not validated. Local rename and append observations cannot certify a remote mount's concurrent behavior.
 
-# Решение: убить процесс
-kill 1234
-df -h                 # Теперь место освободилось!
-```
+## Reproduce the observations, then investigate a real workload
 
----
-
-### ❌ Ошибка 3: "mv мгновенен, cp — нет"
-
-**СИМПТОМ:** `mv` между разделами неожиданно долгий.
-
-**ПОЧЕМУ ВОЗНИКАЕТ:** `mv` в пределах раздела = изменение записи в директории (мгновенно). `mv` между разделами = copy + delete.
+From this chapter's directory:
 
 ```bash
-# Мгновенно (тот же раздел)
-mv /home/file.txt /home/backup/file.txt
-# Просто меняется запись в директории
-
-# Долго (разные разделы)
-mv /home/file.txt /mnt/usb/file.txt
-# 1. Копирование всех данных
-# 2. Удаление оригинала
-# Эквивалентно: cp + rm
+python3 -m unittest discover -s examples -p 'test_filesystem_models.py' -v
+python3 examples/filesystem_native_lab.py
 ```
 
-**РЕШЕНИЕ:** Для атомарного перемещения — используй тот же раздел.
+The 38 standard-library tests cover replacement-order outcomes, pointer arithmetic, extent boundaries and write-loop interruption, partial progress and failures. The native program checks 31 owned file operations and failure outcomes on Python 3.14.4/macOS ARM64, including cleanup and temporary-name collision. Its source links each assertion to a concrete object or operation. The [verification record](../../900-system/_audits/filesystem-checks-2026-10-30.json) retains platform, source receipts and exact scope.
 
----
+These successful file and directory synchronization calls establish observed API behavior, not power-loss recovery. No device formatting, cache dropping, mount change or foreign-file modification is part of the exercise. The [Python OS documentation](https://docs.python.org/3/library/os.html) describes the platform-dependent descriptor-relative interfaces used by the example.
 
-### ❌ Ошибка 4: "Больше inodes = лучше"
+For a real incident, first identify which boundary failed: pathname visibility, accepted byte count, synchronization error, allocation, remote acknowledgement or recovery. Then inspect the relevant descriptors, mount options, quota/accounting and application logs using the workload owner's operational procedure. Preserve an open-but-unlinked file's ownership context rather than truncating another process's descriptor or killing its holder as a routine demonstration.
 
-**СИМПТОМ:** "No space left on device", хотя `df` показывает свободное место.
+## Reading path and connections
 
-**ПОЧЕМУ ВОЗНИКАЕТ:** Закончились inodes, не место.
+Remzi and Andrea Arpaci-Dusseau's *Operating Systems: Three Easy Pieces* supplies four checked chapters: [files and directories](https://pages.cs.wisc.edu/~remzi/OSTEP/file-intro.pdf), [filesystem implementation](https://pages.cs.wisc.edu/~remzi/OSTEP/file-implementation.pdf), [crash consistency and journaling](https://pages.cs.wisc.edu/~remzi/OSTEP/file-journaling.pdf), and [log-structured filesystems](https://pages.cs.wisc.edu/~remzi/OSTEP/file-lfs.pdf). Follow that sequence from interface to representation, then to interrupted updates and reclamation. This review covers those chapters, not the complete book.
 
-```bash
-$ df -h
-Filesystem      Size  Used Avail Use% Mounted on
-/dev/sda1       100G   50G   50G  50% /
-
-$ df -i
-Filesystem      Inodes  IUsed   IFree IUse% Mounted on
-/dev/sda1       6.5M    6.5M       0  100% /  ← Все inodes заняты!
-
-# Много мелких файлов исчерпали inodes
-# Например: миллион 1-байтовых файлов
-```
-
-**РЕШЕНИЕ:**
-- Для много мелких файлов: выбирай ФС с большим числом inodes
-- XFS, Btrfs создают inodes динамически
-- Или используй базу данных вместо миллиона файлов
-
----
-
-### ❌ Ошибка 5: "fsync(file) достаточно для надёжности"
-
-**СИМПТОМ:** После crash файл пустой или отсутствует, хотя fsync() вызывали.
-
-**ПОЧЕМУ ВОЗНИКАЕТ:** fsync() гарантирует данные файла, но НЕ запись в директорию!
-
-```c
-// ❌ Может потерять файл при crash
-int fd = open("data/file.txt", O_CREAT | O_WRONLY, 0644);
-write(fd, data, size);
-fsync(fd);   // Данные файла на диске
-close(fd);
-// Но запись "file.txt" в директории "data/" может быть в cache!
-
-// ✅ Полностью надёжно
-int fd = open("data/file.txt", O_CREAT | O_WRONLY, 0644);
-write(fd, data, size);
-fsync(fd);   // Данные файла
-
-int dir_fd = open("data/", O_RDONLY);
-fsync(dir_fd);  // Запись в директорию тоже на диске!
-close(dir_fd);
-close(fd);
-```
-
----
-
-### ❌ Ошибка 6: Использование O_DIRECT без понимания
-
-**СИМПТОМ:** "O_DIRECT быстрее" — но производительность хуже.
-
-**ПОЧЕМУ ВОЗНИКАЕТ:** O_DIRECT обходит page cache, что убирает двойное копирование, НО:
-- Требует выровненные буферы (alignment)
-- Нет prefetch и read-ahead
-- Каждый read() = реальный I/O
-
-```c
-// O_DIRECT требует выравнивание!
-void* buf;
-posix_memalign(&buf, 4096, size);  // Выравнивание на 4KB
-
-int fd = open("file", O_RDONLY | O_DIRECT);
-read(fd, buf, size);  // Прямо с диска, без cache
-```
-
-**КОГДА ИСПОЛЬЗОВАТЬ O_DIRECT:**
-- База данных с собственным кэшем (PostgreSQL, MySQL)
-- Избежать "двойного кэширования"
-
-**КОГДА НЕ ИСПОЛЬЗОВАТЬ:**
-- Обычные приложения (page cache эффективнее)
-- Случайный доступ к мелким файлам
-
----
-
-## Часть 3: Ментальные модели
-
-### 🧠 Модель 1: "Путь от имени файла к данным"
-
-```
-open("/home/user/file.txt", O_RDONLY)
-
-1. Найти inode корня "/"
-   └── Superblock указывает: root inode = 2
-
-2. Найти "home" в директории "/"
-   └── Читаем блоки inode 2
-   └── Находим запись: "home" → inode 100
-
-3. Найти "user" в директории "home"
-   └── Читаем блоки inode 100
-   └── Находим: "user" → inode 150
-
-4. Найти "file.txt" в директории "user"
-   └── Читаем блоки inode 150
-   └── Находим: "file.txt" → inode 200
-
-5. Вернуть file descriptor, связанный с inode 200
-
-read() использует указатели на блоки из inode 200
-```
-
-### 🧠 Модель 2: "Жизненный цикл записи"
-
-```
-write(fd, data, 1000)
-
-┌─────────────────────────────────────────────────────────────┐
-│ 1. Копируем данные в page cache                             │
-│    user buffer → kernel page cache                          │
-│    Страница помечается как "dirty"                          │
-└───────────────────────────┬─────────────────────────────────┘
-                            │ write() returns (async!)
-                            ↓
-┌─────────────────────────────────────────────────────────────┐
-│ 2. Dirty pages в page cache                                 │
-│    Ожидают записи на диск                                   │
-│    Kernel периодически (30 сек) сбрасывает dirty pages     │
-└───────────────────────────┬─────────────────────────────────┘
-                            │ fsync() или dirty page writeback
-                            ↓
-┌─────────────────────────────────────────────────────────────┐
-│ 3. Запись в journal (если journaling)                       │
-│    "Собираюсь записать блок X с данными Y"                  │
-└───────────────────────────┬─────────────────────────────────┘
-                            │ journal commit
-                            ↓
-┌─────────────────────────────────────────────────────────────┐
-│ 4. Запись данных на диск                                    │
-│    Page → disk block                                        │
-│    Page помечается как "clean"                              │
-└───────────────────────────┬─────────────────────────────────┘
-                            │ checkpoint
-                            ↓
-┌─────────────────────────────────────────────────────────────┐
-│ 5. Очистка journal                                          │
-│    Удаляем запись о завершённой операции                    │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### 🧠 Модель 3: "Сравнение файловых систем"
-
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                      СРАВНЕНИЕ ФАЙЛОВЫХ СИСТЕМ                          │
-├──────────────┬──────────────┬──────────────┬──────────────┬─────────────┤
-│ Критерий     │ ext4         │ XFS          │ Btrfs        │ ZFS         │
-├──────────────┼──────────────┼──────────────┼──────────────┼─────────────┤
-│ Max file     │ 16 TB        │ 8 EB         │ 16 EB        │ 16 EB       │
-│ Max FS       │ 1 EB         │ 8 EB         │ 16 EB        │ 256 ZB      │
-├──────────────┼──────────────┼──────────────┼──────────────┼─────────────┤
-│ Journaling   │ Да           │ Да           │ CoW          │ CoW         │
-│ Snapshots    │ Нет          │ Нет          │ Да           │ Да          │
-│ Checksums    │ Метаданные   │ Нет          │ Все данные   │ Все данные  │
-│ RAID встроен │ Нет          │ Нет          │ Да           │ Да          │
-├──────────────┼──────────────┼──────────────┼──────────────┼─────────────┤
-│ Применение   │ General      │ Большие      │ Advanced     │ Enterprise  │
-│              │ purpose      │ файлы, БД    │ desktop      │ storage     │
-└──────────────┴──────────────┴──────────────┴──────────────┴─────────────┘
-```
-
-### 🧠 Модель 4: "VFS как адаптер"
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    ПРИЛОЖЕНИЕ                                │
-│         open(), read(), write(), close()                     │
-└───────────────────────────┬─────────────────────────────────┘
-                            │ Единый API
-                            ↓
-┌─────────────────────────────────────────────────────────────┐
-│                         VFS                                  │
-│              (Virtual File System)                           │
-│                                                             │
-│  ┌─────────────────────────────────────────────────────┐   │
-│  │ struct inode, struct dentry, struct file            │   │
-│  │ Общие структуры для всех файловых систем            │   │
-│  └─────────────────────────────────────────────────────┘   │
-└───────────────────────────┬─────────────────────────────────┘
-         ┌──────────────────┼──────────────────┐
-         │                  │                  │
-         ↓                  ↓                  ↓
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│   ext4_ops  │    │   xfs_ops   │    │   nfs_ops   │
-│ ext4_read() │    │ xfs_read()  │    │ nfs_read()  │
-│ ext4_write()│    │ xfs_write() │    │ nfs_write() │
-└──────┬──────┘    └──────┬──────┘    └──────┬──────┘
-       │                  │                  │
-       ↓                  ↓                  ↓
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│ Локальный   │    │ Локальный   │    │ Сетевой     │
-│ диск (ext4) │    │ диск (XFS)  │    │ сервер      │
-└─────────────┘    └─────────────┘    └─────────────┘
-```
-
-### 🧠 Модель 5: "Дерево решений: fsync или нет?"
-
-```
-Нужна ли durability (данные должны пережить crash)?
-│
-├── НЕТ (временные файлы, кэш)
-│   └── Не вызывай fsync() → максимальная скорость
-│
-└── ДА (транзакции, пользовательские данные)
-    │
-    ├── Можно потерять последние N секунд?
-    │   ├── ДА → sync каждые N секунд (fsyncd, pdflush)
-    │   └── НЕТ → fsync() после каждой записи
-    │
-    └── Нужна атомарность (всё или ничего)?
-        │
-        ├── ДА → write temp file + fsync + rename
-        │       (rename атомарен в POSIX)
-        │
-        └── НЕТ → просто fsync() достаточно
-
-Паттерн "безопасная запись":
-1. write("file.tmp", data)
-2. fsync("file.tmp")
-3. fsync(parent_dir)         # Важно!
-4. rename("file.tmp", "file") # Атомарно!
-5. fsync(parent_dir)         # Гарантирует rename
-```
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| [[os-overview]] | Базовые концепции ОС, syscalls (open, read, write) | Предыдущий материал раздела |
-| [[os-io-devices]] | Как ОС взаимодействует с дисками (блочные устройства, DMA) | Предыдущий материал (рекомендуется) |
-| Блочные устройства | Понимание что диск работает блоками по 512B/4KB | [Linux Journey: Block Devices](https://linuxjourney.com/) |
-| Основы командной строки | Практика с mount, df, stat | [Linux Journey](https://linuxjourney.com/) |
-
-**Время на подготовку:** ~2-3 дня если знаете предыдущие темы
-
----
-
-## Терминология для новичков
-
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **Блок (Block)** | Минимальная единица чтения/записи (обычно 4KB) | Страница книги: ОС не читает буквы, только целые страницы |
-| **Inode** | "Паспорт" файла: размер, права, указатели на блоки. Имя НЕ здесь! | Карточка в библиотечном каталоге: вся информация о книге, кроме названия |
-| **Superblock** | Метаданные всей файловой системы (размер, кол-во inodes) | Обложка библиотечного каталога: сколько книг, сколько полок |
-| **Journal** | Лог "что собираемся сделать" для recovery | Черновик заказа: если упадём — знаем что делали |
-| **Extent** | Непрерывная последовательность блоков | Полка с серией книг подряд (vs разбросанные по библиотеке) |
-| **Фрагментация** | Блоки файла разбросаны по диску | Главы книги на разных этажах — долго собирать |
-| **VFS** | Единый API для разных ФС (ext4, XFS, NFS) | Универсальный пульт для всех телевизоров |
-| **Page Cache** | Кэш файловых данных в RAM (быстрее диска в 100,000x) | Книги на столе читателя vs в хранилище |
-| **fsync()** | Принудительная запись кэша на диск | "Сохранить" в документе — данные точно на диске |
-| **Hardlink** | Второе имя для того же inode | Два названия одной книги в каталоге |
-| **Symlink** | Ссылка на путь (может быть битой) | Записка "книга в комнате 5" (комната может быть пустой) |
-| **Copy-on-Write** | Копирование только при изменении | Фотокопия делается только когда кто-то хочет исправить оригинал |
-
----
-
-## Структура диска
-
-### Физический уровень
-
-```
-HDD:                              SSD:
-┌─────────────────────────┐      ┌─────────────────────────┐
-│ Секторы по 512 байт     │      │ Pages по 4-16 KB        │
-│ на вращающихся пластинах│      │ в NAND flash чипах      │
-│                         │      │                         │
-│ Seek time: 5-10ms       │      │ Latency: 0.05-0.1ms     │
-│ Sequential: 100-200 MB/s│      │ Sequential: 500+ MB/s   │
-└─────────────────────────┘      └─────────────────────────┘
-```
-
-### Логический уровень
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                          ДИСК                                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ┌──────────┬──────────────┬────────────────────────────────┐  │
-│  │ Boot     │ Superblock   │ Блоки данных и метаданных      │  │
-│  │ Sector   │              │                                │  │
-│  │          │ - размер FS  │ ┌────────┬────────┬──────────┐ │  │
-│  │          │ - кол-во     │ │ Inodes │ Bitmaps│ Data     │ │  │
-│  │          │   inodes     │ │        │        │ Blocks   │ │  │
-│  │          │ - свободное  │ │        │        │          │ │  │
-│  │          │   место      │ └────────┴────────┴──────────┘ │  │
-│  └──────────┴──────────────┴────────────────────────────────┘  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Inode: сердце файловой системы
-
-### Что такое inode
-
-Inode (index node) — структура данных, хранящая всю информацию о файле **кроме имени**:
-
-```c
-// Упрощённая структура inode
-struct inode {
-    uint32_t mode;           // Тип файла + права (rwxr-xr-x)
-    uint32_t uid;            // Владелец
-    uint32_t gid;            // Группа
-    uint64_t size;           // Размер в байтах
-    time_t atime;            // Access time
-    time_t mtime;            // Modification time
-    time_t ctime;            // Change time (метаданные)
-    uint32_t link_count;     // Количество hard links
-    uint32_t blocks[15];     // Указатели на блоки данных
-    // [0-11]: прямые указатели
-    // [12]: indirect (указатель на блок указателей)
-    // [13]: double indirect
-    // [14]: triple indirect
-};
-```
-
-### Почему имя не в inode?
-
-Один файл может иметь несколько имён (hard links). Имена хранятся в директориях — специальных файлах, которые содержат mapping "имя → номер inode".
-
-```
-Директория /home/user:
-┌──────────────────────────────────────┐
-│ Name           │ Inode Number        │
-├──────────────────────────────────────┤
-│ .              │ 1001                │  (сама директория)
-│ ..             │ 1000                │  (родительская)
-│ document.txt   │ 2345                │
-│ photo.jpg      │ 2346                │
-│ link_to_doc    │ 2345                │  (hard link на тот же inode!)
-└──────────────────────────────────────┘
-```
-
-### Указатели на блоки данных
-
-Для маленьких файлов достаточно 12 прямых указателей (12 × 4KB = 48KB).
-
-Для больших файлов — indirect pointers:
-
-```
-Размер блока: 4KB
-Размер указателя: 4 байта
-Указателей в блоке: 4KB / 4 = 1024
-
-Прямые указатели (12):
-  12 × 4KB = 48 KB
-
-Single indirect:
-  1024 × 4KB = 4 MB
-
-Double indirect:
-  1024 × 1024 × 4KB = 4 GB
-
-Triple indirect:
-  1024 × 1024 × 1024 × 4KB = 4 TB
-
-┌────────────────────────────────────────────────────────────────┐
-│                        INODE                                    │
-├────────────────────────────────────────────────────────────────┤
-│                                                                │
-│  Direct [0-11] ──────────▶ Data Block                          │
-│                                                                │
-│  Indirect [12] ──────────▶ ┌──────────┐                        │
-│                            │ ptr → DB │                        │
-│                            │ ptr → DB │                        │
-│                            │ ...      │                        │
-│                            └──────────┘                        │
-│                                                                │
-│  Double Indirect [13] ───▶ ┌──────────┐    ┌──────────┐       │
-│                            │ ptr ──────────▶│ ptr → DB │       │
-│                            │ ptr ─────┐    │ ...      │       │
-│                            └──────────┘    └──────────┘       │
-│                                    │       ┌──────────┐       │
-│                                    └──────▶│ ptr → DB │       │
-│                                            │ ...      │       │
-│                                            └──────────┘       │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Операции с файлами
-
-### Чтение файла
-
-```
-read("/home/user/document.txt", buffer, 100):
-
-1. Найти inode корневой директории (/)
-   - Номер inode "/" известен (обычно 2)
-
-2. Прочитать директорию /, найти "home"
-   - Получить номер inode "home"
-
-3. Прочитать директорию /home, найти "user"
-   - Получить номер inode "user"
-
-4. Прочитать директорию /home/user, найти "document.txt"
-   - Получить номер inode = 2345
-
-5. Прочитать inode 2345
-   - Получить указатели на блоки данных
-
-6. Прочитать нужные блоки данных
-   - Вернуть содержимое
-
-Каждый шаг = чтение с диска (без кэша)
-Path traversal дорогой!
-```
-
-### Запись файла
-
-```
-write(fd, data, 100):
-
-1. Найти inode файла (по file descriptor)
-
-2. Найти блок для записи
-   - Если файл не имеет места → выделить новый блок
-   - Обновить bitmap свободных блоков
-
-3. Записать данные в блок
-
-4. Обновить inode
-   - size
-   - mtime
-   - указатели (если новый блок)
-
-5. Данные в page cache (не на диске!)
-   - write() возвращается
-   - Позже: writeback на диск
-```
-
-### Удаление файла
-
-```
-unlink("/home/user/document.txt"):
-
-1. Найти inode директории /home/user
-
-2. Удалить запись "document.txt" из директории
-
-3. Уменьшить link_count в inode файла
-
-4. Если link_count == 0 и файл не открыт:
-   - Освободить блоки данных (пометить в bitmap как свободные)
-   - Освободить inode
-
-Почему "удаление" мгновенно:
-- Данные НЕ стираются
-- Только метаданные обновляются
-- Блоки помечаются как свободные
-```
-
----
-
-## Journaling: защита от сбоев
-
-### Проблема без journaling
-
-Запись файла — несколько операций:
-1. Записать данные в блок
-2. Обновить inode
-3. Обновить bitmap
-
-Если питание отключится между шагами — файловая система повреждена.
-
-```
-Сценарий повреждения:
-
-1. Записали данные в новый блок ✓
-2. Обновили inode, добавили указатель на блок ✓
-3. [СБОЙ ПИТАНИЯ]
-4. Bitmap не обновлён — блок считается свободным!
-
-После перезагрузки:
-- Файл указывает на блок X
-- Bitmap говорит блок X свободен
-- Создаётся новый файл → получает блок X → данные перезаписаны!
-```
-
-### Решение: Journal
-
-Перед изменением файловой системы записываем намерение в journal:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    JOURNALING WRITE                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  1. Записать в journal:                                         │
-│     "Собираюсь: обновить inode X, bitmap Y, блок Z"             │
-│                                                                 │
-│  2. Выполнить операции на файловой системе                      │
-│                                                                 │
-│  3. Пометить транзакцию в journal как завершённую               │
-│                                                                 │
-│  При recovery после сбоя:                                       │
-│  - Незавершённые транзакции → отменить (rollback)               │
-│  - Завершённые транзакции → проверить, доделать (redo)          │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Типы journaling
-
-**Data journaling (полный):** Журналируются и метаданные, и данные. Надёжно, но медленно — данные пишутся дважды.
-
-**Metadata journaling (ordered):** Журналируются только метаданные. Данные пишутся до метаданных. ext4 default.
-
-**Writeback:** Журналируются только метаданные. Порядок записи данных не гарантирован. Быстро, но данные могут быть повреждены.
-
----
-
-## Основные файловые системы
-
-### ext4 (Linux default)
-
-```
-Характеристики:
-- Максимальный размер файла: 16 TB
-- Максимальный размер FS: 1 EB
-- Extents вместо block mapping (меньше фрагментация)
-- Delayed allocation (лучше производительность)
-- Metadata journaling
-
-Команды:
-mkfs.ext4 /dev/sda1
-tune2fs -l /dev/sda1    # Информация о FS
-```
-
-### XFS (enterprise, large files)
-
-```
-Характеристики:
-- Оптимизирован для больших файлов
-- Отличная параллельная запись
-- Allocation groups (параллелизм)
-- Online defragmentation
-
-Используется: Red Hat Enterprise, high-performance storage
-```
-
-### Btrfs (modern, copy-on-write)
-
-```
-Характеристики:
-- Copy-on-Write (COW)
-- Snapshots (мгновенные снимки)
-- Встроенная компрессия
-- Checksums для данных (обнаружение повреждений)
-- RAID на уровне FS
-
-Используется: SUSE, Facebook (для некоторых workloads)
-```
-
-### ZFS (enterprise, data integrity)
-
-```
-Характеристики:
-- Checksums везде (end-to-end integrity)
-- Copy-on-Write
-- Snapshots и clones
-- Встроенный RAID-Z
-- Дедупликация
-- Требует много RAM
-
-Используется: FreeBSD, enterprise storage, NAS
-```
-
----
-
-## Page Cache
-
-### Зачем кэшировать
-
-Диск медленный (даже SSD). Ядро кэширует прочитанные данные в RAM:
-
-```
-Без кэша:                  С кэшем:
-read() → disk (10ms)       read() → RAM (100ns) = 100,000x быстрее!
-
-┌─────────────────────────────────────────────────────────────────┐
-│                         PAGE CACHE                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Application                                                    │
-│      │                                                          │
-│      ▼ read(fd, buf, 4096)                                      │
-│  ┌───────────┐                                                  │
-│  │ VFS Layer │                                                  │
-│  └─────┬─────┘                                                  │
-│        │                                                        │
-│        ▼                                                        │
-│  ┌───────────────────────────────────────────────────────────┐ │
-│  │                      PAGE CACHE                            │ │
-│  │  ┌─────────────────────────────────────────────────────┐  │ │
-│  │  │ file X, page 0 │ file X, page 1 │ file Y, page 0 │  │  │ │
-│  │  └─────────────────────────────────────────────────────┘  │ │
-│  │                                                            │ │
-│  │  Cache Hit? ──Yes──▶ Return from RAM                       │ │
-│  │      │                                                     │ │
-│  │      No                                                    │ │
-│  │      │                                                     │ │
-│  │      ▼                                                     │ │
-│  │  Read from disk, add to cache, return                      │ │
-│  └───────────────────────────────────────────────────────────┘ │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Write-back vs Write-through
-
-**Write-back (Linux default):**
-1. write() записывает в page cache
-2. Страница помечается "dirty"
-3. write() возвращается (быстро!)
-4. Позже: background writeback на диск
-
-**Write-through:**
-1. write() записывает в cache И на диск
-2. write() возвращается только после записи на диск
-3. Медленно, но данные гарантированно на диске
-
-### fsync() и fdatasync()
-
-```c
-// fsync — принудительная запись на диск
-int fd = open("important.dat", O_WRONLY);
-write(fd, data, size);
-
-fsync(fd);  // Ждём, пока данные на диске
-// Теперь данные гарантированно сохранены
-
-// fdatasync — только данные, не метаданные
-fdatasync(fd);  // Быстрее fsync, но mtime может не обновиться
-```
-
-**Почему это важно для баз данных:**
-```
-Без fsync:
-1. Database записывает транзакцию
-2. write() возвращается
-3. Database говорит "committed"
-4. [СБОЙ ПИТАНИЯ]
-5. Данные в page cache потеряны!
-
-С fsync:
-1. Database записывает транзакцию
-2. fsync() ждёт записи на диск
-3. Database говорит "committed"
-4. [СБОЙ ПИТАНИЯ]
-5. Данные на диске, транзакция восстановлена
-```
-
----
-
-## VFS: Virtual File System
-
-VFS — слой абстракции, позволяющий работать с разными файловыми системами через единый API:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    APPLICATION                                   │
-│                    open(), read(), write()                       │
-└─────────────────────────────────────────┬───────────────────────┘
-                                          │
-                                          ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                          VFS LAYER                               │
-│                                                                 │
-│  struct inode, struct dentry, struct file                       │
-│  Общий интерфейс для всех файловых систем                       │
-└─────────────────────────────────────────┬───────────────────────┘
-                                          │
-          ┌───────────────────────────────┼───────────────────────┐
-          │                               │                       │
-          ▼                               ▼                       ▼
-┌─────────────────┐           ┌─────────────────┐     ┌─────────────────┐
-│      ext4       │           │      XFS        │     │      NFS        │
-│                 │           │                 │     │   (network)     │
-└─────────────────┘           └─────────────────┘     └─────────────────┘
-```
-
-Благодаря VFS:
-- `ls` работает одинаково на ext4, XFS, NFS
-- Приложения не зависят от конкретной файловой системы
-- Можно монтировать разные FS в одно дерево
-
----
-
-## Подводные камни файловых систем
-
-### 1. fsync() не гарантирует durability
-
-```c
-write(fd, data, size);  // Данные в page cache
-fsync(fd);              // Данные на диске... или нет?
-```
-
-**Проблема:** Некоторые диски врут о fsync (write-back cache без battery). Данные в кэше контроллера, не на пластинах.
-
-**Решение:** Для критичных данных — диски с battery-backed cache или отключение write cache.
-
-### 2. rename() атомарность — только в пределах одной ФС
-
-```bash
-mv /home/user/file /tmp/file  # Может быть НЕ атомарно!
-# /home и /tmp могут быть на разных ФС
-```
-
-**Атомарный rename:** Только если source и destination на одной файловой системе.
-
-### 3. Ext4 delayed allocation и потеря данных
-
-```c
-fd = open("file", O_CREAT);
-write(fd, data, size);
-// Crash here!
-// Данные могут быть потеряны — delayed allocation
-```
-
-**Проблема:** ext4 откладывает выделение блоков. При crash данные в памяти теряются.
-
-**Решение:** fsync() после критичных записей, или O_SYNC флаг.
-
-### 4. Hardlinks и inode confusion
-
-```bash
-ln file1 file2          # Тот же inode
-echo "new" > file1      # file2 тоже изменился!
-rm file1                # file2 всё ещё существует
-```
-
-**Ловушка:** Hardlinks разделяют inode. Изменение одного — изменение всех.
-
-### 5. Журнал защищает метаданные, не данные
-
-**ext4 default (ordered):** Журналирует метаданные, данные пишет перед метаданными.
-**ext4 data=journal:** Журналирует и данные — медленнее, но безопаснее.
-
-При crash без data=journal: метаданные консистентны, но данные файла могут быть мусором.
-
----
-
-## Практические команды
-
-```bash
-# Информация о файловой системе
-df -h                     # Использование дискового пространства
-df -i                     # Использование inodes
-stat file.txt             # Информация о файле (включая inode)
-ls -i                     # Показать номера inodes
-
-# Операции с файловыми системами
-mount                     # Показать смонтированные FS
-mount /dev/sda1 /mnt      # Смонтировать
-umount /mnt               # Отмонтировать
-
-# Журнал и recovery
-journalctl -k | grep ext4 # Сообщения ядра о ext4
-fsck /dev/sda1            # Проверка файловой системы
-
-# Page cache
-free -h                   # buff/cache показывает размер page cache
-sync                      # Записать dirty pages на диск
-echo 3 > /proc/sys/vm/drop_caches  # Очистить cache (для тестов)
-
-# Мониторинг I/O
-iostat -x 1               # Статистика I/O
-iotop                     # I/O по процессам
-```
-
----
-
-## Связь с другими темами
-
-**[[os-overview]]** — Обзор ОС объясняет системные вызовы (open, read, write, close), через которые приложения взаимодействуют с файловой системой, и VFS (Virtual File System) — абстракцию, позволяющую ядру работать с ext4, XFS, Btrfs и NFS через единый интерфейс. Каждый файловый системный вызов проходит через VFS layer, затем конкретную FS-реализацию, затем block I/O layer — и понимание этого стека критично для диагностики производительности. Концепция file descriptor, возвращаемого open(), связывает процесс с файлом через таблицу открытых файлов ядра и таблицу inodes. Понимание kernel/user mode разделения объясняет, почему каждый read()/write() — это системный вызов с переходом в ядро, что мотивирует буферизацию в userspace (stdio).
-
-**[[os-io-devices]]** — Устройства ввода-вывода являются физическим фундаментом файловых систем: файловая система — это абстракция поверх блочного устройства (HDD, SSD, NVMe). Понимание разницы между HDD (seek time 4-10 ms, sequential throughput 100-200 MB/s) и SSD (random access 50-100 µs, throughput 500-7000 MB/s) объясняет, почему файловые системы оптимизируют размещение данных по-разному: ext4 использует extents для sequential allocation, а Btrfs — COW (Copy-on-Write) для SSD-friendly записи. Механизмы DMA и interrupt-driven I/O определяют, как данные перемещаются между диском и page cache без участия CPU. Планировщик I/O (CFQ, mq-deadline, BFQ) взаимодействует с файловой системой, переупорядочивая запросы для минимизации seek time на HDD.
-
-**[[database-design-optimization]]** — Базы данных строят свои storage engine поверх файловых систем (или обходят их через direct I/O), и понимание FS-механизмов критично для оптимизации производительности БД. Многие СУБД (PostgreSQL, MySQL InnoDB) используют O_DIRECT для обхода page cache ядра, реализуя собственный buffer pool с более интеллектуальным управлением — ядро не знает паттерны доступа к B-tree страницам, а БД знает. Журналирование файловой системы (ext4 journal) и WAL (Write-Ahead Log) базы данных решают одну и ту же проблему — crash recovery — но на разных уровнях абстракции; двойное журналирование (FS + DB) создаёт overhead, который O_DIRECT помогает устранить. fsync() — критическая операция для durability баз данных: без fsync() после записи WAL данные могут потеряться при crash, а стоимость fsync() (0.1-10 ms) определяет максимальную пропускную способность транзакций.
-
-**Связанные концепции:**
-- [[os-memory-management]] — page cache использует виртуальную память, mmap() связывает файлы и память
-- [[os-virtualization]] — контейнеры могут использовать overlay filesystems (aufs, overlayfs)
-
----
-
-## Рекомендуемые источники
-
-### Учебники
-
-- Tanenbaum A., Bos H. (2014). *"Modern Operating Systems, 4th Edition."* — глава 4 (File Systems) покрывает от directory structure до journaling и NFS; глава 11 (Case Study: Linux) показывает реализацию VFS и ext-семейства в Linux.
-- Silberschatz A., Galvin P., Gagne G. (2018). *"Operating System Concepts, 10th Edition."* — главы 13 (File-System Interface), 14 (File-System Implementation) и 15 (File-System Internals) — полный цикл от API до allocation methods (contiguous, linked, indexed) и free-space management; хорош для подготовки к экзаменам.
-- Arpaci-Dusseau R., Arpaci-Dusseau A. (2018). *"Operating Systems: Three Easy Pieces."* — главы 36-43 (Persistence) — от устройств до crash consistency и journaling, с пошаговыми примерами создания файла и fsck; бесплатно.
-- Bryant R., O'Hallaron D. (2015). *"Computer Systems: A Programmer's Perspective, 3rd Edition."* — глава 10 (System-Level I/O) объясняет Unix I/O модель (file descriptors, buffering) с точки зрения программиста; практический код с open/read/write/mmap.
-- Love R. (2010). *"Linux Kernel Development, 3rd Edition."* — глава 13 (The Virtual Filesystem) и глава 16 (The Page Cache and Page Writeback) — VFS как абстракция, inode operations, dentry cache, writeback механизм в ядре Linux.
-
-### Книги и курсы
-- [OSTEP: File Systems chapters](https://pages.cs.wisc.edu/~remzi/OSTEP/file-intro.pdf) — бесплатная книга, главы 36-43
-- [MIT 6.S081: File System lab](https://pdos.csail.mit.edu/6.1810/2025/) — практическая работа с ФС в xv6
-
-### Официальная документация
-- [ext4 Documentation](https://www.kernel.org/doc/html/latest/admin-guide/ext4.html) — документация Linux kernel
-- [XFS Documentation](https://xfs.wiki.kernel.org/) — официальная wiki XFS
-
-### Статьи и туториалы
-- [GeeksforGeeks: File Systems](https://www.geeksforgeeks.org/operating-systems/file-systems-in-operating-system/) — базовое объяснение
-- [LWN: Ext4 design](https://lwn.net/Articles/283128/) — глубокий анализ ext4
-- [Understanding fsync](https://blog.httrack.com/blog/2013/11/15/everything-you-always-wanted-to-know-about-fsync/) — почему fsync важен
-
----
-
-*Обновлено: 2026-01-09 — добавлены педагогические секции (5 аналогий: библиотека, паспорт/inode, черновик/journal, page cache, hardlink vs symlink; 6 типичных ошибок; 5 ментальных моделей: путь к данным, жизненный цикл записи, сравнение ФС, VFS адаптер, дерево решений fsync)*
-
----
-
-## Проверь себя
-
-> [!question]- PostgreSQL гарантирует durability через WAL (Write-Ahead Log). Объясни, почему одного write() недостаточно и какую роль играет fsync() в цепочке durability.
-> `write()` помещает данные в page cache ОС (RAM) и возвращается. Данные ещё **не на диске** — при crash (сбой питания, kernel panic) они потеряются. `fsync(fd)` заставляет ядро записать все dirty pages файла на физическое устройство и дождаться подтверждения. Цепочка durability: `write()` → page cache → `fsync()` → disk controller cache → пластины диска. Но даже fsync() может быть ненадёжен: некоторые диски врут о записи (write-back cache без battery). Для полной гарантии: battery-backed disk cache или `O_SYNC` флаг. PostgreSQL делает WAL write + fsync при каждом COMMIT — стоимость 0.1-10 ms определяет max TPS.
-
-> [!question]- Разработчик удалил файл на 10 GB, но `df -h` показывает, что свободное место не увеличилось. Объясни механизм и как решить проблему.
-> Файл удалён из directory entry (имя отвязано от inode), но inode и блоки данных не освобождены, потому что у файла **открытый file descriptor** в каком-то процессе. В Unix/Linux файл физически удаляется (inode + blocks freed), когда link count = 0 И нет открытых fd. `lsof +D /path | grep deleted` покажет процесс. Решения: (1) перезапустить процесс — fd закроется, блоки освободятся; (2) `> /proc/<pid>/fd/<fd_number>` — truncate файл через /proc (не удаляя fd); (3) для production: graceful restart сервиса.
-
-> [!question]- Почему ext4 с delayed allocation может потерять данные при crash, хотя journaling "гарантирует" целостность? Какой режим журнала это исправляет?
-> ext4 **delayed allocation** откладывает выделение дисковых блоков: `write()` → данные в page cache → блоки НЕ выделены на диске. При crash данные в page cache теряются. Journaling (default mode=ordered) журналирует только **метаданные**, не данные. Ordered mode гарантирует порядок: данные пишутся перед метаданными — но delayed allocation ломает это, потому что данные ещё не имеют блоков. **`data=journal`** — журналирует и данные тоже: данные → journal → диск. Безопаснее, но медленнее (двойная запись). Альтернатива: использовать `fsync()` после каждой критичной записи.
-
-> [!question]- Сервер с ext4 показывает "No space left on device", но `df -h` показывает 40% свободного места. В чём причина и как диагностировать?
-> Закончились **inodes**, не дисковое пространство. `df -i` покажет: 100% inode usage. Каждый файл (даже пустой) требует inode. Количество inodes фиксируется при создании ФС (`mkfs.ext4 -N`). Причина: миллионы мелких файлов (mail spool, session files, cache). Диагностика: `find / -xdev -type d | while read d; do echo "$(ls -1 "$d" | wc -l) $d"; done | sort -rn | head` — найти директории с максимумом файлов. Решения: (1) удалить ненужные файлы; (2) пересоздать ФС с `-N` (больше inodes); (3) для будущего: XFS или Btrfs (динамические inodes, не фиксированные).
-
----
-
-## Ключевые карточки
-
-Что такое inode и что он НЕ хранит?
-?
-Inode — структура данных, описывающая файл: права доступа (mode), владелец (uid/gid), размер, timestamps (atime, mtime, ctime), указатели на блоки данных, счётчик hardlinks (nlink). Inode **НЕ хранит имя файла** — имя хранится в directory entry, которая связывает строку-имя с номером inode. Один inode может иметь несколько имён (hardlinks).
-
-В чём разница между hardlink и symlink?
-?
-**Hardlink:** новое имя для того же inode (разделяют данные). Нельзя на директории. Нельзя между ФС. `rm` удаляет только имя, данные живут пока nlink > 0. **Symlink:** отдельный файл со строкой-путём к target. Может на директории. Может между ФС. Может быть "битым" (target удалён). Symlink имеет свой inode, hardlink — нет.
-
-Почему write() возвращается быстро, а fsync() медленно?
-?
-**write():** записывает в page cache (RAM), помечает страницу dirty, возвращается. ~100 ns. Данные НЕ на диске. **fsync():** ждёт пока ядро запишет ВСЕ dirty pages файла на физическое устройство. 0.1-10 ms (зависит от объёма и устройства). Без fsync — данные потеряются при crash. С fsync — durability гарантирована. Writeback daemon ядра периодически (каждые ~30 sec) записывает dirty pages без fsync.
-
-Как journaling ускоряет recovery после crash?
-?
-**Без журнала:** при crash нужен полный fsck — проверка ВСЕЙ файловой системы. На больших дисках — часы. **С журналом:** операции записываются в journal ДО выполнения. При crash — replay незавершённых транзакций (секунды). Три режима ext4: **writeback** (метаданные в журнал, данные когда угодно), **ordered** (данные до метаданных, default), **journal** (и данные, и метаданные — самый безопасный, самый медленный).
-
-Что делает VFS (Virtual File System)?
-?
-VFS — абстракция ядра, предоставляющая единый API (open/read/write/close) для всех файловых систем. Приложение вызывает read() → VFS определяет какая ФС → вызывает конкретную реализацию (ext4, XFS, NFS). Благодаря VFS: `ls` работает одинаково на ext4 и NFS, можно монтировать разные ФС в одно дерево, приложения не зависят от конкретной ФС.
-
-Что такое page cache и почему повторное чтение файла быстрее?
-?
-Page cache — кэш содержимого файлов в RAM. При первом read(): данные загружаются с диска (~10ms HDD, ~0.1ms SSD) в page cache. При повторном read(): данные уже в RAM (~100 ns) — 100,000x быстрее. Ядро автоматически управляет: кэширует часто читаемые файлы, вытесняет редко используемые при нехватке RAM. `free -h` показывает размер в колонке buff/cache.
-
-Почему базы данных используют O_DIRECT?
-?
-O_DIRECT обходит page cache ОС: данные пишутся/читаются напрямую с диска. Причины: (1) БД имеют свой buffer pool, оптимизированный для B-tree доступа — page cache ОС не знает паттерны доступа БД; (2) двойная буферизация (page cache + buffer pool) тратит RAM; (3) O_DIRECT + WAL = контроль durability. PostgreSQL, MySQL InnoDB используют O_DIRECT для data files.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[os-io-devices]] | Файловая система — абстракция поверх блочных устройств (HDD, SSD) |
-| Следующий шаг | [[os-memory-management]] | Page cache, mmap() связывают файлы с виртуальной памятью |
-| Углубиться | [[database-design-optimization]] | БД строят storage engine поверх FS, используют O_DIRECT и fsync |
-| Углубиться | [[os-virtualization]] | OverlayFS — layered FS для Docker контейнеров |
-| Смежная тема | [[databases-transactions-acid]] | Durability в ACID реализуется через fsync() + WAL |
-| Смежная тема | [[git-workflows]] | Git — content-addressable filesystem с объектами по SHA |
-| Обзор | [[os-overview]] | Вернуться к карте раздела Operating Systems |
-
----
-
-*Последнее обновление: 2026-02-14*
-*Проверено: 2026-02-14*
+Connect [[os-synchronization]] to concurrent namespace operations and ownership, [[os-memory-management]] to file mappings and cache residency, and [[os-io-devices]] to completion through the device stack. Continue through [[databases-transactions-acid]] and [[database-design-optimization]] to see how database recovery builds on storage contracts. In [[os-virtualization]], layered filesystems add copy-up and backing-store boundaries to the same questions about identity, allocation and durable state.

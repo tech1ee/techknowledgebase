@@ -16,9 +16,9 @@ prerequisites:
   - "[[kmp-project-structure]]"
   - "[[kmp-architecture-patterns]]"
 related:
-  - [kmp-getting-started]]
+  - "[[kmp-getting-started]]"
   - "[[kmp-project-structure]]"
-  - "[[kmp-ios-deep-dive]"
+  - "[[kmp-ios-deep-dive]]"
 cs-foundations:
   - strangler-fig-pattern
   - incremental-adoption
@@ -27,8 +27,8 @@ cs-foundations:
 status: published
 reading_time: 26
 difficulty: 5
+type: concept
 ---
-
 # Миграция на KMP с Native (Android + iOS)
 
 > **TL;DR:** Миграция на KMP выполняется поэтапно: Model → Data Sources → Use Cases → Repository. Начинай с создания shared модуля через Android Studio Meerkat+. Заменяй Retrofit → Ktor, Hilt → Koin, Room → SQLDelight. iOS интегрируется через XCFramework (CocoaPods/SPM). Монорепо рекомендуется для тесного сотрудничества. Netflix, McDonald's, Duolingo — в production с 50-70% shared code.

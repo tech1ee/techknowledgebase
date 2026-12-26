@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: advanced
 teaches:
   - performance-review-structure
   - pip-management
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 12
 difficulty: 7
 ---
-
 # Performance Conversations: говорить о performance без разрушения отношений
 
 > **TL;DR:** Performance conversations = подготовка + structure + follow-through. Три типа: regular reviews (ongoing), improvement plans (PIP), promotion discussions. Ключевая идея: feedback должен быть ongoing, а не surprise на review. Применяется в: 1-on-1, annual reviews, PIP meetings, promotion discussions.

@@ -1,417 +1,77 @@
 ---
-title: "Стандарт глубины: учебник-энциклопедия"
+title: "Standards for Explanatory Depth and Coherent Teaching"
 created: 2026-02-10
-modified: 2026-02-10
+modified: 2026-12-26
 type: reference
 status: published
-confidence: high
 tags:
+  - topic/learning
+  - type/reference
   - system/guidelines
-  - system/metadata
 related:
-  - "[[improvements]]"
-  - "[[content-types]]"
   - "[[content-levels]]"
-  - "[[cognitive-science-rules]]"
   - "[[anti-ai-boilerplate]]"
+  - "[[frontmatter-standard]]"
+lang: en
 ---
 
-# Стандарт глубины: учебник-энциклопедия
+# Standards for Explanatory Depth and Coherent Teaching
 
-> Каждый материал — глава учебника. Понятная с нуля, с источниками, с объяснением каждого термина. Теория доминирует. Код — иллюстрация.
+A good chapter changes what a reader can explain, predict, and build. After reading it, they should be able to trace how a system behaves step by step, investigate a failure, or defend a tradeoff in a new example. Length, link counts, and diagram quotas do not establish those outcomes.
 
----
+This standard replaces legacy mechanical quotas (word counts, compulsory analogies in every section, comments on every line, fixed visual intervals). At the same time, removing quotas is not permission to compress a teaching chapter into a dry, defensive compliance memo. Every concept and deep-dive chapter must meet the positive teaching floor below. Use natural English under [English Language and Translation Standard](english-language-standard.md).
 
-## Философия
+## Define what the chapter teaches
 
-Vault — не инженерный справочник и не набор шпаргалок. Это **теоретический учебник-энциклопедия**: сборка лучших источников по каждой теме, написанная так, чтобы человек с нулевыми знаниями (при наличии prerequisites) понял каждую концепцию.
+A chapter needs a central question, explicit prerequisites, and an observable outcome. "Understand RAG" is too vague. "Distinguish a retrieval failure from a generation failure and demonstrate both on one query" defines content and practice. Express prerequisites as capabilities and link directly to the chapters that teach them.
 
-Три принципа:
-1. **Теория доминирует** — текст объясняет, код иллюстрирует
-2. **Понятность с нуля** — каждый термин объяснён, каждый переход обоснован
-3. **Источники** — каждый файл опирается на признанные книги и papers
+Difficulty and quality are independent. An introductory chapter can be precise and deep; a difficult chapter can be poorly explained. The levels in [content-levels](content-levels.md) describe required independence.
 
----
+## Four-rung escalation inside every concept or deep-dive chapter
 
-## Соотношение контента
+1. **Plain-English answer upfront (first 100 words):** Lead with what the concept or tool *is*, what problem it solves, and where the reader feels it in real software (for example, watching tokens stream in ChatGPT or running a coding agent in Claude Code / Codex). Explain what something *does* before listing what it does *not* guarantee.
+2. **Visual architecture or geometric blueprint with a beginner legend:** Include at least one canonical visual (Mermaid diagram, dark-mode-safe SVG blueprint, or deterministic quantitative plot) paired with a short **How to read this diagram** legend explaining shapes, arrows, trust boundaries, and one concrete walkthrough.
+3. **Concrete mechanism and worked trace:** Show exact numbers, tensor shapes, wire JSON/HTTP frames, SQL schedules, or small runnable code rather than black-box hand-waving. Introduce each technical term at first substantive use with a plain-English definition and/or a link to the glossary or canonical deep dive.
+4. **Grouped verification boundaries and transfer practice:** Consolidate caveats, failure modes, and experimental limits into a dedicated **Where this breaks** or **Verification boundaries** section instead of interrupting every paragraph with defensive negations. Never write "phantom rebuttals" debating claims from deleted earlier drafts.
 
-### Для deep-dive и concept (intermediate+)
+## Build explanations through causes and consequences
 
-```
-Текст (теория, объяснения, история, аналогии):  80%+
-Диаграммы (ASCII, таблицы):                      10-15%
-Код (иллюстрации):                               5-10%
-```
+Begin with a concrete system behavior, observation, or worked problem. Reveal the mechanism: what enters, what transformation occurs, what comes out, and what determines the result. Diversify domain examples across chapters (coding agents, search engines, multimodal apps, GPU serving, backend services) instead of repeating one fictional store scenario everywhere.
 
-### Почему 80%+ текста
+State where an analogy stops applying once the reader has grasped the positive mental model. Cite shared architectural invariants (such as tenant authorization, idempotency, or schema-vs-truth separation) in one crisp link to their authoritative chapters rather than re-litigating the same checklist in every file.
 
-Текст — основной носитель знания. Читатель учится через объяснение, не через копирование кода. Код помогает увидеть абстрактную идею в конкретном виде, но без окружающего текста он бесполезен.
+## Make examples executable and useful for diagnosis
 
-> **Научная база:** Dual Coding Theory (Paivio, 1986) — визуал дополняет текст, но не заменяет. Текст формирует семантические связи в долговременной памяти, код формирует процедурные.
+Before code, explain the problem and simplifications. After code, explain the significant state change or result, then show where the solution is insufficient. Add comments where the reason for a decision is not evident from the code.
 
-### Правила для кода
+For executable examples, give the exact Python/runtime floor, dependencies, command, and expected result. Distinguish offline contract tests from live-model or deployed-service integrations. End-to-end tutorials should provide both a real pluggable model/runtime path (hosted or local) and a deterministic offline test mode so learners can both verify invariants cleanly and build a real working system.
 
-```
-Каждый фрагмент кода:
-□ Не более 10-15 строк
-□ Каждая строка прокомментирована — ПОЧЕМУ, не ЧТО
-□ Абзац ДО кода: что будем показывать и зачем
-□ Абзац ПОСЛЕ кода: что это демонстрирует, какой вывод
+## Choose visuals for the question being answered
 
-Количество code blocks на файл:
-- concept: 3-5 (ключевые, тщательно разобранные)
-- deep-dive: 5-8 (каждый обёрнут пояснениями)
-- tutorial: столько, сколько нужно
-- reference: по необходимости
-```
+Use a four-tier visual strategy matched to the question:
 
----
+- **Mermaid** for request sequences, agent loops, state machines, and decision flows (keep graphs focused, use unique node IDs, and add a beginner legend).
+- **Hand-crafted SVGs** (with solid dark-mode-safe backgrounds) for canonical layered system architectures, Transformer blocks, memory layouts, and trust boundaries.
+- **Deterministic Python plots (SVG + PNG)** for mathematical geometry, probability distributions, attention heatmaps, scaling curves, and roofline models.
+- **Generated conceptual illustrations** selectively for chapter-opening visual metaphors where no dense text labels are required.
 
-## Минимальный объём пояснительного текста
+Keep essential meaning available in prose so screen readers and text-only viewers lose nothing.
 
-Объём считается в словах **пояснительного текста** (без кода и таблиц).
+## Portable Markdown, math, and knowledge-graph links
 
-| Тип \ Уровень | Beginner | Intermediate | Advanced |
-|---------------|:--------:|:------------:|:--------:|
-| concept | 1500-3000 | 3000-5000 | 5000-8000 |
-| deep-dive | 3000-5000 | 5000-8000 | 8000-12000 |
-| comparison | 1500-2500 | 2500-4000 | 4000-6000 |
-| explainer | 800-1500 | 1500-3000 | 3000-5000 |
-| reference | 500-1000 | 1000-2000 | 2000-3000 |
+For new and revised chapters (especially in the AI track), ensure clean rendering in **both Obsidian and GitHub**:
 
-### Что это значит на практике
+- Use **standard relative Markdown links** (`[KV cache](../ai-glossary.md#kv-cache)`, `[LLM Fundamentals](llm-fundamentals.md)`) in body prose so links work natively on GitHub as well as in Obsidian. Keep YAML `related:` / `prerequisites:` lists valid for vault tooling.
+- Use **standard HTML `<details><summary>...</summary>...</details>`** blocks for collapsible self-check answers so answers stay hidden on both GitHub and Obsidian.
+- Use **`$...$` and `$$...$$`** for MathJax/LaTeX math (never `\(...\)` or `\[...\]`), insert a blank line before indented `$$` blocks inside lists, prefer `\mathrm{...}` or standard macros (`\cos`, `\log`) over `\operatorname{...}`, and use `\lVert...\rVert` / `\thinspace` instead of `\|` / `\,` for reliable GitHub rendering.
+- Give every link a clear purpose (prerequisite, glossary term, comparison, limitation, or next step) and link the first substantive mention of every non-obvious term.
 
-**3000-5000 слов (intermediate concept)** — это 6-10 страниц текста. Примерно как одна глава учебника. Каждая концепция занимает 3-5 абзацев, не одно предложение.
+## Distinguish verified facts from editorial choices
 
-**5000-8000 слов (intermediate deep-dive)** — это 10-16 страниц. Полноценная глава с историей, несколькими аналогиями, пошаговыми объяснениями и разбором заблуждений.
+Research primary sources *before* writing each chapter: official specifications, vendor docs, original papers, and authoritative engineering references. Place inline links beside the claims they support, record structured `primary_sources` (`title`, `url`, `accessed`) in frontmatter, and include an annotated **Sources and further reading** section explaining *what* each source teaches and *why* to read it.
 
----
+Never invent benchmarks, prices, latency targets, or closed-model internals. Label illustrative arithmetic explicitly as worked teaching examples. Keep `modified`, `sources_checked`, and `review_date` accurate and distinct.
 
-## Обязательные элементы (учебник-формат)
+## Test transfer to a new situation
 
-### Каждый файл intermediate+ MUST иметь:
-
-#### Структура
-
-```
-□ Вводный абзац (что + зачем + ключевой инсайт) — 50-100 слов
-□ "Зачем это знать" — мотивация: конкретная проблема, которую решает понимание темы
-□ Терминология — таблица терминов с аналогиями из реальной жизни
-□ Историческая справка — кто, когда, почему придумали (с датами и именами)
-□ Prerequisites — таблица со ссылками на prerequisite-материалы
-```
-
-#### Теория
-
-```
-□ Каждая концепция — минимум 3-5 абзацев развёрнутого объяснения
-  (не "X — это Y", а развёрнутое рассуждение: что, почему, как, зачем)
-□ Минимум 2 аналогии из реальной жизни (НЕ из IT)
-□ Минимум 2 ASCII-диаграммы с объяснением КАЖДОГО элемента в тексте
-□ Мостики между разделами — текстовый переход
-  ("Мы разобрали ГДЕ живут объекты. Но КТО их убирает?")
-□ "Почему именно так" — объяснение design decisions и исторических причин
-□ "Распространённые заблуждения" — что люди думают неправильно и почему
-```
-
-#### Границы
-
-```
-□ "Когда НЕ применяется" — ограничения с объяснением причин
-□ "Подводные камни" — что может пойти не так и почему
-```
-
-#### Связи
-
-```
-□ Секция "Связь с другими темами" — абзац про каждую related-ссылку:
-  чем связано, что даёт понимание одного для другого, в каком порядке читать
-□ "Что читать дальше" — рекомендованный порядок чтения
-```
-
-#### Источники
-
-```
-□ Секция "Источники и дальнейшее чтение"
-□ Минимум 2-3 признанных источника (книги, papers, talks)
-□ Формат: Автор (год). Название. — зачем читать / что даёт
-```
-
----
-
-## Правило "Код как иллюстрация" (Code as Illustration)
-
-### Антипаттерн: код как основной контент
-
-```markdown
-❌ ПЛОХО:
-
-## Mutex
-
-```kotlin
-val mutex = Mutex()
-mutex.lock()
-try { sharedState++ }
-finally { mutex.unlock() }
-```
-
-Код есть. Объяснения нет. Читатель видит синтаксис,
-но не понимает ЗАЧЕМ, ПОЧЕМУ, и ЧТО будет если этого не делать.
-```
-
-### Правильно: код иллюстрирует теорию
-
-```markdown
-✅ ХОРОШО:
-
-## Mutex: взаимное исключение
-
-Mutex (mutual exclusion) — механизм, гарантирующий что только один
-поток в каждый момент времени выполняет критическую секцию кода.
-
-Представь дверь с одним ключом: пока один человек внутри, остальные
-ждут у двери. Ключ — это mutex. Человек берёт ключ (lock), входит,
-делает дело, выходит и возвращает ключ (unlock). Пока ключ занят —
-никто другой войти не может.
-
-Почему это нужно? Без mutex два потока могут одновременно читать
-и записывать одну переменную. Результат непредсказуем — это
-называется race condition (гонка данных). Классический пример:
-два кассира одновременно снимают деньги с одного счёта.
-
-```kotlin
-val mutex = Mutex()          // Создаём "ключ от двери"
-mutex.lock()                 // Берём ключ — теперь мы одни внутри
-try {
-    sharedState++            // Безопасно: никто другой не изменит
-} finally {
-    mutex.unlock()           // Возвращаем ключ — следующий может войти
-}
-```
-
-Блок `try/finally` гарантирует, что ключ будет возвращён даже если
-внутри произошла ошибка. Без этого — deadlock: ключ потерян,
-остальные ждут вечно. Это одна из самых частых ошибок при работе
-с блокировками (подробнее: [[synchronization-primitives]]).
-```
-
-### Чеклист для каждого code block
-
-```
-□ Абзац ДО: что будем показывать и зачем
-□ Комментарии в коде: ПОЧЕМУ, не ЧТО
-□ Абзац ПОСЛЕ: что это демонстрирует, какой вывод, что будет если не делать
-□ Код ≤ 15 строк (если больше — разбить на части с объяснениями между)
-```
-
----
-
-## Правило источников
-
-### MUST для каждого файла intermediate+
-
-```
-□ Минимум 2 признанных источника (книги, статьи, доклады)
-□ Формат: Автор (год). Название. — зачем читать / что даёт
-□ Приоритет: учебники > papers > talks > блоги
-```
-
-### Каталог признанных источников по областям
-
-**Memory & OS:**
-- Tanenbaum, A. (2014). Modern Operating Systems — фундамент: процессы, память, файловые системы
-- Bryant, R. & O'Hallaron, D. (2015). Computer Systems: A Programmer's Perspective — связь hardware и software
-- Love, R. (2010). Linux Kernel Development — как это реализовано в Linux
-- Silberschatz, A. et al. (2018). Operating System Concepts — альтернативный учебник, хорош для сравнения
-
-**Compilation:**
-- Aho, A. et al. (2006). Compilers: Principles, Techniques, and Tools (Dragon Book) — каноническая книга по компиляторам
-- Appel, A. (1998). Modern Compiler Implementation — более практичный подход
-- Grune, D. et al. (2012). Modern Compiler Design — современный взгляд
-
-**Type Systems:**
-- Pierce, B. (2002). Types and Programming Languages (TAPL) — библия систем типов
-- Cardelli, L. & Wegner, P. (1985). On Understanding Types, Data Abstraction, and Polymorphism — фундаментальная статья
-
-**Concurrency:**
-- Herlihy, M. & Shavit, N. (2012). The Art of Multiprocessor Programming — от теории к практике
-- Ben-Ari, M. (2006). Principles of Concurrent and Distributed Programming — академический подход
-- Pike, R. (2012). Concurrency is not Parallelism (talk) — каноническое объяснение разницы
-
-**Algorithms & Data Structures:**
-- Cormen, T. et al. (2009). Introduction to Algorithms (CLRS) — стандартный учебник
-- Sedgewick, R. & Wayne, K. (2011). Algorithms — более доступный подход
-- Knuth, D. (1997). The Art of Computer Programming — для глубокого погружения
-- Halim, S. (2013). Competitive Programming Handbook — для олимпиадных структур данных
-
-**General CS:**
-- Abelson, H. & Sussman, G. (1996). Structure and Interpretation of Computer Programs (SICP)
-- Patterson, D. & Hennessy, J. (2017). Computer Organization and Design — архитектура компьютера
-
----
-
-## Понятность с нуля (Zero-Knowledge Accessibility)
-
-### Принцип
-
-Каждый файл intermediate+ должен быть понятен человеку, который:
-- Имеет prerequisites (указаны в frontmatter)
-- Имеет НУЛЕВЫЕ знания по текущей теме
-- Возможно, имеет проблемы с концентрацией (ADHD)
-
-> **Научная база:** Зона ближайшего развития (Vygotsky, 1978) — эффективное обучение возможно только в зоне между "уже знаю" и "слишком сложно". Prerequisites определяют нижнюю границу. Текущий материал — содержимое зоны.
-
-### Что это значит на практике
-
-```
-□ Каждый термин объяснён при первом появлении
-□ Нет "подразумеваемых" знаний — всё явно
-□ Аналогии из реальной жизни для абстрактных концепций
-□ Переход от простого к сложному (scaffolding)
-□ Каждый раздел опирается на предыдущий
-```
-
-### Антипаттерн
-
-```
-❌ "Type erasure обеспечивает backwards compatibility через raw types."
-(Предполагает знание: что такое erasure, что такое backwards compatibility
-в контексте generics, что такое raw types)
-
-✅ "Когда Java 5 добавила generics в 2004, миллионы строк кода уже
-работали без них. Удалить старый код нельзя — сломаешь всё. Решение:
-компилятор проверяет типы, а потом СТИРАЕТ их (type erasure). В
-байткоде List<String> и List<Integer> — одинаковые. Это позволило
-старому коду работать с новым без изменений, но создало проблемы..."
-```
-
----
-
-## ADHD-friendly структура
-
-> **Источник:** Gloria Mark (2016) — средний attention span на одном экране: 47 секунд.
-
-```
-□ Визуальный прерыватель каждые 200-300 слов
-  (диаграмма, таблица, callout, code block)
-□ Короткие абзацы (3-5 предложений максимум)
-□ Заголовки — вопросы или утверждения
-  ("ПОЧЕМУ память разделена?", не "Организация памяти")
-□ Мостики между разделами — текстовый переход
-  ("Мы разобрали X. Но остался вопрос: Y?")
-□ Callout-боксы для ключевых идей:
-  > **Ключевая идея:** ...
-□ Разная длина предложений:
-  Короткое. Среднее с контекстом. А иногда длинное,
-  которое связывает идеи и разворачивает мысль.
-```
-
----
-
-## Чеклист перед публикацией
-
-> 7 пунктов — в пределах эффективности (Gawande, 2009)
-
-```
-□ Текст 80%+ (теория доминирует, код — иллюстрация)
-□ Каждая концепция: 3-5 абзацев объяснения (не 1 предложение)
-□ Каждый code block обёрнут пояснениями (абзац до + абзац после)
-□ Источники: 2+ признанных книг/papers с пояснением "зачем читать"
-□ Связи: абзац-объяснение для каждой related-ссылки
-□ Понятность: термины объяснены при первом появлении
-□ Визуальный прерыватель каждые 200-300 слов
-```
-
----
-
-## Связность через inline wiki-links
-
-Стандарт `related:` в frontmatter фиксирует 2–5 ключевых связей на уровне метаданных. Но читатель, который встретил незнакомый термин в теле текста, не должен покидать Obsidian, чтобы разобраться. Отсюда отдельное правило связности внутри текста.
-
-### Правило
-
-Каждый термин, концепция, инструмент, библиотека или файл формата, имеющий собственную страницу в vault, связывается `[[wiki-link]]` **при первом упоминании в теле материала**. Повторные упоминания — без ссылки, чтобы не захламлять текст.
-
-Это включает:
-- API и спецификации (например, первое упоминание `Vulkan` в файле про Android-графику → `[[vulkan-on-android-fundamentals]]`)
-- Связанные концепции (первое упоминание `gimbal lock` в файле про вращения → `[[quaternions-and-rotations]]`)
-- Инструменты и библиотеки (первое упоминание `Filament` → `[[filament-architecture-deep]]`)
-- Форматы данных (`glTF`, `SPIR-V`, `KTX2`)
-- Математические объекты (`quaternion`, `BRDF`, `Jacobian`)
-
-### Что делать, если страницы ещё нет
-
-Термин всё равно требует действия:
-1. Сохранить wiki-link в тексте (будет «красной» ссылкой в Obsidian).
-2. Добавить запись в `000-inbox/_inbox-queue.md` с описанием, какой файл надо создать.
-3. В текущем файле кратко объяснить термин (1 предложение), чтобы читатель не завис.
-
-### Исключения
-
-- H-заголовки внутри того же файла — не требуют ссылок.
-- Термины из повседневного программистского словаря, не имеющие собственной страницы (`if`, `thread`, `log`) — не ссылаются.
-- Тема соседнего модуля, которая и так в `related:` — ссылается один раз при первом появлении, без повторов.
-
-### Зачем это работает
-
-Эффект сети Obsidian ценен только при плотности связей. Файл с 2–3 ссылками — это статья. Файл с 15–20 ссылками — узел сети, через который читатель движется нелинейно, сам выбирая глубину погружения. Принцип соответствует модели hypertext (Nelson, 1965), а также современному знанию об эффективном рекалле через контекстное связывание (Kosslyn, Koenig, 1992).
-
----
-
-## Паттерн «Три уровня погружения»
-
-Приём, применённый в [[big-o-complexity]] (УРОВЕНЬ 1 для бабушки → УРОВЕНЬ 2 для студента → УРОВЕНЬ 3 для профессионала). Формализуется как обязательный для определённого класса материалов.
-
-### Когда применять
-
-Обязательно — для deep-dive по фундаментальной теме, которая читается одновременно:
-- новичком (нулевой опыт с темой),
-- разработчиком mid-уровня (видел, но не копал),
-- профессионалом (ищет edge cases и точные формулировки).
-
-Признак применимости: файл имеет в тегах одновременно базовые concept-тематики и advanced-атрибуты. Если один уровень доминирует (например, узкий advanced-топик с полным списком prerequisites), приём необязателен — читатель уже подготовлен.
-
-### Структура трёх уровней
-
-```
-## Уровень 1 — для бабушки
-{Ноль кода. Только аналогии из реальной жизни.
- Объясняем WHY и WHAT, без HOW.}
-
-## Уровень 2 — для студента
-{Формальные определения, первый рабочий код (≤10 строк),
- пошаговые алгоритмы, простая математика.
- Отвечаем на HOW.}
-
-## Уровень 3 — для профессионала
-{Edge cases, оптимизации, trade-offs, взаимодействия с
- другими системами, корнер-кейсы в production.
- Отвечаем на BUT WHAT IF.}
-```
-
-Каждый уровень замкнут: читатель, остановившийся после Уровня 1, не чувствует, что текст оборван. Читатель на Уровне 3 не перечитывает Уровень 1, но может к нему вернуться за аналогией.
-
-### Почему работает
-
-Модель соответствует cognitive-science-rules#Зона ближайшего развития (Vygotsky, 1978): разные читатели находятся в разных ZPD, и один и тот же файл служит им через выбранный уровень. Также реализует принцип Progressive Disclosure (Nielsen, 2006): сложность открывается по мере готовности читателя.
-
-### Эталоны в vault
-
-- [[big-o-complexity]] — три уровня явно помечены H2-заголовками.
-- [[solid-principles]] — формально без пометки «уровень», но функционально разнесено: обзор → каждый принцип по отдельности → система целиком.
-- Новые материалы по 3D-графике (например, [[matrices-for-transformations]], [[quaternions-and-rotations]], [[pbr-physically-based-rendering]]) применяют три уровня.
-
----
-
-## Связанные файлы
-
-- [[improvements]] — MUST/SHOULD/NICE чеклисты (пункт 7: глубина и источники)
-- [[content-types]] — типы контента и обязательные элементы
-- [[content-levels]] — уровни качества и Bloom's Taxonomy
-- [[cognitive-science-rules]] — научная база: Scaffolding, Dual Coding, Source Authority
-- [[anti-ai-boilerplate]] — запрещённые шаблоны и заполнители
-
----
-
-*Создано: 2026-02-10*
-*Обновлено: 2026-04-20 — добавлены секции «Связность через inline wiki-links» и «Паттерн "Три уровня погружения"».*
+Provide a worked example, then change its conditions in an exercise. Each collapsible answer should explain the reasoning and a typical mistake. Automated linters verify frontmatter, local links, heading anchors, math syntax heuristics, and duplicate Mermaid node labels; editorial and cross-model reviews verify truth, native rendering, clarity, and pedagogical value.

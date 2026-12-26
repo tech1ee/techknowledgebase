@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [senior-engineer, staff-engineer]
 teaches:
   - founding engineer role
@@ -23,7 +22,6 @@ prerequisites:
 reading_time: 10
 difficulty: 6
 ---
-
 # Founding Engineer
 
 > **TL;DR:** Founding engineer = first 1-5 non-founder engineers. High risk, high reward. Role: build everything, wear all hats, shape culture. Equity: 0.5-2% typical. Due diligence: founders, market, runway. Not for everyone — requires comfort with chaos.

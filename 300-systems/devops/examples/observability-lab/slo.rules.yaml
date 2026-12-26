@@ -1,0 +1,28 @@
+groups:
+  - name: lesson-slo
+    interval: 1m
+    rules:
+      - record: lesson:requests:rate5m
+        expr: sum by (service) (rate(lesson_requests_total[5m]))
+      - record: lesson:bad:rate5m
+        expr: sum by (service) (rate(lesson_requests_total{outcome="bad"}[5m]))
+      - record: lesson:requests:rate1h
+        expr: sum by (service) (rate(lesson_requests_total[1h]))
+      - record: lesson:bad:rate1h
+        expr: sum by (service) (rate(lesson_requests_total{outcome="bad"}[1h]))
+      - alert: LessonFastBudgetBurn
+        expr: |
+          (lesson:bad:rate1h / lesson:requests:rate1h > 14.4 * 0.001)
+          and on (service)
+          (lesson:bad:rate5m / lesson:requests:rate5m > 14.4 * 0.001)
+        labels:
+          severity: page
+        annotations:
+          summary: Sustained fast request-budget burn
+      - alert: LessonTelemetryAbsent
+        expr: absent(lesson_requests_total{service="lesson"})
+        for: 2m
+        labels:
+          severity: investigate
+        annotations:
+          summary: Expected lesson counter is absent

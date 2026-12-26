@@ -19,8 +19,8 @@ related:
   - "[[android-testing]]"
   - "[[ios-testing]]"
   - "[[testing-fundamentals]]"
+modified: 2026-12-26
 ---
-
 # Cross-Platform Testing: XCTest vs JUnit
 
 ## TL;DR

@@ -19,8 +19,8 @@ related:
   - "[[kmp-migration-from-native]]"
   - "[[kmp-migration-from-flutter]]"
   - "[[architecture-decisions]]"
+modified: 2026-12-26
 ---
-
 # Cross-Platform: Decision Guide
 
 Руководство по выбору технологического стека для мобильной разработки.

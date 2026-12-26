@@ -1,7 +1,7 @@
 ---
-title: "Перебор с возвратом (Backtracking)"
+title: "Backtracking"
 created: 2025-12-30
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 difficulty: intermediate
@@ -27,1869 +27,285 @@ related:
   - "[[greedy-algorithms]]"
   - "[[graphs]]"
 
-reading_time: 84
-difficulty: 5
+reading_time: 40
 ---
 
 # Backtracking
 
-## TL;DR
+Backtracking explores a space of partial decisions. It chooses one extension, searches the resulting subproblem, and restores the earlier state before trying the next extension. Constraints can eliminate a whole subtree when no completion below it is possible. The method can find one solution, enumerate every solution, count solutions, or optimize an objective; the stopping rule and the validity of each pruning decision determine what it returns.
 
-Backtracking explores all possible solutions by incrementally building candidates and abandoning them ("backtracking") when they violate constraints. Core pattern: **Choose → Explore → Unchoose**. Solves subsets, permutations, combinations, N-Queens, Sudoku. Exponential time complexity O(2^n) or O(n!) but pruning reduces search space dramatically.
+Start with [[recursion-fundamentals]], [[trees-binary]] and [[dfs-bfs-patterns]]. Here the search tree is usually implicit: a node represents a partial assignment rather than an allocated tree object. Subsets and permutations introduce the choice rules; N-Queens, Sudoku and word search show how constraints and state ownership change the implementation. Read [[combinatorics]] alongside the output-size analysis, then connect repeated subproblems to [[dynamic-programming]] and irreversible choice proofs to [[greedy-algorithms]].
 
----
+## The search state is a contract
 
-## Теоретические основы
+A partial state must identify the decisions already made, the legal next choices and the condition for a complete answer. For subsets, an increasing next index prevents selecting an earlier position again. For permutations, every unused position remains eligible, because order distinguishes answers. For Sudoku, the state is a partial assignment satisfying all givens and the row, column and box constraints.
 
-### Формальное определение
+Completeness means that every required solution appears below some explored branch. Soundness means that every emitted answer satisfies the problem. Termination needs a decreasing measure: unused positions, unfilled cells, or a positive remaining target that decreases at each recursive step. “Call recursively” alone proves none of these properties. Erickson’s authored backtracking chapter develops the implicit search-tree view through N-Queens and related problems. [Read the chapter](https://jeffe.cs.illinois.edu/teaching/algorithms/book/02-backtracking.pdf).
 
-> **Backtracking** — систематический метод перебора всех потенциальных решений задачи путём построения дерева пространства состояний (state-space tree) и отсечения (pruning) ветвей, которые заведомо не ведут к допустимому решению.
+Consider all subsets of two distinct values `A` and `B`. A binary decision tree asks once per position whether to include it. Its four leaves are the answers, while its seven total nodes also include the intermediate decisions. For domains of sizes `d₁,…,dₙ`, a full unpruned assignment tree has `∏dᵢ` leaves and `1 + Σₖ₌₁ⁿ ∏ᵢ₌₁ᵏ dᵢ` total nodes. Confusing those quantities makes a search-cost estimate incorrect even before constraint checks and output copying are counted.
 
-Термин "backtracking" введён **Деррик Генри Лемером** (Derrick Henry Lehmer) в 1950-х годах, хотя сам метод использовался задолго до этого. Формализация алгоритма и анализ его эффективности принадлежат нескольким исследователям:
-
-| Автор | Год | Вклад |
-|-------|-----|-------|
-| **Gauss** | 1850 | Задача N ферзей — одна из первых задач, решаемых перебором с возвратом |
-| **Lehmer, D.H.** | 1950s | Ввёл термин "backtracking" |
-| **Golomb & Baumert** | 1965 | Формализация backtracking как общего метода ("Backtrack Programming", JACM) |
-| **Knuth, D.** | 1968 | Анализ деревьев поиска, оценка размера пространства (TAOCP vol.4) |
-| **Nillsson** | 1971 | Связь backtracking с поиском в пространстве состояний (AI) |
-
-### Дерево пространства состояний (State-Space Tree)
-
-Backtracking работает над **неявным деревом решений**:
-
-```
-                        ∅                    ← корень (пустое решение)
-                    /   |   \
-                  a     b     c              ← уровень 1: первый выбор
-                / \   / \   / \
-              ab  ac ba bc ca cb             ← уровень 2: второй выбор
-             ...  ...                        ← и т.д.
+```mermaid
+flowchart TB
+    Root["Decide A; path empty"] -->|include A| A["Decide B; path A"]
+    Root -->|exclude A| Empty["Decide B; path empty"]
+    A -->|include B| AB["Emit A, B"]
+    A -->|exclude B| AOnly["Emit A"]
+    Empty -->|include B| BOnly["Emit B"]
+    Empty -->|exclude B| None["Emit empty subset"]
 ```
 
-**Формально:** пусть задача требует найти вектор `(x₁, x₂, ..., xₙ)`, где каждое `xᵢ ∈ Sᵢ`. Дерево пространства состояний — это дерево, в котором:
-- Корень = пустой вектор `()`
-- Узел на глубине `k` = частичное решение `(x₁, ..., xₖ)`
-- Листья = полные кандидаты `(x₁, ..., xₙ)`
-- Размер дерева = `|S₁| × |S₂| × ... × |Sₙ|`
+## Restore the parent state, including on early return
 
-### Pruning и корректность
-
-Ключевое свойство backtracking — **безопасное отсечение** (safe pruning):
-
-> **Теорема:** Если для частичного решения `(x₁, ..., xₖ)` можно доказать, что никакое его расширение `(x₁, ..., xₖ, xₖ₊₁, ..., xₙ)` не удовлетворяет ограничениям, то всё поддерево может быть отсечено без потери решений.
-
-Это превращает полный перебор `O(∏|Sᵢ|)` в значительно меньший поиск, хотя worst-case остаётся экспоненциальным.
-
-### Связь с другими парадигмами
-
-| Парадигма | Стратегия поиска | Отличие от Backtracking |
-|-----------|------------------|------------------------|
-| **Brute Force** | Перебирает ВСЕ кандидаты | Нет отсечения — проверяет каждый |
-| **Backtracking** | DFS + pruning | Отсекает невозможные ветви рано |
-| **Branch & Bound** | Backtracking + оценочная функция (bound) | Добавляет оценку "лучшего возможного" для оптимизационных задач |
-| **Dynamic Programming** | Разбивает на подзадачи | Требует оптимальную подструктуру + перекрытие подзадач |
-| **Greedy** | Локально оптимальный выбор | Никогда не возвращается — нет backtrack |
-
-### Constraint Satisfaction Problems (CSP)
-
-Backtracking — основной метод решения **CSP** (задач удовлетворения ограничений):
-
-> **CSP** = тройка `(X, D, C)`, где:
-> - `X = {x₁, ..., xₙ}` — переменные
-> - `D = {D₁, ..., Dₙ}` — домены значений
-> - `C` — множество ограничений
-
-N-Queens, Sudoku, Map Coloring, SAT — все являются CSP. Backtracking решает CSP, последовательно присваивая значения переменным и откатываясь при нарушении ограничений.
-
-**Оптимизации для CSP** (Mackworth, 1977):
-- **Forward Checking** — после присваивания `xₖ` удаляет несовместимые значения из доменов будущих переменных
-- **Arc Consistency (AC-3)** — поддерживает консистентность между всеми парами переменных
-- **Variable/Value Ordering** — MRV (Minimum Remaining Values), LCV (Least Constraining Value)
-
-### Оценка размера дерева поиска (Knuth, 1975)
-
-Кнут предложил метод **стохастической оценки** размера дерева backtracking: случайный путь от корня к листу с подсчётом branching factor на каждом уровне. Это позволяет оценить, сколько узлов посетит алгоритм, до его запуска.
-
----
-
-## Часть 1: Интуиция без кода
-
-> **Цель:** понять ИДЕЮ Backtracking до любого кода. Если ты понимаешь эти аналогии — ты уже понимаешь паттерн.
-
-### Ты уже используешь Backtracking каждый день
-
-| Ситуация | Как ты это делаешь | Элемент Backtracking |
-|----------|-------------------|----------------------|
-| **Идёшь по лабиринту** | Упёрся в тупик → возвращаешься к развилке → пробуешь другой путь | Классический backtrack |
-| **Решаешь судоку** | Поставил цифру → не подошла → стёр → попробовал другую | Choose-Unchoose |
-| **Собираешь пазл** | Примерил деталь → не подходит → отложил → взял другую | Constraint checking |
-| **Планируешь маршрут** | Этот путь слишком длинный → отказываюсь → ищу короче | Pruning |
-| **Пишешь код с IDE** | Автодополнение предложило → не то → отменил → выбрал другое | Explore-Undo |
-
-### Аналогия 1: Лабиринт с мелом
-
-```
-Ты в лабиринте. У тебя в руке мел.
-
-Шаг 1: На каждой развилке ОТМЕЧАЕШЬ мелом откуда пришёл
-       ┌───────────────────────┐
-       │ S ──→ ◯ ──→ ◯ ──→ X   │
-       │       │       ↑ тупик!│
-       │       │       │       │
-       │       └──→ ◯ ─┘       │
-       └───────────────────────┘
-       Метка мелом = "запомнил путь"
-
-Шаг 2: Упёрся в тупик → ИДЁШЬ НАЗАД по меткам
-       ┌───────────────────────┐
-       │ S ──→ ◯ ──← ◯ ←── X   │
-       │       │   возврат     │
-       │       ↓               │
-       │       ◯ ──→ ...       │
-       └───────────────────────┘
-
-Шаг 3: На развилке пробуешь ДРУГОЙ путь
-
-Шаг 4: Повторяешь пока не найдёшь выход
-
-Мел = рекурсивный call stack
-Возврат = backtrack
-Развилка = for loop
-```
-
-**Почему это работает:** Ты НИКОГДА не забудешь, где был. Мел (call stack) помнит весь путь. Когда возвращаешься — стираешь метку (unchoose).
-
-### Аналогия 2: Примерочная в магазине
-
-```
-Задача: Собрать outfit из N вещей
-
-                    ГАРДЕРОБ
-        ┌─────┬─────┬─────┬─────┬─────┐
-        │ 👔  │ 👕  │ 👖  │ 👗  │ 👟  │
-        └─────┴─────┴─────┴─────┴─────┘
-
-Процесс:
-1. ВЫБИРАЮ рубашку (choose)        → Надеваю 👔
-2. СМОТРЮ в зеркало (explore)      → Не нравится?
-3. СНИМАЮ рубашку (unchoose)       → Кладу обратно
-4. ВЫБИРАЮ другую (next choice)    → Надеваю 👕
-5. ...повторяю...
-
-Комбинации:
-  👔 + 👖 = ❌ (не подходит)
-  👔 + 👗 = ❌ (не подходит)
-  👕 + 👖 = ✅ (нравится!)
-  ...
-```
-
-**Ключевой принцип:** После примерки ОБЯЗАТЕЛЬНО вешаешь вещь обратно (unchoose). Иначе следующая комбинация будет неполной!
-
-### Аналогия 3: Дерево решений
-
-```
-Задача: Выбрать подмножества из [A, B]
-
-Каждый элемент: "Брать или не брать?"
-
-                     []
-                    /  \
-            Взять A?
-               /  \
-             [A]   []
-            /  \   / \
-    Взять B?
-          /\   /\
-      [A,B][A][B][]
-
-Листья = все возможные решения!
-
-Backtracking = Обход дерева вглубь (DFS):
-1. Идём влево → [A] → влево → [A,B] → ЛИСТОК! Записали.
-2. ← Назад к [A] → вправо → [A] → ЛИСТОК! Записали.
-3. ← ← Назад к [] → вправо → [] → влево → [B] → ...
-```
-
-**Главная идея:** Backtracking обходит ВСЕ ветви дерева решений, но умеет отсекать (prune) заведомо плохие ветви.
-
-### Числовой пример БЕЗ кода
-
-**Задача:** Найти все способы разменять 5 рублей монетами [1, 2, 5].
-
-```
-Начинаем с суммы = 0, цель = 5
-
-                    sum=0
-                   /  |  \
-               +1   +2   +5
-               /    |     \
-           sum=1  sum=2  sum=5 ✓ → [5]
-           / | \   / | \
-         +1 +2 +5 +1 +2 +5
-         /   |   \
-      sum=2 sum=3 sum=6 ✗ (превысили!)
-             ...
-
-Находим все решения:
-[5]
-[2, 2, 1] или [2, 1, 2] или [1, 2, 2]
-[2, 1, 1, 1] или [1, 2, 1, 1] или ...
-[1, 1, 1, 1, 1]
-
-Pruning: если sum > 5 → НЕ идём дальше по этой ветке!
-```
-
-### Формула Choose → Explore → Unchoose
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                                                            │
-│  for каждый_вариант in доступные_варианты:                 │
-│                                                            │
-│      ┌─ CHOOSE ────────────────────────────────────────┐   │
-│      │ • Добавить вариант в текущее решение            │   │
-│      │ • Пометить как использованный                   │   │
-│      │ • Изменить состояние                            │   │
-│      └─────────────────────────────────────────────────┘   │
-│                          ↓                                 │
-│      ┌─ EXPLORE ───────────────────────────────────────┐   │
-│      │ • Рекурсивно вызвать себя                       │   │
-│      │ • Исследовать все пути с этим выбором           │   │
-│      └─────────────────────────────────────────────────┘   │
-│                          ↓                                 │
-│      ┌─ UNCHOOSE ──────────────────────────────────────┐   │
-│      │ • Убрать вариант из текущего решения            │   │
-│      │ • Снять пометку использования                   │   │
-│      │ • Вернуть состояние как было                    │   │
-│      └─────────────────────────────────────────────────┘   │
-│                                                            │
-└────────────────────────────────────────────────────────────┘
-
-КРИТИЧЕСКИ ВАЖНО: без UNCHOOSE алгоритм НЕ работает!
-```
-
----
-
-## Часть 2: Почему Backtracking бывает сложен?
-
-### С чем борются новички
-
-| Проблема | Почему возникает | Как преодолеть |
-|----------|------------------|----------------|
-| **Забывают unchoose** | Кажется, что "и так сработает" | Правило: каждый choose ДОЛЖЕН иметь unchoose |
-| **Передают ссылку вместо копии** | `result.add(current)` — все записи одинаковые! | Всегда `result.add(current.toList())` |
-| **Путают subsets/permutations** | Разные условия start index и used[] | Subsets: `start = i+1`. Permutations: `used[]` |
-| **Не могут определить base case** | Когда остановиться неочевидно | "Что является полным решением?" |
-| **Пропускают pruning** | Алгоритм работает, но очень медленно | Добавить ранние проверки |
-
-### Главная сложность: Три похожих, но разных задачи
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                   КОМБИНАТОРНЫЕ ЗАДАЧИ                      │
-│                          │                                  │
-│      ┌───────────────────┼───────────────────┐              │
-│      │                   │                   │              │
-│  SUBSETS            PERMUTATIONS        COMBINATIONS        │
-│  (подмножества)     (перестановки)      (комбинации)        │
-│                                                             │
-│  • Порядок НЕ важен   • Порядок ВАЖЕН     • Порядок НЕ важен│
-│  • Можно брать        • ВСЕ элементы      • Ровно k элементов
-│    любое кол-во         должны быть                         │
-│                                                             │
-│  {1,2} = {2,1}        [1,2] ≠ [2,1]      C(n,k)            │
-│                                                             │
-│  start = i + 1        used[] массив      start = i + 1      │
-│                                           + size == k       │
-│                                                             │
-│  2^n решений          n! решений         C(n,k) решений     │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Почему это путает:** Студент видит "backtracking" и думает, что один шаблон подходит для всех. Но отличия критичны!
-
-### Типичные ошибки с примерами
-
-#### Ошибка 1: Забыли unchoose
-
-```
-❌ НЕПРАВИЛЬНО:
-fun backtrack(start: Int) {
-    result.add(current.toList())
-    for (i in start until nums.size) {
-        current.add(nums[i])     // Choose
-        backtrack(i + 1)         // Explore
-        // ← ЗАБЫЛИ UNCHOOSE!
-    }
-}
-
-Что происходит:
-backtrack(0): current = []
-  i=0: current = [1]
-  backtrack(1): current = [1]
-    i=1: current = [1, 2]
-    backtrack(2): current = [1, 2]
-      i=2: current = [1, 2, 3]  ← накапливается!
-      backtrack(3): ... current всё ещё [1, 2, 3]
-    // возврат, но current = [1, 2, 3] ← ПРОБЛЕМА!
-    i=2: current = [1, 2, 3, 3] ← ДУБЛЬ!
-
-✅ ПРАВИЛЬНО:
-fun backtrack(start: Int) {
-    result.add(current.toList())
-    for (i in start until nums.size) {
-        current.add(nums[i])                     // Choose
-        backtrack(i + 1)                         // Explore
-        current.removeAt(current.lastIndex)      // UNCHOOSE!
-    }
-}
-```
-
-#### Ошибка 2: Передача ссылки вместо копии
-
-```
-❌ НЕПРАВИЛЬНО:
-result.add(current)  // ВСЕ записи указывают на ОДИН список!
-
-Пошаговый trace:
-Step 1: current = [1], result.add(current) → result = [[1]]
-Step 2: current = [1, 2], result.add(current) → result = [[1,2], [1,2]]
-        ← ОБРАТИТЕ ВНИМАНИЕ: первая запись ТОЖЕ изменилась!
-Step 3: current = [], result = [[], [], []]
-        ← В конце ВСЕ записи пустые!
-
-Почему? Все записи — ссылки на ОДИН И ТОТ ЖЕ объект current.
-
-✅ ПРАВИЛЬНО:
-result.add(current.toList())  // Создаём КОПИЮ
-
-// Или в Java:
-result.add(new ArrayList<>(current));
-```
-
-#### Ошибка 3: Неправильный start index для разных задач
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                                                              │
-│  SUBSETS / COMBINATIONS:                                     │
-│                                                              │
-│    for (i in start until n)        ← начинаем с start        │
-│        backtrack(i + 1)            ← передаём i + 1          │
-│                                                              │
-│  Почему? Чтобы не брать элемент ЛЕВЕЕ текущего.              │
-│  [1,2] и [2,1] — это ОДНО подмножество!                      │
-│                                                              │
-├──────────────────────────────────────────────────────────────┤
-│                                                              │
-│  PERMUTATIONS:                                               │
-│                                                              │
-│    for (i in 0 until n)            ← ВСЕГДА с 0              │
-│        if (used[i]) continue       ← пропускаем использованные
-│        used[i] = true              │
-│        backtrack()                 │
-│        used[i] = false             │
-│                                                              │
-│  Почему? [1,2] и [2,1] — это РАЗНЫЕ перестановки!            │
-│  Но один элемент нельзя использовать дважды.                 │
-│                                                              │
-└──────────────────────────────────────────────────────────────┘
-```
-
-#### Ошибка 4: Забыли отсортировать для обработки дубликатов
-
-```
-nums = [1, 2, 1]  ← есть дубликаты
-
-❌ БЕЗ СОРТИРОВКИ:
-Подмножества: [], [1], [1,2], [1,2,1], [1,1], [2], [2,1], [1]
-                 ↑                            ↑         ↑
-              дубль [1]                   дубль [1,2]  дубль [1]
-
-✅ ПОСЛЕ СОРТИРОВКИ nums = [1, 1, 2]:
-+ условие if (i > start && nums[i] == nums[i-1]) continue
-
-Подмножества: [], [1], [1,1], [1,1,2], [1,2], [2]
-                        ↑
-                 второй 1 разрешён на ГЛУБОКОМ уровне,
-                 но пропущен на ТОМ ЖЕ уровне
-```
-
-### Что делает backtracking медленным?
-
-```
-Без pruning (наивный перебор):
-N-Queens n=8:  проверяем ~8^8 = 16,777,216 позиций
-Sudoku:        проверяем ~9^81 позиций (больше атомов во вселенной!)
-
-С pruning (умный backtracking):
-N-Queens n=8:  проверяем ~15,000 позиций (в 1000 раз меньше!)
-Sudoku:        обычно < 10,000 проверок
-
-┌────────────────────────────────────────────────────────────┐
-│                    ЭФФЕКТ PRUNING                          │
-│                                                            │
-│    БЕЗ PRUNING              │      С PRUNING              │
-│                             │                              │
-│         ◯                   │          ◯                   │
-│       / | \                 │        / | \                 │
-│      ◯  ◯  ◯                │       ◯  ✗  ◯               │
-│     /|\ |\ |\               │      /|\    |\               │
-│    ◯◯◯ ◯◯ ◯◯◯              │     ◯◯✗    ◯✗               │
-│    ... всё исследуется      │     ... отсечённые не        │
-│                             │         исследуются          │
-│                             │                              │
-│  Время: O(b^d)              │  Время: O(b^(d/2)) или лучше │
-│                             │                              │
-└────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 3: Ментальные модели для Backtracking
-
-### Модель 1: "Дерево решений" (State Space Tree)
-
-```
-Идея: Каждое решение — это путь от корня до листа
-
-┌────────────────────────────────────────────────────────────┐
-│                                                            │
-│                        КОРЕНЬ []                           │
-│                      (пустое решение)                      │
-│                      /      |      \                       │
-│                    /        |        \                     │
-│              Выбор 1    Выбор 2    Выбор 3                 │
-│                /            |            \                 │
-│             [A]           [B]           [C]                │
-│            / | \         / | \         / | \               │
-│          ...  ...       ...  ...       ...  ...            │
-│                                                            │
-│     ЛИСТЬЯ = Полные решения или тупики                     │
-│                                                            │
-│     Backtracking = DFS по этому дереву                     │
-│     Pruning = Отсечение поддеревьев                        │
-│                                                            │
-└────────────────────────────────────────────────────────────┘
-
-Когда использовать: Всегда! Это фундаментальная модель.
-Мантра: "Иду вглубь, записываю листья, возвращаюсь"
-```
-
-### Модель 2: "Заполнение слотов" (Slot Filling)
-
-```
-Идея: Решение = заполненные слоты, backtracking = переставляем
-
-┌────────────────────────────────────────────────────────────┐
-│                                                            │
-│  Задача: Перестановка [1, 2, 3]                            │
-│                                                            │
-│  Слоты:  [ _ ] [ _ ] [ _ ]                                 │
-│                                                            │
-│  Шаг 1:  [ 1 ] [ _ ] [ _ ]   ← заполнили первый слот       │
-│  Шаг 2:  [ 1 ] [ 2 ] [ _ ]   ← заполнили второй           │
-│  Шаг 3:  [ 1 ] [ 2 ] [ 3 ]   ← ГОТОВО! Записали [1,2,3]   │
-│                                                            │
-│  Backtrack: [ 1 ] [ 2 ] [ _ ] ← убрали 3                   │
-│  (нечего пробовать)                                        │
-│                                                            │
-│  Backtrack: [ 1 ] [ _ ] [ _ ] ← убрали 2                   │
-│  Шаг:      [ 1 ] [ 3 ] [ _ ] ← попробовали 3              │
-│  Шаг:      [ 1 ] [ 3 ] [ 2 ] ← ГОТОВО! Записали [1,3,2]   │
-│                                                            │
-│  ...и так далее...                                         │
-│                                                            │
-└────────────────────────────────────────────────────────────┘
-
-Когда использовать: Permutations, N-Queens, Sudoku
-Мантра: "Заполняю слот → иду дальше → очищаю слот"
-```
-
-### Модель 3: "Включить/Исключить" (Include/Exclude)
-
-```
-Идея: Для каждого элемента два варианта — взять или не взять
-
-┌────────────────────────────────────────────────────────────┐
-│                                                            │
-│  Подмножества [A, B, C]:                                   │
-│                                                            │
-│                      []                                    │
-│                    /    \                                  │
-│              ВЗЯТЬ A    НЕ БРАТЬ A                         │
-│                /    \       /    \                         │
-│             [A]     []     ...                             │
-│            /   \   /   \                                   │
-│       ВЗЯТЬ B  НЕТ B                                       │
-│         /  \    /  \                                       │
-│      [A,B] [A] [B]  []                                     │
-│       ...                                                  │
-│                                                            │
-│  Каждый путь = одно подмножество                           │
-│  Всего путей = 2^n (для n элементов)                       │
-│                                                            │
-└────────────────────────────────────────────────────────────┘
-
-Когда использовать: Subsets, Combination Sum
-Мантра: "Беру — не беру"
-```
-
-### Модель 4: "Constraint Propagation" (для сложных задач)
-
-```
-Идея: Каждый выбор ОГРАНИЧИВАЕТ будущие выборы
-
-┌────────────────────────────────────────────────────────────┐
-│                                                            │
-│  N-Queens: Поставили ферзя в (0, 1)                        │
-│                                                            │
-│    0   1   2   3                                           │
-│  ┌───┬───┬───┬───┐                                         │
-│ 0│ ✗ │ ♛ │ ✗ │ ✗ │  ← строка 0 занята                      │
-│  ├───┼───┼───┼───┤                                         │
-│ 1│ ✗ │ ✗ │ ✗ │   │  ← диагонали заняты                     │
-│  ├───┼───┼───┼───┤                                         │
-│ 2│   │ ✗ │   │ ✗ │                                         │
-│  ├───┼───┼───┼───┤                                         │
-│ 3│   │ ✗ │   │   │  ← столбец 1 занят                      │
-│  └───┴───┴───┴───┘                                         │
-│                                                            │
-│  ✗ = недоступные клетки после одного выбора                │
-│                                                            │
-│  Pruning: не пробуем ✗ клетки вообще!                      │
-│                                                            │
-└────────────────────────────────────────────────────────────┘
-
-Когда использовать: N-Queens, Sudoku, Scheduling
-Мантра: "Выбор ограничивает → меньше проверять"
-```
-
-### Выбор модели по типу задачи
-
-| Тип задачи | Лучшая модель | Почему |
-|------------|---------------|--------|
-| Subsets | Include/Exclude | Бинарный выбор для каждого элемента |
-| Permutations | Slot Filling | Заполняем позиции по очереди |
-| Combinations | Дерево решений | Считаем до k элементов |
-| N-Queens, Sudoku | Constraint Propagation | Много ограничений |
-| Graph paths | Дерево решений + visited | DFS с возвратом |
-
-### Универсальный чеклист
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    ПЕРЕД НАПИСАНИЕМ КОДА                    │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  □ 1. Что является ПОЛНЫМ РЕШЕНИЕМ? (base case)             │
-│       • Subsets: любое текущее состояние                    │
-│       • Permutations: current.size == n                     │
-│       • Combinations: current.size == k                     │
-│                                                             │
-│  □ 2. Какие ВЫБОРЫ доступны на каждом шаге?                 │
-│       • Subsets: элементы от start до конца                 │
-│       • Permutations: все неиспользованные элементы         │
-│       • N-Queens: все столбцы в текущей строке              │
-│                                                             │
-│  □ 3. Какие ОГРАНИЧЕНИЯ нужно проверять?                    │
-│       • Subsets: нет (все валидны)                          │
-│       • Permutations: элемент не использован                │
-│       • N-Queens: столбец и диагонали свободны              │
-│                                                             │
-│  □ 4. Как ОТКАТИТЬ выбор?                                   │
-│       • Subsets: removeAt(lastIndex)                        │
-│       • Permutations: removeAt + used[i] = false            │
-│       • N-Queens: board[row][col] = '.' + освободить cols   │
-│                                                             │
-│  □ 5. Есть ли ДУБЛИКАТЫ в input?                            │
-│       • Если да: сортировать + skip same-level duplicates   │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-Представьте головоломку Sudoku. Нужно заполнить 81 клетку цифрами 1-9 так, чтобы каждая строка, столбец и 3x3 блок содержали все цифры ровно по одному разу. Как решить?
-
-Перебор всех комбинаций: 9^81 ≈ 10^77 — больше атомов во Вселенной!
-Backtracking с pruning: обычно решает за миллисекунды, проверяя ~10000 состояний.
-
-**Где используется:**
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| Головоломки | Sudoku, N-Queens, кроссворды | Автоматические решатели |
-| Компиляторы | Parsing, type inference | Поиск валидного разбора |
-| ИИ | Игры, планирование | Шахматы, маршрутизация |
-| Криптография | Constraint satisfaction | SAT solvers |
-| Биоинформатика | Sequence alignment | Поиск похожих генов |
-| Scheduling | Resource allocation | Расписание экзаменов |
-
-**Статистика:**
-- Sudoku-решатели на основе backtracking решают 99.9% головоломок за <1 секунды
-- SAT solvers используют backtracking для проверки hardware дизайнов
-- N-Queens с n=100 — миллионы решений, находимых за секунды с pruning
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| Recursion | Backtracking = рекурсия + откат состояния | [[recursion-fundamentals]] |
-| Trees | State space = неявное дерево, обход DFS | [[trees-binary]] |
-| DFS | Backtracking = модифицированный DFS с pruning | [[dfs-bfs-patterns]] |
-| **CS: State Space** | Понимание пространства всех возможных решений | Теория алгоритмов |
-| **CS: Constraint Satisfaction** | Формализация ограничений и их проверка | CSP проблемы |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь лабиринт. Ты идёшь вперёд, пока не упёрся в тупик. Тогда ты **возвращаешься назад** к последней развилке и пробуешь другой путь.
-
-```
-Старт → ◯ → ◯ → ✗ тупик!
-         ↓
-         ↩ возврат
-         ↓
-Старт → ◯ → ◯ → ◯ → Выход! ✓
-```
-
-Backtracking — это систематический способ пробовать ВСЕ возможные пути, возвращаясь когда путь оказывается неправильным.
-
-### Формальное определение
-
-**Backtracking** — алгоритмический метод решения задач путём построения кандидатов на решение инкрементально, с отменой ("откатом") частичных решений, которые не могут привести к допустимому полному решению.
-
-**Ключевые свойства:**
-- **Инкрементальное построение**: решение строится по одному выбору за раз
-- **Pruning (отсечение)**: ветви, нарушающие ограничения, отбрасываются
-- **Полный перебор**: исследуются все допустимые комбинации
-
-**Общая схема:**
-```
-BACKTRACK(state):
-    if is_solution(state):
-        output(state)
-        return
-
-    for choice in get_choices(state):
-        if is_valid(choice):
-            make_choice(choice)      # Choose
-            BACKTRACK(state)         # Explore
-            undo_choice(choice)      # Unchoose
-```
-
----
-
-## Терминология
-
-| Термин | Определение | Пример |
-|--------|-------------|--------|
-| **State** | Текущее частичное решение | Заполненные клетки Sudoku |
-| **Choice** | Следующий элемент для добавления | Цифра 1-9 для клетки |
-| **Constraint** | Ограничение на допустимые решения | Цифры не повторяются в строке |
-| **Pruning** | Отсечение недопустимых ветвей | Пропуск уже использованной цифры |
-| **Backtrack** | Откат к предыдущему состоянию | Стереть цифру, попробовать другую |
-| **Search Tree** | Дерево всех возможных выборов | Каждая ветвь — один выбор |
-| **Leaf** | Конечное состояние (решение или тупик) | Заполненная доска |
-
----
-
-## Как это работает?
-
-### Дерево поиска (Search Tree)
-
-```
-                    Subsets of [1,2,3]
-                          []
-                    ┌─────┴─────┐
-                 include 1    exclude 1
-                  [1]           []
-              ┌───┴───┐     ┌───┴───┐
-          [1,2]     [1]    [2]      []
-          ┌─┴─┐   ┌─┴─┐  ┌─┴─┐   ┌─┴─┐
-       [1,2,3][1,2][1,3][1][2,3][2] [3] []
-
-    Все листья — допустимые подмножества!
-```
-
-### Choose → Explore → Unchoose
-
-```
-Шаг 1: Choose     path = [1]        // добавили 1
-Шаг 2: Explore    backtrack()       // рекурсивный вызов
-Шаг 3: Unchoose   path = []         // убрали 1, пробуем дальше
-```
-
----
-
-## Subsets (LeetCode 78)
-
-### Постановка
-
-Дан массив уникальных чисел, вернуть все подмножества.
-
-### Визуализация
-
-```
-nums = [1, 2, 3]
-
-                     []
-              /              \
-          [1]                 []
-        /     \            /      \
-    [1,2]     [1]       [2]       []
-    /   \    /   \     /   \    /    \
-[1,2,3][1,2][1,3][1][2,3] [2]  [3]   []
-
-Result: [[], [1], [2], [3], [1,2], [1,3], [2,3], [1,2,3]]
-```
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-fun subsets(nums: IntArray): List<List<Int>> {
-    // result — список для хранения ВСЕХ найденных подмножеств
-    // Каждое подмножество — это List<Int>
-    val result = mutableListOf<List<Int>>()
-
-    // current — текущее строящееся подмножество
-    // Мы добавляем и убираем элементы в процессе обхода
-    val current = mutableListOf<Int>()
-
-    // Рекурсивная функция для перебора всех подмножеств
-    // start — с какого индекса начинаем рассматривать элементы
-    // Это предотвращает дубликаты: [1,2] и [2,1] — одно подмножество
-    fun backtrack(start: Int) {
-        // ВАЖНО: каждое текущее состояние — валидное подмножество!
-        // Даже пустое [] — это подмножество любого множества
-        // toList() создаёт КОПИЮ, потому что current изменится дальше
-        result.add(current.toList())
-
-        // Перебираем все элементы начиная с start
-        // i in start until nums.size означает: start, start+1, ..., nums.size-1
-        for (i in start until nums.size) {
-            // ШАГ 1: ВЫБИРАЕМ (Choose)
-            // Добавляем nums[i] в текущее подмножество
-            current.add(nums[i])
-
-            // ШАГ 2: ИССЛЕДУЕМ (Explore)
-            // Рекурсивно строим подмножества с этим элементом
-            // Передаём i+1, чтобы не брать тот же элемент повторно
-            // и не брать элементы слева (они уже обработаны)
-            backtrack(i + 1)
-
-            // ШАГ 3: ОТКАТЫВАЕМ (Unchoose / Backtrack)
-            // Убираем последний добавленный элемент
-            // Это КЛЮЧЕВОЙ момент backtracking!
-            // Без этого мы бы накапливали элементы бесконечно
-            current.removeAt(current.lastIndex)
-        }
-    }
-
-    // Начинаем с индекса 0 — рассматриваем все элементы
-    backtrack(0)
-    return result
-}
-
-// ПОШАГОВЫЙ РАЗБОР для nums = [1, 2, 3]:
-//
-// backtrack(0), current = []
-//   → result = [[]]
-//   → i=0: current.add(1) → current = [1]
-//       backtrack(1), current = [1]
-//         → result = [[], [1]]
-//         → i=1: current.add(2) → current = [1,2]
-//             backtrack(2), current = [1,2]
-//               → result = [[], [1], [1,2]]
-//               → i=2: current.add(3) → current = [1,2,3]
-//                   backtrack(3) — выход за границу, ничего не делает
-//                   → result = [[], [1], [1,2], [1,2,3]]
-//                 current.remove(3) → current = [1,2]
-//             current.remove(2) → current = [1]
-//         → i=2: current.add(3) → current = [1,3]
-//             backtrack(3)
-//               → result = [..., [1,3]]
-//             current.remove(3) → current = [1]
-//       current.remove(1) → current = []
-//   → i=1: current.add(2) → current = [2]
-//       ... и так далее
-//
-// Итоговый result: [[], [1], [1,2], [1,2,3], [1,3], [2], [2,3], [3]]
-```
-
-### Java
-
-```java
-public List<List<Integer>> subsets(int[] nums) {
-    List<List<Integer>> result = new ArrayList<>();
-    List<Integer> current = new ArrayList<>();
-    backtrack(nums, 0, current, result);
-    return result;
-}
-
-private void backtrack(int[] nums, int start, List<Integer> current, List<List<Integer>> result) {
-    result.add(new ArrayList<>(current));
-
-    for (int i = start; i < nums.length; i++) {
-        current.add(nums[i]);          // Choose
-        backtrack(nums, i + 1, current, result);  // Explore
-        current.remove(current.size() - 1);  // Unchoose
-    }
-}
-```
-
-### Python
+With mutable working state, a recursive call should leave the parent’s state as it found it. An append needs a matching removal; a visited mark needs removal; a swap needs a reverse swap. Put restoration in `finally` when exploration can return early or raise an exception. The answer must be copied before restoration, otherwise stored answers can all refer to one later-empty buffer. [Python’s exception tutorial](https://docs.python.org/3/tutorial/errors.html) and [Kotlin’s exception documentation](https://kotlinlang.org/docs/exceptions.html) describe `finally` execution, including returns from the protected block.
 
 ```python
-def subsets(nums: list[int]) -> list[list[int]]:
-    result = []
-    current = []
+from backtracking_models import subsets
 
-    def backtrack(start: int):
-        result.append(current[:])  # Add copy of current
+# This complete miniature version exposes the restoration invariant.
+def subset_trace(values):
+    answers, path = [], []
+    def search(start):
+        answers.append(tuple(path))  # Freeze this answer before path changes.
+        for i in range(start, len(values)):
+            path.append(values[i])
+            try:
+                search(i + 1)
+            finally:
+                path.pop()
+    search(0)
+    assert path == []
+    return tuple(answers)
 
-        for i in range(start, len(nums)):
-            current.append(nums[i])  # Choose
-            backtrack(i + 1)          # Explore
-            current.pop()             # Unchoose
-
-    backtrack(0)
-    return result
+assert subset_trace([1, 2]) == ((), (1,), (1, 2), (2,))
+assert set(subsets([1, 2, 3])) == set(subset_trace([1, 2, 3]))
 ```
 
----
+Copying the entire state into each child is another valid ownership strategy. In that case there may be no parent mutation to undo, although the copies add work and storage. An explicit stack can also implement backtracking; it must remember the next alternative and the restoration action represented by each recursive frame. Recursion is an implementation mechanism, whereas backtracking is the search and state-management strategy. Runtime stack limits still apply to the recursive examples; depth depends on the formulation rather than a universal safe input size.
 
-## Permutations (LeetCode 46)
+The references snapshot caller inputs and keep their working buffers private. Python returns tuples of answers, Kotlin copies the current path into each returned list, and Java returns immutable copies. These snapshots contain integers or strings, so copying the outer path is sufficient for the example values. A path of mutable domain objects would need an explicit policy for copying or sharing those objects.
 
-### Постановка
+## Subsets, combinations and permutations have different choice rules
 
-Дан массив уникальных чисел, вернуть все перестановки.
+For a distinct list of `n` integers, the loop-based subset search emits the current path, then tries each next index from `start` onward. Its increasing index sequence represents each subset exactly once. The empty input has one subset, the empty set. The basic subset and permutation functions reject duplicate values so that their identity convention stays explicit; a duplicate-aware subset function is introduced below.
 
-### Визуализация
+To enumerate exactly `k` values from `1..n`, emit only paths of length `k`. If `needed = k − len(path)`, the next value cannot exceed `n − needed + 1`: choosing anything larger leaves too few positions to complete the answer. This is a safe capacity prune. With `k=0`, the answer is one empty combination; with `k>n`, no answers exist. Negative sizes are invalid.
 
-```
-nums = [1, 2, 3]
-
-Level 0:          []
-              /    |    \
-Level 1:    [1]   [2]   [3]
-           / \   / \   / \
-Level 2: [1,2][1,3][2,1][2,3][3,1][3,2]
-           |    |    |    |    |    |
-Level 3: [1,2,3][1,3,2][2,1,3][2,3,1][3,1,2][3,2,1]
-```
-
-### Реализация (Kotlin) — с подробным объяснением
+A permutation chooses from all unused input positions at each depth. For `[1,2]`, the branch starting with 1 must still allow 2, while the branch starting with 2 must allow 1. Restarting a subset loop at zero would permit reuse and duplicate arrangements; retaining an increasing start in a permutation would lose valid orders. The `used` implementation tracks selected positions, while the swap implementation fixes a prefix and permutes the remaining suffix. Both still copy each completed permutation. Swapping saves the separate used array but leaves recursion and output costs. [The official itertools documentation](https://docs.python.org/3/library/itertools.html) provides independently specified combinations and permutations, and explicitly discusses positional identity.
 
 ```kotlin
-fun permute(nums: IntArray): List<List<Int>> {
-    // result — список для хранения всех перестановок
-    val result = mutableListOf<List<Int>>()
+import backtrackstudy.*
 
-    // current — текущая строящаяся перестановка
-    val current = mutableListOf<Int>()
-
-    // used — массив флагов: used[i] = true если nums[i] уже использован
-    // ЗАЧЕМ: В перестановке каждый элемент встречается РОВНО ОДИН раз
-    // Без этого массива мы могли бы взять один элемент дважды
-    val used = BooleanArray(nums.size)
-
-    fun backtrack() {
-        // УСЛОВИЕ ЗАВЕРШЕНИЯ:
-        // Если current содержит столько же элементов, сколько в nums —
-        // мы собрали полную перестановку
-        if (current.size == nums.size) {
-            // Добавляем КОПИЮ (toList()), потому что current изменится
-            result.add(current.toList())
-            return  // Выходим из этой ветки рекурсии
-        }
-
-        // Перебираем ВСЕ элементы массива (в отличие от subsets!)
-        // Потому что в перестановке порядок важен: [1,2] ≠ [2,1]
-        for (i in nums.indices) {
-            // ПРОПУСКАЕМ уже использованные элементы
-            // Без этой проверки мы бы получили [1,1,1] для nums=[1,2,3]
-            if (used[i]) continue
-
-            // ШАГ 1: ВЫБИРАЕМ
-            current.add(nums[i])     // Добавляем элемент в перестановку
-            used[i] = true           // Помечаем как использованный
-
-            // ШАГ 2: ИССЛЕДУЕМ
-            // Рекурсивно достраиваем перестановку
-            backtrack()
-
-            // ШАГ 3: ОТКАТЫВАЕМ
-            current.removeAt(current.lastIndex)  // Убираем элемент
-            used[i] = false                       // Снимаем пометку
-            // Теперь этот элемент снова доступен для других веток
-        }
-    }
-
-    backtrack()
-    return result
+fun main() {
+    val values = mutableListOf(3, 1, 2)
+    val before = values.toList()
+    check(subsets(values).size == 8)
+    check(permutations(values).toSet() == permutationsSwap(values).toSet())
+    check(values == before)
+    check(combinations(4, 2).size == 6)
+    check(combinations(2, 3).isEmpty())
+    check(combinations(0, 0) == listOf(emptyList<Int>()))
 }
-
-// ПОШАГОВЫЙ РАЗБОР для nums = [1, 2]:
-//
-// backtrack(), current = [], used = [F, F]
-//   → i=0: used[0]=F → добавляем 1
-//     current = [1], used = [T, F]
-//     backtrack()
-//       → i=0: used[0]=T → ПРОПУСКАЕМ (уже использован)
-//       → i=1: used[1]=F → добавляем 2
-//         current = [1, 2], used = [T, T]
-//         backtrack()
-//           current.size == 2 == nums.size → result.add([1,2])
-//         откат: current = [1], used = [T, F]
-//     откат: current = [], used = [F, F]
-//   → i=1: used[1]=F → добавляем 2
-//     current = [2], used = [F, T]
-//     backtrack()
-//       → i=0: used[0]=F → добавляем 1
-//         current = [2, 1], used = [T, T]
-//         backtrack()
-//           current.size == 2 → result.add([2,1])
-//         откат: current = [2], used = [F, T]
-//       → i=1: used[1]=T → ПРОПУСКАЕМ
-//     откат: current = [], used = [F, F]
-//
-// Результат: [[1,2], [2,1]]
 ```
 
-### Оптимизация: Swap вместо used[]
+The original Java subset example remains a complete executable module with the same distinct-value contract and snapshot behavior.
+
+```java
+import java.util.List;
+import backtrackstudy.BacktrackingJava;
+
+public class SubsetExample {
+    public static void main(String[] args) {
+        var answers = BacktrackingJava.subsets(List.of(1, 2));
+        if (answers.size() != 4 || !answers.contains(List.of(1, 2)))
+            throw new AssertionError("Every subset must appear once");
+        if (!BacktrackingJava.subsets(List.of()).equals(List.of(List.of())))
+            throw new AssertionError("The empty set is a subset");
+    }
+}
+```
+
+## Reuse and duplicate symmetry are separate decisions
+
+For repeated-use combination sum, candidates are positive integer values and the target is a nonnegative integer. Sort and deduplicate candidate values, then recurse with the chosen index `i`, rather than `i+1`, to allow another copy. Increasing or equal indices give each unordered multiset one representation. Stop at remaining target zero. Because every candidate is positive, the remaining target decreases, and a candidate larger than the remainder cannot participate; after sorting, all later candidates can also be skipped.
+
+For values `[1,2,5]` and target 5, the unordered answers are `(1,1,1,1,1)`, `(1,1,1,2)`, `(1,2,2)` and `(5,)`. Treating `(2,2,1)` as another answer would change the task to ordered sequences. A zero candidate can recurse forever without decreasing the target, while negative candidates invalidate the monotone overshoot prune and can create infinitely many representations. The implementation rejects both. Target zero has one empty representation, including with an empty candidate list; a positive target with no candidates has none.
+
+When each occurrence may be used at most once but values repeat, sort a copy and skip equal **sibling** choices with `i > start and values[i] == values[i−1]`. The condition does not skip an equal value at the first choice of a deeper call. For `[1,1,2]`, choosing the first 1 at the root can still choose the second 1 below it, so `(1,1)` survives. Starting a second root branch with the second 1 would generate value-identical answers already explored by the first branch. That is symmetry elimination, not a claim that the skipped assignments violate a constraint.
+
+```mermaid
+flowchart TB
+    Root["Sorted values: 1a, 1b, 2"] --> A["Root chooses 1a"]
+    Root -.-> Skip["Root choice 1b skipped: same-value sibling"]
+    Root --> Two["Root chooses 2"]
+    A --> Pair["Deeper call may choose 1b: answer 1, 1"]
+    A --> Mixed["Deeper call may choose 2: answer 1, 2"]
+```
+
+```python
+from backtracking_models import combination_sum, unique_subsets
+
+assert combination_sum([2, 3, 6, 7], 7) == ((2, 2, 3), (7,))
+assert combination_sum([2, 2, 3], 7) == ((2, 2, 3),)
+assert combination_sum([], 0) == ((),)
+values = [2, 1, 1]
+answer = unique_subsets(values)
+assert len(answer) == 6 and (1, 1) in answer
+assert values == [2, 1, 1]  # Sorting did not change caller ownership.
+```
+
+## N-Queens: constraints prune placements, not the output cost
+
+Place exactly one queen in each row of an `n×n` board. A candidate column is legal when no earlier queen uses that column or either diagonal. Cells on one diagonal share `row−column`; cells on the other share `row+column`. Maintaining three sets makes each membership check an expected constant-time operation under the usual hash-table model. It avoids scanning every prior queen for every trial.
+
+For `n=4`, shifted down-diagonal indices `row−column+3` are as follows. Moving down and right preserves the value; moving right within one row decreases it.
+
+| Row / column | 0 | 1 | 2 | 3 |
+|---|---:|---:|---:|---:|
+| 0 | 3 | 2 | 1 | 0 |
+| 1 | 4 | 3 | 2 | 1 |
+| 2 | 5 | 4 | 3 | 2 |
+| 3 | 6 | 5 | 4 | 3 |
+
+One four-queen solution has columns `(1,3,0,2)`. Its board is shown below; each queen has a distinct column and distinct values of both diagonal expressions.
+
+```text
+.Q..
+...Q
+Q...
+..Q.
+```
+
+The empty board has one empty placement by the combinatorial convention used here. Sizes 2 and 3 have no solutions. The reference returns full board strings, so writing each answer costs `Θ(n²)` characters. Removing repeated columns bounds partial placements by a factorial-scale tree, but this implementation still loops over all `n` columns at every nonterminal node. A safe bound is `O(n·n! + n²Q)` under unit-cost set operations, where `Q` is the number of solutions, plus `O(n)` working sets/path and `Θ(n²Q)` output storage.
+
+Actual counters are more useful than invented speedup percentages. For this exact row-by-row implementation at `n=8`, checks obtain 92 boards, 2,057 recursive calls including the root and completed placements, and 15,720 column trials. Calls and trials count different events. They are not elapsed times, and another ordering, bit-mask representation or symmetry convention would produce different counts.
+
+## Sudoku: validate givens before searching
+
+The solver accepts nine strings of nine ASCII digits or dots. Filled digits are immutable givens; a completion must contain digits 1 through 9 exactly once in each row, column and 3×3 box. Validate shape, alphabet and contradictory givens first. A fully filled board is not automatically a solution: duplicated givens must be rejected even when a full board bypasses every empty-cell check.
+
+The implementation maintains row, column and box bit masks. For a blank cell, its legal values are the nine digit bits minus the union of those masks. At each call, choose a cell with the fewest legal values, the *minimum remaining values* heuristic. A blank with no values proves the current branch impossible. On trying a digit, update its three masks and the private board, recurse, then undo all four changes in `finally`. At success, copy the completed rows before restoration; early return does not contaminate the next branch or the caller’s puzzle.
+
+```mermaid
+flowchart LR
+    A["Validate shape and all givens"] --> B["Compute domains; choose a smallest blank domain"]
+    B -->|empty domain| Fail["No completion for this branch"]
+    B -->|no blanks| Save["Snapshot a complete valid board"]
+    B -->|candidate digit| C["Set cell and three masks"]
+    C --> D["Search deeper"]
+    D --> E["Finally restore cell and masks"]
+```
+
+The solver returns a first completion, `None`/`null` for a well-formed puzzle with no completion, and an input error for malformed or directly contradictory givens. Finding one completion does not prove uniqueness. To test uniqueness, continue until a second distinct completion is found or the remaining tree is exhausted. Norvig’s authored Sudoku article explains the combination of constraint propagation and search; its historical Python implementation is a conceptual source rather than code copied into these current examples. [Read the article](https://norvig.com/sudoku.html).
+
+```python
+from backtracking_models import solve_sudoku
+
+complete = ("534678912", "672195348", "198342567", "859761423", "426853791",
+            "713924856", "961537284", "287419635", "345286179")
+puzzle = list(complete)
+puzzle[0] = ".34678912"
+assert solve_sudoku(puzzle) == complete
+assert puzzle[0] == ".34678912"
+# The first row requires 9 in its final cell, but that column already has 9.
+impossible = ["12345678.", "........9"] + ["........."] * 7
+assert solve_sudoku(impossible) is None
+```
+
+MRV changes exploration order and can expose contradictions sooner; it does not guarantee a particular speedup. The masks are a representation of assigned-value constraints, and recomputing blank domains detects immediate failures. They do not implement every form of Sudoku deduction. With `m` initially blank cells, a coarse search bound is exponential in `m`; each call here also scans the fixed 81 cells. Calling a fixed 9×9 board constant-size is mathematically possible but hides the comparison being taught. Puzzle structure and implementation choices determine the actual explored work; a generic millisecond or node-count promise has no basis.
+
+## Word search: visited belongs to the current path
+
+The grid is rectangular, its rows are strings, and movement is orthogonal by one cell. Each cell represents one Unicode code point and may appear at most once in a candidate path. The target is also a code-point sequence. An empty target succeeds even on an empty grid; a nonempty target on a grid with no cells fails. Ragged rows are rejected before either result, and code points are distinguished from display grapheme clusters.
+
+Mark a cell only while exploring the continuation that currently uses it, then remove that mark on return. A global visited set shared permanently across starting positions would discard legal alternatives. Replacing cells with `#` is also unsafe when `#` belongs to the input alphabet: `#A#` must not be found in the row `#AB` by revisiting the first cell. A separate path-local visited set avoids sentinel collisions and caller mutation.
+
+```mermaid
+flowchart LR
+    A["Match a new cell to the next target code point"] --> B["Reject if already in this path"]
+    B --> C["Add coordinate to visited"]
+    C --> D["Explore up, down, left, right"]
+    D --> E["Finally remove the coordinate"]
+    E --> F["Other paths may use it again"]
+```
+
+For a word of length `L≥1` on an `R×C` grid, the first move has at most four neighbors and later moves at most three because the previous cell cannot be reused. This gives the loose upper bound `O(RC·3ᴸ)` under constant-time cell/set operations; finite boundaries, repeated visits and mismatches reduce actual work. The visited set and recursion depth are `O(L)`. Kotlin additionally materializes a code-point grid in `O(RC)` storage. Python snapshots row references in `O(R)` storage and indexes the existing immutable strings without copying their characters. Both return a Boolean and preserve the caller’s rows on success and failure.
+
+## Balanced parentheses and a finite product of alphabets
+
+For `n` pairs of parentheses, track `opened` and `closed`. Add `(` only while `opened<n`; add `)` only while `closed<opened`. Every retained prefix has nonnegative balance and uses at most `n` opening parentheses, so it can still be completed. Emit when both counts equal `n`. For zero pairs, the only answer is the empty string. The number of answers is the Catalan number `Cₙ = binomial(2n,n)/(n+1)`, and materializing them requires `Θ(nCₙ)` characters for `n≥1`. See [[combinatorics]] for the counting argument.
+
+The phone-letter exercise uses an explicit mapping: `2:abc`, `3:def`, `4:ghi`, `5:jkl`, `6:mno`, `7:pqrs`, `8:tuv`, `9:wxyz`. Choose one letter for each digit position. If position `i` offers `aᵢ` letters, the product `P=∏aᵢ` counts answers of length `d`, with `Θ(dP)` output work for nonempty input. Inputs containing 0, 1 or other symbols are rejected. This exercise deliberately returns no words for an empty digit string, whereas an abstract empty Cartesian product has one empty tuple; an API convention must not be mistaken for a counting theorem.
 
 ```kotlin
-fun permuteSwap(nums: IntArray): List<List<Int>> {
-    val result = mutableListOf<List<Int>>()
+import backtrackstudy.*
 
-    fun backtrack(start: Int) {
-        if (start == nums.size) {
-            result.add(nums.toList())
-            return
-        }
-
-        for (i in start until nums.size) {
-            // Choose: swap nums[start] with nums[i]
-            swap(nums, start, i)
-
-            // Explore
-            backtrack(start + 1)
-
-            // Unchoose: swap back
-            swap(nums, start, i)
-        }
-    }
-
-    backtrack(0)
-    return result
-}
-
-fun swap(arr: IntArray, i: Int, j: Int) {
-    val temp = arr[i]
-    arr[i] = arr[j]
-    arr[j] = temp
+fun main() {
+    check(combinationSum(listOf(2, 3, 6, 7), 7) == listOf(listOf(2, 2, 3), listOf(7)))
+    check(uniqueSubsets(listOf(1, 1, 2)).size == 6)
+    check(nQueens(4).boards.size == 2)
+    check(nQueens(0).boards == listOf(emptyList<String>()))
+    check(wordExists(listOf("😀#"), "😀#"))
+    check(!wordExists(listOf("#AB"), "#A#"))
+    check(parentheses(2) == listOf("(())", "()()"))
+    check(phoneWords("79").size == 16)
 }
 ```
 
----
+## Constraint propagation and optimization bounds
 
-## Combinations (LeetCode 77)
+A constraint satisfaction problem specifies variables, a domain for each variable, and constraints relating assignments. Sudoku cells, queen columns, graph colors and Boolean variables fit this view. Forward checking removes values incompatible with the latest assignment from neighboring unassigned domains. Arc consistency for a binary constraint requires that each retained value at one endpoint have some compatible support at the other. AC-3 repeatedly revises affected arcs until no further removal is needed or a domain becomes empty. It is a local consistency condition, not a proof that the whole CSP is satisfiable. A triangle whose three vertices must use two colors is arc-consistent with domains `{red,blue}`, yet has no valid coloring. [Berkeley’s filtering material](https://inst.eecs.berkeley.edu/~cs188/textbook/csp/filtering.html) explains the distinction and propagation process.
 
-### Постановка
+MRV chooses a variable whose current domain is smallest; least-constraining-value ordering tries a value that removes fewer options from its neighbors. These heuristics reorder search without deleting valid answers. Domain pruning does delete choices, so every removed value needs a constraint-based justification and its previous domain must be restored on backtrack, or supplied through a copied state. [Berkeley’s ordering material](https://inst.eecs.berkeley.edu/~cs188/textbook/csp/ordering.html) develops both heuristics. Mackworth’s 1977 *Consistency in networks of relations* is a primary historical reference for network consistency; the [bibliographic record](https://api.crossref.org/works/10.1016/0004-3702(77)90007-8) verifies its identity rather than serving as a full-paper review.
 
-Даны n и k, вернуть все комбинации k чисел из [1..n].
+For optimization, branch and bound compares a bound on every completion below a partial state with the best complete solution already found. In minimization, a proven lower bound at least as large as the incumbent permits pruning when only one optimum is needed. In maximization, use an upper bound no greater than the incumbent. If every tied optimal solution must be enumerated, equality generally cannot be pruned. A heuristic score without the required bound direction can delete the true optimum.
 
-### Визуализация
+Backtracking and DP are not divided into “all solutions” and “one optimum.” Either can count, decide feasibility or optimize, and DP can retain reconstruction information. A memoized search must key on everything affecting future feasibility. Caching word search only by `(row,column,index)` forgets the current used-cell set; caching Sudoku only by its next blank forgets the assignments that constrain it. Conversely, repeated-use sum counting can merge equivalent remaining-target/index states; see [[dp-patterns]]. Search-tree DFS and graph DFS also have different reasons for revisiting states, so their visited policies are not interchangeable.
 
-```
-n = 4, k = 2
+## Estimate search work without pretending it is predictable
 
-                       []
-         /       /      \       \
-       [1]     [2]      [3]     [4]
-      / | \    / \        \
-   [1,2][1,3][1,4][2,3][2,4] [3,4]
+Knuth’s 1975 *Estimating the efficiency of backtrack programs* studies sampled estimates of backtracking effort. Its [primary bibliographic record and abstract](https://api.crossref.org/works/10.1090/S0025-5718-1975-0373371-6) establish the attribution and general estimation topic. The following finite-tree estimator is derived explicitly here: sample one root-to-leaf path, selecting each child uniformly. If the encountered branching counts are `b₀,b₁,…`, return `1 + b₀ + b₀b₁ + …`, stopping at the sampled leaf.
 
-Result: [[1,2], [1,3], [1,4], [2,3], [2,4], [3,4]]
-```
+A node at depth `k` is reached with probability equal to the reciprocal of the product of its ancestral branching counts. When reached, its depth term has exactly that product. Its expected contribution is therefore one, and summing over all nodes proves the estimator unbiased for the finite tree’s node count. Uniformity matters; a value-ordering heuristic that samples some children more often needs corresponding probability weights. A cyclic graph or a changing tree is outside this contract.
 
-### Реализация (Kotlin)
-
-```kotlin
-fun combine(n: Int, k: Int): List<List<Int>> {
-    val result = mutableListOf<List<Int>>()
-    val current = mutableListOf<Int>()
-
-    fun backtrack(start: Int) {
-        // Нашли валидную комбинацию размера k — сохраняем
-        if (current.size == k) {
-            result.add(current.toList())
-            return
-        }
-
-        // PRUNING (отсечение): нужно ещё (k - current.size) элементов
-        // Если оставшихся элементов меньше, чем нужно — не продолжаем
-        // Пример: k=3, current=[1], start=5, n=5 → нужно 2, осталось 1 → skip
-        val remaining = k - current.size
-        for (i in start..n - remaining + 1) {
-            current.add(i)       // Choose — добавляем в текущую комбинацию
-            backtrack(i + 1)     // Explore — рекурсивно ищем дальше
-            current.removeAt(current.lastIndex)  // Unchoose — откатываем выбор
-        }
-    }
-
-    backtrack(1)
-    return result
-}
+```mermaid
+flowchart TB
+    Root["Root: two children"] -->|probability 1/2| A["Leaf A: sample 1 + 2 = 3"]
+    Root -->|probability 1/2| B["Node B: two children"]
+    B -->|probability 1/2| C["Leaf C: sample 1 + 2 + 4 = 7"]
+    B -->|probability 1/2| D["Leaf D: sample 1 + 2 + 4 = 7"]
 ```
 
----
+This tree has five nodes. A sampled path through A yields 3; either path through B yields 7. The expectation is `½·3 + ¼·7 + ¼·7 = 5`, but an individual sample is neither a bound nor the exact count. Repeated independent samples can reduce variance without eliminating uncertainty. Sampling still performs partial exploration and generates candidate lists along the sampled path; it is not a cost-free prediction of runtime. The Kotlin implementation uses `BigInteger` for the products and total.
 
-## Combination Sum (LeetCode 39)
+```python
+from backtracking_models import estimate_tree
 
-### Постановка
-
-Дан массив кандидатов (уникальных) и target. Найти все комбинации, дающие target. Можно использовать элемент несколько раз.
-
-### Визуализация
-
-```
-candidates = [2, 3, 6, 7], target = 7
-
-                    []  sum=0
-           /     /      \      \
-        [2]    [3]     [6]    [7] ✓
-       / | \     |       |
-   [2,2][2,3][2,6>7][3,3][6+3>7]
-    / | \    |
-[2,2,2][2,2,3✓]...
-
-Results: [[2,2,3], [7]]
+tree = {"r": ("a", "b"), "a": (), "b": ("c", "d"), "c": (), "d": ()}
+left_sample = estimate_tree("r", tree.__getitem__, lambda count: 0)
+right_sample = estimate_tree("r", tree.__getitem__, lambda count: count - 1)
+assert (left_sample, right_sample) == (3, 7)
+assert (left_sample + right_sample) / 2 == len(tree)
 ```
 
-### Реализация (Kotlin)
+## Count work, storage and required answers separately
 
-```kotlin
-fun combinationSum(candidates: IntArray, target: Int): List<List<Int>> {
-    val result = mutableListOf<List<Int>>()
-    val current = mutableListOf<Int>()
+| Search | Materialized answers | Work that must be accounted for |
+|---|---|---|
+| Subsets of n distinct values | `2ⁿ` tuples | `Θ(n2ⁿ)` copied elements for n≥1 |
+| Permutations of n distinct values | `n!` tuples | `Θ(n·n!)` output elements; used-array scans also contribute |
+| k-combinations | `binomial(n,k)` tuples | Output size `Θ(k·binomial(n,k))` for 1≤k≤n; zero-choice handling is separate |
+| Repeated-use positive sum | Depends on values and target | Depth at most `target/min(candidate)` when candidates exist; target is numeric, not its bit length |
+| N-Queens | `Q` complete boards | Search calls, all-column trials and `Θ(n²Q)` output characters |
+| Sudoku | First completion or none | Candidate-domain work at each explored assignment; not a universal fixed node count |
 
-    fun backtrack(start: Int, remaining: Int) {
-        // remaining == 0 → сумма текущей комбинации равна target
-        if (remaining == 0) {
-            result.add(current.toList())
-            return
-        }
+Pruning removes search nodes when its justification applies, but it does not universally change an exponent from `d` to `d/2`. An instance with many valid outputs still requires writing them. Streaming can avoid retaining every answer at once, although each emitted answer and the live search path still need space. The complete examples materialize results for inspection, so their output memory is deliberately included in the discussion. They do not change global recursion limits or start background solvers.
 
-        // PRUNING: если remaining < 0, сумма уже превысила target
-        // Продолжать бессмысленно (добавление элементов только увеличит сумму)
-        if (remaining < 0) return
+## Run, inspect and extend the examples
 
-        for (i in start until candidates.size) {
-            current.add(candidates[i])  // Choose — добавляем кандидата
+The complete [Python module](../examples/backtracking_models.py) and [Kotlin module](../examples/BacktrackingAlgorithms.kt) implement every original family: subsets, both permutation strategies, combinations, repeated-use sum, duplicate-aware subsets, N-Queens, Sudoku, word search, balanced parentheses and phone letters. The [Java subset module](../examples/BacktrackingJava.java) remains available, and the finite-tree estimator adds a runnable connection to search analysis.
 
-            // ВАЖНО: передаём i, а НЕ i+1!
-            // Почему? Потому что элемент можно использовать НЕСКОЛЬКО РАЗ
-            // Если бы нельзя было повторять — использовали бы i+1
-            backtrack(i, remaining - candidates[i])  // Explore
+Run `python3 100-foundations/cs-fundamentals/examples/check_backtracking.py` from the vault root. The checks compare subsets with masks, permutations and combinations with independently specified library enumerators, sum answers with multiplicity vectors, queens with column permutations, words with an explicit stack of immutable used-cell sets, and parentheses with every short binary candidate string. Sudoku answers are checked against givens and all row, column and box constraints; malformed filled boards and well-formed impossible givens have different expected outcomes. Exact sample-path probabilities verify the estimator’s expectation. Native conditions and complete chapter mains are executed separately from Python suites.
 
-            current.removeAt(current.lastIndex)  // Unchoose — откатываем
-        }
-    }
+Extend one model at a time. In Combination Sum II, restrict each input occurrence to one use while retaining sibling duplicate elimination. For Permutations II, break symmetry among equal unused values without suppressing a second copy later in the path. Palindrome partitioning needs a valid cut plus a palindromic segment predicate. N-Queens II changes emitted boards to a count, while Word Search II combines a [[tries|trie]] prefix with the same path-local visited rule. Explain the state, completeness, safe pruning and output convention before reusing code.
 
-    backtrack(0, target)
-    return result
-}
-```
-
----
-
-## Subsets II (с дубликатами) (LeetCode 90)
-
-### Постановка
-
-Массив может содержать дубликаты. Вернуть все уникальные подмножества.
-
-### Ключевая идея: Skip duplicates
-
-```kotlin
-fun subsetsWithDup(nums: IntArray): List<List<Int>> {
-    // ВАЖНО: сортируем чтобы дубликаты были рядом!
-    // [1, 2, 1] → [1, 1, 2] — теперь одинаковые элементы соседствуют
-    nums.sort()
-    val result = mutableListOf<List<Int>>()
-    val current = mutableListOf<Int>()
-
-    fun backtrack(start: Int) {
-        result.add(current.toList())
-
-        for (i in start until nums.size) {
-            // Пропускаем дубликаты НА ОДНОМ УРОВНЕ дерева решений
-            // Условие: i > start И nums[i] == nums[i-1]
-            //
-            // Почему i > start? Чтобы на РАЗНЫХ уровнях дубликаты допускались
-            // Пример: [1, 1, 2] → подмножество [1, 1] валидно!
-            // Но мы не хотим генерировать [1, 2] дважды (от первой и второй 1)
-            if (i > start && nums[i] == nums[i - 1]) continue
-
-            current.add(nums[i])
-            backtrack(i + 1)
-            current.removeAt(current.lastIndex)
-        }
-    }
-
-    backtrack(0)
-    return result
-}
-```
-
----
-
-## N-Queens (LeetCode 51)
-
-### Постановка
-
-Расставить n ферзей на доске n×n так, чтобы ни один не атаковал другого.
-
-### Визуализация
-
-```
-n = 4
-
-Solution 1:        Solution 2:
-. Q . .            . . Q .
-. . . Q            Q . . .
-Q . . .            . . . Q
-. . Q .            . Q . .
-
-Ферзи атакуют по горизонтали, вертикали и диагоналям.
-```
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-fun solveNQueens(n: Int): List<List<String>> {
-    // result — список всех найденных решений
-    // Каждое решение — это список строк, представляющих доску
-    val result = mutableListOf<List<String>>()
-
-    // board — доска n×n, заполненная точками ('.')
-    // 'Q' будет означать позицию ферзя
-    val board = Array(n) { CharArray(n) { '.' } }
-
-    // ОТСЛЕЖИВАНИЕ АТАКУЕМЫХ ПОЗИЦИЙ:
-    // Вместо проверки всех 8 направлений, используем 3 массива
-
-    // cols[i] = true, если в столбце i уже есть ферзь
-    val cols = BooleanArray(n)
-
-    // diag1 — диагонали "сверху-слева вниз-вправо" (↘)
-    // На одной диагонали row - col = const
-    // Значения: от -(n-1) до +(n-1), сдвигаем на (n-1) → диапазон [0, 2n-2]
-    val diag1 = BooleanArray(2 * n - 1)
-
-    // diag2 — диагонали "сверху-справа вниз-влево" (↙)
-    // На одной диагонали row + col = const
-    // Значения: от 0 до 2(n-1) → диапазон [0, 2n-2]
-    val diag2 = BooleanArray(2 * n - 1)
-
-    // Функция размещения ферзей
-    // row — текущая строка, куда пытаемся поставить ферзя
-    // ИДЕЯ: в каждой строке ставим ровно одного ферзя
-    fun backtrack(row: Int) {
-        // УСЛОВИЕ ЗАВЕРШЕНИЯ: все n ферзей расставлены
-        if (row == n) {
-            // Преобразуем доску в список строк и сохраняем
-            result.add(board.map { String(it) })
-            return
-        }
-
-        // Пробуем поставить ферзя в каждый столбец текущей строки
-        for (col in 0 until n) {
-            // Вычисляем индексы диагоналей для позиции (row, col)
-            val d1 = row - col + n - 1  // Диагональ ↘
-            val d2 = row + col          // Диагональ ↙
-
-            // PRUNING (отсечение): проверяем, атакуема ли позиция
-            // Если столбец или одна из диагоналей занята — ПРОПУСКАЕМ
-            if (cols[col] || diag1[d1] || diag2[d2]) continue
-
-            // ШАГ 1: ВЫБИРАЕМ — ставим ферзя
-            board[row][col] = 'Q'    // Ферзь на доске
-            cols[col] = true         // Столбец теперь занят
-            diag1[d1] = true         // Диагональ ↘ занята
-            diag2[d2] = true         // Диагональ ↙ занята
-
-            // ШАГ 2: ИССЛЕДУЕМ — переходим к следующей строке
-            backtrack(row + 1)
-
-            // ШАГ 3: ОТКАТЫВАЕМ — убираем ферзя
-            board[row][col] = '.'    // Очищаем клетку
-            cols[col] = false        // Освобождаем столбец
-            diag1[d1] = false        // Освобождаем диагональ ↘
-            diag2[d2] = false        // Освобождаем диагональ ↙
-        }
-    }
-
-    // Начинаем с первой строки (row = 0)
-    backtrack(0)
-    return result
-}
-
-// ВИЗУАЛИЗАЦИЯ ДИАГОНАЛЕЙ для n=4:
-//
-//    col:  0   1   2   3
-// row 0:  [0] [1] [2] [3]   ← diag1 (row-col+3): 3,4,5,6
-// row 1:  [4] [5] [6] [7]                       2,3,4,5
-// row 2:  [8] [9] [10][11]                      1,2,3,4
-// row 3:  [12][13][14][15]                      0,1,2,3
-//
-//    col:  0   1   2   3
-// row 0:  [0] [1] [2] [3]   ← diag2 (row+col): 0,1,2,3
-// row 1:  [4] [5] [6] [7]                      1,2,3,4
-// row 2:  [8] [9] [10][11]                     2,3,4,5
-// row 3:  [12][13][14][15]                     3,4,5,6
-//
-// Пример: позиция (1,2)
-// diag1 = 1 - 2 + 3 = 2 (диагональ ↘ через клетки (0,1), (1,2), (2,3))
-// diag2 = 1 + 2 = 3 (диагональ ↙ через клетки (0,3), (1,2), (2,1), (3,0))
-```
-
-### Диагональные индексы
-
-```
-Для доски n×n:
-- Диагональ ↘ (row - col): от -(n-1) до +(n-1)
-  Сдвигаем на (n-1): индекс = row - col + n - 1
-  Диапазон: [0, 2n-2]
-
-- Диагональ ↙ (row + col): от 0 до 2(n-1)
-  Индекс = row + col
-  Диапазон: [0, 2n-2]
-```
-
----
-
-## Sudoku Solver (LeetCode 37)
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-fun solveSudoku(board: Array<CharArray>) {
-    // Запускаем решатель — он модифицирует board на месте
-    solve(board)
-}
-
-// Рекурсивная функция решения Sudoku
-// Возвращает true если решение найдено, false если нужен откат
-fun solve(board: Array<CharArray>): Boolean {
-    // Ищем первую пустую клетку ('.')
-    // Проходим по всем клеткам доски 9×9
-    for (row in 0 until 9) {
-        for (col in 0 until 9) {
-            // Нашли пустую клетку — нужно заполнить
-            if (board[row][col] == '.') {
-                // Пробуем поставить каждую цифру от 1 до 9
-                for (digit in '1'..'9') {
-                    // Проверяем, можно ли поставить эту цифру
-                    if (isValid(board, row, col, digit)) {
-                        // ШАГ 1: ВЫБИРАЕМ — ставим цифру
-                        board[row][col] = digit
-
-                        // ШАГ 2: ИССЛЕДУЕМ — пробуем решить дальше
-                        // Если solve() вернул true — решение найдено!
-                        // Сразу возвращаем true, не откатывая
-                        if (solve(board)) return true
-
-                        // ШАГ 3: ОТКАТЫВАЕМ — если не получилось
-                        // Эта цифра не привела к решению, пробуем другую
-                        board[row][col] = '.'
-                    }
-                }
-                // Перебрали все цифры 1-9, ни одна не подошла
-                // Значит ошибка была раньше — нужен откат
-                // ВАЖНО: возвращаем false, чтобы вызывающий код откатился
-                return false
-            }
-        }
-    }
-    // Не нашли ни одной пустой клетки — доска заполнена!
-    // Sudoku решено, возвращаем true
-    return true
-}
-
-// Проверка: можно ли поставить digit в позицию (row, col)?
-fun isValid(board: Array<CharArray>, row: Int, col: Int, digit: Char): Boolean {
-    // ПРОВЕРКА 1: в строке нет такой же цифры
-    for (c in 0 until 9) {
-        if (board[row][c] == digit) return false
-    }
-
-    // ПРОВЕРКА 2: в столбце нет такой же цифры
-    for (r in 0 until 9) {
-        if (board[r][col] == digit) return false
-    }
-
-    // ПРОВЕРКА 3: в блоке 3×3 нет такой же цифры
-    // Находим левый верхний угол блока
-    // row/3 даёт номер блока (0, 1 или 2), умножаем на 3 → начало блока
-    val boxRow = (row / 3) * 3  // 0→0, 3→3, 6→6
-    val boxCol = (col / 3) * 3
-
-    // Проверяем все 9 клеток блока
-    for (r in boxRow until boxRow + 3) {
-        for (c in boxCol until boxCol + 3) {
-            if (board[r][c] == digit) return false
-        }
-    }
-
-    // Все проверки пройдены — цифру можно поставить
-    return true
-}
-
-// ПОШАГОВЫЙ РАЗБОР на упрощённом примере (2×2):
-//
-// Доска:   .  2      Правила: в строке и столбце
-//          3  .      не должно быть повторов
-//
-// solve() находит (0,0) = '.'
-//   → digit='1': isValid? нет повторов → ставим 1
-//     Доска:   1  2
-//              3  .
-//     → solve() находит (1,1) = '.'
-//       → digit='1': проверяем столбец 1 — нет 1 ✓
-//                   проверяем строку 1 — нет 1 ✓
-//         ставим 1, но это неправильно (должно быть 4)
-//         → solve() — пустых клеток нет → return true!
-//     Решение найдено (хотя в реальном Sudoku было бы 4)
-```
-
----
-
-## Word Search (LeetCode 79)
-
-### Постановка
-
-Дана доска с буквами и слово. Проверить, можно ли составить слово, двигаясь по соседним клеткам.
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-fun exist(board: Array<CharArray>, word: String): Boolean {
-    val rows = board.size           // Количество строк в сетке
-    val cols = board[0].size        // Количество столбцов
-
-    // Рекурсивная функция поиска
-    // row, col — текущая позиция в сетке
-    // index — какой символ слова ищем (0, 1, 2, ...)
-    fun backtrack(row: Int, col: Int, index: Int): Boolean {
-        // УСЛОВИЕ УСПЕХА: все символы слова найдены
-        // index == word.length означает, что мы прошли все символы [0..length-1]
-        if (index == word.length) return true
-
-        // ПРОВЕРКА ГРАНИЦ: не вышли ли за пределы сетки?
-        if (row < 0 || row >= rows || col < 0 || col >= cols) return false
-
-        // ПРОВЕРКА СИМВОЛА: совпадает ли текущая клетка с нужным символом?
-        if (board[row][col] != word[index]) return false
-
-        // ШАГ 1: ВЫБИРАЕМ — помечаем клетку как посещённую
-        // Сохраняем оригинальный символ, чтобы потом восстановить
-        val temp = board[row][col]
-        // Заменяем на '#' — специальный маркер "уже использована"
-        // Это предотвращает повторное использование той же клетки
-        board[row][col] = '#'
-
-        // ШАГ 2: ИССЛЕДУЕМ — пробуем все 4 направления
-        // Ищем следующий символ (index + 1) в соседних клетках
-        // || означает: если хотя бы одно направление успешно — возвращаем true
-        val found = backtrack(row + 1, col, index + 1) ||  // Вниз
-                    backtrack(row - 1, col, index + 1) ||  // Вверх
-                    backtrack(row, col + 1, index + 1) ||  // Вправо
-                    backtrack(row, col - 1, index + 1)     // Влево
-
-        // ШАГ 3: ОТКАТЫВАЕМ — восстанавливаем оригинальный символ
-        // ВАЖНО: даже если нашли слово, нужно восстановить доску
-        // для корректной работы следующих поисков
-        board[row][col] = temp
-
-        return found
-    }
-
-    // Пробуем начать поиск с каждой клетки сетки
-    // Слово может начинаться где угодно
-    for (row in 0 until rows) {
-        for (col in 0 until cols) {
-            // Запускаем поиск с позиции (row, col), ищем символ 0
-            if (backtrack(row, col, 0)) return true
-        }
-    }
-
-    // Перебрали все стартовые позиции — слово не найдено
-    return false
-}
-
-// ПОШАГОВЫЙ РАЗБОР:
-// board = [['A','B'],      word = "AB"
-//          ['C','D']]
-//
-// Начинаем с (0,0):
-//   backtrack(0, 0, 0)
-//     board[0][0]='A' == word[0]='A' ✓
-//     temp = 'A', board[0][0] = '#'
-//     Пробуем 4 направления для index=1:
-//       (1,0): board[1][0]='C' != word[1]='B' → false
-//       (-1,0): выход за границы → false
-//       (0,1): board[0][1]='B' == word[1]='B' ✓
-//         index=2 == word.length=2 → return true!
-//     found = true
-//     board[0][0] = 'A' (восстановили)
-//   return true
-//
-// Результат: true (слово "AB" найдено)
-```
-
----
-
-## Generate Parentheses (LeetCode 22)
-
-### Постановка
-
-Сгенерировать все корректные комбинации n пар скобок.
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-fun generateParenthesis(n: Int): List<String> {
-    val result = mutableListOf<String>()  // Все валидные комбинации
-    val current = StringBuilder()          // Текущая строящаяся строка
-
-    // open — сколько '(' уже добавили
-    // close — сколько ')' уже добавили
-    fun backtrack(open: Int, close: Int) {
-        // УСЛОВИЕ ЗАВЕРШЕНИЯ: использовали все скобки
-        // n пар = 2n символов
-        if (current.length == 2 * n) {
-            result.add(current.toString())
-            return
-        }
-
-        // ПРАВИЛО 1: можем добавить '(' если ещё не использовали все n
-        // Открывающих скобок может быть максимум n
-        if (open < n) {
-            current.append('(')           // Добавляем '('
-            backtrack(open + 1, close)    // open увеличился на 1
-            current.deleteCharAt(current.lastIndex)  // Откатываем
-        }
-
-        // ПРАВИЛО 2: можем добавить ')' только если close < open
-        // Это КЛЮЧЕВОЕ ограничение для валидности!
-        // Если close >= open, то получится ")(" — невалидная последовательность
-        // Пример: "((" → open=2, close=0 → можно добавить ')'
-        //         "()" → open=1, close=1 → НЕЛЬЗЯ добавить ')' сначала
-        if (close < open) {
-            current.append(')')           // Добавляем ')'
-            backtrack(open, close + 1)    // close увеличился на 1
-            current.deleteCharAt(current.lastIndex)  // Откатываем
-        }
-    }
-
-    // Начинаем с пустой строки, 0 открытых и 0 закрытых
-    backtrack(0, 0)
-    return result
-}
-
-// ПОШАГОВЫЙ РАЗБОР для n=2:
-//
-// backtrack(0, 0), current = ""
-//   open < n (0 < 2) → добавляем '('
-//   backtrack(1, 0), current = "("
-//     open < n (1 < 2) → добавляем '('
-//     backtrack(2, 0), current = "(("
-//       open >= n → НЕ добавляем '('
-//       close < open (0 < 2) → добавляем ')'
-//       backtrack(2, 1), current = "(()"
-//         close < open (1 < 2) → добавляем ')'
-//         backtrack(2, 2), current = "(())"
-//           length == 4 == 2*n → result.add("(())")
-//         откат → current = "(()"
-//       откат → current = "(("
-//     откат → current = "("
-//     close < open (0 < 1) → добавляем ')'
-//     backtrack(1, 1), current = "()"
-//       open < n → добавляем '('
-//       backtrack(2, 1), current = "()(")
-//         close < open → добавляем ')'
-//         backtrack(2, 2), current = "()()"
-//           result.add("()()")
-//         ...
-//
-// Результат: ["(())", "()()"]
-```
-
----
-
-## Letter Combinations of a Phone Number (LeetCode 17)
-
-### Реализация (Kotlin)
-
-```kotlin
-fun letterCombinations(digits: String): List<String> {
-    if (digits.isEmpty()) return emptyList()
-
-    val mapping = mapOf(
-        '2' to "abc", '3' to "def", '4' to "ghi", '5' to "jkl",
-        '6' to "mno", '7' to "pqrs", '8' to "tuv", '9' to "wxyz"
-    )
-
-    val result = mutableListOf<String>()
-    val current = StringBuilder()
-
-    fun backtrack(index: Int) {
-        if (index == digits.length) {
-            result.add(current.toString())
-            return
-        }
-
-        val letters = mapping[digits[index]]!!
-        for (letter in letters) {
-            current.append(letter)       // Choose
-            backtrack(index + 1)         // Explore
-            current.deleteCharAt(current.lastIndex)  // Unchoose
-        }
-    }
-
-    backtrack(0)
-    return result
-}
-```
-
----
-
-## Сложность операций
-
-| Проблема | Time | Space | Количество решений |
-|----------|------|-------|---------------------|
-| Subsets | O(n × 2^n) | O(n) | 2^n |
-| Permutations | O(n × n!) | O(n) | n! |
-| Combinations C(n,k) | O(k × C(n,k)) | O(k) | C(n,k) |
-| N-Queens | O(n!) | O(n) | ~n!/c^n |
-| Sudoku | O(9^(81)) worst | O(1) | 1 (usually) |
-
-### Влияние Pruning
-
-```
-Без pruning (brute force):
-N-Queens n=8: ~8^8 = 16M проверок
-
-С pruning:
-N-Queens n=8: ~15K проверок (в 1000 раз меньше!)
-```
-
----
-
-## Распространённые ошибки
-
-### 1. Забыли unchoose (backtrack)
-
-```kotlin
-// ❌ WRONG: No unchoose
-fun backtrack() {
-    for (i in start until n) {
-        current.add(nums[i])  // Choose
-        backtrack(i + 1)      // Explore
-        // Missing: current.removeAt(current.lastIndex)
-    }
-}
-
-// ✅ CORRECT: Always unchoose
-fun backtrack() {
-    for (i in start until n) {
-        current.add(nums[i])
-        backtrack(i + 1)
-        // ОБЯЗАТЕЛЬНО: восстанавливаем состояние!
-        // Без этого current будет накапливать элементы
-        // и последующие ветки дерева получат "мусор"
-        current.removeAt(current.lastIndex)
-    }
-}
-```
-
-### 2. Передача ссылки вместо копии
-
-```kotlin
-// ❌ WRONG: Adding reference
-result.add(current)  // All entries point to same list!
-
-// ✅ CORRECT: Add a copy
-result.add(current.toList())
-// or in Java:
-result.add(new ArrayList<>(current));
-```
-
-### 3. Неправильный start index
-
-```kotlin
-// ❌ WRONG for subsets/combinations
-backtrack(0)  // Starts from 0 every time → duplicates!
-
-// ✅ CORRECT: Start from current position
-backtrack(i + 1)  // Subsets/Combinations: avoid reusing earlier elements
-
-// But for permutations with used[] array:
-for (i in 0 until n) {  // Start from 0, use 'used' to track
-    if (used[i]) continue
-    // ...
-}
-```
-
-### 4. Не сортировали перед обработкой дубликатов
-
-```kotlin
-// ❌ WRONG: Duplicate handling without sort
-fun subsetsWithDup(nums: IntArray): List<List<Int>> {
-    // nums might be [1, 2, 1]
-    // Skip logic won't work!
-    for (i in start until nums.size) {
-        if (i > start && nums[i] == nums[i-1]) continue
-        // ...
-    }
-}
-
-// ✅ CORRECT: Sort first
-fun subsetsWithDup(nums: IntArray): List<List<Int>> {
-    // После сортировки: [1, 1, 2] — дубликаты теперь рядом
-    // Только так условие nums[i] == nums[i-1] будет работать!
-    nums.sort()
-    // ...
-}
-```
-
-### 5. Модификация board без восстановления
-
-```kotlin
-// ❌ WRONG: Board not restored
-fun backtrack(...) {
-    board[row][col] = 'Q'
-    backtrack(...)
-    // Missing restore!
-}
-
-// ✅ CORRECT: Always restore
-fun backtrack(...) {
-    board[row][col] = 'Q'
-    backtrack(...)
-    // КРИТИЧНО: восстанавливаем клетку!
-    // Без этого доска "загрязнится" ферзями из предыдущих попыток
-    // и следующие ветки рекурсии получат неправильное состояние
-    board[row][col] = '.'
-}
-```
-
----
-
-## Backtracking vs Recursion vs DP
-
-```
-                    TECHNIQUE COMPARISON
-                           │
-    ┌──────────────────────┼──────────────────────┐
-    │                      │                      │
-Recursion            Backtracking          Dynamic Programming
-    │                      │                      │
-"Divide and          "Explore all           "Solve subproblems
- solve"              valid paths"           with memoization"
-    │                      │                      │
-No undo              Choose+Undo            Cache results
-    │                      │                      │
-Tree traversal       Constraint             Overlapping
-Merge sort           satisfaction           subproblems
-    │                      │                      │
-    └──────────────────────┼──────────────────────┘
-                           │
-             Use BACKTRACKING when:
-             - Need ALL solutions
-             - Constraint satisfaction
-             - Search space is tree-like
-             - Pruning is effective
-```
-
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **В чём разница между backtracking и brute force?**
-
-   *Ответ:* Backtracking отсекает (prune) ветви, нарушающие ограничения, не исследуя их полностью. Brute force перебирает ВСЕ варианты.
-
-2. **Почему важен порядок choose/explore/unchoose?**
-
-   *Ответ:* Choose модифицирует состояние перед рекурсией. Explore исследует это состояние. Unchoose восстанавливает состояние для следующей итерации цикла.
-
-3. **Как обрабатывать дубликаты в массиве?**
-
-   *Ответ:* (1) Отсортировать массив. (2) На одном уровне рекурсии пропускать элементы, равные предыдущему: `if (i > start && nums[i] == nums[i-1]) continue`.
-
-4. **Почему N-Queens имеет сложность O(n!), а не O(n^n)?**
-
-   *Ответ:* Pruning! На каждом уровне исключаются столбцы и диагонали с уже поставленными ферзями, что сокращает выборы от n до примерно n-1, n-2, ... → n!.
-
-### LeetCode задачи
-
-#### Easy-Medium
-- **78. Subsets** — базовый template
-- **46. Permutations** — с used[]
-- **77. Combinations** — с start index
-- **22. Generate Parentheses** — constraint-based
-- **17. Letter Combinations of Phone Number** — mapping + backtrack
-
-#### Medium
-- **39. Combination Sum** — элементы можно повторять
-- **40. Combination Sum II** — элементы нельзя повторять
-- **90. Subsets II** — с дубликатами
-- **47. Permutations II** — с дубликатами
-- **79. Word Search** — grid traversal
-- **131. Palindrome Partitioning** — string backtracking
-
-#### Hard
-- **51. N-Queens** — classic constraint satisfaction
-- **37. Sudoku Solver** — complex constraints
-- **52. N-Queens II** — counting solutions
-- **212. Word Search II** — Trie + backtracking
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Backtracking = brute force" | **Нет!** Brute force перебирает ВСЕ варианты. Backtracking с pruning отсекает целые поддеревья, которые не могут привести к решению. N-Queens n=8: brute force ~16M проверок, backtracking ~15K. |
-| "Backtracking всегда экспоненциальный" | **Зависит от pruning.** Хотя worst-case O(2^n) или O(n!), эффективное pruning может сократить поиск в 1000+ раз. Sudoku с хорошим pruning решается за миллисекунды. |
-| "Нельзя использовать backtracking для оптимизации" | **Можно!** Branch and Bound = backtracking + отсечение по оценке оптимума. Используется в TSP, Knapsack. Находит оптимальное решение, а не только допустимое. |
-| "Порядок выборов не важен" | **Очень важен!** Heuristics выбора (например, MRV — Minimum Remaining Values) могут драматически ускорить поиск. В Sudoku начинать с клеток с минимумом вариантов — в разы быстрее. |
-| "Backtracking только для комбинаторики" | **Нет!** Используется в парсерах (рекурсивный спуск), type inference компиляторов, планировании ИИ, биоинформатике (sequence alignment), SAT solvers. |
-| "Unchoose можно пропустить если передаём копию" | **Trade-off.** Копирование state на каждом шаге = O(n) дополнительной работы и памяти. Мутация + unchoose = O(1). Для больших state мутация критична. |
-| "Backtracking и DP решают одни задачи" | **Разные подходы.** Backtracking — все решения, DFS по дереву состояний. DP — оптимальное решение, кэширование подзадач. Subsets можно обоими способами, но Sudoku — только backtracking. |
-| "Рекурсивная версия всегда лучше итеративной" | **Не всегда.** Итеративный backtracking с explicit stack избегает stack overflow для глубоких деревьев. Для n > 10000 рекурсия может упасть. |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в Backtracking |
-|--------------|---------------------------|
-| **State Space Tree** | Backtracking строит неявное дерево, где каждый узел = частичное решение, каждое ребро = выбор. Листья = полные решения или тупики. Размер дерева определяет сложность. |
-| **Depth-First Search (DFS)** | Backtracking = DFS по state space tree. Идём вглубь до листа или нарушения constraint, затем возвращаемся. Pre-order: choose, in-order: explore, post-order: unchoose. |
-| **Pruning (Отсечение)** | Ключевая оптимизация: не исследовать поддеревья, которые не могут содержать решения. Формы: constraint propagation, bound checking, symmetry breaking. Превращает O(n^n) в O(n!). |
-| **Constraint Satisfaction Problem (CSP)** | Формализация: переменные, домены значений, ограничения. Backtracking — основной метод решения CSP. Sudoku, N-Queens, scheduling — классические CSP. |
-| **Branch and Bound** | Расширение backtracking для оптимизации: отсекаем ветви, где оценка (bound) хуже текущего лучшего решения. Применяется в TSP, integer programming. |
-| **Implicit vs Explicit Trees** | Backtracking работает с implicit tree — дерево не строится заранее, а генерируется во время обхода. Экономия памяти: O(depth) вместо O(всех узлов). |
-
----
-
-## Связанные темы
-
-### Prerequisites (что нужно знать до)
-- [Recursion](./recursion.md) — основа backtracking
-- [DFS](../patterns/dfs-bfs-patterns.md) — схожий обход дерева
-- [Arrays](../data-structures/arrays.md) — манипуляции с данными
-
-### Что открывает (изучить после)
-- [Dynamic Programming](./dynamic-programming.md) — когда подзадачи перекрываются
-- [Graph Algorithms](./graph-advanced.md) — поиск путей
-- [Bit Manipulation](../patterns/bit-manipulation.md) — альтернатива для subsets
-
----
-
-## Источники
-
-### Теоретические основы
-- Golomb, S. & Baumert, L. (1965). "Backtrack Programming" — JACM, формализация метода
-- Knuth, D. (1975). "Estimating the Efficiency of Backtrack Programs" — Mathematics of Computation, стохастическая оценка деревьев
-- Knuth, D. (2011). *TAOCP vol.4A* — §7.2.2: Backtrack programming
-- Mackworth, A. (1977). "Consistency in Networks of Relations" — AIJ, arc consistency (AC-3)
-- Russell, S. & Norvig, P. (2020). *AIMA*, 4th ed. — Ch.6: Constraint Satisfaction Problems
-
-### Практические руководства
-1. [Labuladong - Backtracking Template](https://labuladong.online/algo/en/essential-technique/permutation-combination-subset-all-in-one/) — Comprehensive guide
-2. [AlgoMonster - Backtracking](https://algo.monster/problems/backtracking) — Problems and patterns
-3. [Hello Algo - Backtracking](https://www.hello-algo.com/en/chapter_backtracking/backtracking_algorithm/) — Visualization
-4. [Wikipedia - Backtracking](https://en.wikipedia.org/wiki/Backtracking) — Theory
-5. [LeetCode Discuss - Backtracking Guide](https://leetcode.com/discuss/post/3799395/Exploring-Backtracking:-Your-Path-to-Tackling-Complex-Algorithmic-Challenges/) — Problem list
-6. [Hello Interview - Backtracking Overview](https://www.hellointerview.com/learn/code/backtracking/overview) — Interview prep
-7. [GeeksforGeeks - Top 20 Backtracking Questions](https://www.geeksforgeeks.org/dsa/top-20-backtracking-algorithm-interview-questions/) — Interview questions
-8. [AlgoMap - Recursive Backtracking](https://algomap.io/lessons/recursive-backtracking) — Step-by-step tutorial
-
----
-
-## Навигация
-
-← Предыдущая: [[dynamic-programming|Dynamic Programming]]
-→ Следующая: [[greedy-algorithms|Greedy Algorithms]]
-↑ Вверх: Algorithms MOC
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему backtracking эффективнее полного перебора?
-> Backtracking отсекает (pruning) ветви дерева поиска, как только обнаруживает, что текущий путь не может привести к решению. Полный перебор проверяет все 2^n или n! комбинаций. Pruning может сократить поиск на порядки, хотя worst case остаётся экспоненциальным.
-
-> [!question]- Как генерировать все подмножества через backtracking?
-> На каждом шаге для элемента i два выбора: включить или не включить. Дерево решений бинарное глубины n. Backtracking: добавляем элемент, рекурсивно строим дальше, убираем элемент (backtrack). Всего 2^n подмножеств, каждое генерируется за O(n).
-
-> [!question]- Почему важно восстанавливать состояние после рекурсивного вызова?
-> Backtracking означает 'откат': после исследования одного выбора нужно вернуть состояние к точке до выбора, чтобы попробовать альтернативу. Без восстановления состояние накапливается и даёт неверные результаты. Это фундаментальная разница между backtracking и обычной рекурсией.
-
----
-
-## Ключевые карточки
-
-Что такое Backtracking?
-?
-Рекурсивный перебор с отсечением: строим решение пошагово, на каждом шаге проверяем условия, при нарушении -- откатываемся (backtrack) и пробуем другой вариант. Шаблон: choose -> explore -> unchoose.
-
-Какие три классические задачи решаются Backtracking?
-?
-Subsets (все подмножества, 2^n), Permutations (все перестановки, n!), Combinations (C(n,k)). Все используют один шаблон: выбор -> рекурсия -> откат. Различаются только условиями выбора.
-
-Что такое pruning в backtracking?
-?
-Отсечение ветвей дерева поиска, которые заведомо не дадут решения. Пример: в N-Queens, если две ферзя атакуют друг друга, прекращаем исследование этой ветви. Pruning не меняет worst case, но драматически ускоряет average case.
-
-Какой шаблон backtracking?
-?
-function backtrack(path, choices): if isComplete(path) -> addResult. for choice in choices: if isValid(choice) -> path.add(choice), backtrack(path, remaining), path.remove(choice). Три ключевых момента: check, choose, unchoose.
-
-Чем backtracking отличается от DFS?
-?
-DFS -- обход графа/дерева, посещает все узлы. Backtracking -- поиск решения в дереве решений с отсечением. DFS -- базовая техника, backtracking использует DFS + pruning + state management для решения комбинаторных задач.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[algorithms/divide-and-conquer]] | Другой рекурсивный подход |
-| Углубиться | [[algorithms/graph-advanced]] | Продвинутые графовые алгоритмы |
-| Смежная тема | [[algorithms/dynamic-programming]] | DP когда подзадачи перекрываются |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-01-06*
+Golomb and Baumert’s 1965 *Backtrack Programming* is an early general treatment; [the exact bibliographic record](https://api.crossref.org/works/10.1145/321296.321300) verifies the authors, title and date. For a deeper book route, Knuth’s author catalogue lists *The Art of Computer Programming*, Volume 4B, and Fascicle 5’s introduction to backtracking and dancing links. [Use the author’s catalogue and corrections](https://www-cs-faculty.stanford.edu/~knuth/taocp.html). Continue with [[graph-advanced]] for state-space and path structure, [[dp-optimization]] for justified reductions of repeated transition work, and [[cs-fundamentals-overview]] to place these methods in the broader prerequisite route.

@@ -22,8 +22,8 @@ cs-foundations:
 status: published
 reading_time: 20
 difficulty: 4
+type: overview
 ---
-
 # Compose Multiplatform Overview
 
 > **TL;DR:** Compose Multiplatform (CMP) — UI фреймворк от JetBrains, расширяющий Jetpack Compose на iOS, Desktop и Web. Рендеринг через Skia (Metal на iOS, OpenGL/Vulkan на других). iOS Stable с мая 2025 (1.8.0), Web Beta с сентября 2025 (1.9.0). 95% UI кода можно шарить. Тот же API что Jetpack Compose: @Composable, remember, Row/Column, Material 3. Resources API для images, strings, fonts. Навигация: AndroidX Navigation (официальная), Voyager, Decompose.

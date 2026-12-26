@@ -1,7 +1,7 @@
 ---
-title: "Distributed Systems: карта темы"
+title: "Distributed Systems: A Learning Route"
 created: 2025-12-22
-modified: 2026-07-25
+modified: 2026-10-28
 type: moc
 status: published
 confidence: high
@@ -14,167 +14,82 @@ tags:
   - type/moc
   - level/intermediate
 related:
-  - "[[architecture-overview]]"
-  - "[[architecture-resilience-patterns]]"
-  - "[[databases-transactions-acid]]"
+  - "architecture-overview.md"
+  - "architecture-resilience-patterns.md"
+  - "../databases/databases-transactions-acid.md"
 prerequisites:
-  - "[[microservices-vs-monolith]]"
-  - "[[api-design]]"
-reading_time: 6
+  - "microservices-vs-monolith.md"
+  - "api-design.md"
+reading_time: 9
 difficulty: 6
+reviewed: 2026-10-28
+lang: en
 ---
 
-# Distributed Systems: карта темы
+# Distributed systems: a learning route
 
-> Распределённые системы — это trade-offs. Нет идеального решения, есть подходящее для контекста.
+A service becomes distributed when its correctness depends on work performed across independently failing components. The components may be in one building or several regions. A request can reach a server whose reply never reaches the caller; a replica can be alive but disconnected; a worker can resume after another worker has taken over its job. These possibilities are the starting point for the subject, not exceptional details added after the architecture is finished.
 
----
+Follow one running problem through this route: an online shop must reserve stock, accept payment, and notify a customer. The catalog may tolerate an older description. The stock reservation must enforce an availability rule. The payment request may succeed despite a timeout. The notification can be delayed, but its obligation must not be lost. Each step needs a different contract, so choosing one global label such as “strong consistency” cannot finish the design.
 
-## TL;DR
+Start with [Api Design](api-design.md) for operation contracts and [Databases Transactions Acid](../databases/databases-transactions-acid.md) for atomic state changes. [Microservices Vs Monolith](microservices-vs-monolith.md) provides the service-boundary context; distributing a workflow is not itself evidence that the boundaries are useful. This map was substantively reviewed on October 28, 2026. All four chapters in this route now have substantive English reviews, with executable examples and explicit verification boundaries.
 
-- **CAP Theorem:** при network partition выбирай между Consistency и Availability. PACELC добавляет: и в остальное время выбирай между Latency и Consistency
-- **Консенсус:** FLP запрещает идеальный алгоритм; Paxos и Raft жертвуют liveness, но не safety
-- **Distributed transactions:** 2PC (блокирующий, атомарный), Saga (неблокирующая, eventual)
-- **Кворумы и конфликты:** W + R > N настраивает consistency; LWW / vector clocks / CRDT решают, что делать с конкурентными записями
-- **Главное:** понимай trade-offs, выбирай осознанно
+## Learn the guarantees before choosing the mechanisms
 
----
+| Stage | Chapter | What you should be able to explain afterward |
+|---|---|---|
+| Observable behavior | [Distributed Systems Cap Consistency](distributed-systems-cap-consistency.md) | Which histories a model permits; what a partition changes; why fresh reads do not make a transaction atomic. |
+| Replication and versions | [Distributed Systems Quorum Conflicts](distributed-systems-quorum-conflicts.md) | What intersecting sets prove, how concurrent versions are merged, and why convergence differs from an invariant. |
+| Agreement and authority | [Distributed Systems Consensus](distributed-systems-consensus.md) | Why progress needs assumptions, how Raft preserves committed history, and where an old lock holder must be rejected. |
+| Outcomes across owners | [Distributed Transactions 2Pc Saga](distributed-transactions-2pc-saga.md) | How atomic commitment differs from a workflow of local commits and compensations. |
 
-## Терминология
+Read the first chapter before the next two. Replication and consensus share quorum intersection, but study different objects and surrounding rules. Then use the transactions chapter to reason about a business operation whose effects span owners. If you arrived to solve a checkout problem, first write the stock/payment invariants and ambiguous-timeout behavior; that will make the transaction options easier to evaluate.
 
-| Термин | Значение |
-|--------|----------|
-| **Partition** | Network failure между узлами |
-| **Consistency** | Все узлы видят одинаковые данные |
-| **Availability** | Каждый запрос получает ответ |
-| **Linearizability** | Самая сильная consistency — как single node |
-| **Eventual Consistency** | Данные синхронизируются «в итоге» |
-| **Consensus** | Согласие группы узлов на одном значении |
-| **Quorum** | Минимум узлов для операции (W + R > N) |
-| **Saga** | Распределённая транзакция через компенсации |
-| **2PC** | Two-Phase Commit — атомарный протокол |
+The mathematical prerequisites are modest: sets, ordering, and the distinction between “for every execution” and “for the examples tested.” The advanced work is making assumptions explicit. Be able to say whether a claim requires durable votes, a fixed membership set, eventually delivered messages, a single writer per component, or enforceable rights at the final resource.
 
----
+## Keep these distinctions separate
 
-## Четыре блока темы
+**Consistency** is a contract about allowed observations, not the claim that every replica is identical at every moment. **Linearizability** makes each operation appear to take effect within its invocation/response interval and preserves real-time precedence. **Serializability** orders transactions; **strict serializability** also preserves their real-time order. A read and a later write can each be linearizable while their combination still loses a concurrent update.
 
-| Блок | Файл | О чём | Уровень |
-|------|------|-------|---------|
-| **Теория согласованности** | [[distributed-systems-cap-consistency]] | CAP, PACELC, иерархия моделей (linearizability → eventual), клиент-центричные гарантии | 6 |
-| **Координация** | [[distributed-systems-consensus]] | FLP impossibility, Paxos, Raft, кворумы кластера, split-brain и fencing tokens | 8 |
-| **Транзакции** | [[distributed-transactions-2pc-saga]] | 2PC и его отказы, Saga, компенсации, choreography vs orchestration, идемпотентность | 7 |
-| **Репликация данных** | [[distributed-systems-quorum-conflicts]] | W + R > N и чего он не гарантирует, LWW, vector clocks, CRDT, tombstones | 7 |
+**Consensus** decides one permitted value per instance under a fault model. A replicated log uses a sequence of decisions. **Quorum intersection** supplies shared evidence between operations, but the version, voting, and persistence rules determine what that evidence means. Majority is a common quorum construction, not the definition of every quorum. Atomic read/write registers can be built with quorum protocols without solving general consensus.
 
-### Порядок чтения
+**Convergence** means replicas agree after incorporating the relevant updates under the delivery assumptions. It does not imply that no useful edit was discarded or that a balance stayed nonnegative. **Invariant preservation** concerns what states are legal. Some invariants need coordinated decisions; others can be protected by restricting independent operations, such as spending disjoint preallocated inventory rights.
 
+**Atomic commitment** asks whether several participants commit or abort one transaction together. Two-phase commit addresses this decision but can leave prepared participants waiting for a recoverable decision. It does not supply all isolation properties by itself. A **saga** instead makes local commits and uses business actions to recover from failure. Compensation is not a time machine: a shipment already delivered cannot be undone by rolling back a database row, and compensation itself can fail or require human resolution.
+
+## Diagnose a symptom through its contract
+
+| Symptom | First investigation | Useful connection |
+|---|---|---|
+| A saved edit disappears on refresh | Compare acknowledgement, cache, session token, replica progress, and failover behavior. | [Distributed Systems Cap Consistency](distributed-systems-cap-consistency.md) and [Api Rest Deep Dive](api-rest-deep-dive.md) |
+| Two workers both believe they own a job | Separate election/lease state from enforcement at the resource receiving writes. | [Distributed Systems Consensus](distributed-systems-consensus.md) and [Ai Service Boundaries](../../400-ai-ml/05-production/ai-service-boundaries.md) |
+| A concurrent cart addition is lost | Inspect the data type and merge rule; whole-object LWW can discard independent edits. | [Distributed Systems Quorum Conflicts](distributed-systems-quorum-conflicts.md) |
+| A deleted record returns after repair | Check deletion metadata, outage duration, repair coverage, and rejoining procedures. | [Databases Replication Sharding](../databases/databases-replication-sharding.md) |
+| A payment timeout creates a second charge on retry | Determine whether the first effect occurred and whether the operation identity is durable. | [Api Modern Patterns](api-modern-patterns.md) and [Event Driven Architecture](event-driven-architecture.md) |
+| A cluster stops writing with several healthy nodes | Count eligible communicating voters in the actual configuration and failure domains. | [Distributed Systems Consensus](distributed-systems-consensus.md) |
+
+A stale response may be allowed by the contract, caused by an unintended configuration, or be an implementation defect. Diagnose from the promised behavior and evidence rather than assuming “eventual consistency” explains every surprise. Likewise, a five-node cluster is not automatically safer in every deployment: placement and quorum latency can matter more than the additional count.
+
+## Practice with counterexamples
+
+The shared [Python lab](examples/distributed_guarantees_lab.py) and [test suite](examples/test_distributed_guarantees_lab.py) cover 23 cases with no service credentials or network dependency. From the vault root:
+
+```sh
+python3 -m unittest discover -s 300-systems/architecture/examples -p 'test_distributed_guarantees_lab.py' -v
 ```
-[[distributed-systems-cap-consistency]]      ← начни здесь: язык и рамка
-        │
-        ├──▶ [[distributed-systems-consensus]]        ← как покупается strong consistency
-        │
-        ├──▶ [[distributed-systems-quorum-conflicts]] ← как consistency настраивается в данных
-        │
-        └──▶ [[distributed-transactions-2pc-saga]]    ← что делать с транзакциями через границы
-```
 
-Если пришли из микросервисов и нужен практический ответ «как сделать заказ через три сервиса» — можно сразу в [[distributed-transactions-2pc-saga]], вернувшись к теории по ссылкам.
+First, compare a stale read after a completed write with a read that overlaps the write. Find a legal ordering or explain why none exists. Next, reproduce the new-then-old read anomaly over intersecting quorum sizes. Then inspect the counter that loses an increment when two writers reuse one replica identity. Finally, compare unrestricted local spending against disjoint rights, and a resumed lock holder against a resource that enforces fencing tokens.
 
----
+These are bounded models of specific statements, not proofs of an entire storage system. The history checker handles only small completed single-register histories. The escrow model has fixed allocations and no transfer or crash recovery. The Raft functions implement two predicates rather than the full protocol. Learning those boundaries is part of the exercise: a passing function test cannot certify an unrelated deployment.
 
-## Быстрый выбор
+The transaction continuation adds a [durable saga recovery lab](examples/saga_recovery_lab.py) with ten tests, including recovery in another Python process, and a [PostgreSQL prepared-transaction lab](examples/prepared_transaction_lab.py) with six checks in its own disposable cluster. The latter demonstrates retained locks, MVCC visibility, and prepared-state persistence across a server restart. See [Distributed Transactions 2Pc Saga](distributed-transactions-2pc-saga.md) for reproduction commands and the distinction between an unknown outcome and a definitive rejection.
 
-| Вопрос | Ответ | Где подробно |
-|--------|-------|--------------|
-| База отвечает stale-данными — это баг? | Скорее конфигурация: проверь модель согласованности и PACELC-класс | [[distributed-systems-cap-consistency]] |
-| Сколько узлов в кластере etcd? | Нечётное: 3 или 5. Чётное не добавляет отказоустойчивости | [[distributed-systems-consensus]] |
-| Два лидера одновременно | Split-brain: кворум + fencing tokens | [[distributed-systems-consensus]] |
-| Транзакция через 3 микросервиса | Saga; сначала проверь, верно ли проведены границы сервисов | [[distributed-transactions-2pc-saga]] |
-| Данные теряются при конкурентной записи | LWW по умолчанию; нужен CRDT или siblings | [[distributed-systems-quorum-conflicts]] |
-| Счётчик лайков в нескольких DC | CRDT (G-Counter), не консенсус | [[distributed-systems-quorum-conflicts]] |
-| Остаток на складе в нескольких DC | Только strong consistency — ни CRDT, ни AP | [[distributed-systems-cap-consistency]] |
+For a design exercise, specify the checkout workflow in prose. Name the authoritative stock transition, the payment request identity, the durable record of unfinished work, and the response returned during ambiguity. Explain what happens if payment succeeds but the response is lost, or stock expires while payment is still uncertain. Connect each recovery action to a stored fact rather than to an assumption that “the previous call probably failed.”
 
----
+## Read the roots, then the implementation contract
 
-## Связи
+The primary reading route begins with Gilbert and Lynch's [CAP retrospective](https://groups.csail.mit.edu/tds/papers/Gilbert/Brewer2.pdf) and Herlihy and Wing's [linearizability paper](https://cs.brown.edu/~mph/HerlihyW90/p463-herlihy.pdf). Continue with [FLP](https://groups.csail.mit.edu/tds/papers/Lynch/jacm85.pdf), [Paxos Made Simple](https://lamport.azurewebsites.net/pubs/paxos-simple.pdf), and the [extended Raft paper](https://raft.github.io/raft.pdf). Read the assumptions and safety arguments before treating a diagram as an implementation recipe.
 
-- [[architecture-overview]] — обзор архитектуры
-- [[architecture-resilience-patterns]] — паттерны отказоустойчивости для распределённых систем
-- [[databases-transactions-acid]] — ACID как локальные транзакции vs распределённые
-- [[databases-replication-sharding]] — репликация БД
-- [[nosql-databases-complete]] — CAP на практике в NoSQL
-- [[event-driven-architecture]] — event-driven patterns
-- [[synchronization-primitives]] — консенсус на уровне процессов
+For replication semantics, study the [Dynamo paper](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf), the [CRDT overview](https://arxiv.org/abs/1805.06358), and the [bounded-counter paper](https://arxiv.org/abs/1503.09052). Abadi's [PACELC article](https://www.cs.umd.edu/~abadi/papers/abadi-pacelc.pdf) adds ordinary-operation latency to the partition discussion. Kleppmann's *Designing Data-Intensive Applications* (2017), chapters 5 and 7–9, supplies a connected book-length treatment; API details and supported modes should still be checked in current product documentation.
 
----
-
-## Источники
-
-### Фундамент
-
-- **Fischer, M.J., Lynch, N.A., Paterson, M.S. (1985). "Impossibility of Distributed Consensus with One Faulty Process." JACM.** — FLP impossibility
-- **Gilbert, S. & Lynch, N. (2002). "Brewer's Conjecture…" ACM SIGACT News.** — формальное доказательство CAP
-- **Lamport, L. (1998). "The Part-Time Parliament." ACM TOCS.** — Paxos
-- **Ongaro, D. & Ousterhout, J. (2014). "In Search of an Understandable Consensus Algorithm." USENIX ATC.** — Raft
-- **Garcia-Molina, H. & Salem, K. (1987). "Sagas." SIGMOD.**
-- **Herlihy, M. & Wing, J. (1990). "Linearizability." ACM TOPLAS.**
-- **Abadi, D. (2010). "Consistency Tradeoffs in Modern Distributed Database System Design."** — PACELC
-
-Полные списки литературы по каждому блоку — в соответствующих файлах.
-
-### Практические руководства
-
-- **Kleppmann, M. (2017). "Designing Data-Intensive Applications."** — Chapter 5, 7, 8, 9
-- [Jepsen](https://jepsen.io/) — distributed systems testing
-- [Saga Pattern](https://microservices.io/patterns/data/saga.html)
-- [Google Spanner Paper](https://research.google/pubs/pub39966/)
-
----
-
-*Проверено: 2026-07-25*
-
----
-
-## Проверь себя
-
-> [!question]- Четыре блока темы решают четыре разные задачи. Какие и в каком порядке они возникают при проектировании?
-> 1) **Согласованность** ([[distributed-systems-cap-consistency]]) — какие гарантии нужны продукту: где допустим stale read, где нет. Это решение продуктовое и первое. 2) **Репликация и конфликты** ([[distributed-systems-quorum-conflicts]]) — как настроить хранилище под эти гарантии: W/R, стратегия слияния. 3) **Координация** ([[distributed-systems-consensus]]) — нужен ли консенсус там, где кворума не хватает (лидер, локи, инварианты). 4) **Транзакции** ([[distributed-transactions-2pc-saga]]) — как провести операцию через границы сервисов. Типичная ошибка — начинать с четвёртого пункта, выбирая Saga, не решив первого: какие гарантии вообще нужны.
-
-> [!question]- Что общего между кворумом в Raft и кворумом W + R > N?
-> Только слово. Кворум в консенсусе — большинство ⌊N/2⌋ + 1, обеспечивающее единственность решения и переизбрание лидера; он про **согласие**. Кворум в leaderless-репликации — настраиваемые W и R, обеспечивающие пересечение множеств записи и чтения; он про **видимость последней записи** и не даёт ни линеаризуемости, ни разрешения конкурентных записей. Отсюда практическое следствие: W=2, R=2 при N=3 не заменяет консенсус, и Cassandra ради настоящей линеаризуемости запускает поверх отдельный Paxos (LWT).
-
----
-
-## Ключевые карточки
-
-CAP Theorem — что РЕАЛЬНО выбираешь?
-?
-P (Partition Tolerance) неизбежен. Выбор между C и A делается для СЛУЧАЯ partition. CP: отвечать ошибкой, пока не восстановится consistency (MongoDB, HBase). AP: продолжать работать с возможными stale data (Cassandra, DynamoDB default). PACELC добавляет trade-off Latency vs Consistency вне partition.
-
-Четыре блока распределённых систем?
-?
-Согласованность (CAP/PACELC/модели) → репликация и конфликты (кворумы, CRDT) → координация (консенсус, Raft) → транзакции (2PC, Saga). Проектирование идёт в этом порядке: сначала какие гарантии нужны, потом чем их обеспечить.
-
-2PC vs Saga — ключевые различия?
-?
-2PC: блокирующий, координатор-SPOF, atomicity, все участники ждут. Saga: неблокирующая, шаги коммитятся локально, eventual consistency, компенсации при ошибке. 2PC — для нескольких БД в одной инфраструктуре. Saga — для микросервисов через сеть.
-
-Два разных «кворума» — не перепутать?
-?
-Консенсус: большинство ⌊N/2⌋ + 1, про единственность решения и выборы лидера. Репликация: W + R > N, про пересечение множеств и видимость последней записи. Второй не заменяет первый — линеаризуемость даёт только консенсус.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Начать тему | [[distributed-systems-cap-consistency]] | Язык и рамка: CAP, PACELC, модели согласованности |
-| Координация | [[distributed-systems-consensus]] | FLP, Paxos, Raft, split-brain |
-| Транзакции | [[distributed-transactions-2pc-saga]] | 2PC, Saga, компенсации |
-| Репликация | [[distributed-systems-quorum-conflicts]] | Кворумы, vector clocks, CRDT |
-| Следующий шаг | [[architecture-resilience-patterns]] | Circuit breaker, retry — как строить надёжные distributed systems |
-| Углубиться | [[event-driven-architecture]] | EDA использует eventual consistency на практике |
-| Практика | [[databases-replication-sharding]] | Репликация и шардинг — как данные распределяются |
-| Смежная тема | [[architecture-rate-limiting]] | Distributed rate limiting — координация между узлами |
-| Инфраструктура | [[kubernetes-basics]] | Kubernetes управляет distributed приложениями |
-| Обзор | [[architecture-overview]] | Карта всех архитектурных тем |
+The route then widens into [Architecture Resilience Patterns](architecture-resilience-patterns.md) for retries and overload, [Event Driven Architecture](event-driven-architecture.md) for durable handoffs and projections, [Architecture Rate Limiting](architecture-rate-limiting.md) for distributed quotas, and [Kubernetes Basics](../devops/kubernetes-basics.md) for deployment and failure domains. [Synchronization Primitives](../../100-foundations/cs-foundations/03-concurrency/synchronization-primitives.md) provides a useful comparison with local mutual exclusion, whose communication and failure assumptions are different. Return to [Architecture Overview](architecture-overview.md) when deciding how much distribution the application actually needs.

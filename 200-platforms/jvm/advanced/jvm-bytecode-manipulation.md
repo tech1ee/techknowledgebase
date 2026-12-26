@@ -28,8 +28,8 @@ related:
   - "[[jvm-instrumentation-agents]]"
   - "[[jvm-class-loader-deep-dive]]"
   - "[[android-proguard-r8]]"
+type: concept
 ---
-
 # JVM Bytecode Manipulation
 
 ## Зачем это знать

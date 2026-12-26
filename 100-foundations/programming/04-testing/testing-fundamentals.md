@@ -1,7 +1,9 @@
 ---
-title: "Основы тестирования: пирамида, типы и организация тестов"
+title: "Testing Fundamentals: Boundaries, Feedback, and Test Design"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
+aliases:
+  - "Основы тестирования: пирамида, типы и организация тестов"
 type: concept
 tags:
   - topic/programming
@@ -15,1007 +17,385 @@ related:
   - "[[android-testing]]"
 ---
 
-# Основы тестирования: пирамида, типы и организация тестов
+# Testing Fundamentals: Boundaries, Feedback, and Test Design
 
-Код без тестов --- мина замедленного действия. Рефакторинг превращается в русскую рулетку, деплой в пятницу --- в приключение на выходные, а фраза "работает на моей машине" --- в мем на ретро. Тесты --- не бюрократия, а страховой полис: 10 минут на написание теста экономят 10 часов на поиск бага в продакшене.
+Software testing is a way to gather evidence about behavior. A test can show that a particular observation failed for a particular input and environment. A passing test increases confidence in the behaviors it actually exercises and checks; it does not prove that the system has no defects. This distinction matters because testing is not a ritual or a percentage target. It is a deliberate choice about which risks to reduce, at what boundary, and at what cost.
 
----
+This chapter starts with the question “what promise should a test protect?” It then develops a practical portfolio of tests, from small deterministic checks to tests that cross process and user-interface boundaries. Examples use Kotlin and JUnit, but the reasoning applies across languages. If you are new to writing behavior-first tests, begin with [[tdd-practice]]; for choosing between fakes, stubs, and mocks, continue to [[mocking-strategies]].
 
-## Теоретические основы
+## 1. What a test can tell you
 
-> **Тестирование программного обеспечения** — процесс верификации и валидации: проверка, что программа соответствует спецификации (verification: «build the thing right») и удовлетворяет потребностям пользователя (validation: «build the right thing»).
+A useful test has three parts:
 
-### Фундаментальная теорема тестирования
+1. **A defined context** — input, initial state, and relevant environment.
+2. **An action** — the operation or interaction being examined.
+3. **An observable claim** — a result, state change, emitted event, or externally visible effect.
 
-Edsger Dijkstra (1970): «Testing shows the presence, not the absence of bugs». Тестирование может доказать наличие дефектов, но не может доказать их отсутствие — это фундаментальное ограничение.
+For example, “the checkout test passed” is not a complete description. “With an in-stock item priced at 2,500 cents and a valid address, submitting checkout creates one order with that total” says what was exercised and what was observed.
 
-### Test Pyramid (Cohn, 2009)
+Verification and validation describe different questions, although organizations sometimes use the words differently. In the common distinction, **verification** asks whether implementation conforms to specified requirements; **validation** asks whether the resulting product serves the user’s actual need. Automated tests can support both, but a suite of passing unit tests cannot establish that the product solves the right problem. That requires product evidence such as user observation, usability work, and operational feedback as well.
 
-Mike Cohn формализовал иерархию тестов:
+A familiar warning is that testing can reveal defects without establishing their absence. That is not a “fundamental theorem of testing.” Testing can find a counterexample to a property; a finite set of passing cases cannot establish an unrestricted universal claim. Formal verification can prove properties under explicit assumptions and models, but even then the assumptions and model boundaries matter.
 
-```
-        /  E2E  \         Медленно, дорого, хрупко (5-10%)
-       / Integration \     Средне (15-25%)
-      /    Unit Tests  \   Быстро, дёшево, стабильно (65-80%)
-```
+### A test is a claim, not a line counter
 
-| Уровень | Что проверяет | Скорость | Хрупкость |
-|---------|--------------|----------|-----------|
-| **Unit** | Одна функция / класс в изоляции | ms | Низкая |
-| **Integration** | Взаимодействие модулей | s | Средняя |
-| **E2E** | Полный путь пользователя | min | Высокая |
-
-### Формальные свойства хорошего теста (FIRST)
-
-| Свойство | Расшифровка | Следствие |
-|----------|-------------|----------|
-| **F**ast | Быстрый | Тесты запускаются после каждого изменения |
-| **I**ndependent | Независимый | Порядок запуска не влияет на результат |
-| **R**epeatable | Воспроизводимый | Одинаковый результат на любом окружении |
-| **S**elf-validating | Самопроверяемый | Результат: pass/fail, без ручной интерпретации |
-| **T**imely | Своевременный | Написан вовремя (до или с кодом) |
-
-> **См. также**: [[tdd-practice]] — TDD как метод разработки, [[mocking-strategies]] — подмена зависимостей, [[code-smells]] — код, трудный для тестирования
-
----
-
-
-
-| Симптом | Причина | Последствия |
-|---------|---------|-------------|
-| "Работает на моей машине" | Нет проверки в изолированном окружении | Баги в проде, ночные алерты |
-| "Страшно менять код" | Нет уверенности, что изменение ничего не сломает | Technical debt растёт, код "костенеет" |
-| "Релизили неделю, ловили баги" | Ручное тестирование, QA-боттлнек | Медленный time-to-market |
-| "Рефакторинг невозможен" | Нет safety net | Legacy-код навсегда |
-
-**Тесты дают:**
-- **Уверенность** --- можно менять код и тут же проверить, что ничего не сломалось
-- **Документацию** --- тест описывает ожидаемое поведение лучше комментария
-- **Дизайн** --- код, который сложно тестировать, обычно плохо спроектирован
-- **Скорость** --- автоматическая проверка за секунды вместо ручного прогона за часы
-
----
-
-## Пирамида тестирования
-
-```
-                    /\
-                   /  \
-                  / E2E \         Медленные, хрупкие
-                 /  ~10% \        Проверяют всю систему
-                /----------\
-               /            \
-              / Integration  \    Средняя скорость
-             /     ~20%       \   Проверяют связи компонентов
-            /------------------\
-           /                    \
-          /     Unit Tests       \  Быстрые, стабильные
-         /        ~70%            \ Проверяют логику изолированно
-        /--------------------------\
-```
-
-**Время выполнения на 1000 тестов:**
-
-| Уровень | Один тест | 1000 тестов | Стоимость поддержки |
-|---------|-----------|-------------|---------------------|
-| Unit | 1--50 мс | ~10 секунд | Низкая |
-| Integration | 100--500 мс | 1--2 минуты | Средняя |
-| E2E | 5--30 секунд | 5--30 минут | Высокая |
-
-### Критика пирамиды: альтернативные модели
-
-Классическая пирамида Мартина Фаулера --- не единственная модель. С развитием инструментов появились альтернативы:
-
-**Testing Trophy** (Kent C. Dodds) --- ставит интеграционные тесты в центр. Логика: unit-тесты проверяют изолированные куски, но настоящие баги живут на стыках. Больше интеграционных тестов = больше уверенности.
-
-```
-         Static Analysis    (линтеры, типы)
-        ┌──────────────────┐
-        │   Unit Tests     │  Маленькая база
-        ├──────────────────┤
-        │  Integration     │  ← Основной фокус
-        │    Tests         │
-        ├──────────────────┤
-        │   E2E Tests      │  Несколько critical paths
-        └──────────────────┘
-```
-
-**Testing Diamond** --- равный вес unit и integration, минимум E2E. Хорошо подходит для микросервисов, где интеграция между сервисами критична.
-
-**Что выбрать?** Пирамида --- отличная отправная точка. Для backend с множеством интеграций --- сдвигайтесь к ромбу. Для frontend --- к трофею. Главное --- не форма, а принцип: **чем ниже уровень, тем быстрее и стабильнее тесты**.
-
-> [!info] Kotlin-нюанс
-> В Kotlin-экосистеме пирамида по-прежнему актуальна: JUnit 5 для unit/integration, Kotest для property-based, а платформенные инструменты (Espresso, Compose Testing) --- для E2E на Android.
-
----
-
-## Unit Tests: фундамент
-
-Unit-тест проверяет **одну единицу логики в изоляции**: функцию, метод, класс. Зависимости заменяются дублёрами (моки, стабы, фейки).
-
-**Свойства хорошего unit-теста:**
-- **Быстрый** --- миллисекунды
-- **Изолированный** --- не зависит от БД, сети, файлов
-- **Детерминированный** --- всегда один результат
-- **Самодокументирующий** --- имя теста объясняет, что проверяем
-
-### Чистая функция --- идеальный кандидат
+Consider a function that divides two integers. This test executes the normal path:
 
 ```kotlin
-fun calculateDiscount(price: Double, discountPercent: Int): Double {
-    require(discountPercent in 0..100) { "Скидка должна быть от 0 до 100%" }
-    return price * (1 - discountPercent / 100.0)
-}
-```
-
-```kotlin
-import org.junit.jupiter.api.Nested
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.DisplayName
-import org.junit.jupiter.api.assertThrows
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.CsvSource
-import kotlin.test.assertEquals
-
-@DisplayName("calculateDiscount")
-class CalculateDiscountTest {
-
-    @Nested
-    @DisplayName("корректные значения")
-    inner class ValidInputs {
-
-        @Test
-        fun `should apply 20% discount to 100`() {
-            assertEquals(80.0, calculateDiscount(100.0, 20))
-        }
-
-        @Test
-        fun `should return same price for zero discount`() {
-            assertEquals(100.0, calculateDiscount(100.0, 0))
-        }
-
-        @Test
-        fun `should return zero for 100% discount`() {
-            assertEquals(0.0, calculateDiscount(100.0, 100))
-        }
-
-        @ParameterizedTest(name = "цена {0} со скидкой {1}% = {2}")
-        @CsvSource(
-            "100.0, 20, 80.0",
-            "50.0,  10, 45.0",
-            "200.0, 50, 100.0",
-            "99.99, 10, 89.991"
-        )
-        fun `should calculate discount correctly`(
-            price: Double,
-            discount: Int,
-            expected: Double
-        ) {
-            assertEquals(expected, calculateDiscount(price, discount), 0.01)
-        }
-    }
-
-    @Nested
-    @DisplayName("невалидные значения")
-    inner class InvalidInputs {
-
-        @Test
-        fun `should throw on negative discount`() {
-            assertThrows<IllegalArgumentException> {
-                calculateDiscount(100.0, -10)
-            }
-        }
-
-        @Test
-        fun `should throw on discount over 100`() {
-            assertThrows<IllegalArgumentException> {
-                calculateDiscount(100.0, 150)
-            }
-        }
-    }
-}
-```
-
-> [!info] Kotlin-нюанс
-> Имена тестов в обратных кавычках `` `should return empty when no items` `` --- идиоматический Kotlin. Читается как документация, не нужен `@DisplayName`. Работает в JUnit 5 из коробки.
-
-### Assertion-библиотеки для Kotlin
-
-**Kotest matchers** --- выразительные, цепочечные, Kotlin-first:
-
-```kotlin
-import io.kotest.matchers.shouldBe
-import io.kotest.matchers.collections.shouldContainExactly
-import io.kotest.matchers.string.shouldStartWith
-
 @Test
-fun `Kotest matchers example`() {
-    val result = calculateDiscount(100.0, 20)
-
-    result shouldBe 80.0                       // простое сравнение
-    "Hello Kotlin".shouldStartWith("Hello")    // строковые матчеры
-    listOf(1, 2, 3).shouldContainExactly(1, 2, 3) // коллекции
+fun `division returns quotient`() {
+    assertEquals(5, divide(10, 2))
 }
 ```
 
-**Сравнение assertion-библиотек:**
+It says nothing about what should happen when the divisor is zero, whether integer truncation is intended, or what the API promises for negative operands. A report showing that every line ran can help locate unexecuted code, but it cannot tell whether the assertions would catch a wrong result. That is why **coverage is an observation about execution, not a score for correctness**. JaCoCo, for example, reports instruction, branch, line, method, and complexity counters; each counter answers a bounded question about what ran. It does not measure whether the test’s assertion is meaningful ([JaCoCo counter definitions](https://www.jacoco.org/jacoco/trunk/doc/counters.html)).
 
-| Библиотека | Стиль | Пример |
-|------------|-------|--------|
-| kotlin.test | Стандартный | `assertEquals(80.0, result)` |
-| Kotest matchers | Infix, Kotlin-идиоматичный | `result shouldBe 80.0` |
-| AssertJ | Цепочечный (Java-стиль) | `assertThat(result).isEqualTo(80.0)` |
-| Strikt | Цепочечный (Kotlin-first) | `expectThat(result).isEqualTo(80.0)` |
+A useful counterexample is a test that calls `user.save()` and then merely asserts that the returned object is not null. It may execute the entire save path while failing to check persistence, uniqueness, or error behavior. A better test names one contract and checks the corresponding observable effect.
 
----
+## 2. Choose a boundary before choosing a label
 
-## Integration Tests: проверка связей
+Terms such as *unit*, *integration*, *component*, *system*, and *end-to-end* are not universally standardized. Teams should define them by stating which parts are real and which boundaries are crossed. A “unit” might be one pure function, a domain object, or a cohesive module. It need not always be one class isolated from every collaborator. Likewise, an integration test may connect a repository to a real database, or it may test a pair of modules without starting a full application.
 
-Интеграционные тесты проверяют, что компоненты **корректно работают вместе**: класс + база данных, сервис + HTTP-клиент, несколько модулей.
+| Useful boundary | Typical question | What is real? | What can the result establish? |
+|---|---|---|---|
+| **Function/domain test** | Does this rule produce the specified result at ordinary and boundary inputs? | The code under test; usually no network or database | The checked rule for the supplied cases or generated properties |
+| **Component test** | Does this component coordinate its collaborators correctly? | The component; collaborators may be fakes or controlled adapters | The component contract under the supplied collaborator behavior |
+| **Integration test** | Do selected parts work together through their actual boundary? | The actual integration being tested, such as SQL against PostgreSQL | Compatibility and behavior across that boundary in the test environment |
+| **System/UI test** | Can a representative user journey complete through the deployed composition? | More of the application, often including UI, service, and storage | The selected journey across those assembled parts |
 
-### База данных: Room in-memory
+The distinction is about the **boundary crossed**, not how many assertions a test contains. A test involving two classes may still be a narrow unit test; a single assertion can exercise many services and a live database. Clear naming makes the suite understandable even when team terminology differs.
+
+### A practical portfolio, not a required shape
+
+The “test pyramid” is a helpful design heuristic: keep many fast, focused checks near the code, add tests across important integration boundaries, and retain a smaller set of user-visible journeys. It is not a prescription to maintain a fixed ratio such as 70/20/10. Architecture, risk, infrastructure, and feedback latency determine the right portfolio.
+
+```mermaid
+flowchart LR
+    S["Static checks<br/>types, formatting, lint"] --> U["Focused behavior tests<br/>fast feedback"]
+    U --> I["Boundary and integration tests<br/>real adapters where valuable"]
+    I --> E["A few critical system journeys<br/>UI, service, deployment path"]
+    S -. "cheap feedback" .-> U
+    U -. "more environment and coordination" .-> I
+    I -. "broad coverage, higher setup cost" .-> E
+```
+
+The arrows describe a common increase in setup and coordination, not an exact runtime law. Some integration tests with an in-memory adapter are cheap; a poorly isolated unit test can be slow or flaky. Measure the suite you have. For a frontend application, Kent C. Dodds’s **Testing Trophy** emphasizes integration tests that exercise behavior through public interfaces. It is a practitioner’s model and argument, not an empirical rule that every frontend should follow. Fowler compares multiple “test shapes” and makes the same important point: these are trade-offs and metaphors, not competing laws ([Fowler, *On the Diverse and Fantastical Shapes of Testing*](https://martinfowler.com/articles/2021-test-shapes.html); [Dodds, *The Testing Trophy*](https://kentcdodds.com/blog/the-testing-trophy-and-testing-classifications)).
+
+Use the portfolio to ask: Which defect would each layer catch? How long does it take to learn that the change is wrong? What does the test require to run locally and in CI? A diagram cannot answer those questions for a particular system; observation can.
+
+### Static checks are useful, but they are not behavior tests
+
+A compiler, type checker, formatter, linter, dependency scanner, and static analyzer can catch classes of mistakes without executing a test scenario. They complement behavioral tests. A type checker may reject an invalid state that a test would otherwise need to construct; a unit test may verify a business rule that the type system does not express. Neither tool replaces the other.
+
+## 3. Design tests around behavior
+
+A test should usually survive an internal refactor that preserves the public contract. Prefer a test that checks “the returned items are sorted by timestamp” over one that verifies “the implementation called `sortedBy`.” The first checks a result users or callers depend on; the second couples the test to one implementation choice.
+
+This does not mean interaction tests are always wrong. An interaction can itself be the contract: for example, a payment adapter must not be called after authorization has failed, or a notification must be published once after an order commits. The question is whether the interaction matters externally or is merely an internal step.
+
+### Arrange, Act, Assert
+
+The **Arrange–Act–Assert (AAA)** pattern makes a test’s story visible. **Given–When–Then (GWT)** expresses a similar structure in behavior-oriented language. Neither is a formal test standard, and strict visual separation is not mandatory when it obscures the scenario. Keep setup small enough that the reason for the test remains obvious.
 
 ```kotlin
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
-import org.junit.jupiter.api.AfterEach
-import org.junit.jupiter.api.BeforeEach
-import org.junit.jupiter.api.Test
+// src/test/kotlin/PricingTest.kt
+import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import kotlin.test.assertFailsWith
 
-class UserDaoIntegrationTest {
+class PricingTest {
+    @Test
+    fun `a 20 percent discount reduces 100 dollars to 80 dollars`() {
+        val listPrice = Money(cents = 10_000)
+        val discount = Percent(20)
 
-    private lateinit var db: AppDatabase
-    private lateinit var dao: UserDao
+        val result = discountedPrice(listPrice, discount)
 
-    @BeforeEach
-    fun setup() {
-        db = Room.inMemoryDatabaseBuilder(
-            ApplicationProvider.getApplicationContext(),
-            AppDatabase::class.java
-        ).allowMainThreadQueries().build()
-        dao = db.userDao()
-    }
-
-    @AfterEach
-    fun teardown() {
-        db.close()
+        assertEquals(Money(cents = 8_000), result)
     }
 
     @Test
-    fun `should insert and retrieve user by id`() {
-        // Arrange
-        val user = UserEntity(id = 1, name = "Alice", email = "alice@example.com")
-
-        // Act
-        dao.insert(user)
-        val found = dao.findById(1)
-
-        // Assert
-        assertEquals(user, found)
+    fun `half-up policy rounds a half cent upward`() {
+        assertEquals(Money(cents = 1), discountedPrice(Money(1), Percent(50)))
+        assertEquals(Money(cents = 2), discountedPrice(Money(3), Percent(50)))
     }
 
     @Test
-    fun `should return null for non-existent user`() {
-        val found = dao.findById(999)
-        assertNull(found)
+    fun `zero and full discounts define the boundaries`() {
+        assertEquals(Money(12_345), discountedPrice(Money(12_345), Percent(0)))
+        assertEquals(Money(0), discountedPrice(Money(12_345), Percent(100)))
+    }
+
+    @Test
+    fun `invalid input is rejected at construction`() {
+        assertFailsWith<IllegalArgumentException> { Money(-1) }
+        assertFailsWith<IllegalArgumentException> { Percent(-1) }
+        assertFailsWith<IllegalArgumentException> { Percent(101) }
     }
 }
 ```
 
-### Spring Boot + Testcontainers
+Names should explain the behavior and relevant condition. Backtick names are supported by Kotlin and JUnit; `should ... when ...` is one readable convention, not a required grammar. Avoid names such as `test1`, `works`, or a method name that leaves the scenario unstated. A name is useful when it helps diagnose a failure without opening the test body.
+
+### Example tests and property tests answer different questions
+
+An **example-based test** gives concrete inputs and expected outcomes. It is particularly good for named requirements, regressions, and carefully selected boundary cases. A **property-based test** generates many inputs and checks a general relation. It can explore a wider input space, but the property still has to be correct and informative. A thousand repetitions of a weak assertion do not create strong evidence.
+
+This is the lab’s actual property test. Kotest generates the listed number of values for each property; explicit example tests remain because generated data alone may not exercise a domain-significant boundary such as a half-cent rounding case.
 
 ```kotlin
-import org.junit.jupiter.api.Test
-import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.boot.test.web.client.TestRestTemplate
-import org.springframework.http.HttpStatus
-import org.testcontainers.containers.PostgreSQLContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
-import kotlin.test.assertEquals
+// src/test/kotlin/PricingPropertiesTest.kt
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.property.Arb
+import io.kotest.property.arbitrary.int
+import io.kotest.property.arbitrary.long
+import io.kotest.property.checkAll
+import kotlin.test.assertTrue
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Testcontainers
-class UserApiIntegrationTest {
-
-    companion object {
-        @Container
-        val postgres = PostgreSQLContainer("postgres:16-alpine").apply {
-            withDatabaseName("testdb")
-            withUsername("test")
-            withPassword("test")
+class PricingPropertiesTest : FunSpec({
+    test("a valid discount keeps a non-negative price within its original range") {
+        checkAll(1_000, Arb.long(0L..MAX_SAFE_PRICE_CENTS), Arb.int(0..100)) { cents, rate ->
+            val original = Money(cents)
+            val result = discountedPrice(original, Percent(rate))
+            assertTrue(result.cents in 0L..original.cents)
         }
     }
 
-    @Autowired
-    lateinit var restTemplate: TestRestTemplate
-
-    @Autowired
-    lateinit var userRepository: UserRepository
-
-    @Test
-    fun `POST users should create user and return 201`() {
-        val request = CreateUserRequest(
-            email = "new@user.com",
-            name = "New User"
-        )
-
-        val response = restTemplate.postForEntity(
-            "/api/users", request, UserResponse::class.java
-        )
-
-        assertEquals(HttpStatus.CREATED, response.statusCode)
-        assertEquals("new@user.com", response.body?.email)
-
-        // Проверяем, что реально сохранилось в БД
-        val saved = userRepository.findByEmail("new@user.com")
-        assertEquals("New User", saved?.name)
-    }
-
-    @Test
-    fun `POST users should return 409 for duplicate email`() {
-        val request = CreateUserRequest(email = "dupe@test.com", name = "First")
-        restTemplate.postForEntity("/api/users", request, UserResponse::class.java)
-
-        val duplicate = restTemplate.postForEntity(
-            "/api/users", request, UserResponse::class.java
-        )
-
-        assertEquals(HttpStatus.CONFLICT, duplicate.statusCode)
-    }
-}
-```
-
-> [!info] Kotlin-нюанс
-> `companion object` с `@Container` --- необходимость JUnit 5 Testcontainers. В Kotlin нет `static`, поэтому контейнер живёт в companion object. Альтернатива --- Kotest extensions для Testcontainers, где lifecycle управляется автоматически.
-
----
-
-## E2E Tests: последняя линия обороны
-
-E2E-тесты проверяют систему целиком --- от UI до базы данных. Они медленные, хрупкие, дорогие в поддержке. Но незаменимы для critical paths.
-
-```
-Тестируй E2E:
-  - Critical paths: регистрация, оплата, логин
-  - Happy paths основных фич
-  - Smoke tests после деплоя
-
-НЕ тестируй E2E:
-  - Каждый edge case (для этого unit-тесты)
-  - Все комбинации данных
-  - Внутреннюю логику
-
-Правило: если можно проверить на нижнем уровне --- проверяй там.
-E2E = последняя линия обороны, не первая.
-```
-
-Подробности E2E для Android --- в [[android-testing]] (Espresso, Compose Testing Rule). Для backend --- Ktor `testApplication {}` или Spring `@SpringBootTest`.
-
----
-
-## Организация тестов
-
-### Паттерн AAA (Arrange-Act-Assert)
-
-Три чётких фазы в каждом тесте:
-
-```kotlin
-class UserServiceTest {
-
-    private val repository = FakeUserRepository()
-    private val hasher = FakePasswordHasher()
-    private val service = UserService(repository, hasher)
-
-    @Test
-    fun `should create user with hashed password`() {
-        // Arrange --- подготовка данных
-        val request = CreateUserRequest(
-            email = "test@example.com",
-            password = "secret123"
-        )
-
-        // Act --- выполнение действия
-        val user = service.createUser(request)
-
-        // Assert --- проверка результата
-        assertEquals("test@example.com", user.email)
-        assertTrue(hasher.wasCalledWith("secret123"))
-        assertNotEquals("secret123", user.passwordHash)
-    }
-}
-```
-
-### Given-When-Then (BDD-стиль с Kotest)
-
-```kotlin
-import io.kotest.core.spec.style.BehaviorSpec
-import io.kotest.matchers.shouldBe
-
-class AccountSpec : BehaviorSpec({
-
-    given("аккаунт с балансом 1000 рублей") {
-        val account = Account(balance = 1000)
-
-        `when`("пользователь снимает 400 рублей") {
-            account.withdraw(400)
-
-            then("баланс должен быть 600 рублей") {
-                account.balance shouldBe 600
-            }
-        }
-
-        `when`("пользователь пытается снять 1500 рублей") {
-            then("должно выбросить InsufficientFundsException") {
-                val exception = shouldThrow<InsufficientFundsException> {
-                    account.withdraw(1500)
-                }
-                exception.message shouldBe "Недостаточно средств"
-            }
+    test("increasing the discount does not increase the final price") {
+        checkAll(
+            1_000,
+            Arb.long(0L..MAX_SAFE_PRICE_CENTS),
+            Arb.int(0..100),
+            Arb.int(0..100),
+        ) { cents, first, second ->
+            val lower = minOf(first, second)
+            val higher = maxOf(first, second)
+            assertTrue(
+                discountedPrice(Money(cents), Percent(lower)).cents >=
+                    discountedPrice(Money(cents), Percent(higher)).cents,
+            )
         }
     }
 })
+
+private const val MAX_SAFE_PRICE_CENTS = 9_000_000_000_000_000_000L
 ```
 
-> [!info] Kotlin-нюанс
-> `when` --- зарезервированное слово в Kotlin. В Kotest BehaviorSpec используется `` `when` `` в обратных кавычках. Это единственный "неудобный" момент --- но BDD-читаемость того стоит.
+For discounting, useful explicit examples include 0%, 100%, and an invalid percentage. A possible property is that, for a nonnegative price and a percentage from 0 through 100, the discounted amount is no greater than the original. That property alone does not prove the rounding policy, so retain exact examples for important rounding boundaries too. The small runnable project in [the companion lab](testing-fundamentals-lab/README.txt) shows examples and a generated property using current JUnit and Kotest APIs.
 
-### Naming conventions
+### Money and numeric boundaries
 
-Хорошие имена тестов --- документация, которая всегда актуальна:
+Binary floating-point values cannot exactly represent many decimal fractions. A test that compares prices such as `89.99` using `Double` and a convenient tolerance can conceal a rounding defect or a wrong currency policy. For simple fixed-scale currencies, integer minor units (for example, cents) make the representation explicit. For variable scales, exchange rates, or accounting rules, use a decimal type and define rounding mode, scale, and when rounding occurs. “Use cents” is not universal: some currencies have different minor-unit conventions, and some calculations require more precision than a minor unit before settlement.
 
-```kotlin
-// Паттерн: should_expectedResult_when_condition
-@Test
-fun `should return empty list when no items exist`() { ... }
+The lab uses cents and a deliberately documented **half-up-to-the-nearest-cent** policy. The policy is part of the example’s contract, not a claim that it fits every jurisdiction or financial domain.
 
-@Test
-fun `should throw IllegalArgumentException when email is invalid`() { ... }
-
-@Test
-fun `should send notification when order is placed`() { ... }
-
-// Альтернатива: given_when_then в имени
-@Test
-fun `given empty cart, when adding item, then cart size is 1`() { ... }
-```
-
-**Плохие имена:**
-```kotlin
-@Test fun test1() { ... }                    // Что тестируем?
-@Test fun testUserService() { ... }          // Что именно?
-@Test fun `it works`() { ... }               // Что "works"?
-```
-
-### Test fixtures: фабрики и data class
+Here is the implementation the test exercises. `Money` and `Percent` reject invalid states at construction; `discountedPrice` states the rounding mode explicitly. A real payment product would also need currency, tax, scale, overflow, and jurisdiction-specific rules.
 
 ```kotlin
-// Вместо повторения создания объектов --- фабрика
-object TestUsers {
-    fun customer(
-        id: Long = 1,
-        name: String = "Test User",
-        email: String = "test@example.com",
-        role: Role = Role.CUSTOMER
-    ) = User(id = id, name = name, email = email, role = role)
+// src/main/kotlin/Pricing.kt
+import java.math.BigDecimal
+import java.math.RoundingMode
 
-    fun admin(
-        id: Long = 99,
-        name: String = "Admin",
-        email: String = "admin@example.com"
-    ) = customer(id = id, name = name, email = email, role = Role.ADMIN)
-}
-
-// Использование в тестах
-@Test
-fun `should allow admin to delete users`() {
-    val admin = TestUsers.admin()
-    val target = TestUsers.customer(id = 42)
-
-    val result = service.deleteUser(admin, target.id)
-
-    assertTrue(result.isSuccess)
-}
-
-@Test
-fun `should deny customer from deleting users`() {
-    val customer = TestUsers.customer()
-    val target = TestUsers.customer(id = 42)
-
-    assertThrows<AccessDeniedException> {
-        service.deleteUser(customer, target.id)
+data class Money(val cents: Long) {
+    init {
+        require(cents >= 0) { "This example accepts non-negative prices" }
     }
 }
+
+@JvmInline
+value class Percent(val value: Int) {
+    init {
+        require(value in 0..100) { "Percent must be between 0 and 100" }
+    }
+}
+
+/** Rounds the discounted amount half-up to the nearest cent. */
+fun discountedPrice(price: Money, discount: Percent): Money {
+    val factor = BigDecimal.valueOf((100 - discount.value).toLong())
+    val discountedCents = BigDecimal.valueOf(price.cents)
+        .multiply(factor)
+        .divide(BigDecimal.valueOf(100), 0, RoundingMode.HALF_UP)
+        .longValueExact()
+    return Money(discountedCents)
+}
+
+interface UserRepository {
+    fun findName(id: String): String?
+}
+
+class UserGreeting(private val repository: UserRepository) {
+    fun greeting(id: String): String? = repository.findName(id)?.let { "Hello, $it" }
+}
+
+class FakeUserRepository(private val names: Map<String, String>) : UserRepository {
+    override fun findName(id: String): String? = names[id]
+}
 ```
 
-> [!info] Kotlin-нюанс
-> `data class` + параметры по умолчанию --- мощная комбинация для тестов. Создавай объект с дефолтами, переопределяй только то, что важно для конкретного теста. `object TestUsers` --- singleton-фабрика, доступная везде без инстанцирования.
-
-### @BeforeEach и lifecycle
+A fake makes the component’s two outcomes easy to see without pretending to verify a database. The test names the component boundary and checks the returned behavior; the fake is simple enough to inspect. The lab’s full `UserGreetingTest.kt` also checks the missing-user case.
 
 ```kotlin
-class OrderServiceTest {
+// src/test/kotlin/UserGreetingTest.kt
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
-    private lateinit var repository: FakeOrderRepository
-    private lateinit var notifier: FakeNotifier
-    private lateinit var service: OrderService
+class UserGreetingTest {
+    @Test
+    fun `component greets a name returned by its repository`() {
+        val component = UserGreeting(FakeUserRepository(mapOf("u-1" to "Ada")))
 
-    @BeforeEach
-    fun setup() {
-        repository = FakeOrderRepository()
-        notifier = FakeNotifier()
-        service = OrderService(repository, notifier)
+        assertEquals("Hello, Ada", component.greeting("u-1"))
     }
 
     @Test
-    fun `should save order to repository`() {
-        service.placeOrder(TestOrders.standard())
-        assertEquals(1, repository.savedOrders.size)
-    }
+    fun `component returns null when the repository has no user`() {
+        val component = UserGreeting(FakeUserRepository(emptyMap()))
 
-    @Test
-    fun `should send notification after order placed`() {
-        service.placeOrder(TestOrders.standard())
-        assertEquals(1, notifier.sentNotifications.size)
+        assertNull(component.greeting("missing"))
     }
 }
 ```
 
----
+## 4. Test doubles and controlled collaborators
 
-## Что тестировать, а что нет
+When a component depends on storage, time, a remote service, or randomness, replace a dependency only when doing so improves control or isolates a boundary you are not trying to test. Common test doubles include:
 
-```
-ТЕСТИРУЙ:
-  + Бизнес-логику (расчёты, валидация, правила)
-  + Edge cases (граничные значения, пустые списки, null)
-  + Error handling (что происходит при ошибках)
-  + Публичный API классов
-  + Регрессии (найден баг → написан тест → фикс)
-  + Чистые функции (вход → выход, без side effects)
+- A **stub** returns predetermined answers.
+- A **fake** is a lightweight working implementation, such as an in-memory repository. It has behavior, and that behavior may differ from production.
+- A **mock** records or constrains interactions for a specific assertion.
+- A **spy** observes calls to an existing object, sometimes while retaining its real behavior.
 
-НЕ ТЕСТИРУЙ:
-  - Private методы напрямую (тестируй через публичный API)
-  - Тривиальный код (data class, геттеры/сеттеры)
-  - Сторонние библиотеки (их уже протестировали)
-  - Реализацию (тестируй ПОВЕДЕНИЕ)
-  - Конструкторы и конфигурацию
-```
+These names are often used loosely. State the practical choice rather than arguing about taxonomy. Excessive mocking can cause tests to pass while real adapters disagree with the imagined mock behavior. A fake database is especially not proof that production SQL, isolation, constraints, or migrations work. Keep at least some tests against the real boundary when that boundary is a meaningful risk. The separate [[mocking-strategies]] chapter compares when each choice helps and when it creates coupling.
 
-```kotlin
-// Плохо: тестируем реализацию
-@Test
-fun `should use map to transform items`() {
-    val spy = spyk(listOf(1, 2, 3))
-    service.processItems(spy)
-    verify { spy.map(any()) }  // Зачем? Внутренняя деталь
-}
+### Deterministic tests
 
-// Хорошо: тестируем поведение
-@Test
-fun `should double all prices`() {
-    val result = service.processItems(listOf(
-        Item("A", price = 10),
-        Item("B", price = 20)
-    ))
+A test should not depend on wall-clock timing, random unseeded data, an unspecified execution order, or a remote service that changes independently. Inject a clock, seed a generator, use unique temporary data, and make cleanup explicit. These techniques make a failure reproducible. They do not make the production system deterministic; they make the *test’s conditions* understandable.
 
-    assertEquals(listOf(20, 40), result.map { it.price })
-}
-```
+When a test depends on an external service by design, record which service and configuration it uses, isolate test data, set clear timeouts, and distinguish a product failure from an unavailable dependency. A retry can be appropriate for transient infrastructure, but silently retrying every failed test can hide a real intermittent defect. Preserve first-failure evidence and monitor retry counts.
 
----
+## 5. Integration and system tests
 
-## Kotlin-специфика в тестах
+Integration tests should exercise the real boundary whose compatibility matters. For persistence, this often means running the actual database engine or a compatible managed test instance, applying migrations, then checking behavior through the repository or application API. A substitute may be quicker but fail to reproduce SQL dialect differences, transaction behavior, or constraints.
 
-### @Nested inner class для группировки
+For Kotlin/JVM services, Testcontainers can provision disposable dependencies when Docker-compatible infrastructure is available; the current [Spring Boot Testcontainers documentation](https://docs.spring.io/spring-boot/reference/testing/testcontainers.html) describes supported patterns. A complete test must still align the container version, schema/migrations, connection configuration, cleanup, and test lifecycle. A code fragment that names `PostgreSQLContainer` is not automatically a working integration test.
 
-```kotlin
-@DisplayName("UserValidator")
-class UserValidatorTest {
+Android tests have distinct execution environments. [Local tests](https://developer.android.com/training/testing/local-tests) run on the development machine and suit code that does not require the Android framework runtime. [Instrumented tests](https://developer.android.com/training/testing/instrumented-tests) run on an Android device or emulator. Room documents testing DAOs with an in-memory database ([Room database tests](https://developer.android.com/training/data-storage/room/testing-db)); Jetpack Compose tests find UI elements through semantics and exercise user-visible behavior ([Compose testing](https://developer.android.com/develop/ui/compose/testing)). These sources describe tools and boundaries; they do not imply that every Android app needs the same exact split. See [[android-testing]] for Android-specific setup and lifecycle details.
 
-    private val validator = UserValidator()
+System or end-to-end tests should cover a small set of high-value user journeys: for example, a user can sign in, submit an order, and see the resulting confirmation. They are broad by design, so their failures can be harder to localize. Put edge-case permutations and detailed business-rule matrices closer to the relevant logic when those tests give faster and clearer feedback. “Test it at the lowest possible level” is only a heuristic: if a defect can occur at a boundary, at least one test should cross that boundary.
 
-    @Nested
-    @DisplayName("валидация email")
-    inner class EmailValidation {
+## 6. Fixtures, isolation, and lifecycle
 
-        @Test
-        fun `should accept valid email`() {
-            assertTrue(validator.isValidEmail("user@example.com"))
-        }
+A fixture is the state and data needed for a scenario. A factory can reduce repetition, but defaults should not hide important facts. If changing a default silently changes many tests, the factory has become an implicit shared fixture rather than a clarity aid.
 
-        @Test
-        fun `should reject email without @`() {
-            assertFalse(validator.isValidEmail("userexample.com"))
-        }
-    }
+Prefer a fresh mutable fake for each test unless shared state is itself the behavior under examination. Setup and cleanup hooks such as JUnit’s `@BeforeEach` and `@AfterEach` help manage lifecycle; they are not automatic isolation if they reuse a shared database, static object, or external account. Keep a test’s significant input visible near its assertion.
 
-    @Nested
-    @DisplayName("валидация пароля")
-    inner class PasswordValidation {
+Useful test-data guidance:
 
-        @Test
-        fun `should reject password shorter than 8 chars`() {
-            assertFalse(validator.isValidPassword("short"))
-        }
+- Name builders by domain role (`validOrder`, `expiredSession`) instead of generic `defaultObject` when the role conveys intent.
+- Make exceptional fields explicit in the test that uses them.
+- Use fixed clocks and stable identifiers; avoid dependence on the machine’s locale or time zone.
+- Clean up resources even when assertions fail.
+- Test order independence by running tests in randomized order when the framework supports it.
 
-        @Test
-        fun `should accept strong password`() {
-            assertTrue(validator.isValidPassword("Str0ngP@ss"))
-        }
-    }
-}
-```
+## 7. What to test—and what not to reach for first
 
-### Extension functions для тестовых утилит
+Prioritize observable behavior and risk:
 
-```kotlin
-// Расширения для удобства в тестах
-fun <T> Result<T>.shouldBeSuccess(): T {
-    assertTrue(this.isSuccess, "Expected Success but got Failure: ${this.exceptionOrNull()}")
-    return this.getOrThrow()
-}
+- Business rules, permission decisions, calculations, and state transitions.
+- Empty, minimum, maximum, invalid, duplicate, and boundary inputs that matter to the contract.
+- Error behavior and recovery paths, not only successful cases.
+- Regressions: first make the defect reproducible, then fix it and retain the regression test.
+- Interactions at important boundaries, such as transaction, serialization, authorization, and external API behavior.
 
-fun <T> Result<T>.shouldBeFailure(): Throwable {
-    assertTrue(this.isFailure, "Expected Failure but got Success: ${this.getOrNull()}")
-    return this.exceptionOrNull()!!
-}
+Usually do not test a private helper directly just because it exists. If it matters, its effect should normally be observable through the owning public behavior; if it is complex enough to deserve independent tests, it may deserve a clearer module boundary. But “never test private methods” is too absolute: legacy constraints, language visibility, or a focused algorithm can justify a different choice. Prefer testing stable contracts, and refactor when internal tests obstruct safe change.
 
-// Использование
-@Test
-fun `should return success for valid order`() {
-    val result = service.placeOrder(TestOrders.valid())
-    val order = result.shouldBeSuccess()
-    assertEquals(OrderStatus.PLACED, order.status)
-}
+Trivial data holders and generated accessors may need no dedicated test when they contain no behavior. Configuration still needs verification when a wrong value can break startup, security, or deployment. Third-party libraries are not your test target, but your integration with them is. These are prioritization rules, not categorical exemptions.
 
-@Test
-fun `should return failure for empty cart`() {
-    val result = service.placeOrder(TestOrders.emptyCart())
-    val error = result.shouldBeFailure()
-    assertTrue(error is EmptyCartException)
-}
-```
+## 8. Coverage, mutation testing, and confidence
 
-### internal visibility для test-only кода
+Coverage can show unexecuted lines or branches and help locate gaps. It cannot tell whether a test checks the right result, whether an untested path is important, or whether the product meets a user need. A universal “80% minimum” or “90% for every payment path” has no meaning without context, denominator, tooling, and risk policy. If a team chooses a threshold, document the metric and treat it as a prompt for review rather than a proof of quality.
 
-```kotlin
-// Production code
-class PaymentProcessor(
-    private val gateway: PaymentGateway,
-    private val logger: Logger
-) {
-    // Публичный API
-    fun processPayment(order: Order): PaymentResult { ... }
+Mutation testing changes a program in small ways—such as reversing a comparison—and checks whether tests detect those changes. A surviving mutation may reveal a missing assertion, but it can also be equivalent to the original behavior or outside the tested contract. Mutation scores are another diagnostic, not a universal quality score. Use them selectively where missing a defect is costly and results are actionable.
 
-    // Доступно только в том же модуле (и в тестах!)
-    internal fun calculateFee(amount: Double): Double {
-        return amount * 0.029 + 0.30 // 2.9% + $0.30
-    }
-}
+Confidence comes from a coherent body of evidence: review, static analysis, focused tests, integration checks, production telemetry, and feedback from users. Testing is one layer in the larger delivery and operations process; for platform delivery see [[android-ci-cd]], and for system behavior after release see [[observability]] and [[network-observability]].
 
-// В тестах (тот же модуль) --- можно обращаться к internal
-@Test
-fun `should calculate fee as 2_9 percent plus 30 cents`() {
-    val processor = PaymentProcessor(mockk(), mockk())
-    assertEquals(3.20, processor.calculateFee(100.0), 0.01)
-}
-```
+## 9. Flaky tests and test theater
 
-### Companion object как фабрика тестовых данных
+A **flaky test** produces different outcomes without a relevant product change. Common causes include timing races, hidden shared state, order dependence, unbounded network calls, non-deterministic data, and a mismatch between test and production environments. Investigate the source before adding retries. Retries with logging can be a temporary diagnostic; a retry policy that turns red failures green without recording them conceals information.
 
-```kotlin
-data class Order(
-    val id: String,
-    val userId: String,
-    val items: List<OrderItem>,
-    val status: OrderStatus,
-    val createdAt: Instant
-) {
-    companion object {
-        // Фабрика для тестов --- удобнее отдельного object
-        fun testOrder(
-            id: String = "order-1",
-            userId: String = "user-1",
-            items: List<OrderItem> = listOf(OrderItem.testItem()),
-            status: OrderStatus = OrderStatus.PENDING,
-            createdAt: Instant = Instant.parse("2026-01-01T00:00:00Z")
-        ) = Order(id, userId, items, status, createdAt)
-    }
-}
+A **brittle test** fails after an internal change even though the promised behavior remains the same. A test that checks a collection’s incidental order is brittle if order is not part of the contract. If order *is* a contract, asserting it is correct. The remedy is not to delete assertions but to clarify which behavior callers rely on.
 
-data class OrderItem(
-    val productId: String,
-    val quantity: Int,
-    val price: Double
-) {
-    companion object {
-        fun testItem(
-            productId: String = "prod-1",
-            quantity: Int = 1,
-            price: Double = 29.99
-        ) = OrderItem(productId, quantity, price)
-    }
-}
+**Test theater** includes tests that always pass, assert only non-nullity, mock the entire system into agreement, or rerun an empty test suite while reporting success. A useful counterexample is a test that verifies a service calls `repository.save()` but never checks what was saved or whether the real database constraint works. Replace it with one observable contract test and an integration test for the relevant persistence boundary.
 
-// Использование: минимум шума, максимум читаемости
-@Test
-fun `should calculate total for order`() {
-    val order = Order.testOrder(
-        items = listOf(
-            OrderItem.testItem(price = 10.0, quantity = 2),
-            OrderItem.testItem(price = 5.0, quantity = 3)
-        )
-    )
-    assertEquals(35.0, order.total())
-}
-```
+## 10. A review checklist
 
----
+Before adding a test, ask:
 
-## Структура тестов в проекте
+1. What user or caller promise, risk, or regression is this test about?
+2. What input and initial state make the scenario specific?
+3. Which boundary must be real for this test to provide evidence?
+4. What should fail if behavior is wrong? Does the assertion distinguish correct from incorrect behavior?
+5. Can the test run repeatably, and is setup/cleanup visible?
+6. Would a future internal refactor that preserves the contract leave this test intact?
+7. Is there already a test at this boundary, and what distinct risk would the new one cover?
 
-```
-src/
-├── main/kotlin/com/example/
-│   ├── domain/
-│   │   ├── User.kt
-│   │   ├── Order.kt
-│   │   └── OrderService.kt
-│   ├── data/
-│   │   ├── UserRepository.kt
-│   │   └── OrderRepository.kt
-│   └── api/
-│       └── UserController.kt
-│
-├── test/kotlin/com/example/         ← Unit-тесты
-│   ├── domain/
-│   │   ├── UserTest.kt
-│   │   ├── OrderTest.kt
-│   │   └── OrderServiceTest.kt
-│   ├── fixtures/
-│   │   ├── TestUsers.kt             ← Фабрики тестовых данных
-│   │   └── TestOrders.kt
-│   └── fakes/
-│       ├── FakeUserRepository.kt    ← Fake-реализации
-│       └── FakeOrderRepository.kt
-│
-└── integrationTest/kotlin/com/example/  ← Integration-тесты
-    ├── data/
-    │   └── UserRepositoryIntegrationTest.kt
-    └── api/
-        └── UserControllerIntegrationTest.kt
-```
+If the answer is vague, improve the scenario before adding more tests. The goal is not the largest test suite; it is a suite whose evidence is fast enough, relevant enough, and understandable enough to guide changes.
 
-**Gradle: разделение source sets:**
-
-```kotlin
-// build.gradle.kts
-sourceSets {
-    create("integrationTest") {
-        kotlin.srcDir("src/integrationTest/kotlin")
-        resources.srcDir("src/integrationTest/resources")
-        compileClasspath += sourceSets.main.get().output + sourceSets.test.get().output
-        runtimeClasspath += sourceSets.main.get().output + sourceSets.test.get().output
-    }
-}
-
-tasks.register<Test>("integrationTest") {
-    testClassesDirs = sourceSets["integrationTest"].output.classesDirs
-    classpath = sourceSets["integrationTest"].runtimeClasspath
-    useJUnitPlatform()
-    shouldRunAfter(tasks.test)
-}
-
-dependencies {
-    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
-    testImplementation("io.kotest:kotest-assertions-core:5.8.0")
-    testImplementation("io.mockk:mockk:1.13.9")
-    testImplementation("org.jetbrains.kotlin:kotlin-test")
-
-    "integrationTestImplementation"("org.testcontainers:postgresql:1.19.3")
-    "integrationTestImplementation"("org.testcontainers:junit-jupiter:1.19.3")
-}
-```
-
----
-
-## Coverage: не гонись за 100%
-
-```
-Coverage показывает: какой код ВЫПОЛНЯЛСЯ при тестах.
-Coverage НЕ показывает: какой код ПРОВЕРЯЛСЯ.
-
-100% coverage + плохие assert-ы = ложная уверенность.
-```
-
-```kotlin
-// 100% coverage, 0% пользы
-fun divide(a: Int, b: Int): Int = a / b
-
-@Test
-fun `divides numbers`() {
-    assertEquals(5, divide(10, 2))  // coverage: 100%
-    // НЕ проверено: деление на ноль, отрицательные, overflow
-}
-```
-
-**Разумные цели:**
-- 80% line coverage как минимум
-- Критичный код (платежи, авторизация): 90%+
-- Новый код: обязательно покрыт тестами
-- **Mutation testing** (PIT для JVM) --- проверяет качество тестов: меняет код и смотрит, падают ли тесты
-
----
-
-## Подводные камни
-
-### Хрупкие тесты (brittle tests)
-
-```kotlin
-// Плохо: зависит от порядка
-@Test
-fun `should return users`() {
-    val users = service.getUsers()
-    assertEquals("Alice", users[0].name)  // А если порядок изменится?
-    assertEquals("Bob", users[1].name)
-}
-
-// Хорошо: проверяем наличие, не порядок
-@Test
-fun `should return all users`() {
-    val names = service.getUsers().map { it.name }
-    assertTrue(names.containsAll(listOf("Alice", "Bob")))
-}
-```
-
-### Flaky tests
-
-```
-Flaky test --- тест, который то проходит, то падает.
-
-Причины:
-  - Shared state между тестами
-  - Зависимость от порядка выполнения
-  - Race conditions, timing issues
-  - Внешние зависимости (сеть, файлы)
-
-Решения:
-  - Изолировать тесты (@BeforeEach создаёт свежий state)
-  - Мокать внешние зависимости
-  - Детерминированные данные (не Random без seed)
-  - Explicit waits вместо Thread.sleep в E2E
-  - Retry с логированием для анализа причин
-```
-
-### Тесты ради галочки
-
-```kotlin
-// Бесполезный тест
-@Test
-fun `test user`() {
-    val user = User("test@example.com")
-    assertNotNull(user)  // Что это доказывает?
-}
-
-// Полезный тест --- документация поведения
-@Test
-fun `should normalize email to lowercase`() {
-    val user = User("Test@EXAMPLE.COM")
-    assertEquals("test@example.com", user.email)
-}
-```
-
----
-
-## Проверь себя
+## Check your understanding
 
 <details>
-<summary>1. Почему пропорция 70/20/10 в пирамиде --- именно такая?</summary>
+<summary>Why is a passing test suite not proof that software has no bugs?</summary>
 
-Unit (70%): быстрые (мс), стабильные, изолированные --- основа обратной связи. Integration (20%): проверяют связи между компонентами, медленнее (секунды), но ловят баги на стыках. E2E (10%): вся система целиком, медленные (минуты), хрупкие. Инвертированная пирамида (много E2E, мало unit) ведёт к медленным, нестабильным тестам и "страху менять код".
+A suite checks selected observations for selected inputs, environments, and assumptions. Passing establishes only that those checks did not detect a violation. It does not cover every possible execution or establish that the requirement itself is correct. Formal proofs can establish stronger claims only relative to explicit models and assumptions.
 </details>
 
 <details>
-<summary>2. Чем Testing Trophy отличается от пирамиды?</summary>
+<summary>Must a project keep a fixed 70/20/10 test ratio?</summary>
 
-Testing Trophy (Kent C. Dodds) ставит интеграционные тесты в центр, а не unit-тесты. Логика: реальные баги живут на стыках компонентов. Unit-тесты проверяют изолированные куски, но пропускают ошибки интеграции. Trophy также добавляет Static Analysis (типы, линтеры) как базовый уровень.
+No. The pyramid is a heuristic about feedback cost and risk distribution. The right portfolio depends on architecture, failure modes, runtime, and maintenance cost. Measure the actual suite and explain the boundary each layer protects.
 </details>
 
 <details>
-<summary>3. В чём разница между AAA и Given-When-Then?</summary>
+<summary>Why can a test with full line coverage still be weak?</summary>
 
-AAA (Arrange-Act-Assert) --- структурный паттерн: подготовь данные, выполни действие, проверь результат. Given-When-Then --- BDD-стиль, фокус на поведении: "при условии X, когда происходит Y, тогда результат Z". По сути --- одно и то же, но GWT читается как спецификация. В Kotest GWT реализован через `BehaviorSpec`.
+Execution is not the same as checking. If the test runs the code but its assertion would also pass for an incorrect result, it supplies little evidence. Coverage tools report execution counters, not the semantic strength of assertions.
 </details>
 
 <details>
-<summary>4. Почему нельзя тестировать private методы напрямую?</summary>
+<summary>When is a mock preferable to a fake or a real dependency?</summary>
 
-Private метод --- деталь реализации. Его можно изменить при рефакторинге без изменения поведения. Тест private метода привязывается к реализации, а не к поведению. Тестируй через публичный API: если private метод влияет на результат --- это будет видно через публичные методы. Если не влияет --- зачем он нужен?
+Use a mock when a particular interaction is itself part of the contract and the assertion remains stable. Use a fake when lightweight stateful behavior is useful, while remembering it can diverge from production. Use the real boundary when compatibility is the risk—for example, when SQL behavior or a schema migration must be checked.
 </details>
 
 <details>
-<summary>5. Когда использовать @Nested inner class в JUnit 5?</summary>
+<summary>What should make an end-to-end test worth its cost?</summary>
 
-`@Nested inner class` группирует связанные тесты. Используй для: разделения по сценариям (валидные/невалидные входы), разных состояний SUT, разных методов одного класса. `inner` обязателен в Kotlin --- иначе вложенный класс не имеет доступа к внешнему экземпляру, и JUnit не сможет его инстанцировать.
+It should cover a high-value user journey whose assembled behavior matters. Keep the set focused enough that setup, runtime, and failure diagnosis remain manageable; exercise large edge-case matrices at more focused boundaries when possible.
 </details>
 
----
+## Further learning
 
-## Ключевые карточки
+| If you want to… | Continue with… | Why |
+|---|---|---|
+| Practice Red–Green–Refactor | [[tdd-practice]] | Build tests and implementation in small feedback cycles |
+| Choose and use test doubles | [[mocking-strategies]] | Compare fakes, stubs, mocks, and interaction assertions |
+| Run the examples | [the companion Kotlin/JUnit lab](testing-fundamentals-lab/README.txt) | Compile and execute the chapter’s money and repository examples |
+| Test Android applications | [[android-testing]] | Device, framework, Room, and UI test boundaries |
+| Improve code structure for change | [[solid-principles]] | Connect dependency boundaries to testability |
+| Return to the programming map | [[programming-overview]] | See how testing fits into the wider learning path |
 
-**Какие уровни в пирамиде тестирования и их пропорции?**
-?
-Unit (70%): быстрые (мс), изолированные, проверяют логику. Integration (20%): средняя скорость, проверяют связи компонентов. E2E (10%): медленные, хрупкие, проверяют всю систему. Чем ниже уровень --- тем быстрее и стабильнее.
+## Sources and further reading
 
-**Что такое паттерн AAA?**
-?
-Arrange --- подготовка данных и зависимостей. Act --- выполнение тестируемого действия. Assert --- проверка результата. Чёткое разделение делает тесты читаемыми.
-
-**Зачем в Kotlin использовать `@Nested inner class`?**
-?
-Группировка связанных тестов: валидные/невалидные входы, разные сценарии. `inner` обязателен --- JUnit 5 требует доступ к внешнему экземпляру. Вложенные классы создают читаемую иерархию в отчёте.
-
-**Как именовать тесты в Kotlin?**
-?
-Обратные кавычки: `` `should return empty when no items exist` ``. Читается как документация. Паттерн: `should_expectedResult_when_condition`. Не нужен `@DisplayName`, работает в JUnit 5 из коробки.
-
-**Зачем нужны test fixture фабрики?**
-?
-Объект-фабрика (`object TestUsers`) или companion object с параметрами по умолчанию. Тест создаёт объект одной строкой, переопределяя только значимые поля. Убирает дублирование, делает тесты читаемыми. `data class` + дефолты --- идеальная комбинация.
-
-**Почему 100% coverage не гарантирует качество?**
-?
-Coverage показывает какой код выполнялся, не какой проверялся. `divide(10, 2)` даёт 100% coverage, но не проверяет деление на ноль. Mutation testing (PIT) --- настоящая проверка: меняет код и смотрит, падают ли тесты.
-
-**Что такое Testing Trophy?**
-?
-Модель Kent C. Dodds: Static Analysis → Unit → **Integration** (фокус) → E2E. Ставит интеграционные тесты в центр, потому что реальные баги живут на стыках компонентов, а не внутри изолированных функций.
-
-**Что такое flaky test и как бороться?**
-?
-Тест, который то проходит, то падает. Причины: shared state, timing issues, зависимость от порядка, внешние сервисы. Решения: изоляция через `@BeforeEach`, моки для внешних зависимостей, детерминированные данные, explicit waits вместо `Thread.sleep`.
+- [Fowler, *The Practical Test Pyramid*](https://martinfowler.com/articles/practical-test-pyramid.html) and [*On the Diverse and Fantastical Shapes of Testing*](https://martinfowler.com/articles/2021-test-shapes.html) — practitioner models and trade-offs, not fixed ratios.
+- [Dodds, *The Testing Trophy and Testing Classifications*](https://kentcdodds.com/blog/the-testing-trophy-and-testing-classifications) — an author’s model and rationale, particularly for frontend applications.
+- [JUnit 6.1.3 User Guide](https://docs.junit.org/6.1.3/overview.html) — current versioned test framework documentation used by the lab.
+- [Kotest Framework documentation](https://kotest.io/docs/framework/testing-styles.html) and [property testing](https://kotest.io/docs/proptest/property-based-testing.html) — styles and generated properties.
+- [JaCoCo: Counters](https://www.jacoco.org/jacoco/trunk/doc/counters.html) — definitions of the reported coverage counters.
+- [Android: Local tests](https://developer.android.com/training/testing/local-tests), [instrumented tests](https://developer.android.com/training/testing/instrumented-tests), [Room database testing](https://developer.android.com/training/data-storage/room/testing-db), and [Compose testing](https://developer.android.com/develop/ui/compose/testing) — platform-specific boundaries and supported approaches.
+- [Spring Boot: Testcontainers](https://docs.spring.io/spring-boot/reference/testing/testcontainers.html) — integration testing with managed containers.
+- Beck, Kent, *Test-Driven Development: By Example*. Addison-Wesley, 2002 — further reading on the feedback cycle; this chapter does not claim to reproduce or independently verify the book’s full text.
 
 ---
 
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[tdd-practice]] | TDD: пишем тест до кода, Red-Green-Refactor |
-| Углубиться | [[mocking-strategies]] | MockK, фейки, стратегии подмены зависимостей |
-| Практика | [[android-testing]] | Специфика тестирования Android-приложений |
-| Android | [[android-mvvm-deep-dive]] | Тестирование ViewModel и UiState с Turbine |
-| Android | [[android-mvi-deep-dive]] | Тестирование Reducer как pure function |
-| Обзор | [[programming-overview]] | Вернуться к карте раздела Programming |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Dijkstra E. (1970). Notes On Structured Programming.** — «Testing shows the presence, not the absence of bugs» — фундаментальная теорема тестирования
-- **Cohn M. (2009). Succeeding with Agile. Addison-Wesley.** — Test Pyramid: Unit → Integration → E2E (оригинальная формулировка)
-- **Myers G. (1979). The Art of Software Testing. Wiley.** — классическая книга: «Testing is the process of executing a program with the intent of finding errors»
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [Martin Fowler: Test Pyramid](https://martinfowler.com/bliki/TestPyramid.html) | Article | Классическая модель пирамиды тестирования |
-| 2 | [Kent Beck: Test-Driven Development by Example](https://www.oreilly.com/library/view/test-driven-development/0321146530/) | Book | Основы TDD и тестирования |
-| 3 | Москала М. "Effective Kotlin" (2024) | Book | Kotlin-идиомы, включая тестирование |
-| 4 | [JUnit 5 User Guide](https://junit.org/junit5/docs/current/user-guide/) | Docs | @Nested, @ParameterizedTest, lifecycle |
-| 5 | [Kotest Framework](https://kotest.io/docs/quickstart/) | Docs | BehaviorSpec, matchers, property testing |
-| 6 | [MockK Documentation](https://mockk.io/) | Docs | Kotlin-first мокирование |
-| 7 | [Philipp Hauer: Best Practices for Unit Testing in Kotlin](https://phauer.com/2018/best-practices-unit-testing-kotlin/) | Article | Kotlin-специфичные паттерны тестирования |
-| 8 | [Martin Fowler: On the Diverse And Fantastical Shapes of Testing](https://martinfowler.com/articles/2021-test-shapes.html) | Article | Пирамида vs Trophy vs Diamond |
-| 9 | [Testcontainers](https://testcontainers.com/) | Docs | Интеграционное тестирование с контейнерами |
-| 10 | [Baeldung: JUnit 5 vs Kotest](https://www.baeldung.com/kotlin/kotest-vs-junit-5) | Article | Сравнение фреймворков для Kotlin |
-
----
-
-*Последнее обновление: 2026-02-19*
+*Last substantively reviewed: 2026-11-06.*

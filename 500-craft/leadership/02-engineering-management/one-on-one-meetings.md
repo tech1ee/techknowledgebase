@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 32
-difficulty: 4
 status: published
 difficulty: intermediate
 target-role: [tech-lead, em, director]
@@ -24,7 +23,6 @@ related:
 prerequisites:
   - "[[em-fundamentals]]"
 ---
-
 # 1-on-1 Meetings: Главный инструмент менеджера
 
 > **TL;DR:** 1-on-1 — это не status update и не твоё время. Это время сотрудника для обсуждения того, что важно ему. Регулярные качественные 1-on-1 — единственный масштабируемый способ строить trust, давать feedback и развивать людей. 30 минут в неделю × 5 reports = 2.5 часа инвестиции с ROI > 1000%.

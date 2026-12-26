@@ -25,8 +25,8 @@ cs-foundations:
 status: published
 reading_time: 31
 difficulty: 4
+type: concept
 ---
-
 # Экосистема библиотек Kotlin Multiplatform
 
 > **TL;DR:** 3000+ KMP библиотек на klibs.io. Apollo Kotlin 4.x — GraphQL с кэшированием. Coil 3.x — загрузка изображений для Compose MP. Realm — offline-first база с MongoDB sync. multiplatform-settings — key-value storage. Napier/Kermit — логирование. MOKO — resources, permissions, mvvm от IceRock.

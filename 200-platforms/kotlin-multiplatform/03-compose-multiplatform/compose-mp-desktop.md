@@ -25,8 +25,8 @@ cs-foundations:
 status: published
 reading_time: 51
 difficulty: 5
+type: concept
 ---
-
 # Compose Multiplatform Desktop
 
 > **TL;DR:** Compose Desktop (Stable) создаёт нативные приложения для macOS/Windows/Linux из одного Kotlin кода. JetBrains Toolbox (1M+ пользователей) мигрировал с Electron: -50% размер installer, -200 MB RAM idle, лучшая производительность. Рендеринг через Skia + GPU (OpenGL/Metal). Desktop-specific APIs: Window management, MenuBar, Tray, Notifications. Swing/AWT interop позволяет интегрировать Compose в существующие Java приложения. Packaging через jpackage. Ограничения: нет cross-compilation, dated tray на Windows, нет rich notifications.

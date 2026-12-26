@@ -1,746 +1,252 @@
 ---
-title: "Модели авторизации: от ACL до Google Zanzibar"
+title: "Authorization Models: Objects, Roles, Attributes, and Relationships"
 created: 2026-02-11
-modified: 2026-02-11
+modified: 2026-10-28
 type: deep-dive
 status: published
 confidence: high
+lang: en
 tags:
   - topic/security
   - type/deep-dive
   - level/intermediate
 related:
-  - "[[authentication-authorization]]"
-  - "[[auth-api-service-patterns]]"
-  - "[[web-security-owasp]]"
-  - "[[security-fundamentals]]"
+  - "authentication-authorization.md"
+  - "auth-api-service-patterns.md"
+  - "auth-sessions-jwt-tokens.md"
+  - "web-security-owasp.md"
+  - "security-fundamentals.md"
+  - "../databases/databases-monitoring-security.md"
 prerequisites:
-  - "[[authentication-authorization]]"
-reading_time: 31
+  - "authentication-authorization.md"
+reading_time: 40
 difficulty: 7
 ---
 
-# Модели авторизации: от ACL до Google Zanzibar
+# Authorization Models: Objects, Roles, Attributes, and Relationships
 
-Аутентификация отвечает на вопрос "кто ты?". Авторизация -- на вопрос "что тебе можно?". Broken Access Control -- уязвимость номер один в OWASP Top 10 с 2021 года, и в подавляющем большинстве случаев причина не в отсутствии авторизации, а в неправильно выбранной модели. Этот материал разбирает все ключевые модели авторизации: от военных ACL 1970-х годов до Google Zanzibar (2019), который обрабатывает десятки миллионов проверок в секунду для YouTube, Google Drive и Google Cloud.
+An editor can edit documents. That rule is incomplete until the system knows which organization's documents, whether the editor is still a member, which documents are shared with them, and whether the requested operation is editing or changing access itself. Authorization turns those facts into an enforced decision for a particular action and object.
 
----
+A model helps organize policy. It does not authenticate a caller, make supplied attributes trustworthy, or ensure every endpoint applies the result. A carefully written policy behind an unprotected download route still leaves a broken system. Read [Authentication Authorization](authentication-authorization.md) for the identity boundary and [Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md) for the distinction between a valid artifact and current authority.
 
-## Теоретические основы
+This chapter compares ACLs, DAC/MAC, RBAC, ABAC, relationships, and capabilities as tools with overlapping uses. It then connects them to database enforcement, caches, policy engines, delegation, testing, and a concrete approval example. The local exercises run both explicit application models and a real OPA policy, including negative cases.
 
-> **Определение.** Авторизация — формальный процесс определения, имеет ли аутентифицированный субъект (subject) право выполнить запрошенное действие (action) над конкретным ресурсом (resource) в заданном контексте (environment). В отличие от аутентификации («кто ты?»), авторизация отвечает на вопрос «что тебе разрешено?».
+## Start with a resource and an invariant
 
-### Эволюция моделей авторизации
+Represent the decision as a function of principal, action, resource, and context under a policy and data snapshot. Its public result may be permit or deny, while its internal evaluation can also encounter missing data, an authority error, or an incomplete result. The enforcement point must handle those outcomes deliberately; “could not evaluate” must not accidentally become permission.
 
-| Год | Модель | Авторы / Организация | Ключевая идея |
-|-----|--------|---------------------|---------------|
-| 1971 | Access Matrix | Lampson B. | Матрица «субъект × ресурс → права»; теоретический фундамент всех моделей |
-| 1973 | Bell-LaPadula (MAC) | Bell D., LaPadula L. | «No read up, no write down» — модель конфиденциальности для DoD |
-| 1977 | Biba Integrity Model | Biba K. | Инверсия Bell-LaPadula: «No read down, no write up» — модель целостности |
-| 1983 | DAC (TCSEC) | DoD, Orange Book | Дискреционный контроль: владелец решает, кому давать доступ |
-| 1992 | RBAC (формализация) | Ferraiolo D., Kuhn R. (NIST) | Роли как абстракция между пользователями и permissions |
-| 1996 | RBAC0–RBAC3 | Sandhu R., Coyne E., Feinstein H., Youman C. | Иерархии ролей, ограничения, Separation of Duties |
-| 2005 | ABAC | NIST SP 800-162 (Jin X., Krishnan R., Sandhu R.) | Атрибуты субъекта, ресурса, действия и окружения |
-| 2019 | ReBAC (Zanzibar) | Pang R. et al. (Google) | Граф отношений: авторизация через обход tuple-графа |
+An application can authorize anonymous access to a public object. For a protected operation, construct the principal from validated identity evidence rather than a request body. Keep the issuer/subject namespace or a safely provisioned internal account identity. Load the object's actual tenant, owner, state, and relevant relationships from trusted sources. A tenant ID in a route is a lookup input, not proof of membership.
 
-### Сравнение формальных моделей
+For an approval service, useful invariants might be: only active tenant members may read tenant documents; an editor can edit permitted unlocked documents; an approver's amount ceiling applies; and the creator of a payment cannot approve that same payment. The last rule needs persistent creator identity. Merely switching the user's active role or opening another session must not defeat it.
 
-| Критерий | DAC | MAC | RBAC | ABAC | ReBAC |
-|----------|-----|-----|------|------|-------|
-| Кто принимает решение | Владелец ресурса | Центральная политика | Администратор ролей | Policy engine | Граф отношений |
-| Гранулярность | Ресурс | Уровень секретности | Роль → permission | Атрибуты (4 категории) | Tuple (subject, relation, object) |
-| Масштабируемость | Низкая | Средняя | Средняя (role explosion) | Высокая | Очень высокая |
-| Сложность отладки | Низкая | Низкая | Низкая | Высокая | Средняя |
-| Пример системы | UNIX chmod | SELinux, MLS | AWS IAM Roles | XACML, Cedar | Google Zanzibar, SpiceDB |
+| Concern | Concrete question |
+|---|---|
+| Authentication | Which principal does the request's validated evidence establish? |
+| Action scope | Is this a read, edit, approve, export, or access-administration operation? |
+| Object scope | Does the rule apply to this exact resource and tenant? |
+| Data authority | Who supplies role, membership, owner, amount, and device facts? |
+| Freshness | Which changes must this decision observe? |
+| Enforcement | Which read or mutation is prevented when permission is absent? |
 
-> **Формальная связь.** Все модели авторизации — это различные способы представления одной и той же абстракции: **матрицы доступа** (Lampson, 1971). ACL — столбец матрицы (для каждого ресурса). Capability — строка матрицы (для каждого субъекта). RBAC группирует строки по ролям. ABAC вычисляет ячейки динамически. ReBAC заменяет матрицу графом.
+[OWASP's authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) connects deny-by-default, least privilege, and checks on protected requests. Those principles apply to API handlers, background jobs, exports, alternate object encodings, and administrative paths. Hiding a button or checking only the top-level page is not enforcement of every protected effect.
 
-**См. также:** [[authentication-authorization]] — разграничение аутентификации и авторизации; [[web-security-owasp]] — Broken Access Control как уязвимость #1 в OWASP Top 10.
+## The access matrix is a useful abstraction
 
----
+An access matrix associates subjects, objects, and permissions. It helps ask who can do what, without prescribing one storage layout. Lampson's protection work supplies this vocabulary; the later systems described here choose different ways to represent or derive authority. They did not arrive as a single ladder in which each new model made its predecessor obsolete.
 
-## Зачем это знать
+An ACL commonly stores a resource-oriented list of permitted subjects or groups. A capability protects authority that can be exercised or delegated under its rules. Roles group permissions and assignments, while attribute policies calculate decisions from facts and relationship models derive specified permissions from typed connections. A model's expressiveness, administration, enforcement, and consistency are different dimensions.
 
-Broken Access Control занимает первое место в OWASP Top 10 с 2021 года -- обогнав инъекции, которые удерживали лидерство более десяти лет. Это не случайность. Приложения стали сложнее: микросервисы, API-first архитектура, мультитенантность. Простая проверка `if (user.role === "admin")` больше не работает, когда десятки сервисов принимают решения о доступе независимо друг от друга.
+The foundational reading has distinct scopes. Ferraiolo and Kuhn's RBAC work and later RBAC models formalize role assignment, activation, hierarchy, and constraints; the [NIST RBAC library](https://csrc.nist.gov/projects/role-based-access-control/rbac-library) provides the reference trail. [NIST SP 800-162](https://csrc.nist.gov/pubs/sp/800/162/upd2/final), published in 2014 and later updated, describes ABAC. The 2019 [Zanzibar paper](https://www.usenix.org/conference/atc19/presentation/pang) describes a globally distributed authorization system and its consistency mechanisms. Its publication is not the invention date of all relationship-based control.
 
-Неправильно выбранная модель авторизации создаёт проблемы двух типов. Первый -- слишком жёсткая модель. Бизнес просит "дать доступ только сотрудникам отдела маркетинга в рабочие часы к отчётам своего региона", а система поддерживает только роли admin/editor/viewer. Начинается взрыв ролей: `editor_marketing_us`, `editor_marketing_eu`, `editor_marketing_restricted_us`. Второй -- слишком сложная модель. Команда внедряет ABAC с сотнями атрибутов для приложения, где хватило бы пяти RBAC-ролей. Результат: политики невозможно понять, невозможно отладить, невозможно аудитировать.
+## ACLs describe direct object access
 
-Реальные последствия: в 2018 году баг в Facebook позволил атакующим получить access tokens 50 миллионов пользователей из-за ошибки в модели разрешений View As. В 2019 году утечка данных Capital One произошла через SSRF, но усугубилась чрезмерно широкими IAM-правами в AWS. Каждый из этих инцидентов -- это ошибка в авторизации, а не в аутентификации.
+An access-control list can state that Alice may edit a document and the design group may read it. It is easy to inspect direct entries for that object. Systems can add groups, inheritance, indexes, and explicit deny or ordering semantics. Those are implementation choices, so it is incorrect to define every ACL as an unindexed linear list with no groups or inheritance.
 
----
+Unix owner/group/other mode bits are a compact permission mechanism; extended ACLs add richer entries. Windows ACLs have their own allow/deny, inheritance, and evaluation rules. Do not transfer an ordering rule from one system to another merely because both use the word ACL. A resource-oriented design also needs a way to answer the inverse question, “which objects can this user access?”, which may require additional indexes or computation.
 
-## Терминология
+An explicit sharing table can work for a large application when its cardinality, indexes, lifecycle, and administration fit the workload. Its worst-case subject-by-object matrix can be large, but that does not prove every implementation stores every possible cell. Measure actual grants, group expansion, query shapes, and deletion behavior. Unbounded sharing, orphan entries, and poor access-administration policy are more useful concerns than an arbitrary user-count cutoff.
 
-| Термин | Значение | Аналогия из реальной жизни |
-|--------|----------|---------------------------|
-| **Subject** | Тот, кто запрашивает доступ (пользователь, сервис, процесс) | Посетитель музея: конкретный человек, который стоит перед дверью |
-| **Resource** | То, к чему запрашивается доступ (файл, запись, API endpoint) | Экспонат в музее: картина, скульптура, закрытый зал |
-| **Action** | Что субъект хочет сделать с ресурсом (read, write, delete, share) | Действие посетителя: смотреть, фотографировать, трогать руками |
-| **Permission** | Разрешение на конкретное действие над конкретным ресурсом | Надпись на табличке: "фотографировать разрешено", "руками не трогать" |
-| **Role** | Именованный набор permissions, назначаемый субъектам | Тип пропуска: "обычный посетитель", "VIP", "сотрудник музея" |
-| **Policy** | Правило или набор правил, определяющих решение о доступе | Внутренний регламент музея: "VIP-посетители могут входить в запасники по будням с 10 до 18" |
-| **Principal** | Идентифицированный субъект (subject + identity) | Посетитель с паспортом: мы знаем не просто "кто-то", а конкретно "Иван Петров" |
-| **Scope** | Границы действия разрешения (какие ресурсы, какие операции) | Территория действия пропуска: "только первый этаж", "весь музей" |
-| **Tuple** | Запись вида (subject, relation, object) в ReBAC-системах | Запись в журнале: "Иван Петров -- друг -- Марии Сидоровой" |
+A user allowed to read an object is not automatically allowed to share it, change its owner, or remove another user's grant. Model those actions separately. Otherwise an apparently narrow permission can become a path to broader authority. Deleting or moving an object also needs to remove or reinterpret its grants under an explicit lifecycle.
 
----
+## DAC and MAC concern policy authority
 
-## Prerequisites
+Discretionary access control permits an authorized owner or another designated actor to grant access under system rules. Mandatory controls constrain actions according to an authority beyond the ordinary owner's discretion. They can coexist: a file's discretionary permissions may allow an operation while a mandatory policy still blocks it.
 
-| Prerequisite | Что нужно знать | Почему |
-|-------------|----------------|--------|
-| [[authentication-authorization]] | Разница между AuthN и AuthZ, JWT, OAuth 2.0, сессии | Авторизация наступает ПОСЛЕ аутентификации -- без понимания AuthN модели AuthZ не имеют смысла |
-| [[security-fundamentals]] | Базовые принципы безопасности, принцип минимальных привилегий | Все модели авторизации реализуют Principle of Least Privilege разными способами |
+Bell–LaPadula's familiar “no read up, no write down” rules address confidentiality in a labeled model. Biba-style integrity rules address a different objective. The slogans are summaries of particular models, not universal algorithms for every mandatory-control system. SELinux and AppArmor enforce policies with their own mechanisms; they are not synonymous with one simple clearance table.
 
----
+Neither category deserves a generic security score such as “MAC has no bypasses.” A privileged administrator may be able to change configuration, the trusted computing base can have defects, and an authorized recipient can disclose information through channels outside the modeled operation. Mandatory enforcement can constrain ordinary users without proving all information flow or human behavior safe.
 
-## Историческая справка
+Choose the authority and invariants that the product needs. A collaborative owner-managed sharing model can operate under organization-wide restrictions on external sharing or data classification. That combination is more precise than selecting a single acronym and assuming it supplies the whole policy.
 
-История авторизации -- это история постепенного усложнения: от простых списков к контексту, от статических ролей к динамическим отношениям. Каждая новая модель появлялась не из теоретической красоты, а из практической боли: предыдущая модель не справлялась с реальностью.
+## RBAC organizes roles, assignment, and activation
 
-```
-Эволюция моделей авторизации:
+Role-based access control maps users to roles and roles to permissions. A tenant-scoped editor role can supply document-edit authority in that tenant. The role name alone is insufficient if the same user belongs to several organizations: retain the assignment's scope and the operation's resource boundary.
 
-1960s        1970s         1992          2005          2019         2020s
-  │            │             │             │             │             │
-  ▼            ▼             ▼             ▼             ▼             ▼
-┌─────┐    ┌────────┐    ┌──────┐     ┌──────┐     ┌──────┐     ┌──────┐
-│ ACL │───▶│DAC/MAC │───▶│ RBAC │────▶│ ABAC │────▶│ ReBAC│────▶│Hybrid│
-│     │    │        │    │      │     │      │     │      │     │ PBAC │
-└─────┘    └────────┘    └──────┘     └──────┘     └──────┘     └──────┘
-Lampson     Bell &        Ferraiolo    NIST SP      Zanzibar     AWS IAM
- 1969      LaPadula       & Kuhn       800-162      Pang et al.  Cedar
-            1973           1992         2014         2019         2023
+The RBAC0–RBAC3 family is useful vocabulary. RBAC0 supplies core roles and permissions; RBAC1 adds hierarchy; RBAC2 adds constraints; RBAC3 combines hierarchy and constraints. A hierarchy can inherit permissions through a partial order, not necessarily a single chain from viewer to editor to administrator. Define and validate that hierarchy rather than silently creating cycles or assuming every administrator should inherit every operational permission.
 
-Каждая стрелка = "предыдущая модель не справлялась"
+Static separation of duties can prohibit assigning conflicting roles together. Dynamic separation can restrict role activation within a session. A rule that one person must not approve the payment they created is a further object/history constraint: prohibiting simultaneous activation alone does not prevent creating under one role and approving later under another. The OPA exercise explicitly compares the persisted creator identity.
+
+Role proliferation can indicate that scope, resource relationships, or context have been encoded into role names. But fifty or one hundred roles is not a universal failure threshold. A product can have many well-administered roles or only three dangerously broad ones. Inspect assignment churn, permission overlap, explanations, and the number of exceptions required to express the real rules.
+
+A simple implementation that iterates over a user's roles has cost proportional to the number of roles inspected, plus permission lookup. Precomputation and indexing can change that cost. Calling every RBAC check O(1) while comparing it with an ABAC network round trip confuses a particular representation with an entire model. Measure equivalent boundaries, including data loading and invalidation.
+
+## ABAC evaluates facts with defined provenance
+
+Attribute-based access control evaluates properties of the subject, resource, action, and environment. Roles can themselves be subject attributes. A policy can require same-tenant membership, a permitted action, an unlocked resource, and an amount within a current approval ceiling. ABAC does not require every policy to use every possible attribute or fetch them remotely on every check.
+
+The crucial question is who vouches for each fact. A verified device-management signal differs from a client field named `managed_device`. A server-loaded classification differs from a caller-supplied document label. A network address supplied by an untrusted forwarding header is not a verified network zone. Include provenance, freshness, and failure behavior in the data contract, not only the Boolean expression.
+
+```mermaid
+flowchart LR
+    I[Validated principal] --> P[Policy evaluation]
+    R[Authoritative resource state] --> P
+    C[Trusted context and policy version] --> P
+    P --> D{Permit under this policy?}
+    D -->|No or unusable decision| X[Refuse protected effect]
+    D -->|Yes| E[Enforcement at the read or mutation]
 ```
 
-В 1969 году Батлер Лампсон (Butler Lampson) опубликовал статью "Protection", в которой формализовал понятие матрицы доступа (access matrix) -- двумерной таблицы, где строки представляют субъектов, столбцы -- объекты, а ячейки -- разрешения. Это была первая теоретическая модель авторизации, и все последующие модели -- по сути, разные способы компактно представить эту матрицу.
+Policy composition must be explicit. Deny-overrides, permit-overrides, first-applicable, and domain-specific combination rules have different meanings. Missing attributes and evaluation errors also need a defined result. Reordering rules should not silently change a supposedly unordered policy. Explain a decision using the policy and data version without exposing secrets or sensitive attributes to unauthorized callers.
 
-В 1973 году Дэвид Белл и Леонард Ла Падула (David Bell, Leonard LaPadula) из MITRE Corporation создали формальную модель для Министерства обороны США -- Bell-LaPadula model. Это была первая модель Mandatory Access Control: правила задаёт центральная власть, пользователи не могут их изменять. Принцип простой: "нельзя читать выше своего уровня, нельзя писать ниже своего уровня" (no read up, no write down). Эта модель определила военную и государственную безопасность на десятилетия.
+The PDP/PEP/PIP/PAP vocabulary is helpful even outside XACML: the decision point evaluates; the enforcement point controls the operation; information sources supply facts; and administration controls policy. A central PDP does not remove the need for an enforcement point on every relevant path. A local embedded PDP reduces a network dependency but still needs trusted policy distribution and current data.
 
-В 1992 году Дэвид Ферраиоло и Ричард Кун (David Ferraiolo, Richard Kuhn) из NIST опубликовали статью "Role-Based Access Controls", которая предложила элегантную альтернативу: вместо назначения permissions каждому пользователю, создать промежуточную абстракцию -- роль. Пользователи получают роли, роли содержат permissions. RBAC стала доминирующей моделью на следующие 25 лет.
+### Run a real policy with default denial
 
-К середине 2000-х стало очевидно, что RBAC не справляется с контекстными решениями. NIST ответил публикацией SP 800-162 (2014), формализовав Attribute-Based Access Control (ABAC): решение о доступе принимается на основе атрибутов субъекта, ресурса, действия и окружения.
+The [Rego policy](examples/documents.rego) uses OPA **1.21.4**, Rego v1 syntax, a default-false `allow`, explicit input-shape checks, tenant equality, role permissions, and separate forbidding conditions. A suspended principal or a locked write blocks the operation even when a role permits it. Approval also requires the amount ceiling and a creator different from the current issuer/subject pair.
 
-Наконец, в 2019 году группа инженеров Google (Ruoming Pang и другие) опубликовала статью "Zanzibar: Google's Consistent, Global Authorization System" на конференции USENIX ATC. Zanzibar предложил совершенно новый подход: авторизация на основе отношений (Relationship-Based Access Control, ReBAC). Эта система обрабатывает более 10 миллионов проверок в секунду и обслуживает YouTube, Google Drive, Google Cloud и десятки других продуктов Google.
-
----
-
-## ACL: Access Control Lists
-
-### Что такое ACL
-
-ACL (Access Control List) -- это самая простая и самая старая модель авторизации. Идея прямолинейная: для каждого ресурса хранится список субъектов и их разрешений. Когда субъект запрашивает доступ к ресурсу, система ищет его в списке этого ресурса и проверяет, есть ли нужное разрешение.
-
-Концептуально ACL -- это реализация матрицы доступа Лампсона, где матрица "разрезана по столбцам": каждый ресурс хранит свой столбец (список субъектов с правами). Альтернативный способ нарезки -- по строкам: каждый субъект хранит список своих прав на ресурсы. Этот вариант называется capability list и обсуждается отдельно.
-
-### Аналогия: список гостей на свадьбе
-
-Представьте организатора свадьбы с блокнотом. На каждой странице -- название стола (ресурс), и рядом -- конкретные имена гостей с пометками: "Иван Петров -- стол 3, с супругой" (субъект + разрешение). Нет имени в списке -- нет входа. Для свадьбы на 50 гостей это работает идеально. Для мероприятия на 10 000 человек -- организатор сойдёт с ума, перелистывая блокнот.
-
-### Где ACL живёт на практике
-
-Самая известная реализация ACL -- файловая система Unix. Каждый файл имеет три группы прав: owner (владелец), group (группа), others (все остальные). Каждая группа получает комбинацию из трёх бит: read (r), write (w), execute (x). Запись `rwxr-xr--` означает: владелец может всё, группа может читать и запускать, остальные -- только читать.
-
-Windows NTFS реализует более детальные ACL: каждый файл и каталог может иметь произвольный список ACE (Access Control Entry), где указаны конкретные пользователи и группы с конкретными разрешениями. NTFS ACL может содержать десятки записей -- и именно это создаёт проблему масштабирования.
-
-### Преимущества и ограничения
-
-ACL просты, явны и легко поддаются аудиту для конкретного ресурса: открыл список -- увидел, кто имеет доступ. Но они не масштабируются. Если в системе 1000 пользователей и 1000 ресурсов, ACL может содержать до миллиона записей. Добавление нового пользователя требует обновления ACL на каждом ресурсе, к которому ему нужен доступ. Нет группировки, нет наследования, нет контекста.
-
-> **Ключевая идея:** ACL идеально подходит для файловых систем и небольших систем, где количество субъектов и ресурсов ограничено. Для веб-приложений с тысячами пользователей и динамическими ресурсами -- ACL становится неуправляемой.
-
-Мы разобрали ACL -- самую простую модель. Но в 1970-х возник фундаментальный вопрос: КТО имеет право менять эти списки? Ответ разделил мир на два лагеря: DAC и MAC.
-
----
-
-## DAC vs MAC: кто контролирует доступ
-
-### DAC: Discretionary Access Control
-
-DAC (Discretionary Access Control) -- модель, в которой владелец ресурса сам решает, кому дать доступ. Слово "discretionary" означает "на усмотрение": владелец файла может поделиться им с кем угодно по своему усмотрению.
-
-**Аналогия: хозяин квартиры.** Вы купили квартиру -- вы решаете, кого приглашать. Можете дать ключ другу, можете поставить кодовый замок и сообщить код соседям. Никто не ограничивает ваши решения -- это ваша собственность. Риск очевиден: вы можете дать ключ ненадёжному человеку, и он сделает копию для третьих лиц.
-
-DAC -- это стандартная модель большинства операционных систем. Когда вы создаёте файл в Linux, вы -- его владелец, и `chmod` позволяет вам устанавливать права. Google Drive работает по той же схеме: создатель документа решает, кому дать доступ на чтение, редактирование или комментирование. Проблема DAC -- transitive sharing: Алиса даёт доступ Бобу, Боб копирует документ и делится с Чарли. Алиса теряет контроль.
-
-### MAC: Mandatory Access Control
-
-MAC (Mandatory Access Control) -- модель, в которой центральная власть устанавливает правила, и ни один пользователь -- даже владелец ресурса -- не может их изменить. Правила обязательны (mandatory) для всех без исключения.
-
-**Аналогия: комендант общежития.** В общежитии правила устанавливает комендант: вход после 23:00 запрещён, гости -- только до 21:00, в блок B допускаются только проживающие. Жилец не может изменить эти правила, даже если он живёт в комнате 10 лет. Правила одинаковы для всех, и жилец не может "поделиться" своим доступом с другом, просто отдав ему ключ.
-
-Самая известная реализация MAC -- модель Bell-LaPadula для военной классификации. Данные имеют уровни: Unclassified < Confidential < Secret < Top Secret. Пользователи имеют допуск (clearance) на определённый уровень. Два правила: **no read up** (нельзя читать документы выше своего допуска) и **no write down** (нельзя записывать секретную информацию в несекретный документ -- это предотвращает утечку). В гражданском мире MAC реализован в SELinux и AppArmor, которые ограничивают процессы на уровне ядра Linux.
-
-### Сравнение DAC и MAC
-
-| Критерий | DAC | MAC |
-|----------|-----|-----|
-| Кто контролирует | Владелец ресурса | Центральная политика |
-| Гибкость | Высокая (владелец решает сам) | Низкая (правила фиксированы) |
-| Безопасность | Средняя (человеческий фактор) | Высокая (нет обходных путей) |
-| Transitive sharing | Возможно (риск) | Невозможно (защита) |
-| Сложность настройки | Простая | Высокая |
-| Примеры | Unix filesystem, Google Drive | SELinux, AppArmor, военные системы |
-| Подходит для | Офисные приложения, совместная работа | Государственные, финансовые, медицинские системы |
-
-> **Ключевая идея:** DAC и MAC -- не конкуренты, а два полюса спектра. Большинство реальных систем комбинируют оба подхода: в Linux пользователь устанавливает chmod (DAC), но SELinux может запретить операцию даже при наличии chmod-прав (MAC).
-
-Мы разобрали, кто контролирует доступ. Теперь -- САМАЯ популярная модель авторизации в мире: RBAC. Она решает проблему масштабирования ACL через одну элегантную абстракцию -- роль.
-
----
-
-## RBAC: Role-Based Access Control
-
-### Что такое RBAC
-
-RBAC (Role-Based Access Control) -- модель, в которой permissions назначаются не напрямую пользователям, а ролям. Пользователи получают роли, и через роли -- разрешения. Авторизация сводится к проверке: "имеет ли роль пользователя нужное разрешение?"
-
-Эта модель была формализована Дэвидом Ферраиоло и Ричардом Куном в 1992 году в статье для NIST. Их ключевое наблюдение: в организациях людей больше, чем должностей. Вместо того чтобы настраивать permissions для каждого из 5000 сотрудников, достаточно настроить permissions для 20 ролей и назначить сотрудников на роли. Это сократило управление правами на порядки.
-
-### Аналогия: бейджи в офисе
-
-Представьте офисное здание с электронными пропусками. Зелёный бейдж -- доступ на этажи 1-3 (обычный сотрудник). Синий бейдж -- этажи 1-5 плюс серверная (IT-отдел). Красный бейдж -- везде (руководство). Когда нанимают нового сотрудника в IT, ему выдают синий бейдж -- и он автоматически получает все нужные доступы. Не нужно настраивать каждую дверь отдельно. Когда сотрудник увольняется -- забирают бейдж, и все доступы отключаются одним действием.
-
-Именно так работает RBAC. Роль -- это "цвет бейджа". Permissions -- это "какие двери открываются". Пользователь -- это "человек с бейджом". Простота этой модели объясняет её доминирование: RBAC используется в 90%+ корпоративных приложений.
-
-### Четыре уровня RBAC (модель Sandhu)
-
-В 1996 году Рави Сандху (Ravi Sandhu) и коллеги расширили базовую модель RBAC, определив четыре уровня -- от простого к полному.
-
-**RBAC0 (Core/Flat RBAC)** -- базовая модель. Пользователи назначаются на роли, роли содержат permissions. Никакой иерархии: admin и editor -- независимые роли, у каждой свой набор прав. Если admin должен уметь всё, что умеет editor, плюс дополнительные действия -- permissions editor дублируются в admin.
-
-**RBAC1 (Hierarchical RBAC)** добавляет наследование ролей. Admin наследует все permissions от Editor, Editor наследует от Viewer. Это устраняет дублирование: достаточно определить уникальные права каждого уровня, остальное наследуется. Иерархия может быть деревом (каждая роль -- один родитель) или графом (роль наследует от нескольких родителей).
-
-**RBAC2 (Constrained RBAC)** добавляет ограничения. Самое важное -- Separation of Duties (разделение обязанностей). Статическое SoD: пользователь не может иметь роли "создатель заказа" и "одобритель заказа" одновременно. Динамическое SoD: пользователь может иметь обе роли, но не может активировать их в одной сессии. Это критично для финансовых систем: тот, кто создаёт платёж, не может его же одобрять.
-
-**RBAC3 (Combined)** объединяет RBAC1 и RBAC2 -- иерархия плюс ограничения. Это наиболее полная модель, используемая в enterprise-системах.
-
-```
-Иерархия ролей RBAC1:
-
-              ┌───────────┐
-              │   Admin   │
-              │ (manage_  │
-              │  users,   │
-              │  settings)│
-              └─────┬─────┘
-                    │ inherits
-              ┌─────▼─────┐
-              │  Editor   │
-              │  (write,  │
-              │   edit,   │
-              │  publish) │
-              └─────┬─────┘
-                    │ inherits
-              ┌─────▼─────┐
-              │  Viewer   │
-              │  (read,   │
-              │   list,   │
-              │  search)  │
-              └───────────┘
-
-Admin имеет: manage_users + settings + write + edit +
-             publish + read + list + search
-Editor имеет: write + edit + publish + read + list + search
-Viewer имеет: read + list + search
-```
-
-### Проблема взрыва ролей
-
-RBAC работает блестяще, пока ролей немного. Но когда бизнес-требования усложняются, начинается то, что называется role explosion -- взрывной рост количества ролей.
-
-Представьте систему управления контентом для международной компании. Начинается всё красиво: Admin, Editor, Viewer. Потом бизнес просит: "Редакторы в US должны видеть только контент US". Появляется Editor_US и Editor_EU. Потом: "Некоторый контент -- restricted, и только определённые редакторы могут его видеть". Появляется Editor_US_Restricted. Потом: "В Азии другие правила -- редакторы могут публиковать сразу, без модерации". Появляется Editor_Asia_AutoPublish.
-
-Реальный пример: в крупных enterprise-системах количество ролей превышает 500, а иногда -- 1000. На этом уровне RBAC теряет своё главное преимущество -- простоту. Администратор не может понять, какие права у роли `Editor_EMEA_Restricted_Internal_Level2`. Аудитор не может проверить, всё ли корректно. Именно эта проблема мотивировала создание ABAC.
-
-### Когда RBAC достаточно
-
-RBAC -- правильный выбор, когда: роли стабильны и меняются редко (менее 50 ролей), разрешения не зависят от контекста (времени, местоположения, содержимого ресурса), и нет потребности в fine-grained контроле на уровне отдельных записей. Типичные примеры: внутренние корпоративные приложения, CMS с фиксированными ролями, admin-панели.
-
-### Когда RBAC не справляется
-
-RBAC не справляется, когда: разрешения зависят от контекста ("автор может редактировать только свои посты"), требуется dynamic access control ("доступ только в рабочие часы с корпоративного IP"), или комбинации атрибутов создают взрыв ролей. Именно в этих случаях нужен ABAC.
-
-Ниже показано, как выглядит простейший RBAC-middleware. Обратите внимание, что проверка занимает одну строку -- в этом сила модели: решение принимается мгновенно, за O(1) по хеш-таблице.
-
-```kotlin
-// RBAC: проверка через таблицу ролей → permissions
-data class User(val id: String, val roles: Set<String>)
-
-// Роли → разрешения, определённые при старте приложения
-val rolePermissions = mapOf(
-    "admin" to setOf("read", "write", "delete", "manage_users"),
-    "editor" to setOf("read", "write"),
-    "viewer" to setOf("read")
-)
-
-fun hasPermission(user: User, action: String): Boolean {
-    // Проверяем ВСЕ роли пользователя — у него может быть несколько
-    return user.roles.any { role ->
-        rolePermissions[role]?.contains(action) == true
-    }
+```rego
+allow if {
+    valid
+    role_permits
+    requirements
+    input.principal.tenant == input.resource.tenant
+    not forbidden
 }
 ```
 
-Этот код демонстрирует суть RBAC: решение принимается через двойной lookup -- сначала находим permissions для каждой роли пользователя, затем проверяем наличие нужного action. В реальных системах `rolePermissions` хранится в базе данных или конфигурации, а не в коде -- это позволяет менять права без деплоя.
+This is the final rule from the complete file, not a standalone policy with unspecified defaults. Its helpers and `default allow := false` are part of the contract. The application must supply trusted principal/resource/context values; a client can create syntactically valid JSON that lies about all three. Policy input validation establishes shape and required fields, not authentication of their origin.
 
-Мы разобрали RBAC -- его силу и его ограничения. Теперь -- модель, которая решает проблему взрыва ролей: ABAC.
-
----
-
-## ABAC: Attribute-Based Access Control
-
-### Что такое ABAC
-
-ABAC (Attribute-Based Access Control) -- модель, в которой решение о доступе принимается на основе атрибутов четырёх категорий: субъекта, ресурса, действия и окружения. В отличие от RBAC, где решение зависит только от роли, ABAC учитывает произвольное количество факторов одновременно.
-
-ABAC был формализован NIST в публикации SP 800-162 "Guide to Attribute Based Access Control (ABAC) Definition and Considerations" (2014). Хотя идеи ABAC существовали раньше -- стандарт XACML (eXtensible Access Control Markup Language) был опубликован OASIS в 2003 году -- именно документ NIST 2014 года стал канонической спецификацией.
-
-### Аналогия: таможенный контроль в аэропорту
-
-Представьте таможенный контроль при прилёте в страну. Офицер не просто проверяет ваш паспорт (роль = "гражданин" или "турист"). Он оценивает множество атрибутов одновременно: кто вы (паспорт, гражданство, наличие визы), что везёте (декларация, запрещённые предметы), откуда летите (страна вылета -- есть ли санкции?), когда прилетели (время суток, сезон -- усиленный контроль в праздники). Решение "пропустить/задержать" -- результат оценки всех атрибутов в совокупности.
-
-Ни один RBAC не справится с таким количеством факторов. Пришлось бы создавать роль для каждой комбинации: `citizen_from_US_with_food_during_holiday`. Это абсурд. ABAC позволяет описать это одной политикой: IF (citizen AND from_sanctioned_country = false AND declared_items = true AND arrival_time IN working_hours) THEN allow.
-
-### Четыре категории атрибутов
-
-**Subject attributes** -- характеристики того, кто запрашивает доступ. Роль, отдел, уровень допуска, должность, команда, дата найма. В RBAC из всех этих атрибутов используется только роль. ABAC использует все.
-
-**Resource attributes** -- характеристики того, к чему запрашивается доступ. Тип ресурса, владелец, уровень классификации, дата создания, регион, тэги. Это критически важно для контентных систем: "документы с пометкой Confidential доступны только сотрудникам с допуском уровня 3+".
-
-**Action attributes** -- характеристики запрашиваемого действия. Обычно это read, write, delete, approve, share -- но могут быть и более специфичные: bulk_export, delegate_access, change_classification. Разные действия могут требовать разных уровней проверки.
-
-**Environment attributes** -- характеристики контекста, не зависящие от субъекта или ресурса. Время запроса, IP-адрес, тип устройства, сетевая зона (корпоративная сеть или VPN), уровень текущей угрозы. Именно environment attributes делают ABAC мощнее RBAC: "сотрудник может скачивать отчёты только с корпоративного устройства в рабочие часы".
-
-### Как ABAC принимает решение
-
-Решение в ABAC -- это вычисление политики: набора условий на атрибутах всех четырёх категорий. Если все условия выполнены -- доступ разрешён.
-
-```
-Структура ABAC-решения:
-
-┌─────────────────────────────────────────────────────────┐
-│                   Policy Evaluation                      │
-│                                                         │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  │
-│  │   Subject    │  │   Resource   │  │ Environment  │  │
-│  │  Attributes  │  │  Attributes  │  │  Attributes  │  │
-│  ├──────────────┤  ├──────────────┤  ├──────────────┤  │
-│  │ role: editor │  │ type: report │  │ time: 14:30  │  │
-│  │ dept: sales  │  │ region: EU   │  │ ip: corp_net │  │
-│  │ level: 3     │  │ class: conf  │  │ device: mgd  │  │
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  │
-│         │                 │                 │           │
-│         └────────┬────────┴────────┬────────┘           │
-│                  ▼                 ▼                     │
-│         ┌──────────────────────────────┐                │
-│         │  Policy Engine evaluates:    │                │
-│         │                              │                │
-│         │  IF subject.dept = "sales"   │                │
-│         │  AND resource.region = "EU"  │                │
-│         │  AND subject.level >= 3      │                │
-│         │  AND env.time IN 9:00-18:00  │                │
-│         │  AND env.ip IN corp_network  │                │
-│         │  THEN → ALLOW               │                │
-│         │  ELSE → DENY                │                │
-│         └──────────────────────────────┘                │
-│                                                         │
-└─────────────────────────────────────────────────────────┘
+```bash
+opa test 300-systems/security/examples/documents.rego 300-systems/security/examples/documents_test.rego -v
 ```
 
-### XACML: попытка стандартизации
+The [seventeen policy tests](examples/documents_test.rego) check allowed reads/edits, viewer restrictions, tenant mismatch, unknown actions/roles, malformed or missing input, suspension, locked writes, permitted locked reads, approval ceilings, missing creator data, and creator self-approval. A known matching permit cannot bypass an applicable prohibition in this policy. These are actual OPA evaluations, not a handwritten imitation of Rego semantics.
 
-XACML (eXtensible Access Control Markup Language) -- XML-стандарт для описания ABAC-политик, разработанный OASIS в 2003 году. XACML определяет архитектуру из четырёх компонентов: PEP (Policy Enforcement Point -- точка применения), PDP (Policy Decision Point -- точка принятия решения), PAP (Policy Administration Point -- точка администрирования) и PIP (Policy Information Point -- источник атрибутов).
+## ReBAC uses a schema, not arbitrary reachability
 
-XACML стал важным теоретическим фундаментом, но на практике его XML-синтаксис оказался слишком громоздким. Современные policy engines (OPA, Cedar, Casbin) реализуют те же идеи с гораздо более лаконичным синтаксисом.
+A relationship tuple can say that Alice is an editor of a document or that a group's members may view it. The model defines how those relations imply permission. Merely finding any graph path from a person to an object is insufficient: being a colleague of an owner, a billing contact, or a member of an unrelated group need not grant access.
 
-### Преимущества и цена ABAC
-
-Главное преимущество ABAC -- отсутствие role explosion. Вместо создания роли `Editor_EU_Confidential_WorkHours` достаточно одной политики с четырьмя условиями. ABAC масштабируется по количеству правил, а не по комбинациям ролей.
-
-Но цена высока. Политики ABAC сложнее писать, тестировать и отлаживать. Вопрос "почему пользователю Иванову отказано в доступе к документу X?" требует анализа всех атрибутов и всех политик. В RBAC ответ прост: "у его роли нет нужного permission". В ABAC ответ может включать десяток факторов: неправильный отдел, недостаточный уровень, неправильное время, VPN вместо корпоративной сети.
-
-Performance -- ещё одна проблема. RBAC-проверка -- это O(1) lookup по хеш-таблице. ABAC-проверка -- это вычисление политик, которое может потребовать запросов к внешним системам для получения атрибутов (например, запрос к HR-системе для проверки отдела). Кэширование помогает, но добавляет проблему инвалидации.
-
-Мы разобрали ABAC -- его мощь и его сложность. Но есть сценарии, которые плохо описываются даже атрибутами: социальные связи. "Ты можешь видеть пост, потому что ты друг автора" -- это не атрибут, это отношение. Для таких сценариев Google создал ReBAC.
-
----
-
-## ReBAC: Relationship-Based Access Control
-
-### Что такое ReBAC
-
-ReBAC (Relationship-Based Access Control) -- модель, в которой решение о доступе основано на отношениях (relationships) между сущностями. Не "кто ты" (RBAC), не "какие у тебя атрибуты" (ABAC), а "как ты связан с ресурсом".
-
-ReBAC был формализован в статье "Zanzibar: Google's Consistent, Global Authorization System", опубликованной Ruoming Pang и командой из Google на конференции USENIX ATC в 2019 году. Zanzibar -- не теоретическая модель, а production-система, обрабатывающая более 10 миллионов проверок доступа в секунду для YouTube, Google Drive, Google Cloud и десятков других сервисов Google.
-
-### Аналогия: социальные связи
-
-Представьте ситуацию в реальной жизни. Вы приходите на закрытую вечеринку. Охранник не проверяет ваш бейдж (RBAC) и не проверяет ваш возраст, одежду и IP-адрес (ABAC). Он спрашивает: "Кто вас привёл?" Вы отвечаете: "Я пришёл с Машей, она -- подруга хозяина". Охранник проверяет цепочку: вы → пришли с → Маша → подруга → хозяин. Цепочка подтверждена -- вы проходите.
-
-Это и есть ReBAC: авторизация через граф отношений. Не важно, какая у вас роль. Важно, как вы связаны с ресурсом -- напрямую или через цепочку отношений.
-
-### Tuples: язык ReBAC
-
-Центральное понятие ReBAC -- tuple (кортеж). Tuple описывает одно отношение: `(subject, relation, object)`. Примеры:
-
-```
-Tuples в ReBAC:
-
-alice    is   owner   of   doc:report-2024
-bob      is   member  of   group:engineering
-group:engineering  is  viewer  of   doc:report-2024
-
-Проверка: "Может ли bob читать doc:report-2024?"
-
-  bob ──member──▶ group:engineering ──viewer──▶ doc:report-2024
-                                                     │
-  Ответ: ДА (bob → member of engineering →           │
-              engineering is viewer of report)        │
-                                                     ▼
-Граф отношений:                                   ALLOW
-
-  alice ──owner──▶ doc:report-2024 ◀──viewer── group:engineering
-                                                      ▲
-  bob ──member──▶ group:engineering ────────────────────┘
-
-  carol ──???──▶ ???  (нет связи с doc:report-2024)
-                       → DENY
+```mermaid
+flowchart LR
+    U[Alice] -->|member| G[Design group]
+    G -->|members are viewers| D[Document]
+    U --> M[Current tenant membership]
+    D --> T[Document tenant]
+    M --> C[Require compatible tenant scope]
+    T --> C
+    D --> V[Defined read permission]
+    C --> V
 ```
 
-Проверка доступа сводится к обходу графа: существует ли путь от субъекта к ресурсу через разрешённые отношения? Bob является member группы engineering, группа engineering является viewer документа report-2024 -- следовательно, Bob может читать report-2024. Carol не связана с документом ни через какую цепочку -- доступ запрещён.
+The [typed graph exercise](examples/authorization_lab.py) defines read as owner/editor/viewer and edit as owner/editor. It resolves only user references and tenant-scoped group membership, requires current tenant membership, and rejects unknown actions or cross-tenant resources/groups. Subject equality retains both issuer and subject. Cycles terminate under a traversal bound; a cycle without a real membership does not invent access.
 
-### Почему Google создал Zanzibar
+That model is intentionally small and OR-only. It does not implement a production Zanzibar engine, exclusion semantics, distributed evaluation, or a consistency protocol. Its purpose is to make permitted edge types and tenant boundaries inspectable. A production model also needs schema validation, bounded work, administrative authorization for tuple writes, and behavior for model migration or a missing dependency.
 
-До Zanzibar каждый продукт Google реализовывал авторизацию по-своему. YouTube имел свою систему для видео, Drive -- для файлов, Cloud -- для ресурсов. Это создавало три проблемы: дублирование кода (каждая команда писала свой policy engine), несогласованность (разные продукты интерпретировали sharing по-разному) и масштаб (YouTube один генерирует миллионы проверок в секунду).
+### Relationships and content must change consistently
 
-Zanzibar решил все три проблемы одной унифицированной системой. Ключевые архитектурные решения: глобально распределённое хранилище tuples (на базе Spanner), кэширование с leopard indexing для быстрых проверок, и zookies -- непрозрачные токены для обеспечения consistency (клиент получает zookie после записи и передаёт его при чтении, гарантируя, что система увидит свежие данные).
+Suppose Bob is removed from a document's sharing relation and then new sensitive content is added. Serving the new content using an older authorization snapshot can expose data after the removal. The [Zanzibar paper](https://www.usenix.org/system/files/atc19-pang.pdf) discusses causal ordering and consistency tokens in addressing this class of problem. Its mechanisms should be studied with the associated content and permission revisions, rather than summarized as a generic “always fresh” flag.
 
-### Преимущества ReBAC
+Current [OpenFGA consistency guidance](https://openfga.dev/docs/interacting/consistency) distinguishes default `MINIMIZE_LATENCY` behavior from `HIGHER_CONSISTENCY`, which skips caches and queries the database. That does not by itself establish an atomic transaction with the application's separate content store or every global linearizability property. Select and test the consistency boundary the product actually requires.
 
-ReBAC интуитивен для collaborative-приложений. Когда пользователь говорит "поделиться документом с командой", это естественно описывается tuple: `(team:design, viewer, doc:roadmap)`. Наследование через группы, организации и папки работает через транзитивные отношения: member of team → team is part of org → org owns folder → folder contains doc.
+ReBAC can coexist with context. [OpenFGA conditions](https://openfga.dev/docs/modeling/conditions) are one concrete example of conditional relationship evaluation. It is therefore inaccurate to say relationships categorically cannot express contextual restrictions. The useful design question is which facts belong in persistent relationships, which are request context, and how their combined evaluation and invalidation work.
 
-ReBAC масштабируется лучше ABAC для sharing-сценариев, потому что проверка -- это обход графа, а не вычисление произвольных политик. Граф можно предвычислять (materialized views), кэшировать, индексировать.
+OpenFGA and SpiceDB are examples of relationship-authorization systems with model and consistency APIs. OPA and Cedar are examples of policy evaluation systems with their own languages and integration contracts. These categories overlap in what can be expressed, but their data ownership and operating responsibilities differ. Verify the current supported backends, licenses, and deployment behavior before choosing a stack; product names alone are not performance guarantees.
 
-### Ограничения ReBAC
+## Enforce the decision at the protected operation
 
-Граф отношений может стать очень сложным. В реальных системах: пользователь является member группы, которая является частью организации, которая имеет доступ к project, в котором есть folder, в которой лежит document. Это пять уровней транзитивности. Отладка "почему у пользователя X есть доступ?" требует обхода всего графа.
+A service may authenticate correctly and still fetch `document_id` without checking tenant or membership. It may check a list endpoint while leaving a direct-object endpoint open. It may authorize reading a record and then permit changing protected fields such as owner, tenant, or role. Every path needs the relevant action and object constraints, including exports, asynchronous work, and access administration.
 
-ReBAC не подходит для context-dependent правил. "Доступ только в рабочие часы" или "доступ только с корпоративного устройства" -- это не отношения, это атрибуты. Для таких случаев нужна комбинация ReBAC + ABAC.
+The SQL exercise makes the tenant and current grant part of the actual read or mutation. Its edit statement is:
 
-### Open-source реализации
-
-После публикации Zanzibar paper появилось несколько open-source реализаций:
-
-**OpenFGA** (Fine-Grained Authorization) -- проект от Okta/Auth0, принятый в CNCF (Cloud Native Computing Foundation). Реализует Zanzibar-модель с DSL для описания модели авторизации и HTTP/gRPC API для проверок.
-
-**SpiceDB** -- проект от AuthZed, полная реализация Zanzibar с поддержкой PostgreSQL, CockroachDB и MySQL как storage backend. Используется Airbnb и другими крупными компаниями.
-
-**Ory Keto** -- часть экосистемы Ory (open-source identity infrastructure). Реализует Google Zanzibar API.
-
-Эти проекты делают ReBAC доступным не только для Google-scale систем. OpenFGA, например, может работать с SQLite для development и PostgreSQL для production -- достаточно для приложений с десятками тысяч пользователей.
-
----
-
-## PBAC: Policy-Based Access Control
-
-### Гибрид моделей
-
-На практике большинство крупных систем авторизации не используют одну "чистую" модель. Они комбинируют RBAC, ABAC и ReBAC в единую policy-based систему. PBAC (Policy-Based Access Control) -- это не отдельная модель, а подход: решение о доступе принимается policy engine, который может учитывать роли, атрибуты и отношения одновременно.
-
-Лучший пример PBAC -- **AWS IAM**. Каждая IAM Policy -- JSON-документ, описывающий: кто (Principal), что может делать (Action), с какими ресурсами (Resource) и при каких условиях (Condition). Conditions могут включать атрибуты: IP-адрес, время, наличие MFA, тэги ресурса. Это комбинация RBAC (IAM Roles) + ABAC (Conditions) + resource-based policies (кто может обращаться к конкретному S3 bucket).
-
-Ниже показана типичная AWS IAM Policy. Обратите внимание, как в одном документе сочетаются элементы RBAC (Effect/Action), ABAC (Condition) и resource-targeting (Resource).
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": [
-        "s3:GetObject",
-        "s3:PutObject"
-      ],
-      "Resource": "arn:aws:s3:::company-reports/eu/*",
-      "Condition": {
-        "IpAddress": {
-          "aws:SourceIp": "10.0.0.0/8"
-        },
-        "Bool": {
-          "aws:MultiFactorAuthPresent": "true"
-        }
-      }
-    }
-  ]
-}
+```sql
+UPDATE documents
+SET body = ?
+WHERE id = ? AND tenant = ?
+  AND EXISTS (
+    SELECT 1 FROM grants AS g
+    WHERE g.issuer = ? AND g.subject = ?
+      AND g.tenant = documents.tenant
+      AND g.role = 'editor'
+  );
 ```
 
-Эта политика говорит: разрешить чтение и запись объектов в S3 bucket `company-reports`, но только в папке `eu/`, только из корпоративной сети (10.0.0.0/8), и только при наличии MFA. Ни RBAC, ни ABAC в отдельности не описывают это так лаконично. PBAC позволяет выразить сложные правила в едином формате.
+The placeholders are bound values. A zero-row result means the mutation did not obtain a matching authorized target under this statement; the external API can deliberately avoid distinguishing nonexistent and inaccessible objects. Do not interpolate a resource ID into SQL or load a protected body first and then try to hide it after an authorization failure.
 
-Google Cloud IAM и Azure RBAC работают по аналогичным принципам: роли + условия + resource-level policies. Тренд индустрии -- конвергенция моделей в unified policy engines.
+The [SQL tests](examples/test_authorization_lab.py) execute this statement and its scoped read against SQLite. They deny cross-tenant access, wrong-issuer access, and a later edit after grant removal. A counterexample caches an earlier successful read, removes the grant, then performs an unscoped update: the database accepts the unsafe write. That demonstrates why an earlier application precheck alone is not the final mutation boundary.
 
----
+A conditional statement establishes its decision under that database operation's snapshot/transaction semantics. It is not a claim that no concurrent revocation can ever race with a transaction already in progress. Define the ordering and isolation required for stronger revocation or multi-step invariants. A remote PDP decision plus a later database write may require version checks, transaction coupling, or another explicit protocol. [Databases Transactions Acid](../databases/databases-transactions-acid.md) explains those snapshot and isolation boundaries.
 
-## Capability-Based Authorization
+Database row-level security can add an enforcement layer, but its owner/superuser bypass rules, tenant-context provenance, and write checks matter. [Databases Monitoring Security](../databases/databases-monitoring-security.md) includes actual restricted-role tests. A mutable tenant variable is not authenticated identity; setting it from an unverified request field can defeat the policy's premise.
 
-### Альтернативный подход: "билет вместо паспорта"
+## Capabilities carry protected authority
 
-Все предыдущие модели -- identity-based: система проверяет, КТО вы, а потом решает, что вам можно. Capability-based authorization переворачивает подход: система проверяет, ЧТО ВЫ ДЕРЖИТЕ (capability token), и не интересуется, кто вы.
+A capability grants authority through an unforgeable or integrity-protected reference whose exercise follows the system's rules. It can be scoped to an object, action, expiry, or other condition and may support delegation. It is more than an ordinary list a caller can edit. Some capabilities are bearer-like, while others are bound to an actor or protected execution context; identity and capability checks can be combined.
 
-**Аналогия: входной билет в кино.** Когда вы предъявляете билет, контролёру не важно ваше имя, должность или возраст (для обычных фильмов). Важно только одно -- у вас есть действительный билет на конкретный сеанс в конкретный зал. Билет -- это capability: он сам по себе доказывает право доступа.
+[Macaroons](https://research.google/pubs/macaroons-cookies-with-contextual-caveats-for-decentralized-authorization-in-the-cloud/) support attenuation through caveats, including conditions and third-party discharge mechanisms under the protocol. [Biscuit](https://www.biscuitsec.org/docs/getting-started/introduction/) combines an attenuable token design with Datalog-based authorization logic. Verifiers must implement the caveat and policy semantics correctly; adding text that looks restrictive is not sufficient unless the verifier enforces it.
 
-Идея была впервые описана Джеком Деннисом и Эрлом Ван Хорном (Jack Dennis, Earl Van Horn) в 1966 году в статье "Programming Semantics for Multiprogrammed Computations". Capabilities были реализованы в нескольких операционных системах (CapROS, seL4), но в mainstream OS не прижились.
+Delegating a narrower capability can reduce authority, but does not prove that a recipient cannot copy data already obtained. Revocation is possible through designs such as expiry, indirection, root/epoch state, key retirement, or revocation checks. Each adds assumptions and possibly state; revocation is not inherently impossible merely because a token is a capability. State the desired delay, granularity, and offline-verification tradeoff.
 
-### Современные capability tokens
+A signed download URL is a useful application example when it is scoped to the intended object, method, lifetime, and verification boundary. A long-lived link that works for any holder may be unacceptable for a sensitive document. A bearer capability's authority can also cross account boundaries intentionally; audit and delegation policy need to reflect that meaning rather than assume every action has a conventional user session.
 
-В веб-мире capabilities реализованы как cryptographic tokens.
+## Policy engines supply semantics, not a complete security boundary
 
-**Macaroons** (Google, 2014) -- capabilities с встроенными ограничениями (caveats). Macaroon можно "ослабить": если у вас есть macaroon с правом "read all files", вы можете создать производный macaroon "read files in /public only" и передать его кому-то. Обратное невозможно: нельзя усилить capability. Это делает делегирование безопасным: вы передаёте ограниченную версию своих прав.
+OPA evaluates Rego over supplied input and data. The application controls enforcement and must treat an unavailable, malformed, or unexpected response according to its refusal policy. OPA's [language](https://www.openpolicyagent.org/docs/policy-language) and [testing](https://www.openpolicyagent.org/docs/policy-testing) documentation describe concrete semantics; “policy as code” does not make every integration fail closed automatically.
 
-**Biscuit tokens** -- современная реализация, сочетающая capabilities с Datalog-политиками. Biscuit -- это capability token, к которому можно добавлять ограничения (attenuation), но нельзя убирать существующие. Использует public-key криптографию для верификации.
+Cedar has explicit default denial and satisfied-forbid precedence. Its [authorization semantics](https://docs.cedarpolicy.com/auth/authorization.html) also **skip policies that evaluate with an error**. An errored forbid is not a satisfied forbid, so another satisfied permit can still produce Allow. This is a reason to validate schemas and inspect diagnostics, not to claim that every policy evaluation error universally forces denial. The Cedar behavior is sourced here; the runnable engine exercise in this chapter is OPA.
 
-Главная проблема capability tokens -- отзыв (revocation). Если токен попал в чужие руки, его нельзя мгновенно аннулировать -- он действителен до истечения срока. Это та же проблема, что и с JWT (описано в [[authentication-authorization]]).
+AWS IAM combines identity policies, resource policies, permissions boundaries, organization controls, and other policy types under its documented [evaluation logic](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html). A single JSON Allow statement does not describe the whole effective authority. Network conditions or MFA keys also depend on the actual request context and principal type. Avoid copying a private-address condition into a public-cloud request and assuming the service observes the original workstation address.
 
----
+An embedded engine, a sidecar, and a shared decision service have different latency and failure boundaries. A shared service can centralize evaluation and explanations while creating a dependency on policy/data distribution and availability. An embedded evaluator avoids that round trip while needing consistent policy updates and input data. A small explicit application policy can be appropriate too; the choice is an engineering decision rather than a universal ban on writing conditions in application code.
 
-## Дерево решений: когда какую модель выбрать
+## Caching is a freshness and revocation design
 
-```
-Какую модель авторизации выбрать?
+A cached decision must include the identities and versions on which it depends. Subject alone is insufficient if the same subject string exists under another issuer. Resource ID alone is insufficient across tenants. Action, relevant resource state, activated roles, relationship/policy revision, assurance context, and time restrictions can affect the answer. If the key omits a changing condition, a valid cached permit can be reused in an invalid context.
 
-                    Сколько ролей?
-                    │
-         ┌──────────┼──────────┐
-         ▼          ▼          ▼
-       < 20       20-100     > 100
-         │          │          │
-      Простая     Нужен       Взрыв
-      система     контекст?   ролей!
-         │          │          │
-         ▼          │          ▼
-     ┌──────┐  ┌────┴────┐  Нужны sharing/
-     │ RBAC │  │Время,IP,│  отношения?
-     │      │  │атрибуты?│     │
-     └──────┘  │         │  ┌──┴──┐
-               ▼         │  │     │
-           ┌──────┐      │  ▼     ▼
-           │ ABAC │      │ ReBAC  ABAC
-           └──────┘      │
-                         ▼
-                    Да: ABAC
-                    Нет: RBAC
-                        с иерархией
+A short TTL bounds some staleness under its assumptions; it does not make revocation immediate. Push invalidation needs ordering, failure recovery, and a way to detect missed events. A revision or consistency token is useful only when the receiving path actually applies its required ordering. For sensitive writes, a current transactional condition may be more appropriate than a cached permit derived from a separate stale snapshot.
 
-Краткое правило:
-- Фиксированные роли → RBAC
-- Контекстные правила → ABAC
-- Sharing/collaboration → ReBAC
-- Всё вместе → PBAC (AWS IAM стиль)
-```
+Caching is neither universally required nor universally forbidden by complete mediation. Measure the cost and the acceptable stale authority. A very small policy evaluated against already loaded current data may not need a decision cache. A graph system can need specialized indexes and caches, while still respecting an explicit revision requirement. Include policy evaluation, attribute loading, and invalidation cost in measurements rather than inventing universal microsecond tables.
 
-### Сравнительная таблица моделей
+## Administration, explanations, and test coverage
 
-| Критерий | ACL | RBAC | ABAC | ReBAC | PBAC |
-|----------|-----|------|------|-------|------|
-| **Сложность внедрения** | Низкая | Низкая-Средняя | Высокая | Средняя-Высокая | Высокая |
-| **Гибкость** | Низкая | Средняя | Очень высокая | Высокая | Очень высокая |
-| **Производительность** | O(n) по списку | O(1) lookup | Зависит от политик | Обход графа | Зависит от engine |
-| **Аудируемость** | Легко (per resource) | Легко (per role) | Сложно | Средне | Зависит от engine |
-| **Масштабируемость** | Плохая | Хорошая (до 50 ролей) | Отличная | Отличная | Отличная |
-| **Лучше всего для** | Файловые системы | Корпоративные приложения | Compliance, контекст | Collaboration, sharing | Облачные платформы |
-| **Реальные примеры** | Unix permissions | WordPress, Jira | Healthcare, Banking | Google Docs, Notion | AWS IAM, GCP IAM |
+The authority to change a role, grant sharing, edit a policy, or write a relationship tuple is itself a protected capability. Separate it from using the resource. Provisioning, employee transfers, account suspension, and tenant deletion need an explicit lifecycle so old authority does not accumulate. Schedule access reviews according to the organization's requirements; this chapter does not assert one review interval as a universal legal or certification rule.
 
----
+Decision records should identify the subject namespace, action, resource/tenant, policy/data version, result, and relevant bounded reason. Protect the logs and minimize sensitive attributes. An explanation useful to an administrator can reveal private object existence to an ordinary caller, so distinguish internal diagnostics from external denial messages.
 
-## Policy engines: инструменты
+Build a matrix of operations, subjects, tenant relationships, object states, and authority changes. Test positive and negative cases, malformed/missing data, alternate routes, field-level changes, bulk operations, and delayed background execution. Code coverage alone cannot prove that every access path is protected; a claim of “100% authorization coverage” needs a defined inventory and behavioral evidence.
 
-| Engine | Язык политик | Модель | Open-source | Используется в |
-|--------|-------------|--------|-------------|---------------|
-| **OPA** (Open Policy Agent) | Rego | ABAC/PBAC | Да (CNCF graduated) | Kubernetes admission control, Netflix, Goldman Sachs |
-| **AWS Cedar** | Cedar | RBAC + ABAC | Да (Apache 2.0) | Amazon Verified Permissions, AWS |
-| **Casbin** | Встроенный DSL | RBAC/ABAC/ReBAC | Да (Apache 2.0) | Intel, IBM, Microsoft |
-| **Oso** | Polar | RBAC/ABAC/ReBAC | Да (Apache 2.0) | Intercom, Wayfair |
-| **OpenFGA** | DSL | ReBAC (Zanzibar) | Да (CNCF sandbox) | Okta/Auth0, Twitch |
-| **SpiceDB** | Schema DSL | ReBAC (Zanzibar) | Да (Apache 2.0) | Airbnb, Red Hat |
+The [seventeen Python authorization tests](examples/test_authorization_lab.py) cover typed relationship grants, unknown actions, tenant and issuer separation, current membership, cycles, traversal bounds, scoped data access, mutation conditions, revocation ordering, unsafe prechecks, and SQL-looking identifiers. The session suite supplies identity-continuity and renewal cases, while the actual OPA suite supplies policy-language behavior. No test here certifies a production gateway, OpenFGA deployment, Cedar engine, or remote identity provider.
 
-> **Ключевая идея:** Не изобретайте свой policy engine. Каждый из перечисленных инструментов -- результат тысяч часов работы команд, специализирующихся на авторизации. Ваш самописный `if-else` рано или поздно станет неуправляемым.
+## Choose by the rule and operating contract
 
----
+| Requirement | Useful starting representation | Questions to resolve |
+|---|---|---|
+| Explicit per-object sharing | ACL or typed relationship grants | Who may grant/revoke, how groups expand, and how object lifecycle is handled |
+| Stable organizational responsibilities | Scoped roles and permission assignments | Assignment/activation, hierarchy, tenant scope, and separation of duties |
+| Resource/context restrictions | Attribute policy | Provenance, missing-data behavior, combination, and freshness |
+| Nested team/document collaboration | Relationship model | Permitted edge semantics, bounds, data revisions, and content ordering |
+| Constrained delegation | Capability or delegated grant | Attenuation, audience/binding, expiry, revocation, and audit |
 
-## Распространённые заблуждения
+A product can combine these representations. Start from concrete examples and counterexamples, then choose the smallest model that expresses them clearly and can be administered and enforced reliably. Role count, vendor adoption anecdotes, and the label “modern” are poor substitutes for that evidence.
 
-### "RBAC устарел"
+## Exercises and reading path
 
-НЕВЕРНО. RBAC остаётся правильным выбором для большинства приложений. Если в системе менее 50 ролей, разрешения не зависят от контекста, и нет сложных sharing-сценариев -- RBAC проще внедрить, проще аудитировать, проще объяснить новому разработчику. WordPress, Jira, большинство SaaS-продуктов используют RBAC -- и это не "устаревший подход", а обоснованный выбор.
+1. Give an editor access to one tenant and a document in another. Identify every namespace retained by the model, the query, and a decision-cache key.
+2. Let a user create a payment under one activated role, then sign in again as an approver. Demonstrate why persistent creator identity is required beyond session-level role separation.
+3. Add a group cycle with and without a real member. Show how the graph terminates and why only defined permission relations should be followed.
+4. Remove a sharing grant, then update document content. State which policy/content ordering prevents a stale authorization view from releasing the new content.
+5. Make a forbidding condition fail to evaluate. Compare this chapter's Rego default/validation behavior with Cedar's documented skip-on-error semantics; do not assume the languages are interchangeable.
+6. Add a bulk-export endpoint and a background worker to the operation inventory. Define whether admission creates a bounded authorization reservation or whether current access is rechecked at execution.
 
-### "ABAC решает всё"
+Use [NIST's ABAC guide](https://csrc.nist.gov/pubs/sp/800/162/upd2/final) and [RBAC references](https://csrc.nist.gov/projects/role-based-access-control/rbac-library) for model vocabulary, [OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) for application enforcement, and the [Zanzibar paper](https://www.usenix.org/system/files/atc19-pang.pdf) for a particular relationship/consistency architecture. The [OPA tests](examples/documents_test.rego) and [application model tests](examples/test_authorization_lab.py) are the executable companions.
 
-НЕВЕРНО. ABAC решает проблему role explosion, но создаёт проблему policy explosion. Сотня ABAC-политик с десятками атрибутов каждая -- это система, которую невозможно понять без специализированных инструментов визуализации и аудита. Стоимость внедрения и поддержки ABAC кратно выше RBAC. Выбирать ABAC "на всякий случай" -- overengineering.
-
-### "ReBAC только для Google-scale"
-
-НЕВЕРНО. OpenFGA работает с SQLite в development mode и PostgreSQL в production. SpiceDB можно запустить локально за минуту. Если ваше приложение -- это collaborative tool (документы, проекты, доски задач), ReBAC может быть проще ABAC, потому что sharing-модель естественно описывается графом отношений, а не набором атрибутов.
-
-### "Нужно выбрать одну модель"
-
-НЕВЕРНО. Большинство production-систем -- гибриды. AWS IAM -- это RBAC (IAM Roles) + ABAC (Conditions) + resource-based policies. GitHub -- это RBAC (owner, maintainer, contributor) + ReBAC (organization → team → repository). Выбор "чистой" модели -- это учебная абстракция, а не production-реальность.
-
-### "Authorization = Authentication"
-
-КРИТИЧЕСКОЕ заблуждение. Аутентификация (AuthN) -- "кто ты?". Авторизация (AuthZ) -- "что тебе можно?". Это два разных процесса, два разных слоя, часто два разных сервиса. Пользователь может быть аутентифицирован (мы знаем, что это Иван Петров) и при этом не авторизован для конкретного действия (Иван Петров не может удалять чужие посты). Проверка AuthN без AuthZ -- это Broken Access Control, уязвимость #1 в OWASP. Подробнее: [[authentication-authorization]].
-
----
-
-## Подводные камни
-
-### Тестирование авторизации
-
-Авторизация -- одна из самых сложных вещей для тестирования. Проблема не в unit-тестах (проверить `hasPermission(user, action)` легко), а в integration-тестах: проверить, что ни один API endpoint не пропускает несанкционированный доступ. В больших системах с сотнями endpoints легко забыть добавить проверку на одном из них -- и это становится уязвимостью.
-
-Решение: policy-as-code с автоматическими тестами. OPA позволяет писать unit-тесты для Rego-политик. OpenFGA предоставляет assertion tests для модели авторизации. Casbin имеет встроенный enforcer testing. Покрытие авторизации тестами должно быть не менее 100% -- это не та область, где допустим "80% coverage is enough".
-
-### Policy conflicts в ABAC
-
-Когда в системе десятки ABAC-политик, они могут конфликтовать. Одна политика разрешает доступ, другая -- запрещает. Как система должна решать? Стандартные стратегии: deny-overrides (хотя бы один deny → отказ), permit-overrides (хотя бы один permit → разрешение), first-applicable (первое совпавшее правило побеждает). Выбор стратегии -- архитектурное решение, и его нужно принять до написания первой политики.
-
-### Orphaned permissions в RBAC
-
-Когда сотрудник меняет должность, его роли нужно обновить. На практике старые роли часто остаются -- это называется permission creep (накопление прав). За 5 лет работы сотрудник может накопить роли из 3-4 отделов. Решение: periodic access review -- регулярный аудит ролей каждого пользователя. Многие compliance-стандарты (SOC 2, ISO 27001) требуют access review раз в квартал.
-
-### Relationship cycles в ReBAC
-
-В графе отношений возможны циклы: Group A включает Group B, Group B включает Group A. Это может привести к бесконечному обходу графа при проверке доступа. Zanzibar-реализации решают это ограничением глубины обхода и детекцией циклов. При проектировании модели авторизации важно определить максимальную глубину транзитивности и запретить циклические отношения на уровне schema.
-
-### Производительность на горячем пути
-
-Проверка авторизации происходит на каждом запросе -- это горячий путь. RBAC-проверка (lookup по хеш-таблице) занимает микросекунды. ABAC-проверка (вычисление политик с загрузкой атрибутов) может занимать миллисекунды. ReBAC-проверка (обход графа) -- от микросекунд (кэшированный результат) до десятков миллисекунд (глубокий обход). Кэширование результатов проверок обязательно, но создаёт проблему инвалидации: если права изменились, кэш должен обновиться мгновенно.
-
----
-
-## Когда НЕ применяется
-
-**ACL не применяется** в системах с динамическим контентом и тысячами пользователей. Управление индивидуальными списками для каждого ресурса становится невозможным.
-
-**RBAC не применяется** когда разрешения зависят от контекста (время, место, устройство) или от содержимого ресурса (автор, регион, уровень секретности). Если для описания правил бизнеса нужно более 50-100 ролей -- это сигнал, что RBAC не подходит.
-
-**ABAC не применяется** в простых системах с 3-5 ролями и статическими правилами. Overhead на определение атрибутов, написание политик и настройку policy engine не оправдан, если `if (user.role === "admin")` решает задачу.
-
-**ReBAC не применяется** в системах без collaboration и sharing. Если пользователи не делятся ресурсами друг с другом, граф отношений -- избыточная абстракция. ReBAC также не подходит для context-dependent правил (время, IP, устройство) без комбинации с ABAC.
-
-**Capability-based подход не применяется** когда требуется мгновенный отзыв прав или полный аудит "кто к чему имеет доступ". Capabilities -- это токены, и отслеживание всех выданных токенов противоречит самой идее decentralized authorization.
-
----
-
-## Связь с другими темами
-
-**[[authentication-authorization]]** -- prerequisite для этого материала. Там разбираются аутентификация (AuthN), JWT, OAuth 2.0, сессии -- всё, что происходит ДО авторизации. Авторизация начинается после того, как мы знаем, КТО обращается. Рекомендуемый порядок: сначала authentication-authorization, потом этот файл.
-
-**[[auth-api-service-patterns]]** -- следующий шаг после понимания моделей. Этот материал объясняет КАК реализовать авторизацию в API-сервисах: middleware-паттерны, централизованный vs. distributed policy enforcement, sidecar-proxy authorization. Рекомендуется читать после этого файла.
-
-**[[web-security-owasp]]** -- контекст для понимания, ПОЧЕМУ авторизация так важна. Broken Access Control -- уязвимость #1 в OWASP Top 10 с 2021 года. Этот материал описывает конкретные атаки: IDOR (Insecure Direct Object Reference), privilege escalation, forced browsing. Каждая из этих атак -- следствие неправильной авторизации.
-
-**[[security-fundamentals]]** -- фундамент: принцип минимальных привилегий (Principle of Least Privilege), defense in depth, fail-safe defaults. Все модели авторизации -- это разные реализации этих принципов. Понимание принципов помогает выбрать правильную модель.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- **Lampson, B. (1974). "Protection"** -- фундаментальная работа по access control, определившая понятия access matrix, capabilities, ACL. Читать для исторического контекста и понимания, что все модели -- разные способы представления одной матрицы.
-
-- **Ferraiolo, D. & Kuhn, R. (1992). "Role-Based Access Controls"** -- оригинальная статья NIST, формализовавшая RBAC. Читать для понимания, зачем были введены роли как абстракция и какие проблемы это решило. Короткая (15 страниц), ясно написанная, обязательна для понимания RBAC.
-
-- **Sandhu, R. et al. (1996). "Role-Based Access Control Models"** -- расширенная теория RBAC: RBAC0-RBAC3, иерархии, constraints, Separation of Duties. Читать для понимания разных уровней RBAC и когда какой нужен.
-
-- **NIST SP 800-162 (2014). "Guide to Attribute Based Access Control (ABAC) Definition and Considerations"** -- стандарт ABAC от NIST. Читать для формального понимания четырёх категорий атрибутов и архитектуры ABAC (PEP, PDP, PAP, PIP). Объёмный документ (160+ страниц), но первые 40 страниц содержат всю ключевую информацию.
-
-- **Pang, R. et al. (2019). "Zanzibar: Google's Consistent, Global Authorization System"** -- USENIX ATC paper, описывающий ReBAC-систему Google. Читать для понимания, как авторизация работает на масштабе миллиардов пользователей. Содержит архитектурные решения (leopard indexing, zookies), применимые в любой ReBAC-реализации.
-
-- **Bell, D. & LaPadula, L. (1973). "Secure Computer Systems: Mathematical Foundations"** -- модель конфиденциальности для Министерства обороны США, определившая MAC. Историческое значение для понимания военных моделей доступа.
-
-### Практические руководства
-
-- **Birgisson, A. et al. (2014). "Macaroons: Cookies with Contextual Caveats for Decentralized Authorization in the Cloud"** -- Google paper о capability tokens с ограничениями. Читать для понимания capability-based подхода и его преимуществ для делегирования.
-
-- **OpenFGA Documentation (openfga.dev).** -- Практическое руководство по реализации ReBAC на основе модели Zanzibar. Содержит примеры моделирования отношений, DSL для описания типов и тесты авторизации.
-
-- **Cedar Policy Language (docs.cedarpolicy.com).** -- Язык политик от AWS для выражения ABAC/RBAC-правил. Формально верифицируемый, с инструментами анализа и simulation.
-
----
-
-## Проверь себя
-
-> [!question]- Почему RBAC-проверка работает за O(1), а ABAC-проверка может занимать миллисекунды? Какие архитектурные последствия это создаёт для микросервисов?
-> RBAC-проверка — это lookup по хеш-таблице: роль пользователя → набор permissions → наличие нужного permission. Все данные локальны и предвычислены. ABAC-проверка — это вычисление политик, которое может потребовать запросов к внешним системам (HR-система для отдела, GeoIP для местоположения, device management для типа устройства). В микросервисной архитектуре каждый сервис выполняет проверку авторизации на каждом запросе (горячий путь), поэтому ABAC требует обязательного кэширования атрибутов и продуманной стратегии инвалидации кэша, иначе латентность запросов вырастает кратно.
-
-> [!question]- Компания разрабатывает SaaS-платформу для совместной работы с документами. Сейчас используется RBAC с ролями Admin, Editor, Viewer. Бизнес просит: "Пользователь может редактировать только документы, к которым его явно пригласили, и только если он — член той же организации". Какую модель вы бы предложили и почему?
-> Чистый RBAC не справится, потому что разрешение зависит от отношений (приглашение, членство в организации), а не от статической роли. Оптимальный выбор — ReBAC: `(alice, editor, doc:report)` и `(alice, member, org:acme)`. Проверка сводится к обходу графа: есть ли у пользователя отношение editor с документом И отношение member с организацией, которой принадлежит документ. Можно реализовать через OpenFGA или SpiceDB. При необходимости добавить контекстные условия (время, IP) — комбинировать ReBAC с элементами ABAC.
-
-> [!question]- Как принцип Separation of Duties (SoD) из RBAC2 связан с уязвимостью Broken Access Control из OWASP Top 10? Приведите конкретный сценарий атаки при отсутствии SoD.
-> SoD предотвращает ситуацию, когда один пользователь контролирует весь процесс. Без SoD возникает privilege escalation по бизнес-логике. Сценарий: в финансовой системе сотрудник имеет роли "создатель платежа" и "одобритель платежа". Он создаёт фиктивный платёж на подставной счёт и сам же его одобряет. Это классический Broken Access Control — не техническая уязвимость, а архитектурная. OWASP рекомендует именно SoD как контрмеру: тот, кто создаёт платёж, не может его одобрять (статическое SoD) или хотя бы не может одобрить в той же сессии (динамическое SoD).
-
-> [!question]- В системе используется ABAC с 80 политиками. Пользователю отказано в доступе к ресурсу, но он утверждает, что доступ должен быть. Как вы будете отлаживать эту ситуацию? Сравните сложность отладки с RBAC.
-> В RBAC отладка тривиальна: проверить роли пользователя → проверить permissions этих ролей → найти отсутствующий permission. Занимает минуту. В ABAC нужно: (1) собрать все атрибуты субъекта (роль, отдел, уровень допуска), (2) собрать атрибуты ресурса (тип, регион, классификация), (3) собрать атрибуты окружения (время, IP, устройство), (4) прогнать все 80 политик и найти, какие сработали на deny. Проблему могут вызвать: устаревший атрибут в PIP, конфликт политик с deny-overrides стратегией, неверный environment-атрибут (VPN вместо корпоративной сети). Именно поэтому ABAC требует инструментов policy simulation и decision logging (OPA decision logs, Cedar policy simulator).
-
----
-
-## Ключевые карточки
-
-ACL (Access Control List) — что это и когда применяется?
-?
-Модель, где для каждого ресурса хранится список субъектов с их разрешениями. Подходит для файловых систем и небольших систем. Не масштабируется при тысячах пользователей из-за отсутствия группировки и наследования.
-
-DAC vs MAC — в чём фундаментальное различие?
-?
-DAC (Discretionary) — владелец ресурса сам решает, кому дать доступ (пример: chmod в Linux). MAC (Mandatory) — центральная власть устанавливает правила, которые никто не может изменить (пример: SELinux, Bell-LaPadula). DAC допускает transitive sharing, MAC — нет.
-
-Что такое role explosion в RBAC и когда она возникает?
-?
-Взрывной рост количества ролей при попытке описать комбинации регионов, уровней доступа и типов контента (Editor_US_Restricted, Editor_EU_AutoPublish). Возникает, когда разрешения зависят от контекста, а не только от должности. Сигнал: более 50–100 ролей в системе.
-
-Какие четыре категории атрибутов использует ABAC?
-?
-Subject (роль, отдел, уровень допуска), Resource (тип, владелец, классификация), Action (read, write, delete, approve), Environment (время, IP-адрес, тип устройства, сетевая зона). Именно environment-атрибуты отличают ABAC от RBAC.
-
-Что такое tuple в ReBAC и как происходит проверка доступа?
-?
-Tuple — запись вида (subject, relation, object), описывающая одно отношение: `alice is owner of doc:report`. Проверка доступа — обход графа отношений: существует ли путь от субъекта к ресурсу через разрешённые отношения (транзитивная проверка).
-
-RBAC0, RBAC1, RBAC2, RBAC3 — чем отличаются уровни модели Sandhu?
-?
-RBAC0 (Core) — пользователи → роли → permissions, без иерархии. RBAC1 — добавляет наследование ролей (Admin наследует от Editor). RBAC2 — добавляет ограничения, включая Separation of Duties. RBAC3 — объединяет иерархию и ограничения.
-
-Что такое PBAC и почему AWS IAM — его пример?
-?
-PBAC (Policy-Based Access Control) — подход, где policy engine комбинирует роли, атрибуты и отношения одновременно. AWS IAM сочетает RBAC (IAM Roles), ABAC (Conditions: IP, MFA, время) и resource-based policies в едином JSON-формате.
-
-Capability-based authorization — чем отличается от identity-based моделей?
-?
-Identity-based модели проверяют КТО вы (и решают, что можно). Capability-based проверяет ЧТО ВЫ ДЕРЖИТЕ — токен сам по себе доказывает право доступа. Примеры: Macaroons (Google), Biscuit tokens. Главная проблема — невозможность мгновенного отзыва токена.
-
-Какую модель выбрать: RBAC, ABAC или ReBAC?
-?
-RBAC — когда роли стабильны (<50), права не зависят от контекста. ABAC — когда нужны контекстные правила (время, IP, атрибуты ресурса). ReBAC — когда есть sharing и collaboration (документы, проекты). На практике большинство систем — гибриды (PBAC).
-
-Что такое Separation of Duties (SoD) и зачем оно нужно?
-?
-Ограничение из RBAC2: пользователь не может совмещать конфликтующие роли. Статическое SoD — нельзя иметь обе роли одновременно. Динамическое SoD — нельзя активировать обе в одной сессии. Критично для финансов: создатель платежа не может его же одобрять.
-
----
-
-## Куда дальше
-
-| Направление | Файл | Зачем |
-|-------------|------|-------|
-| Аутентификация и фундамент AuthZ | [[authentication-authorization]] | Понять AuthN (JWT, OAuth 2.0, сессии) — prerequisite для всех моделей авторизации |
-| Авторизация в API-сервисах | [[auth-api-service-patterns]] | Узнать, КАК реализовать выбранную модель: middleware, централизованный vs distributed enforcement, sidecar-proxy |
-| Уязвимости и атаки | [[web-security-owasp]] | Увидеть, ЧТО происходит при неправильной авторизации: IDOR, privilege escalation, forced browsing (OWASP Top 10 #1) |
-| Базовые принципы безопасности | [[security-fundamentals]] | Закрепить фундамент: Principle of Least Privilege, defense in depth, fail-safe defaults — принципы, стоящие за всеми моделями |
-
----
-
-*Создано: 2026-02-11*
+Continue with [Auth Api Service Patterns](auth-api-service-patterns.md) for service/gateway integration, [Databases Monitoring Security](../databases/databases-monitoring-security.md) for database enforcement, and [Web Security Owasp](web-security-owasp.md) for access-control failures in broader application paths. Technical claims and executable behavior were reviewed on **October 28, 2026**.

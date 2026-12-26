@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 28
-difficulty: 5
 status: published
 difficulty: intermediate
 target-role: [senior-ic, tech-lead, new-em]
@@ -27,7 +26,6 @@ prerequisites:
   - "[[ic-vs-management]]"
   - "[[em-fundamentals]]"
 ---
-
 # Переход от IC к менеджеру
 
 > **TL;DR:** Переход в менеджмент — это career change, не promotion. Навыки, которые сделали тебя отличным IC, не сделают автоматически хорошим менеджером. Первые 6 месяцев — самые сложные: identity crisis, withdrawal от кода, новые метрики успеха.

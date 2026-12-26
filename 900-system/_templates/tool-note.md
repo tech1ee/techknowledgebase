@@ -1,7 +1,7 @@
 ---
 title: "{{title}}"
-created: {{date}}
-modified: {{date}}
+created: "{{date}}"
+modified: "{{date}}"
 type: tool
 status: draft
 confidence: medium

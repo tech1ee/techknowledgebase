@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: intermediate
 teaches:
   - assertive-decline
   - boundary-setting
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 10
 difficulty: 5
 ---
-
 # Saying No: искусство профессионального отказа
 
 > **TL;DR:** Saying no = clear refusal + brief reason + alternative (when possible). Формула: Acknowledge → Decline → Reason → Alternative. Ключевая идея: "No" to request ≠ "No" to person. Применяется в: scope creep, overcommitment, unrealistic deadlines, requests outside role.

@@ -247,8 +247,8 @@ Virtual Threads (Project Loom, JEP 444) — это **stackful asymmetric кор�
 
 **По задаче:**
 - **Нужны функциональные коллекции?** → [Streams API](#streams-api)
-- **Работаешь с null?** → [Optional](#optional)
-- **Хочешь immutable data class?** → [Records](#records)
+- **Работаешь с null?** → [Optional](#optional--явный-null-handling)
+- **Хочешь immutable data class?** → [Records](#records-java-16)
 - **Нужна высокая concurrency?** → [Virtual Threads](#virtual-threads-project-loom)
 - **Мигрируешь на новую версию?** → [Migration Guide](#migration-guide)
 

@@ -1,9 +1,11 @@
 ---
-title: "Native Compilation и LLVM: как Kotlin становится машинным кодом"
+title: "Native compilation and LLVM: targets, optimization, linking and interop"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 16
+area: cs-foundations
+confidence: high
+reading_time: 28
 difficulty: 7
 status: published
 tags:
@@ -17,572 +19,145 @@ related:
 prerequisites:
   - "[[compilation-pipeline]]"
   - "[[cpu-architecture-basics]]"
+  - "[[memory-model-fundamentals]]"
 ---
 
-# Native Compilation и LLVM: как Kotlin становится машинным кодом
+# Native compilation and LLVM: targets, optimization, linking and interop
 
-> **TL;DR:** LLVM — модульная инфраструктура компиляторов, которая превращает промежуточное представление (IR) в машинный код для любой платформы. Kotlin/Native использует LLVM для компиляции в native binary без VM. AOT компиляция даёт мгновенный старт, но теряет runtime-оптимизации JIT. Для KMP: iOS/macOS приложения работают через Kotlin/Native → LLVM → ARM/x86 binary.
+A native build produces code for a particular machine and platform contract before that code executes. LLVM supplies reusable representations, analyses, transformations and target backends that many language toolchains use along the way. It does not make every source language, operating system and library combination interchangeable.
 
----
+For Kotlin/Native, the important path is Kotlin analysis and lowering, LLVM-based native code generation, linking with the required runtime and libraries, and deployment to a supported platform. The result can execute without a JVM, while still depending on Kotlin's runtime, garbage collector, platform libraries and foreign-language interfaces. Native code and “no runtime” are different claims.
 
-## Теоретические основы
+Read [[compilation-pipeline]] for the stages, [[bytecode-virtual-machines]] for alternative execution contracts and [[cpu-architecture-basics]] for machine resources. The [native runner](examples/check_native_contracts.py) makes several boundaries concrete: it emits two target objects, recompiles bitcode, runs ordinary/LTO/profile-guided builds and checks a C/Python ABI interface. These are actual C/LLVM experiments; Kotlin/Native behavior is checked against the current primary documentation separately.
 
-### Формальное определение
+## LLVM is infrastructure with several execution uses
 
-> **AOT-компиляция (Ahead-Of-Time)** — трансляция исходного кода (или промежуточного представления) в машинный код **до** запуска программы. Результат — native binary, исполняемый непосредственно процессором.
+The [LLVM getting-started guide](https://llvm.org/docs/GettingStarted.html) describes a collection of tools and libraries rather than a single language runtime. A language frontend can produce LLVM IR, reuse transformations and select a machine backend. LLVM components can also support JIT execution, so using LLVM does not imply that every program is compiled only ahead of time.
 
-> **LLVM** — модульная инфраструктура компиляторов, основанная на типизированном промежуточном представлении (LLVM IR) в форме SSA (Static Single Assignment).
+Chris Lattner and Vikram Adve's [2004 LLVM publication record and abstract](https://llvm.org/pubs/2004-01-30-CGO-LLVM.html) describe a framework intended to support analysis and transformation across compilation, linking and execution. That historical design explains the reusable architecture; current tool behavior comes from current manuals and actual artifacts. A speculative anecdote about a compiler author's intentions is less useful than an interface the reader can inspect.
 
-### Историческая атрибуция
+A shared IR can avoid writing an entirely separate translator for every source/target pair. The M+N frontend/backend comparison is an architectural motivation, not a theorem that platform support costs exactly that many components. Exceptions, debug information, calling conventions, object formats and runtime integration still require language- and platform-specific work.
 
-| Событие | Автор | Год | Вклад |
-|---------|-------|-----|-------|
-| **SSA Form** | Cytron et al. | 1991 | Static Single Assignment — каждая переменная присваивается ровно раз |
-| **LLVM** | Lattner, C. (University of Illinois) | 2004 | "LLVM: A Compilation Framework for Lifelong Program Analysis & Transformation" |
-| **Clang** | Apple / LLVM community | 2007 | C/C++/ObjC frontend для LLVM, замена GCC |
-| **Swift** | Lattner, C. (Apple) | 2014 | Язык, спроектированный для LLVM с SIL (Swift IL) |
-| **Kotlin/Native** | JetBrains | 2017 | Kotlin → LLVM IR → native binary (через Konan) |
+## IR carries semantics and target assumptions
 
-### Теорема M+N (формально)
+LLVM IR has an in-memory representation, human-readable `.ll` text and serialized bitcode commonly stored in `.bc`. The [language reference](https://llvm.org/docs/LangRef.html) specifies the instructions, types and module properties. A module's target triple and data layout inform code generation and memory representation; changing a filename or triple does not prove that every embedded assumption is valid for a new target.
 
-> **Теорема:** При наличии общего IR компиляция `M` языков для `N` платформ требует `M + N` компонентов вместо `M × N`.
+SSA gives register-like values one definition. Mutable memory remains represented through operations such as loads and stores, and a value name does not identify a physical CPU register. The complete executed phi example in [[compilation-pipeline]] demonstrates how an incoming control-flow edge selects a value. Target lowering can implement that selection with branches, moves or other instructions rather than preserving a literal phi operation.
 
-```
-Без LLVM:  M языков × N платформ = M·N компиляторов
-           (3 × 4 = 12)
-
-С LLVM:    M frontends + N backends = M+N компонентов
-           (3 + 4 = 7)
-
-Языки:    Kotlin ──┐
-          Swift  ──┤── LLVM IR ──┬── ARM64
-          C++    ──┘             ├── x86_64
-                                 ├── RISC-V
-                                 └── WebAssembly
+```mermaid
+flowchart LR
+    A[Language rules and frontend representations] --> B[Language-specific lowering]
+    B --> C[LLVM IR with target assumptions]
+    C --> D[Analysis and permitted transformations]
+    D --> E[Target instruction and register decisions]
+    E --> F[Objects, relocations and symbols]
+    F --> G[Link runtime and platform dependencies]
 ```
 
-### LLVM IR: ключевые свойства
+Bitcode is not a universally self-contained executable. It needs compatible readers, target support and the appropriate surrounding toolchain. The [bitcode-format documentation](https://llvm.org/docs/BitCodeFormat.html) also distinguishes raw bitcode from wrappers. The local Darwin compiler emits a wrapper: the runner reads its declared payload bounds and verifies the raw `BC` signature inside, instead of assuming the first four file bytes must always be that signature.
 
-LLVM IR — типизированное представление в **SSA-форме**:
+This is a useful artifact-reading lesson. A failed file-format assumption should lead to inspecting the documented container, not silently discarding the check or calling an unfamiliar header corrupt. The final fixture compiles the actual bitcode back into a host executable and checks its bounded output.
 
-| Свойство | Значение | Зачем |
-|----------|----------|-------|
-| **SSA** | Каждая переменная присваивается ровно один раз | Упрощает анализ и оптимизации |
-| **Typed** | Каждое значение имеет тип (`i32`, `float`, `ptr`) | Type checking на уровне IR |
-| **Three-address** | `%result = add i32 %a, %b` | Простой формат для оптимизаций |
-| **Phi-nodes** | `%x = phi [%a, %bb1], [%b, %bb2]` | Слияние значений из разных путей (SSA) |
-| **3 формы** | In-memory IR, Bitcode (.bc), Human-readable (.ll) | Flexibility |
+## Optimization needs legality before profitability
 
-### AOT vs JIT: формальные trade-offs
+The [LLVM pass catalog](https://llvm.org/docs/Passes.html) separates analyses from transformations. An analysis can describe control flow, value use or aliasing; a transformation uses available facts to rewrite the program under its semantics. A name such as “dead code elimination” does not mean removing every expression whose value the programmer ignores.
 
-| Свойство | AOT (LLVM) | JIT (HotSpot) |
-|----------|-----------|---------------|
-| **Доступная информация** | Только статическая (типы, CFG) | Статическая + runtime profile |
-| **Speculative optimization** | Нет (нет runtime info) | Да (deoptimization при неудаче) |
-| **Startup time** | Мгновенный (код уже скомпилирован) | Медленный (interpret → compile) |
-| **Peak performance** | Ниже (нет PGO runtime) | Выше (после warmup) |
-| **Предсказуемость** | Высокая (всегда одна скорость) | Низкая (warmup, deopt) |
-| **Profile-Guided Opt** | Offline PGO (отдельный прогон) | Online PGO (автоматически) |
+Constant propagation exposes known operands, and constant folding evaluates eligible operations. Inlining can reveal a callee's body and enable further simplification. Loop-invariant code motion can move a computation only when the movement preserves required behavior. A call with observable effects, an operation that must trap or an access dependent on mutable state needs the appropriate proof before removal or movement.
 
----
+Scalar replacement of aggregates, or SROA, breaks eligible aggregate storage into smaller pieces and can expose promotion into SSA values. It is not a promise that every heap object becomes stack allocated or that a source-level class disappears. Escaping addresses, aliasing, externally visible layout and the operations performed on a value can prevent a desired transformation. Connect this to the scope, lifetime and optimizer distinctions in [[memory-model-fundamentals]].
 
-## Prerequisites
+Legality and profitability are different questions. A valid inlining decision can increase code size or hurt instruction-cache behavior, and a more expensive optimization pipeline can increase build time without improving a particular workload. Inspect output and measure the relevant scenario rather than inferring success from a larger optimization level or a smaller source expression.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Compilation Pipeline** | Понять где IR и backend | [[compilation-pipeline]] |
-| **Bytecode и VM** | Понять альтернативу — bytecode + VM | [[bytecode-virtual-machines]] |
+## LTO changes what is visible across translation units
 
----
+Ordinary separate compilation can leave a caller with only a callee's declaration. The compiler must preserve the external call under that information unless other facts permit a transformation. At link time, LLVM-based optimization can make participating IR available across translation-unit boundaries.
 
-## Терминология
+The [LTO design documentation](https://llvm.org/docs/LinkTimeOptimization.html) explains coordination with the linker and symbol visibility. LTO does not automatically recover every unavailable system library body or make all calls inline. Exported interfaces, address-taking, dynamic linking, target settings and the available input artifacts still constrain the result.
 
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **LLVM** | Инфраструктура компиляторов | Фабрика по производству компиляторов |
-| **LLVM IR** | Промежуточный код LLVM | Универсальный чертёж |
-| **AOT** | Ahead-Of-Time компиляция | Готовый перевод книги |
-| **JIT** | Just-In-Time компиляция | Синхронный переводчик |
-| **Native binary** | Машинный код для CPU | Инструкции напрямую процессору |
-| **Konan** | Kotlin/Native компилятор | Kotlin → LLVM конвертер |
-| **SSA** | Static Single Assignment | Каждая переменная пишется один раз |
+The native lab builds the retained `score` and caller sources normally, through an emitted bitcode file and with `-flto`. All three executables produce the same four bounded results. That establishes successful toolchain integration and the expected observable behavior for this example. It does not establish a speedup, smaller executable, identical machine code or equivalence for every possible C input.
 
----
+## AOT can use profiles collected from execution
 
-## ПОЧЕМУ появился LLVM
+Ahead-of-time describes when code is compiled relative to the deployed execution, not whether the compiler can learn from previous runs. Instrumentation-based profile-guided optimization builds an instrumented program, runs a representative workload, merges the resulting profile and uses it during a later compilation. Sampling-based approaches are another route.
 
-### Проблема: создание компилятора — титаническая работа
+Clang's [profile-guided optimization documentation](https://clang.llvm.org/docs/UsersManual.html) describes profile generation and use. The retained experiment carries out the following sequence in its own temporary directory:
 
-До LLVM создание нового языка требовало написания компилятора с нуля: парсер, оптимизатор, кодогенератор для каждой платформы. GCC (GNU Compiler Collection) решал часть проблем, но был монолитным — использовать только оптимизатор отдельно было невозможно.
-
-### 2000: Chris Lattner и рождение LLVM
-
-Chris Lattner, аспирант University of Illinois, задался вопросом: какой должна быть инфраструктура компиляторов, чтобы поддерживать языки, которых ещё не существует?
-
-На рождественских каникулах 2000 года он начал LLVM. Ключевая идея: модульная архитектура с чётким разделением на frontend, optimizer и backend.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    LLVM: МОДУЛЬНАЯ АРХИТЕКТУРА                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ДО LLVM (монолит):                                            │
-│   ┌─────────────────────────────────────────────┐               │
-│   │  Parser + Optimizer + CodeGen for x86       │               │
-│   │  Parser + Optimizer + CodeGen for ARM       │               │
-│   │  ...каждая комбинация отдельно              │               │
-│   └─────────────────────────────────────────────┘               │
-│                                                                 │
-│   LLVM (модули):                                                │
-│   ┌─────────┐   ┌─────────┐   ┌─────────┐                       │
-│   │ Clang   │──▶│  LLVM   │──▶│ x86     │                       │
-│   │ (C/C++) │   │   IR    │   │ Backend │                       │
-│   └─────────┘   │         │   └─────────┘                       │
-│   ┌─────────┐   │         │   ┌─────────┐                       │
-│   │ Konan   │──▶│Optimizer│──▶│ ARM     │                       │
-│   │(Kotlin) │   │         │   │ Backend │                       │
-│   └─────────┘   └─────────┘   └─────────┘                       │
-│                                                                 │
-│   M языков + N платформ = M+N компонентов (не M×N)              │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A[Build instrumented native executable] --> B[Run owned workload]
+    B --> C[Write scoped profile file]
+    C --> D[Merge profile with llvm-profdata]
+    D --> E[Compile another native executable using profile]
+    E --> F[Execute and verify bounded results]
 ```
 
-### Apple и расцвет LLVM
+The final executable runs with native code generated before that run. Therefore “AOT cannot use runtime profiles” is false. The experiment proves that the installed compiler accepts and uses this profile workflow; it does not make its tiny training workload representative of a production service or demonstrate a performance improvement.
 
-В 2005 году Apple наняла Lattner. GCC не давал им достаточного контроля над Objective-C. LLVM стал основой инструментов разработчика Apple.
+AOT can avoid the need to compile that code during startup, but loading, relocations, initialization, data access and application work still cost time. It does not guarantee instantaneous startup, the lowest memory use or the smallest distribution. JIT can adapt to observations within an execution and may speculate under runtime guards, while AOT can use offline profiles and other specialization. Real products can combine these strategies, as ART does; continue with [[interpretation-jit]] for that layer.
 
-В 2010 Lattner начал работу над Swift — тайно, по вечерам и выходным. Год спустя показал прототип руководству Apple. Первая реакция была скептической: "зачем новый язык, если Objective-C сделал iPhone успешным?" Но Swift всё равно случился — во многом благодаря LLVM.
+## The target is more than the processor family
 
----
+A target description includes architecture and platform conventions. Two ARM64 platforms can differ in ABI, object format, SDKs, supported APIs, deployment versions and packaging. The [Clang cross-compilation guide](https://clang.llvm.org/docs/CrossCompilation.html) explains why selecting a target is only part of the work: headers, libraries, a suitable sysroot and link tools must also be available.
 
-## ЧТО такое LLVM
+The local fixture compiles a tiny header-free C function into ARM64 and x86-64 Mach-O objects and inspects their reported architectures. It executes only the host-native builds. Producing an x86-64 object on an ARM64 machine is evidence of that backend's object generation, not proof of an independently deployable x86-64 application or of execution on an Intel host.
 
-### Не виртуальная машина
+The same distinction prevents an LLVM-supported architecture from becoming an automatic Kotlin/Native product target. A usable language target also needs runtime support, platform integration, testing and maintained compatibility. Embedded systems can impose constraints that a general-purpose managed runtime does not satisfy merely because its backend can emit a relevant instruction set.
 
-Изначально LLVM расшифровывалось как "Low Level Virtual Machine". С 2011 года это просто название — LLVM давно не является виртуальной машиной в традиционном смысле.
+## Current Kotlin/Native support is a maintained platform contract
 
-LLVM — это:
-- **Компиляторная инфраструктура** — набор библиотек
-- **Промежуточное представление** (LLVM IR)
-- **Оптимизаторы** — modular optimization passes
-- **Backend'ы** — генераторы кода для разных платформ
+The [Kotlin/Native overview](https://kotlinlang.org/docs/native-overview.html) describes native binaries and LLVM-based compilation. The current [target-support guide](https://kotlinlang.org/docs/native-target-support.html) organizes support into tiers with different testing and compatibility guarantees. It also distinguishes supported build hosts, final binaries and `.klib` production. Consult those tables for the actual compiler version and artifact you need.
 
-### Три фазы компиляции
+The retrieved guide, dated August 19, 2026, lists `macosArm64`, `iosSimulatorArm64` and `iosArm64` in tier 1. It marks `macosX64` and `watchosX64` deprecated from Kotlin 2.3.20, and `watchosArm32` from 2.4.20. This is more useful than an old fixed claim of “27+ targets” or treating device ARM64, simulator ARM64 and simulator x86-64 as interchangeable products.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    LLVM: ТРИ ФАЗЫ                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   1. FRONTEND (Clang, Konan, rustc, swiftc)                     │
-│      ┌──────────────────────────────────────────┐               │
-│      │ Исходный код → Парсинг → AST → LLVM IR   │               │
-│      └──────────────────────────────────────────┘               │
-│                          ↓                                      │
-│   2. OPTIMIZER (Middle-end)                                     │
-│      ┌──────────────────────────────────────────┐               │
-│      │ LLVM IR → Optimization Passes → LLVM IR  │               │
-│      │ (constant folding, DCE, inlining, ...)   │               │
-│      └──────────────────────────────────────────┘               │
-│                          ↓                                      │
-│   3. BACKEND (x86, ARM, RISC-V, ...)                            │
-│      ┌──────────────────────────────────────────┐               │
-│      │ LLVM IR → Machine Code для целевой CPU   │               │
-│      └──────────────────────────────────────────┘               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+Apple final binaries require a supported macOS build host under that guide; producing some `.klib` artifacts on other hosts has different restrictions, particularly for cinterop dependencies. Selecting an iOS triple in a generic compiler command does not supply Xcode integration, SDK availability, signing, entitlements or device validation.
+
+The [LLVM-pass tuning guide](https://kotlinlang.org/docs/native-llvm-passes.html) describes the module and link-time optimization sequences and their phase logs. Those logged phase names are useful for diagnosing build cost, but their example milliseconds are not universal budgets. Internal flags and pass pipelines are version-sensitive; begin with the documented workflow and exact failing build rather than pasting a historical IR-dump command into every project.
+
+The [binary-options reference](https://kotlinlang.org/docs/native-binary-options.html) documents options and version availability. Experimental size, inlining or GC settings should be evaluated against the relevant application and toolchain. A configuration name is not evidence that the setting always improves the corresponding metric.
+
+## Native execution still includes memory management
+
+Current [Kotlin/Native memory documentation](https://kotlinlang.org/docs/native-memory-manager.html) describes a shared heap and a concurrent mark-and-sweep collector without generations. The binary-options page identifies CMS as the default from Kotlin 2.4.0. This is distinct from the removed HotSpot collector with the same abbreviation.
+
+Native machine code can allocate managed objects, reach safepoints, interact with GC and bridge into ARC-managed foreign objects. Removing a JVM does not remove all runtime state, pauses or ownership obligations. [[garbage-collection-explained]] and [[reference-counting-arc]] develop those boundaries, including cross-runtime retention and explicit resource cleanup.
+
+Likewise, shared access does not imply synchronized mutation. Allocator choice, collector configuration and thread safety concern different properties. A server, mobile framework or command-line tool needs workload-specific measurements of latency, throughput, memory, build cost and operational behavior before choosing a runtime strategy.
+
+## An ABI connects independently compiled components
+
+An application binary interface covers details such as calling conventions, symbol names and data representation. A C header expresses declarations, but both sides must agree on the platform ABI and on the ownership and lifetime contract. The compiler cannot infer a foreign library's asynchronous retention behavior simply from a pointer type.
+
+The retained [C interface](examples/abi_record.h) declares this structure and a borrowing transformation:
+
+```c
+typedef struct { uint32_t kind; double value; size_t count; } TechRecord;
+int tech_transform(const TechRecord *input, TechRecord *output);
 ```
 
-### LLVM IR: универсальный язык
+The function reads the input and writes caller-supplied output during the call; it retains neither pointer. Its actual [implementation](examples/abi_record.c) refuses null arguments, copies the record, doubles the numeric value and increments the count. The foreign caller keeps both records alive until the synchronous call returns.
 
-LLVM IR — типизированный, низкоуровневый язык в SSA-форме. Три формата:
-- **.ll** — текстовый, человекочитаемый
-- **in-memory** — для работы компилятора
-- **.bc** — битовый, компактный
+The [ctypes documentation](https://docs.python.org/3/library/ctypes.html) explains declaring argument/result types and native structures. The runner checks the Python representation's size, alignment and two field offsets against values returned by compiled C functions, then verifies the pointer call, output values, unchanged input and null refusal. On the tested ABI the structure occupies 24 bytes with alignment 8; those are observations of this interface and host, not portable constants to hard-code for every target.
 
-Пример IR:
-```llvm
-define i32 @add(i32 %a, i32 %b) {
-entry:
-    %result = add i32 %a, %b
-    ret i32 %result
-}
-```
+A matching record layout does not validate arbitrary foreign pointers, callbacks or ownership. Giving ctypes an incorrect signature can be dangerous rather than a useful executable counterexample. The lab uses explicit signatures and valid caller-owned records; escaping pointers and callback lifetimes require separate protocols and tests.
 
-Что здесь:
-- `define i32 @add` — определение функции, возвращающей i32
-- `%a`, `%b` — параметры (локальные значения)
-- `add i32 %a, %b` — сложение двух i32
-- `%result` — результат (каждое значение присваивается один раз — SSA)
+## C, Objective-C and Swift exports have different contracts
 
-### SSA и Phi-ноды
+Kotlin's [C interop guide](https://kotlinlang.org/docs/native-c-interop.html) explains generating bindings from headers with `cinterop`, foreign API opt-ins and native memory handling. A temporary `memScoped` allocation is released when its scope ends, so a foreign function that retains its address cannot safely use it later. `nativeHeap` allocation instead requires explicit release. Neither mechanism makes managed object layout a stable C struct ABI.
 
-SSA (Static Single Assignment) означает: каждая переменная присваивается ровно один раз. Это упрощает анализ данных.
+The [Objective-C interop guide](https://kotlinlang.org/docs/native-objc-interop.html) documents another boundary, including how Swift interacts through Objective-C-compatible exports. Read generated declarations and conversion rules rather than assuming every Kotlin generic, exception or suspend function appears unchanged in Swift.
 
-Но что если переменная может получить разные значения в зависимости от условия? Используются phi-ноды:
+The separate [Swift export documentation](https://kotlinlang.org/docs/native-swift-export.html) currently labels direct Swift export Alpha and describes integration and feature restrictions. It is a developing export path, not a blanket declaration that Objective-C headers and existing interop contracts have vanished from all projects. Test the actual generated API and Xcode integration used by the application.
 
-```llvm
-; Функция max(a, b)
-define i32 @max(i32 %a, i32 %b) {
-entry:
-    %cmp = icmp sgt i32 %a, %b    ; сравнить a > b
-    br i1 %cmp, label %then, label %else
+Debugging also has an artifact contract. The [Native debugging guide](https://kotlinlang.org/docs/native-debugging.html) explains debug information and LLDB/GDB use. Symbols, optimization and source mappings affect what a debugger can show; “native stack traces are always worse” is not a diagnosis. Keep the binary, symbols, compiler settings and crash evidence aligned.
 
-then:
-    br label %merge
+## Run the experiment and evaluate the actual result
 
-else:
-    br label %merge
+From this chapter's directory, run the following on the tested macOS/Xcode command-line environment with Python 3:
 
-merge:
-    ; phi выбирает значение в зависимости от того, откуда пришли
-    %result = phi i32 [%a, %then], [%b, %else]
-    ret i32 %result
-}
-```
-
-Phi-нода говорит: "если пришли из `%then`, результат = `%a`; если из `%else`, результат = `%b`".
-
----
-
-## AOT vs JIT
-
-### Ahead-Of-Time (AOT)
-
-AOT компилирует код до запуска программы — на этапе сборки:
-
-```
-Source → Compiler → Native Binary → Execute
-         (build time)              (runtime)
-```
-
-**Преимущества AOT:**
-- Мгновенный старт — код уже скомпилирован
-- Меньше памяти — не нужен компилятор в runtime
-- Предсказуемое поведение — нет "прогрева"
-
-**Недостатки AOT:**
-- Нет runtime-оптимизаций
-- Больший размер бинарника (все пути кода)
-- Нельзя оптимизировать под реальные данные
-
-### Just-In-Time (JIT)
-
-JIT компилирует код во время исполнения:
-
-```
-Source → Bytecode → Interpret → Profile → JIT Compile → Execute
-                                (warmup)
-```
-
-**Преимущества JIT:**
-- Profile-guided optimization — оптимизирует горячие пути
-- Адаптация к реальным данным
-- Спекулятивные оптимизации
-
-**Недостатки JIT:**
-- Медленный старт (warmup period)
-- Больше памяти (компилятор в runtime)
-- Непредсказуемые паузы (компиляция во время работы)
-
-### Когда что использовать
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    AOT vs JIT: ВЫБОР                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   AOT (Kotlin/Native, Swift):                                   │
-│   ✓ CLI tools                                                   │
-│   ✓ Serverless functions (cold start критичен)                  │
-│   ✓ iOS приложения                                              │
-│   ✓ Embedded systems                                            │
-│                                                                 │
-│   JIT (JVM, V8):                                                │
-│   ✓ Long-running servers                                        │
-│   ✓ Приложения с warmup-временем                                │
-│   ✓ Динамичный код (reflection, eval)                           │
-│   ✓ Android (ART = AOT + JIT гибрид)                            │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## КАК работает Kotlin/Native
-
-### Архитектура компилятора Konan
-
-Kotlin/Native использует компилятор Konan:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    KOTLIN/NATIVE PIPELINE                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   .kt файлы                                                     │
-│       │                                                         │
-│       ▼                                                         │
-│   ┌─────────────────┐                                           │
-│   │ Kotlin Frontend │  K2 (FIR)                                 │
-│   │   (shared)      │  Parsing, type checking                   │
-│   └────────┬────────┘                                           │
-│            ▼                                                    │
-│   ┌─────────────────┐                                           │
-│   │   Kotlin IR     │  Высокоуровневый IR                       │
-│   └────────┬────────┘                                           │
-│            ▼                                                    │
-│   ┌─────────────────┐                                           │
-│   │     Konan       │  Kotlin/Native специфичный код            │
-│   │   (lowering)    │  Memory management, interop               │
-│   └────────┬────────┘                                           │
-│            ▼                                                    │
-│   ┌─────────────────┐                                           │
-│   │    LLVM IR      │  Низкоуровневый IR                        │
-│   └────────┬────────┘                                           │
-│            ▼                                                    │
-│   ┌─────────────────┐                                           │
-│   │  LLVM Backend   │  Optimization + Code Generation           │
-│   └────────┬────────┘                                           │
-│            ▼                                                    │
-│   Native Binary (iOS, macOS, Linux, ...)                        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### LLVM Optimization Passes
-
-Kotlin/Native запускает две последовательности оптимизаций:
-
-1. **ModuleBitcodeOptimization** — на уровне модуля
-2. **LTOBitcodeOptimization** — Link-Time Optimization
-
-Основные passes:
-- **Constant Folding:** `2 + 3` → `5`
-- **Dead Code Elimination:** удаление недостижимого кода
-- **Inlining:** подстановка тела функции
-- **LICM:** вынос инвариантов из циклов
-- **GVN:** Global Value Numbering
-
-### Поддерживаемые платформы
-
-Kotlin/Native поддерживает 27+ таргетов:
-
-| Платформа | Таргеты |
-|-----------|---------|
-| **iOS** | arm64, x86_64 (simulator) |
-| **macOS** | arm64, x86_64 |
-| **Linux** | x64, arm64, arm32 |
-| **Windows** | x64 (mingw) |
-| **watchOS** | arm64, arm32, x86_64 (simulator) |
-| **tvOS** | arm64, x86_64 (simulator) |
-
-### Interop с платформой
-
-Kotlin/Native предоставляет interop с C и Objective-C/Swift:
-
-```kotlin
-// cinterop — вызов C функций
-import platform.posix.printf
-fun main() {
-    printf("Hello from Kotlin/Native\n")
-}
-
-// Objective-C interop (iOS)
-import platform.UIKit.UIViewController
-class MyController : UIViewController() {
-    override fun viewDidLoad() {
-        super.viewDidLoad()
-    }
-}
-```
-
----
-
-## LLVM Optimizations в деталях
-
-### Constant Folding
-
-Вычисление константных выражений compile-time:
-
-```kotlin
-// Kotlin код
-val x = 2 + 3 * 4
-
-// После constant folding
-val x = 14
-```
-
-### Dead Code Elimination
-
-Удаление кода, который никогда не выполнится:
-
-```kotlin
-fun example() {
-    return 42
-    println("never reached")  // DCE удалит
-}
-```
-
-### Function Inlining
-
-Подстановка тела функции вместо вызова:
-
-```kotlin
-inline fun square(x: Int) = x * x
-
-fun main() {
-    val result = square(5)  // → val result = 5 * 5 → val result = 25
-}
-```
-
-Inlining позволяет другим оптимизациям работать лучше — компилятор видит конкретные значения.
-
-### SROA (Scalar Replacement of Aggregates)
-
-Замена структур на скалярные значения:
-
-```kotlin
-data class Point(val x: Int, val y: Int)
-
-fun distance(p: Point): Int {
-    return p.x * p.x + p.y * p.y  // Point может быть "разобран" на два Int
-}
-```
-
----
-
-## Подводные камни
-
-### Типичные заблуждения
-
-| Миф | Реальность |
-|-----|------------|
-| LLVM = виртуальная машина | Это инфраструктура компиляторов, не VM |
-| Native всегда быстрее JVM | JIT с profiling может обогнать AOT |
-| AOT даёт лучший peak performance | JIT знает runtime patterns |
-| Kotlin/Native = просто Kotlin | Memory management и interop отличаются |
-
-### Когда Native оправдан
-
-**Хороший выбор:**
-- iOS/macOS приложения (нет выбора)
-- CLI инструменты (быстрый старт)
-- Embedded/IoT (ограниченные ресурсы)
-
-**Стоит подумать:**
-- Server-side (JVM обычно лучше)
-- Android (ART оптимизирован для Dalvik/DEX)
-
-### Debugging Native
-
-Отладка native кода сложнее чем JVM:
-- LLDB вместо Java debugger
-- Меньше runtime информации
-- Stack traces менее информативны
-
----
-
-## Куда дальше
-
-**Для понимания JIT:**
-→ [[interpretation-jit]] — как работает JIT компиляция
-
-**Для iOS разработки:**
-→ [[kmp-ios-deep-dive]] — практическое применение Kotlin/Native
-
-**Эксперименты:**
 ```bash
-# Посмотреть LLVM IR из Kotlin
-kotlinc-native -Xtemporary-files-dir=./temp -produce library main.kt
-# IR будет в temp директории
+python3 examples/check_native_contracts.py
 ```
 
----
+The runner records Apple Clang 21 and ARM64 macOS 26.6.2. It explicitly obtains a macOS SDK path for its own invocations, keeps profiles in its temporary directory and runs the dynamic-library ABI checks in an owned child so the mapping disappears when that child exits. Cross-target objects are inspected without executing foreign code; ordinary, bitcode, LTO and profile-guided host binaries produce the expected bounded output. No package installation or shared build configuration is required.
 
-## Связь с другими темами
-
-### [[compilation-pipeline]]
-Native compilation через LLVM — это финальная стадия compilation pipeline, где промежуточное представление превращается в машинный код. Понимание полного pipeline (lexing, parsing, semantic analysis, IR generation) необходимо, чтобы осознать, на каком этапе подключается LLVM и почему IR является ключевым звеном. Без знания предыдущих фаз сложно понять, какая информация доступна LLVM optimizer и почему некоторые оптимизации возможны только на уровне frontend.
-
-### [[bytecode-virtual-machines]]
-Bytecode и VM — это альтернативный путь исполнения кода, контрастирующий с native compilation. JVM исполняет bytecode через интерпретацию и JIT, тогда как LLVM генерирует native binary через AOT. Сравнение этих подходов позволяет понять trade-offs между мгновенным стартом (AOT) и runtime-оптимизациями (JIT), что критично для выбора между Kotlin/JVM и Kotlin/Native в KMP-проектах.
-
-### [[interpretation-jit]]
-JIT-компиляция является прямой альтернативой AOT-подходу LLVM. Понимание того, как JIT использует профилирование горячих путей для спекулятивных оптимизаций, объясняет, почему JVM-приложения после warmup могут обгонять native binary по peak performance. Знание обоих подходов необходимо для обоснованного выбора таргета в Kotlin Multiplatform.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Cytron, R. et al. (1991). "Efficiently Computing Static Single Assignment Form and the Control Dependence Graph" — TOPLAS; SSA form
-- Lattner, C. & Adve, V. (2004). "LLVM: A Compilation Framework for Lifelong Program Analysis & Transformation" — CGO; LLVM architecture
-- Aho, A. et al. (2006). *Compilers: Principles, Techniques, and Tools* (Dragon Book) — фундамент компиляторов
-- Appel, A. (1998). *Modern Compiler Implementation* — SSA и промежуточные представления
-
-### Практические руководства
-- [LLVM Official](https://llvm.org/) — официальный сайт
-- [AOSA Book: LLVM](https://aosabook.org/en/v1/llvm.html) — архитектура от создателей
-- [Kotlin/Native Documentation](https://kotlinlang.org/docs/native-overview.html) — официальная документация
-
----
-
-## Проверь себя
-
-> [!question]- Почему LLVM сократила количество необходимых компиляторных компонентов с M*N до M+N и как это применимо к KMP?
-> LLVM ввела общий промежуточный формат (LLVM IR). Вместо написания отдельного компилятора для каждой пары "язык + платформа" (M*N), каждый язык генерирует LLVM IR (M frontend'ов) и каждая платформа потребляет его (N backend'ов). Для KMP: Kotlin K2 frontend генерирует Kotlin IR, Konan транслирует его в LLVM IR, а LLVM backend'ы генерируют код для arm64 (iOS), x86_64 (simulator), arm64 (macOS) — без написания отдельного кодогенератора для каждой цели.
-
-> [!question]- Ты профилируешь KMP-приложение и видишь, что один и тот же алгоритм работает быстрее на JVM после прогрева, чем на Kotlin/Native. Почему AOT может проиграть JIT по пиковой производительности?
-> JIT-компилятор (C2 в HotSpot) использует runtime-профилирование: знает реальные типы аргументов, частоту веток if/else, конкретные реализации на call site. Это позволяет спекулятивные оптимизации: monomorphic inlining, branch prediction, специализацию под конкретные типы. AOT (LLVM) компилирует "вслепую" — генерирует код для всех возможных путей, не зная реальных данных. Однако AOT выигрывает мгновенным стартом и предсказуемой производительностью.
-
-> [!question]- Что такое phi-нода в LLVM IR и почему она необходима для SSA-формы?
-> В SSA каждая переменная присваивается ровно один раз. Но в условных конструкциях (if/else) одна переменная может получить разные значения в зависимости от пути. Phi-нода решает это: в точке слияния путей она "выбирает" значение в зависимости от того, откуда пришёл поток управления. Например, `%result = phi i32 [%a, %then], [%b, %else]` — если пришли из then-ветки, результат = %a, из else — %b.
-
----
-
-## Ключевые карточки
-
-Что такое LLVM и чем оно не является?
-?
-LLVM — модульная инфраструктура компиляторов (набор библиотек: IR, оптимизатор, backend'ы). Изначально расшифровывалось как "Low Level Virtual Machine", но с 2011 это просто название. LLVM не является виртуальной машиной — он генерирует native binary, а не исполняет bytecode.
-
----
-
-Какие три фазы компиляции проходит код через LLVM?
-?
-1) Frontend (Clang, Konan, rustc, swiftc) — исходный код -> парсинг -> AST -> LLVM IR. 2) Optimizer (Middle-end) — LLVM IR -> optimization passes -> улучшенный LLVM IR. 3) Backend (x86, ARM, RISC-V) — LLVM IR -> машинный код для целевого CPU.
-
----
-
-Как устроен pipeline Kotlin/Native (Konan)?
-?
-.kt файлы -> K2 Frontend (shared) -> Kotlin IR -> Konan lowering (memory management, interop) -> LLVM IR -> LLVM Backend (optimization + code generation) -> Native Binary. Frontend общий для JVM/JS/Native, специфика начинается на этапе Konan lowering.
-
----
-
-Три формата LLVM IR и их назначение?
-?
-.ll — текстовый, человекочитаемый (для отладки и изучения). In-memory — для работы компилятора в процессе компиляции. .bc (bitcode) — бинарный, компактный (для хранения и передачи между этапами).
-
----
-
-Когда AOT (Native) оправдан, а когда лучше JIT (JVM)?
-?
-AOT: iOS/macOS приложения (нет выбора), CLI инструменты (быстрый старт), serverless (cold start критичен), embedded/IoT (ограниченные ресурсы). JIT: long-running серверы (warmup окупается), Android (ART гибрид), приложения с reflection и динамичным кодом.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[interpretation-jit]] | Понять альтернативу AOT — как JIT оптимизирует код в runtime |
-| Углубиться | [[kmp-ios-deep-dive]] | Практическое применение Kotlin/Native для iOS-разработки |
-| Смежная тема | [[bytecode-virtual-machines]] | Сравнить VM-подход (JVM, WASM) с native compilation |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Before choosing a native stack, identify which claim needs evidence: target object generation, successful final linking, ABI compatibility, correct ownership across FFI, deployment support, startup, steady-state speed or memory use. The [chapter record](../../../900-system/_audits/native-llvm-checks-2026-10-30.json) keeps these evidence classes separate. Continue with [[interpretation-jit]] to understand the runtime compilation tradeoffs, or return to [[cs-foundations-overview]] for the learning sequence.

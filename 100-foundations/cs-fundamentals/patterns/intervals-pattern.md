@@ -1,7 +1,7 @@
 ---
-title: "Паттерн интервалов (Intervals)"
+title: "Intervals: Endpoint Contracts, Union and Resource Scheduling"
 created: 2025-12-29
-modified: 2026-02-13
+modified: 2026-11-01
 type: deep-dive
 status: published
 difficulty: intermediate
@@ -25,1232 +25,353 @@ tags:
 related:
   - "[[greedy-algorithms]]"
 reading_time: 46
-difficulty: 5
 ---
 
 # Intervals Pattern
 
-## Теоретические основы
+An interval is more than two numbers. Its endpoints, the meaning of inclusion and the query determine what an algorithm may merge, discard or count. Combining covered regions, finding common regions, assigning rooms and selecting activities use related order structure, but they preserve different information. Union erases duplicate coverage. A booking counter must retain every observation.
 
-> **Задача планирования интервалов (Interval Scheduling)** — класс задач комбинаторной оптимизации, где необходимо выбрать максимальное число непересекающихся интервалов или минимизировать ресурсы для обслуживания всех интервалов.
+Start with [[sorting-algorithms]], [[heaps-priority-queues]] and [[two-pointers-pattern]]. The rank-boundary and ownership lessons in [[two-heaps-pattern]] also apply: define the state before relying on a queue length. This chapter keeps closed real-line intervals for set operations and half-open bookings for resource examples, so equality at a boundary has an explicit interpretation.
 
-### Ключевые теоремы
+## Choose endpoint semantics before an overlap test
 
-- **Activity Selection (жадный алгоритм):** сортировка по правому концу и жадный выбор интервала с наименьшим `end` даёт максимальное число непересекающихся интервалов. Доказательство: exchange argument (замена любого оптимального интервала на «ранний» не ухудшает решение).
-- **Теорема Дилворта:** минимальное число ресурсов (переговорных, процессоров) = максимальное число одновременно активных интервалов.
+For valid closed intervals `[a,b]` and `[c,d]`, overlap means `max(a,c) <= min(b,d)`. The shared endpoint in `[1,2]` and `[2,3]` is a real intersection, and `[2,2]` is a singleton rather than an empty set. For half-open intervals `[a,b)` and `[c,d)`, the corresponding test is strict: `max(a,c) < min(b,d)`. A half-open `[t,t)` contains no points and consumes no room in the booking model here.
 
-### Техника Sweep Line
-
-Sweep Line (метод заметающей прямой) преобразует интервалы в **события**: `(time, +1)` для начала и `(time, -1)` для конца. Сортировка событий по времени и проход со счётчиком определяют максимальное перекрытие за `O(n log n)`.
-
-### Типы задач на интервалы
-
-| Тип | Подход | Сортировка |
-|-----|--------|-----------|
-| Merge Intervals | Слияние пересекающихся | По началу (`start`) |
-| Activity Selection | Максимум непересекающихся | По концу (`end`) |
-| Meeting Rooms | Минимум ресурсов | Sweep Line / Min-Heap |
-| Intersection | Общая часть двух списков | Two Pointers |
-
-См. также: [[greedy-algorithms]], [[sorting-algorithms]], [[two-pointers-pattern]].
-
----
-
-## TL;DR
-
-Интервальные задачи решают проблемы с перекрывающимися диапазонами. **Ключевой подход: сортировка по началу + слияние**. Появляется в 15-20% интервью FAANG. Три типа: **merge** (объединение), **insert** (вставка), **scheduling** (расписание). Оптимально для: календарей, бронирований, планировщиков.
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: Бронирование отеля
-
-Представь, что ты управляешь маленьким отелем с **одним номером**. Гости присылают заявки:
-
-```
-Гость А: с 1 по 5 января
-Гость Б: с 3 по 8 января
-Гость В: с 10 по 15 января
-```
-
-**Проблема:** Гости А и Б хотят жить в одни дни (3, 4, 5 января). Как понять, сколько номеров нужно?
-
-**Интуитивное решение:**
-1. Выписываем все "события" на timeline
-2. "Заезд" = +1 гость, "Выезд" = -1 гость
-3. Находим момент с максимумом гостей
-
-```
-Январь:  1    3    5    8   10   15
-         │    │    │    │    │    │
-Гость А: ████████████▓▓▓▓
-              │         │
-Гость Б:     ████████████████████
-                             │    │
-Гость В:                    ████████████
-
-День 3-5: живут ОБА гостя → нужно 2 номера
-```
-
-Это и есть **Meeting Rooms II** — считаем максимум одновременных "гостей".
-
----
-
-### Аналогия 2: Раскраска временной шкалы
-
-Представь, что у тебя лента бумаги, и ты красишь её маркерами:
-
-```
-Маркер 1: закрашиваем от 1 до 4
-Маркер 2: закрашиваем от 2 до 6
-Маркер 3: закрашиваем от 8 до 10
-
-        1   2   3   4   5   6   7   8   9  10
-        ████████████
-            ████████████████
-                                ██████████
-
-После слияния:
-        ████████████████████     ██████████
-              [1, 6]                [8, 10]
-```
-
-**Merge Intervals** — это "склеивание" закрашенных участков в один непрерывный.
-
-**Правило слияния:** Если конец одного интервала >= начала следующего — они склеиваются.
-
----
-
-### Аналогия 3: Расписание уроков
-
-```
-Понедельник:
-  09:00-10:30  Математика
-  10:00-11:30  Физика
-  12:00-13:30  История
-  14:00-15:30  Литература
-
-Вопрос: Можно ли всё успеть в одном классе?
-```
-
-**Визуальная проверка:**
-
-```
-09:00   10:00   11:00   12:00   13:00   14:00   15:00
-  │       │       │       │       │       │       │
-  ██████████████████  Математика
-            ████████████████████  Физика
-                          ██████████████████  История
-                                      ████████████████  Литература
-                    ↑
-           КОНФЛИКТ!
-```
-
-Математика и Физика пересекаются (10:00-10:30). Нужно **2 кабинета**.
-
----
-
-### Числовой пример без кода: Подсчёт комнат
-
-**Входные данные:** встречи `[[0,30], [5,10], [15,20]]`
-
-**Шаг 1: Преобразуем в события**
-
-```
-Встреча [0,30]:   событие (0, НАЧАЛО), событие (30, КОНЕЦ)
-Встреча [5,10]:   событие (5, НАЧАЛО), событие (10, КОНЕЦ)
-Встреча [15,20]:  событие (15, НАЧАЛО), событие (20, КОНЕЦ)
-```
-
-**Шаг 2: Сортируем события по времени**
-
-```
-t=0:   НАЧАЛО → комнат: 1
-t=5:   НАЧАЛО → комнат: 2  ← МАКСИМУМ!
-t=10:  КОНЕЦ  → комнат: 1
-t=15:  НАЧАЛО → комнат: 2
-t=20:  КОНЕЦ  → комнат: 1
-t=30:  КОНЕЦ  → комнат: 0
-```
-
-**Ответ:** 2 комнаты (максимум одновременных встреч).
-
----
-
-### Визуализация: Сортировка — ключ к решению
-
-```
-ДО СОРТИРОВКИ:
-  [8,10]  [1,3]  [2,6]  [15,18]
-
-     [8---10]
-  [1--3]
-     [2------6]
-                    [15----18]
-
-Перекрытия НЕ ОЧЕВИДНЫ — интервалы разбросаны
-
-ПОСЛЕ СОРТИРОВКИ по началу:
-  [1,3]  [2,6]  [8,10]  [15,18]
-
-  [1--3]
-     [2------6]
-            [8---10]
-                       [15----18]
-
-Теперь ВИДНО: [1,3] и [2,6] пересекаются!
-Можно идти СЛЕВА НАПРАВО и сливать соседей.
-```
-
-**Инсайт:** Сортировка превращает хаотичный набор в **упорядоченную последовательность**, где достаточно сравнивать только соседние элементы.
-
----
-
-## Часть 2: Почему интервалы сложные
-
-### Типичные ошибки студентов
-
-#### Ошибка 1: Забыть отсортировать
-
-**Симптом:** "Алгоритм работает на примерах, но WA на тестах"
-
-```
-Вход: `[[1,4], [0,2], [3,5]]`
-
-БЕЗ сортировки:
-  current = [1,4]
-  [0,2]: 0 <= 4? ДА → merge → [0,4]
-  [3,5]: 3 <= 4? ДА → merge → [0,5]
-  Результат: `[[0,5]]`  ← НЕПРАВИЛЬНО!
-
-С сортировкой: `[[0,2], [1,4], [3,5]]`
-  current = [0,2]
-  [1,4]: 1 <= 2? ДА → merge → [0,4]
-  [3,5]: 3 <= 4? ДА → merge → [0,5]
-  Результат: `[[0,5]]`  ← ПРАВИЛЬНО (но совпало случайно)
-```
-
-**Контрпример:**
-```
-Вход: `[[3,5], [1,2], [6,8]]`
-
-БЕЗ сортировки:
-  current = [3,5]
-  [1,2]: 1 <= 5? ДА → merge → [1,5]  ← ОШИБКА! [1,2] и [3,5] НЕ пересекаются!
-```
-
-**Правило:** ВСЕГДА сортируй по началу интервала перед обработкой.
-
----
-
-#### Ошибка 2: Неправильное условие перекрытия
-
-**Вопрос:** Интервалы [1,5] и [5,10] — пересекаются или нет?
-
-**Зависит от семантики задачи:**
-- **Закрытые интервалы [1,5]:** 5 принадлежит обоим → пересекаются
-- **Полуоткрытые [1,5):** 5 не входит в первый → НЕ пересекаются
-
-**В большинстве задач LeetCode:** `<=` (закрытые интервалы, точка касания = перекрытие).
-
-```
-// ❌ ОШИБКА: строгое неравенство
-if (next.start < current.end)  // пропустит [1,5] и [5,10]
-
-// ✅ ПРАВИЛЬНО: нестрогое неравенство
-if (next.start <= current.end)  // [1,5] и [5,10] сольются в [1,10]
-```
-
----
-
-#### Ошибка 3: Забыть последний интервал
-
-**Классическая ошибка в Merge Intervals:**
-
-```
-for (i in 1..n-1) {
-    if (overlap) merge()
-    else result.add(current); current = next
-}
-return result  // ← ГДЕ ПОСЛЕДНИЙ current?!
-```
-
-**Проблема:** Последний интервал никогда не добавляется в result.
-
-**Решение:**
-```
-for (...) { ... }
-result.add(current)  // ОБЯЗАТЕЛЬНО добавляем в конце!
-return result
-```
-
----
-
-#### Ошибка 4: Неправильный порядок событий в Sweep Line
-
-**Вопрос:** Если встреча заканчивается в 10:00 и другая начинается в 10:00 — это 1 комната или 2?
-
-```
-События: (10, КОНЕЦ), (10, НАЧАЛО)
-
-Порядок +1 перед -1:
-  t=10: +1 → комнат: 2
-  t=10: -1 → комнат: 1
-  Максимум: 2 комнаты ← НЕПРАВИЛЬНО!
-
-Порядок -1 перед +1:
-  t=10: -1 → комнат: 0
-  t=10: +1 → комнат: 1
-  Максимум: 1 комната ← ПРАВИЛЬНО!
-```
-
-**Правило:** При одинаковом времени: сначала КОНЕЦ (-1), потом НАЧАЛО (+1).
-
-```kotlin
-events.sortWith(compareBy({ it.time }, { it.delta }))  // -1 < +1
-```
-
----
-
-#### Ошибка 5: Путаница с сортировкой по start vs end
-
-**Разные задачи — разная сортировка:**
-
-| Задача | Сортировка | Почему |
-|--------|------------|--------|
-| Merge Intervals | По start | Гарантирует, что соседи могут пересекаться |
-| Meeting Rooms II | По start | Обрабатываем в хронологическом порядке |
-| Non-overlapping Intervals | По end | Greedy: выбираем то, что освобождается раньше |
-| Activity Selection | По end | Оставляем максимум места для следующих |
-
-**Классическая путаница:**
-```
-// Non-overlapping Intervals (удалить минимум для устранения пересечений)
-// ❌ ОШИБКА: сортировка по start
-intervals.sortBy { it[0] }
-
-// ✅ ПРАВИЛЬНО: сортировка по end (greedy)
-intervals.sortBy { it[1] }
-```
-
----
-
-#### Ошибка 6: Сравнение O(n²) вместо O(n)
-
-**Наивный подход:** Сравнить каждую пару интервалов.
-
-```
-for (i in 0..n-1) {
-    for (j in i+1..n-1) {
-        if (overlap(intervals[i], intervals[j])) ...
-    }
-}
-```
-
-**Проблема:** O(n²) — слишком медленно для n = 10⁵.
-
-**Инсайт:** После сортировки достаточно сравнивать только **соседние** интервалы!
-
-```
-intervals.sortBy { it[0] }
-for (i in 1..n-1) {
-    if (overlap(intervals[i-1], intervals[i])) ...  // O(n)
-}
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Интервалы как события на timeline
-
-**Суть:** Любой интервал [start, end] — это ДВА события:
-- Событие "НАЧАЛО" в точке start
-- Событие "КОНЕЦ" в точке end
-
-```
-Интервал [3, 7]:
-
-Timeline:  0   1   2   3   4   5   6   7   8   9
-                       ↑               ↑
-                    START            END
-                      +1              -1
-```
-
-**Применение:**
-- **Meeting Rooms II:** считаем активные интервалы в каждой точке
-- **Подсчёт перекрытий:** максимум активных = ответ
-- **Покрытие диапазона:** суммируем "активные" участки
-
-**Когда использовать:** Когда нужно знать "сколько интервалов активно в момент t".
-
----
-
-### Модель 2: Сортировка создаёт порядок
-
-**Инсайт:** Хаотичный набор интервалов → упорядоченная последовательность.
-
-```
-ДО: {[8,10], [1,3], [5,7], [2,4]}
-
-    Не знаем, кто с кем может пересекаться.
-    Наивно: проверить все пары O(n²).
-
-ПОСЛЕ сортировки по start:
-    [1,3], [2,4], [5,7], [8,10]
-
-    Теперь: если [i] не пересекается с [i+1],
-    то [i] не пересекается ни с кем после [i+1].
-
-    Достаточно проверить только соседей O(n)!
-```
-
-**Принцип:** Сортировка по start гарантирует: `start[i] <= start[i+1]`.
-
-Если `end[i] < start[i+1]` → интервалы НЕ пересекаются, и [i] можно "закрыть".
-
----
-
-### Модель 3: Greedy по концу для максимизации
-
-**Задача:** Выбрать максимум непересекающихся интервалов (Activity Selection).
-
-**Greedy-принцип:** Всегда выбирай интервал, который заканчивается **раньше всех**.
-
-```
-Интервалы: [1,4], [2,3], [3,5], [4,6]
-
-Сортировка по END:
-  [2,3], [1,4], [3,5], [4,6]
-
-Greedy выбор:
-  1. Берём [2,3] (заканчивается в 3)
-  2. [1,4] начинается в 1 < 3 — пропускаем
-  3. [3,5] начинается в 3 >= 3 — берём!
-  4. [4,6] начинается в 4 < 5 — пропускаем
-
-Результат: 2 интервала ([2,3] и [3,5])
-```
-
-**Почему это оптимально?** Чем раньше заканчивается интервал, тем больше "места" для следующих.
-
----
-
-### Модель 4: Heap как "комнаты с временем освобождения"
-
-**Для Meeting Rooms II:**
-
-```
-Min-Heap хранит: времена окончания ЗАНЯТЫХ комнат.
-
-peek() = время, когда освободится БЛИЖАЙШАЯ комната.
-
-Если новая встреча начинается ПОСЛЕ peek():
-  → Можно ПЕРЕИСПОЛЬЗОВАТЬ комнату (poll + add)
-
-Если новая встреча начинается ДО peek():
-  → Нужна НОВАЯ комната (только add)
-```
-
-**Визуализация:**
-
-```
-Встречи: [0,30], [5,10], [15,20]
-
-[0,30]:  heap пуст → add(30) → heap = [30]
-         Комнат: 1
-
-[5,10]:  peek()=30 > 5 → нужна новая комната
-         add(10) → heap = [10, 30]
-         Комнат: 2
-
-[15,20]: peek()=10 <= 15 → комната освободилась!
-         poll() → heap = [30]
-         add(20) → heap = [20, 30]
-         Комнат: 2 (максимум)
-```
-
----
-
-### Модель 5: Три фазы для Insert Interval
-
-**Структура алгоритма:**
-
-```
-Вставляем [newStart, newEnd] в отсортированный список
-
-ФАЗА 1 (BEFORE):
-  Добавляем все интервалы, которые ПОЛНОСТЬЮ ДО нового
-  Условие: interval.end < newStart
-
-ФАЗА 2 (MERGE):
-  Сливаем все пересекающиеся с новым
-  Условие: interval.start <= newEnd
-  При merge: расширяем newStart/newEnd
-
-ФАЗА 3 (AFTER):
-  Добавляем все интервалы, которые ПОЛНОСТЬЮ ПОСЛЕ
-  (просто копируем остаток)
-```
-
-**Пример:**
-
-```
-intervals = `[[1,2], [3,5], [6,7], [8,10], [12,16]]`
-newInterval = [4,8]
-
-ФАЗА 1: [1,2].end=2 < 4=newStart → добавляем [1,2]
-        [3,5].end=5 >= 4 → СТОП
-
-ФАЗА 2: [3,5].start=3 <= 8=newEnd → merge → new=[3,8]
-        [6,7].start=6 <= 8 → merge → new=[3,8]
-        [8,10].start=8 <= 8 → merge → new=[3,10]
-        [12,16].start=12 > 10 → СТОП
-        Добавляем merged [3,10]
-
-ФАЗА 3: Добавляем [12,16]
-
-Результат: `[[1,2], [3,10], [12,16]]`
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-Система бронирования переговорных комнат. 1000 встреч в день, нужно найти минимальное количество комнат. Наивный подход O(n²) — перебор пар. Intervals pattern с сортировкой и heap: O(n log n).
-
-**Где используется:**
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| Календари | Конфликты встреч | Google Calendar |
-| Базы данных | Temporal queries | SQL OVERLAPS |
-| Биоинформатика | Genome ranges | Gene overlap detection |
-| Сети | IP ranges | CIDR блоки |
-| Финансы | Trading sessions | Время торговых сессий |
-| Операционные системы | Memory allocation | Сегменты памяти |
-
-**Статистика:**
-- 15-20% задач на интервью в FAANG
-- LeetCode: 100+ задач с тегом Intervals
-- Meeting Rooms II — одна из top-10 задач на интервью
-
----
-
-## Prerequisites (Что нужно знать)
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Сортировка** | Почти все interval алгоритмы начинаются с сортировки | [[sorting-algorithms]] |
-| **Heap / Priority Queue** | Для Meeting Rooms II и scheduling задач | heaps |
-| **Two Pointers** | Для interval intersection | [[two-pointers-pattern]] |
-| **Big O нотация** | O(n log n) из-за сортировки | [[big-o-complexity]] |
-| **CS: Comparator** | Сортировка по start vs по end — разные результаты | Основы сортировки |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь, что у тебя есть расписание уроков:
-- Математика: 9:00-10:00
-- Рисование: 9:30-11:00
-- Музыка: 11:00-12:00
-
-Математика и Рисование пересекаются! Можно ли успеть на оба? Нужно минимум 2 класса.
-
-```
-Время:    9:00    10:00   11:00   12:00
-          |-------|
-Матем.    █████████
-          |---------------|
-Рисов.            █████████████████
-                          |-------|
-Музыка                    █████████
-
-Перекрытие: Математика ∩ Рисование (9:30-10:00)
-→ Нужно 2 комнаты параллельно
-```
-
-### Формальное определение
-
-**Interval** — это пара [start, end], где start ≤ end, представляющая непрерывный диапазон значений.
-
-**Два интервала перекрываются**, если:
-```
-a.start < b.end AND b.start < a.end
-```
-
-**Эквивалентно**: max(a.start, b.start) < min(a.end, b.end)
-
-**Типы задач:**
-
-```
-1. Merge Intervals
-   [1,3] [2,6] [8,10] → [1,6] [8,10]
-
-2. Insert Interval
-   [1,3] [6,9] + insert [2,5] → [1,5] [6,9]
-
-3. Meeting Rooms (count overlaps)
-   `[[0,30],[5,10],[15,20]]` → need 2 rooms
-
-4. Interval Intersection
-   [0,2][5,10] ∩ [1,5][8,12] → [1,2][5,5][8,10]
-```
-
----
-
-## Терминология
-
-| Термин | Определение | Пример |
-|--------|-------------|--------|
-| **Start** | Начало интервала | `interval[0]` |
-| **End** | Конец интервала | `interval[1]` |
-| **Overlap** | Пересечение | [1,5] ∩ [3,7] = [3,5] |
-| **Merge** | Объединение | [1,5] ∪ [3,7] = [1,7] |
-| **Gap** | Промежуток без покрытия | [1,3] и [5,7] имеют gap [3,5] |
-| **Sweep Line** | Сканирующая линия | Алгоритм для подсчёта перекрытий |
-| **Active Intervals** | Текущие активные | Интервалы в момент времени t |
-
----
-
-## Как это работает?
-
-### Паттерн 1: Merge Intervals
-
-```
-Вход: `[[1,3],[2,6],[8,10],[15,18]]`
-
-Шаг 1: Сортировка по start
-       `[[1,3],[2,6],[8,10],[15,18]]` (уже отсортировано)
-
-Шаг 2: Итерация с проверкой overlap
-
-       current = [1,3]
-
-       Проверяем [2,6]: 2 <= 3? YES → merge → [1,6]
-       Проверяем [8,10]: 8 <= 6? NO → добавляем [1,6], current = [8,10]
-       Проверяем [15,18]: 15 <= 10? NO → добавляем [8,10], current = [15,18]
-
-       Финал: добавляем [15,18]
-
-Выход: `[[1,6],[8,10],[15,18]]`
-```
-
-**Визуализация:**
-
-```
-До:
-[1----3]
-   [2--------6]
-                  [8---10]
-                              [15----18]
-
-После merge:
-[1--------6]      [8---10]    [15----18]
-```
-
-### Паттерн 2: Meeting Rooms II (Sweep Line)
-
-```
-Вход: `[[0,30],[5,10],[15,20]]`
-
-Шаг 1: Создаём события
-       (0, +1)  - встреча начинается
-       (5, +1)  - встреча начинается
-       (10, -1) - встреча заканчивается
-       (15, +1) - встреча начинается
-       (20, -1) - встреча заканчивается
-       (30, -1) - встреча заканчивается
-
-Шаг 2: Сортируем по времени (при равенстве: -1 перед +1)
-       (0,+1), (5,+1), (10,-1), (15,+1), (20,-1), (30,-1)
-
-Шаг 3: Сканируем и считаем
-       rooms=0 → (0,+1) → rooms=1
-               → (5,+1) → rooms=2  ← максимум!
-               → (10,-1) → rooms=1
-               → (15,+1) → rooms=2
-               → (20,-1) → rooms=1
-               → (30,-1) → rooms=0
-
-Выход: 2 комнаты
-```
-
-**Визуализация Sweep Line:**
-
-```
-Time:  0    5    10   15   20   30
-       |    |    |    |    |    |
-Room1: ████████████████████████████████  [0,30]
-Room2:      █████      █████            [5,10], [15,20]
-
-Active: 1    2    1    2    1    0
-Max: 2
-```
-
----
-
-## Сложность операций
-
-| Операция | Time | Space | Примечание |
-|----------|------|-------|------------|
-| Merge Intervals | O(n log n) | O(n) | Сортировка доминирует |
-| Insert Interval | O(n) | O(n) | Один проход (если отсортировано) |
-| Meeting Rooms II | O(n log n) | O(n) | Heap или sweep line |
-| Interval Intersection | O(n + m) | O(min(n,m)) | Two pointers |
-| Remove Covered | O(n log n) | O(n) | Сортировка + проход |
-
----
-
-## Реализация
-
-### Merge Intervals (Kotlin)
-
-```kotlin
-/**
- * MERGE INTERVALS — объединение перекрывающихся интервалов
- *
- * Алгоритм:
- * 1. Сортируем по началу (start) — тогда перекрытия будут "соседями"
- * 2. Проходим слева направо, сливая перекрывающиеся интервалы
- *
- * ПОШАГОВЫЙ ПРИМЕР: `[[1,3], [2,6], [8,10], [15,18]]`
- * После сортировки: `[[1,3], [2,6], [8,10], [15,18]]`
- *
- * current = [1,3]
- * [2,6]: 2 ≤ 3? ДА → merge → current = [1,6]
- * [8,10]: 8 ≤ 6? НЕТ → result.add([1,6]), current = [8,10]
- * [15,18]: 15 ≤ 10? НЕТ → result.add([8,10]), current = [15,18]
- * В конце: result.add([15,18])
- *
- * Результат: `[[1,6], [8,10], [15,18]]`
- */
-fun merge(intervals: Array<IntArray>): Array<IntArray> {
-    if (intervals.isEmpty()) return arrayOf()
-
-    // Сортировка по start КРИТИЧНА: после неё все потенциальные перекрытия
-    // для текущего интервала идут подряд
-    intervals.sortBy { it[0] }
-
-    val result = mutableListOf<IntArray>()
-    var current = intervals[0]
-
-    for (i in 1 until intervals.size) {
-        val next = intervals[i]
-
-        // Условие перекрытия: next начинается ДО того, как current закончился
-        // Важно: нестрогое неравенство, т.к. [1,2] и [2,3] считаются перекрывающимися
-        if (next[0] <= current[1]) {
-            // Расширяем текущий интервал: берём максимум из концов
-            current[1] = maxOf(current[1], next[1])
-        } else {
-            // Нет перекрытия → сохраняем текущий, начинаем новый
-            result.add(current)
-            current = next
-        }
-    }
-
-    // ВАЖНО: последний интервал не добавляется в цикле — добавляем вручную
-    result.add(current)
-
-    return result.toTypedArray()
-}
-```
-
-### Meeting Rooms II (Kotlin)
-
-```kotlin
-/**
- * MEETING ROOMS II — минимальное количество переговорок для всех встреч
- *
- * Идея с Min-Heap:
- * - Heap хранит времена окончания занятых комнат
- * - Корень heap = комната, которая освободится раньше всех
- * - Если новая встреча начинается после освобождения — переиспользуем комнату
- *
- * ПОШАГОВЫЙ ПРИМЕР: `[[0,30], [5,10], [15,20]]`
- *
- * После сортировки по start: `[[0,30], [5,10], [15,20]]`
- *
- * [0,30]: heap пуст → занимаем комнату → heap = [30]
- * [5,10]: peek()=30 > 5 → не можем переиспользовать → heap = [10, 30]
- * [15,20]: peek()=10 ≤ 15 → переиспользуем! poll() → heap = [30]
- *          добавляем 20 → heap = [20, 30]
- *
- * Размер heap = 2 → нужно 2 комнаты
- */
-import java.util.PriorityQueue
-
-fun minMeetingRooms(intervals: Array<IntArray>): Int {
-    if (intervals.isEmpty()) return 0
-
-    // Обрабатываем встречи в хронологическом порядке (по началу)
-    intervals.sortBy { it[0] }
-
-    // Min-heap хранит времена окончания ЗАНЯТЫХ комнат
-    // Корень = самое раннее время освобождения
-    val endTimes = PriorityQueue<Int>()
-
-    for (interval in intervals) {
-        val start = interval[0]
-        val end = interval[1]
-
-        // Проверяем: освободилась ли какая-то комната к началу этой встречи?
-        // peek() ≤ start означает, что самая ранняя комната уже свободна
-        if (endTimes.isNotEmpty() && endTimes.peek() <= start) {
-            endTimes.poll()  // "Освобождаем" комнату (убираем старое время)
-        }
-
-        // Занимаем комнату: добавляем время окончания новой встречи
-        endTimes.add(end)
-    }
-
-    // Размер heap = количество комнат, занятых "одновременно" в пиковый момент
-    return endTimes.size
-}
-```
-
-### Sweep Line подход (Kotlin)
-
-```kotlin
-/**
- * SWEEP LINE (Сканирующая прямая) — альтернатива heap
- *
- * Идея: представляем каждую встречу как два СОБЫТИЯ:
- * - Начало (+1): "занимаем комнату"
- * - Конец (-1): "освобождаем комнату"
- *
- * Сортируем события по времени и "сканируем" слева направо,
- * отслеживая текущее количество занятых комнат.
- *
- * ПОШАГОВЫЙ ПРИМЕР: `[[0,30], [5,10], [15,20]]`
- *
- * События: (0,+1), (5,+1), (10,-1), (15,+1), (20,-1), (30,-1)
- * Сортировка: при равном времени -1 идёт ПЕРЕД +1
- *
- * Сканируем:
- * (0,+1): rooms=1
- * (5,+1): rooms=2 ← максимум!
- * (10,-1): rooms=1
- * (15,+1): rooms=2
- * (20,-1): rooms=1
- * (30,-1): rooms=0
- *
- * Максимум: 2 комнаты
- */
-fun minMeetingRoomsSweep(intervals: Array<IntArray>): Int {
-    // Создаём события: +1 при начале встречи, -1 при окончании
-    val events = mutableListOf<Pair<Int, Int>>()
-
-    for ((start, end) in intervals) {
-        events.add(start to 1)   // Начало = нужна ещё одна комната
-        events.add(end to -1)    // Конец = освобождаем комнату
-    }
-
-    // Сортировка: по времени, при равенстве -1 перед +1
-    // ВАЖНО: если встреча кончается в 10:00 и другая начинается в 10:00,
-    // сначала освобождаем (-1), потом занимаем (+1) — одна комната!
-    events.sortWith(compareBy({ it.first }, { it.second }))
-
-    var rooms = 0
-    var maxRooms = 0
-
-    for ((_, delta) in events) {
-        rooms += delta
-        maxRooms = maxOf(maxRooms, rooms)
-    }
-
-    return maxRooms
-}
-```
-
-### Insert Interval (Java)
-
-```java
-/**
- * INSERT INTERVAL — вставка нового интервала в отсортированный список
- *
- * Алгоритм "три фазы":
- * 1. BEFORE: добавляем интервалы, которые полностью ДО нового
- * 2. MERGE: сливаем все перекрывающиеся с новым
- * 3. AFTER: добавляем интервалы, которые полностью ПОСЛЕ нового
- *
- * ПОШАГОВЫЙ ПРИМЕР:
- * intervals = `[[1,3], [6,9]]`, newInterval = [2,5]
- *
- * Фаза 1 (BEFORE): [1,3].end = 3 >= 2 = new.start → стоп
- * Фаза 2 (MERGE):
- *   [1,3]: 1 ≤ 5? ДА → merge → new = [min(2,1), max(5,3)] = [1,5]
- *   [6,9]: 6 ≤ 5? НЕТ → стоп
- *   Добавляем [1,5]
- * Фаза 3 (AFTER): добавляем [6,9]
- *
- * Результат: `[[1,5], [6,9]]`
- */
-public int[][] insert(int[][] intervals, int[] newInterval) {
-    List<int[]> result = new ArrayList<>();
-    int i = 0;
-    int n = intervals.length;
-
-    // ФАЗА 1: добавляем все интервалы, которые заканчиваются ДО начала нового
-    // Условие: intervals[i].end < newInterval.start → нет перекрытия
-    while (i < n && intervals[i][1] < newInterval[0]) {
-        result.add(intervals[i]);
-        i++;
-    }
-
-    // ФАЗА 2: сливаем все перекрывающиеся интервалы
-    // Условие перекрытия: intervals[i].start ≤ newInterval.end
-    while (i < n && intervals[i][0] <= newInterval[1]) {
-        // Расширяем newInterval, поглощая перекрывающийся интервал
-        newInterval[0] = Math.min(newInterval[0], intervals[i][0]);
-        newInterval[1] = Math.max(newInterval[1], intervals[i][1]);
-        i++;
-    }
-    result.add(newInterval);  // Добавляем merged интервал
-
-    // ФАЗА 3: добавляем оставшиеся интервалы (они все после нового)
-    while (i < n) {
-        result.add(intervals[i]);
-        i++;
-    }
-
-    return result.toArray(new int[result.size()][]);
-}
+```mermaid
+flowchart TD
+ A["Intervals meet at coordinate 2"] --> B["Closed [1,2] and [2,3]: shared point 2"]
+ A --> C["Half-open [1,2) and [2,3): no shared point"]
+ B --> D["Closed [2,2] remains a singleton"]
+ C --> E["Half-open [2,2) is empty"]
 ```
-
-### Interval List Intersections (Python)
 
 ```python
-"""
-INTERVAL LIST INTERSECTIONS — пересечения двух списков интервалов
-
-Идея с Two Pointers:
-- Два указателя: i для firstList, j для secondList
-- На каждом шаге проверяем пересечение текущих интервалов
-- Двигаем указатель того интервала, который заканчивается раньше
-
-ПОШАГОВЫЙ ПРИМЕР:
-firstList = `[[0,2], [5,10], [13,23]]`
-secondList = `[[1,5], [8,12], [15,24]]`
-
-i=0, j=0: [0,2] ∩ [1,5] = [max(0,1), min(2,5)] = [1,2] ✓
-          2 < 5 → i++
-i=1, j=0: [5,10] ∩ [1,5] = [5,5] ✓
-          5 < 10 → j++
-i=1, j=1: [5,10] ∩ [8,12] = [8,10] ✓
-          10 < 12 → i++
-...
-
-Результат: `[[1,2], [5,5], [8,10], [15,23]]`
-"""
-def intervalIntersection(firstList: list, secondList: list) -> list:
-    result = []
-    i, j = 0, 0
-
-    # Two pointers: каждый указатель продвигается НЕЗАВИСИМО
-    while i < len(firstList) and j < len(secondList):
-        a_start, a_end = firstList[i]
-        b_start, b_end = secondList[j]
-
-        # Пересечение: [max(начал), min(концов)]
-        # Существует, если max(начал) ≤ min(концов)
-        start = max(a_start, b_start)
-        end = min(a_end, b_end)
-
-        if start <= end:
-            result.append([start, end])
-
-        # Двигаем указатель интервала, который ЗАКАНЧИВАЕТСЯ раньше
-        # Интуиция: этот интервал уже "исчерпан" для пересечений
-        # с последующими интервалами другого списка
-        if a_end < b_end:
-            i += 1
-        else:
-            j += 1
-
-    return result
+from interval_models import overlaps
+assert overlaps([1,2],[2,3])
+assert not overlaps([1,2],[2,3],closed=False)
+assert overlaps([2,2],[2,2])
+assert not overlaps([2,2],[1,3],closed=False)
 ```
 
----
+Overlap and coalescing are different questions. The disjoint half-open pieces `[1,2)` and `[2,3)` can be represented by their single union `[1,3)` without adding any point. A normalizer may coalesce those adjacent pieces even though the room scheduler reuses one room at coordinate 2. Conversely, the gap between closed `[1,3]` and `[5,7]` is `(3,5)`; writing `[3,5]` incorrectly includes endpoints that are already covered.
 
-## Распространённые ошибки
+Integer coordinates do not automatically make the underlying set discrete. Two closed singleton regions `[0,0]` and `[1,1]` leave a real gap at 0.5, whereas `[0,1]` includes it. [PostgreSQL’s range documentation](https://www.postgresql.org/docs/current/rangetypes.html) distinguishes continuous and discrete ranges and explains step-aware canonicalization, including the built-in discrete `[)` convention. Converting an inclusive integer end to an exclusive successor requires a representable successor; blindly computing `end+1` at a native maximum can overflow.
 
-### 1. Забыть отсортировать
+## Union keeps the running component, not only the previous row
+
+Sort intervals by start. Once a component starts, retain its smallest start and the greatest end seen among all intervals absorbed into it. A later start at most that end belongs to the same closed component, so extend the end with a maximum. A start beyond it closes the component: all still later starts are at least as large, so no unseen interval can bridge that gap. Flush the final component after the scan.
+
+```mermaid
+flowchart LR
+ A["Sorted rows: [1,10], [2,3], [4,5]"] --> B["Running component stays [1,10]"]
+ B --> C["The raw previous row [2,3] does not reach [4,5]"]
+ C --> D["But the running maximum end 10 does"]
+ D --> E["Union result: [1,10]"]
+```
+
+Keep the running component. This invariant explains why checking raw adjacent rows is insufficient for union after nested input. Checking whether any overlap exists is a different query, and reporting every overlapping pair is different again. Five identical intervals have one union component, ten intersecting pairs and depth five. Sorting does not remove an output-size lower bound when the requested answer itself contains quadratically many pairs.
+
+A genuine unsorted counterexample is `[[3,5],[1,2],[6,8]]`: seeing the next start below the current end alone does not establish an intersection when starts can move backwards. Sorting preserves its three separate components. The original example that labelled a correctly computed `[0,5]` union as wrong is replaced by this actual gap failure. An already ordered stream can use the scan directly; these implementations sort arbitrary resident input rather than asserting a universal sorting lower bound for every interval problem.
+
+```python
+from interval_models import merge_closed
+assert merge_closed([[1,3],[2,6],[8,10],[15,18]]) == [[1,6],[8,10],[15,18]]
+assert merge_closed([[1,10],[2,3],[4,5]]) == [[1,10]]
+assert merge_closed([[3,5],[1,2],[6,8]]) == [[1,2],[3,5],[6,8]]
+```
+
+The default implementations preserve input order and endpoints, and every returned row is independently owned. The explicitly mutating `merge_in_place_owned` and `mergeInPlaceOwned` retain the useful original algorithm: they reorder the caller’s collection, modify component rows and return aliases. The choice is an ownership contract. An outer-array copy alone does not copy inner endpoint arrays, and sorting plus returned rows still requires workspace even in a mutating API. Shape, type and range checks precede all owned writes. The input must stay stable during an operation: owning the result prevents later output edits from affecting the caller, but it does not synchronize a caller that changes endpoint rows while validation or sorting is still using them.
+
+## Insertion has three phases under a canonical-input promise
+
+Assume the closed input already lists sorted, strictly separated components. Copy rows ending before the new start, absorb rows whose starts reach the expanding new end, then copy the untouched suffix. During absorption, the new end can grow, so the next overlap test must use its updated value. This is a linear pass because the canonical input has already solved ordering and internal overlap.
+
+```mermaid
+flowchart LR
+ A["Canonical rows plus new [4,8]"] --> B["Before: retain [1,2]"]
+ B --> C["Absorb [3,5], [6,7], [8,10]"]
+ C --> D["Expanding component becomes [3,10]"]
+ D --> E["After: retain [12,16]"]
+```
+
+```python
+from interval_models import insert_closed
+rows = [[1,2],[3,5],[6,7],[8,10],[12,16]]
+added = [4,8]
+assert insert_closed(rows,added) == [[1,2],[3,10],[12,16]]
+assert added == [4,8]
+assert insert_closed([], [2,2]) == [[2,2]]
+```
+
+Arbitrary overlapping or unsorted input must be normalized first or handled by an API with a different contract. The supplied Python and Java insertion functions validate the canonical promise before returning a result and copy both retained and merged rows. The original Java method deliberately updated `newInterval` and reused other arrays; the new caller-preserving interface makes those ownership decisions explicit without calling every mutating implementation invalid.
+
+## Rooms allocated and meetings active are different heap states
+
+For half-open positive-duration bookings, sort starts and keep one latest finish per allocated room. If the smallest finish is at most the next start, reuse that room by replacing its finish; otherwise allocate another room. Other rooms that are already idle may remain in the heap. Consequently its size never decreases, and the final size counts allocated rooms rather than only currently active bookings.
+
+The one-pop `if` in the original method is a valid implementation of that state. A different active-only heap removes every ended meeting with a `while`, inserts the new meeting and retains the maximum size seen. Returning its final size would lose an earlier busy period. For `[[0,10],[1,2],[11,12]]`, two rooms are necessary near time 1, although only one meeting is active when the last booking starts.
+
+```mermaid
+flowchart TD
+ A["At most one replacement per new booking"] --> B["Heap retains one finish per allocated room"]
+ B --> C["Final size is the allocation count"]
+ D["Remove every ended booking"] --> E["Heap represents only currently active meetings"]
+ E --> F["Retain maximum size; final active size may be smaller"]
+```
+
+A proof establishes optimality without a throughput claim. Every moment with d simultaneous bookings needs at least d rooms. When the allocation algorithm opens room d+1, all d existing rooms have finish times later than the next start, which puts their bookings and the new booking at a common instant and proves that every feasible schedule also needs d+1 rooms. The algorithm only increases allocation when such a lower-bound witness exists, so it meets the maximum depth. The [authored Princeton scheduling notes](https://www.cs.princeton.edu/~wayne/kleinberg-tardos/pdf/04GreedyAlgorithmsI.pdf) develop this earliest-start partitioning argument.
+
+```python
+from interval_models import allocate_rooms, minMeetingRooms, active_rooms, minMeetingRoomsSweep
+rows = [[0,10],[1,2],[11,12]]
+assert minMeetingRooms(rows) == active_rooms(rows) == minMeetingRoomsSweep(rows) == 2
+assert sum(start <= 11 < end for start,end in rows) == 1
+assert allocate_rooms([[1,2],[2,3],[2,2]]) == (1,[0,0,-1])
+```
+
+The allocation result includes room IDs in original input order, with -1 for empty bookings. The heap reuses the earliest stored finish, which need not belong to the lowest room ID when several rooms are idle. All three counting implementations ignore empty half-open bookings, resolving the original heap/sweep disagreement on `[5,5]`. Actual original native execution confirms both that disagreement and the correctness of its quiet-tail allocation count. Reusable room state, rather than a blanket ban on one-pop algorithms, explains the difference.
+
+## Event order follows the endpoint model
+
+A sweep creates a +1 start event and a -1 end event. Under half-open semantics, process ends before starts at equal coordinates; under closed semantics, process starts before ends because a shared endpoint belongs to both intervals. Empty half-open bookings are removed before event creation, so an isolated end cannot drive the active count below zero. A closed singleton instead has a real start/end pair and contributes one at its point.
+
+```mermaid
+flowchart TD
+ A["One interval ends where another begins"] --> B["Half-open: end before start; reuse capacity"]
+ A --> C["Closed: start before end; shared point adds depth"]
+ D["Half-open [t,t) is empty"] --> E["Create no booking events"]
+ E --> F["Active counts remain nonnegative"]
+```
+
+```python
+from interval_models import sweep_trace
+rows = [[0,1],[1,2]]
+assert sweep_trace(rows)[0] == 1
+assert sweep_trace(rows,closed=True)[0] == 2
+peak,trace = sweep_trace([[0,30],[5,10],[15,20]])
+assert peak == 2
+assert [active for _,_,active in trace] == [1,2,1,2,1,0]
+```
+
+![[../figures/interval-room-timeline.png]]
+
+The figure uses the same executable allocation and sweep models. Its allocation count remains two after the early busy period, while current occupancy falls to zero and later becomes one. This is a coordinate/state model, not a live calendar or timing benchmark. For actual calendar exchange, [RFC 5545’s VEVENT rules](https://www.rfc-editor.org/rfc/rfc5545.html) specify an inclusive `DTSTART` and non-inclusive `DTEND`. Resolve the timestamp, time-zone and recurrence policy before applying an integer-coordinate algorithm; a displayed local time is not itself a complete ordering key.
+
+## Two pointers preserve closed intersection points
+
+For canonical closed lists A and B, intersect their current rows using `[max(starts),min(ends)]` when the lower bound does not exceed the upper bound. Advance the row with the earlier end: any future row in the opposite canonical list starts beyond that end, so the exhausted row cannot contribute another intersection. Equal ends permit advancing either side; the implementation advances B and remains correct.
+
+```mermaid
+flowchart LR
+ A["A has one long interval [0,100]"] --> C["Intersect with each current B row"]
+ B["B has many separated short intervals"] --> C
+ C --> D["Earlier B end advances its pointer"]
+ D --> E["Many output rows are possible despite len(A)=1"]
+```
+
+```python
+from interval_models import intervalIntersection
+a = [[0,2],[5,10],[13,23]]
+b = [[1,5],[8,12],[15,24]]
+assert intervalIntersection(a,b) == [[1,2],[5,5],[8,10],[15,23]]
+shorts = [[i,i+1] for i in range(1,20,2)]
+assert intervalIntersection([[0,100]],shorts) == shorts
+```
+
+The cursor scan takes O(N+M) work after the linear canonical checks and O(1) cursor state excluding output. For nonempty canonical lists, an alternating sequence of earlier ends can emit up to N+M-1 intersections, so retaining only a bound based on the shorter input would omit the storage needed for answers produced against many rows of the other list. Inputs with internal overlaps need a declared normalization or pair-labelled query instead; silently treating every sorted list as canonical can produce overlapping or missing pair records. Returned intersections are new rows and preserve singleton contacts such as `[5,5]`.
+
+## Selecting activities does not preserve every booking
+
+To maximize the number of compatible positive-duration half-open activities, sort by finish and select the earliest finishing compatible next activity. Replacing an optimal first choice with that earlier finish leaves at least as much space for the remaining choices, and the exchange argument repeats. This optimizes cardinality, while room allocation must accommodate every booking and union preserves covered points. Those objectives cannot share a correctness proof merely because they all sort endpoints.
+
+```mermaid
+flowchart LR
+ A["Activities: long [0,3), short [0,1), short [1,2)"] --> B["Earliest finish selects two short activities"]
+ B --> C["Maximum cardinality is two"]
+ B --> D["With weights 10,4,4 the selected value is eight"]
+ D --> E["Weighted optimum is the long activity worth ten"]
+```
+
+```python
+from interval_models import select_activities, remove_covered
+rows = [[0,3],[0,1],[1,2]]
+chosen = select_activities(rows)
+assert len(chosen) == 2
+assert sum([10,4,4][i] for i in chosen) == 8
+assert remove_covered([[0,4],[1,2],[0,4]]) == [0]
+```
+
+Weighted scheduling needs a different recurrence or algorithm; [[greedy-algorithms]] explains why feasible exchanges depend on the objective. The independent brute-force subset reference checks this chapter’s unweighted selection model, and zero-duration activities are rejected there rather than silently assigned a reward convention. Containment is another query: sorting by start ascending and end descending lets a running furthest end identify covered spans. Identical spans retain their earliest original representative in the provided helper; it does not delete every duplicate and lose the union.
+
+## The partial-order connection has precise assumptions
+
+The original Dilworth reference can be made exact. For closed intervals, define I before J when `end(I) < start(J)`. A chain is a sequence that can share one room, while an antichain consists of pairwise intersecting intervals. For a finite collection of intervals, pairwise intersection gives a common point: the greatest start does not exceed the smallest end. Thus the largest antichain has the maximum overlap depth, and Dilworth’s minimum chain partition gives the minimum resource count.
+
+```mermaid
+flowchart TD
+ A["Order closed intervals by end(I) < start(J)"] --> B["Chains are compatible room schedules"]
+ A --> C["Antichains are pairwise-overlapping intervals"]
+ C --> D["Interval property gives a common point"]
+ D --> E["Largest antichain equals maximum depth"]
+ B --> F["Dilworth: minimum chain partition equals antichain width"]
+ E --> F
+```
+
+Keller and Trotter’s [Dilworth section](https://www.appliedcombinatorics.org/book/s_posets_dilworth.html) states and proves the theorem, and their [interval-order section](https://www.appliedcombinatorics.org/book/s_posets_intervalorder.html) gives the strict closed-endpoint representation. Positive half-open bookings use `end(I) <= start(J)` instead; excluding empty bookings keeps this a strict ordering. This interpretation preserves the theorem’s useful connection without claiming it covers arbitrary processors, setup times or multi-resource conflicts. The direct room-allocation proof above supplies a constructive algorithm for this particular interval model.
+
+## Costs, representations and complete programs
+
+These arbitrary-input union, room and sweep implementations sort, giving O(N log(N+1)) work and O(N) total workspace/output. The allocation frontier alone holds one finish per allocated room; readonly snapshots, assignments and sorting storage are additional. Canonical insertion is O(N), and two-list intersection is O(N+M+R) including its R output rows. Already ordered endpoint streams, a bounded coordinate universe or a different query can change the cost; a heap is not compulsory for every interval task. These bounds count comparisons and output records, while arbitrary-precision endpoint arithmetic has its own bit cost.
+
+Count points and measure length separately. `[2,2]` is nonempty as a closed set but has zero real-line length. Summing original durations double-counts overlaps; sum lengths of normalized components for union measure. A numeric IP range is not automatically one CIDR prefix either, because prefix alignment imposes another representation constraint. For a client that keeps labelled bookings, retain their identities separately from endpoint normalization, because one merged region can combine many meetings that need different rooms at the same time and cannot be recovered from the two union endpoints alone.
+
+```python
+from interval_models import covered_length, merge_half_open, overlaps
+assert covered_length([[1,3],[5,7]]) == 4
+assert covered_length([[2,2]]) == 0
+assert merge_half_open([[1,2],[2,3]]) == [[1,3]]
+assert merge_half_open([[1,2],[2,3]],coalesce_touch=False) == [[1,2],[2,3]]
+assert not overlaps([1,2],[2,3],closed=False)
+```
+
+Save the Kotlin program as `Intervals.kt`, compile with `kotlinc Intervals.kt -include-runtime -d intervals.jar` and run `java -jar intervals.jar`. It preserves the original merge and two room-counting families, adds caller-preserving and explicitly owned variants, and distinguishes allocated from active heap state. Java’s complete insertion program follows and can be run with `javac IntervalInsert.java` then `java IntervalInsert`.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: работает только для отсортированного входа
-fun mergeBad(intervals: Array<IntArray>): List<IntArray> {
-    val result = mutableListOf(intervals[0])
-    for (i in 1 until intervals.size) {
-        // Может пропустить перекрытия!
+package intervals
+
+import java.util.PriorityQueue
+
+private data class Span(val start:Int,val end:Int,val id:Int)
+private fun checked(rows:Array<IntArray>):List<Span> {
+    for(row in rows)require(row.size==2 && row[0]<=row[1])
+    return rows.mapIndexed { i,row -> Span(row[0],row[1],i) }
+}
+
+// Read-only input; every result row is newly owned.
+fun merge(intervals:Array<IntArray>):Array<IntArray> {
+    val ordered=checked(intervals).sortedWith(compareBy<Span>{it.start}.thenBy{it.end})
+    val result=ArrayList<IntArray>()
+    for(row in ordered) {
+        if(result.isNotEmpty() && row.start<=result.last()[1])
+            result.last()[1]=maxOf(result.last()[1],row.end)
+        else result.add(intArrayOf(row.start,row.end))
     }
-    return result
+    return result.toTypedArray()
 }
 
-// ✅ ПРАВИЛЬНО: всегда сортируем
-fun mergeGood(intervals: Array<IntArray>): List<IntArray> {
-    intervals.sortBy { it[0] }  // Без сортировки алгоритм не работает!
-    // ...
+// Explicitly owned variant: changes input ordering/endpoints and returns aliases.
+fun mergeInPlaceOwned(intervals:Array<IntArray>):Array<IntArray> {
+    checked(intervals)
+    intervals.sortBy{it[0]}
+    val result=ArrayList<IntArray>()
+    for(row in intervals) {
+        if(result.isNotEmpty() && row[0]<=result.last()[1])
+            result.last()[1]=maxOf(result.last()[1],row[1])
+        else result.add(row)
+    }
+    return result.toTypedArray()
+}
+
+// One finish per allocated room, including rooms now idle; final size is the answer.
+fun minMeetingRooms(intervals:Array<IntArray>):Int {
+    val ordered=checked(intervals).filter{it.start<it.end}.sortedBy{it.start}
+    val ends=PriorityQueue<Int>()
+    for(row in ordered) {
+        if(ends.isNotEmpty() && ends.peek()<=row.start)ends.remove()
+        ends.add(row.end)
+    }
+    return ends.size
+}
+
+// Active-only heap: remove every ended booking and retain the historical peak.
+fun minMeetingRoomsActive(intervals:Array<IntArray>):Int {
+    val ordered=checked(intervals).filter{it.start<it.end}.sortedBy{it.start}
+    val ends=PriorityQueue<Int>()
+    var peak=0
+    for(row in ordered) {
+        while(ends.isNotEmpty() && ends.peek()<=row.start)ends.remove()
+        ends.add(row.end);peak=maxOf(peak,ends.size)
+    }
+    return peak
+}
+
+fun minMeetingRoomsSweep(intervals:Array<IntArray>):Int {
+    val rows=checked(intervals)
+    val events=ArrayList<Pair<Int,Int>>()
+    for(row in rows)if(row.start<row.end) {
+        events.add(row.start to 1)
+        events.add(row.end to -1)
+    }
+    events.sortWith(compareBy<Pair<Int,Int>>{it.first}.thenBy{it.second})
+    var active=0;var peak=0
+    for((_,delta)in events) { active+=delta;peak=maxOf(peak,active) }
+    return peak
+}
+
+fun main() {
+    check(merge(arrayOf(intArrayOf(1,3),intArrayOf(2,6),intArrayOf(8,10),intArrayOf(15,18))).contentDeepEquals(arrayOf(intArrayOf(1,6),intArrayOf(8,10),intArrayOf(15,18))))
+    check(merge(arrayOf(intArrayOf(1,10),intArrayOf(2,3),intArrayOf(4,5))).contentDeepEquals(arrayOf(intArrayOf(1,10))))
+    val quiet=arrayOf(intArrayOf(0,10),intArrayOf(1,2),intArrayOf(11,12))
+    check(minMeetingRooms(quiet)==2)
+    check(minMeetingRoomsActive(quiet)==2)
+    check(minMeetingRoomsSweep(quiet)==2)
+    check(minMeetingRooms(arrayOf(intArrayOf(2,2)))==0)
+    val caller=arrayOf(intArrayOf(3,5),intArrayOf(1,4));val result=merge(caller);result[0][1]=99
+    check(caller[0].contentEquals(intArrayOf(3,5))&&caller[1].contentEquals(intArrayOf(1,4)))
+    val owned=arrayOf(intArrayOf(3,5),intArrayOf(1,4));val alias=mergeInPlaceOwned(owned)
+    check(alias[0]===owned[0]&&owned[0].contentEquals(intArrayOf(1,5)))
+    println("8 Kotlin interval main assertions passed")
 }
 ```
 
-### 2. Неправильное условие перекрытия
+```java
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
-```kotlin
-// ❌ НЕПРАВИЛЬНО: строгое неравенство
-if (next[0] < current[1]) { ... }  // пропустит [1,2] и [2,3]
-
-// ✅ ПРАВИЛЬНО: нестрогое неравенство
-if (next[0] <= current[1]) { ... }  // [1,2] и [2,3] перекрываются
-```
-
-### 3. Забыть последний интервал
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: последний интервал потерян
-for (i in 1 until intervals.size) {
-    if (overlap) merge()
-    else result.add(current)  // current обновляется, но не добавляется в конце
-}
-return result  // последний current потерян!
-
-// ✅ ПРАВИЛЬНО: добавляем в конце
-for (i in 1 until intervals.size) { ... }
-result.add(current)  // Последний интервал не добавляется в цикле!
-return result
-```
-
-### 4. Неправильный порядок событий в sweep line
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: сначала +1, потом -1
-events.sortBy { it.first }
-// При events [(5,+1), (5,-1)] получим rooms=1 вместо 0
-
-// ✅ ПРАВИЛЬНО: сначала -1, потом +1
-events.sortWith(compareBy({ it.first }, { it.second }))
-// При events [(5,-1), (5,+1)] корректно: освобождаем, потом занимаем
-```
-
-### 5. Модификация входных данных
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: изменяем исходный массив
-fun merge(intervals: Array<IntArray>): Array<IntArray> {
-    intervals.sortBy { it[0] }  // мутирует вход!
-    intervals[0][1] = maxOf(...)  // мутирует!
-}
-
-// ✅ ПРАВИЛЬНО: создаём копию
-fun merge(intervals: Array<IntArray>): Array<IntArray> {
-    val sorted = intervals.sortedBy { it[0] }
-    var current = sorted[0].copyOf()  // копия!
+public final class IntervalInsert {
+    private IntervalInsert() {}
+    private static void require(boolean value,String message) {
+        if(!value)throw new IllegalArgumentException(message);
+    }
+    private static void row(int[] value) {
+        require(value!=null && value.length==2 && value[0]<=value[1],"ordered endpoint pair required");
+    }
+    public static int[][] insert(int[][] intervals,int[] newInterval) {
+        require(intervals!=null,"interval array required");
+        row(newInterval);
+        for(int i=0;i<intervals.length;i++) {
+            row(intervals[i]);
+            if(i>0)require(intervals[i-1][1]<intervals[i][0],"canonical sorted closed intervals required");
+        }
+        int start=newInterval[0],end=newInterval[1],i=0;
+        List<int[]> result=new ArrayList<>();
+        while(i<intervals.length && intervals[i][1]<start)result.add(intervals[i++].clone());
+        while(i<intervals.length && intervals[i][0]<=end) {
+            start=Math.min(start,intervals[i][0]);
+            end=Math.max(end,intervals[i][1]);
+            i++;
+        }
+        result.add(new int[]{start,end});
+        while(i<intervals.length)result.add(intervals[i++].clone());
+        return result.toArray(new int[0][]);
+    }
+    private static void check(boolean value) { if(!value)throw new AssertionError(); }
+    public static void main(String[] args) {
+        check(Arrays.deepEquals(insert(new int[][]{{1,3},{6,9}},new int[]{2,5}),new int[][]{{1,5},{6,9}}));
+        check(Arrays.deepEquals(insert(new int[][]{{1,2},{3,5},{6,7},{8,10},{12,16}},new int[]{4,8}),new int[][]{{1,2},{3,10},{12,16}}));
+        check(Arrays.deepEquals(insert(new int[0][],new int[]{1,1}),new int[][]{{1,1}}));
+        int[][] rows={{1,2},{6,8}};int[] added={3,4};int[][] result=insert(rows,added);result[0][1]=99;result[1][1]=100;
+        check(Arrays.deepEquals(rows,new int[][]{{1,2},{6,8}})&&Arrays.equals(added,new int[]{3,4}));
+        System.out.println("4 Java interval main assertions passed");
+    }
 }
 ```
 
----
+Run `python3 check_intervals.py` from the examples directory for 32 named Python suites, eight Python fragments, the complete Kotlin/Java programs and their separate conditions. Independent endpoint-cell membership, point depth, feasible subsets and all-pairs containment references verify the contracts. The cell oracle probes between integer endpoints as well as at them, so it cannot mistake two singleton points for a filled real interval. Original native observations document ownership and zero-duration differences separately from corrected examples.
 
-## Когда использовать
+For further study, Cormen and coauthors’ [book/errata route](https://www.cs.dartmouth.edu/~thc/) supplies activity-selection background; [Keller and Trotter’s open book](https://www.appliedcombinatorics.org/book/app-comb-2.html) develops partial orders. The [publisher catalogue for de Berg, Cheong, van Kreveld and Overmars](https://doi.org/10.1007/978-3-540-77974-2) identifies *Computational Geometry*, third edition (2008), and its line-segment-intersection chapter. These reading routes are distinguished from inspecting a full book. Java’s [PriorityQueue reference](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/PriorityQueue.html) documents the queue operations behind the native models.
 
-### Decision Tree
+Practice routes cover [merge](https://leetcode.com/problems/merge-intervals/), [insert](https://leetcode.com/problems/insert-interval/), [room count](https://leetcode.com/problems/meeting-rooms-ii/), [intersections](https://leetcode.com/problems/interval-list-intersections/), [compatible selection](https://leetcode.com/problems/non-overlapping-intervals/), [meeting compatibility](https://leetcode.com/problems/meeting-rooms/) and [covered spans](https://leetcode.com/problems/remove-covered-intervals/). Original supplementary routes remain at [Medium](https://medium.com/@piyushkashyap045/master-the-merge-intervals-pattern-your-secret-weapon-for-coding-interviews-aec54eb9023b), [the course article](https://medium.com/codex/grokking-the-coding-interview-pattern-merge-interval-6e6b1e9e038c) and [GeeksforGeeks](https://www.geeksforgeeks.org/merging-intervals/); they are navigation rather than this chapter’s claim evidence. No current problem difficulty or interview prevalence is inferred from those links.
 
-```
-Задача про диапазоны/интервалы?
-│
-├─ YES: Intervals Pattern
-│   │
-│   ├─ Объединить перекрывающиеся?
-│   │   └─ Merge Intervals: sort + linear merge
-│   │
-│   ├─ Вставить новый интервал?
-│   │   └─ Insert Interval: split into before/overlap/after
-│   │
-│   ├─ Сколько ресурсов нужно?
-│   │   └─ Meeting Rooms II: heap или sweep line
-│   │
-│   ├─ Найти пересечения?
-│   │   └─ Interval Intersection: two pointers
-│   │
-│   └─ Минимум интервалов для удаления?
-│       └─ Non-overlapping: greedy по end
-│
-└─ NO: Другой паттерн
-```
-
-### Сравнение подходов
-
-| Задача | Heap | Sweep Line | Two Pointers | Sort+Merge |
-|--------|------|------------|--------------|------------|
-| Merge Intervals | - | - | - | ✓ |
-| Meeting Rooms II | ✓ | ✓ | - | - |
-| Interval Intersection | - | - | ✓ | - |
-| Insert Interval | - | - | - | ✓ |
-| Non-overlapping | - | - | - | ✓ (greedy) |
-
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **Почему сортируем по start, а не по end?**
-   - При сортировке по start гарантируем, что при проходе слева направо все потенциальные перекрытия для текущего интервала уже рассмотрены
-   - Исключение: Non-overlapping Intervals — там greedy по end
-
-2. **Когда sweep line лучше heap?**
-   - Sweep line: когда нужна история изменений во времени
-   - Heap: когда достаточно знать текущее состояние
-
-3. **Можно ли решить Meeting Rooms II за O(n)?**
-   - Нет, если интервалы не отсортированы (нужен O(n log n))
-   - Да, если интервалы уже отсортированы и диапазон значений ограничен (counting sort)
-
-### LeetCode задачи
-
-| # | Название | Сложность | Паттерн | Ключевая идея |
-|---|----------|-----------|---------|---------------|
-| 56 | Merge Intervals | Medium | Sort+Merge | Сортировка по start |
-| 57 | Insert Interval | Medium | Three-phase | Before/Overlap/After |
-| 253 | Meeting Rooms II | Medium | Heap/Sweep | Min-heap для end times |
-| 986 | Interval List Intersections | Medium | Two Pointers | max(starts), min(ends) |
-| 435 | Non-overlapping Intervals | Medium | Greedy | Сортировка по end |
-| 252 | Meeting Rooms | Easy | Sort+Check | Проверка перекрытий |
-| 1288 | Remove Covered Intervals | Medium | Sort+Compare | Покрывающие интервалы |
-
-### Порядок изучения
-
-```
-1. 252. Meeting Rooms (Easy) — базовая проверка перекрытий
-2. 56. Merge Intervals (Medium) — классическое слияние
-3. 57. Insert Interval (Medium) — вставка с слиянием
-4. 253. Meeting Rooms II (Medium) — подсчёт параллельных
-5. 986. Interval List Intersections (Medium) — two pointers
-6. 435. Non-overlapping Intervals (Medium) — greedy подход
-```
-
----
-
-## Связанные темы
-
-### Prerequisites (изучить до)
-- **Sorting** — сортировка основа большинства interval алгоритмов
-- **Heap/Priority Queue** — для Meeting Rooms II
-- **Two Pointers** — для Interval Intersection
-
-### Unlocks (откроет путь к)
-- **Line Sweep Algorithm** — продвинутая техника для геометрии
-- **Segment Tree** — запросы на диапазонах
-- **Calendar Problems** — реальные приложения
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Всегда сортируем по началу интервала" | **Зависит от задачи!** Merge — по началу. Non-overlapping Intervals — по концу. Greedy scheduling — по концу |
-| "Перекрытие = start1 < end2" | **Точное условие:** `start1 < end2 AND start2 < end1`. Обе проверки нужны! |
-| "Meeting Rooms II — просто подсчёт перекрытий" | **Нужен Heap!** Считаем максимум одновременных meeting'ов. Min-heap хранит end times |
-| "Interval Intersection сложная задача" | **Two Pointers!** Для двух отсортированных списков: intersection = [max(starts), min(ends)]. Сдвигаем указатель с меньшим end |
-| "Line Sweep — отдельный паттерн" | **Продвинутые интервалы!** Events (+1 at start, -1 at end), сортировка, подсчёт активных. Обобщение Meeting Rooms II |
-| "O(n) возможно для интервалов" | **Обычно O(n log n)** из-за сортировки. Без сортировки работают только специальные случаи |
-| "Insert Interval — просто вставка" | **Merge после вставки!** Нужно найти позицию, вставить, и смержить перекрывающиеся соседние |
-| "Greedy не работает для интервалов" | **Работает!** Activity Selection (max non-overlapping): сортировка по end, greedy выбор. Доказуемо оптимально |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в Intervals |
-|--------------|------------------------|
-| **Sorting Comparator** | Сортировка по start: для merge. По end: для greedy scheduling. Влияет на корректность алгоритма |
-| **Sweep Line Algorithm** | Events на timeline: +1 (start), -1 (end). Сортировка events, подсчёт активных в каждой точке |
-| **Greedy Activity Selection** | Выбор max непересекающихся интервалов: сортировка по end, выбор первого совместимого. Доказательство через exchange argument |
-| **Heap for Scheduling** | Min-heap хранит end times активных интервалов. При новом start: если heap.top() ≤ start → освободилось, иначе +1 комната |
-| **Overlap Detection** | Два интервала [a,b] и [c,d] перекрываются ⟺ a < d AND c < b. Эквивалентно: NOT (b ≤ c OR d ≤ a) |
-| **Merge Operation** | При перекрытии: new_interval = [min(start1, start2), max(end1, end2)]. Поглощение в объединённый |
-
----
-
-## Источники
-
-### Теоретические основы
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| 1 | Cormen et al. (2009). *CLRS* — глава 16 (Greedy Algorithms) | Activity Selection: доказательство оптимальности жадного подхода |
-| 2 | de Berg et al. (2008). *Computational Geometry* — глава 2 | Sweep Line: формализация метода заметающей прямой для геометрических задач |
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [Medium — Merge Intervals](https://medium.com/@piyushkashyap045/master-the-merge-intervals-pattern-your-secret-weapon-for-coding-interviews-aec54eb9023b) | Tutorial | Паттерн слияния |
-| 2 | [Design Gurus](https://medium.com/codex/grokking-the-coding-interview-pattern-merge-interval-6e6b1e9e038c) | Course | Grokking guide |
-| 3 | [LeetCode Solutions](https://leetcode.com/problems/merge-intervals/) | Practice | Обсуждения |
-| 4 | [GeeksforGeeks](https://www.geeksforgeeks.org/merging-intervals/) | Tutorial | Реализации |
-
----
-
-## Куда дальше
-
-→ **Связанный паттерн:** [[greedy-algorithms]] — greedy scheduling
-→ **Продвинуто:** Line Sweep Algorithm для геометрии
-→ **Вернуться к:** [[patterns-overview|Обзор паттернов]]
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему для merge intervals достаточно сортировки по началу, а не по обоим концам?
-> После сортировки по началу: если intervals[i].start <= intervals[i-1].end, интервалы пересекаются. Сортировка по концу не нужна, потому что при пересечении мы берём max(end). Если start1 <= start2 и start2 <= end1, они точно пересекаются. O(n log n) на сортировку + O(n) на merge.
-
-> [!question]- Задача: минимальное количество переговорных для набора встреч. Почему Sweep Line лучше Merge?
-> Merge даёт объединённые интервалы, но не максимальное перекрытие. Sweep Line: создаём события +1 (start) и -1 (end), сортируем. Проходим и отслеживаем текущее количество одновременных встреч. Максимум = ответ. Альтернатива: Min-Heap (отслеживает конец самой ранней встречи).
-
-> [!question]- Когда для интервалов нужна сортировка по концу, а не по началу?
-> Activity Selection (максимум непересекающихся интервалов): сортировка по концу. Greedy: выбираем интервал с наименьшим end, удаляем все пересекающиеся. Это оптимально (доказано exchange argument). Сортировка по началу не даёт оптимум — длинный ранний интервал может 'заблокировать' несколько коротких.
-
-## Ключевые карточки
-
-Как работает Merge Intervals?
-?
-1) Сортировка по start. 2) Инициализация: result = [intervals[0]]. 3) Для каждого следующего: если start <= result[-1].end, merge (update end = max). Иначе — добавить новый. O(n log n). Ключ: после сортировки достаточно одного прохода.
-
-Что такое Insert Interval?
-?
-Вставить новый интервал в отсортированный список, merge при необходимости. Три фазы: 1) все интервалы до нового (end < new.start). 2) все пересекающиеся (start <= new.end) — merge. 3) все после. O(n).
-
-Какие типы задач на интервалы?
-?
-1) Merge: объединение пересекающихся. 2) Insert: вставка и merge. 3) Scheduling: минимум ресурсов для всех интервалов. 4) Selection: максимум непересекающихся. 5) Gap finding: пропуски между интервалами. 6) Intersection: общие части двух списков.
-
-Что такое Sweep Line для интервалов?
-?
-Преобразуем интервалы в события: (time, +1) для start, (time, -1) для end. Сортируем. Проходим, отслеживая counter. Максимум counter = макс. одновременных интервалов. Работает для: meeting rooms, overlapping, max concurrent.
-
-Как найти пересечение двух отсортированных списков интервалов?
-?
-Two Pointers: по одному указателю на каждый список. Пересечение: [max(start1, start2), min(end1, end2)] если max(start) <= min(end). Двигаем указатель с меньшим end. O(n + m).
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[patterns/top-k-elements-pattern]] | Top K Elements паттерн |
-| Углубиться | [[algorithms/greedy-algorithms]] | Greedy для interval scheduling |
-| Смежная тема | [[patterns/two-pointers-pattern]] | Two Pointers для intersection |
-| Обзор | [[patterns/patterns-overview]] | Вернуться к карте паттернов |
-
-
----
-
-*Обновлено: 2026-01-08 — добавлены педагогические секции (интуиция интервалов, 6 типичных ошибок, 5 ментальных моделей)*
+Before continuing, explain why an empty booking differs from a closed singleton, why a one-pop allocation heap may retain idle rooms, and why intersection output can exceed the shorter input length. Construct a nested-input failure for raw-adjacent union and distinguish overlap, union measure and labelled-pair reporting. Continue to [[string-algorithms-advanced]] for representation and matching contracts, or use [[patterns-overview]] to connect the reviewed algorithm routes.

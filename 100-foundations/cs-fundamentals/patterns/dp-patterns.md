@@ -1,7 +1,7 @@
 ---
-title: "Паттерны динамического программирования"
+title: "Dynamic Programming Patterns"
 created: 2025-12-29
-modified: 2026-07-25
+modified: 2026-10-31
 type: deep-dive
 status: published
 confidence: high
@@ -30,1275 +30,220 @@ reading_time: 45
 
 # Dynamic Programming Patterns
 
-> Каталог узнаваемых форм DP-задач. Не «что такое DP» — а «какой это паттерн и по какому шаблону писать».
+A pattern is useful when it explains which information a subproblem must preserve. “Two strings” suggests prefix states, but it does not tell us whether a mismatch costs one replacement or requires a deletion and an insertion. “Choose items” leaves open whether repeated values denote distinct items and whether each item may be reused. These choices determine the recurrence before a familiar template becomes safe to apply.
 
-**Что где лежит.** Теория DP — принцип оптимальности Беллмана, optimal substructure и overlapping subproblems, top-down vs bottom-up, метод FAST, типичные заблуждения — разобрана в [[dynamic-programming]]; эта заметка на неё опирается и не пересказывает. Продвинутые оптимизации самих рекуррент (Convex Hull Trick, Divide & Conquer, SOS DP, матричное возведение в степень, Knuth) — в [[dp-optimization]].
+This catalogue builds on [[dynamic-programming]]. The route starts with item selection and repeated choices, then develops sequence alignment and ordering before turning to paths and intervals. Each family includes a contract and a counterexample to a tempting shortcut. Read [[binary-search-pattern]] for the lower-bound search used by LIS, and continue to [[dp-optimization]] after the underlying recurrences are clear.
 
+The [Python companion](../examples/dp_pattern_models.py) and [Kotlin companion](../examples/DynamicPatterns.kt) implement the examples. Reviewed [foundation models](../examples/dp_models.py) supply the earlier counting and selection algorithms. Their reconstructing LCS and knapsack routines are reused without another implementation or repeated chapter credit. Kotlin reuses [DPAlgorithms.kt](../examples/DPAlgorithms.kt) for the existing native foundations. Run [check_dp_patterns.py](../examples/check_dp_patterns.py) for the independent references and every displayed program. Python examples require the companion directory on `PYTHONPATH`; Kotlin examples import the compiled modules.
 
-## TL;DR
+## Linear history: define what the last position means
 
-DP решает задачи с **overlapping subproblems** и **optimal substructure** через кэширование результатов. **Top-down** (рекурсия + memo) vs **Bottom-up** (итеративно). Пять основных паттернов: **Fibonacci** (зависимость от предыдущих), **0/1 Knapsack** (выбрать/не выбрать), **LCS** (две последовательности), **LIS** (возрастающая подпоследовательность), **Grid DP** (пути в матрице).
+Stair counting keeps the number of ordered one-step and two-step compositions of a total. Its zero case is one empty composition, and its next value is the sum of the previous two. Nonadjacent selection uses a different operation on a similar frontier: either skip the next value or take it after skipping its neighbor. The two live variables represent optimal **prefixes**, not a promise that a particular endpoint was selected.
 
----
+Maximum subarray asks for a contiguous, nonempty interval. Let $E_i$ be the best sum of a nonempty interval ending exactly at $i$. Either start at $i$ or extend the previous interval, so $E_i=\max(a_i,E_{i-1}+a_i)$. The answer is the maximum $E_i$. For an all-negative input the largest element is the answer; initializing the global optimum to zero would silently permit an empty interval.
 
+The Python implementation returns the sum and a half-open interval `[start, stop)`. Ties prefer the earliest start, then the earliest stop. An empty input has no nonempty interval and returns `None`. Nonadjacent selection instead permits the empty selection and can return zero for negative values. A pattern label cannot replace these output conventions.
 
-## Prerequisites
+Decode-ways problems also use short histories, but only valid encodings contribute transitions. A zero digit cannot always stand alone, and a two-digit move must lie in the allowed code range. Circular nonadjacent selection adds an endpoint compatibility constraint; a usual reduction compares the two linear cases excluding one endpoint. These are extensions to derive, not implemented promises attached to the stair recurrence.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Теория DP** | Состояние, переход, база; memo vs tabulation | [[dynamic-programming]] |
-| **Рекурсия** | Паттерны формулируются как рекурренты | [[recursion-fundamentals]] |
-| **Big O нотация** | Оценка O(n·W), O(n·m), O(n log n) | [[big-o-complexity]] |
-| **Массивы** | 1D/2D DP-таблицы | [[arrays-strings]] |
+## Indexed items: feasibility and counted sign assignments
 
+For equal partition of nonnegative indexed integers, a subset must total half the full sum. An odd full sum is impossible. Initialize feasibility of sum zero to true, then process each item with descending sum indices so it is used once. Empty input is partitionable into two empty parts under this API; requiring both parts nonempty would be another specification.
 
-## Основные паттерны
+Target Sum assigns either a plus or a minus sign to **each indexed element**. If the positive and negative groups total $P$ and $N$, then $P-N=t$ and $P+N=S$, giving $P=(S+t)/2$. The nonnegative-input reduction requires $|t|\le S$ and matching parity. Count indexed subsets of the required sum with descending updates. Complementing a chosen subset is a bijection to subsets totaling $S-P$, so the Python implementation uses the smaller target for its table.
 
-### 1. Fibonacci Pattern (Linear DP)
+Five indexed ones with target three give five assignments: exactly one of the five positions receives a minus sign. Saying that four positions can be chosen from five in four ways is a counting error. Equal values do not erase index identity. A zero is especially instructive: its plus and minus choices produce the same numeric sum but different sign assignments, so it doubles every reachable count. Seventy zeros at target zero give $2^{70}$, beyond signed 64-bit range.
 
-```
-Когда использовать:
-- dp[i] зависит от dp[i-1], dp[i-2], ...
-- Ответ — один параметр (индекс)
-
-Примеры:
-- Climbing Stairs: dp[i] = dp[i-1] + dp[i-2]
-- House Robber: dp[i] = max(dp[i-1], dp[i-2] + nums[i])
-- Decode Ways: dp[i] = dp[i-1] + dp[i-2] (если валидно)
-
-Оптимизация памяти: O(n) → O(1) — храним только 2 последних значения
+```mermaid
+flowchart LR
+    A[One indexed zero] --> B[Choose plus zero]
+    A --> C[Choose minus zero]
+    B --> D[Same numeric sum, one distinct assignment]
+    C --> E[Same numeric sum, another assignment]
+    D --> F[Counts add: multiply by two]
+    E --> F
 ```
 
-### 2. 0/1 Knapsack Pattern
-
-```
-Когда использовать:
-- Есть набор элементов
-- Для каждого: взять или не взять (0 или 1)
-- Ограничение (вес, сумма, количество)
-- Цель: максимизировать/минимизировать
-
-State: dp[i][w] = макс. ценность с первыми i предметами и ёмкостью w
-
-Transition: dp[i][w] = max(
-    dp[i-1][w],           // не берём предмет i
-    dp[i-1][w-weight[i]] + value[i]  // берём предмет i
-)
-
-Примеры:
-- Partition Equal Subset Sum
-- Target Sum
-- Last Stone Weight II
-```
-
-### 3. Unbounded Knapsack Pattern
-
-```
-Когда использовать:
-- То же что 0/1, но можно брать неограниченно
-
-Transition: dp[i][w] = max(
-    dp[i-1][w],           // не берём предмет i
-    dp[i][w-weight[i]] + value[i]  // берём предмет i (i, не i-1!)
-)
-
-Примеры:
-- Coin Change (минимум монет)
-- Coin Change II (количество способов)
-- Rod Cutting
-```
-
-### 4. LCS Pattern (Longest Common Subsequence)
-
-```
-Когда использовать:
-- Две последовательности
-- Найти общую подпоследовательность
-- Минимальные изменения (edit distance)
-
-State: dp[i][j] = LCS для s1[0..i-1] и s2[0..j-1]
-
-Transition:
-  if s1[i-1] == s2[j-1]:
-      dp[i][j] = dp[i-1][j-1] + 1
-  else:
-      dp[i][j] = max(dp[i-1][j], dp[i][j-1])
-
-Примеры:
-- Longest Common Subsequence
-- Edit Distance
-- Shortest Common Supersequence
-```
-
-### 5. LIS Pattern (Longest Increasing Subsequence)
-
-```
-Когда использовать:
-- Одна последовательность
-- Найти подпоследовательность с условием (возрастающая, битоническая)
-
-State (O(n²)): dp[i] = длина LIS заканчивающейся на i
-
-Transition: dp[i] = max(dp[j] + 1) для всех j < i где nums[j] < nums[i]
-
-Оптимизация (O(n log n)): Binary Search + patience sort
-
-Примеры:
-- Longest Increasing Subsequence
-- Russian Doll Envelopes
-- Number of Longest Increasing Subsequence
-```
-
-### 6. Grid DP Pattern
-
-```
-Когда использовать:
-- Матрица/сетка
-- Пути из угла в угол
-- Движение: вправо, вниз (или другие направления)
-
-State: dp[i][j] = ответ для позиции (i,j)
-
-Transition: dp[i][j] = f(dp[i-1][j], dp[i][j-1], ...)
-
-Примеры:
-- Unique Paths
-- Minimum Path Sum
-- Dungeon Game
-- Maximal Square
-```
-
----
-
-## Как это работает?
-
-### Climbing Stairs (Fibonacci Pattern)
-
-```
-n = 5 ступенек
-
-Top-Down:
-  climb(5) → нужны climb(4), climb(3)
-  climb(4) → нужны climb(3), climb(2)  ← climb(3) уже в кэше!
-  climb(3) → нужны climb(2), climb(1)
-  ...
-
-Bottom-Up:
-  dp[1] = 1
-  dp[2] = 2
-  dp[3] = dp[1] + dp[2] = 3
-  dp[4] = dp[2] + dp[3] = 5
-  dp[5] = dp[3] + dp[4] = 8  ← ответ
-
-Space Optimized:
-  prev1 = 1, prev2 = 2
-  for i in 3..5:
-      curr = prev1 + prev2
-      prev1 = prev2
-      prev2 = curr
-  return prev2 = 8
-```
-
-### 0/1 Knapsack
-
-```
-items = [(weight=1, value=1), (w=2, v=6), (w=3, v=10)]
-capacity = 5
-
-Таблица dp[i][w]:
-
-     w: 0  1  2  3  4  5
-  i=0:  0  0  0  0  0  0   (нет предметов)
-  i=1:  0  1  1  1  1  1   (+предмет 1: w=1, v=1)
-  i=2:  0  1  6  7  7  7   (+предмет 2: w=2, v=6)
-  i=3:  0  1  6 10 11 16   (+предмет 3: w=3, v=10)
-                        ↑
-                      ответ = 16
-
-Backtrack: dp[3][5]=16 включает предмет 3 (w=3, v=10)
-           dp[2][2]=6 включает предмет 2 (w=2, v=6)
-           Итого: предметы 2 и 3, value = 16
-```
-
-### LCS (Longest Common Subsequence)
-
-```
-s1 = "ABCDE", s2 = "ACE"
-
-Таблица dp[i][j]:
-
-      ""  A  C  E
-  "":  0  0  0  0
-  A:   0  1  1  1   (A совпало)
-  B:   0  1  1  1
-  C:   0  1  2  2   (C совпало)
-  D:   0  1  2  2
-  E:   0  1  2  3   (E совпало)
-              ↑
-           ответ = 3, LCS = "ACE"
-```
-
----
-
-## Сложность операций
-
-| Паттерн | Время | Память | С оптимизацией |
-|---------|-------|--------|----------------|
-| Fibonacci | O(n) | O(n) | O(1) |
-| 0/1 Knapsack | O(n×W) | O(n×W) | O(W) |
-| Unbounded Knapsack | O(n×W) | O(n×W) | O(W) |
-| LCS | O(n×m) | O(n×m) | O(min(n,m)) |
-| LIS (naive) | O(n²) | O(n) | — |
-| LIS (optimized) | O(n log n) | O(n) | — |
-| Grid DP | O(n×m) | O(n×m) | O(m) |
-
----
-
-## Реализация
-
-### Kotlin
-
-```kotlin
-// ═══════════════════════════════════════════════════════════════════════════
-// FIBONACCI PATTERN: CLIMBING STAIRS
-// ═══════════════════════════════════════════════════════════════════════════
-
-// Top-Down (Memoization)
-fun climbStairsTopDown(n: Int): Int {
-    val memo = mutableMapOf<Int, Int>()
-
-    fun dp(i: Int): Int {
-        /**
-         * Базовые случаи:
-         * i=1 → 1 способ (один шаг)
-         * i=2 → 2 способа (1+1 или 2)
-         */
-        if (i <= 2) return i
-        return memo.getOrPut(i) { dp(i - 1) + dp(i - 2) }
-    }
-
-    return dp(n)
-}
-
-// Bottom-Up (Tabulation)
-fun climbStairsBottomUp(n: Int): Int {
-    if (n <= 2) return n
-
-    val dp = IntArray(n + 1)
-    dp[1] = 1
-    dp[2] = 2
-
-    for (i in 3..n) {
-        dp[i] = dp[i - 1] + dp[i - 2]
-    }
-
-    return dp[n]
-}
-
-// Space Optimized O(1)
-fun climbStairs(n: Int): Int {
-    if (n <= 2) return n
-
-    /**
-     * Оптимизация памяти: храним только 2 последних значения
-     *
-     * prev1 = dp[i-2] (на 2 ступени назад)
-     * prev2 = dp[i-1] (на 1 ступень назад)
-     *
-     * Пример: n=5
-     * Начало: prev1=1 (dp[1]), prev2=2 (dp[2])
-     * i=3: curr=1+2=3, prev1=2, prev2=3
-     * i=4: curr=2+3=5, prev1=3, prev2=5
-     * i=5: curr=3+5=8, prev1=5, prev2=8
-     * Ответ: 8
-     */
-    var prev1 = 1
-    var prev2 = 2
-
-    for (i in 3..n) {
-        val curr = prev1 + prev2
-        prev1 = prev2
-        prev2 = curr
-    }
-
-    return prev2
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// FIBONACCI PATTERN: HOUSE ROBBER
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun rob(nums: IntArray): Int {
-    if (nums.isEmpty()) return 0
-    if (nums.size == 1) return nums[0]
-
-    /**
-     * prev1 = максимальная добыча БЕЗ предыдущего дома
-     * prev2 = максимальная добыча ВКЛЮЧАЯ предыдущий дом
-     *
-     * Для каждого дома с деньгами num выбираем:
-     * 1. Не грабим текущий → берём prev2
-     * 2. Грабим текущий → берём prev1 + num (пропустили предыдущий)
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: [2, 7, 9, 3, 1]
-     * Начало: prev1=0, prev2=0
-     * num=2: curr=max(0, 0+2)=2, prev1=0, prev2=2
-     * num=7: curr=max(2, 0+7)=7, prev1=2, prev2=7
-     * num=9: curr=max(7, 2+9)=11, prev1=7, prev2=11
-     * num=3: curr=max(11, 7+3)=11, prev1=11, prev2=11
-     * num=1: curr=max(11, 11+1)=12, prev1=11, prev2=12
-     * Ответ: 12 (грабим дома 1,3,5: 2+9+1=12)
-     */
-    var prev1 = 0
-    var prev2 = 0
-
-    for (num in nums) {
-        // Выбор: взять текущий (prev1 + num) или пропустить (prev2)
-        val curr = maxOf(prev2, prev1 + num)
-        prev1 = prev2
-        prev2 = curr
-    }
-
-    return prev2
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 0/1 KNAPSACK PATTERN: PARTITION EQUAL SUBSET SUM
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun canPartition(nums: IntArray): Boolean {
-    val sum = nums.sum()
-    // Нечётную сумму невозможно разделить на 2 равные части
-    // Пример: sum=11 → 11/2 = 5.5, не целое число
-    if (sum % 2 != 0) return false
-
-    val target = sum / 2
-
-    /**
-     * dp[j] = можно ли набрать сумму j из элементов массива
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: nums = [1, 5, 11, 5], sum = 22, target = 11
-     *
-     * Начало: dp = [T, F, F, F, F, F, F, F, F, F, F, F]
-     *                0  1  2  3  4  5  6  7  8  9 10 11
-     *
-     * num=1:  dp = [T, T, F, F, F, F, F, F, F, F, F, F]
-     * num=5:  dp = [T, T, F, F, F, T, T, F, F, F, F, F]
-     * num=11: dp = [T, T, F, F, F, T, T, F, F, F, F, T] ← dp[11]=true!
-     *
-     * Ответ: true (подмножество {11} или {1,5,5} даёт 11)
-     */
-    val dp = BooleanArray(target + 1)
-    // Базовый случай: сумму 0 ВСЕГДА можно набрать (пустое подмножество)
-    dp[0] = true
-
-    for (num in nums) {
-        /**
-         * Идём СПРАВА НАЛЕВО (от target до num)
-         *
-         * Почему? Если идти слева направо, мы можем использовать
-         * один и тот же элемент несколько раз (это не 0/1 knapsack!)
-         *
-         * Справа налево: когда обновляем dp[j], dp[j-num] ещё "старое"
-         */
-        for (j in target downTo num) {
-            dp[j] = dp[j] || dp[j - num]
-        }
-    }
-
-    return dp[target]
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 0/1 KNAPSACK PATTERN: TARGET SUM
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun findTargetSumWays(nums: IntArray, target: Int): Int {
-    val sum = nums.sum()
-
-    /**
-     * МАТЕМАТИЧЕСКОЕ ПРЕОБРАЗОВАНИЕ:
-     *
-     * Пусть P = сумма чисел со знаком +
-     * Пусть N = сумма чисел со знаком -
-     *
-     * P - N = target  (по условию)
-     * P + N = sum     (сумма всех чисел)
-     *
-     * Складываем: 2P = target + sum
-     * Значит: P = (target + sum) / 2
-     *
-     * Задача свелась к: "сколько подмножеств с суммой P?"
-     *
-     * Пример: nums=[1,1,1,1,1], target=3
-     * sum=5, P=(3+5)/2=4
-     * Ищем подмножества с суммой 4: {1,1,1,1} (4 способа выбрать 4 из 5 единиц)
-     */
-    if ((target + sum) % 2 != 0 || target + sum < 0) return 0
-
-    val subsetSum = (target + sum) / 2
-
-    val dp = IntArray(subsetSum + 1)
-    // Один способ набрать сумму 0 — не брать ничего
-    dp[0] = 1
-
-    for (num in nums) {
-        for (j in subsetSum downTo num) {
-            dp[j] += dp[j - num]
-        }
-    }
-
-    return dp[subsetSum]
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// UNBOUNDED KNAPSACK: COIN CHANGE (Minimum coins)
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun coinChange(coins: IntArray, amount: Int): Int {
-    /**
-     * dp[i] = минимальное количество монет для суммы i
-     *
-     * Инициализация: amount + 1 — это "бесконечность"
-     * Почему amount + 1? Максимум нужно amount монет (все по 1)
-     * Если после вычислений dp[amount] > amount, значит невозможно
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: coins=[1,2,5], amount=11
-     *
-     * dp = [0, ∞, ∞, ∞, ∞, ∞, ∞, ∞, ∞, ∞, ∞, ∞]
-     *       0  1  2  3  4  5  6  7  8  9  10 11
-     *
-     * i=1: dp[1] = min(∞, dp[0]+1) = 1
-     * i=2: dp[2] = min(∞, dp[1]+1, dp[0]+1) = 1
-     * i=5: dp[5] = min(∞, dp[4]+1, dp[3]+1, dp[0]+1) = 1
-     * ...
-     * i=11: dp[11] = 3 (монеты: 5+5+1)
-     */
-    val dp = IntArray(amount + 1) { amount + 1 }
-    dp[0] = 0  // Для суммы 0 нужно 0 монет
-
-    for (i in 1..amount) {
-        for (coin in coins) {
-            if (coin <= i) {
-                dp[i] = minOf(dp[i], dp[i - coin] + 1)
-            }
-        }
-    }
-
-    return if (dp[amount] > amount) -1 else dp[amount]
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// UNBOUNDED KNAPSACK: COIN CHANGE II (Number of ways)
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun change(amount: Int, coins: IntArray): Int {
-    // dp[i] = количество способов набрать сумму i
-    val dp = IntArray(amount + 1)
-    dp[0] = 1
-
-    /**
-     * ВАЖНО: порядок циклов определяет комбинации vs перестановки!
-     *
-     * Внешний по монетам, внутренний по суммам → КОМБИНАЦИИ
-     * (1+2 и 2+1 считаются как ОДИН способ)
-     *
-     * Внешний по суммам, внутренний по монетам → ПЕРЕСТАНОВКИ
-     * (1+2 и 2+1 считаются как ДВА способа)
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: coins=[1,2,5], amount=5
-     *
-     * После coin=1: dp = [1,1,1,1,1,1] (только единицами)
-     * После coin=2: dp = [1,1,2,2,3,3] (добавили двойки)
-     * После coin=5: dp = [1,1,2,2,3,4] (добавили пятёрку)
-     *
-     * 4 способа: {5}, {2+2+1}, {2+1+1+1}, {1+1+1+1+1}
-     */
-    for (coin in coins) {
-        for (i in coin..amount) {
-            dp[i] += dp[i - coin]
-        }
-    }
-
-    return dp[amount]
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// LCS PATTERN: LONGEST COMMON SUBSEQUENCE
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun longestCommonSubsequence(text1: String, text2: String): Int {
-    val m = text1.length
-    val n = text2.length
-
-    /**
-     * dp[i][j] = длина LCS для text1[0..i-1] и text2[0..j-1]
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: text1="abcde", text2="ace"
-     *
-     *     ""  a  c  e
-     * ""   0  0  0  0
-     * a    0  1  1  1
-     * b    0  1  1  1
-     * c    0  1  2  2
-     * d    0  1  2  2
-     * e    0  1  2  3  ← ответ: 3 ("ace")
-     *
-     * Если символы равны: берём диагональ + 1
-     * Если разные: max(сверху, слева)
-     */
-    val dp = Array(m + 1) { IntArray(n + 1) }
-
-    for (i in 1..m) {
-        for (j in 1..n) {
-            if (text1[i - 1] == text2[j - 1]) {
-                // Символы совпали → добавляем к LCS и берём диагональ
-                dp[i][j] = dp[i - 1][j - 1] + 1
-            } else {
-                // Символы разные → берём максимум из "без последнего из text1" или "без последнего из text2"
-                dp[i][j] = maxOf(dp[i - 1][j], dp[i][j - 1])
-            }
-        }
-    }
-
-    return dp[m][n]
-}
-
-// Space Optimized O(min(m,n))
-fun longestCommonSubsequenceOptimized(text1: String, text2: String): Int {
-    val (short, long) = if (text1.length < text2.length) text1 to text2 else text2 to text1
-    val m = short.length
-    val n = long.length
-
-    var prev = IntArray(m + 1)
-    var curr = IntArray(m + 1)
-
-    for (i in 1..n) {
-        for (j in 1..m) {
-            if (long[i - 1] == short[j - 1]) {
-                curr[j] = prev[j - 1] + 1
-            } else {
-                curr[j] = maxOf(prev[j], curr[j - 1])
-            }
-        }
-        // Swap: prev становится curr, curr становится prev
-        // Используем also для атомарного обмена в одну строку
-        prev = curr.also { curr = prev }
-    }
-
-    return prev[m]
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// LCS PATTERN: EDIT DISTANCE
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun minDistance(word1: String, word2: String): Int {
-    val m = word1.length
-    val n = word2.length
-
-    /**
-     * dp[i][j] = минимум операций для преобразования
-     * word1[0..i-1] → word2[0..j-1]
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: "horse" → "ros"
-     *
-     *     ""  r  o  s
-     * ""   0  1  2  3
-     * h    1  1  2  3
-     * o    2  2  1  2
-     * r    3  2  2  2
-     * s    4  3  3  2
-     * e    5  4  4  3  ← ответ: 3 операции
-     *
-     * Операции: horse → rorse (replace h→r) → rose (delete r) → ros (delete e)
-     */
-    val dp = Array(m + 1) { IntArray(n + 1) }
-
-    /**
-     * Базовые случаи:
-     * dp[i][0] = i операций (удалить все i символов)
-     * dp[0][j] = j операций (вставить все j символов)
-     */
-    for (i in 0..m) dp[i][0] = i
-    for (j in 0..n) dp[0][j] = j
-
-    for (i in 1..m) {
-        for (j in 1..n) {
-            if (word1[i - 1] == word2[j - 1]) {
-                // Символы равны — бесплатно, берём диагональ
-                dp[i][j] = dp[i - 1][j - 1]
-            } else {
-                /**
-                 * Три варианта (выбираем минимум + 1 операция):
-                 * - dp[i-1][j]: удалить символ из word1
-                 * - dp[i][j-1]: вставить символ в word1
-                 * - dp[i-1][j-1]: заменить символ
-                 */
-                dp[i][j] = 1 + minOf(
-                    dp[i - 1][j],     // delete
-                    dp[i][j - 1],     // insert
-                    dp[i - 1][j - 1]  // replace
-                )
-            }
-        }
-    }
-
-    return dp[m][n]
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// LIS PATTERN: LONGEST INCREASING SUBSEQUENCE
-// ═══════════════════════════════════════════════════════════════════════════
-
-// O(n²) solution
-fun lengthOfLIS(nums: IntArray): Int {
-    val n = nums.size
-    /**
-     * dp[i] = длина наибольшей возрастающей подпоследовательности,
-     * ЗАКАНЧИВАЮЩЕЙСЯ на элементе nums[i]
-     *
-     * Инициализация: 1, потому что сам элемент — LIS длины 1
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: nums = [10, 9, 2, 5, 3, 7, 101, 18]
-     *
-     * dp = [1, 1, 1, 1, 1, 1, 1, 1] — начальное
-     * i=3 (num=5): 2 < 5 → dp[3] = max(1, dp[2]+1) = 2
-     * i=4 (num=3): 2 < 3 → dp[4] = max(1, dp[2]+1) = 2
-     * i=5 (num=7): 2,5,3 < 7 → dp[5] = max(dp[2],dp[3],dp[4])+1 = 3
-     * ...
-     * Ответ: max(dp) = 4 (подпоследовательность [2,3,7,101] или [2,5,7,101])
-     */
-    val dp = IntArray(n) { 1 }
-
-    for (i in 1 until n) {
-        for (j in 0 until i) {
-            if (nums[j] < nums[i]) {
-                dp[i] = maxOf(dp[i], dp[j] + 1)
-            }
-        }
-    }
-
-    return dp.max()
-}
-
-// O(n log n) solution with Binary Search
-fun lengthOfLISOptimized(nums: IntArray): Int {
-    /**
-     * tails[i] = минимальный последний элемент LIS длины (i+1)
-     *
-     * КЛЮЧЕВАЯ ИДЕЯ:
-     * - Если num > все элементы в tails → расширяем LIS
-     * - Иначе → заменяем первый элемент >= num
-     *
-     * Замена НЕ ломает LIS! Мы просто запоминаем,
-     * что есть "лучший" (меньший) конец для той же длины
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: nums = [10, 9, 2, 5, 3, 7, 101]
-     *
-     * num=10: tails = [10]
-     * num=9:  tails = [9]      ← заменили 10 на 9 (меньший конец для длины 1)
-     * num=2:  tails = [2]      ← заменили 9 на 2
-     * num=5:  tails = [2, 5]   ← 5 > 2, расширили
-     * num=3:  tails = [2, 3]   ← заменили 5 на 3 (меньший конец для длины 2)
-     * num=7:  tails = [2, 3, 7]   ← 7 > 3, расширили
-     * num=101: tails = [2, 3, 7, 101] ← расширили
-     *
-     * Ответ: tails.size = 4
-     */
-    val tails = mutableListOf<Int>()
-
-    for (num in nums) {
-        val pos = tails.binarySearch(num).let { if (it < 0) -it - 1 else it }
-        if (pos == tails.size) {
-            // Новый максимум — увеличиваем длину LIS
-            tails.add(num)
-        } else {
-            // Нашли меньший конец для LIS той же длины
-            tails[pos] = num
-        }
-    }
-
-    return tails.size
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// GRID DP: UNIQUE PATHS
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun uniquePaths(m: Int, n: Int): Int {
-    /**
-     * dp[i][j] = количество уникальных путей до клетки (i, j)
-     *
-     * Инициализация: все 1, потому что первая строка и столбец
-     * имеют только один путь (вправо или вниз)
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: m=3, n=3
-     *
-     * 1  1  1
-     * 1  2  3
-     * 1  3  6  ← ответ: 6 путей
-     *
-     * Формула: dp[i][j] = dp[i-1][j] + dp[i][j-1]
-     * (сверху + слева, т.к. можно прийти только оттуда)
-     */
-    val dp = Array(m) { IntArray(n) { 1 } }
-
-    for (i in 1 until m) {
-        for (j in 1 until n) {
-            // Пути сверху + пути слева
-            dp[i][j] = dp[i - 1][j] + dp[i][j - 1]
-        }
-    }
-
-    return dp[m - 1][n - 1]
-}
-
-// Space Optimized O(n)
-fun uniquePathsOptimized(m: Int, n: Int): Int {
-    /**
-     * Оптимизация памяти: храним только одну строку
-     *
-     * dp[j] — "сверху" (старое значение из предыдущей строки)
-     * dp[j-1] — "слева" (новое значение из текущей строки)
-     *
-     * dp[j] += dp[j-1] эквивалентно dp[j] = dp[j] + dp[j-1]
-     */
-    val dp = IntArray(n) { 1 }
-
-    for (i in 1 until m) {
-        for (j in 1 until n) {
-            dp[j] += dp[j - 1]
-        }
-    }
-
-    return dp[n - 1]
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// GRID DP: MINIMUM PATH SUM
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun minPathSum(grid: Array<IntArray>): Int {
-    val m = grid.size
-    val n = grid[0].size
-
-    /**
-     * In-place модификация: grid[i][j] становится минимальной суммой пути до (i,j)
-     *
-     * ПОШАГОВЫЙ ПРИМЕР:
-     * Исходная сетка:     После обработки:
-     * 1  3  1             1  4  5
-     * 1  5  1      →      2  7  6
-     * 4  2  1             6  8  7  ← ответ: 7
-     *
-     * Путь: 1→3→1→1→1 = 7
-     */
-    for (i in 0 until m) {
-        for (j in 0 until n) {
-            when {
-                // Начальная точка — не меняем
-                i == 0 && j == 0 -> { }
-                // Первая строка — можно прийти только слева
-                i == 0 -> grid[i][j] += grid[i][j - 1]
-                // Первый столбец — можно прийти только сверху
-                j == 0 -> grid[i][j] += grid[i - 1][j]
-                // Остальные — минимум из сверху и слева
-                else -> grid[i][j] += minOf(grid[i - 1][j], grid[i][j - 1])
-            }
-        }
-    }
-
-    return grid[m - 1][n - 1]
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// KADANE'S ALGORITHM: MAXIMUM SUBARRAY
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun maxSubArray(nums: IntArray): Int {
-    /**
-     * Алгоритм Кадане (Kadane's Algorithm)
-     *
-     * maxEndingHere = максимальная сумма подмассива, ЗАКАНЧИВАЮЩЕГОСЯ здесь
-     * maxSoFar = глобальный максимум
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: nums = [-2, 1, -3, 4, -1, 2, 1, -5, 4]
-     *
-     * i=0: maxEndingHere = -2, maxSoFar = -2
-     * i=1: maxEndingHere = max(1, -2+1) = 1, maxSoFar = 1
-     * i=2: maxEndingHere = max(-3, 1-3) = -2, maxSoFar = 1
-     * i=3: maxEndingHere = max(4, -2+4) = 4, maxSoFar = 4
-     * i=4: maxEndingHere = max(-1, 4-1) = 3, maxSoFar = 4
-     * i=5: maxEndingHere = max(2, 3+2) = 5, maxSoFar = 5
-     * i=6: maxEndingHere = max(1, 5+1) = 6, maxSoFar = 6 ✓
-     *
-     * Ответ: 6 (подмассив [4, -1, 2, 1])
-     */
-    var maxSoFar = nums[0]
-    var maxEndingHere = nums[0]
-
-    for (i in 1 until nums.size) {
-        /**
-         * Ключевое решение на каждом шаге:
-         * 1. Начать новый подмассив с nums[i]
-         * 2. Продолжить текущий: maxEndingHere + nums[i]
-         *
-         * Выбираем максимум из двух вариантов
-         */
-        maxEndingHere = maxOf(nums[i], maxEndingHere + nums[i])
-        maxSoFar = maxOf(maxSoFar, maxEndingHere)
-    }
-
-    return maxSoFar
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// PALINDROME DP: LONGEST PALINDROMIC SUBSTRING
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun longestPalindrome(s: String): String {
-    val n = s.length
-    if (n < 2) return s
-
-    /**
-     * dp[i][j] = true, если подстрока s[i..j] является палиндромом
-     *
-     * Рекуррентное соотношение:
-     * dp[i][j] = (s[i] == s[j]) && dp[i+1][j-1]
-     *
-     * То есть: крайние символы равны И внутренняя часть — палиндром
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: s = "babad"
-     *
-     * Длина 1: все true (a, b, a, b, a, d — все палиндромы)
-     * Длина 2: "ba"=false, "ab"=false, "ba"=false, "ad"=false
-     * Длина 3: "bab"=true (b==b, "a"=true), "aba"=true
-     * Длина 4: "baba"=false (b==a? нет)
-     * Длина 5: "babad"=false
-     *
-     * Ответ: "bab" или "aba" (длина 3)
-     */
-    val dp = Array(n) { BooleanArray(n) }
-    var start = 0
-    var maxLen = 1
-
-    // Базовый случай: все подстроки длины 1 — палиндромы
-    for (i in 0 until n) dp[i][i] = true
-
-    // Подстроки длины 2: палиндром только если оба символа равны
-    for (i in 0 until n - 1) {
-        if (s[i] == s[i + 1]) {
-            dp[i][i + 1] = true
-            start = i
-            maxLen = 2
-        }
-    }
-
-    // Подстроки длины 3+: используем рекуррентное соотношение
-    for (len in 3..n) {
-        for (i in 0..n - len) {
-            val j = i + len - 1
-            // Крайние равны И внутренняя часть — палиндром
-            if (s[i] == s[j] && dp[i + 1][j - 1]) {
-                dp[i][j] = true
-                start = i
-                maxLen = len
-            }
-        }
-    }
-
-    return s.substring(start, start + maxLen)
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// WORD BREAK
-// ═══════════════════════════════════════════════════════════════════════════
-
-fun wordBreak(s: String, wordDict: List<String>): Boolean {
-    val wordSet = wordDict.toSet()
-    val n = s.length
-
-    /**
-     * dp[i] = true, если строку s[0..i-1] можно разбить на слова из словаря
-     *
-     * Рекуррентное соотношение:
-     * dp[i] = true, если существует j < i такой, что:
-     *   1. dp[j] = true (s[0..j-1] можно разбить)
-     *   2. s[j..i-1] есть в словаре
-     *
-     * ПОШАГОВЫЙ ПРИМЕР: s = "leetcode", dict = ["leet", "code"]
-     *
-     * dp[0] = true (пустая строка)
-     * dp[4] = dp[0] && "leet" in dict = true ✓
-     * dp[8] = dp[4] && "code" in dict = true ✓
-     *
-     * Ответ: true
-     */
-    val dp = BooleanArray(n + 1)
-    // Базовый случай: пустую строку всегда можно "разбить"
-    dp[0] = true
-
-    for (i in 1..n) {
-        for (j in 0 until i) {
-            // Если s[0..j-1] разбивается И s[j..i-1] есть в словаре
-            if (dp[j] && s.substring(j, i) in wordSet) {
-                dp[i] = true
-                break  // Нашли способ — дальше искать не нужно
-            }
-        }
-    }
-
-    return dp[n]
-}
-```
-
-### Python
+The Kotlin implementation evaluates sign assignments directly with a sparse map from exact sums to exact counts. It also uses sparse exact reachable sums for partition. This avoids overflowing a fixed-width total or allocating a numeric target table when only a few sums are reachable. It can still have exponentially many states. The Python dense reduction and Kotlin sparse formulation implement the same object contract with different resource costs. The [knapsack derivation](https://cp-algorithms.com/dynamic_programming/knapsack.html) and MIT's [pseudopolynomial analysis](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/mit6_006s20_lec18.pdf) explain the item-layer and capacity-size issues.
 
 ```python
-from typing import List
-from functools import lru_cache
+from dp_models import stairs_rolling, nonadjacent, min_coins, knapsack_table
+from dp_pattern_models import partition_equal, target_sum
 
-# ═══════════════════════════════════════════════════════════════════════════
-# FIBONACCI PATTERN: CLIMBING STAIRS
-# ═══════════════════════════════════════════════════════════════════════════
-
-def climb_stairs_memo(n: int) -> int:
-    @lru_cache(maxsize=None)  # WHY: автоматическая мемоизация
-    def dp(i: int) -> int:
-        if i <= 2:
-            return i
-        return dp(i - 1) + dp(i - 2)
-
-    return dp(n)
-
-def climb_stairs(n: int) -> int:
-    if n <= 2:
-        return n
-
-    prev1, prev2 = 1, 2
-
-    for _ in range(3, n + 1):
-        prev1, prev2 = prev2, prev1 + prev2
-
-    return prev2
-
-# ═══════════════════════════════════════════════════════════════════════════
-# COIN CHANGE
-# ═══════════════════════════════════════════════════════════════════════════
-
-def coin_change(coins: List[int], amount: int) -> int:
-    dp = [float('inf')] * (amount + 1)
-    dp[0] = 0
-
-    for i in range(1, amount + 1):
-        for coin in coins:
-            if coin <= i:
-                dp[i] = min(dp[i], dp[i - coin] + 1)
-
-    return dp[amount] if dp[amount] != float('inf') else -1
-
-# ═══════════════════════════════════════════════════════════════════════════
-# LCS
-# ═══════════════════════════════════════════════════════════════════════════
-
-def longest_common_subsequence(text1: str, text2: str) -> int:
-    m, n = len(text1), len(text2)
-    dp = [[0] * (n + 1) for _ in range(m + 1)]
-
-    for i in range(1, m + 1):
-        for j in range(1, n + 1):
-            if text1[i - 1] == text2[j - 1]:
-                dp[i][j] = dp[i - 1][j - 1] + 1
-            else:
-                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
-
-    return dp[m][n]
-
-# ═══════════════════════════════════════════════════════════════════════════
-# LIS (O(n log n))
-# ═══════════════════════════════════════════════════════════════════════════
-
-import bisect
-
-def length_of_lis(nums: List[int]) -> int:
-    tails = []
-
-    for num in nums:
-        pos = bisect.bisect_left(tails, num)
-        if pos == len(tails):
-            tails.append(num)
-        else:
-            tails[pos] = num
-
-    return len(tails)
+assert stairs_rolling(0) == 1
+assert nonadjacent([2, 7, 9, 3, 1]) == 12
+assert min_coins([1, 2, 5], 11).count == 3
+assert knapsack_table([(1, 1), (2, 6), (3, 10)], 5).value == 16
+assert partition_equal([1, 5, 11, 5])
+assert target_sum([1, 1, 1, 1, 1], 3) == 5
+assert target_sum([0, 0, 1], 1) == 4
 ```
 
----
-
-## Распространённые ошибки
-
-### 1. Неправильный порядок циклов в 0/1 Knapsack
+Unlimited coin types have a different identity model. Because denomination values identify unlimited types, duplicates are merged and all supplied values must be positive. Ascending amount updates preserve that reuse. For unordered combination counts, process types outside the amount loop; for ordered sequences, partition by the last coin with amounts outside. Minimum counts use `min` over feasible predecessors rather than adding their counts. Rod cutting has a related repeated-choice structure, but its price objective and exact-length base cases need their own definition.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: идём слева направо — используем элемент дважды!
-for (num in nums) {
-    for (j in num..target) {  // WRONG!
-        dp[j] = dp[j] || dp[j - num]
-    }
-}
+import dpstudy.stairs
+import dpstudy.minCoins
+import dppstudy.*
+import java.math.BigInteger
 
-// ✅ ПРАВИЛЬНО: справа налево для 0/1 Knapsack
-for (num in nums) {
-    // Идём справа налево, чтобы dp[j-num] было "старым" значением
-    // Если идти слева направо, dp[j-num] уже обновлён → используем num дважды!
-    for (j in target downTo num) {
-        dp[j] = dp[j] || dp[j - num]
-    }
+fun main() {
+    check(stairs(5) == BigInteger.valueOf(8))
+    check(minCoins(listOf(1, 2, 5), 11) == 3)
+    check(partitionEqual(listOf(1, 5, 11, 5)))
+    check(targetWays(List(5) { 1 }, BigInteger.valueOf(3)) == BigInteger.valueOf(5))
+    check(coinWays(listOf(1, 2, 5), 5) == BigInteger.valueOf(4))
 }
 ```
 
-### 2. Забыли base cases
+## Prefix pairs: LCS and edit distance share a table shape
+
+For LCS, state $(i,j)$ is the best common subsequence length of two prefixes. Equal last symbols permit the diagonal value plus one; unequal symbols require discarding one prefix endpoint. A two-row implementation needs the previous row, the current row's left neighbor, and the previous diagonal. Keep those meanings intact when rows are exchanged. A local variable swap is an evaluation-order operation, not a thread-atomic synchronization mechanism.
+
+The new rolling implementation returns a length with $O(\min(n,m))$ integer cells after choosing the shorter string as columns. The reviewed full-table implementation can reconstruct a witness. Discarding old rows loses the straightforward backward path; linear-space reconstruction requires an additional algorithm. Hirschberg's [1975 publication record](https://api.crossref.org/works/10.1145/360825.360861) identifies such a result, which is not implemented here.
+
+Unit-cost Levenshtein distance allows insertion, deletion, and substitution, with no adjacent-transposition operation. Empty-prefix distances are their lengths. Matching symbols cost nothing; a mismatch takes one plus the minimum of the three predecessor choices. Omitting that one makes edits free. The identity $|a|+|b|-2\mathrm{LCS}(a,b)$ gives the insertion/deletion-only distance, not this unit-substitution distance: changing `a` to `b` costs one substitution but two insertion/deletion operations.
+
+For `horse` to `ros`, one three-edit path is `horse → rorse → rose → ros`. For `ab` to `ba`, this API returns two, because swapping adjacent symbols is not an available single edit. The [Dasgupta–Papadimitriou–Vazirani chapter](https://people.eecs.berkeley.edu/~vazirani/algorithms/chap6.pdf) develops alignment costs; the [Wagner–Fischer record](https://api.crossref.org/works/10.1145/321796.321811) verifies the authorship of *The String-to-String Correction Problem*, rather than constituting a full-paper review.
+
+Both companions operate on Unicode code points for these string problems. Kotlin explicitly converts a JVM string with `codePoints()`; ordinary `String.length` and indexing use UTF-16 code units, which would count many emoji twice. Code points still differ from user-perceived grapheme clusters, and canonically equivalent text may need normalization before comparison. See the official [Java String contract](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html) and [Python Unicode discussion](https://docs.python.org/3/howto/unicode.html).
+
+```python
+from dp_models import lcs
+from dp_pattern_models import lcs_length, edit_distance, lis
+
+assert lcs("abcde", "ace") == (3, "ace")
+assert lcs_length("abcde", "ace") == 3
+assert edit_distance("horse", "ros") == 3
+assert edit_distance("a", "b") == 1
+assert edit_distance("😀", "") == 1
+answer = lis([3, 4, 5, 1, 2])
+assert answer.indices == (0, 1, 2) and answer.values == (3, 4, 5)
+```
+
+## Increasing subsequences: a frontier is not a witness
+
+The quadratic LIS recurrence stores the best length ending at each index: $D_i=1+\max_{j<i,\ a_j<a_i}D_j$, with an empty maximum contributing zero. The answer is the maximum $D_i$, or zero for empty input. A nondecreasing version changes the comparison to $a_j\le a_i$. Consequently `[2, 2]` has strict LIS length one and nondecreasing length two.
+
+The logarithmic method maintains the smallest possible final value for every attainable length. A smaller endpoint leaves at least as many future extension options as a larger one, which proves why replacing an endpoint is safe. For strict LIS, replace the first tail greater than or equal to the next value. For nondecreasing subsequences, replace the first tail strictly greater than it. Python's [bisect contract](https://docs.python.org/3/library/bisect.html) supplies these lower and upper bounds; the [authored LIS derivation](https://cp-algorithms.com/dynamic_programming/longest_increasing_subsequence.html) explains both recurrence and reconstruction.
+
+Tail values need not form a subsequence of the input. Processing `[3, 4, 5, 1, 2]` leaves tails `[1, 2, 5]`, but the five appeared before the one and two. The implementation records each tail's input index and the predecessor index selected when extending it. Following the final endpoint's predecessor chain reconstructs a real witness, here `[3, 4, 5]`. Later tail replacements do not rewrite those historical predecessor links.
+
+```mermaid
+flowchart LR
+    A[Input: 3, 4, 5, 1, 2] --> B[Final frontier: 1, 2, 5]
+    B --> C[5 occurs before 1 and 2: not an input subsequence]
+    A --> D[Stored endpoint and predecessor indices]
+    D --> E[Indices 0, 1, 2 reconstruct 3, 4, 5]
+```
+
+Ordinary tails store only one best endpoint per length, so they do not count all LIS witnesses. Counting requires lengths together with multiplicities and careful treatment of equal values. For two-dimensional envelope nesting, a common strict reduction sorts width ascending and equal-width height descending before applying strict LIS to heights. The tie order prevents two equal-width envelopes from nesting merely because their heights increase. These extensions are discussed as derivations, without an executed LIS-count or envelope implementation claim.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: не инициализировали dp[0]
-val dp = IntArray(n + 1)
-for (i in 1..n) {
-    dp[i] = dp[i - 1] + dp[i - 2]  // dp[0] = 0 по умолчанию — НЕПРАВИЛЬНО!
+import dppstudy.*
+
+fun main() {
+    val values = listOf(3, 4, 5, 1, 2)
+    check(lisIndices(values).map { values[it] } == listOf(3, 4, 5))
+    check(lisQuadratic(emptyList()) == 0)
+    check(lisIndices(listOf(2, 2), nondecreasing = true).size == 2)
+    check(lcsTable("abcde", "ace") == lcsLength("abcde", "ace"))
+    check(editDistance("😀", "") == 1)
 }
-
-// ✅ ПРАВИЛЬНО: явные base cases
-dp[0] = 1  // или 0, зависит от задачи
-dp[1] = 1
 ```
 
-### 3. Off-by-one в индексах LCS
+## Grids: old north, new west, and legal moves
+
+A right/down path to cell $(i,j)$ arrives from its north or west neighbor. Counting paths adds their counts; minimizing cost takes their minimum and then adds the current cell's cost. A blocked cell has zero paths, including a blocked start or destination. A grid with no cells has zero paths in this API. A single unblocked cell has one path consisting of that cell.
+
+A rolling row stores an old value above the current cell and a newly written value to its left. That mixed-age frontier is intentional. An obstacle resets the current entry to zero, preventing old-row reachability from leaking through it. The unrestricted count for an $h\times w$ grid is $\binom{h+w-2}{h-1}$ when both dimensions are positive: choose the positions of the down moves. This is the same move-versus-cell distinction developed in [[combinatorics]].
+
+```mermaid
+flowchart LR
+    N[Old row: paths from north] --> X[Current unblocked cell: add]
+    W[New row: paths from west] --> X
+    X --> E[Next cell reads this new west value]
+    B[Blocked cell] --> Z[Write zero, even if old north was reachable]
+```
+
+The minimum-cost variant accepts signed integer costs. Negative values are safe here because each right/down move increases the coordinate sum, so the path graph remains acyclic. Allowing arbitrary moves would require reconsidering cycles and possible unbounded cost. The Python result contains a path witness; Kotlin returns an exact cost using rolling storage. Both validate rectangular shape and preserve the supplied input. An empty grid has no path. The full Kotlin path-count table is retained beside its rolling version for comparison.
+
+```python
+from dp_pattern_models import unique_paths, grid_paths, min_grid_path
+
+assert unique_paths(3, 3) == 6
+assert unique_paths(20, 20) == 35345263800
+assert grid_paths([[False, False], [False, True]]) == 0
+costs = [[0, -5], [-1, 0]]
+path = min_grid_path(costs)
+assert path.cost == -5 and path.cells == ((0, 0), (0, 1), (1, 1))
+assert costs == [[0, -5], [-1, 0]]
+```
+
+Maximal-square DP has another grid meaning: the largest all-valid square ending at a cell is one plus the minimum of its north, west, and northwest square sizes. It is not a path count. Dungeon-style survival problems may instead compute the minimum required resource backward from the destination. Recognizing a grid suggests a dependency layout; it does not choose the objective or transition for these later extensions.
+
+## Intervals and segmentation
+
+For a palindromic substring, define $P(i,j)$ as whether the inclusive interval is a palindrome. Its endpoints must match and its interior must be palindromic. Lengths one and two supply the base cases, so increasing interval length respects the dependencies. The implementation returns the earliest longest palindrome, choosing `bab` rather than the equally long `aba` in `babad`. Empty input returns an empty string.
+
+```mermaid
+flowchart LR
+    A[Interval endpoints match?] -->|no| B[Not a palindrome]
+    A -->|yes| C{Length at most two?}
+    C -->|yes| D[Palindrome base case]
+    C -->|no| E[Read the shorter interior interval]
+    E --> F[Store current interval result]
+```
+
+This interval table uses quadratic cells and comparisons. [[string-advanced]] develops Manacher's linear-time palindrome radii; keeping the DP version here exposes interval dependencies rather than claiming it is the fastest available algorithm. Matrix-chain multiplication and other split-interval problems introduce a split loop and often take cubic time; they are separate recurrences to study in [[dp-optimization]].
+
+Word Break asks whether a prefix can end at a dictionary word boundary. The empty prefix is reachable. A transition advances from a reachable start through a nonempty dictionary word. The companion returns an actual tuple of words, `None` for impossibility, and an empty tuple for empty input. Empty dictionary entries are rejected so every transition advances. Multiple segmentations may be valid; the API promises one witness rather than the minimum number of words.
+
+Building and hashing every candidate substring can add work proportional to its length, turning a nominal quadratic pair-of-boundaries loop into cubic character work. The implementation builds a trie and walks characters from each reachable start, recording predecessor boundaries when a terminal node is reached. Dictionary duplicates are merged. If total dictionary length is $D$, maximum word length is $L$, and input length is $n$, expected hash-map work is $O(D+n\min(n,L))$, plus linear witness construction. The [Erickson chapter](https://jeffe.cs.illinois.edu/teaching/algorithms/book/03-dynprog.pdf) derives segmentation states; this trie supplies an explicit substring-cost model.
+
+```python
+from dp_pattern_models import max_subarray, longest_palindrome, word_break
+
+assert max_subarray([-4, -2, -7]).total == -2
+assert max_subarray([]) is None
+assert longest_palindrome("babad") == "bab"
+assert longest_palindrome("😀a😀") == "😀a😀"
+assert word_break("leetcode", ["leet", "code"]) == ("leet", "code")
+assert word_break("", []) == ()
+assert word_break("a", []) is None
+```
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: сравниваем text1[i] с text2[j]
-if (text1[i] == text2[j]) {  // IndexOutOfBounds при i=m или j=n!
-    dp[i][j] = dp[i-1][j-1] + 1
+import dppstudy.*
+import java.math.BigInteger
+
+fun main() {
+    fun b(n: Long) = BigInteger.valueOf(n)
+    check(uniquePathsTable(3, 3) == uniquePaths(3, 3))
+    check(minPath(listOf(listOf(b(0), b(-5)), listOf(b(-1), b(0)))) == b(-5))
+    check(maxSubarray(listOf(b(-4), b(-2), b(-7))) == b(-2))
+    check(longestPalindrome("😀a😀") == "😀a😀")
+    check(wordBreak("leetcode", listOf("leet", "code")) == listOf("leet", "code"))
 }
-
-// ✅ ПРАВИЛЬНО: индексы смещены на 1
-// dp[i][j] соответствует text1[0..i-1] и text2[0..j-1]
-// Поэтому сравниваем text1[i-1] и text2[j-1]
-if (text1[i - 1] == text2[j - 1]) {
-    dp[i][j] = dp[i - 1][j - 1] + 1
-}
 ```
 
-### 4. Integer overflow в больших DP
+## Costs, checks, and the route onward
 
-```kotlin
-// ❌ НЕПРАВИЛЬНО: dp может overflow
-val dp = IntArray(n + 1)
-dp[i] = dp[i - 1] + dp[i - 2]  // Может быть > Int.MAX_VALUE!
+| Family and implementation | State/transition work | Extra storage and contract |
+|---|---|---|
+| Dense equal partition or sign-assignment reduction | $O(nT)$ numeric-target work | $O(T)$ Boolean cells or growing exact counts |
+| Sparse Kotlin selection/sign maps | Work follows reachable sums at each layer | Can grow exponentially; exact sums and counts |
+| Rolling LCS and unit edit distance | $O(nm)$ comparisons | Python keeps $O(\min(n,m))$ cells; Kotlin edit distance keeps its second-string row |
+| Quadratic LIS | $O(n^2)$ comparisons | $O(n)$ lengths |
+| Binary-search LIS with witness | $O(n\log n)$ comparisons | $O(n)$ tails, endpoints, and predecessors |
+| Right/down path count | $O(hw)$ additions | Rolling row, plus code-specific input snapshots; exact counts grow |
+| Reconstructing Python minimum grid path | $O(hw)$ comparisons/additions | Full cost and predecessor tables; signed costs; caller input preserved |
+| Nonempty maximum subarray | $O(n)$ arithmetic | Constant live recurrence state; Python snapshots its input |
+| Palindromic interval table | $O(n^2)$ comparisons | $O(n^2)$ Boolean cells |
+| Trie segmentation | $O(D+n\min(n,L))$ expected map work | Trie, tokenized input, and predecessor boundaries |
 
-// ✅ ПРАВИЛЬНО: используем Long или модуль
-val dp = LongArray(n + 1)
-// или
-dp[i] = (dp[i - 1] + dp[i - 2]) % MOD
-```
+These bounds separate transition work from integer bit costs and input ownership. Python's grid routines snapshot their full input, so their total extra storage is not just a rolling row. Kotlin's code-point conversions likewise allocate token arrays even when a recurrence uses two rows. Arbitrary precision prevents silent numeric overflow; it does not make large tables or exponential reachable-sum sets cheap. The official [BigInteger contract](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/math/BigInteger.html) describes the numeric model; modulo arithmetic would answer a different counting question unless the specification requests it.
 
-### 5. Неправильный transition в Edit Distance
+The [checks](../examples/test_dp_pattern_models.py) contain thirty named Python cases. Indexed subset and sign enumeration verify partition and zero-sensitive target counts. All subsequences verify strict and nondecreasing LIS, while edit-state BFS independently verifies the alignment distance. Every obstacle pattern on a three-by-three grid is compared with explicitly enumerated monotone paths; signed grid costs are checked against all small paths. Nonempty interval enumeration checks Kadane and earliest palindrome ties, and cut-mask enumeration checks segmentation. Twenty-seven Kotlin conditions exercise the native families and full/rolling variants; bounded samples remain within their named cases.
 
-```kotlin
-// ❌ НЕПРАВИЛЬНО: забыли +1 для replace
-dp[i][j] = minOf(
-    dp[i - 1][j],     // delete
-    dp[i][j - 1],     // insert
-    dp[i - 1][j - 1]  // replace БЕЗ +1!
-)
-
-// ✅ ПРАВИЛЬНО: +1 для каждой операции
-dp[i][j] = 1 + minOf(dp[i-1][j], dp[i][j-1], dp[i-1][j-1])
-```
-
----
-
-## Когда использовать?
-
-### Decision Tree
-
-```
-Задача имеет optimal substructure + overlapping subproblems?
-│
-├─ Нет → Не DP (возможно Greedy или другой подход)
-│
-└─ Да → Определи тип:
-        │
-        ├─ Один параметр, зависимость от предыдущих?
-        │   └─ FIBONACCI PATTERN
-        │
-        ├─ Набор элементов, взять/не взять, ограничение?
-        │   ├─ Каждый элемент 1 раз? → 0/1 KNAPSACK
-        │   └─ Неограниченно? → UNBOUNDED KNAPSACK
-        │
-        ├─ Две последовательности, общие элементы?
-        │   └─ LCS PATTERN
-        │
-        ├─ Одна последовательность, подпоследовательность с условием?
-        │   └─ LIS PATTERN
-        │
-        └─ Матрица/сетка, пути?
-            └─ GRID DP
-```
-
-### Признаки DP задачи
-
-1. **"Maximum/Minimum"** — оптимизация
-2. **"Count ways"** — подсчёт вариантов
-3. **"Is it possible"** — существование решения
-4. **"Longest/Shortest"** — экстремальная подструктура
-5. **Ограничения**: n ≤ 1000 (O(n²)), n ≤ 10000 (O(n log n))
-
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **Когда использовать Top-Down vs Bottom-Up?**
-
-   *Ответ:* Top-Down проще для реализации (просто добавить мемоизацию к рекурсии). Bottom-Up быстрее (нет overhead рекурсии) и позволяет легче оптимизировать память.
-
-2. **Как оптимизировать память в 2D DP?**
-
-   *Ответ:* Если dp[i] зависит только от dp[i-1], достаточно хранить две строки. Если только от предыдущих элементов той же строки — достаточно одной.
-
-3. **Почему порядок циклов важен в Knapsack?**
-
-   *Ответ:* В 0/1 Knapsack идём справа налево чтобы не использовать обновлённые значения (элемент берётся 1 раз). В Unbounded — слева направо (можно брать многократно).
-
-### LeetCode задачи
-
-#### Fibonacci Pattern
-
-| # | Название | Сложность | Ключевой момент |
-|---|----------|-----------|-----------------|
-| 70 | Climbing Stairs | Easy | Базовый Fibonacci |
-| 198 | House Robber | Medium | Max(skip, take) |
-| 213 | House Robber II | Medium | Circular array |
-| 509 | Fibonacci Number | Easy | Classic |
-
-#### 0/1 Knapsack
-
-| # | Название | Сложность | Ключевой момент |
-|---|----------|-----------|-----------------|
-| 416 | Partition Equal Subset Sum | Medium | Target = sum/2 |
-| 494 | Target Sum | Medium | Transform to subset sum |
-| 1049 | Last Stone Weight II | Medium | Min difference |
-
-#### Unbounded Knapsack
-
-| # | Название | Сложность | Ключевой момент |
-|---|----------|-----------|-----------------|
-| 322 | Coin Change | Medium | Minimum coins |
-| 518 | Coin Change II | Medium | Count ways |
-| 279 | Perfect Squares | Medium | Min squares |
-
-#### LCS Pattern
-
-| # | Название | Сложность | Ключевой момент |
-|---|----------|-----------|-----------------|
-| 1143 | Longest Common Subsequence | Medium | Classic LCS |
-| 72 | Edit Distance | Medium | Insert/Delete/Replace |
-| 583 | Delete Operation for Two Strings | Medium | LCS based |
-
-#### LIS Pattern
-
-| # | Название | Сложность | Ключевой момент |
-|---|----------|-----------|-----------------|
-| 300 | Longest Increasing Subsequence | Medium | O(n²) or O(n log n) |
-| 354 | Russian Doll Envelopes | Hard | 2D LIS |
-| 673 | Number of LIS | Medium | Count LIS |
-
-#### Grid DP
-
-| # | Название | Сложность | Ключевой момент |
-|---|----------|-----------|-----------------|
-| 62 | Unique Paths | Medium | Classic grid |
-| 64 | Minimum Path Sum | Medium | Min path |
-| 221 | Maximal Square | Medium | Min of 3 neighbors |
-
----
-
-## Связанные темы
-
-- [[backtracking]] — основа для top-down и то, чем задача решается, когда DP неприменим
-- [[arrays-strings]] — индексы и работа с DP-таблицами
-- [[shortest-paths]] — DP в графах (Bellman-Ford, Floyd-Warshall)
-- [[string-algorithms]] — KMP, Z-функция: соседний класс задач над строками
-- **Часто комбинируется с:** binary search ([[binary-search-pattern]]) для LIS за O(n log n), greedy — когда к optimal substructure добавляется greedy choice
-
-
----
-
-## Источники
-
-### Теоретические основы
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| 1 | Bellman (1957). *Dynamic Programming* | Оригинальная монография; принцип оптимальности, формализация DP |
-| 2 | Cormen et al. (2009). *CLRS* — глава 15 | Optimal substructure, overlapping subproblems, rod cutting, LCS |
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [AlgoMaster DP Patterns](https://blog.algomaster.io/p/20-patterns-to-master-dynamic-programming) | Туториал | 20 patterns |
-| 2 | [GeeksforGeeks](https://www.geeksforgeeks.org/tabulation-vs-memoization/) | Туториал | Top-down vs Bottom-up |
-| 3 | [AlgoMap](https://algomap.io/lessons/dynamic-programming) | Туториал | Templates |
-| 4 | [LeetCode DP Tag](https://leetcode.com/tag/dynamic-programming/) | Практика | Problems |
-| 5 | [Design Gurus](https://www.designgurus.io/answers/detail/what-are-common-dynamic-programming-questions-in-tech-interviews) | Гайд | Interview tips |
-
----
-
-## Проверь себя
-
-> [!question]- Почему Fibonacci DP — это O(n), а наивная рекурсия O(2^n), хотя обе вычисляют одно и то же?
-> Наивная рекурсия пересчитывает fib(k) экспоненциально много раз: fib(5) вызывает fib(3) дважды, fib(2) трижды и т.д. DP (memo/tabulation) вычисляет каждое fib(k) ровно один раз и кэширует результат. n уникальных подзадач x O(1) на каждую = O(n). Space optimization: достаточно хранить только 2 предыдущих значения.
-
-> [!question]- Как определить состояние DP для задачи 0/1 Knapsack и почему нужны два измерения?
-> Состояние dp[i][w] = максимальная ценность из первых i предметов с ограничением веса w. Два измерения: i (какие предметы рассмотрели) и w (оставшаяся вместимость). Переход: dp[i][w] = max(dp[i-1][w], dp[i-1][w-weight[i]] + value[i]). Одного измерения недостаточно — нужно знать И какие предметы доступны, И текущий лимит.
-
-> [!question]- Задача Longest Common Subsequence: почему DP, а не Greedy?
-> Greedy (выбрать первый общий символ) не гарантирует оптимум. Пример: 'ABCBDAB' и 'BDCAB' — greedy может пойти по неоптимальному пути. LCS имеет optimal substructure: LCS(i,j) зависит от LCS(i-1,j-1), LCS(i-1,j), LCS(i,j-1). Overlapping subproblems: LCS(i,j) вычисляется многократно в наивной рекурсии.
-
-## Ключевые карточки
-
-Какие 5 основных паттернов DP?
-?
-1) Fibonacci: dp[i] = f(dp[i-1], dp[i-2]). 2) 0/1 Knapsack: выбрать/не выбрать, dp[i][w]. 3) LCS: две последовательности, dp[i][j]. 4) LIS: возрастающая подпоследовательность, O(n log n). 5) Grid DP: пути в матрице, dp[i][j] = f(dp[i-1][j], dp[i][j-1]).
-
-Чем 0/1 Knapsack отличается от Unbounded по переходу и по порядку цикла?
-?
-0/1: `dp[i][w] = max(dp[i-1][w], dp[i-1][w-weight] + value)` — берём строку i-1, в 1D-версии цикл по весу идёт **справа налево**. Unbounded: `dp[i][w] = max(dp[i-1][w], dp[i][w-weight] + value)` — берём **ту же** строку i, в 1D-версии цикл идёт слева направо, поэтому предмет можно взять повторно.
-
-Как оптимизировать пространство в 2D DP?
-?
-Если dp[i] зависит только от dp[i-1], достаточно хранить два ряда (или один с reverse iteration для 0/1 Knapsack). Пример: LCS O(nm) -> O(min(n,m)). Grid DP: два ряда вместо полной матрицы. Fibonacci: 2 переменные вместо массива.
-
-Как по формулировке задачи распознать нужный паттерн?
-?
-Один индекс и зависимость от предыдущих → Fibonacci. Набор предметов + ограничение, каждый берётся раз → 0/1 Knapsack; неограниченно → Unbounded. Две последовательности → LCS. Одна последовательность и подпоследовательность с условием → LIS. Матрица и пути → Grid DP. Слова-маркеры: «maximum/minimum», «count ways», «is it possible», «longest/shortest».
-
-
----
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Теория | [[dynamic-programming]] | Состояние, переход, FAST-метод, memo vs tabulation |
-| Углубиться | [[dp-optimization]] | CHT, Divide & Conquer, SOS DP, Knuth, матричное возведение |
-| Когда DP не работает | [[backtracking]] | Перебор с отсечениями |
-| Смежный паттерн | [[intervals-pattern]] | Интервалы — частый DP/Greedy паттерн |
-| Комбинируется с | [[binary-search-pattern]] | Binary search on answer + DP |
-| Обзор | [[patterns-overview]] | Вернуться к карте паттернов |
-
----
-
-*Обновлено: 2026-07-25 — концептуальный слой сведён в [[dynamic-programming]], файл оставлен как каталог паттернов*
+Use the pattern as a proposed state model, then test a small case that distinguishes it from nearby models: repeated versus indexed items, strict versus nondecreasing order, a substitution versus two other edits, or a nonempty interval versus an empty selection. MIT's [prefix-state lecture](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-spring-2020/28461a74f81101874a13d9679a40584d_MIT6_006S20_lec16.pdf) offers more examples of expanding states when a recurrence lacks needed information. Once the full model and witness checks agree, [[dp-optimization]] can reduce its work without changing what its states mean.

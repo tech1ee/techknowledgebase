@@ -1,11 +1,11 @@
 ---
-title: "Технический долг: $2 триллиона проблем"
+title: "Technical Debt: Evidence, Tradeoffs, and Safe Repayment"
 created: 2025-11-24
-modified: 2026-01-03
+modified: 2026-10-29
+technical_review: 2026-10-29
+lang: en
 type: concept
 status: published
-confidence: high
-sources_verified: true
 tags:
   - topic/architecture
   - architecture/technical-debt
@@ -14,658 +14,126 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[microservices-vs-monolith]]"
-  - "[[solid-principles]]"
-  - "[[design-patterns-overview]]"
+  - "microservices-vs-monolith.md"
+  - "../../100-foundations/programming/01-principles/solid-principles.md"
+  - "../../100-foundations/programming/02-design-patterns/design-patterns-overview.md"
+  - "performance-optimization.md"
 prerequisites:
-  - "[[solid-principles]]"
-reading_time: 20
-difficulty: 4
+  - "architecture-overview.md"
 ---
 
-# Технический долг: $2 триллиона проблем
+# Technical Debt: Evidence, Tradeoffs, and Safe Repayment
 
-Представь, что ты взял кредит на машину. Машина нужна сейчас, поэтому ты готов платить проценты. Но если ты перестанешь платить — проценты накопятся, и в итоге ты заплатишь в 3 раза больше, чем стоила машина. **Технический долг работает так же:** быстрые решения в коде экономят время сегодня, но требуют "платить проценты" — тратить всё больше времени на поддержку, пока долг не парализует разработку полностью.
+A team adds a second payment provider. The provider selection is copied into six handlers because the existing abstraction assumes there will only ever be one. Every subsequent change requires coordinating those copies, and one handler repeatedly drifts from the others. The debt is not merely that the code looks repetitive. It is a structural decision that makes an expected class of change more expensive and error-prone. A useful repayment proposal identifies that mechanism, estimates its consequences, and specifies how to change it safely.
 
----
+The same duplication in a throwaway experiment may never impose a meaningful future cost. Conversely, carefully written code can become a source of debt when a new requirement exposes a mistaken domain model. Technical debt is a way to reason about future friction and risk under evolving constraints. It should neither excuse every rushed decision nor turn every unfamiliar legacy system into a rewrite project.
 
-## Теоретические основы
+You need experience making a small code change and understanding a regression test. [Dependency Injection Fundamentals](dependency-injection-fundamentals.md) explains collaboration and ownership boundaries; [Microservices Vs Monolith](microservices-vs-monolith.md) explains why deployment changes are separate from improving those boundaries. Neither a framework migration nor a service split automatically repays the underlying debt.
 
-> **Технический долг** (Technical Debt) — метафора, введённая **Ward Cunningham (1992)**, описывающая накопленную стоимость доработки кода, который был написан быстро, но неоптимально. Как финансовый долг, он имеет **принципал** (сам плохой код) и **проценты** (дополнительное время на каждое изменение).
+## The metaphor and its limits
 
-### Формализация (Fowler, 2009 — Technical Debt Quadrant)
+[Ward Cunningham's 1992 WyCash experience report](https://c2.com/doc/oopsla92.html) describes shipping an implementation and then consolidating it as understanding develops. The borrowing metaphor connects an earlier benefit to later work. It does not require that every debt began as careless coding. [Fowler's discussion](https://martinfowler.com/bliki/TechnicalDebt.html) emphasizes the extra effort that a deficient design imposes on future development.
 
-|  | **Reckless (безрассудный)** | **Prudent (осознанный)** |
-|--|---------------------------|------------------------|
-| **Deliberate (намеренный)** | «Нет времени на дизайн» — сознательно пишем плохо | «Поставляем сейчас, рефакторим позже» — осознанный trade-off |
-| **Inadvertent (случайный)** | «Мы не знали, как правильно» — от незнания | «Теперь мы понимаем, как надо было» — рост экспертизы |
+In this metaphor, **principal** is the work needed to remove or reduce the structural problem, and **interest** is the extra work or risk while it remains. The principal is an estimate of a proposed change, not the bad code itself. Interest need not grow at a fixed rate or compound like a bank loan. If the affected feature is retired tomorrow, some anticipated interest disappears. If a newly required change touches the problem every day, exposure can rise abruptly.
 
-### Экономическая модель
+A defect is an observed violation of expected behavior. Debt can increase the chance or cost of defects, but the terms are not identical. A security vulnerability, unavailable service or unsupported dependency may demand action for reasons beyond maintainability economics. Labeling an incident “technical debt” does not establish its root cause or a sufficient remediation. Keep the failed control, harmful condition and proposed intervention visible.
 
-```
-Total Cost = Cost_of_fix_now + ∫(Interest_rate × Changes_per_period) dt
-```
+A **code smell** is a clue that deserves investigation. It is not a measured debt balance. A large method may contain several responsibilities, or it may be an appropriate generated parser. A low test-coverage number can hide a serious gap, while high coverage can execute code without checking its meaningful behavior. An old codebase may be stable and well understood; a new one may already have expensive coupling. Legacy is context, not a verdict.
 
-- **Interest rate** — дополнительное время на каждое изменение из-за долга
-- **Tipping point** — момент, когда проценты превышают стоимость исправления
-- **Исследования McKinsey (2022)**: 20-40% IT-бюджета тратится на обслуживание долга
+## Deliberate choices and newly discovered knowledge
 
-### Метрики технического долга
+[Fowler's technical-debt quadrant](https://martinfowler.com/bliki/TechnicalDebtQuadrant.html) separates deliberate from inadvertent decisions and prudent from reckless reasoning. It is a discussion aid, not a moral score for individual developers.
 
-| Метрика | Что измеряет | Инструмент |
-|---------|-------------|-----------|
-| **Cyclomatic Complexity** | Сложность кода (McCabe, 1976) | SonarQube, Detekt |
-| **Code Churn** | Частота изменений файла | Git analytics |
-| **SQALE Rating** | Соотношение долга к размеру кода | SonarQube |
-| **Dependency Freshness** | Устаревание зависимостей | Dependabot, Renovate |
-| **Test Coverage Delta** | Покрытие нового vs legacy кода | JaCoCo, Kover |
+| Situation | What makes the reasoning different | A useful response |
+|---|---|---|
+| Deliberate and prudent | A constraint and short-term benefit are explicit, with understood consequences | Record the tradeoff, owner and trigger for revisiting it |
+| Deliberate and reckless | Known consequences are dismissed without a defensible plan | Expose the risk and restore a realistic decision process |
+| Inadvertent and prudent | New experience reveals a better model than was previously available | Consolidate the understanding and adapt the design |
+| Inadvertent and reckless | Missing knowledge or weak engineering practice creates avoidable problems | Improve feedback, review and capability as well as code |
 
-> **См. также**: [[code-smells]] — признаки долга в коде, [[refactoring-catalog]] — методы его устранения, [[legacy-code-strategies]] — работа с legacy
+A prototype that postpones a general extension interface may be prudent because the actual variation is unknown. Shipping production payment code without a recovery or deduplication policy is a different risk. Calling both “we will clean it up later” obscures the relevant distinction. Deliberate deferral needs a bounded consequence and a reason to believe the benefit is worth it.
 
----
+Changes outside the codebase also create pressure. A dependency can lose support, a platform API can change, or a new privacy rule can make a previous storage choice unsuitable. That is not evidence that the original team made an irrational decision. Record the new constraint, actual exposure and feasible migration path. The important question is what the system now needs, not whether its age matches a preferred stack.
 
-## Prerequisites (Что нужно знать заранее)
+## Turn a complaint into a testable debt hypothesis
 
-| Тема | Зачем нужна | Где изучить |
-|------|-------------|-------------|
-| **Основы программирования** | Понимание, что такое код, функции, классы | Любой курс программирования |
-| **Основы Git** | Понимание коммитов, веток, merge | [[git-workflows]] |
-| **Agile/Scrum базово** | Понимание спринтов, бэклога | Любой Agile курс |
-| **Рефакторинг** | Что значит "улучшить код без изменения поведения" | [[solid-principles]] |
+“Billing is a mess” gives a team little basis for choosing work. A useful record names the affected boundary, observed friction, proposed mechanism, expected future exposure, intervention and acceptance evidence. For the copied provider selection, a record could state:
 
----
+> Provider selection appears in six request handlers. The last three provider changes required editing all six, and two required corrective releases after a handler was missed. Upcoming provider work will touch this behavior again. Introduce one application-owned selection policy, preserve existing provider-specific outcomes in characterization tests, and remove the duplicated decisions after the handlers use that policy. Verify equivalent outcomes and measure the number of independent edits required by the next provider change.
 
-## TL;DR (если совсем нет времени)
+This is a hypothesis with observable evidence. It does not promise that all future changes become faster. It also leaves room for a cheaper intervention: perhaps one provider is being retired, or only two handlers need to remain. A debt record should be small enough to update when those facts change.
 
-- **Технический долг** = накопленные "быстрые решения", которые замедляют разработку
-- **Термин придумал** Ward Cunningham в 1992 году — аналогия с финансовым долгом
-- **Глобальный масштаб:** $2.41 триллиона в год (США), 40% IT-бюджета к 2025
-- **Типы:** намеренный vs ненамеренный, разумный vs безрассудный (квадрант Fowler)
-- **Измерение:** Technical Debt Ratio, Lead Time, Defect Rate, Code Complexity
-- **Инструменты 2025:** SonarQube, CodeScene, CAST Highlight
-- **Главное правило:** 15-20% бюджета на управление долгом
-- **Катастрофы:** Southwest Airlines ($825M), Knight Capital ($440M за 45 мин), Friendster (убил компанию)
+Keep a dated decision, an accountable owner, a revisit trigger and a link to affected tests or incidents. A trigger can be another provider, an approaching support deadline, a repeated failure or a measured change-cost threshold. “Later” is not a trigger. A team can decide to accept or retire debt as well as repay it; acceptance should preserve the known consequence rather than erase the record.
 
----
+## Measure friction without pretending to price every line
 
-## Терминология (с аналогиями)
+Use several kinds of evidence. Repeated change effort, coordinated edits across components, deployment failures, incident recovery, onboarding obstacles and concentrated ownership can reveal expensive work. Separate waiting for approval or an unavailable test environment from difficulty understanding code. Both may deserve improvement, but they need different interventions.
 
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **Технический долг** | Накопленные проблемы в коде/архитектуре | Кредит: берёшь сейчас — платишь потом с процентами |
-| **Tech debt interest** | Время, которое тратишь на борьбу с плохим кодом | Проценты по кредиту: чем дольше не платишь — тем больше сумма |
-| **Technical Debt Ratio** | % от стоимости разработки, нужный для исправления долга | Отношение долга к зарплате: сколько месяцев работать, чтобы погасить |
-| **Refactoring** | Улучшение кода без изменения поведения | Ремонт в квартире: внутри всё новое, снаружи тот же адрес |
-| **Legacy system** | Устаревшая система, которую страшно трогать | Дедушкин "Жигуль": ездит, но запчастей не найти |
-| **Code smell** | Признак потенциальной проблемы в коде | Запах газа: ещё не взорвалось, но уже опасно |
-| **Boy Scout Rule** | "Оставь код чище, чем нашёл" | Убираешь за собой в походе + немного за другими |
-| **Strangler Fig Pattern** | Постепенная замена legacy системы | Фикус-душитель: обвивает дерево и медленно заменяет его |
-| **Cyclomatic Complexity** | Число возможных путей выполнения кода | Количество поворотов в лабиринте: чем больше — тем легче заблудиться |
-| **Bus factor** | Сколько людей должны попасть под автобус, чтобы проект встал | Если Вася заболел и всё сломалось — bus factor = 1 |
+Cyclomatic complexity estimates independent control-flow paths under a particular analysis model; it is not a count of every possible execution path through loops. Churn identifies frequently changed areas, not automatically harmful ones. A hot file with repeated defects can be a useful investigation target, while a generated file with high churn may be irrelevant. Knowledge concentration is a continuity risk, but counting commits alone does not establish who can operate or change the component.
 
----
+[SonarQube's metric definitions](https://docs.sonarsource.com/sonarqube-server/user-guide/code-metrics/metrics-definition) assign remediation effort to detected issues and compute a technical-debt ratio relative to a modeled development cost. That denominator uses a configured per-line cost; it is not a reconstruction of the actual project's spending. Changing rules, analyzed languages, scope or cost settings can change the result. A product's rating threshold is not a universal boundary between healthy and unhealthy architecture.
 
-## Истории, которые стоит знать
+Static analyzers, dependency graphs and repository history help locate questions. Dependency inventories and security scanners identify support or exposure concerns. Delivery data and incident reviews help assess consequences. Evaluate a tool on a representative component: can a finding be traced to its rule and source, can false positives be handled, and does the proposed fix improve a relevant outcome? Current capabilities, licensing and analysis modes need direct vendor verification; a dated price table or a claim that a product “predicts debt” is insufficient evidence.
 
-### Southwest Airlines: $800 миллионов за игнорирование долга
+[DORA's current metrics guide](https://dora.dev/guides/dora-metrics/) describes five software delivery metrics, including change lead time, deployment frequency, failed deployment recovery time, change fail rate and deployment rework rate. These are delivery outcomes, not a direct debt balance. A worsening trend can motivate investigation, but release size, product uncertainty, staffing and operational changes can also explain it. Compare a service with its own context over time rather than turning the metrics into an individual developer ranking.
 
-Рождество 2022. Southwest Airlines отменяет 13,000 рейсов. Не из-за погоды — из-за древней системы планирования экипажей, которую не обновляли десятилетиями.
+## Compare repair, continued friction, and retirement
 
-Вот что произошло:
+Estimate alternatives over a stated horizon. Continuing with the existing design incurs its expected extra change effort and risk. Repair incurs implementation, transition, testing and operational costs, followed by residual friction. Retiring or narrowing the feature can remove exposure more cheaply than generalizing it. Estimates should have ranges and explicit assumptions, especially for rare incidents or uncertain future demand.
 
-1️⃣ Система планирования была написана в 90-х. Работала, пока не было форс-мажоров.
+Consider a fictional component with eight hours of extra work per week. A repair requires 40 hours, takes effect after two weeks, adds two hours of dual-maintenance work in each transition week, and reduces extra work to two hours per week afterwards. This is an engineering-capacity calculation, not measured savings or a cash-flow forecast:
 
-2️⃣ Когда случился зимний шторм, система не смогла переназначить экипажи. Пилоты и бортпроводники физически были в аэропортах, но система не знала, где они.
+```python
+def effort(horizon, residual):
+    transition_weeks = min(horizon, 2)
+    keep = 8 * horizon
+    repair = 40 + 8 * transition_weeks + 2 * transition_weeks
+    repair += residual * max(0, horizon - 2)
+    return keep, repair
 
-3️⃣ Сотрудники вручную обзванивали друг друга. Хаос длился неделю.
-
-**Итог:** $800 миллионов убытков, удар по репутации, массовые иски пассажиров.
-
-*Самое горькое: инженеры годами говорили руководству о рисках. Но "работает — не трогай" победило.*
-
-### Friendster: как долг убил компанию
-
-Friendster был первой социальной сетью масштаба. Они первыми достигли миллионов пользователей — до MySpace, до Facebook.
-
-История краха:
-
-1️⃣ Быстрый рост → команда фокусируется на фичах, не на инфраструктуре
-
-2️⃣ Копится технический долг: неоптимизированные запросы, отсутствие кэширования, спагетти-код
-
-3️⃣ Страницы начинают грузиться 20-40 секунд
-
-4️⃣ Пользователи уходят на MySpace (который работал быстрее)
-
-5️⃣ Friendster так и не оправился
-
-**Ключевой урок:** Технический долг — это не только "код некрасивый". Это бизнес-риск, который может убить компанию.
-
-### B2B компания: $400 миллионов ловушка
-
-Анонимный кейс из McKinsey. Крупная B2B-компания обнаружила $2 миллиарда потенциальной прибыли от модернизации. Но 70% инициатив требовали переписывания систем.
-
-Цена? $400 миллионов — намного больше ожидаемого.
-
-Причина: годы "быстрых фиксов", one-off решений, и "временного кода, который стал постоянным".
-
----
-
-## Масштаб проблемы: цифры
-
-Когда говоришь "технический долг", легко отмахнуться: "ну да, код немного грязный". Но цифры показывают масштаб:
-
-| Метрика | Значение |
-|---------|----------|
-| Глобальный технический долг (США) | $2.41 триллиона/год |
-| Рост долга 2012-2023 | ~$6 триллионов (+100%) |
-| Доля IT-бюджета на обслуживание долга | 25%+ у большинства компаний |
-| Компании, у которых долг вырос за год | 78% |
-| Компании с формальной стратегией борьбы | 42% |
-
-Три индустрии — 64% всего роста долга:
-- Банки и финансы
-- Медиа и коммуникации
-- Государственный сектор
-
-*Источник: Wall Street Journal, McKinsey, Software AG, 2024*
-
----
-
-## Что такое технический долг на самом деле
-
-### Аналогия с кредитом
-
-Уорд Каннингем (автор термина) использовал финансовую аналогию:
-
-```
-Финансовый долг:         Технический долг:
-Берёшь кредит          → Пишешь "быстрое" решение
-Платишь проценты       → Тратишь время на поддержку
-Можешь погасить        → Можешь рефакторить
-Можешь обанкротиться   → Можешь потерять продукт
+assert effort(12, 2) == (96, 80)
+assert effort(4, 2) == (32, 64)
+assert effort(12, 6) == (96, 120)
 ```
 
-### Виды долга
+Under the twelve-week, low-residual assumption, the repair uses 16 fewer hours overall. Under a four-week horizon it uses more effort than leaving the component alone. If the repair only reduces weekly friction to six hours, it also loses within twelve weeks. The disagreement is about horizon and effect size, which the team can investigate. A single “return on refactoring” number would hide that uncertainty.
 
-**1️⃣ Намеренный долг**
-"Мы знаем, что это не идеально, но запустимся сейчас и исправим потом"
+Do not count the same benefit twice as both developer-hour savings and the full revenue of a feature those hours might enable. Released capacity has value only through what can actually be done with it. An incident-risk estimate should state probability, exposure, impact range and evidence; a guessed catastrophic loss multiplied by a guessed probability is not a measured expected saving. Some safety, security or contractual constraints are requirements to satisfy rather than options selected solely by an estimated average return.
 
-*Пример:* Захардкоженные значения для MVP. Норм, если действительно вернёшься и исправишь.
+## Choose a repayment strategy that matches the boundary
 
-**2️⃣ Ненамеренный долг**
-"Мы не знали, что это плохое решение"
+Small local cleanup fits work already passing through a component. Rename an unclear concept, remove a misleading branch or extract a duplicated policy when tests can preserve behavior. Keep the change bounded so the feature or incident fix remains reviewable. Opportunistic cleanup does not by itself replace a large unsupported dependency or repair a cross-service data-ownership problem.
 
-*Пример:* Архитектура, которая казалась правильной, но не выдержала роста.
+A focused initiative is appropriate when the work needs coordinated time, specialized knowledge or a staged migration. A recurring capacity allocation can protect such work from continual deferral, but there is no universal rule that every team should spend 15–20 percent of its budget on debt. Choose capacity from actual obligations, risks and expected benefit, then revisit whether completed work changed the intended outcomes. A “debt sprint” with no acceptance evidence can produce a large diff without repaying meaningful friction.
 
-**3️⃣ Бит-рот (устаревание)**
-Код не менялся, но мир вокруг изменился.
+[Refactoring](https://refactoring.com/) changes internal structure while preserving observable behavior under the intended contract. A framework upgrade, schema migration or protocol redesign may also change behavior and should be described accordingly. Characterization tests capture important existing behavior before restructuring; they do not prove that every existing behavior is correct. Deliberately changed behavior needs its own specification and validation.
 
-*Пример:* Amazon Linux 1. Работал отлично, но в 2024 все должны были мигрировать на Amazon Linux 2. Многие "собирались, но не успели" — и застряли на устаревшей версии.
+[Strangler Fig migration](https://martinfowler.com/bliki/StranglerFigApplication.html) replaces capabilities incrementally around an existing system. Routing traffic is only one part. State ownership, old/new compatibility, data transfer, reconciliation, monitoring and retirement must also be addressed. A route rollback cannot automatically undo new writes or restore an older schema's meaning. See [Microservices Vs Monolith](microservices-vs-monolith.md) and [Cloud Databases Complete](../databases/cloud-databases-complete.md) for tested compatibility and cutover examples.
 
-**4️⃣ Долг зависимостей**
-Библиотеки устарели, фреймворки не поддерживаются.
-
-*Пример:* Log4j vulnerability. Тысячи компаний узнали, что у них древняя версия библиотеки, когда уже было поздно.
-
----
-
-## Квадрант Фаулера: 4 типа долга
-
-Martin Fowler предложил классифицировать долг по двум осям: **намеренный/ненамеренный** и **разумный/безрассудный**.
-
-```
-                    РАЗУМНЫЙ (Prudent)
-                         │
-    ┌────────────────────┼────────────────────┐
-    │                    │                    │
-    │  "Нужно запускать  │  "Теперь мы        │
-    │  сейчас, потом     │  понимаем, как     │
-    │  разберёмся"       │  нужно было        │
-    │                    │  сделать"          │
-    │  ✅ Осознанный     │  ✅ Неизбежный     │
-    │  trade-off         │  рост понимания    │
-    │                    │                    │
-НАМЕРЕННЫЙ ──────────────┼────────────────── НЕНАМЕРЕННЫЙ
-(Deliberate)             │                  (Inadvertent)
-    │                    │                    │
-    │  "Нет времени      │  "Что такое        │
-    │  на дизайн"        │  слоистая          │
-    │                    │  архитектура?"     │
-    │  ❌ Халтура        │  ❌ Некомпетент-   │
-    │                    │  ность             │
-    │                    │                    │
-    └────────────────────┼────────────────────┘
-                         │
-                    БЕЗРАССУДНЫЙ (Reckless)
+```mermaid
+flowchart LR
+    F[Observed recurring friction or risk] --> H[Specific debt hypothesis]
+    H --> O[Compare keep repair and retire]
+    O --> S[Small safe change or staged migration]
+    S --> V[Check behavior and predicted benefit]
+    V --> D[Remove old path and update decision]
+    V -. evidence differs .-> H
 ```
 
-### Разумный + Намеренный (✅ Prudent-Deliberate)
+Retirement is part of repayment. Keeping the old path, new path, compatibility adapter and migration job indefinitely can create more operational work than the original system. Define who confirms that readers, writers, integrations, retained data and recovery procedures no longer depend on the retired component. Remove temporary permissions and configuration as well as code.
 
-> "Мы знаем, что это не идеально, но выпускаем сейчас и исправим после получения фидбека"
+## Communicate the choice and verify the result
 
-**Когда это ОК:** MVP, эксперименты, time-to-market критичен.
-**Ключ:** Осознанное решение + план погашения.
+A useful proposal explains the problem in the language of affected work: provider changes require six coordinated edits; a supported deployment cannot be reproduced; a request path lacks a reliable rollback; a restore cannot meet the stated recovery target. Connect that mechanism to the task's consequence and show the smallest credible intervention. Engineers and product colleagues can then compare the proposal with competing work without a claim that one side cares only about features or only about code elegance.
 
-### Разумный + Ненамеренный (✅ Prudent-Inadvertent)
+Use an [architecture decision record](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions) when the choice has lasting consequences. Record context, alternatives, decision, status and consequences, including disadvantages and revisit conditions. Keep the evidence separate from forecasts. A source-code comment can explain a local constraint, while a decision record explains why a larger boundary or migration approach exists.
 
-> "После года разработки мы поняли, как нужно было сделать с самого начала"
+After repayment, check both correctness and the predicted mechanism. Did the next provider change require fewer coordinated edits? Did the restore rehearsal complete within the target? Did an old credential or incompatible reader really disappear? A lower warning count or a merged rewrite is not sufficient if the original friction remains. Equally, a useful repair may add lines and tests while reducing change risk; code volume is not the outcome.
 
-**Это неизбежно.** Команда учится по ходу проекта. Хороший код — тот, который отражает текущее понимание.
-**Ключ:** Регулярный рефакторинг по мере роста понимания.
+Incident narratives can help when they identify failed controls and evidence, but famous losses do not establish that “old code killed the company.” Multiple deployment, operating and organizational conditions can contribute. Use a primary incident report for a specific claim and distinguish its findings from your interpretation. Broad industry dollar estimates and single-cause disaster stories are not needed to justify an observed local problem.
 
-### Безрассудный + Намеренный (❌ Reckless-Deliberate)
+## Practice and connections
 
-> "Нет времени на тесты и документацию, просто закоммить"
+Choose one repeated change from recent history. Trace where effort went, identify a structural mechanism, and write a proposal that could be disproved by the next comparable change. Compare a local repair, a wider migration and retirement. Explain how the result will be measured without changing the workload or ignoring transition costs. Then identify one tempting cleanup that should be deferred because its expected exposure is low.
 
-**Это халтура.** Команда знает лучший способ, но игнорирует его.
-**Следствие:** Накапливается быстрее всего, приводит к катастрофам.
-
-### Безрассудный + Ненамеренный (❌ Reckless-Inadvertent)
-
-> "Мы не знали про SOLID принципы"
-
-**Это некомпетентность.** Решение — обучение и code review.
-**Самый опасный тип:** Команда не понимает, что делает плохо.
-
----
-
-## Knight Capital: $440 миллионов за 45 минут
-
-**1 августа 2012 года.** Knight Capital — один из крупнейших маркет-мейкеров США.
-
-Что случилось:
-1. Команда развернула обновление торговой системы
-2. На одном из 8 серверов осталась старая версия кода — её забыли удалить
-3. Старый код активировался и начал покупать/продавать акции в огромных объёмах
-4. За 45 минут система провела миллионы сделок без контроля
-
-**Итог:**
-- **$440 миллионов** убытков за 45 минут
-- Компания продана конкуренту Getco LLC
-- Конец 18-летней истории бизнеса
-
-**Причина:** Технический долг — старый код, который "забыли удалить" и не было тестов, чтобы это отловить.
-
----
-
-## Почему долг копится
-
-### "Работает — не трогай"
-
-Классика. Система работает → никто не хочет рисковать → система устаревает → риск становится огромным.
-
-*Southwest Airlines годами игнорировали предупреждения инженеров именно по этой причине.*
-
-### Давление фичей
-
-Product owner хочет новые фичи. Рефакторинг не видно в метриках. Получается:
-
-```
-           Скорость разработки
-           │
-    100% ──┤ ████
-           │ ████ ████
-           │ ████ ████ ███
-           │ ████ ████ ███ ██
-           │ ████ ████ ███ ██ █
-           │ ████ ████ ███ ██ █ ▄
-           └────────────────────────▶ Время
-             S1   S2   S3  S4 S5 S6
-
-           Технический долг (накапливается)
-           │
-           │                        ████
-           │                   ████ ████
-           │              ████ ████ ████
-           │         ████ ████ ████ ████
-           │    ▄▄▄▄ ████ ████ ████ ████
-           └────────────────────────────▶ Время
-             S1   S2   S3  S4  S5  S6
-```
-
-**Что происходит по спринтам:**
-
-```
-Спринт 1: Фичи 🚀 + немного долга
-          "Захардкодим, потом исправим"
-
-Спринт 2: Фичи 🚀 + ещё долга
-          "Тесты напишем после релиза"
-
-Спринт 3: Фичи медленнее... + ещё долга
-          "Почему эта задача на 3 дня?" — "Там легаси..."
-
-Спринт 4: Фичи ещё медленнее + МНОГО долга
-          "Этот код страшно трогать"
-
-Спринт 5: Почти стоим + критический долг
-          "Мы не можем добавить эту фичу без рефакторинга"
-
-Спринт 6: 🔥🔥🔥
-          "Нужно всё переписать" (а бюджета нет)
-```
-
-*К спринту 6 долг накопился так, что 70% времени уходит на борьбу с ним. Новые фичи = роскошь.*
-
-### Нет измерения
-
-Только 42% компаний имеют формальную стратегию управления долгом. Остальные не знают, сколько его у них, где он, и во сколько обходится.
-
-### "Мы потом исправим"
-
-Технический долг часто записывают в бэклог и... забывают. Потому что бизнес-фичи всегда приоритетнее.
-
----
-
-## Как измерять долг
-
-### Подход McKinsey: алгоритмическая оценка
-
-Один банк создал систему, которая автоматически анализирует:
-- Репозитории кода
-- Тикеты в Jira
-- Инциденты в мониторинге
-- Инвентарь зависимостей
-
-И выдаёт оценку долга на уровне каждого компонента.
-
-### Простой способ для начала
-
-Спроси команду:
-
-1. "В каких частях кода вы боитесь что-то менять?"
-2. "Где чаще всего возникают баги?"
-3. "Что занимает время, которое не должно занимать?"
-
-Запиши ответы. Это твой долг.
-
-### Метрики
-
-| Метрика | Что показывает | Как измерить |
-|---------|----------------|--------------|
-| **Technical Debt Ratio (TDR)** | Стоимость исправления / стоимость разработки | Инструменты типа SonarQube |
-| **Lead Time** | Время от коммита до продакшена | Git + CI/CD логи |
-| **Deployment frequency** | Как часто деплоите | CI/CD метрики |
-| **Time to fix simple bug** | Сколько времени на простой фикс | Jira/трекер |
-| **Onboarding time** | Время до первого PR новичка | HR метрики |
-| **Cyclomatic Complexity** | Сложность путей в коде | CodeScene, SonarQube |
-| **Defect Rate** | Соотношение новых багов vs исправленных | Баг-трекер |
-| **Bus factor** | Сколько людей знают код | Code ownership анализ |
-
-**Benchmark:** TDR ниже 5% — хорошо. Выше 10% — проблема.
-
----
-
-## Инструменты измерения (2025)
-
-| Инструмент | Тип | Что делает | Цена |
-|------------|-----|------------|------|
-| **SonarQube** | Статический анализ | Bugs, code smells, TDR для 30+ языков | Free (Community) / $500+/год |
-| **CodeScene** | Поведенческий анализ | CodeHealth, knowledge silos, предсказание долга | €18/автор/мес |
-| **CAST Highlight** | Portfolio analysis | Анализ сотен приложений | Enterprise |
-| **NDepend** | .NET специализация | Dependency graphs, metrics | $540+ |
-| **Stepsize AI** | Интеграция в IDE | Трекинг долга в реальном времени | Free tier |
-| **CodeClimate** | SaaS | Maintainability, test coverage | $299+/мес |
-
-**Выбор 2025:**
-- **Стартап:** SonarQube Community + ручной трекинг
-- **Scale-up:** CodeScene (предсказывает проблемы до их появления)
-- **Enterprise:** CAST Highlight для portfolio-level анализа
-
----
-
-## Стратегии работы с долгом
-
-### Стратегия 1: "15-20% бюджета"
-
-Резервируй 15-20% каждого спринта на работу с долгом. Не как "если останется время", а как обязательство.
-
-*Проблема:* Мало кто следует. На практике долг всегда проигрывает фичам.
-
-### Стратегия 2: "Boy Scout Rule"
-
-"Оставь код чище, чем нашёл." Каждый раз, когда трогаешь файл — улучши его немного.
-
-*Проблема:* Не работает для крупного долга. Нельзя "немного улучшить" систему из 90-х.
-
-### Стратегия 3: "Целенаправленные спринты"
-
-Раз в квартал — спринт только на долг. Никаких фичей.
-
-*Проблема:* Бизнес сопротивляется. "Мы целый спринт ничего не выпустим?"
-
-### Стратегия 4: "Strangler Fig Pattern"
-
-Постепенно заменяй старую систему новой, как фикус-душитель обвивает дерево и в итоге заменяет его.
-
-```
-ШАГ 1: Добавляем прокси перед старой системой
-═══════════════════════════════════════════
-
-     Пользователи
-          │
-          ▼
-    ┌──────────┐
-    │  ПРОКСИ  │ ← Новый слой (пока просто пропускает всё)
-    └────┬─────┘
-         │
-         ▼
-    ┌──────────┐
-    │  СТАРАЯ  │ ← 100% логики здесь
-    │ СИСТЕМА  │
-    └──────────┘
-
-
-ШАГ 2: Переносим часть функций в новую систему
-═══════════════════════════════════════════════
-
-     Пользователи
-          │
-          ▼
-    ┌──────────┐         ┌──────────┐
-    │  ПРОКСИ  │────────▶│  НОВАЯ   │ ← 20% логики
-    └────┬─────┘         │ СИСТЕМА  │
-         │               └──────────┘
-         ▼
-    ┌──────────┐
-    │  СТАРАЯ  │ ← 80% логики
-    │ СИСТЕМА  │
-    └──────────┘
-
-
-ШАГ 3: Постепенно переносим всё больше
-══════════════════════════════════════
-
-    ┌──────────┐         ┌──────────┐
-    │  ПРОКСИ  │────────▶│  НОВАЯ   │ ← 80% логики
-    └────┬─────┘         │ СИСТЕМА  │
-         │               └──────────┘
-         ▼
-    ┌──────────┐
-    │  СТАРАЯ  │ ← 20% логики (легаси)
-    │ СИСТЕМА  │
-    └──────────┘
-
-
-ШАГ 4: Старая система отключается
-═════════════════════════════════
-
-    ┌──────────┐
-    │  НОВАЯ   │ ← 100% логики
-    │ СИСТЕМА  │
-    └──────────┘
-
-    ┌──────────┐
-    │  СТАРАЯ  │ ← Выключено, можно удалять
-    │ [ВЫКЛ]   │
-    └──────────┘
-```
-
-**Почему это работает:**
-- Нет "большого взрыва" — мигрируем по частям
-- Можно откатить любую часть
-- Бизнес продолжает работать во время миграции
-- Риск распределён во времени
-
-*Так Netflix мигрировал с монолита на микросервисы за 7 лет. Не за неделю.*
-
-### Стратегия 5: Сделать долг видимым
-
-Добавь долг в тот же бэклог, что и фичи. Покажи стоимость:
-
-"Фича X займёт 2 недели. Но если сначала отрефакторим модуль Y (1 неделя), фича займёт 3 дня. И следующие 5 фичей тоже будут быстрее."
-
----
-
-## Как продать рефакторинг бизнесу
-
-Это отдельный навык. Инженеры говорят "код плохой", бизнес слышит "хочу поиграться".
-
-### Переводи на деньги
-
-❌ "Нам нужно отрефакторить модуль авторизации"
-✅ "Каждый баг в авторизации стоит нам $50k в инцидентах и 2 дня разработки. За год — $300k. Рефакторинг стоит $100k один раз."
-
-### Связывай с рисками
-
-❌ "Библиотека устарела"
-✅ "Log4j показал, что устаревшие библиотеки = взломы. Мы на версии, которая не поддерживается 3 года."
-
-### Показывай влияние на скорость
-
-❌ "Код сложно поддерживать"
-✅ "Time-to-market вырос с 2 недель до 6. Конкуренты выпускают фичи быстрее. Причина — технический долг."
-
----
-
-## Actionable: что делать сегодня
-
-**Если ты разработчик:**
-- Документируй долг когда видишь
-- Оставляй код чище, чем нашёл
-- Говори о рисках, но на языке бизнеса
-
-**Если ты тимлид:**
-- Выдели 15-20% capacity на долг (и защищай это время)
-- Измеряй: time-to-fix, deployment frequency
-- Сделай долг видимым в бэклоге
-
-**Если ты CTO/менеджер:**
-- Технический долг — это бизнес-риск, не "хотелка инженеров"
-- Инвестируй в измерение (не можешь управлять тем, что не измеряешь)
-- Помни Southwest Airlines: игнорирование дешевле только до катастрофы
-
----
-
-## Связи
-
-- Архитектурные решения: [[microservices-vs-monolith]]
-- Инфраструктура: [[docker-for-developers]]
-- Системный взгляд на проблемы: [[systems-thinking]]
-- Инверсия: как думать о рисках: [[mental-models]]
-
----
-
-## Источники
-
-### Теоретические основы
-- Cunningham W. (1992). *The WyCash Portfolio Management System* (OOPSLA). — Оригинальная метафора технического долга
-- Fowler M. (2009). *Technical Debt Quadrant*. — Формализация 4 типов долга (deliberate/inadvertent × prudent/reckless)
-- Kruchten P. et al. (2012). *Technical Debt: From Metaphor to Theory and Practice*. — IEEE Software, академический обзор
-
-### Основные концепции
-- [Martin Fowler: Technical Debt](https://martinfowler.com/bliki/TechnicalDebt.html) — каноническое определение
-- [Martin Fowler: Technical Debt Quadrant](https://martinfowler.com/bliki/TechnicalDebtQuadrant.html) — 4 типа долга
-- [Agile Alliance: Introduction to Technical Debt](https://agilealliance.org/introduction-to-the-technical-debt-concept/) — эволюция концепции
-
-### Статистика и исследования
-- [McKinsey: Tech Debt - Reclaiming Tech Equity](https://www.mckinsey.com/capabilities/mckinsey-digital/our-insights/tech-debt-reclaiming-tech-equity) — 15-60% каждого IT-доллара
-- [McKinsey: Demystifying Digital Dark Matter](https://www.mckinsey.com/capabilities/mckinsey-digital/our-insights/demystifying-digital-dark-matter-a-new-standard-to-tame-technical-debt) — новый стандарт
-- [Stack Overflow: Quantify Tech Debt First](https://stackoverflow.blog/2023/08/24/if-you-want-to-address-tech-debt-quantify-it-first/) — практические метрики
-
-### Инструменты
-- [CodeScene Blog](https://codescene.com/blog) — поведенческий анализ кода
-- [CodeAnt: 9 Tools to Measure Technical Debt 2025](https://www.codeant.ai/blogs/tools-measure-technical-debt) — сравнение инструментов
-
-### Кейсы катастроф
-- [SIG: Five Examples of Technical Debt](https://www.softwareimprovementgroup.com/blog/technical-debt-examples-software-failure-examples/) — Friendster, Knight Capital
-- [CTO Magazine: Code Cracks](https://ctomagazine.com/technical-debt-failure-lessons/) — уроки катастроф
-- [ISEDJ: Southwest Airlines Winter Meltdown](https://isedj.org/2024-22/n5/ISEDJv22n5p59.html) — академический анализ
-
-### Best Practices
-- [Atlassian: Managing Technical Debt](https://www.atlassian.com/agile/software-development/technical-debt) — практические советы
-- [vFunction: How to Manage Technical Debt 2025](https://vfunction.com/blog/how-to-manage-technical-debt/) — современные подходы
-- [SEI CMU: 5 Recommendations](https://www.sei.cmu.edu/blog/5-recommendations-to-help-your-organization-manage-technical-debt/) — рекомендации Carnegie Mellon
-
----
-
-**Последняя верификация**: 2026-01-03
-**Уровень достоверности**: high
-**Количество источников**: 20+
-
----
-
-*Проверено: 2026-01-09*
-
----
-
-## Проверь себя
-
-> [!question]- CTO говорит: "Рефакторинг — это не фича, пользователь не увидит разницы. Мы не можем потратить спринт на это." Как вы аргументируете на языке бизнеса?
-> 1. **Деньги:** "Каждый баг в модуле X стоит $50K в инцидентах + 2 дня разработки. За год — $300K. Рефакторинг стоит $100K однократно." 2. **Скорость:** "Time-to-market вырос с 2 недель до 6. Конкуренты выпускают фичи быстрее. Причина — технический долг." 3. **Риск:** "Log4j показал, что устаревшие зависимости = взломы. Мы на версии без поддержки 3 года." 4. **Аналогия:** "Это как ремонт тормозов на машине — пассажир не видит разницы, но без ремонта будет авария." Ключ: переводить с языка кода на язык бизнес-рисков и денег.
-
-> [!question]- Knight Capital потерял $440M за 45 минут из-за "забытого старого кода". Какие 3 практики могли бы предотвратить эту катастрофу?
-> 1. **Автоматизированный деплой** с проверкой всех нод — deployment pipeline, который верифицирует одинаковую версию на всех серверах (infrastructure as code, не ручной деплой). 2. **Circuit breaker / kill switch** — автоматическая остановка торговли при аномальном объёме сделок (не должны были пройти миллионы сделок без контроля). 3. **Удаление мёртвого кода** — старый код не "забывается", а удаляется в рамках регулярного maintenance. Дополнительно: canary deployment (раскатка на 1 сервер → мониторинг → остальные) поймал бы проблему на одном узле.
-
-> [!question]- В квадранте Фаулера есть "Prudent-Inadvertent" долг: "Теперь мы понимаем, как нужно было сделать". Почему этот тип неизбежен и чем он отличается от халтуры?
-> Prudent-Inadvertent — это результат обучения команды. В начале проекта вы НЕ ЗНАЕТЕ оптимальную архитектуру — она выясняется по ходу разработки. Это неизбежно для любой нетривиальной системы. Отличие от халтуры (Reckless-Deliberate): при халтуре команда ЗНАЕТ лучший способ, но игнорирует его ("нет времени на тесты"). Prudent-Inadvertent требует регулярного рефакторинга по мере роста понимания. Халтура требует культурных изменений — code review, Definition of Done, технические стандарты.
-
-> [!question]- Southwest Airlines потеряла $800M из-за устаревшей системы планирования. Strangler Fig Pattern мог бы решить проблему. Опишите, как бы вы применили его к legacy-системе планирования экипажей.
-> 1. **Прокси-слой:** Добавить API Gateway перед legacy-системой, все запросы идут через него. 2. **Постепенная миграция:** Начать с некритичного модуля (например, reporting) — новая система обрабатывает отчёты, legacy — реальное планирование. 3. **Feature flag:** Переключать маршрутизацию в прокси: 5% трафика → новая система, мониторинг, увеличение до 100%. 4. **Fallback:** При ошибке новой системы — автоматический возврат на legacy. 5. **Отключение legacy:** Только после полного перехода и стабильной работы. Ключ: бизнес работает непрерывно, риск распределён во времени (Netflix мигрировал за 7 лет).
-
----
-
-## Ключевые карточки
-
-Что такое Technical Debt Ratio (TDR) и какой benchmark?
-?
-TDR = стоимость исправления долга / стоимость разработки. Ниже 5% — хорошо. Выше 10% — проблема. Измеряется инструментами вроде SonarQube, CodeScene. Показывает "сколько месяцев работы нужно для погашения".
-
-4 типа долга по квадранту Фаулера?
-?
-Prudent-Deliberate: "Запускаем сейчас, исправим потом" (осознанный trade-off). Prudent-Inadvertent: "Теперь понимаем, как надо было" (рост понимания). Reckless-Deliberate: "Нет времени на тесты" (халтура). Reckless-Inadvertent: "Что такое SOLID?" (некомпетентность).
-
-Что такое Strangler Fig Pattern?
-?
-Постепенная замена legacy-системы: (1) прокси перед старой системой, (2) часть функций переносится в новую, (3) постепенное увеличение, (4) отключение старой. Netflix мигрировал так за 7 лет. Нет "большого взрыва", бизнес работает непрерывно.
-
-Правило 15-20% — что это?
-?
-Резервировать 15-20% каждого спринта на работу с техническим долгом. Не "если останется время", а обязательство. На практике мало кто следует — долг проигрывает фичам. Решение: сделать долг видимым в бэклоге с бизнес-обоснованием.
-
-Что такое Boy Scout Rule?
-?
-"Оставь код чище, чем нашёл." Каждый раз при работе с файлом — улучши его немного. Работает для мелкого долга, но не решает крупные проблемы (нельзя "немного улучшить" систему из 90-х).
-
-Почему технический долг копится экспоненциально?
-?
-Спринт 1-2: фичи быстро + немного долга. Спринт 3-4: фичи медленнее, "этот код страшно трогать". Спринт 5-6: 70% времени на борьбу с долгом, новые фичи = роскошь. Причины: "работает — не трогай", давление фичей, нет измерения, "мы потом исправим".
-
-Bus factor — что это и почему опасен?
-?
-Сколько людей должны "попасть под автобус", чтобы проект встал. Bus factor = 1 — один человек знает критический код. Решение: code review, парное программирование, документация, rotation, ArchUnit-проверки ownership.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[solid-principles]] | SOLID принципы — профилактика долга на уровне кода |
-| Углубиться | [[refactoring-catalog]] | Техники рефакторинга — как именно погашать долг |
-| Практика | [[design-patterns-overview]] | Паттерны проектирования снижают вероятность долга |
-| Архитектура | [[microservices-vs-monolith]] | Неправильный выбор архитектуры — источник системного долга |
-| Инструменты | [[observability]] | Мониторинг выявляет симптомы долга в production |
-| Мышление | [[systems-thinking]] | Системное мышление о причинах и последствиях долга |
-| Обзор | [[architecture-overview]] | Карта всех архитектурных тем |
+Read Cunningham for the original learning-and-consolidation metaphor, Fowler for the quadrant and interest discussion, the tool's own metric definitions for what a reported score actually counts, and DORA for delivery-outcome context. Continue through [Code Smells](../../100-foundations/programming/03-code-quality/code-smells.md), [Refactoring Catalog](../../100-foundations/programming/03-code-quality/refactoring-catalog.md) and [Legacy Code Strategies](../../100-foundations/programming/03-code-quality/legacy-code-strategies.md) for implementation techniques; [Performance Optimization](performance-optimization.md) for measurement; [Dependency Injection Fundamentals](dependency-injection-fundamentals.md) for construction and lifetime boundaries; and [Architecture Overview](architecture-overview.md) for the wider learning route.

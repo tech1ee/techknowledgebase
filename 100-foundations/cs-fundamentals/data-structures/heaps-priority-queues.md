@@ -1,28 +1,20 @@
 ---
-title: "Кучи и очереди с приоритетом (Heaps & Priority Queues)"
+title: Heaps and Priority Queues
 created: 2025-12-29
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 difficulty: intermediate
-confidence: high
-cs-foundations:
-  - complete-binary-tree
-  - heap-property
-  - array-representation-of-trees
-  - amortized-analysis
-  - abstract-data-type
-  - comparison-based-ordering
 prerequisites:
   - "[[arrays-strings]]"
   - "[[trees-binary]]"
   - "[[big-o-complexity]]"
 teaches:
-  - min-heap-max-heap
-  - sift-up-sift-down
-  - build-heap-linear-time
-  - top-k-pattern
-  - two-heaps-median
+  - heap-order-and-array-shape
+  - sift-up-and-sift-down
+  - linear-bottom-up-construction
+  - top-k-merge-and-stream-median
+  - indexed-and-lazy-priority-updates
 unlocks:
   - "[[sorting-algorithms]]"
   - "[[graph-algorithms]]"
@@ -31,1703 +23,262 @@ tags:
   - topic/cs-fundamentals
   - type/deep-dive
   - level/intermediate
-  - interview
 related:
-  - "[[sorting-algorithms]]"
-  - "[[graph-algorithms]]"
-  - "[[greedy-algorithms]]"
-
-reading_time: 87
-difficulty: 5
+  - "[[trees-advanced]]"
+  - "[[top-k-elements-pattern]]"
+reading_time: 50
 ---
 
-# Кучи и очереди с приоритетом (Heaps & Priority Queues)
+# Heaps and Priority Queues
 
----
+A priority queue answers “which item should be selected next under this ordering?” A binary heap implements that interface while keeping the best item at an array’s root. It supports a changing collection without sorting the entire collection after every insertion.
 
-## TL;DR
+The ordering belongs to the application. A smaller deadline may mean higher urgency, while a larger score may mean a better candidate. Decide whether the next item is the minimum or maximum, how ties behave, and whether priorities can change. Those decisions matter more than memorizing that a language’s default queue is a min-heap.
 
-Куча (heap) — полное бинарное дерево, где каждый родитель ≤ (min-heap) или ≥ (max-heap) своих детей. Хранится как массив. **Insert/Delete: O(log n), Peek: O(1), Build: O(n)**. Используй для задач "найти K наибольших/наименьших" (паттерн Top K), Dijkstra, медианы в потоке. В Java/Kotlin `PriorityQueue` — min-heap по умолчанию.
+This chapter moves from shape and order to operations and their costs, then to library contracts, streaming patterns and more advanced queues. Read [[trees-binary]] for complete-tree terminology and [[big-o-complexity]] for the distinction between a worst-case operation and amortized work over a sequence. Heap allocation in a runtime’s memory manager is a separate subject; a priority-queue heap need not implement the memory allocator’s “heap.”
 
----
+## A heap preserves less order than a search tree
 
-## Теоретические основы: формальный базис куч
+A binary min-heap has two invariants. Its shape is a **complete binary tree**, with all levels full except possibly the last, which fills from the left. Its ordering requires each parent to be no greater than its children. Following a path shows that the root is a global minimum. The same argument with the comparison reversed gives a max-heap.
 
-### Heap: изобретение и определение
+The invariant permits equal priorities. It does not order siblings or entire left and right regions. For example, `[1, 3, 2, 7, 4, 5]` is a valid min-heap array, although it is not sorted. A BST’s whole-subtree rule supports ordered navigation; a heap’s parent-child rule supports efficient access to an extreme item. An arbitrary heap member can still require a linear search.
 
-> **Определение (J.W.J. Williams, 1964):** **Бинарная куча** (binary heap) — полное бинарное дерево, удовлетворяющее **heap property**: для min-heap: ∀ узел v: key(parent(v)) ≤ key(v); для max-heap: key(parent(v)) ≥ key(v).
-
-Williams изобрёл heap одновременно с **HeapSort** — первым in-place O(n log n) алгоритмом сортировки (1964).
-
-### Priority Queue: ADT vs реализация
-
-> **Разделение понятий:** **Priority Queue** — это **абстрактный тип данных** (ADT), определяющий операции: insert(key, priority), extractMin(), peek(). **Heap** — одна из **реализаций** этого ADT.
-
-| Реализация PQ | insert | extractMin | peek | decreaseKey |
-|--------------|--------|------------|------|-------------|
-| **Unsorted array** | O(1) | O(n) | O(n) | O(1) |
-| **Sorted array** | O(n) | O(1) | O(1) | O(n) |
-| **Binary Heap** | O(log n) | O(log n) | O(1) | O(log n) |
-| **Fibonacci Heap** | O(1) amort. | O(log n) amort. | O(1) | **O(1) amort.** |
-| **Brodal Queue** | O(1) worst | O(log n) worst | O(1) | O(1) worst |
-
-### Build-Heap за O(n): доказательство
-
-> **Теорема (Floyd, 1964):** Построение кучи из неупорядоченного массива n элементов выполняется за O(n), а не за O(n log n).
-
-**Доказательство:**
-Алгоритм: sift-down от последнего внутреннего узла (⌊n/2⌋) до корня.
-
-Стоимость sift-down для узла на высоте h = O(h). Число узлов на высоте h ≤ ⌈n / 2^(h+1)⌉.
-
-```
-Суммарная стоимость = Σ (h=0 to log n) ⌈n/2^(h+1)⌉ · O(h)
-                    = O(n · Σ (h=0 to ∞) h/2^h)
-                    = O(n · 2)     ← сумма ряда h·x^h при x=1/2 = 2
-                    = O(n)
+```mermaid
+block-beta
+    columns 7
+    space:3 R["index 0: value 1"] space:3
+    space L["index 1: value 3"] space:3 C["index 2: value 2"] space
+    A["index 3: value 7"] space B["index 4: value 4"] space D["index 5: value 5"] space:2
+    R --> L
+    R --> C
+    L --> A
+    L --> B
+    C --> D
 ```
 
-**Интуиция:** Большинство узлов — на нижних уровнях (мало работы), мало узлов — на верхних (много работы). Взвешенная сумма = O(n).
+Completeness makes the shape implicit in array positions. With zero-based indexing, a node at `i` has children `2i + 1` and `2i + 2`, when those indices are in range. A nonroot node has parent `floor((i - 1)/2)`. The root has no parent; do not apply the formula to zero and interpret language-specific negative division as a valid parent.
 
-### Fibonacci Heap (Fredman & Tarjan, 1987)
+This representation avoids explicit child pointers, but the element layout remains language-specific. A JVM `ArrayList<Int>` stores references to boxed integers, while a primitive `IntArray` stores primitive elements. Array-backed navigation does not prove that payload objects are adjacent or that one implementation is a measured multiple faster. State what is stored, then measure the relevant workload if locality is part of the decision.
 
-> **Мотивация:** Binary heap имеет O(log n) для decreaseKey. В алгоритме Dijkstra с |V| extractMin и |E| decreaseKey это даёт O((V+E) log V). Fibonacci heap уменьшает decreaseKey до O(1) amortized → Dijkstra за O(V log V + E).
+### Priority queue is the interface, heap is the representation
 
-Fibonacci heap — коллекция деревьев (лес), где:
-- insert и merge = O(1) (ленивое добавление)
-- extractMin = O(log n) amortized (консолидация деревьев)
-- decreaseKey = O(1) amortized (каскадное отсечение)
+A minimal priority queue supplies insertion, inspection of the best item, and removal of that best item. Some APIs also expose a handle for priority changes, arbitrary removal, or melding two queues. Those operations do not come free from the basic three.
 
-На практике Fibonacci heap редко используется из-за больших констант и плохой cache locality. Но теоретически он **оптимален** для graph algorithms.
+An unsorted array can append cheaply but scans to find the best item. A sorted array makes one extreme accessible at an end but may shift elements on insertion. A balanced search tree maintains more ordering information than a heap. A binary heap keeps just enough order to restore its extreme efficiently. [Princeton’s priority-queue chapter](https://algs4.cs.princeton.edu/24pq/) develops these representations and their tradeoffs.
 
-### Связи
+Even an alternative’s complexity depends on the operation and representation. Removing the minimum at the **front** of an ascending dynamic array shifts entries; storing it at the accessible end can avoid that shift. Updating an item in an unsorted array is constant work only when its position is already known. “Decrease-key in constant time” without locating or identifying the item is an incomplete contract.
 
-- [[sorting-algorithms]] — HeapSort (Williams, 1964)
-- [[graph-algorithms]] — Dijkstra, Prim используют priority queue
-- [[trees-binary]] — heap как complete binary tree
+## Repair one path after an update
 
----
+### Insertion: preserve shape first
 
-## Часть 1: Интуиция без кода (начни здесь!)
+Appending an item occupies the next complete-tree position. All old edges remain valid; only the new item’s ancestor path can violate ordering. Compare it with its parent and exchange them while the child is smaller. Stop at a satisfactory parent or at the root. This is **sift-up**, also called swim or bubble-up.
 
-> **Цель:** Понять ИДЕЮ кучи и приоритетной очереди до любого кода.
+Start with `[2, 5, 3, 8, 9, 6]` and append one at index six. One exchanges with its parent three at index two, then with two at the root. The resulting array is `[1, 5, 2, 8, 9, 6, 3]`. It is a heap, not a newly sorted sequence. Searching downward as if this were a BST cannot choose the insertion position because the heap supplies no left-smaller/right-larger rule.
 
-### Приоритетные очереди в жизни
+### Root removal: choose the better child
 
-Мы сталкиваемся с "приоритетными очередями" каждый день:
+Save the root as the answer, remove the final element, and use that element to fill the root’s vacancy. The remaining shape stays complete. Only the replacement’s downward path can violate order. Compare its children, choose the smaller one for a min-heap, and exchange while that child is smaller than the replacement. Choosing an arbitrary child can leave a smaller sibling beneath a larger parent.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                 ПРИОРИТЕТНЫЕ ОЧЕРЕДИ В ЖИЗНИ                        │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  1. СКОРАЯ ПОМОЩЬ (Triage)                                         │
-│     ──────────────────────                                          │
-│     Пациенты обслуживаются НЕ по порядку прихода,                  │
-│     а по срочности состояния:                                       │
-│                                                                     │
-│     🔴 Инфаркт (10)  ──────────────────→  Первый!                   │
-│     🟡 Перелом руки (5)  ──────────────→  Второй                    │
-│     🟢 Насморк (1)  ───────────────────→  Последний                 │
-│                                                                     │
-│     "Кто самый срочный?" = peek()                                  │
-│     "Лечим самого срочного" = poll()                               │
-│     "Приходит новый пациент" = offer()                             │
-│                                                                     │
-├─────────────────────────────────────────────────────────────────────┤
-│  2. ОЧЕРЕДЬ НА ПОСАДКУ В САМОЛЁТ                                   │
-│     ────────────────────────────                                    │
-│     Порядок посадки по "приоритету":                               │
-│                                                                     │
-│     👑 Бизнес-класс (приоритет 1)                                  │
-│     ⭐ Эконом-комфорт (приоритет 2)                                 │
-│     👤 Обычный эконом (приоритет 3)                                │
-│                                                                     │
-│     Внутри каждого класса — обычная очередь (FIFO)                 │
-│     Но бизнес ВСЕГДА раньше эконома                                │
-│                                                                     │
-├─────────────────────────────────────────────────────────────────────┤
-│  3. ПЛАНИРОВЩИК ЗАДАЧ В ТЕЛЕФОНЕ                                   │
-│     ─────────────────────────────                                   │
-│     Какое приложение получит CPU?                                  │
-│                                                                     │
-│     📞 Входящий звонок (приоритет 10) — НЕМЕДЛЕННО!                │
-│     🎵 Музыка в фоне (приоритет 3)                                 │
-│     📊 Обновление погоды (приоритет 1)                             │
-│                                                                     │
-│     OS использует приоритетную очередь процессов                   │
-│                                                                     │
-├─────────────────────────────────────────────────────────────────────┤
-│  4. GPS НАВИГАЦИЯ (Dijkstra)                                       │
-│     ───────────────────────                                         │
-│     "Какой следующий узел ближе всего?"                            │
-│                                                                     │
-│           🏠 Дом                                                    │
-│          /   \                                                      │
-│      5км/     \3км                                                  │
-│        /       \                                                    │
-│     🏪 Магазин  🏥 Больница                                         │
-│                                                                     │
-│     Min-heap хранит: [(Больница, 3), (Магазин, 5)]                 │
-│     poll() → Больница (ближайшая)                                  │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
+For `[1, 5, 2, 8, 9, 6, 3]`, removing one puts three at the root. Its children are five and two, so exchange with two. Three now has child six and can stop, leaving `[2, 5, 3, 8, 9, 6]`. Removing a singleton requires no replacement; removing from an empty heap follows the API’s explicit failure policy.
 
-### Почему нужна специальная структура?
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                 ПРОБЛЕМА: Как хранить приоритеты?                   │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  ВАРИАНТ 1: Простой список                                         │
-│  ──────────────────────────                                         │
-│  [5, 2, 8, 1, 9]                                                    │
-│                                                                     │
-│  Добавить: O(1) — просто в конец                                   │
-│  Найти минимум: O(n) — просмотреть ВСЁ! 😱                         │
-│                                                                     │
-│  При 1 000 000 элементов: 1 000 000 сравнений каждый раз          │
-│                                                                     │
-├─────────────────────────────────────────────────────────────────────┤
-│  ВАРИАНТ 2: Отсортированный список                                 │
-│  ─────────────────────────────────                                  │
-│  [1, 2, 5, 8, 9]                                                    │
-│                                                                     │
-│  Найти минимум: O(1) — просто первый                               │
-│  Добавить: O(n) — найти место + сдвинуть 😱                        │
-│                                                                     │
-│  При 1 000 000 элементов: сдвигать 500 000 в среднем              │
-│                                                                     │
-├─────────────────────────────────────────────────────────────────────┤
-│  ВАРИАНТ 3: КУЧА (Heap) 🏆                                         │
-│  ────────────────────────                                           │
-│  [1, 2, 5, 8, 9] — но как ДЕРЕВО!                                  │
-│                                                                     │
-│  Найти минимум: O(1) — всегда корень!                              │
-│  Добавить: O(log n) — только путь до корня                         │
-│                                                                     │
-│  При 1 000 000 элементов: ~20 сравнений! log₂(1M) ≈ 20             │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Главная интуиция: "Пирамида с правилом"
-
-```
-КУЧА = Пирамида, где родитель ВСЕГДА меньше (или больше) детей
-
-          MIN-HEAP (корень = минимум):
-
-                    [1]          ← Наименьший ВСЕГДА наверху!
-                   /   \
-                 [3]   [2]       ← Оба больше родителя (1)
-                 / \   /
-               [7] [4][5]        ← Все больше своих родителей
-
-          Правило: parent ≤ children
-
-          ВАЖНО: Нет порядка между братьями!
-          [3] и [2] — оба дети [1], но [3] > [2]
-          Это нормально! Heap требует порядок только parent → child
-```
-
-### Почему массив?
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│          МАГИЯ: Дерево хранится как массив!                         │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  ДЕРЕВО:                          МАССИВ:                           │
-│                                                                     │
-│          [1]                      index: 0   1   2   3   4   5      │
-│         /   \                     value:[1] [3] [2] [7] [4] [5]     │
-│       [3]   [2]                                                     │
-│       / \   /                                                       │
-│     [7][4][5]                                                       │
-│                                                                     │
-│  ФОРМУЛЫ для index i (0-based):                                    │
-│  ─────────────────────────────                                      │
-│  • Родитель:     (i - 1) / 2                                       │
-│  • Левый ребёнок:  2 * i + 1                                       │
-│  • Правый ребёнок: 2 * i + 2                                       │
-│                                                                     │
-│  ПРИМЕР для index = 1 (value = 3):                                 │
-│  • Parent(1) = (1-1)/2 = 0  → value[0] = 1  ✓                      │
-│  • Left(1)  = 2*1+1 = 3     → value[3] = 7  ✓                      │
-│  • Right(1) = 2*1+2 = 4     → value[4] = 4  ✓                      │
-│                                                                     │
-│  ПОЧЕМУ массив лучше указателей:                                   │
-│  • Нет overhead на хранение left/right указателей                  │
-│  • Cache-friendly (данные рядом в памяти)                          │
-│  • Простая математика вместо разыменования                         │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Аналогия 1: Больничная сортировка (triage)
-
-```
-ПРИЁМНЫЙ ПОКОЙ БОЛЬНИЦЫ:
-
-Пациенты обслуживаются НЕ по порядку прихода,
-а по срочности состояния — это и есть приоритетная очередь.
-
-Обычная очередь (FIFO):
-  Пришёл первым → обслужен первым
-  [Насморк] → [Перелом] → [Инфаркт]
-  Инфаркт ждёт 2 часа? Недопустимо!
-
-Приоритетная очередь (Heap):
-  Срочность определяет порядок
-  [Инфаркт (10)] → [Перелом (5)] → [Насморк (1)]
-
-  Приходит новый пациент с ожогом (7)?
-  → offer(7) — вставляем в кучу
-  → Он встаёт МЕЖДУ инфарктом и переломом
-
-  Врач освободился?
-  → poll() — извлекаем самого срочного
-  → O(log n), даже если в очереди 1000 пациентов
-
-HEAP = система triage в коде.
-```
-
-### Аналогия 2: Очередь на посадку в аэропорту
-
-```
-ПОСАДКА В САМОЛЁТ:
-
-Не все пассажиры равны — есть приоритеты:
-
-Группа 1: Бизнес-класс, инвалиды     (приоритет 1)
-Группа 2: Семьи с маленькими детьми   (приоритет 2)
-Группа 3: Часто летающие (Gold/Silver) (приоритет 3)
-Группа 4: Все остальные               (приоритет 4)
-
-Это MIN-HEAP по номеру группы:
-
-            [1]  ← Бизнес-класс идёт первым
-           /   \
-         [2]   [3]
-         /
-       [4]
-
-Новый пассажир? offer() — встаёт на своё место.
-Открыли посадку? poll() — группа 1 идёт первой.
-
-ВАЖНО: Внутри одной группы — обычная очередь (FIFO).
-Но группа 1 ВСЕГДА раньше группы 4,
-даже если группа 4 пришла на час раньше.
-
-Heap не гарантирует порядок ВНУТРИ уровня —
-только между parent и children.
-```
-
----
-
-## Часть 2: Почему кучи сложные для изучения
-
-> **Источники:** [Oregon State CS261](https://web.engr.oregonstate.edu/~sinisa/courses/OSU/CS261/CS261_Textbook/Chapter11.pdf), [OpenDSA Virginia Tech](https://opendsa-server.cs.vt.edu/ODSA/Books/CS3/html/Heaps.html), [Princeton Algorithms](https://algs4.cs.princeton.edu/24pq/)
-
-### Проблема 1: Путаница Heap vs BST
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    HEAP ≠ BST!                                      │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  BST (Binary Search Tree):         HEAP (Min-Heap):                │
-│        [5]                               [1]                        │
-│       /   \                             /   \                       │
-│     [3]   [7]                         [3]   [2]                     │
-│     / \                               / \                           │
-│   [2] [4]                           [7] [4]                         │
-│                                                                     │
-│  ПРАВИЛО BST:                       ПРАВИЛО HEAP:                   │
-│  left < parent < right              parent ≤ children               │
-│                                                                     │
-│  СЛЕДСТВИЯ:                                                         │
-│  • BST: inorder = sorted            • Heap: нет полной сортировки  │
-│  • BST: поиск любого O(log n)       • Heap: поиск любого O(n)!     │
-│  • BST: min в самом левом           • Heap: min в корне            │
-│                                                                     │
-│  ОШИБКА НОВИЧКА:                                                   │
-│  "Heap отсортирован" — НЕТ!                                        │
-│  В heap только parent < children, братья НЕ упорядочены!          │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Проблема 2: Вставка "сверху" вместо "снизу"
+The complete integer implementation in [HeapAlgorithms.kt](../examples/HeapAlgorithms.kt) uses an `ArrayList`, throws on empty `peek` or `pop`, and exposes a copied snapshot for inspection. The sift-down loop first checks `i < size/2`, meaning the current position has a child, before calculating `2i + 1`. This also avoids overflowing child-index arithmetic for a hypothetical very large array.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНАЯ интуиция: "вставлю как в BST"
-// Пытаемся найти место сверху вниз
-fun wrongInsert(heap: MutableList<Int>, value: Int) {
-    var i = 0
-    while (i < heap.size) {
-        if (value < heap[i]) {
-            // Куда идти? Влево? Вправо? Непонятно!
-            // В BST: меньше → влево. В Heap это НЕ работает!
-        }
-    }
-}
+import heaps.MinHeap
 
-// ✅ ПРАВИЛЬНО: вставляем в КОНЕЦ, потом "всплываем"
-fun correctInsert(heap: MutableList<Int>, value: Int) {
-    heap.add(value)  // Добавляем в конец (сохраняем complete tree)
-    siftUp(heap.lastIndex)  // "Всплываем" пока не найдём место
-}
-
-// Почему снизу вверх?
-// 1. Complete tree требует заполнения слева направо
-// 2. Добавление в конец — единственный способ сохранить форму
-// 3. Sift-up восстанавливает heap property
-```
-
-### Проблема 3: Путаница с терминами "Heap" vs "Heap Memory"
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                 ДВА РАЗНЫХ "HEAP"!                                  │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  HEAP (структура данных):           HEAP MEMORY:                   │
-│  • Полное бинарное дерево           • Область памяти для malloc    │
-│  • Для приоритетных очередей        • Для динамических объектов    │
-│  • O(log n) операции                • "new Object()" в Java        │
-│                                                                     │
-│  НИКАКОЙ связи между ними!                                         │
-│  Просто одинаковое название.                                       │
-│                                                                     │
-│  Когда говорят "heap allocation" — это про память.                 │
-│  Когда говорят "min-heap" — это про структуру данных.              │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Проблема 4: Min-Heap vs Max-Heap для Top K
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│          ПАРАДОКС TOP K: Для наибольших нужен MIN-heap!            │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  ЗАДАЧА: Найти 3 наибольших из [5, 2, 9, 1, 7, 8, 3]               │
-│                                                                     │
-│  ❌ НЕПРАВИЛЬНАЯ интуиция:                                         │
-│  "Для наибольших нужен MAX-heap!"                                  │
-│                                                                     │
-│  Если использовать MAX-heap:                                       │
-│  • Добавляем все 7 элементов                                       │
-│  • Heap растёт до размера n                                        │
-│  • poll() 3 раза → O(n + 3 log n) = O(n log n)                    │
-│                                                                     │
-│  ✅ ПРАВИЛЬНО: MIN-heap размера K=3                                │
-│                                                                     │
-│  Алгоритм:                                                         │
-│  1. Добавляем 5: [5]                                               │
-│  2. Добавляем 2: [2, 5]                                            │
-│  3. Добавляем 9: [2, 5, 9]      (размер = K)                       │
-│  4. Приходит 1: 1 < 2 (корень) → ПРОПУСКАЕМ                        │
-│  5. Приходит 7: 7 > 2 → удаляем 2, добавляем 7: [5, 7, 9]          │
-│  6. Приходит 8: 8 > 5 → удаляем 5, добавляем 8: [7, 8, 9]          │
-│  7. Приходит 3: 3 < 7 → ПРОПУСКАЕМ                                 │
-│                                                                     │
-│  Результат: [7, 8, 9] — три наибольших! ✓                          │
-│  Сложность: O(n log K) — ЛУЧШЕ чем O(n log n)!                     │
-│                                                                     │
-│  ПОЧЕМУ MIN-heap работает:                                         │
-│  • Корень = минимальный из K наибольших                            │
-│  • Если новый элемент > корня → он "заслуживает" быть в Top K     │
-│  • Если новый элемент < корня → он точно НЕ в Top K               │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Проблема 5: Итерация по PriorityQueue
-
-```kotlin
-// ❌ ЧАСТАЯ ОШИБКА: думать что forEach даст отсортированный порядок
-val pq = PriorityQueue<Int>()
-pq.addAll(listOf(5, 1, 3, 2, 4))
-
-// НЕПРАВИЛЬНО: итерация НЕ гарантирует порядок!
-pq.forEach { println(it) }  // Может вывести: 1 2 3 5 4 (НЕ 1 2 3 4 5!)
-
-// ПОЧЕМУ?
-// PriorityQueue — это массив-heap, НЕ отсортированный массив!
-// Heap гарантирует только: корень = минимум
-// Остальные элементы НЕ отсортированы!
-
-// ✅ ПРАВИЛЬНО: для отсортированного вывода используй poll()
-while (pq.isNotEmpty()) {
-    println(pq.poll())  // Гарантированно: 1 2 3 4 5
+fun main() {
+    val heap = MinHeap(intArrayOf(2, 5, 3, 8, 9, 6))
+    heap.push(1)
+    heap.validate()
+    check(heap.peek() == 1)
+    check(List(7) { heap.pop() } == listOf(1, 2, 3, 5, 6, 8, 9))
 }
 ```
 
-### Проблема 6: Build Heap O(n) vs O(n log n)
+Sift work is bounded by the complete tree’s logarithmic height. Dynamic-array growth is a separate resource: an individual append may allocate and copy a linear number of elements. Thus a dynamically growing implementation has an amortized storage-growth cost even though its comparisons follow a bounded-height path. A fixed-capacity or preallocated representation has a different latency contract. None of these asymptotic bounds certifies a deadline for an operating-system task.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│          Build Heap за O(n), а НЕ O(n log n)!                      │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  ❌ НЕПРАВИЛЬНАЯ интуиция:                                         │
-│  "n вставок по O(log n) = O(n log n)"                              │
-│                                                                     │
-│  ✅ ПРАВИЛЬНО: Floyd's метод за O(n)!                              │
-│                                                                     │
-│  ПОЧЕМУ O(n)?                                                       │
-│                                                                     │
-│  Уровень:  Узлов:   Макс. sift-down:                               │
-│     0        1         h шагов      (только корень)                │
-│     1        2         h-1 шагов                                    │
-│     2        4         h-2 шагов                                    │
-│    ...      ...        ...                                          │
-│     h       n/2        0 шагов      (ЛИСТЬЯ — половина!)           │
-│                                                                     │
-│  Интуиция: Большинство узлов — листья (n/2).                       │
-│  Листья НЕ требуют sift-down (нет детей).                          │
-│  Только корень требует O(log n) работы, но он ОДИН.                │
-│                                                                     │
-│  Математика: 1*h + 2*(h-1) + 4*(h-2) + ... + n/2*0 = O(n)         │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
+## Build bottom-up instead of inserting repeatedly
 
----
+In a zero-based array of size `n`, internal nodes end at `n/2 - 1`; later positions are already leaf heaps. Sift down each internal node in reverse index order. When a node is processed, both child regions are heaps, so repairing that node establishes a heap for its whole subtree. This is Floyd’s bottom-up construction.
 
-## Часть 3: Ментальные модели для работы с кучами
+For `[4, 10, 3, 5, 1]`, first repair index one by exchanging ten with child one. Repairing the root then exchanges four with one, giving `[1, 4, 3, 5, 10]`. Other valid heap arrays may exist for the same multiset. Tests should check the invariant and extracted values rather than require one incidental arrangement from every library.
 
-### Модель 1: "Пирамида с правилом наверх"
+The linear bound follows from height distribution. A complete array has `floor(n / 2^j)` nodes with height at least `j`. Charging one downward level to each such node gives
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    ПИРАМИДА ВЛАСТИ                                  │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  Min-Heap = Пирамида, где "самый важный" наверху                   │
-│                                                                     │
-│                      👑 [1]        ← "Главный" (минимум)            │
-│                     /     \                                         │
-│                  [3]       [2]     ← "Заместители"                  │
-│                 /   \     /                                         │
-│               [7]  [4]  [5]        ← "Рядовые"                      │
-│                                                                     │
-│  ПРАВИЛО: Начальник ВСЕГДА "важнее" подчинённых.                   │
-│  (В min-heap: родитель ≤ детей)                                    │
-│                                                                     │
-│  INSERT (новый сотрудник):                                         │
-│  1. Приходит новый → ставим в конец (рядовой)                      │
-│  2. Если "важнее" начальника → ПОВЫШАЕМ (swap)                     │
-│  3. Повторяем пока не дойдём до места                              │
-│                                                                     │
-│  EXTRACT (главный уходит):                                         │
-│  1. Главный уходит → ставим рядового на его место                  │
-│  2. Он слабее подчинённых → ПОНИЖАЕМ (swap с лучшим)               │
-│  3. Повторяем пока не устаканится                                  │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
+$$
+\sum_{j\ge1}\left\lfloor\frac{n}{2^j}\right\rfloor < n.
+$$
 
-### Модель 2: "Пузырьки в воде"
+Each loop level in this implementation performs at most two key comparisons: select the smaller child if both exist, then compare it with the current item. Therefore construction performs at most twice that height sum in key comparisons. Leaves contribute no sift-down levels. The root may require logarithmic work, but only a few nodes are that high.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    ПУЗЫРЬКИ (Bubble Up/Down)                        │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  Min-Heap = Стакан воды с пузырьками (числа = размер)              │
-│                                                                     │
-│  МАЛЕНЬКИЕ пузырьки ВСПЛЫВАЮТ!                                     │
-│  БОЛЬШИЕ пузырьки ТОНУТ!                                           │
-│                                                                     │
-│  Вода (до вставки):        После вставки 0:                        │
-│         ~~~                       ~~~                               │
-│        [1]                       [0]  ← 0 всплыл на поверхность!   │
-│       /   \                     /   \                               │
-│     [3]   [2]                 [1]   [2]                             │
-│     / \                       / \   /                               │
-│   [7] [4]                   [7] [3][4]                              │
-│                                   ↑                                 │
-│                               1 опустился, 3 опустился             │
-│                                                                     │
-│  SIFT-UP = "всплытие" маленького пузырька вверх                    │
-│  SIFT-DOWN = "погружение" большого пузырька вниз                   │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
+![Computed comparison counts for heap construction and a complete-tree height budget](../figures/heap-construction-work.svg)
 
-### Модель 3: "Турнир наоборот"
+The first panel compares bottom-up construction with repeated insertion by counting actual comparisons in the teaching Python model on descending inputs. The second displays the height contributions for fifteen nodes. These are algorithmic counts, not elapsed time or memory measurements. The exact budget equals `n - popcount(n)`, a useful additional check obtained by summing binary quotients.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    ТУРНИР (для Max-Heap)                            │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  Max-Heap = Турнирная сетка, где победитель наверху               │
-│                                                                     │
-│                      🏆 [9]        ← Чемпион (максимум)             │
-│                     /      \                                        │
-│  Полуфинал:      [7]       [8]     ← Проиграли финал               │
-│                 /   \     /                                         │
-│  Четверть:    [5]  [3]  [2]        ← Проиграли раньше              │
-│                                                                     │
-│  ПРАВИЛО: Победитель матча ВСЕГДА "сильнее" проигравшего.          │
-│  (В max-heap: родитель ≥ детей)                                    │
-│                                                                     │
-│  Чемпион уходит? Проводим "переигровку":                           │
-│  1. Ставим кого-то на место чемпиона                               │
-│  2. Играет матчи вниз, пока не найдёт своё место                   │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
+Bottom-up build is a **worst-case linear algorithm**, not an amortized statement that permits an occasional expensive build. Repeated insertion has a general `O(n log n)` upper bound and reaches logarithmic-per-insert sift work on descending inputs to a min-heap. Different inputs can make it cheaper; that does not invalidate the bottom-up guarantee.
 
-### Модель 4: "Конвейер с сортировкой"
+### Extracting everything is sorting work
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                 TOP K: Конвейер с фильтром                         │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  Задача: Найти 3 самых тяжёлых из потока посылок                   │
-│                                                                     │
-│  Min-Heap размера K=3 = "Корзина для лидеров"                      │
-│                                                                     │
-│     Поток посылок:    5 → 2 → 9 → 1 → 7 → 8 → 3                    │
-│                       ↓                                             │
-│                 ┌───────────┐                                       │
-│                 │ ФИЛЬТР    │   "Тяжелее минимума в корзине?"       │
-│                 └─────┬─────┘                                       │
-│                       │                                             │
-│      ┌────────────────┼────────────────┐                            │
-│      │          КОРЗИНА (K=3)          │                            │
-│      │     Min-heap: лёгкий наверху    │                            │
-│      │                                 │                            │
-│      │          [7]  ← Порог входа     │                            │
-│      │         /   \                   │                            │
-│      │       [8]   [9]                 │                            │
-│      │                                 │                            │
-│      │   "Новая посылка тяжелее 7?    │                            │
-│      │    → Выкинь 7, возьми новую"   │                            │
-│      │                                 │                            │
-│      └─────────────────────────────────┘                            │
-│                                                                     │
-│  ГЕНИАЛЬНОСТЬ:                                                     │
-│  • Корзина хранит только K элементов → O(K) памяти                │
-│  • Проверка "достоин ли?" = O(1) сравнение с корнем               │
-│  • Общая сложность: O(n log K), а не O(n log n)!                  │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
+Repeatedly remove the minimum to produce sorted output, paying `O(n log n)` total heap work. A conventional in-place heapsort instead builds a max-heap in the target array, exchanges its root with the last active position, and shrinks the active prefix before sifting again. The suffix is already in its final ascending position. Its iterative index-based form uses constant auxiliary workspace and has a worst-case `O(n log n)` comparison bound.
 
-### Выбор модели по ситуации
+The checked Python `heap_sort_in_place` reverses the encounter order of a two-equal-key record example, so the example directly demonstrates that this heapsort is not stable. Compare it with the specific quicksort or mergesort variant in [[sorting-algorithms]] rather than claiming that every quicksort is faster or every merge-based method needs the same storage. The choice depends on stability, worst-case requirements and actual implementation behavior.
 
-| Ситуация | Лучшая модель | Почему |
-|----------|---------------|--------|
-| Insert/Extract | Пузырьки | Наглядно показывает движение |
-| Top K | Конвейер с фильтром | Объясняет min-heap для наибольших |
-| Max-heap | Турнир | Интуитивно для "кто сильнее" |
-| Иерархия | Пирамида власти | Понятно про parent-child |
-| Build heap | Строительство | Снизу вверх, уровень за уровнем |
+## Use library contracts without importing accidental behavior
 
----
+### Kotlin/JVM and Java
 
-## Зачем это нужно?
-
-### Мотивирующая проблема
-
-**Задача: Система экстренной помощи 112**
-
-В call-центр 112 поступают вызовы разной срочности:
-- Пожар с пострадавшими (приоритет 10)
-- ДТП без жертв (приоритет 7)
-- Кража (приоритет 3)
-- Потерянная кошка (приоритет 1)
-
-**Требования:**
-- Обрабатывать самый срочный вызов первым
-- Новые вызовы поступают постоянно
-- Нужно быстро находить самый приоритетный
-
-**Как решить?**
-
-```
-Вариант 1: Простой список
-- Добавление: O(1)
-- Найти максимум: O(n) — нужно просмотреть все
-→ При 10000 вызовов = медленно
-
-Вариант 2: Отсортированный список
-- Найти максимум: O(1)
-- Добавление: O(n) — нужно найти место и сдвинуть
-→ Постоянные вставки = медленно
-
-Вариант 3: Куча (Heap)
-- Добавление: O(log n)
-- Найти/извлечь максимум: O(1) / O(log n)
-→ При 10000 вызовов: ~13 операций vs 10000
-```
-
-### Где используются кучи?
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| Алгоритмы | Dijkstra, Prim | GPS навигация |
-| Планирование | Очередь задач OS | Процессы в Linux |
-| Сжатие | Huffman coding | JPEG, MP3, ZIP |
-| Базы данных | Top-K запросы | "Топ 10 продаж" |
-| Игры | A* pathfinding | NPC навигация |
-| Финансы | Order matching | Биржевые торги |
-| Медицина | Triage система | Приоритет пациентов |
-
-**Факт:** Алгоритм Dijkstra с кучей работает за O((V+E) log V). Без кучи — O(V²). Для графа Google Maps (миллиарды вершин) это разница между секундами и часами.
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь пирамиду из кубиков с числами:
-- На **вершине** всегда самый маленький (или самый большой) кубик
-- Каждый кубик **держит** два кубика под собой
-- Кубики под ним всегда больше (или меньше) чем он
-
-```
-Min-Heap (самый маленький наверху):
-
-          [2]           ← Корень: минимальный элемент
-         /   \
-       [5]   [3]
-       / \   /
-     [8][9][6]
-
-Правило: Родитель ≤ Детей
-2 ≤ 5, 2 ≤ 3, 5 ≤ 8, 5 ≤ 9, 3 ≤ 6 ✓
-```
-
-Когда добавляешь новый кубик — он "всплывает" вверх, пока не найдёт своё место.
-Когда забираешь верхний — последний кубик ставится наверх и "тонет" вниз.
-
-### Формальное определение
-
-**Куча (Heap)** — это полное бинарное дерево, удовлетворяющее свойству кучи:
-
-**Min-Heap**: ∀ узла i: `value(parent(i)) ≤ value(i)`
-**Max-Heap**: ∀ узла i: `value(parent(i)) ≥ value(i)`
-
-**Полное бинарное дерево**: все уровни заполнены, кроме последнего, который заполняется слева направо.
-
-```
-ПОЛНОЕ (heap-valid):          НЕ ПОЛНОЕ (heap-invalid):
-
-        [1]                         [1]
-       /   \                       /   \
-     [2]   [3]                   [2]   [3]
-     / \                               /
-   [4] [5]                           [4]
-
-Последний уровень              Дырка слева
-заполняется слева
-```
-
-### Представление в виде массива
-
-Куча хранится как массив — это эффективнее, чем указатели:
-
-```
-Дерево:                    Массив (0-based):
-        [2]                index:  0   1   2   3   4   5
-       /   \               value: [2] [5] [3] [8] [9] [6]
-     [5]   [3]
-     / \   /
-   [8][9][6]
-
-Формулы (0-based indexing):
-- Parent(i) = (i - 1) / 2
-- Left(i)   = 2 * i + 1
-- Right(i)  = 2 * i + 2
-
-Пример для index=1 (value=5):
-- Parent(1) = (1-1)/2 = 0 → value=2 ✓
-- Left(1)   = 2*1+1 = 3 → value=8 ✓
-- Right(1)  = 2*1+2 = 4 → value=9 ✓
-```
-
----
-
-## Терминология
-
-| Термин | Английский | Определение | Пример |
-|--------|------------|-------------|--------|
-| Куча | Heap | Полное бинарное дерево со свойством кучи | Min-heap, Max-heap |
-| Min-Heap | Min-Heap | Минимум в корне, родитель ≤ детей | [1, 3, 2, 7, 4] |
-| Max-Heap | Max-Heap | Максимум в корне, родитель ≥ детей | [7, 4, 3, 1, 2] |
-| Очередь с приоритетом | Priority Queue | ADT, элементы извлекаются по приоритету | PriorityQueue в Java |
-| Sift-Up | Bubble-Up, Heapify-Up | Перемещение элемента вверх | После insert |
-| Sift-Down | Bubble-Down, Heapify-Down | Перемещение элемента вниз | После extract |
-| Heapify | Heapify | Построение кучи из массива | O(n) Floyd's method |
-| Extract | Extract-Min/Max | Извлечение корня | poll() в Java |
-| Peek | Get-Min/Max | Просмотр корня без удаления | peek() в Java |
-| Полное дерево | Complete Binary Tree | Все уровни заполнены, кроме последнего | Требование heap |
-
----
-
-## Как это работает?
-
-### Операция: Insert (Sift-Up)
-
-```
-Добавляем 1 в min-heap [2, 5, 3, 8, 9, 6]:
-
-Шаг 1: Добавляем в конец
-        [2]
-       /   \
-     [5]   [3]
-     / \   / \
-   [8][9][6][1]  ← Добавили 1 в позицию 6
-
-Шаг 2: Sift-Up — сравниваем с родителем
-1 < 3? Да → меняем местами
-        [2]
-       /   \
-     [5]   [1]  ← 1 поднялся
-     / \   / \
-   [8][9][6][3]
-
-Шаг 3: Продолжаем sift-up
-1 < 2? Да → меняем местами
-        [1]  ← 1 теперь корень
-       /   \
-     [5]   [2]
-     / \   / \
-   [8][9][6][3]
-
-Шаг 4: Родителя нет → СТОП
-Результат: [1, 5, 2, 8, 9, 6, 3]
-```
-
-### Операция: Extract-Min (Sift-Down)
-
-```
-Извлекаем минимум из [1, 5, 2, 8, 9, 6, 3]:
-
-Шаг 1: Сохраняем корень, заменяем последним элементом
-        [3]  ← Последний элемент (3) на место корня
-       /   \
-     [5]   [2]
-     / \   /
-   [8][9][6]
-
-Шаг 2: Sift-Down — сравниваем с меньшим ребёнком
-Дети 3: [5, 2], min = 2
-3 > 2? Да → меняем местами
-        [2]
-       /   \
-     [5]   [3]  ← 3 опустился
-     / \   /
-   [8][9][6]
-
-Шаг 3: Продолжаем sift-down
-Дети 3: [6], 3 < 6 → СТОП
-
-Результат: [2, 5, 3, 8, 9, 6]
-Извлечённый элемент: 1
-```
-
-### Операция: Build Heap (Floyd's Method)
-
-```
-Построить min-heap из [4, 10, 3, 5, 1]:
-
-Начальное дерево (не куча):
-        [4]
-       /   \
-    [10]   [3]
-     / \
-   [5] [1]
-
-Шаг 1: Начинаем с последнего не-листа (index = n/2 - 1 = 1)
-Heapify(index=1): [10] с детьми [5, 1]
-min(10, 5, 1) = 1 → меняем 10 и 1
-        [4]
-       /   \
-     [1]   [3]
-     / \
-   [5][10]
-
-Шаг 2: Heapify(index=0): [4] с детьми [1, 3]
-min(4, 1, 3) = 1 → меняем 4 и 1
-        [1]
-       /   \
-     [4]   [3]  ← 4 может нарушить свойство
-     / \
-   [5][10]
-
-Шаг 3: Рекурсивно heapify позицию, куда переместился 4
-[4] с детьми [5, 10]: 4 < 5 и 4 < 10 → OK
-
-Результат: [1, 4, 3, 5, 10] — валидная min-heap
-```
-
-**Почему Build Heap за O(n)?**
-
-```
-Уровень (сверху)  Узлов   Макс. sift-down шагов
-      0             1            h
-      1             2            h-1
-      2             4            h-2
-      ...          ...           ...
-      h           n/2            0     ← Листья — 0 шагов!
-
-Сумма работы = 1*h + 2*(h-1) + 4*(h-2) + ... + n/2*0
-             = O(n)  (геометрическая прогрессия)
-
-Интуиция: большинство узлов — листья (n/2), и они не требуют работы.
-Только корень требует O(log n) работы, но он один.
-```
-
----
-
-## Сложность операций
-
-### Основные операции
-
-| Операция | Время | Объяснение |
-|----------|-------|------------|
-| peek() / findMin | O(1) | Корень всегда минимум/максимум |
-| insert() / offer | O(log n) | Sift-up от листа до корня |
-| extract() / poll | O(log n) | Sift-down от корня до листа |
-| build heap | O(n) | Floyd's method |
-| heapify (один узел) | O(log n) | Один проход вниз |
-| size() | O(1) | Хранится как поле |
-| isEmpty() | O(1) | Проверка size == 0 |
-
-### Сравнение с альтернативами
-
-| Операция | Heap | Sorted Array | BST (balanced) |
-|----------|------|--------------|----------------|
-| Find min/max | O(1) | O(1) | O(log n) |
-| Insert | O(log n) | O(n) | O(log n) |
-| Delete min/max | O(log n) | O(1) / O(n) | O(log n) |
-| Build from array | O(n) | O(n log n) | O(n log n) |
-| Space | O(n) | O(n) | O(n) |
-
-**Когда heap лучше BST?**
-- Нужен только min/max (не произвольный поиск)
-- Важна cache locality (массив vs указатели)
-- Build heap за O(n) vs O(n log n)
-
----
-
-## Реализация
-
-### Kotlin — Min-Heap с нуля
-
-```kotlin
-/**
- * Min-Heap реализация на массиве
- *
- * WHY array: O(1) доступ по индексу, cache-friendly,
- * не нужны указатели на детей/родителя
- */
-class MinHeap {
-    // WHY ArrayList: динамический размер, не нужно знать размер заранее
-    private val heap = ArrayList<Int>()
-
-    val size: Int get() = heap.size
-    fun isEmpty(): Boolean = heap.isEmpty()
-
-    /**
-     * Возвращает минимум без удаления
-     * WHY O(1): минимум всегда в корне (index 0)
-     */
-    fun peek(): Int {
-        if (isEmpty()) throw NoSuchElementException("Heap is empty")
-        return heap[0]
-    }
-
-    /**
-     * Добавляет элемент в кучу
-     *
-     * WHY add to end: сохраняем свойство полного дерева
-     * WHY sift-up: восстанавливаем свойство кучи
-     */
-    fun insert(value: Int) {
-        heap.add(value)        // O(1) amortized
-        siftUp(heap.lastIndex) // O(log n)
-    }
-
-    /**
-     * Извлекает и удаляет минимум
-     *
-     * WHY swap with last: удаление из конца массива O(1),
-     * удаление из начала было бы O(n) из-за сдвига
-     */
-    fun extractMin(): Int {
-        if (isEmpty()) throw NoSuchElementException("Heap is empty")
-
-        val min = heap[0]
-        val last = heap.removeAt(heap.lastIndex)
-
-        if (heap.isNotEmpty()) {
-            heap[0] = last     // Ставим последний на место корня
-            siftDown(0)        // Восстанавливаем свойство кучи
-        }
-
-        return min
-    }
-
-    /**
-     * Sift-Up: перемещаем элемент вверх пока heap property не восстановлено
-     *
-     * WHY while loop: может потребоваться несколько обменов
-     * WHY parent check: останавливаемся когда родитель меньше или достигли корня
-     */
-    private fun siftUp(index: Int) {
-        var i = index
-
-        while (i > 0) {
-            val parentIdx = (i - 1) / 2
-
-            // WHY this condition: min-heap требует parent ≤ child
-            if (heap[parentIdx] <= heap[i]) break
-
-            // Меняем с родителем
-            swap(i, parentIdx)
-            i = parentIdx
-        }
-    }
-
-    /**
-     * Sift-Down: перемещаем элемент вниз пока heap property не восстановлено
-     *
-     * WHY compare with smaller child: в min-heap меньший ребёнок
-     * должен стать родителем если текущий узел больше обоих детей
-     */
-    private fun siftDown(index: Int) {
-        var i = index
-
-        while (true) {
-            val leftIdx = 2 * i + 1
-            val rightIdx = 2 * i + 2
-            var smallest = i
-
-            // WHY check bounds: ребёнок может не существовать
-            if (leftIdx < heap.size && heap[leftIdx] < heap[smallest]) {
-                smallest = leftIdx
-            }
-            if (rightIdx < heap.size && heap[rightIdx] < heap[smallest]) {
-                smallest = rightIdx
-            }
-
-            // WHY break condition: элемент на своём месте
-            if (smallest == i) break
-
-            swap(i, smallest)
-            i = smallest
-        }
-    }
-
-    private fun swap(i: Int, j: Int) {
-        val temp = heap[i]
-        heap[i] = heap[j]
-        heap[j] = temp
-    }
-
-    /**
-     * Построение кучи из массива за O(n)
-     *
-     * WHY start from n/2-1: листья (индексы ≥ n/2) уже удовлетворяют
-     * свойству кучи — у них нет детей
-     *
-     * WHY downTo: обрабатываем снизу вверх, чтобы siftDown
-     * работал на уже исправленных поддеревьях
-     */
-    fun buildHeap(arr: IntArray) {
-        heap.clear()
-        heap.addAll(arr.toList())
-
-        // WHY n/2 - 1: индекс последнего не-листа
-        for (i in heap.size / 2 - 1 downTo 0) {
-            siftDown(i)
-        }
-    }
-}
-```
-
-### Kotlin — Использование PriorityQueue
+On the JVM, Kotlin can use `java.util.PriorityQueue`; importing it does not make it a portable implementation across every Kotlin target. Natural order selects the minimum. Reverse the order with a comparator such as `compareByDescending { it }` or `Comparator.reverseOrder()`.
 
 ```kotlin
 import java.util.PriorityQueue
 
-/**
- * PriorityQueue в Kotlin — это java.util.PriorityQueue
- *
- * WHY use standard: проверено, оптимизировано, потокобезопасные альтернативы есть
- */
-fun priorityQueueExamples() {
-    // Min-Heap (по умолчанию)
-    val minHeap = PriorityQueue<Int>()
-    minHeap.offer(5)
-    minHeap.offer(2)
-    minHeap.offer(8)
-    println(minHeap.poll())  // 2 — минимум
-
-    // Max-Heap — используем reverseOrder или compareByDescending
-    val maxHeap = PriorityQueue<Int>(compareByDescending { it })
-    // Или: PriorityQueue<Int>(Collections.reverseOrder())
-    // Или: PriorityQueue<Int> { a, b -> b - a }
-    maxHeap.offer(5)
-    maxHeap.offer(2)
-    maxHeap.offer(8)
-    println(maxHeap.poll())  // 8 — максимум
-
-    // Кастомный компаратор — сортировка по второму элементу пары
-    val customHeap = PriorityQueue<Pair<String, Int>>(compareBy { it.second })
-    customHeap.offer("task1" to 3)
-    customHeap.offer("task2" to 1)
-    customHeap.offer("task3" to 2)
-    println(customHeap.poll())  // (task2, 1) — минимальный приоритет
-
-    // Для объектов — по полю
-    data class Task(val name: String, val priority: Int)
-    val taskHeap = PriorityQueue<Task>(compareBy { it.priority })
-}
-
-/**
- * ВАЖНО: PriorityQueue НЕ гарантирует порядок при итерации!
- *
- * Только poll() гарантированно возвращает min/max.
- * Итерация через forEach может быть в любом порядке.
- */
-fun iterationPitfall() {
-    val pq = PriorityQueue<Int>()
-    pq.addAll(listOf(5, 1, 3, 2, 4))
-
-    // НЕПРАВИЛЬНО: порядок не гарантирован!
-    pq.forEach { print("$it ") }  // Может быть: 1 2 3 5 4
-
-    // ПРАВИЛЬНО: извлекаем по одному
-    while (pq.isNotEmpty()) {
-        print("${pq.poll()} ")  // Гарантированно: 1 2 3 4 5
-    }
+fun main() {
+    val maximum = PriorityQueue<Int>(compareByDescending { it })
+    maximum.offer(Int.MIN_VALUE)
+    maximum.offer(Int.MAX_VALUE)
+    check(maximum.poll() == Int.MAX_VALUE)
 }
 ```
 
-### Java — Min-Heap и Max-Heap
+Do not subtract integers to implement a comparator: `b - a` can overflow and report the wrong sign. Java’s comparison helpers and [Kotlin’s comparator builders](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.comparisons/compare-by-descending.html) avoid that subtraction. The comparator must maintain a consistent ordering as items remain in the queue. [The Java Comparator contract](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Comparator.html) specifies sign, transitivity and equivalence requirements.
 
-```java
-import java.util.*;
+Derived priorities need their own numeric bounds. Widening coordinates **after** computing `x*x` is too late. The Kotlin `distanceSquared` widens first and restricts each coordinate to magnitude at most one billion so that the two-square sum stays within signed `Long`. Even widening arbitrary `Int` coordinates to `Long` is insufficient for every two-dimensional point: two `Int.MIN_VALUE` squares sum to `2^63`. [The Java fixture](../examples/HeapJava.java) checks that overflow and uses `BigInteger` for the full-domain result. A closest-points algorithm must also define tie selection and output order.
 
-public class HeapExamples {
+The current [PriorityQueue API](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/PriorityQueue.html) distinguishes the following behaviors:
 
-    /**
-     * Min-Heap (по умолчанию в Java)
-     */
-    public static void minHeapExample() {
-        PriorityQueue<Integer> minHeap = new PriorityQueue<>();
+- `peek` and `poll` return null on an empty queue; `element` and no-argument `remove` throw.
+- Null elements are forbidden. Natural ordering requires comparable elements.
+- Ties may be broken arbitrarily unless a secondary key defines their order.
+- Iteration does not promise sorted traversal. Repeated polling selects by priority and consumes the queue.
+- `remove(Object)` and `contains(Object)` are linear-time searches, unlike root-removal operations.
+- The queue is not synchronized, and its initial capacity is not a logical maximum size.
 
-        minHeap.offer(5);
-        minHeap.offer(2);
-        minHeap.offer(8);
+Use `(priority, sequence)` to provide FIFO selection among equal priorities, with a sequence-allocation and overflow policy appropriate to the application. This gives a selection order, not a guarantee about completion order or starvation under continuously arriving higher-priority work. A priority queue is a mechanism; fairness is a scheduling policy.
 
-        System.out.println(minHeap.poll());  // 2
-    }
+Changing an object’s priority field does not notify the queue. The native example mutates a nonroot item to become best, observes that `peek` still returns the old root, then explicitly removes and reinserts the object. This illustrates the missing repair; it is not an invitation to mutate ordered keys casually. Repeated linear removal can dominate a workload that needs indexed updates.
 
-    /**
-     * Max-Heap — нужен Comparator
-     */
-    public static void maxHeapExample() {
-        // Способ 1: Collections.reverseOrder()
-        PriorityQueue<Integer> maxHeap1 = new PriorityQueue<>(Collections.reverseOrder());
+[PriorityBlockingQueue](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/PriorityBlockingQueue.html) supplies thread-safe operations and blocking retrieval, but is logically unbounded and does not guarantee FIFO ties. An initial capacity of one still permits two successful offers. It does not provide bounded admission or producer backpressure merely because its name includes “blocking.” The Java 17 fixture checks public behavior; current Java 27 documentation is a separate source boundary, not a claim to execute that newer runtime.
 
-        // Способ 2: Lambda comparator
-        PriorityQueue<Integer> maxHeap2 = new PriorityQueue<>((a, b) -> b - a);
+### Python: current max-heaps and combined operations
 
-        // Способ 3: Comparator.reverseOrder()
-        PriorityQueue<Integer> maxHeap3 = new PriorityQueue<>(Comparator.reverseOrder());
-
-        maxHeap1.offer(5);
-        maxHeap1.offer(2);
-        maxHeap1.offer(8);
-
-        System.out.println(maxHeap1.poll());  // 8
-    }
-
-    /**
-     * Custom object with comparator
-     */
-    public static void customComparatorExample() {
-        // По расстоянию (для задачи K Closest Points)
-        PriorityQueue<int[]> pq = new PriorityQueue<>((a, b) -> {
-            int distA = a[0] * a[0] + a[1] * a[1];
-            int distB = b[0] * b[0] + b[1] * b[1];
-            return distA - distB;  // Min-heap по расстоянию
-        });
-
-        pq.offer(new int[]{3, 3});  // dist = 18
-        pq.offer(new int[]{1, 1});  // dist = 2
-        pq.offer(new int[]{2, 2});  // dist = 8
-
-        int[] closest = pq.poll();  // [1, 1]
-    }
-}
-```
-
-### Python — heapq
+[Python’s heapq documentation](https://docs.python.org/3/library/heapq.html) defines a min-heap over an ordinary list. `heapify` transforms that list in place in linear time. Public `heapify_max`, `heappush_max`, `heappop_max` and related max-heap operations were added in Python 3.14; the checks execute them on installed Python 3.14.4. Negating numeric keys remains a compatibility technique for earlier versions, not the only current option.
 
 ```python
 import heapq
-from typing import List
 
-def heap_examples():
-    """
-    Python heapq — это MIN-HEAP
-    Для max-heap нужно негатировать значения
-    """
-    # Min-heap
-    min_heap = []
-    heapq.heappush(min_heap, 5)
-    heapq.heappush(min_heap, 2)
-    heapq.heappush(min_heap, 8)
-    print(heapq.heappop(min_heap))  # 2
-
-    # Max-heap — негатируем значения
-    max_heap = []
-    heapq.heappush(max_heap, -5)
-    heapq.heappush(max_heap, -2)
-    heapq.heappush(max_heap, -8)
-    print(-heapq.heappop(max_heap))  # 8
-
-    # Heapify — построить heap из списка за O(n)
-    arr = [5, 2, 8, 1, 9]
-    heapq.heapify(arr)  # In-place! arr теперь [1, 2, 8, 5, 9]
-
-    # nlargest / nsmallest — топ K элементов
-    data = [5, 2, 8, 1, 9, 3]
-    print(heapq.nlargest(3, data))   # [9, 8, 5]
-    print(heapq.nsmallest(3, data))  # [1, 2, 3]
-
-
-def custom_comparator_python():
-    """
-    Для кастомной сортировки используем кортежи
-    """
-    # Сортировка по приоритету (первый элемент кортежа)
-    tasks = []
-    heapq.heappush(tasks, (3, "low priority"))
-    heapq.heappush(tasks, (1, "high priority"))
-    heapq.heappush(tasks, (2, "medium priority"))
-
-    while tasks:
-        priority, task = heapq.heappop(tasks)
-        print(f"{priority}: {task}")
-    # Output:
-    # 1: high priority
-    # 2: medium priority
-    # 3: low priority
+maximum = [1, 5, 2]
+heapq.heapify_max(maximum)
+assert heapq.heappop_max(maximum) == 5
+heapq.heappush_max(maximum, 7)
+assert heapq.heappop_max(maximum) == 7
 ```
 
----
+Tuple comparison continues into later fields when earlier fields tie. A tuple `(priority, task)` therefore fails if equal priorities force comparison of unorderable task objects. Include a unique sequence before the payload, for example `(priority, sequence, task)`. Reject or normalize priorities that do not supply the application’s required ordering, such as NaN in a numeric-priority domain. The integer teaching models avoid that ambiguity explicitly.
 
-## Паттерны решения задач
+`heappushpop(heap, item)` conceptually pushes then returns the smallest, while `heapreplace(heap, item)` removes the old root and inserts the new item. They are not interchangeable filters. With heap `[3, 5]` and candidate one, push-pop returns one and retains the heap; replace returns three and keeps one. `heapreplace` requires a nonempty heap. Consult the [pinned Python 3.14.4 implementation](https://raw.githubusercontent.com/python/cpython/v3.14.4/Lib/heapq.py) for the exact implementation route, while relying on the documented public behavior.
 
-### Паттерн 1: Top K Elements
+`nlargest` and `nsmallest` return sorted selected values under their documented ordering, unlike iterating a raw heap. `heapq.merge` lazily merges already sorted streams. Its sorted-input assumption is essential; it is not a sorter for arbitrary input streams. Copy the underlying list before heapifying when callers must retain the original arrangement.
+
+## Top-K: retain candidates at the rejection boundary
+
+For the largest `k` observations, keep a min-heap of the retained candidates. Once it is full, its root is the **smallest retained value**, the threshold a new value must exceed to displace one candidate. A max-heap of all input is also a correct batch method; it simply has a different storage and cost profile. The direction is determined by which item you need to reject cheaply.
+
+```mermaid
+flowchart LR
+    N["One observation, with k greater than zero"] --> S{"Fewer than k retained?"}
+    S -->|"Yes"| A["Insert"]
+    S -->|"No"| B{"Exceeds the min root?"}
+    B -->|"Yes"| R["Replace root"]
+    B -->|"No"| D["Discard"]
+```
+
+The supplied `topKLargest` accepts nonnegative `k`, retains duplicates, returns all available values if `k` exceeds input size, and returns a **descending** result. Its final sort is explicit. The kth-largest function instead requires a one-based rank within the input size; `[9, 9, 7]` has second-largest value nine because this is observation rank, not distinct-value rank.
 
 ```kotlin
-/**
- * Найти K наибольших элементов
- *
- * WHY min-heap размера K:
- * - Храним K наибольших
- * - Корень = минимальный из K наибольших
- * - Если новый элемент > корня → он входит в Top K
- *
- * Time: O(n log k) — лучше чем сортировка O(n log n)
- * Space: O(k)
- */
-fun topKLargest(nums: IntArray, k: Int): List<Int> {
-    // Min-heap размера K
-    val minHeap = PriorityQueue<Int>()
+import heaps.topKLargest
+import heaps.kthLargest
 
-    for (num in nums) {
-        minHeap.offer(num)
-
-        // WHY remove when size > k: держим только K наибольших
-        if (minHeap.size > k) {
-            minHeap.poll()  // Удаляем минимальный
-        }
-    }
-
-    return minHeap.toList()  // K наибольших
-}
-
-/**
- * Найти K-й наибольший элемент (LeetCode 215)
- */
-fun kthLargest(nums: IntArray, k: Int): Int {
-    val minHeap = PriorityQueue<Int>()
-
-    for (num in nums) {
-        minHeap.offer(num)
-        if (minHeap.size > k) {
-            minHeap.poll()
-        }
-    }
-
-    // WHY peek: корень = K-й наибольший (минимальный из K наибольших)
-    return minHeap.peek()
+fun main() {
+    val values = intArrayOf(5, 2, 9, 1, 7, 8, 3)
+    check(topKLargest(values, 3) == listOf(9, 8, 7))
+    check(topKLargest(values, 0).isEmpty())
+    check(kthLargest(intArrayOf(9, 9, 7), 2) == 9)
 }
 ```
 
-### Паттерн 2: Merge K Sorted Lists
+For nonempty input and positive `k`, let `r = min(k, n)`. Scanning and maintaining candidates costs `O(n log(r + 1))` in the usual comparison model; asking for sorted output adds `O(r log r)`. Retained candidates occupy `O(r)` storage. The Kotlin function returns immediately for `k = 0`, and empty input has constant setup work. Writing `n log k` without a boundary convention obscures `k = 0` and `k = 1`, where a scan still matters. If all input is available, building a max-heap bottom-up then extracting `k` values costs `O(n + k log n)` heap work and retains the batch. It is not automatically an incorrect algorithm or always `O(n log n)`.
+
+Top-frequency problems add counting first. If counting produces `d` distinct values, select among those counts rather than pretend the heap alone knows frequencies. Equal-frequency tie order can change both the comparator and the desired result. For closest points or word rankings, compute a safe priority and define which equal candidates survive. [[top-k-elements-pattern]] develops that family further.
+
+## Merge sorted sources: one frontier item per source
+
+For `k` nonempty sorted sources, the smallest unseen global item must be among their current heads. Keep one head per source in a min-heap. Remove the smallest, append or yield it, and insert its successor from the same source. This frontier invariant avoids holding every item in the heap.
+
+[The complete copying implementations](../examples/heap_models.py) merge finite sorted sequences and retain source and position in each heap entry. They validate input order, preserve source lists and return a new result. The Kotlin version has the same policy. The validation pass costs `O(N)` for `N` items, heap work costs `O(N log(k + 1))`, and the returned result occupies `O(N)` storage beyond the frontier. Streaming `heapq.merge` can yield items without materializing that output.
+
+For linked lists, the same head frontier can reuse nodes instead of copying values, but this changes ownership. A destructive merge must require acyclic, disjoint source chains or explicitly handle shared tails; aliasing can produce repeated nodes or cycles. Compare the ownership checks and identity reasoning in [[linked-lists]]. Calling the frontier `O(k)` does not erase an `O(N)` validation set or output array when an implementation uses one.
+
+## Two heaps: median needs both order and size invariants
+
+Split an append-only stream into a lower half in a max-heap and an upper half in a min-heap. Require every lower value to be no greater than every upper value, and let the lower heap have either the same number of items or one extra. The roots then identify the middle observation or observations.
+
+The supplied update first inserts into lower, moves lower’s maximum to upper, then moves upper’s minimum back if upper became larger. The first transfer repairs the partition boundary; the possible second transfer repairs sizes. Tracking only size equality would be insufficient if the two value regions were interleaved.
 
 ```kotlin
-/**
- * Слить K отсортированных списков (LeetCode 23)
- *
- * WHY heap: в любой момент нужен минимальный из K текущих элементов
- * Time: O(N log K) где N = общее количество элементов
- */
-fun mergeKLists(lists: Array<ListNode?>): ListNode? {
-    // Min-heap по значению узла
-    val minHeap = PriorityQueue<ListNode>(compareBy { it.value })
+import heaps.MedianFinder
 
-    // Добавляем головы всех списков
-    for (list in lists) {
-        list?.let { minHeap.offer(it) }
-    }
-
-    val dummy = ListNode(0)
-    var current = dummy
-
-    while (minHeap.isNotEmpty()) {
-        val smallest = minHeap.poll()
-        current.next = smallest
-        current = smallest
-
-        // WHY add next: продолжаем из того же списка
-        smallest.next?.let { minHeap.offer(it) }
-    }
-
-    return dummy.next
+fun main() {
+    val stream = MedianFinder()
+    stream.add(Int.MIN_VALUE)
+    stream.add(Int.MAX_VALUE)
+    stream.validate()
+    check(stream.median() == -0.5)
 }
 ```
 
-### Паттерн 3: Two Heaps (Медиана в потоке)
-
-```kotlin
-/**
- * Медиана в потоке данных (LeetCode 295)
- *
- * WHY two heaps:
- * - maxHeap хранит меньшую половину (максимум = медиана кандидат)
- * - minHeap хранит большую половину (минимум = медиана кандидат)
- *
- * Invariant: размеры отличаются максимум на 1
- */
-class MedianFinder {
-    // Меньшая половина — max-heap (чтобы быстро получить максимум)
-    private val maxHeap = PriorityQueue<Int>(compareByDescending { it })
-    // Большая половина — min-heap (чтобы быстро получить минимум)
-    private val minHeap = PriorityQueue<Int>()
-
-    fun addNum(num: Int) {
-        // Шаг 1: Добавляем в maxHeap (меньшую половину)
-        maxHeap.offer(num)
-
-        // Шаг 2: Балансируем — перекидываем максимум меньшей половины в большую
-        minHeap.offer(maxHeap.poll())
-
-        // Шаг 3: Балансируем размеры — maxHeap может быть больше на 1
-        if (minHeap.size > maxHeap.size) {
-            maxHeap.offer(minHeap.poll())
-        }
-    }
-
-    fun findMedian(): Double {
-        return if (maxHeap.size > minHeap.size) {
-            maxHeap.peek().toDouble()  // Нечётное количество
-        } else {
-            (maxHeap.peek() + minHeap.peek()) / 2.0  // Чётное
-        }
-    }
-}
-```
-
-### Паттерн 4: Scheduling / Task Processing
-
-```kotlin
-/**
- * Задача: минимизировать максимальное время ожидания
- * Используем heap для выбора следующей задачи
- */
-fun scheduleTasks(tasks: IntArray): Int {
-    // Min-heap по длительности (короткие задачи первыми = SJF)
-    val minHeap = PriorityQueue<Int>()
-    tasks.forEach { minHeap.offer(it) }
-
-    var totalWaitTime = 0
-    var currentTime = 0
-
-    while (minHeap.isNotEmpty()) {
-        val task = minHeap.poll()
-        totalWaitTime += currentTime  // Время ожидания этой задачи
-        currentTime += task           // Задача выполняется
-    }
-
-    return totalWaitTime
-}
-```
-
----
-
-## Распространённые ошибки
-
-### 1. Итерация вместо poll()
-
-```kotlin
-// НЕПРАВИЛЬНО: итерация не гарантирует порядок!
-val pq = PriorityQueue<Int>()
-pq.addAll(listOf(5, 1, 3))
-
-pq.forEach { println(it) }  // Может вывести: 1 5 3 (не 1 3 5!)
-
-// ПРАВИЛЬНО: используйте poll() для упорядоченного извлечения
-while (pq.isNotEmpty()) {
-    println(pq.poll())  // Гарантированно: 1, 3, 5
-}
-```
-
-### 2. Min-Heap вместо Max-Heap
-
-```kotlin
-// НЕПРАВИЛЬНО: для Top K наибольших нужен min-heap, не max-heap!
-fun topKWrong(nums: IntArray, k: Int): List<Int> {
-    val maxHeap = PriorityQueue<Int>(compareByDescending { it })
-    nums.forEach { maxHeap.offer(it) }
-
-    // BUG: heap растёт до n элементов, нет смысла
-    return (1..k).map { maxHeap.poll() }  // O(n log n), не O(n log k)
-}
-
-// ПРАВИЛЬНО: min-heap размера K
-fun topKCorrect(nums: IntArray, k: Int): List<Int> {
-    val minHeap = PriorityQueue<Int>()
-
-    for (num in nums) {
-        minHeap.offer(num)
-        if (minHeap.size > k) {
-            minHeap.poll()  // Убираем минимальный
-        }
-    }
-
-    return minHeap.toList()
-}
-```
+For even counts, widen both integer roots **before adding**. `(Int.MAX_VALUE + Int.MAX_VALUE) / 2.0` overflows before conversion, while the checked implementation sums in `Long`. All possible averages of two `Int` values are represented exactly by this `Double` result. The Python model uses `Fraction` to preserve exact halves even for larger integers. An empty stream throws rather than returning a fabricated median.
 
-### 3. Неправильный компаратор
+Insertion uses logarithmic heap work, reading the median uses the roots in constant work, and storage grows linearly with observations. This is not an approximate constant-memory quantile sketch. Sliding-window median additionally needs removal and logical-size accounting; ordinary two-heap insertion alone does not solve it. Lazy deletion can retain stale physical entries, so a claim of `O(window_size)` memory needs an actual compaction or bounded-deletion argument.
 
-```kotlin
-// НЕПРАВИЛЬНО: a - b может overflow при больших числах!
-val badHeap = PriorityQueue<Int> { a, b -> a - b }
+## Changing priorities: locate or invalidate the old entry
 
-// ПРАВИЛЬНО: используйте compare или compareTo
-val goodHeap1 = PriorityQueue<Int>(compareBy { it })
-val goodHeap2 = PriorityQueue<Int> { a, b -> a.compareTo(b) }
+An indexed heap maintains both the heap array and an inverse map from item ID to position. Every exchange must update both positions. With the position known, a decreased min-heap key sifts upward; an increase may require downward repair. The [Princeton indexed queue source](https://algs4.cs.princeton.edu/24pq/IndexMinPQ.java.html) documents and implements the inverse-array relationship. Its equal-key decrease policy differs from the teaching model’s accepted no-op, so read that detail before treating the APIs as identical.
 
-// Для max-heap
-val maxHeap = PriorityQueue<Int>(compareByDescending { it })
-```
+The executable Python `IndexedMinQueue` supports unique integer IDs, insertion, decrease-only changes and root removal. Its validator checks inverse positions and heap order after each operation. The dictionary used for ID lookup adds the hash-table assumptions described in [[hash-tables]]; an array indexed by bounded IDs gives a different lookup contract. Finding an arbitrary object by scanning first still costs linear work.
 
-### 4. Забыли о динамическом приоритете
+Another approach inserts immutable **priority snapshots** and records which version is current. On removal, skip an entry whose version no longer matches. The supplied `LazyQueue` also handles cancellation and reinsertion without resurrecting an old entry. Its sequence gives deterministic FIFO order among live entries with equal priority. One removal can skip many stale entries, so its individual latency is not bounded by one logarithmic sift.
 
-```kotlin
-// ПРОБЛЕМА: изменение объекта в heap не обновляет его позицию!
-data class Task(var priority: Int, val name: String)
+Logical and physical sizes differ. Updating the same live task a hundred times can leave a hundred physical entries for one live task. The checked model deliberately exposes that fact and supplies no compaction guarantee. A production design must decide when to rebuild, how to account for cancellation, and how versions and sequence numbers behave. Thread safety and admission limits remain separate requirements.
 
-val heap = PriorityQueue<Task>(compareBy { it.priority })
-val task = Task(5, "Task A")
-heap.offer(task)
+## Scheduling: specify the optimization problem
 
-task.priority = 1  // BUG: heap не знает об изменении!
-println(heap.peek())  // Всё ещё может быть другой элемент
+For one nonpreemptive processor, nonnegative durations and all jobs available at time zero, shortest-job-first minimizes the **sum of waiting times**. Consider adjacent durations `a > b` after an elapsed prefix `t`. Their waiting contributions in order `a,b` are `t` and `t+a`; reversing them gives `t` and `t+b`, reducing the sum by `a-b`. Completion of the pair is unchanged, so later waits are unchanged. Repeatedly remove inversions to obtain ascending durations.
 
-// РЕШЕНИЕ: remove + add (или использовать IndexedPriorityQueue)
-heap.remove(task)
-task.priority = 1
-heap.offer(task)
-```
+`totalWaitingShortestFirst` uses checked `Long` additions to return that sum. It rejects negative durations and makes no release-time, preemption or deadline promise. For `[3, 1, 2]`, the selected order is `[1, 2, 3]`, waits are `[0, 1, 3]`, and the total is four. The original input is preserved.
 
-### 5. Build Heap vs последовательный Insert
+Maximum waiting is a different objective, even though shortest-job-first is also optimal for it under these assumptions. The last job waits for every preceding duration, so putting any longest job last minimizes that maximum. Orders `[1, 2, 9]` and `[2, 1, 9]` both achieve maximum waiting three, but their totals are four and five. A routine that sums waits has not computed the maximum. If all durations are known, sorting once may be simpler than a heap; an online arrival process needs a different optimality analysis.
 
-```kotlin
-// НЕЭФФЕКТИВНО: O(n log n)
-val heap = PriorityQueue<Int>()
-for (num in largeArray) {
-    heap.offer(num)  // Каждый offer = O(log n)
-}
+A task queue can also need aging, fairness, cooldowns, admission control or deadline feasibility. No such property follows merely from using a heap. Real Linux scheduling should be read through the current scheduler material, not inferred from a classroom priority-queue analogy. Likewise, routing products and financial exchanges require more than this data structure; asymptotic graph bounds do not establish seconds-versus-hours product claims.
 
-// ЭФФЕКТИВНО в Java/Kotlin: O(n) — используйте конструктор с коллекцией
-val efficientHeap = PriorityQueue(largeArray.toList())
+## Beyond binary heaps: compare the operation set and model
 
-// В Python — heapify:
-// heapq.heapify(arr)  # O(n), in-place
-```
+An indexed binary heap supports logarithmic repair once a key’s position is known. A Fibonacci heap uses a forest with lazy consolidation, marked nodes and cascading cuts, giving amortized constant insertion, melding and decrease-key, and amortized logarithmic extract-min in the standard model. [MIT’s Fibonacci-heap notes](https://courses.csail.mit.edu/6.854/17/Notes/n1-fibonacci.html) explain the potential accounting and why marking is part of the bound. The [Fredman–Tarjan bibliographic record](https://api.crossref.org/works/10.1145/28869.28874) identifies the original paper; the bound here is supported by the retrieved teaching derivation, not a claim to execute a Fibonacci implementation.
 
----
+For nonnegative-weight Dijkstra with an indexed binary heap, the usual accounting gives `O((V + E) log V)` heap-related work. A Fibonacci implementation yields `O(E + V log V)` under its amortized operation bounds. A lazy duplicate-entry queue has a different physical size and extraction count; analyze it rather than silently borrowing the indexed bound. [Princeton’s shortest-path chapter](https://algs4.cs.princeton.edu/44sp/) distinguishes implementations and states the nonnegative-weight assumption. A simple `O(V²)` selection method remains relevant for dense graphs; Fibonacci heaps are not universally “optimal” for every graph representation, key domain or practical workload.
 
-## Когда использовать?
+Binomial heaps, pairing heaps and d-ary heaps explore different melding, locality and repair tradeoffs. A d-ary heap reduces height while inspecting more children per sift-down; the operation mix affects its useful branching factor. Binomial trees organize equal-size components for melding. A pairing heap uses a simpler linking scheme, but its precise decrease-key guarantees depend on the variant and analysis. None of these names by itself supplies a benchmark result.
 
-### Heap vs другие структуры
+[Gerth Stølting Brodal’s paper](https://www.cs.au.dk/~gerth/papers/soda96.pdf) gives worst-case constant make-queue, find-min, insertion, melding and decrease-key, with worst-case logarithmic delete-min and deletion in its stated model. The location/handle assumption for decreasing or deleting an item is explicit in the paper’s operation definitions. This is a valuable contrast with amortized bounds, rather than evidence that a simple binary heap secretly supports all those operations. The implementation complexity and operation model belong with the claim.
 
-```
-            ВЫБОР СТРУКТУРЫ ДАННЫХ
-                    │
-    ┌───────────────┼───────────────┐
-    │               │               │
-Нужен только    Нужен поиск      Нужен и min/max
- min/max?      произвольного     и произвольный
-    │           элемента?          поиск?
-    │               │               │
-    ▼               ▼               ▼
-  HEAP            BST            BALANCED BST
-  O(1) peek      O(log n)         (TreeMap)
-  O(log n) ops   все ops       O(log n) все ops
-```
+For historical reading, Williams’s *Algorithm 232: Heapsort* and Floyd’s *Algorithm 245: Treesort* are identified by the [corrected Williams metadata search](https://api.crossref.org/works?query.title=Algorithm%20232%20Heapsort&rows=3) and [Floyd record](https://api.crossref.org/works/10.1145/355588.365103). Their metadata supports attribution, not an unverified “first in history” superlative. Sedgewick and Wayne’s *Algorithms*, section 2.4, supplies the linked code and analysis; Cormen, Leiserson, Rivest and Stein’s *Introduction to Algorithms* develops heap and amortized proofs under the chosen edition’s chapter organization.
 
-### Когда использовать Heap
+## Practice the boundary cases as well as the pattern
 
-| Сценарий | Почему Heap |
-|----------|-------------|
-| Top K elements | O(n log k) < O(n log n) сортировки |
-| Медиана в потоке | Two heaps: O(1) median, O(log n) insert |
-| Dijkstra/Prim | Быстрое извлечение минимума |
-| Task scheduling | Приоритетная обработка |
-| Merge K sorted | O(N log K) вместо O(N log N) |
-| Event simulation | Следующее событие по времени |
+Run `python3 check_heaps.py` in the [examples directory](../examples/check_heaps.py). Complete Kotlin, Java and Python examples, exact model inputs and visual evidence are bound in [the verification receipt](../../../900-system/_audits/heap-checks-2026-10-31.json). Bounded enumerations remain samples within named tests; they complement the invariants and proofs instead of replacing them.
 
-### Когда НЕ использовать Heap
+Start with insertion, root removal and bottom-up build. Trace a smaller right child, a parent with only a left child, equal keys, an empty heap and a singleton. Then compare extracted values with a directly sorted multiset across mixed operations. For cost, count comparisons under a declared model; do not turn a key count into an invented number of milliseconds.
 
-| Сценарий | Лучшая альтернатива |
-|----------|---------------------|
-| Поиск произвольного элемента | BST, HashSet |
-| Частые обновления приоритета | Indexed Heap, Fibonacci Heap |
-| Нужен отсортированный порядок | TreeSet, сортировка |
-| Маленькие данные (< 100) | Простой список + max() |
+Continue through kth-largest in a stream, stone-weight simulation and relative ranks, then Top-K frequencies, closest points and tied word ranks. K-way merge and streaming median add frontier or partition invariants. Sliding medians, pair sums, sorted-matrix selection and smallest covering ranges need explicit duplicate and visited-state policies. Greedy reorganization, cooldown scheduling, capital selection and building-resource allocation add a feasibility argument beyond “poll the best.” These are the original practice families, arranged by dependency rather than shifting problem-site labels.
 
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **Q:** Почему Build Heap за O(n), а не O(n log n)?
-
-   **A:** Большинство узлов — листья (n/2), которые не требуют sift-down. Узлы на уровне выше требуют максимум 1 шаг, ещё выше — 2 шага, и только корень требует log n шагов. Сумма этой геометрической прогрессии = O(n).
-
-2. **Q:** Почему для Top K наибольших используем min-heap, а не max-heap?
-
-   **A:** Min-heap размера K хранит K наибольших элементов, где корень — минимальный из них. Когда приходит новый элемент > корня, мы знаем, что он входит в Top K. Удаляем корень (минимальный), добавляем новый. С max-heap пришлось бы хранить все n элементов.
-
-3. **Q:** Можно ли найти медиану за O(1) с одним heap?
-
-   **A:** Нет. Heap гарантирует только O(1) доступ к min ИЛИ max, но не к медиане. Для O(1) медианы нужны два heap (max-heap для меньшей половины, min-heap для большей) или order statistics tree.
-
-4. **Q:** Почему PriorityQueue в Java не гарантирует порядок при итерации?
-
-   **A:** Внутренне PriorityQueue — это массив-heap. Heap property гарантирует только что корень — минимум. Остальные элементы не отсортированы относительно друг друга. Для отсортированной итерации нужно использовать poll().
-
-5. **Q:** Когда Fibonacci Heap лучше Binary Heap?
-
-   **A:** Fibonacci Heap имеет O(1) amortized insert и decrease-key (vs O(log n) в binary heap). Это улучшает Dijkstra до O(E + V log V). Но на практике константы больше, и binary heap быстрее для большинства реальных графов.
-
-### LeetCode задачи
-
-#### Easy
-
-| # | Задача | Паттерн |
-|---|--------|---------|
-| 703 | [Kth Largest Element in a Stream](https://leetcode.com/problems/kth-largest-element-in-a-stream/) | Min-heap размера K |
-| 1046 | [Last Stone Weight](https://leetcode.com/problems/last-stone-weight/) | Max-heap simulation |
-| 506 | [Relative Ranks](https://leetcode.com/problems/relative-ranks/) | Max-heap + mapping |
-
-#### Medium
-
-| # | Задача | Паттерн |
-|---|--------|---------|
-| 215 | [Kth Largest Element in an Array](https://leetcode.com/problems/kth-largest-element-in-an-array/) | Top K |
-| 347 | [Top K Frequent Elements](https://leetcode.com/problems/top-k-frequent-elements/) | Top K + HashMap |
-| 973 | [K Closest Points to Origin](https://leetcode.com/problems/k-closest-points-to-origin/) | Top K с custom distance |
-| 692 | [Top K Frequent Words](https://leetcode.com/problems/top-k-frequent-words/) | Top K + custom comparator |
-| 767 | [Reorganize String](https://leetcode.com/problems/reorganize-string/) | Max-heap greedy |
-| 621 | [Task Scheduler](https://leetcode.com/problems/task-scheduler/) | Max-heap + cooldown |
-| 378 | [Kth Smallest Element in Sorted Matrix](https://leetcode.com/problems/kth-smallest-element-in-a-sorted-matrix/) | Min-heap + BFS |
-| 373 | [Find K Pairs with Smallest Sums](https://leetcode.com/problems/find-k-pairs-with-smallest-sums/) | Min-heap pairs |
-| 1642 | [Furthest Building You Can Reach](https://leetcode.com/problems/furthest-building-you-can-reach/) | Min-heap greedy |
-
-#### Hard
-
-| # | Задача | Паттерн |
-|---|--------|---------|
-| 23 | [Merge K Sorted Lists](https://leetcode.com/problems/merge-k-sorted-lists/) | K-way merge |
-| 295 | [Find Median from Data Stream](https://leetcode.com/problems/find-median-from-data-stream/) | Two heaps |
-| 480 | [Sliding Window Median](https://leetcode.com/problems/sliding-window-median/) | Two heaps + lazy removal |
-| 502 | [IPO](https://leetcode.com/problems/ipo/) | Two heaps greedy |
-| 632 | [Smallest Range Covering Elements](https://leetcode.com/problems/smallest-range-covering-elements-from-k-lists/) | Min-heap sliding window |
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Heap всегда даёт отсортированный порядок при итерации" | **Нет!** Heap гарантирует только что корень = min/max. Остальные элементы НЕ отсортированы. `forEach` по PriorityQueue в Java даст произвольный порядок. |
-| "Max-Heap и Min-Heap — разные структуры" | **Одна структура.** Разница только в компараторе. Min-heap: parent ≤ children. Max-heap: parent ≥ children. Реализация идентична. |
-| "Build Heap за O(n log n)" | **O(n)!** Floyd's метод: большинство узлов — листья (не требуют работы). Только корень требует O(log n). Сумма = O(n). |
-| "Для Top K всегда нужен Max-Heap" | **Наоборот!** Для Top K наибольших используй Min-Heap размера K. Корень = минимальный из K наибольших. Легко проверить, входит ли новый элемент в Top K. |
-| "Heap = Priority Queue" | **Heap — реализация, PQ — абстракция.** Priority Queue можно реализовать через heap, sorted array, unsorted array, BST. Heap — самая эффективная реализация для большинства случаев. |
-| "PriorityQueue в Java/Kotlin — Max-Heap" | **По умолчанию — Min-Heap!** Для Max-Heap нужен reverseOrder: `PriorityQueue(compareByDescending { it })` или `Collections.reverseOrder()`. |
-| "Изменение элемента в heap автоматически обновляет его позицию" | **Нет!** Heap не отслеживает изменения объектов. Нужно `remove()` + `add()`, или использовать IndexedPriorityQueue с decrease-key. |
-| "Heap Sort всегда лучше Quick Sort" | **Нет.** Heap Sort O(n log n) worst-case, но хуже cache locality. Quick Sort O(n log n) average, лучше на практике. Heap Sort полезен для in-place + guaranteed O(n log n). |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Как применяется в Heap |
-|--------------|------------------------|
-| **Complete Binary Tree** | Heap — полное бинарное дерево: все уровни заполнены, последний — слева направо. Это позволяет хранить дерево в массиве без указателей. |
-| **Heap Property** | Инвариант: parent ≤ children (min) или parent ≥ children (max). Гарантирует O(1) доступ к min/max в корне. Не гарантирует полную сортировку. |
-| **Array Representation** | Parent(i) = (i-1)/2, Left(i) = 2i+1, Right(i) = 2i+2. Cache-friendly (последовательная память), нет overhead указателей. |
-| **Amortized Analysis** | Build Heap за O(n) — не O(n log n). Большинство узлов на нижних уровнях требуют мало работы. Сумма геометрической прогрессии = O(n). |
-| **Abstract Data Type** | Priority Queue — ADT с операциями insert, extractMin/Max, peek. Heap — конкретная реализация ADT. Можно реализовать через BST, sorted array, но heap оптимален. |
-| **Comparison-based** | Heap работает с любыми comparable объектами. Требует только операцию сравнения. Позволяет custom comparator для разных критериев приоритета. |
-
----
-
-## Связанные темы
-
-### Prerequisites (нужно знать перед кучами)
-
-- arrays — heap хранится как массив
-- [[trees-binary]] — heap — это полное бинарное дерево
-- complexity-analysis — понимание O(log n) операций
-
-### Что изучать после куч
-
-- [[sorting-algorithms]] — Heap Sort
-- [[graphs]] — Dijkstra, Prim используют heap
-- [[greedy-algorithms]] — heap часто используется в greedy
-- [[dp-patterns]] — некоторые задачи комбинируют heap + DP
-
-### Продвинутые темы
-
-- **Indexed Heap** — поддержка decrease-key за O(log n)
-- **Fibonacci Heap** — O(1) amortized decrease-key
-- **Binomial Heap** — эффективное слияние
-- **Pairing Heap** — простая реализация с хорошей практической производительностью
-
----
-
-## Связь с другими темами
-
-**[[sorting-algorithms]]** — Куча и сортировка связаны через Heap Sort — алгоритм сортировки, который строит max-heap из массива за O(n), а затем последовательно извлекает максимум, формируя отсортированный массив. Heap Sort гарантирует O(n log n) в худшем случае (в отличие от Quick Sort) и работает in-place (в отличие от Merge Sort). Однако на практике Heap Sort проигрывает Quick Sort из-за худшей cache locality — heap «прыгает» по массиву (parent -> child), тогда как Quick Sort работает с последовательными участками памяти.
-
-**[[graph-algorithms]]** — Куча — ключевая структура данных для эффективных алгоритмов на графах. Алгоритм Dijkstra использует min-heap для выбора ближайшей нерассмотренной вершины: без кучи сложность O(V^2), с бинарной кучей — O((V+E) log V), а с кучей Фибоначчи — O(E + V log V). Алгоритм Prim для построения минимального остовного дерева (MST) использует аналогичный подход. В обоих случаях операция decrease-key критична — именно поэтому для плотных графов иногда используют Fibonacci Heap вместо бинарной кучи.
-
-**[[greedy-algorithms]]** — Жадные алгоритмы часто используют приоритетную очередь для выбора «лучшего» элемента на каждом шаге. Классический пример — алгоритм Хаффмана для построения оптимального префиксного кода: на каждом шаге из min-heap извлекаются два узла с наименьшей частотой и объединяются. Activity Selection, Fractional Knapsack, задачи на scheduling — все эти greedy-задачи естественно решаются через heap. Паттерн «выбери лучшее из доступного» = poll() из приоритетной очереди.
-
----
-
-## Источники
-
-### Теоретические основы
-
-- **Williams, J.W.J. (1964). "Algorithm 232: Heapsort." CACM, 7(6).** — Оригинальная статья: изобретение binary heap и HeapSort. Первый in-place O(n log n) алгоритм сортировки
-- **Floyd, R.W. (1964). "Algorithm 245: Treesort 3." CACM.** — Build-Heap за O(n): доказательство линейного времени построения кучи через bottom-up sift-down
-- **Fredman, M.L. & Tarjan, R.E. (1987). "Fibonacci Heaps and Their Uses in Improved Network Optimization Algorithms." JACM.** — Fibonacci heap: O(1) amortized decreaseKey, улучшение Dijkstra до O(V log V + E)
-
-### Книги и практические руководства
-
-- **Cormen et al. (2009). CLRS.** — Глава 6 (Heapsort) + Глава 19 (Fibonacci heaps) с полными доказательствами
-- **Sedgewick & Wayne (2011). "Algorithms."** — Раздел 2.4: swim/sink, indexed PQ для Dijkstra
-- **Skiena (2008). "The Algorithm Design Manual."** — Когда использовать heap vs BST vs sorted array
-- [Tech Interview Handbook — Heap](https://www.techinterviewhandbook.org/algorithms/heap/)
-- [Wikipedia — Binary Heap](https://en.wikipedia.org/wiki/Binary_heap)
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему buildHeap работает за O(n), а не за O(n log n), хотя каждый sift-down стоит O(log n)?
-> Не все узлы находятся на максимальной глубине. Половина узлов -- листья (0 работы), четверть -- глубина 1, и т.д. Суммарно: n/2*0 + n/4*1 + n/8*2 + ... = O(n). Это математически доказывается через сумму геометрического ряда.
-
-> [!question]- У тебя поток из 10 миллионов чисел, нужно в любой момент знать медиану. Какую структуру данных выберешь?
-> Two Heaps: max-heap для нижней половины, min-heap для верхней. Медиана -- вершина max-heap (или среднее двух вершин). Вставка O(log n), получение медианы O(1). Это оптимальнее сортировки или balanced BST для этой конкретной задачи.
-
-> [!question]- Почему heap реализуют на массиве, а не на узлах с указателями?
-> Complete binary tree идеально ложится на массив: дети узла i находятся по индексам 2i+1 и 2i+2, родитель -- (i-1)/2. Нет overhead на указатели, отличная cache locality. Это делает heap на массиве в разы быстрее на практике.
-
-> [!question]- В чём разница между heap и BST, если оба -- бинарные деревья?
-> BST упорядочен горизонтально (left < root < right), позволяя O(log n) поиск любого элемента. Heap упорядочен вертикально (parent <= children для min-heap), гарантируя только O(1) доступ к min/max. Heap не поддерживает эффективный поиск произвольного элемента.
-
----
-
-## Ключевые карточки
-
-Что такое heap (куча)?
-?
-Complete binary tree со свойством: каждый родитель <= (min-heap) или >= (max-heap) своих детей. Гарантирует O(1) доступ к min/max, O(log n) insert и extract. Реализуется на массиве.
-
-Как работают sift-up и sift-down?
-?
-Sift-up: после вставки элемент поднимается вверх, меняясь с родителем, пока свойство кучи не восстановлено. Sift-down: после извлечения корня последний элемент ставится на место корня и опускается вниз. Оба O(log n).
-
-Что такое Priority Queue?
-?
-Абстрактный тип данных: элементы извлекаются в порядке приоритета, а не порядке вставки. Обычно реализуется через heap. Используется в Dijkstra, Huffman coding, планировщиках задач, merge k sorted lists.
-
-Как решать задачи Top-K через heap?
-?
-Для K наибольших: min-heap размера K. Для K наименьших: max-heap размера K. При добавлении нового элемента сравниваем с вершиной, при необходимости заменяем. O(n log K) вместо O(n log n) сортировки.
-
-Что такое паттерн Two Heaps?
-?
-Max-heap для нижней половины данных, min-heap для верхней. Позволяет находить медиану за O(1), вставлять за O(log n). Используется для задач sliding window median и stream median.
-
-Какова сложность основных операций heap?
-?
-Insert: O(log n). Extract min/max: O(log n). Peek min/max: O(1). Build heap: O(n). Поиск произвольного элемента: O(n). Heap sort: O(n log n).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-
-|-------------|------|-------|
-
-| Следующий шаг | [[data-structures/tries]] | Следующая структура для интервью |
-
-| Углубиться | [[patterns/top-k-elements-pattern]] | Ключевой паттерн с использованием heap |
-
-| Смежная тема | [[algorithms/shortest-paths]] | Dijkstra использует priority queue |
-
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-
-*Обновлено: 2026-01-06 — добавлены педагогические секции (интуиция приоритетных очередей, типичные ошибки, 4 ментальные модели)*
-
----
-
-[[graphs|← Graphs]] | [[cs-fundamentals-overview|CS Fundamentals MOC]] | [[tries|Tries →]]
+Huffman coding repeatedly combines two least weights; other greedy tasks such as ordinary activity selection or fractional knapsack can be expressed with sorting and do not inherently require a heap. See [[greedy-algorithms]], [[graph-algorithms]] and [[sorting-algorithms]] for their own premises. Continue to [[tries]] for a structure organized by key prefixes rather than priority.

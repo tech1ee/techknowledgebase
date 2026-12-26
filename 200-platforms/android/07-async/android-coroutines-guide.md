@@ -1,7 +1,7 @@
 ---
-title: "Kotlin Coroutines в Android: полный практический гайд"
+title: "Kotlin Coroutines on Android: A Practical Guide"
 created: 2026-02-14
-modified: 2026-02-14
+modified: 2026-11-07
 type: deep-dive
 status: published
 confidence: high
@@ -18,1198 +18,289 @@ related:
 prerequisites:
   - "[[kotlin-coroutines]]"
   - "[[android-threading]]"
-reading_time: 50
+reading_time: 42
 difficulty: 6
 ---
 
-# Kotlin Coroutines в Android: полный практический гайд
+# Kotlin Coroutines on Android: A Practical Guide
 
-Корутины на уровне языка Kotlin -- это один набор знаний. Корутины в контексте Android-приложения -- принципиально другой. Между `suspend fun` из учебника и продакшн-кодом с `repeatOnLifecycle`, Hilt-инъекцией диспатчеров и offline-first паттерном лежит пропасть. Этот гайд закрывает именно её: он не повторяет теорию CPS и structured concurrency (это в [[kotlin-coroutines]]), а сосредоточен на платформенных скоупах, lifecycle-aware подходах, интеграции с Jetpack и проверенных паттернах.
+Kotlin coroutines as a language feature and coroutines inside an Android application are related subjects, but they answer different questions. The language-level guide, [[kotlin-coroutines]], explains suspension, jobs, contexts, and structured concurrency. This chapter applies those ideas to Android ownership boundaries: which component owns a task, what happens when a screen stops or is destroyed, how data libraries expose asynchronous work, and how to test the resulting behavior.
 
-> **Scope этого файла:** Практическое применение корутин на платформе Android. Языковые основы -- [[kotlin-coroutines]]. Типичные ошибки -- [[android-coroutines-mistakes]]. StateFlow/SharedFlow для UI -- [[android-state-management]]. Внутреннее устройство viewModelScope -- [[android-viewmodel-internals]].
+A reliable design starts with four questions:
 
----
+1. **Who owns the work?** A screen model, a visible UI, an application service, or Android's persistent-work scheduler?
+2. **What must cancel it?** Leaving a screen, stopping a view, shutting down the process, or an explicit user action?
+3. **Where may blocking work execute?** A suspend function is not automatically off the main thread.
+4. **How does the result reach the UI?** A one-time value, durable data, or a stream of state?
 
-## Теоретические основы
+Those questions are more useful than memorizing a rule such as “always use this scope” or “always switch to IO.”
 
-### Coroutines: от теории к Android-платформе
+> **Scope.** This guide covers Android lifecycle scopes, Flow collection, Jetpack integrations, dependency injection, cancellation, UI state, and testing. It does not repeat the language-level treatment in [[kotlin-coroutines]] or the detailed failure catalog in [[android-coroutines-mistakes]]. State delivery is explored further in [[android-state-management]].
 
-> **Корутина** (coroutine) — подпрограмма, которая может приостанавливать и возобновлять выполнение в определённых точках. Термин введён Melvin Conway в 1963 году (*"Design of a Separable Transition-Diagram Compiler"*). Kotlin coroutines реализуют **stackless coroutines** через CPS-трансформацию (Continuation-Passing Style) на этапе компиляции.
+## A working mental model
 
-| Концепция | Формальное определение | Применение в Android |
-|-----------|----------------------|---------------------|
-| **Continuation** | Объект, хранящий состояние приостановленной функции и точку возобновления | Каждая `suspend fun` компилируется в state machine с `Continuation<T>` |
-| **CoroutineScope** | Structured concurrency boundary — область жизни корутин | `viewModelScope` (привязан к `onCleared`), `lifecycleScope` (привязан к `onDestroy`) |
-| **Dispatcher** | Абстракция над исполнителем (executor), определяющая поток выполнения | `Main` = Handler(MainLooper), `IO` = pool 64 threads, `Default` = ForkJoinPool(N cores) |
-| **Job** | Управляемая отменяемая единица работы с иерархическим parent-child отношением | Отмена viewModelScope → отмена всех child Job → cooperative cancellation |
-
-### Structured Concurrency в контексте Android Lifecycle
-
-> Nathaniel J. Smith (2018, *"Notes on structured concurrency"*) формулирует принцип: **задача не должна переживать свой scope**. Roman Elizarov адаптировал эту идею для Kotlin (KotlinConf 2018), создав `CoroutineScope` как механизм автоматической отмены.
-
-В Android lifecycle создаёт естественные границы scope:
-
-```
-Activity created  ─── lifecycleScope.launch { ... } ─── Activity destroyed
-                      ↑ корутина запущена                ↑ корутина отменена
-                                                          (CancellationException)
-
-ViewModel created ─── viewModelScope.launch { ... } ─── ViewModel.onCleared()
-                      ↑ переживает rotation               ↑ отмена при навигации назад
-```
-
-Дизайн `viewModelScope` (Ian Lake, Android Team, 2018) отражает формальное свойство: ViewModel — это **единица удержания данных**, её scope определяется навигацией, а не конфигурационными изменениями. Это решает фундаментальную проблему Android: несовпадение lifecycle Activity (rotation = recreate) и lifecycle данных (rotation = keep).
-
-### Dispatchers: формальная модель
-
-`Dispatchers.Main` на Android реализован через `HandlerDispatcher` — адаптер между `CoroutineDispatcher` и `Handler(Looper.getMainLooper())`. Это обеспечивает happens-before гарантию: результат `withContext(Dispatchers.IO) { ... }` гарантированно виден на Main Thread после возврата.
-
-> **Связь**: CPS-трансформация → [[kotlin-coroutines]], Lifecycle scopes → [[android-activity-lifecycle]], Handler как dispatcher → [[android-handler-looper]]
-
----
-
-## Зачем это нужно
-
-### Проблема: разрыв между теорией и Android-реальностью
-
-Вы изучили корутины на уровне языка: `suspend`, `launch`, `async`, `CoroutineScope`, `Dispatchers`. Но при написании реального Android-приложения немедленно возникают вопросы:
-
-- В каком скоупе запускать корутину -- `viewModelScope`, `lifecycleScope`, кастомном?
-- Почему `lifecycleScope.launch { flow.collect {} }` -- это утечка ресурсов?
-- Как правильно инжектить диспатчеры через Hilt для тестируемости?
-- Как Room, Retrofit, WorkManager, DataStore работают с корутинами?
-- Что происходит с корутинами при configuration change и process death?
-
-Этот гайд отвечает на каждый из этих вопросов с кодом, диаграммами и ссылками на первоисточники.
-
-### Зачем отдельный гайд, если есть kotlin-coroutines.md?
-
-[[kotlin-coroutines]] описывает механику на уровне языка: как компилятор трансформирует `suspend` через CPS, что такое `CoroutineContext`, как работает structured concurrency. Это необходимая база, но она не отвечает на вопросы Android-разработчика:
-
-| Вопрос | kotlin-coroutines.md | Этот гайд |
-|--------|---------------------|-----------|
-| Какой scope выбрать? | Описывает CoroutineScope абстрактно | viewModelScope vs lifecycleScope vs custom -- с обоснованием |
-| Как безопасно собирать Flow в UI? | Flow как языковая конструкция | repeatOnLifecycle, collectAsStateWithLifecycle |
-| Как тестировать корутины? | TestDispatcher упоминается | Инъекция Dispatchers через Hilt, TestScope |
-| Как Room/Retrofit работают с suspend? | Не затрагивает | Подробные примеры для каждой Jetpack-библиотеки |
-| Что происходит при rotation/process death? | Не Android-специфично | Полная матрица lifecycle-поведения |
-
-### Актуальность 2025-2026
-
-| Версия | Изменение | Влияние на корутины в Android |
-|--------|-----------|-------------------------------|
-| Kotlin 2.1 / kotlinx.coroutines 1.10+ | `limitedParallelism()` стабильный, улучшения cancellation | Более точный контроль параллелизма |
-| Lifecycle 2.8+ | `collectAsStateWithLifecycle()` стабильный | Обязательный API для Compose + Flow |
-| Room 2.7+ | Улучшенный suspend + Flow, исправлен deadlock при auto-close | Более надежная работа с базой |
-| Compose 1.7+ | Stable `collectAsStateWithLifecycle` | Единый паттерн сбора Flow в Compose |
-| Retrofit 2.11+ / 3.0 preview | Нативная поддержка suspend, улучшенный error handling | Упрощённая интеграция |
-| WorkManager 2.10+ | `CoroutineWorker` как стандарт | Корутины для фоновых задач |
-
-**Важный контекст:** Google официально рекомендует корутины как единственный подход к асинхронности в Android. RxJava переходит в режим maintenance. Все новые Jetpack-библиотеки проектируются с нативной поддержкой suspend/Flow. Знание корутин на платформенном уровне -- не опция, а необходимость для любого Android-разработчика уровня middle и выше.
-
----
-
-## TL;DR
-
-```
-Scope выбора:
-  viewModelScope     -- бизнес-логика, загрузка данных, переживает rotation
-  lifecycleScope     -- только для launch { repeatOnLifecycle {} }
-  @ApplicationScope  -- work outliving ViewModel (analytics, sync)
-  Никогда GlobalScope.
-
-Сбор Flow:
-  Views:    lifecycleScope.launch { repeatOnLifecycle(STARTED) { flow.collect {} } }
-  Compose:  val state = flow.collectAsStateWithLifecycle()
-
-Dispatcher:
-  Никогда не хардкодить -- инжектить через Hilt для тестируемости.
-  Main.immediate для viewModelScope (дефолт), IO для сети/БД, Default для CPU.
-
-Jetpack:
-  Room      -- suspend для one-shot, Flow для observe, withTransaction для групп
-  Retrofit  -- suspend API methods, try/catch HttpException + IOException
-  DataStore -- Flow для чтения, suspend updateData для записи
-  WorkManager -- CoroutineWorker.doWork() suspend
-```
-
----
-
-## Пререквизиты
-
-| Тема | Файл | Что нужно знать |
-|------|------|-----------------|
-| Suspend, CPS, CoroutineContext | [[kotlin-coroutines]] | Как работают suspend-функции, что такое Continuation |
-| Structured concurrency | [[kotlin-coroutines]] | Parent-child, SupervisorJob, cancellation propagation |
-| Dispatchers | [[kotlin-coroutines]] | Main, IO, Default, Unconfined -- когда какой |
-| Main Thread, ANR | [[android-threading]] | Почему UI однопоточный, Handler/Looper |
-| Android Lifecycle | [[android-activity-lifecycle]] | onCreate..onDestroy, configuration change, process death |
-| ViewModel internals | [[android-viewmodel-internals]] | ViewModelStore, NonConfigurationInstance, onCleared |
-
----
-
-## Терминология
-
-| Термин | Определение |
-|--------|-------------|
-| **viewModelScope** | CoroutineScope внутри ViewModel; SupervisorJob + Dispatchers.Main.immediate; отменяется в onCleared() |
-| **lifecycleScope** | CoroutineScope для LifecycleOwner (Activity/Fragment); отменяется при DESTROYED |
-| **repeatOnLifecycle** | Suspend-функция, которая запускает блок при достижении state, отменяет при выходе ниже state, перезапускает при возврате |
-| **collectAsStateWithLifecycle** | Compose-API для lifecycle-aware сбора Flow в State; внутри использует repeatOnLifecycle |
-| **flowWithLifecycle** | Оператор на Flow, который emit'ит только когда lifecycle >= заданного state |
-| **SupervisorJob** | Job, при котором failure одного child не отменяет siblings |
-| **Main.immediate** | Dispatchers.Main без redispatch, если уже на Main Thread |
-| **CoroutineWorker** | WorkManager Worker с suspend doWork() |
-| **withContext** | Suspend-функция для смены Dispatcher без создания нового scope |
-| **limitedParallelism** | Создаёт view поверх Dispatcher с ограничением параллелизма |
-| **Process Death** | Система убивает процесс приложения; все корутины, память, in-memory state теряются |
-| **Configuration Change** | Rotation, locale change; Activity пересоздаётся, но ViewModel (и viewModelScope) переживают |
-
----
-
-## Android Scopes: полный каталог
-
-### Обзор иерархии скоупов
-
-```
-Application Process
-|
-+-- @ApplicationScope (SupervisorJob + Dispatchers.Main.immediate)
-|   |   живёт = весь процесс
-|   |   use case: analytics, sync, кеш
-|   |
-|   +-- viewModelScope (SupervisorJob + Dispatchers.Main.immediate)
-|   |   |   живёт = ViewModel (переживает rotation)
-|   |   |   use case: бизнес-логика, загрузка данных
-|   |   |
-|   |   +-- coroutineScope { } / supervisorScope { }
-|   |       |   живёт = пока все children не завершены
-|   |       |   use case: параллельные запросы внутри ViewModel
-|   |
-|   +-- lifecycleScope (SupervisorJob + Dispatchers.Main.immediate)
-|       |   живёт = Lifecycle (Activity/Fragment, уничтожается при DESTROYED)
-|       |   use case: запуск repeatOnLifecycle, UI-only tasks
-|       |
-|       +-- repeatOnLifecycle(STARTED) { ... }
-|           |   живёт = STARTED..STOPPED, перезапускается
-|           |   use case: collect Flow для UI
-```
-
-### viewModelScope -- основной рабочий скоуп
-
-**Конфигурация:** `SupervisorJob() + Dispatchers.Main.immediate`
-
-**Почему это основной скоуп:**
-- Переживает configuration change (rotation, locale change)
-- Автоматически отменяется при `onCleared()` (когда Activity финально уничтожается или Fragment отсоединяется)
-- SupervisorJob означает: failure одной корутины не убивает остальные
-- Main.immediate означает: если уже на Main Thread, код выполняется сразу без redispatch
+A coroutine is a unit of work with a context and a lifetime. Suspending lets it pause without blocking the thread; a dispatcher determines where coroutine code is resumed. A call to `suspend` does **not** itself move work to a background thread. A suspend function that performs blocking file access on `Dispatchers.Main` can still freeze the UI. The layer that performs blocking work should make that operation main-safe, commonly with `withContext` around the blocking part. This lets callers use the API without needing to know its implementation details. [Android coroutine best practices](https://developer.android.com/kotlin/coroutines/coroutines-best-practices), [Android coroutine performance guide](https://developer.android.com/kotlin/coroutines/coroutines-adv)
 
 ```kotlin
-class UserViewModel(
-    private val userRepository: UserRepository,
-    private val analyticsTracker: AnalyticsTracker
-) : ViewModel() {
-
-    private val _uiState = MutableStateFlow<UserUiState>(UserUiState.Loading)
-    val uiState: StateFlow<UserUiState> = _uiState.asStateFlow()
-
-    init {
-        loadUser()
-    }
-
-    private fun loadUser() {
-        // viewModelScope -- корутина переживёт rotation
-        viewModelScope.launch {
-            try {
-                val user = userRepository.getUser() // suspend, IO внутри
-                _uiState.value = UserUiState.Success(user)
-            } catch (e: Exception) {
-                _uiState.value = UserUiState.Error(e.message)
-            }
-        }
-    }
-
-    fun trackScreenView() {
-        // Другая корутина -- если упадёт, loadUser() не затронет (SupervisorJob)
-        viewModelScope.launch {
-            analyticsTracker.track("user_screen_viewed")
-        }
-    }
-}
-```
-
-**Почему SupervisorJob, а не обычный Job?**
-
-Обычный Job при failure дочерней корутины отменяет всех siblings и самого себя. Для ViewModel это катастрофично: если `trackScreenView()` упадёт, то `loadUser()` тоже отменится, и пользователь увидит пустой экран. SupervisorJob изолирует failures: каждая дочерняя корутина независима.
-
-```
-Обычный Job:                     SupervisorJob:
-  Parent Job                       Parent Job (Supervisor)
-  /        \                       /        \
-child1    child2                 child1    child2
-  X (fail)  -> cancelled!          X (fail)  -> still running
-```
-
-**Время жизни viewModelScope:**
-
-```
-Activity.onCreate() ---------> Activity.onDestroy() (rotation)
-    |                               |
-    |  ViewModel создан             |  ViewModel ЖИВ (NonConfigurationInstance)
-    |  viewModelScope создан        |  viewModelScope АКТИВЕН
-    |                               |
-Activity.onCreate() (new) ---> Activity.onDestroy() (final, finish())
-    |                               |
-    |  ViewModel тот же             |  ViewModel.onCleared()
-    |  viewModelScope тот же        |  viewModelScope.cancel()
-                                    |  Все корутины отменены
-```
-
-> Внутреннее устройство viewModelScope, как он создаётся и хранится в ViewModelStore -- подробно в [[android-viewmodel-internals]].
-
-### lifecycleScope -- скоуп UI-компонента
-
-**Конфигурация:** `SupervisorJob() + Dispatchers.Main.immediate`
-
-**Когда использовать:**
-- Как "контейнер" для `repeatOnLifecycle`
-- Для операций, которые не должны переживать уничтожение Activity/Fragment
-
-**Когда НЕ использовать:**
-- Для загрузки данных (не переживает rotation)
-- Для `flow.collect {}` напрямую -- это утечка ресурсов
-
-```kotlin
-class UserFragment : Fragment() {
-
-    private val viewModel: UserViewModel by viewModels()
-
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-
-        // lifecycleScope -- запускаем repeatOnLifecycle
-        viewLifecycleOwner.lifecycleScope.launch {
-            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.uiState.collect { state ->
-                    updateUI(state) // безопасно, корутина отменена при STOPPED
-                }
-            }
-        }
-    }
-}
-```
-
-### repeatOnLifecycle -- механизм cancel+restart
-
-**Проблема:** `lifecycleScope.launch { flow.collect {} }` продолжает собирать Flow даже когда Activity/Fragment в STOPPED state. Upstream Flow остаётся активным, тратит ресурсы (сеть, CPU, батарею).
-
-**Решение:** `repeatOnLifecycle(Lifecycle.State.STARTED)`:
-
-```
-Timeline:
-  CREATED --> STARTED --> RESUMED --> STOPPED --> STARTED --> STOPPED --> DESTROYED
-                |                      |            |           |
-                +-- launch block       |            +-- relaunch|
-                                       +-- cancel               +-- cancel (final)
-```
-
-```kotlin
-// ПРАВИЛЬНО: collect отменяется при STOPPED, перезапускается при STARTED
-lifecycleScope.launch {
-    repeatOnLifecycle(Lifecycle.State.STARTED) {
-        // Этот блок запускается каждый раз при STARTED
-        // и отменяется при STOPPED
-        viewModel.uiState.collect { state ->
-            binding.textView.text = state.toString()
-        }
-    }
-}
-
-// НЕПРАВИЛЬНО: collect активен даже в background
-lifecycleScope.launch {
-    viewModel.uiState.collect { state -> // утечка!
-        binding.textView.text = state.toString()
-    }
-}
-```
-
-**Почему repeatOnLifecycle, а не launchWhenStarted?**
-
-`launchWhenStarted` (deprecated) лишь приостанавливает (suspend) корутину при уходе ниже STARTED, но не отменяет её. Upstream Flow остаётся активным и продолжает emit'ить значения, которые буферизуются. Это тратит ресурсы:
-
-```
-repeatOnLifecycle(STARTED):
-  STARTED -> корутина запущена, collect активен
-  STOPPED -> корутина ОТМЕНЕНА, upstream Flow останавливается
-  STARTED -> корутина ПЕРЕЗАПУЩЕНА, новый collect
-
-launchWhenStarted (deprecated):
-  STARTED -> корутина запущена, collect активен
-  STOPPED -> корутина ПРИОСТАНОВЛЕНА, но upstream Flow ЕЩЁ РАБОТАЕТ
-  STARTED -> корутина возобновлена, получает буферизованные значения
-
-Разница: repeatOnLifecycle ОТМЕНЯЕТ (cancel), launchWhenStarted ПРИОСТАНАВЛИВАЕТ (suspend).
-Отмена = upstream останавливается. Приостановка = upstream продолжает работать в фоне.
-```
-
-**Множественный сбор в одном repeatOnLifecycle:**
-
-```kotlin
-lifecycleScope.launch {
-    repeatOnLifecycle(Lifecycle.State.STARTED) {
-        // Каждый collect в отдельной корутине внутри блока
-        launch {
-            viewModel.uiState.collect { updateMainUI(it) }
-        }
-        launch {
-            viewModel.notifications.collect { showNotification(it) }
-        }
-        launch {
-            viewModel.navigation.collect { navigate(it) }
-        }
-    }
-}
-```
-
-### flowWithLifecycle -- для одного Flow
-
-Когда нужно lifecycle-aware поведение только для одного Flow, `flowWithLifecycle` удобнее:
-
-```kotlin
-lifecycleScope.launch {
-    viewModel.uiState
-        .flowWithLifecycle(viewLifecycleOwner.lifecycle, Lifecycle.State.STARTED)
-        .collect { state ->
-            updateUI(state)
-        }
-}
-```
-
-Внутри `flowWithLifecycle` использует `repeatOnLifecycle`. Для нескольких Flow предпочтительнее один блок `repeatOnLifecycle` с несколькими `launch`.
-
-### collectAsStateWithLifecycle -- для Jetpack Compose
-
-```kotlin
-@Composable
-fun UserScreen(viewModel: UserViewModel = hiltViewModel()) {
-    // Собирает Flow lifecycle-aware:
-    // подписка при STARTED, отписка при STOPPED
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    when (val state = uiState) {
-        is UserUiState.Loading -> LoadingIndicator()
-        is UserUiState.Success -> UserContent(state.user)
-        is UserUiState.Error -> ErrorMessage(state.message)
-    }
-}
-```
-
-`collectAsStateWithLifecycle()` -- обязательный API для Compose. Не используйте `collectAsState()` -- он не учитывает lifecycle и продолжает сбор в background.
-
-### Custom Scopes
-
-#### Application-level scope через ProcessLifecycleOwner
-
-```kotlin
-// Для операций, которые должны пережить все ViewModel
-val applicationScope = ProcessLifecycleOwner.get().lifecycleScope
-```
-
-Но лучше -- через Hilt (см. раздел "Hilt + Coroutines").
-
-#### Repository-level scope
-
-```kotlin
-class SyncRepository(
-    private val externalScope: CoroutineScope, // инжектируется
-    private val api: SyncApi,
-    private val db: SyncDao
+class FileRepository(
+    private val ioDispatcher: CoroutineDispatcher,
+    private val file: File,
 ) {
-    // Операция, которая должна завершиться даже если ViewModel отменён
-    suspend fun syncData() {
-        externalScope.launch {
-            val data = api.fetchAll()
-            db.insertAll(data)
-        }.join() // ждём завершения
+    suspend fun readText(): String = withContext(ioDispatcher) {
+        file.readText() // Blocking operation runs away from the main thread.
     }
 }
 ```
 
-### Принятие решения: какой скоуп выбрать
+By contrast, a library whose suspend API already performs asynchronous work may not need an extra dispatcher switch. Retrofit's suspend adapter, for example, uses its HTTP call machinery; Room's suspend DAO methods are already asynchronous and Room disallows main-thread database access. Avoid wrapping every suspend call in `withContext(Dispatchers.IO)` by habit. Put dispatcher changes at the boundary that knows which work is blocking or CPU-intensive. [Room asynchronous DAO queries](https://developer.android.com/training/data-storage/room/async-queries)
 
-Алгоритм выбора скоупа в виде дерева решений:
+A lifecycle collector has a different lifetime from the ViewModel producer:
 
-```
-Вопрос: Операция привязана к конкретному экрану?
-  |
-  +-- ДА: Должна ли пережить rotation?
-  |    |
-  |    +-- ДА: viewModelScope (90% случаев)
-  |    |
-  |    +-- НЕТ: lifecycleScope (редко, только для UI-only задач)
-  |
-  +-- НЕТ: Должна ли завершиться даже если пользователь ушёл?
-       |
-       +-- ДА: Нужна ли guaranteed execution (выживает process death)?
-       |    |
-       |    +-- ДА: WorkManager + CoroutineWorker
-       |    |
-       |    +-- НЕТ: @ApplicationScope
-       |
-       +-- НЕТ: viewModelScope (отменится при уходе -- это ok)
+```mermaid
+flowchart LR
+    STARTED[Lifecycle reaches STARTED] -->|start inner collection| COLLECT[Collect UI state]
+    COLLECT -->|lifecycle falls below STARTED| CANCEL[Cancel inner collector]
+    CANCEL -->|later reaches STARTED again| NEW[Start a fresh collection]
+    NEW --> COLLECT
+    OWNER[Lifecycle destroyed] -->|cancel parent lifecycleScope| DONE[No more collection]
 ```
 
-#### Когда нужен custom scope
+A one-shot action and an observation stream also have different delivery contracts:
 
-| Ситуация | Скоуп | Почему |
-|----------|-------|--------|
-| Загрузка данных для экрана | `viewModelScope` | Переживает rotation, отменяется при уходе с экрана |
-| Сбор Flow для UI | `lifecycleScope` + `repeatOnLifecycle` | Отменяется при STOPPED |
-| Отправка аналитики | `@ApplicationScope` | Должна завершиться независимо от экрана |
-| Синхронизация с сервером | `@ApplicationScope` | Не привязана к конкретному экрану |
-| Compose UI events | `rememberCoroutineScope()` | Привязан к Composition lifecycle |
-
----
-
-## Lifecycle-aware корутины
-
-### Configuration Change (rotation)
-
+```mermaid
+flowchart TD
+    UI[Screen] -->|one request / one result| ACTION[suspend repository action]
+    ACTION -->|result or typed failure| UI
+    DB[Database] -->|ongoing snapshots| STREAM[Flow of changes]
+    STREAM -->|collect only while visible| STATE[ViewModel state]
+    STATE -->|current value| UI
 ```
-Rotation:
-  Activity.onDestroy() --> Activity.onCreate()
-       |                        |
-       |  ViewModel НЕ уничтожается (NonConfigurationInstance)
-       |  viewModelScope НЕ отменяется
-       |
-       +-- lifecycleScope ОТМЕНЯЕТСЯ --> новый lifecycleScope создаётся
+
+A useful ownership picture is:
+
+```mermaid
+flowchart TD
+    UI[Visible UI] -->|user intent| VM[Screen ViewModel]
+    VM -->|viewModelScope| Screen[Screen-bound work and UI state]
+    UI -->|repeatOnLifecycle / Compose state collection| VM
+    VM -->|repository API| Repo[Repository]
+    Repo -->|main-safe suspend / Flow| Data[Room, network, DataStore]
+    VM -. explicit handoff for work that may outlive screen .-> App[Injected application scope]
+    Android[WorkManager scheduler] -->|persistent, deferrable work| Worker[CoroutineWorker]
 ```
+
+The arrows indicate responsibility, not a mandatory architecture. A `ViewModel` owns work that is useful while that screen's model remains alive. A lifecycle scope owns UI-specific jobs. A deliberately injected external scope can own short process-bound tasks that must outlive a screen. Work that must be scheduled and retried across process death belongs to a durable mechanism such as WorkManager, subject to its constraints and platform scheduling; an application coroutine scope is not durable storage or a guarantee that the process will remain alive. [Android coroutine best practices](https://developer.android.com/kotlin/coroutines/coroutines-best-practices), [persistent background work](https://developer.android.com/develop/background-work/background-tasks/persistent)
+
+## Choosing a scope by lifetime
+
+| Owner | Ends when | Good fit | Not a promise of |
+|---|---|---|---|
+| `viewModelScope` | Its `ViewModel` is cleared | Screen state, screen requests, transformations | Surviving process death |
+| `lifecycleScope` | Its `Lifecycle` is destroyed | UI work whose owner lifetime is the whole Activity/Fragment lifecycle; parent for restartable collection | Being stopped automatically whenever the UI is not visible |
+| `viewLifecycleOwner.lifecycleScope` | A Fragment's view lifecycle is destroyed | Work that touches that view or binding | Surviving `onDestroyView()` |
+| `rememberCoroutineScope()` | Its call site leaves the Compose composition | A coroutine launched in response to a UI event, such as showing a snackbar | Owning business state or process-persistent work |
+| Injected external scope | The application process ends or its owner cancels it | Explicitly handed-off, process-bound work | Surviving process death or being automatically retried |
+| WorkManager | Work completes, is cancelled, or is otherwise stopped by platform policy | Deferrable work that should be scheduled persistently | Exact execution time, immediate execution, or unbounded execution |
+
+Android's `viewModelScope` is cancelled when its ViewModel is cleared. It normally survives a configuration recreation because the same ViewModel can be retained, but it cannot survive process death. `lifecycleScope` is cancelled at `DESTROYED`; it does not automatically stop at `STOPPED`. That distinction explains why a long-running Flow collector should usually be nested in `repeatOnLifecycle`. [Lifecycle-aware coroutines](https://developer.android.com/topic/libraries/architecture/coroutines)
+
+### ViewModel work and UI collection
+
+A ViewModel should expose immutable state and launch screen work in its scope. Catch expected failures at the operation that can decide how to recover, and do not turn cancellation into an ordinary error state.
 
 ```kotlin
-class SearchViewModel : ViewModel() {
-
-    private val _results = MutableStateFlow<List<SearchResult>>(emptyList())
-    val results: StateFlow<List<SearchResult>> = _results.asStateFlow()
-
-    fun search(query: String) {
-        viewModelScope.launch {
-            // Эта корутина переживёт rotation.
-            // Пользователь повернул экран во время загрузки --
-            // результат всё равно попадёт в StateFlow,
-            // новый Fragment соберёт его через repeatOnLifecycle.
-            val data = repository.search(query)
-            _results.value = data
-        }
-    }
+sealed interface ProfileUiState {
+    data object Loading : ProfileUiState
+    data class Ready(val name: String) : ProfileUiState
+    data class Failed(val message: String) : ProfileUiState
 }
-```
 
-### Process Death
-
-```
-Process Death:
-  Система убивает процесс --> ВСЁ теряется:
-    - Все корутины (все скоупы)
-    - Все in-memory данные (StateFlow, переменные)
-    - ViewModel (полностью)
-
-  Восстановление:
-    - Bundle/SavedStateHandle (до 500KB)
-    - Room/DataStore (persistent storage)
-    - WorkManager (для guaranteed execution)
-```
-
-**Матрица: что переживает что:**
-
-```
-+---------------------------+-----------+-----------+-----------+
-|                           | Config    | Process   | App       |
-|                           | Change    | Death     | Restart   |
-+---------------------------+-----------+-----------+-----------+
-| viewModelScope            | ДА        | НЕТ       | НЕТ       |
-| lifecycleScope            | НЕТ       | НЕТ       | НЕТ       |
-| @ApplicationScope         | ДА        | НЕТ       | НЕТ       |
-| StateFlow (in-memory)     | ДА (VM)   | НЕТ       | НЕТ       |
-| SavedStateHandle          | ДА        | ДА        | НЕТ       |
-| Room/DataStore            | ДА        | ДА        | ДА        |
-| WorkManager               | ДА        | ДА        | ДА        |
-+---------------------------+-----------+-----------+-----------+
-```
-
-Стратегия: используйте `viewModelScope` + `StateFlow` для быстрых данных (переживают rotation), `SavedStateHandle` для критичного input (переживает process death), `Room/DataStore` для persistent данных, `WorkManager` для guaranteed execution.
-
-**Паттерн восстановления с SavedStateHandle:**
-
-```kotlin
-class SearchViewModel(
-    private val savedStateHandle: SavedStateHandle,
-    private val repository: SearchRepository
+class ProfileViewModel(
+    private val repository: ProfileRepository,
 ) : ViewModel() {
-
-    // Последний запрос сохраняется в SavedStateHandle (переживает process death)
-    private val lastQuery = savedStateHandle.getStateFlow("query", "")
-
-    val results: StateFlow<List<SearchResult>> = lastQuery
-        .flatMapLatest { query ->
-            if (query.isBlank()) flowOf(emptyList())
-            else repository.searchFlow(query)
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    fun search(query: String) {
-        savedStateHandle["query"] = query // сохранится при process death
-    }
-}
-```
-
-> Подробности о SavedStateHandle и его интеграции с ViewModel -- в [[android-viewmodel-internals]].
-
-### Fragment: viewLifecycleOwner vs this
-
-```
-Fragment Lifecycle:
-  onAttach -> onCreate -> onCreateView -> onViewCreated -> onStart -> onResume
-                                                                         |
-  onPause <- onStop <- onDestroyView <- ... (backstack) ... -> onCreateView
-                                |
-                         View уничтожен,
-                         но Fragment жив!
-```
-
-**Критическое различие:**
-
-```kotlin
-class UserFragment : Fragment() {
-
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        // ПРАВИЛЬНО: привязано к lifecycle View
-        // Отменяется в onDestroyView -- безопасно обращаться к binding
-        viewLifecycleOwner.lifecycleScope.launch {
-            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.uiState.collect { updateUI(it) }
-            }
-        }
-
-        // ОПАСНО: привязано к lifecycle самого Fragment
-        // Fragment может пережить свой View (при navigation + backstack)
-        // --> обращение к binding после onDestroyView --> crash
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.uiState.collect { updateUI(it) } // может упасть!
-            }
-        }
-    }
-}
-```
-
-**Правило:** В `onViewCreated` и далее всегда используйте `viewLifecycleOwner.lifecycleScope`, не `this.lifecycleScope`.
-
-### Service: LifecycleService
-
-```kotlin
-class SyncService : LifecycleService() {
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        super.onStartCommand(intent, flags, startId)
-
-        // lifecycleScope привязан к lifecycle Service
-        lifecycleScope.launch {
-            try {
-                startForeground(NOTIFICATION_ID, createNotification())
-                performSync() // long-running suspend
-            } finally {
-                stopSelf()
-            }
-        }
-
-        return START_NOT_STICKY
-    }
-
-    private suspend fun performSync() {
-        withContext(Dispatchers.IO) {
-            repository.syncAllData()
-        }
-    }
-}
-```
-
-**Foreground Service + длительная корутина:**
-
-```kotlin
-class UploadService : LifecycleService() {
-
-    private val uploadJob = MutableStateFlow<Job?>(null)
-
-    fun startUpload(files: List<Uri>) {
-        val job = lifecycleScope.launch {
-            files.forEachIndexed { index, uri ->
-                ensureActive() // проверяем, не отменён ли
-                uploadFile(uri)
-                updateNotification(progress = (index + 1f) / files.size)
-            }
-        }
-        uploadJob.value = job
-    }
-
-    override fun onDestroy() {
-        // lifecycleScope отменится автоматически,
-        // но можно явно обработать cleanup
-        super.onDestroy()
-    }
-}
-```
-
-### Миграция с RxJava
-
-Если ваш проект мигрирует с RxJava на корутины, вот маппинг концепций:
-
-```
-+---------------------------+---------------------------+
-| RxJava                    | Coroutines                |
-+---------------------------+---------------------------+
-| Single<T>                 | suspend fun(): T          |
-| Completable               | suspend fun()             |
-| Observable<T>             | Flow<T>                   |
-| Flowable<T> (backpressure)| Flow<T> (suspension-based)|
-| BehaviorSubject           | MutableStateFlow          |
-| PublishSubject             | MutableSharedFlow         |
-| subscribeOn(IO)           | withContext(Dispatchers.IO)|
-| observeOn(mainThread)     | Dispatchers.Main / collect|
-| CompositeDisposable       | CoroutineScope (auto)     |
-| dispose()                 | scope.cancel() (auto)     |
-+---------------------------+---------------------------+
-```
-
-Библиотека `kotlinx-coroutines-rx3` предоставляет bridge-функции: `Observable.asFlow()`, `Flow.asObservable()`, `suspend fun await()` для Single. Это позволяет мигрировать постепенно, модуль за модулем.
-
-**Стратегия постепенной миграции:**
-1. Новый код пишется на корутинах
-2. Существующие Repository постепенно переводятся на suspend/Flow
-3. ViewModel используют корутины, bridge-функции для legacy Repository
-4. Последний шаг -- удаление RxJava зависимости из build.gradle
-
-```kotlin
-// Bridge: RxJava Repository -> Coroutine ViewModel
-class LegacyRepository {
-    fun getUsers(): Observable<List<User>> = api.getUsers() // RxJava
-}
-
-class ModernViewModel(
-    private val legacyRepo: LegacyRepository
-) : ViewModel() {
-
-    val users: StateFlow<List<User>> = legacyRepo.getUsers()
-        .asFlow()  // Observable -> Flow (bridge)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-}
-```
-
----
-
-## Интеграция с Jetpack
-
-### Room + Coroutines
-
-Room нативно поддерживает корутины через `room-ktx`. Три паттерна:
-
-#### Suspend для one-shot операций
-
-```kotlin
-@Dao
-interface UserDao {
-    // INSERT/UPDATE/DELETE -- suspend, выполняются на Room executor thread
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(user: User)
-
-    @Update
-    suspend fun update(user: User)
-
-    @Delete
-    suspend fun delete(user: User)
-
-    // SELECT one-shot -- suspend, возвращает результат один раз
-    @Query("SELECT * FROM users WHERE id = :userId")
-    suspend fun getUserById(userId: String): User?
-
-    @Query("SELECT COUNT(*) FROM users")
-    suspend fun getUserCount(): Int
-}
-```
-
-#### Flow для reactive-наблюдения
-
-```kotlin
-@Dao
-interface UserDao {
-    // Flow -- автоматический re-emit при изменении таблицы
-    @Query("SELECT * FROM users ORDER BY name ASC")
-    fun observeAllUsers(): Flow<List<User>>
-
-    @Query("SELECT * FROM users WHERE id = :userId")
-    fun observeUser(userId: String): Flow<User?>
-}
-
-// В ViewModel:
-class UserListViewModel(private val userDao: UserDao) : ViewModel() {
-
-    val users: StateFlow<List<User>> = userDao.observeAllUsers()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-}
-```
-
-**Как Room обрабатывает suspend и Flow внутри:**
-
-Room при компиляции (KSP/KAPT) генерирует реализацию DAO. Для suspend-функций он:
-1. Оборачивает SQL-операцию в `Callable`
-2. Выполняет на специальном `ArchTaskExecutor.getIOThreadExecutor()` (или Room transaction executor)
-3. Возобновляет корутину с результатом
-
-Для `Flow<T>`:
-1. Room создаёт `InvalidationTracker.Observer` для наблюдаемых таблиц
-2. При любом INSERT/UPDATE/DELETE в эти таблицы -- observer получает уведомление
-3. Room перевыполняет запрос и emit'ит новое значение в Flow
-4. Flow -- cold: запрос выполняется только при наличии collector
-
-```
-Room Flow pipeline:
-  Collector subscribes -> Room executes query -> emit result
-       |
-  Table changed (INSERT/UPDATE/DELETE)
-       |
-  InvalidationTracker notifies -> Room re-executes query -> emit new result
-```
-
-#### withTransaction для атомарных операций
-
-```kotlin
-@Dao
-abstract class TransferDao {
-    @Insert
-    abstract suspend fun insert(transfer: Transfer)
-
-    @Update
-    abstract suspend fun updateAccount(account: Account)
-}
-
-class TransferRepository(
-    private val db: AppDatabase,
-    private val transferDao: TransferDao
-) {
-    suspend fun performTransfer(from: Account, to: Account, amount: Double) {
-        // withTransaction -- все операции атомарно
-        // Room сам управляет потоком (специальный transaction executor)
-        db.withTransaction {
-            val updatedFrom = from.copy(balance = from.balance - amount)
-            val updatedTo = to.copy(balance = to.balance + amount)
-            transferDao.updateAccount(updatedFrom)
-            transferDao.updateAccount(updatedTo)
-            transferDao.insert(Transfer(from.id, to.id, amount))
-        }
-    }
-}
-```
-
-### Retrofit + Coroutines
-
-Начиная с Retrofit 2.6 suspend-функции в API-интерфейсах поддерживаются нативно.
-
-```kotlin
-interface UserApi {
-    // suspend -- Retrofit автоматически выполняет на IO
-    // и возвращает результат на вызывающем Dispatcher
-    @GET("users/{id}")
-    suspend fun getUser(@Path("id") userId: String): User
-
-    @GET("users")
-    suspend fun getUsers(@Query("page") page: Int): List<User>
-
-    @POST("users")
-    suspend fun createUser(@Body user: User): User
-
-    // Если нужен доступ к Response (headers, status code)
-    @GET("users/{id}")
-    suspend fun getUserResponse(@Path("id") userId: String): Response<User>
-}
-```
-
-**Как Retrofit обрабатывает suspend внутри:**
-
-Когда вы объявляете `suspend fun getUser()`, Retrofit:
-1. Обнаруживает `Continuation` как последний параметр (CPS-трансформация)
-2. Создаёт `KotlinExtensions.await()` вокруг обычного `Call<T>`
-3. Выполняет запрос через `OkHttp` (на IO-потоке OkHttp dispatcher)
-4. Возобновляет корутину на вызывающем Dispatcher с результатом или исключением
-
-```
-suspend fun getUser(id)
-     |
-     v
-Retrofit: Call<User>.await()
-     |
-     v
-OkHttp: enqueue(callback) на OkHttp thread pool
-     |
-     v (response ready)
-continuation.resume(user) на вызывающем Dispatcher
-```
-
-Это означает, что вам НЕ нужен `withContext(Dispatchers.IO)` при вызове Retrofit suspend-функций -- Retrofit сам выполняет запрос в фоне. `withContext(IO)` нужен только если вы делаете дополнительную работу (парсинг, сохранение в БД).
-
-**Обработка ошибок:**
-
-```kotlin
-class UserRepository(
-    private val api: UserApi,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
-) {
-    suspend fun getUser(userId: String): Result<User> {
-        return try {
-            val user = api.getUser(userId)
-            Result.success(user)
-        } catch (e: HttpException) {
-            // 4xx, 5xx -- сервер вернул ошибку
-            val errorBody = e.response()?.errorBody()?.string()
-            Result.failure(ApiException(e.code(), errorBody))
-        } catch (e: IOException) {
-            // Нет сети, timeout, DNS failure
-            Result.failure(NetworkException(e))
-        }
-    }
-}
-
-// Sealed class для типизированных ошибок (альтернатива kotlin.Result)
-sealed class ApiResult<out T> {
-    data class Success<T>(val data: T) : ApiResult<T>()
-    data class HttpError(val code: Int, val body: String?) : ApiResult<Nothing>()
-    data class NetworkError(val exception: IOException) : ApiResult<Nothing>()
-    data class UnknownError(val exception: Throwable) : ApiResult<Nothing>()
-}
-
-suspend fun <T> safeApiCall(block: suspend () -> T): ApiResult<T> {
-    return try {
-        ApiResult.Success(block())
-    } catch (e: HttpException) {
-        ApiResult.HttpError(e.code(), e.response()?.errorBody()?.string())
-    } catch (e: IOException) {
-        ApiResult.NetworkError(e)
-    } catch (e: Exception) {
-        ApiResult.UnknownError(e)
-    }
-}
-```
-
-### DataStore + Coroutines
-
-DataStore -- замена SharedPreferences с нативной поддержкой корутин. Два типа: Preferences DataStore (key-value) и Proto DataStore (typed schema).
-
-**Ключевые принципы:**
-- Чтение всегда через `Flow` -- reactive, lifecycle-aware
-- Запись всегда через `suspend` -- безопасна, атомарна
-- DataStore гарантирует single writer -- конкурентные записи сериализуются
-- При ошибке чтения (corrupted file) -- используйте `.catch {}` для graceful degradation
-
-```kotlin
-class SettingsRepository(
-    private val dataStore: DataStore<Preferences>
-) {
-    // Чтение -- Flow (reactive)
-    val darkModeEnabled: Flow<Boolean> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) {
-                // Файл повреждён -- возвращаем defaults
-                emit(emptyPreferences())
-            } else {
-                throw exception
-            }
-        }
-        .map { preferences ->
-            preferences[DARK_MODE_KEY] ?: false
-        }
-
-    // Запись -- suspend, атомарная
-    suspend fun setDarkMode(enabled: Boolean) {
-        dataStore.edit { preferences ->
-            preferences[DARK_MODE_KEY] = enabled
-        }
-    }
-
-    // Чтение одного значения (one-shot)
-    suspend fun isDarkModeEnabled(): Boolean {
-        return dataStore.data.first()[DARK_MODE_KEY] ?: false
-    }
-
-    // Атомарное обновление нескольких значений
-    suspend fun updateTheme(isDark: Boolean, fontSize: Int) {
-        dataStore.edit { preferences ->
-            preferences[DARK_MODE_KEY] = isDark
-            preferences[FONT_SIZE_KEY] = fontSize
-        }
-    }
-
-    companion object {
-        private val DARK_MODE_KEY = booleanPreferencesKey("dark_mode")
-        private val FONT_SIZE_KEY = intPreferencesKey("font_size")
-    }
-}
-
-// В ViewModel:
-@HiltViewModel
-class SettingsViewModel @Inject constructor(
-    private val settingsRepository: SettingsRepository
-) : ViewModel() {
-
-    val isDarkMode: StateFlow<Boolean> = settingsRepository.darkModeEnabled
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = false
-        )
-
-    fun toggleDarkMode() {
-        viewModelScope.launch {
-            val current = settingsRepository.isDarkModeEnabled()
-            settingsRepository.setDarkMode(!current)
-            // UI обновится автоматически через Flow -> StateFlow -> Compose
-        }
-    }
-}
-```
-
-**DataStore vs SharedPreferences:**
-
-```
-+----------------------------+------------------+------------------+
-|                            | SharedPreferences | DataStore        |
-+----------------------------+------------------+------------------+
-| Thread-safe                | Нет (apply async)| Да (Mutex внутри)|
-| Корутины                   | Нет              | Нативно          |
-| Reactive (Flow)            | Нет              | Да               |
-| Error handling             | Exceptions       | Flow catch        |
-| Typed (Proto)              | Нет              | Да               |
-| Миграция                   | --               | Встроенная        |
-+----------------------------+------------------+------------------+
-```
-```
-
-### WorkManager + CoroutineWorker
-
-```kotlin
-class SyncWorker(
-    appContext: Context,
-    params: WorkerParameters,
-    private val syncRepository: SyncRepository // через HiltWorker
-) : CoroutineWorker(appContext, params) {
-
-    // doWork() -- suspend, по умолчанию на Dispatchers.Default
-    override suspend fun doWork(): Result {
-        return try {
-            // Прогресс
-            setProgress(workDataOf("progress" to 0))
-
-            val data = syncRepository.fetchRemoteData()
-            setProgress(workDataOf("progress" to 50))
-
-            syncRepository.saveToLocal(data)
-            setProgress(workDataOf("progress" to 100))
-
-            Result.success()
-        } catch (e: Exception) {
-            if (runAttemptCount < 3) {
-                Result.retry() // WorkManager переставит в очередь
-            } else {
-                Result.failure(workDataOf("error" to e.message))
-            }
-        }
-    }
-}
-
-**Важные особенности CoroutineWorker:**
-
-1. `doWork()` по умолчанию выполняется на `Dispatchers.Default` (не Main, не IO)
-2. Если Worker останавливается (отменяется), корутина автоматически отменяется через cooperative cancellation
-3. `setProgress()` -- suspend-функция для отправки промежуточного прогресса
-4. `setForeground()` -- для перевода Worker в Foreground Service (длительные операции)
-5. `runAttemptCount` -- количество попыток, полезно для retry-логики
-
-```kotlin
-// Foreground Worker (для операций > 10 минут)
-class LongSyncWorker(
-    appContext: Context,
-    params: WorkerParameters
-) : CoroutineWorker(appContext, params) {
-
-    override suspend fun doWork(): Result {
-        // Переводим в Foreground -- показываем notification
-        setForeground(createForegroundInfo())
-
-        return try {
-            performLongSync()
-            Result.success()
-        } catch (e: Exception) {
-            Result.failure()
-        }
-    }
-
-    private fun createForegroundInfo(): ForegroundInfo {
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setContentTitle("Syncing...")
-            .setSmallIcon(R.drawable.ic_sync)
-            .setOngoing(true)
-            .build()
-        return ForegroundInfo(NOTIFICATION_ID, notification)
-    }
-}
-```
-
-// Запуск:
-val syncRequest = OneTimeWorkRequestBuilder<SyncWorker>()
-    .setConstraints(
-        Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-    )
-    .setBackoffCriteria(
-        BackoffPolicy.EXPONENTIAL,
-        WorkRequest.MIN_BACKOFF_MILLIS,
-        TimeUnit.MILLISECONDS
-    )
-    .build()
-
-WorkManager.getInstance(context).enqueueUniqueWork(
-    "sync",
-    ExistingWorkPolicy.KEEP,
-    syncRequest
-)
-```
-
-### Paging 3 + Coroutines
-
-```kotlin
-class UserPagingSource(
-    private val api: UserApi
-) : PagingSource<Int, User>() {
-
-    // load() -- suspend
-    override suspend fun load(params: LoadParams<Int>): LoadResult<Int, User> {
-        return try {
-            val page = params.key ?: 1
-            val response = api.getUsers(page = page, size = params.loadSize)
-
-            LoadResult.Page(
-                data = response.users,
-                prevKey = if (page == 1) null else page - 1,
-                nextKey = if (response.users.isEmpty()) null else page + 1
-            )
-        } catch (e: Exception) {
-            LoadResult.Error(e)
-        }
-    }
-
-    override fun getRefreshKey(state: PagingState<Int, User>): Int? {
-        return state.anchorPosition?.let { anchor ->
-            state.closestPageToPosition(anchor)?.prevKey?.plus(1)
-                ?: state.closestPageToPosition(anchor)?.nextKey?.minus(1)
-        }
-    }
-}
-
-// В ViewModel:
-class UserListViewModel(private val api: UserApi) : ViewModel() {
-
-    val users: Flow<PagingData<User>> = Pager(
-        config = PagingConfig(pageSize = 20, enablePlaceholders = false),
-        pagingSourceFactory = { UserPagingSource(api) }
-    ).flow.cachedIn(viewModelScope) // cachedIn -- кеширует в viewModelScope
-}
-
-// В Compose:
-@Composable
-fun UserList(viewModel: UserListViewModel) {
-    val users = viewModel.users.collectAsLazyPagingItems()
-
-    LazyColumn {
-        items(count = users.itemCount) { index ->
-            users[index]?.let { user -> UserItem(user) }
-        }
-
-        // Обработка состояния загрузки
-        when (users.loadState.refresh) {
-            is LoadState.Loading -> item { LoadingIndicator() }
-            is LoadState.Error -> item {
-                ErrorItem(
-                    message = (users.loadState.refresh as LoadState.Error).error.message,
-                    onRetry = { users.retry() }
-                )
-            }
-            is LoadState.NotLoading -> {} // данные загружены
-        }
-
-        // Индикатор при подгрузке следующей страницы
-        if (users.loadState.append is LoadState.Loading) {
-            item { LoadingIndicator() }
-        }
-    }
-}
-```
-
-**Как Paging 3 использует корутины:**
-- `PagingSource.load()` -- suspend-функция, вызывается Paging library на IO dispatcher
-- `Flow<PagingData<T>>` -- reactive stream страниц, собирается в UI
-- `cachedIn(viewModelScope)` -- кеширует загруженные страницы в scope ViewModel; при rotation данные не перезагружаются
-- `RemoteMediator` (для offline-first) -- `load()` тоже suspend, вызывается при необходимости обновления из сети
-```
-
----
-
-## Hilt + Coroutines
-
-### @HiltViewModel и viewModelScope
-
-```kotlin
-@HiltViewModel
-class ProfileViewModel @Inject constructor(
-    private val userRepository: UserRepository,
-    private val savedStateHandle: SavedStateHandle
-) : ViewModel() {
-
-    // viewModelScope доступен из ViewModel -- не нужно инжектить
     private val _uiState = MutableStateFlow<ProfileUiState>(ProfileUiState.Loading)
     val uiState: StateFlow<ProfileUiState> = _uiState.asStateFlow()
 
-    init {
-        loadProfile()
-    }
-
-    private fun loadProfile() {
+    fun load(id: String) {
         viewModelScope.launch {
-            val userId = savedStateHandle.get<String>("userId") ?: return@launch
-            val result = userRepository.getUser(userId)
-            _uiState.value = when (result) {
-                is ApiResult.Success -> ProfileUiState.Success(result.data)
-                is ApiResult.HttpError -> ProfileUiState.Error("Server error: ${result.code}")
-                is ApiResult.NetworkError -> ProfileUiState.Error("No connection")
-                is ApiResult.UnknownError -> ProfileUiState.Error("Unknown error")
+            _uiState.value = ProfileUiState.Loading
+            try {
+                _uiState.value = ProfileUiState.Ready(repository.loadName(id))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: IOException) {
+                _uiState.value = ProfileUiState.Failed("Check your connection and retry.")
             }
         }
     }
 }
 ```
 
-### Инъекция CoroutineDispatcher
+The snippet leaves HTTP/domain-specific failures out intentionally: production code should map errors into a domain-appropriate result rather than show arbitrary exception text. A broad `catch (Exception)` can catch `CancellationException`, so cancellation must be rethrown when translating failures. For reusable functions, a typed result may be appropriate, but do not wrap every possible exception in a `Result` just to hide where recovery belongs. See [[android-coroutines-mistakes]] for common cancellation and exception traps.
 
-**Проблема:** Если вы хардкодите `Dispatchers.IO` в репозиториях, то в тестах не можете подставить `TestDispatcher`. Решение -- инъекция через квалификаторы.
+For Views, launch a parent coroutine in the view lifecycle and restart collection only while the UI is at least `STARTED`:
 
 ```kotlin
-// Квалификаторы
+class ProfileFragment : Fragment(R.layout.profile) {
+    private val viewModel: ProfileViewModel by viewModels()
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.uiState.collect(::render)
+            }
+        }
+    }
+}
+```
+
+Use `viewLifecycleOwner`, not the Fragment's own lifecycle, when the collector touches a Fragment view. A Fragment may remain on the back stack after `onDestroyView`; retaining a collector against the Fragment can outlive its old binding. `repeatOnLifecycle(STARTED)` cancels the inner block below `STARTED` and starts a new one when the lifecycle returns. For multiple independent flows, launch one child collector per flow inside the block. `flowWithLifecycle` is a convenient alternative for one flow. The older `launchWhenStarted` family is deprecated because suspending the coroutine can leave upstream work active; prefer restartable collection. [Lifecycle-aware coroutine APIs](https://developer.android.com/topic/libraries/architecture/coroutines), [LifecycleCoroutineScope reference](https://developer.android.com/reference/kotlin/androidx/lifecycle/LifecycleCoroutineScope)
+
+```kotlin
+viewLifecycleOwner.lifecycleScope.launch {
+    viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        launch { viewModel.profile.collect(::renderProfile) }
+        launch { viewModel.messages.collect(::renderMessages) }
+    }
+}
+```
+
+A cold Flow may stop doing work when its collector is cancelled, depending on how it is built. A hot `StateFlow` may continue to be updated by its producer; cancelling the UI collector stops that UI subscription, not necessarily the producer. Thus the precise claim is “stop this collection while the UI is stopped,” not “all upstream work always stops.”
+
+### Configuration recreation and process death
+
+Configuration recreation and process death are different events. A ViewModel can survive activity recreation; process memory, jobs, scopes, and ordinary in-memory `StateFlow` values do not survive process death. Saved state is for small UI restoration inputs, not a database. Its size is constrained by the platform transaction budget, so do not assume an arbitrary numeric capacity or put large lists and domain objects into a saved-state bundle. Persist durable app data in Room/DataStore/files and let the screen reload it. Use WorkManager for work that should be rescheduled according to persistent-work policy. “Persistent” means the scheduler can restore the request, not that execution is immediate or absolutely guaranteed under every platform condition. [ViewModel saved state](https://developer.android.com/topic/libraries/architecture/viewmodel-savedstate), [Compose state and saved state](https://developer.android.com/develop/ui/compose/state), [persistent background work](https://developer.android.com/develop/background-work/background-tasks/persistent)
+
+| State or work | Activity recreation | Process death | App data cleared/uninstalled |
+|---|---:|---:|---:|
+| `viewModelScope` coroutine | Usually retained with the ViewModel | No | No |
+| `lifecycleScope` coroutine | Old owner is destroyed/cancelled | No | No |
+| `StateFlow` in a ViewModel | Retained while that ViewModel is retained | No | No |
+| Saved UI inputs | Restored when saved state is available | May be restored for system-initiated recreation | No general durability guarantee |
+| Room/DataStore data | Yes | Yes | Usually removed with app data |
+| WorkManager request | Yes | Designed for persistent scheduling across process restarts/reboots | Depends on app/system state and platform policy |
+
+The word “usually” matters: configuration behavior depends on how the owner is created and retained, and saved state is only available when Android has saved it. If a search query must be restored, save the query and reconstruct the result from the repository instead of trying to persist the entire result list.
+
+## Jetpack data and networking APIs
+
+The library boundary determines the right asynchronous shape. A one-time read is naturally a `suspend` function; ongoing observation is a `Flow`; UI state is often a `StateFlow` derived within a screen model. These are contracts, not interchangeable syntax.
+
+### Room: snapshot versus observation
+
+Room does not allow database access on the main thread. For Kotlin, one-shot DAO reads and writes use `suspend`; observable queries return `Flow`. Room's Flow query can rerun when referenced tables are invalidated, including changes that do not alter the particular result rows; apply `distinctUntilChanged()` when equality semantics make that useful. [Room asynchronous DAO queries](https://developer.android.com/training/data-storage/room/async-queries)
+
+```kotlin
+@Dao
+interface ArticleDao {
+    @Query("SELECT * FROM article WHERE id = :id")
+    suspend fun find(id: Long): Article?
+
+    @Query("SELECT * FROM article ORDER BY publishedAt DESC")
+    fun observeAll(): Flow<List<Article>>
+
+    @Upsert
+    suspend fun upsertAll(articles: List<Article>)
+}
+
+class ArticleRepository(
+    private val dao: ArticleDao,
+    private val api: ArticleApi,
+) {
+    fun observeArticles(): Flow<List<Article>> = dao.observeAll().distinctUntilChanged()
+
+    suspend fun refresh() {
+        val latest = api.fetchArticles()
+        dao.upsertAll(latest)
+    }
+}
+```
+
+For an offline-first screen, observe the local database as the UI's source of truth, then refresh it deliberately. Avoid hiding an untracked process-scope launch inside a cold flow's `onStart`; repeated collectors can trigger repeated refreshes, and the caller cannot observe that job's result. Make refresh an explicit ViewModel action, a repository operation awaited by its caller, or persistent scheduled work when the requirements call for it. Use `RoomDatabase.withTransaction` when a set of database operations must commit atomically:
+
+```kotlin
+suspend fun moveBookmark(articleId: Long, folderId: Long) = db.withTransaction {
+    dao.removeBookmark(articleId)
+    dao.addBookmark(articleId, folderId)
+}
+```
+
+If either DAO operation fails, the transaction rolls back instead of exposing a half-applied update.
+
+### Retrofit and suspend functions
+
+A Retrofit suspend endpoint is already an asynchronous API. Do not add `withContext(IO)` solely because the function is named `suspend`. If the repository then performs blocking CPU or file work, move that specific work to an appropriate injected dispatcher. Retrofit errors also need deliberate modeling: HTTP error responses, transport failures, parsing failures, and cancellation are not the same case. [Retrofit declarations and coroutine support](https://square.github.io/retrofit/)
+
+```kotlin
+interface ArticleApi {
+    @GET("articles/{id}")
+    suspend fun article(@Path("id") id: Long): Article
+}
+
+suspend fun loadArticle(id: Long): Article = api.article(id) // no blanket IO wrapper
+```
+
+### DataStore
+
+DataStore exposes reads as `Flow<T>` and updates as suspending transactional operations. Preferences DataStore is suitable for small key-value settings; typed DataStore uses a serializer/schema. It is not a replacement for a relational database when the app needs large datasets, partial updates, or referential integrity. [DataStore guide](https://developer.android.com/topic/libraries/architecture/datastore)
+
+```kotlin
+val Context.settingsDataStore by preferencesDataStore("settings")
+private val darkModeKey = booleanPreferencesKey("dark_mode")
+
+class SettingsRepository(private val dataStore: DataStore<Preferences>) {
+    val darkMode: Flow<Boolean> = dataStore.data
+        .map { it[darkModeKey] ?: false }
+
+    suspend fun setDarkMode(enabled: Boolean) {
+        dataStore.edit { it[darkModeKey] = enabled }
+    }
+}
+```
+
+Handle read errors where the repository can choose a recovery policy. Do not convert every exception to default settings: rethrow failures that are not the documented recoverable case, and consider whether replacing corrupted data is safe for the product.
+
+### WorkManager and `CoroutineWorker`
+
+Use a coroutine for work owned by an active app component. Use WorkManager when the requirement is deferrable work that should be scheduled persistently, with constraints/retry policy handled by the scheduler. It is not a precise alarm or a promise of immediate execution. `CoroutineWorker.doWork()` is suspending and defaults to `Dispatchers.Default`; move blocking work to an appropriate context. WorkManager cancels the coroutine when work is stopped, so do not swallow cancellation in a broad catch. [Persistent background work](https://developer.android.com/develop/background-work/background-tasks/persistent), [CoroutineWorker threading](https://developer.android.com/develop/background-work/background-tasks/persistent/threading/coroutineworker)
+
+```kotlin
+class RefreshWorker(
+    appContext: Context,
+    params: WorkerParameters,
+    private val repository: ArticleRepository,
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result = try {
+        repository.refresh()
+        Result.success()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (temporary: IOException) {
+        Result.retry()
+    } catch (permanent: InvalidArticleException) {
+        Result.failure()
+    }
+}
+```
+
+Only return `retry()` for failures that may plausibly recover, and configure constraints/backoff to match the task. WorkManager's attempt count and retry schedule should not be used as a substitute for server idempotency. If a worker can be interrupted after a remote side effect, use an idempotency key or make the operation safe to repeat.
+
+### Paging
+
+Paging 3 separates the source (`PagingSource` or a `RemoteMediator` for network plus local storage), the `Pager` stream, and the UI collector. `PagingSource.load` is suspending, but application code should not rely on an undocumented dispatcher choice. `cachedIn(viewModelScope)` shares/caches paging data for that scope; it does not make a data source durable across process death. [Paging overview](https://developer.android.com/topic/libraries/architecture/paging/v3-overview), [load and display paged data](https://developer.android.com/topic/libraries/architecture/paging/v3-paged-data)
+
+```kotlin
+val pages: Flow<PagingData<Article>> = Pager(
+    config = PagingConfig(pageSize = 30),
+    pagingSourceFactory = { articleDao.pagingSource() },
+).flow.cachedIn(viewModelScope)
+```
+
+## Hilt, dispatchers, and external scopes
+
+Inject a dispatcher when a component makes an explicit dispatcher decision, especially for blocking or CPU-bound work that needs deterministic tests. You do not need four qualifiers in every application just to mirror every standard dispatcher; define only the dependencies your architecture uses. Android's coroutine guidance recommends dispatcher injection and main-safe suspend functions. `viewModelScope` itself uses Main by default, and tests can replace Main with `Dispatchers.setMain`. [Android coroutine best practices](https://developer.android.com/kotlin/coroutines/coroutines-best-practices)
+
+```kotlin
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class IoDispatcher
@@ -1218,54 +309,29 @@ annotation class IoDispatcher
 @Retention(AnnotationRetention.BINARY)
 annotation class DefaultDispatcher
 
-@Qualifier
-@Retention(AnnotationRetention.BINARY)
-annotation class MainDispatcher
-
-@Qualifier
-@Retention(AnnotationRetention.BINARY)
-annotation class MainImmediateDispatcher
-
-// Module
 @Module
 @InstallIn(SingletonComponent::class)
-object DispatcherModule {
-
+object CoroutineModule {
     @Provides
     @IoDispatcher
-    fun provideIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
+    fun ioDispatcher(): CoroutineDispatcher = Dispatchers.IO
 
     @Provides
     @DefaultDispatcher
-    fun provideDefaultDispatcher(): CoroutineDispatcher = Dispatchers.Default
-
-    @Provides
-    @MainDispatcher
-    fun provideMainDispatcher(): CoroutineDispatcher = Dispatchers.Main
-
-    @Provides
-    @MainImmediateDispatcher
-    fun provideMainImmediateDispatcher(): CoroutineDispatcher = Dispatchers.Main.immediate
+    fun defaultDispatcher(): CoroutineDispatcher = Dispatchers.Default
 }
 
-// Использование в Repository
-class UserRepository @Inject constructor(
-    private val api: UserApi,
-    private val dao: UserDao,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
+class ImportRepository @Inject constructor(
+    @IoDispatcher private val io: CoroutineDispatcher,
+    private val parser: BlockingParser,
 ) {
-    suspend fun getUser(userId: String): User = withContext(ioDispatcher) {
-        val cached = dao.getUserById(userId)
-        if (cached != null) return@withContext cached
-
-        val remote = api.getUser(userId)
-        dao.insert(remote)
-        remote
+    suspend fun import(bytes: ByteArray): Import = withContext(io) {
+        parser.parse(bytes)
     }
 }
 ```
 
-### Инъекция CoroutineScope (@ApplicationScope)
+An application scope is an explicit escape from screen ownership, not a “guaranteed execution” mechanism. Name and document its owner, dispatcher, cancellation policy, and error handling. Prefer an injected scope over `GlobalScope` so tests and callers can control it. If it is used for a best-effort event, say so. If losing the task is unacceptable, persist/schedule it rather than keeping an in-memory coroutine alive and hoping the process survives.
 
 ```kotlin
 @Qualifier
@@ -1274,1363 +340,453 @@ annotation class ApplicationScope
 
 @Module
 @InstallIn(SingletonComponent::class)
-object CoroutineScopeModule {
-
+object ApplicationCoroutineModule {
     @Provides
     @Singleton
     @ApplicationScope
     fun provideApplicationScope(
-        @DefaultDispatcher defaultDispatcher: CoroutineDispatcher
-    ): CoroutineScope = CoroutineScope(
-        SupervisorJob() + defaultDispatcher + CoroutineExceptionHandler { _, throwable ->
-            // Логирование необработанных ошибок
-            Log.e("ApplicationScope", "Unhandled coroutine exception", throwable)
-        }
-    )
-}
-
-// Использование -- операции, которые должны пережить ViewModel
-class AnalyticsRepository @Inject constructor(
-    @ApplicationScope private val appScope: CoroutineScope,
-    private val analyticsApi: AnalyticsApi
-) {
-    // fire-and-forget: должно завершиться даже если пользователь ушёл с экрана
-    fun trackEvent(event: AnalyticsEvent) {
-        appScope.launch {
-            try {
-                analyticsApi.send(event)
-            } catch (e: Exception) {
-                // логируем, но не крэшим
-                Log.w("Analytics", "Failed to send event", e)
-            }
-        }
-    }
+        @DefaultDispatcher dispatcher: CoroutineDispatcher,
+    ): CoroutineScope = CoroutineScope(SupervisorJob() + dispatcher)
 }
 ```
 
-### @HiltWorker -- инъекция зависимостей в CoroutineWorker
+A `SupervisorJob` isolates sibling cancellation; it does not process exceptions for you. Each launched operation still needs an explicit outcome/error policy. In-memory scope work is best-effort if Android kills the process.
+
+Hilt worker integration uses assisted parameters supplied by WorkManager and injected application dependencies. A worker is created by WorkManager, so it is not just another constructor-injected ViewModel. Configure `HiltWorkerFactory` on the WorkManager configuration as well as annotating the worker. Only dependencies available in Hilt's singleton component can be injected into a worker; the exact Gradle plugin and compiler setup depends on the project's KSP/KAPT and library versions. Follow the [current Hilt/WorkManager guide](https://developer.android.com/training/dependency-injection/hilt-jetpack#workmanager) rather than copying an old dependency matrix. Keep `Context` and `WorkerParameters` as runtime-supplied assisted values. Make worker side effects idempotent and cancellation-aware.
 
 ```kotlin
 @HiltWorker
-class SyncWorker @AssistedInject constructor(
+class RefreshWorker @AssistedInject constructor(
     @Assisted appContext: Context,
-    @Assisted workerParams: WorkerParameters,
-    private val syncRepository: SyncRepository,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
-) : CoroutineWorker(appContext, workerParams) {
+    @Assisted params: WorkerParameters,
+    private val repository: ArticleRepository,
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result = repository.refreshForWorker()
+}
 
-    override suspend fun doWork(): Result {
-        return withContext(ioDispatcher) {
-            try {
-                syncRepository.performFullSync()
-                Result.success()
-            } catch (e: Exception) {
-                if (runAttemptCount < 3) Result.retry()
-                else Result.failure()
-            }
-        }
-    }
+@HiltAndroidApp
+class App : Application(), Configuration.Provider {
+    @Inject lateinit var workerFactory: HiltWorkerFactory
+    override fun getWorkManagerConfiguration(): Configuration =
+        Configuration.Builder().setWorkerFactory(workerFactory).build()
 }
 ```
 
-`@AssistedInject` нужен потому, что `Context` и `WorkerParameters` предоставляются WorkManager в runtime, а не Hilt. Все остальные зависимости инжектируются через Hilt как обычно.
+Check the exact `Configuration.Provider` property/function signature against the WorkManager version used by the project. The sample communicates the required factory handoff; a version-specific signature should not be copied without compiling it.
 
-### Иерархия скоупов в Hilt-приложении
+## Failure handling, cancellation, and results
 
-```
-SingletonComponent (Application)
-|
-+-- @ApplicationScope CoroutineScope (SupervisorJob + Default)
-|   |   Предоставлен через Hilt Module
-|   |   Живёт весь процесс
-|   |
-|   +-- AnalyticsRepository (fire-and-forget)
-|   +-- SyncManager (background sync)
-|   +-- CacheWarmupService
-|
-+-- @ViewModelScoped (per ViewModel)
-|   |
-|   +-- viewModelScope (встроен в ViewModel)
-|       |   Живёт пока ViewModel жив
-|       |
-|       +-- LoadUserUseCase
-|       +-- SearchUseCase
-|
-+-- @ActivityRetainedScoped (переживает rotation)
-|
-+-- @ActivityScoped
-    |
-    +-- lifecycleScope (встроен в Activity)
-```
+Exception behavior follows the Job hierarchy. A failure in `coroutineScope` normally cancels sibling children and is rethrown to the caller; that is useful when a result is meaningful only if every required operation succeeds. `supervisorScope` prevents one child failure from automatically cancelling its siblings, but a failed `launch` still needs local handling or an appropriate top-level handler. An `async` failure is observed through its `Deferred` and `await`, while parent cancellation rules still apply. Choose a policy based on the product result, not on a blanket preference for `launch` or `async`.
 
-### Полный пример: ViewModel + Repository + Hilt
+`CoroutineExceptionHandler` is a last-resort handler for uncaught exceptions in a coroutine that has no caller to receive the exception. It is not a replacement for `try/catch`, does not turn a failed operation into a successful result, and cannot recover a child failure already handled by a structured parent. Put recovery next to the decision: retry a retryable network operation, show cached data, expose a typed error, or let the failure propagate. [Kotlin coroutine exception handling](https://kotlinlang.org/docs/exception-handling.html)
 
 ```kotlin
-// --- DI Module ---
-@Module
-@InstallIn(SingletonComponent::class)
-object AppModule {
-
-    @Provides
-    @Singleton
-    fun provideUserRepository(
-        api: UserApi,
-        dao: UserDao,
-        @IoDispatcher ioDispatcher: CoroutineDispatcher,
-        @ApplicationScope appScope: CoroutineScope
-    ): UserRepository = UserRepository(api, dao, ioDispatcher, appScope)
+suspend fun loadSummary(): Summary = coroutineScope {
+    val profile = async { profileRepository.load() }
+    val articles = async { articleRepository.load() }
+    // Both are required. If either fails, the caller receives failure.
+    Summary(profile.await(), articles.await())
 }
 
-// --- Repository ---
-class UserRepository(
-    private val api: UserApi,
-    private val dao: UserDao,
-    private val ioDispatcher: CoroutineDispatcher,
-    private val appScope: CoroutineScope
-) {
-    fun observeUser(userId: String): Flow<User?> = dao.observeUser(userId)
-
-    suspend fun refreshUser(userId: String) = withContext(ioDispatcher) {
-        val user = api.getUser(userId)
-        dao.insert(user)
+suspend fun loadOptionalPanels(): Panels = supervisorScope {
+    val profile = async { profileRepository.load() }
+    val recommendations = async {
+        runCatching { recommendationRepository.load() }
+            .getOrElse { emptyList() }
     }
-
-    // Work that must complete: uses appScope
-    fun scheduleSync(userId: String) {
-        appScope.launch {
-            val user = api.getUser(userId)
-            dao.insert(user)
-        }
-    }
-}
-
-// --- ViewModel ---
-@HiltViewModel
-class UserDetailViewModel @Inject constructor(
-    private val repository: UserRepository,
-    savedStateHandle: SavedStateHandle
-) : ViewModel() {
-
-    private val userId: String = checkNotNull(savedStateHandle["userId"])
-
-    private val _uiState = MutableStateFlow<UserDetailState>(UserDetailState.Loading)
-    val uiState: StateFlow<UserDetailState> = _uiState.asStateFlow()
-
-    init {
-        // Observe из Room (reactive)
-        viewModelScope.launch {
-            repository.observeUser(userId).collect { user ->
-                if (user != null) {
-                    _uiState.value = UserDetailState.Success(user)
-                }
-            }
-        }
-
-        // Одноразовый refresh с сервера
-        viewModelScope.launch {
-            try {
-                repository.refreshUser(userId)
-            } catch (e: Exception) {
-                if (_uiState.value is UserDetailState.Loading) {
-                    _uiState.value = UserDetailState.Error(e.message)
-                }
-                // Если данные уже в кеше, ошибка refresh не критична
-            }
-        }
-    }
-}
-
-sealed interface UserDetailState {
-    data object Loading : UserDetailState
-    data class Success(val user: User) : UserDetailState
-    data class Error(val message: String?) : UserDetailState
+    // Only the recommendations panel has an explicit fallback.
+    Panels(profile.await(), recommendations.await())
 }
 ```
 
----
+The second example is simplified: `runCatching` catches cancellation too, so production code should explicitly rethrow `CancellationException` or use a helper that preserves it. This illustrates why a generic result wrapper can be dangerous when it hides cancellation. `CancellationException` is control flow: a screen no longer owns the operation, a timeout expired, or the parent was cancelled. Rethrow it unless handling a specific timeout at the boundary that created the timeout.
 
-## Exception handling в Android корутинах
-
-### Стратегия обработки исключений
-
-Исключения в корутинах ведут себя по-разному в зависимости от builder:
-
-```
-launch { throw Exception() }
-  -> исключение propagates к parent Job
-  -> если нет handler, приложение падает
-
-async { throw Exception() }
-  -> исключение "хранится" в Deferred
-  -> пробрасывается при вызове .await()
-  -> НО если parent -- coroutineScope, propagates сразу
-
-supervisorScope { launch { throw Exception() } }
-  -> исключение НЕ propagates к parent
-  -> но если нет try/catch или CoroutineExceptionHandler, app crashes
-```
-
-### CoroutineExceptionHandler
+For a repository API, either document thrown failures or expose a typed result. Do not mix an undocumented exception path with a result wrapper that catches arbitrary `Throwable`:
 
 ```kotlin
-// Для viewModelScope -- установка глобального handler
-class SafeViewModel : ViewModel() {
+sealed interface Outcome<out T> {
+    data class Success<T>(val value: T) : Outcome<T>
+    data class Failure(val cause: IOException) : Outcome<Nothing>
+}
 
-    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
-        // Логируем, но не крэшим
-        Log.e("ViewModel", "Coroutine failed", throwable)
-        _uiState.value = UiState.Error(throwable.message)
-    }
-
-    fun loadData() {
-        // Handler ловит необработанные исключения из launch
-        viewModelScope.launch(exceptionHandler) {
-            val data = repository.getData() // может бросить
-            _uiState.value = UiState.Success(data)
-        }
-    }
+suspend fun fetch(): Outcome<Article> = try {
+    Outcome.Success(api.fetch())
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (network: IOException) {
+    Outcome.Failure(network)
 }
 ```
 
-**Когда что использовать:**
+### Interoperating with RxJava
 
-```
-+----------------------------+----------------------------------+
-| Механизм                   | Когда использовать               |
-+----------------------------+----------------------------------+
-| try/catch в корутине       | Конкретная операция, нужен       |
-|                            | recovery или fallback            |
-+----------------------------+----------------------------------+
-| CoroutineExceptionHandler  | Глобальный catch-all для launch, |
-|                            | логирование, обновление UI state |
-+----------------------------+----------------------------------+
-| supervisorScope            | Параллельные операции, failure   |
-|                            | одной не должен отменять другие  |
-+----------------------------+----------------------------------+
-| Result / sealed class      | Чистый API без исключений,       |
-|                            | caller решает что делать         |
-+----------------------------+----------------------------------+
-```
+A migration does not require changing every module at once. Retrofit and Room can expose different async contracts, but adapt at a clear boundary and keep cancellation/disposal semantics visible. The mapping below is conceptual, not one-to-one: RxJava has explicit backpressure distinctions and operators that do not map exactly to Flow.
 
-### Паттерн: Result wrapper для Repository
+| RxJava concept | Common Kotlin coroutine/Flow counterpart | Important difference |
+|---|---|---|
+| `Single<T>` / `Maybe<T>` | A `suspend` function returning `T` / nullable or explicit result | One call result; caller owns cancellation |
+| `Completable` | `suspend fun` returning `Unit` | Cancellation follows coroutine Job hierarchy |
+| `Observable<T>` | `Flow<T>` | Flow is cold by default; Rx observables may be hot or cold |
+| `BehaviorSubject<T>` | `StateFlow<T>` | StateFlow requires an initial current value and conflates equal/latest state |
+| `PublishSubject<T>` | `SharedFlow<T>` with explicit replay/buffer policy | Replay and buffering must be chosen; default is not “durable event delivery” |
+| `Disposable` | A Job/owning scope | Cancellation is structured when the Job is a child of the owner |
 
-```kotlin
-// Единый Result тип для всего приложения
-sealed interface AppResult<out T> {
-    data class Success<T>(val data: T) : AppResult<T>
-    data class Error(val exception: Throwable) : AppResult<Nothing>
-}
+Use official `kotlinx-coroutines-rx` adapters only where they simplify a staged migration; avoid converting back and forth through multiple layers. First migrate repository contracts and tests, then UI owners, and remove RxJava only when all consumers and operators have been accounted for. See [[kotlin-flow]] and [[android-state-management]].
 
-// Extension для удобства
-fun <T> AppResult<T>.getOrNull(): T? = when (this) {
-    is AppResult.Success -> data
-    is AppResult.Error -> null
-}
+## Compose effects and lifecycle
 
-fun <T> AppResult<T>.getOrThrow(): T = when (this) {
-    is AppResult.Success -> data
-    is AppResult.Error -> throw exception
-}
+Composable functions should describe UI, not launch arbitrary work during recomposition. Use the effect whose ownership matches the operation:
 
-// Repository всегда возвращает AppResult, никогда не бросает
-class UserRepository @Inject constructor(
-    private val api: UserApi,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
-) {
-    suspend fun getUser(userId: String): AppResult<User> = withContext(ioDispatcher) {
-        try {
-            AppResult.Success(api.getUser(userId))
-        } catch (e: CancellationException) {
-            throw e // ОБЯЗАТЕЛЬНО пробрасываем
-        } catch (e: Exception) {
-            AppResult.Error(e)
-        }
-    }
-}
+| API | Use it for | Lifetime / key behavior |
+|---|---|---|
+| `LaunchedEffect(key)` | A suspend side effect driven by composition inputs | Starts for the call site; restarts when keys change; cancelled when call site leaves composition |
+| `rememberCoroutineScope()` | A coroutine launched from an event callback | Scope is tied to that composition call site; caller controls each launch |
+| `collectAsStateWithLifecycle()` | Convert a Flow into Compose state while lifecycle is active | Lifecycle-aware collection for UI state |
 
-// ViewModel -- чистая обработка без try/catch
-viewModelScope.launch {
-    _uiState.value = UiState.Loading
-    val result = repository.getUser(userId)
-    _uiState.value = when (result) {
-        is AppResult.Success -> UiState.Success(result.data)
-        is AppResult.Error -> UiState.Error(result.exception.message)
-    }
-}
-```
-
----
-
-## Compose-специфичные скоупы
-
-### rememberCoroutineScope
-
-В Compose для запуска корутин из event handlers (onClick, onDrag, etc.) используется `rememberCoroutineScope()`:
+For example, use `rememberCoroutineScope` for a snackbar launched by a button click, not as the owner of repository synchronization. Use `LaunchedEffect(articleId)` only when changing the key should cancel the old effect and start the new one. Do not call a ViewModel method from an effect merely to hide a business action; the action should have a clear owner and idempotent behavior. [Compose side effects](https://developer.android.com/develop/ui/compose/side-effects), [State and Compose](https://developer.android.com/develop/ui/compose/state), [lifecycle-aware coroutines](https://developer.android.com/topic/libraries/architecture/coroutines)
 
 ```kotlin
 @Composable
-fun AnimatedButton(onClick: suspend () -> Unit) {
-    // Скоуп привязан к Composition -- отменяется при выходе из composition
+fun FeedScreen(viewModel: FeedViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    FeedContent(state, onRefresh = viewModel::refresh)
+}
+```
+
+The lifecycle-aware adapter is the recommended default for Android screen state. Platform-agnostic Compose code can use `collectAsState` when Android lifecycle integration is not desired.
+
+```kotlin
+@Composable
+fun SaveNotice(onSave: suspend () -> Unit) {
     val scope = rememberCoroutineScope()
-
-    Button(onClick = {
-        scope.launch {
-            onClick()
-        }
-    }) {
-        Text("Click me")
+    Button(onClick = { scope.launch { onSave() } }) {
+        Text("Save")
     }
 }
 ```
 
-**Когда использовать:**
-- Анимации, инициированные пользователем
-- Scroll-to-position по клику
-- Snackbar `showSnackbar()` (suspend-функция)
+In a screen, prefer `collectAsStateWithLifecycle()` for a ViewModel `StateFlow`. The older `collectAsState()` is not categorically “wrong”: it collects according to Compose composition rather than Android lifecycle. The lifecycle-aware API is generally the better default for screen state when the screen should stop collecting below its chosen lifecycle state. [Lifecycle-aware coroutines](https://developer.android.com/topic/libraries/architecture/coroutines)
 
-**Когда НЕ использовать:**
-- Загрузка данных (используйте ViewModel)
-- Сбор Flow (используйте `collectAsStateWithLifecycle`)
+### Hilt ViewModels
 
-### LaunchedEffect -- корутина привязанная к Composition
+Hilt provides constructor dependencies to a `@HiltViewModel`; it does not create a special coroutine scope. `viewModelScope` is supplied by the AndroidX ViewModel API and is cancelled when that ViewModel is cleared. Keep the ViewModel independent of `Activity`, `View`, and lifecycle-owner references, and pass repositories or use cases instead. [Hilt with Jetpack](https://developer.android.com/training/dependency-injection/hilt-jetpack), [ViewModel API](https://developer.android.com/reference/androidx/lifecycle/ViewModel)
 
 ```kotlin
-@Composable
-fun UserScreen(userId: String, viewModel: UserViewModel = hiltViewModel()) {
-    // LaunchedEffect запускает корутину при входе в composition
-    // и отменяет при выходе. При изменении key -- перезапускает.
-    LaunchedEffect(userId) {
-        viewModel.loadUser(userId)
-    }
-
-    // Для side-effects, зависящих от state
-    val snackbarHostState = remember { SnackbarHostState() }
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    LaunchedEffect(uiState) {
-        if (uiState is UserUiState.Error) {
-            snackbarHostState.showSnackbar(
-                message = (uiState as UserUiState.Error).message
-            )
-        }
-    }
-}
-```
-
-```
-+-----------------------------+---------------------------+----------------------------+
-| rememberCoroutineScope      | LaunchedEffect            | collectAsStateWithLifecycle|
-+-----------------------------+---------------------------+----------------------------+
-| Для event handlers          | Для side-effects при      | Для сбора Flow в State     |
-| (onClick, onDrag)           | входе в composition       |                            |
-| Ручной launch               | Автоматический launch     | Автоматический collect     |
-| Отменяется при выходе       | Перезапускается при       | Lifecycle-aware            |
-| из composition              | изменении key             | (STARTED/STOPPED)          |
-+-----------------------------+---------------------------+----------------------------+
-```
-
----
-
-## Паттерны
-
-### UDF с StateFlow (полный пример)
-
-Unidirectional Data Flow -- основной архитектурный паттерн для Android UI:
-
-```
-User Action (UiEvent)
-     |
-     v
-ViewModel (обрабатывает event, обновляет state)
-     |
-     v
-UiState (sealed interface, единственный источник правды)
-     |
-     v
-UI (Compose / View наблюдает и рендерит)
-```
-
-```kotlin
-// --- State ---
-sealed interface ArticleListState {
-    data object Loading : ArticleListState
-    data class Success(
-        val articles: List<Article>,
-        val isRefreshing: Boolean = false
-    ) : ArticleListState
-    data class Error(val message: String) : ArticleListState
-}
-
-// --- Events ---
-sealed interface ArticleListEvent {
-    data class Search(val query: String) : ArticleListEvent
-    data object Refresh : ArticleListEvent
-    data class ToggleBookmark(val articleId: String) : ArticleListEvent
-    data object RetryLoad : ArticleListEvent
-}
-
-// --- ViewModel ---
 @HiltViewModel
-class ArticleListViewModel @Inject constructor(
-    private val articleRepository: ArticleRepository
+class ArticleViewModel @Inject constructor(
+    private val repository: ArticleRepository,
+    savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
+    private val articleId: Long = checkNotNull(savedStateHandle["articleId"])
+    // Start screen-owned work in viewModelScope; expose immutable state.
+}
+```
 
-    private val _uiState = MutableStateFlow<ArticleListState>(ArticleListState.Loading)
-    val uiState: StateFlow<ArticleListState> = _uiState.asStateFlow()
+### Unidirectional state and event contracts
 
-    private var searchJob: Job? = null
+For complex screens, separate user intents from rendered state. This does not require a particular MVI library. Keep state updates centralized and model transient effects with an explicit delivery policy; a channel or shared flow is not automatically durable or exactly-once.
 
-    init {
-        loadArticles()
-    }
+```kotlin
+sealed interface FeedIntent {
+    data object Refresh : FeedIntent
+    data class Bookmark(val articleId: Long) : FeedIntent
+}
 
-    fun onEvent(event: ArticleListEvent) {
-        when (event) {
-            is ArticleListEvent.Search -> search(event.query)
-            is ArticleListEvent.Refresh -> refresh()
-            is ArticleListEvent.ToggleBookmark -> toggleBookmark(event.articleId)
-            is ArticleListEvent.RetryLoad -> loadArticles()
-        }
-    }
-
-    private fun loadArticles() {
-        viewModelScope.launch {
-            _uiState.value = ArticleListState.Loading
-            try {
-                val articles = articleRepository.getArticles()
-                _uiState.value = ArticleListState.Success(articles)
-            } catch (e: Exception) {
-                _uiState.value = ArticleListState.Error(
-                    e.message ?: "Unknown error"
-                )
-            }
-        }
-    }
-
-    private fun search(query: String) {
-        searchJob?.cancel() // отменяем предыдущий поиск
-        searchJob = viewModelScope.launch {
-            delay(300) // debounce
-            _uiState.value = ArticleListState.Loading
-            try {
-                val articles = articleRepository.searchArticles(query)
-                _uiState.value = ArticleListState.Success(articles)
-            } catch (e: Exception) {
-                _uiState.value = ArticleListState.Error(e.message ?: "Search failed")
-            }
-        }
-    }
-
-    private fun refresh() {
-        val currentState = _uiState.value
-        if (currentState is ArticleListState.Success) {
-            _uiState.value = currentState.copy(isRefreshing = true)
-        }
-        viewModelScope.launch {
-            try {
-                val articles = articleRepository.getArticles(forceRefresh = true)
-                _uiState.value = ArticleListState.Success(articles, isRefreshing = false)
-            } catch (e: Exception) {
-                if (currentState is ArticleListState.Success) {
-                    // Данные есть, но refresh провалился -- показываем ошибку как snackbar
-                    _uiState.value = currentState.copy(isRefreshing = false)
-                    // Отправить one-time event через Channel
-                }
-            }
-        }
-    }
-
-    private fun toggleBookmark(articleId: String) {
-        viewModelScope.launch {
-            articleRepository.toggleBookmark(articleId)
-            // Room Flow автоматически обновит UI
+fun onIntent(intent: FeedIntent) {
+    when (intent) {
+        FeedIntent.Refresh -> refresh()
+        is FeedIntent.Bookmark -> viewModelScope.launch {
+            repository.toggleBookmark(intent.articleId)
         }
     }
 }
 ```
 
-**Альтернатива: MVI-подход с reduce:**
+`MutableStateFlow.update {}` is atomic for a state transformation, but do not perform suspending or externally visible side effects inside its retryable transform lambda. Keep network/database work outside and publish the resulting state afterward.
 
-Для сложных экранов с множеством событий можно использовать `reduce`-подход, где каждый event явно трансформирует state:
+## State, events, and structured parallelism
 
-```kotlin
-@HiltViewModel
-class CounterViewModel @Inject constructor() : ViewModel() {
-
-    private val _state = MutableStateFlow(CounterState())
-    val state: StateFlow<CounterState> = _state.asStateFlow()
-
-    fun onEvent(event: CounterEvent) {
-        _state.update { currentState ->
-            when (event) {
-                CounterEvent.Increment -> currentState.copy(count = currentState.count + 1)
-                CounterEvent.Decrement -> currentState.copy(count = currentState.count - 1)
-                CounterEvent.Reset -> CounterState()
-            }
-        }
-    }
-}
-
-data class CounterState(val count: Int = 0)
-
-sealed interface CounterEvent {
-    data object Increment : CounterEvent
-    data object Decrement : CounterEvent
-    data object Reset : CounterEvent
-}
-```
-
-`MutableStateFlow.update {}` -- атомарная операция (CAS -- compare-and-swap). Безопасна для вызова из нескольких корутин одновременно. Подробнее о State vs Events -- в [[android-state-management]].
-
-### Параллельные запросы
+Unidirectional data flow keeps a single, inspectable state model: UI sends an intent, a screen model coordinates work, and the UI renders an immutable state. The exact architecture can be MVVM, reducer-based, or another tested design; “UDF” is a data-flow property, not a requirement to adopt a framework.
 
 ```kotlin
-// coroutineScope -- все должны завершиться успешно
-suspend fun loadDashboard(): Dashboard = coroutineScope {
-    val userDeferred = async { userRepository.getUser() }
-    val statsDeferred = async { statsRepository.getStats() }
-    val notificationsDeferred = async { notificationRepository.getRecent() }
-
-    // Если любой упадёт -- все отменяются (structured concurrency)
-    Dashboard(
-        user = userDeferred.await(),
-        stats = statsDeferred.await(),
-        notifications = notificationsDeferred.await()
-    )
+sealed interface FeedState {
+    data object Loading : FeedState
+    data class Ready(val items: List<Article>, val refreshing: Boolean = false) : FeedState
+    data class Error(val message: String) : FeedState
 }
 
-// supervisorScope -- независимые операции, failure одного не отменяет другие
-suspend fun loadDashboardResilient(): Dashboard = supervisorScope {
-    val userDeferred = async { userRepository.getUser() }
-    val statsDeferred = async {
+class FeedViewModel(private val repository: FeedRepository) : ViewModel() {
+    private val _state = MutableStateFlow<FeedState>(FeedState.Loading)
+    val state: StateFlow<FeedState> = _state.asStateFlow()
+
+    fun refresh() = viewModelScope.launch {
+        val previous = _state.value as? FeedState.Ready
+        if (previous != null) _state.value = previous.copy(refreshing = true)
         try {
-            statsRepository.getStats()
-        } catch (e: Exception) {
-            Stats.empty() // fallback
+            _state.value = FeedState.Ready(repository.refresh())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: IOException) {
+            _state.value = previous?.copy(refreshing = false)
+                ?: FeedState.Error("Could not load the feed")
         }
     }
-    val notificationsDeferred = async {
-        try {
-            notificationRepository.getRecent()
-        } catch (e: Exception) {
-            emptyList() // fallback
-        }
-    }
-
-    Dashboard(
-        user = userDeferred.await(), // этот обязателен
-        stats = statsDeferred.await(),
-        notifications = notificationsDeferred.await()
-    )
 }
 ```
 
-### Retry с exponential backoff
+`MutableStateFlow.update {}` is useful for atomic state transformations when multiple concurrent updates are possible. State is durable only as long as its owner; represent durable facts in a data source and reconstruct UI state from it.
+
+For independent requests that are all required, `coroutineScope` expresses fail-together semantics. If parts can fail independently, handle each expected failure and return a partial-result model; `supervisorScope` alone does not turn child failures into values or automatically handle their exceptions.
 
 ```kotlin
-suspend fun <T> retryWithBackoff(
-    times: Int = 3,
-    initialDelayMs: Long = 1000,
-    maxDelayMs: Long = 16000,
-    factor: Double = 2.0,
-    shouldRetry: (Throwable) -> Boolean = { it is IOException },
-    block: suspend () -> T
+suspend fun dashboard(): Dashboard = coroutineScope {
+    val account = async { accountRepository.load() }
+    val activity = async { activityRepository.load() }
+    Dashboard(account.await(), activity.await())
+}
+```
+
+Do not start `async` and then forget its `Deferred`; awaiting it is where a result is observed, and structured parent failure rules still matter. [[android-coroutines-mistakes]] explores `launch`, `async`, and supervision in detail.
+
+## State and event delivery
+
+
+A `StateFlow` is appropriate when a new collector must receive the current state immediately. A `SharedFlow` is a broadcast stream whose replay, buffering, and overflow policy must be selected; it does not promise that a stopped UI will later receive every one-off event. A channel is a queue with competing receivers, not a broadcast bus or durable log. Decide what happens when no UI is collecting: should the event be dropped, replayed, represented as state until acknowledged, or persisted? [[android-state-management]] compares these delivery contracts. The precise replay/conflation rules are defined by [StateFlow](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-state-flow/) and [SharedFlow](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-shared-flow/).
+
+```kotlin
+private val _uiState = MutableStateFlow<CheckoutState>(CheckoutState.Ready)
+val uiState: StateFlow<CheckoutState> = _uiState.asStateFlow()
+
+// A navigation event delivered only while a collector exists is best-effort.
+private val _effects = MutableSharedFlow<CheckoutEffect>()
+val effects: SharedFlow<CheckoutEffect> = _effects.asSharedFlow()
+```
+
+For a payment result or a message that must not be lost, do not assume a no-replay shared flow is enough. Persist the state of the operation and render from that durable state. One-time UI effects are a UX delivery decision, not a reason to misrepresent a hot stream's guarantees.
+
+## Common flow patterns
+
+### Latest-query-wins search
+
+Debounce the input, suppress duplicates, and cancel the previous search when the query changes. The repository's search flow must cooperate with cancellation; a network server may continue processing a request even after the client stops awaiting its response.
+
+```kotlin
+private val query = MutableStateFlow("")
+
+val results: StateFlow<SearchState> = query
+    .debounce(300)
+    .map(String::trim)
+    .distinctUntilChanged()
+    .flatMapLatest { text ->
+        if (text.length < 2) flowOf(SearchState.Empty)
+        else repository.search(text)
+            .map<SearchResult, SearchState> { SearchState.Ready(it) }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                emit(SearchState.Failed)
+            }
+    }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchState.Empty)
+```
+
+`flatMapLatest` cancels the prior inner flow. It does not prove the server never received that request, nor should every search error be silently replaced by an empty list; represent useful error/loading states when the UI needs them. `WhileSubscribed(5_000)` is an optional stop timeout, not a universal magic value. It can smooth brief collector gaps, but choose it based on the source's startup cost and desired behavior. The system may still recreate the process; a five-second in-memory grace period does not preserve work.
+
+### Retry only transient failures
+
+Retries need a bounded attempt count, a delay policy, cancellation propagation, and a list of errors that are safe to retry. In real clients, include jitter and respect server retry hints/rate limits where appropriate. Never blindly repeat a non-idempotent operation such as charging a card.
+
+```kotlin
+suspend fun <T> retryIo(
+    attempts: Int = 3,
+    initialDelayMs: Long = 250,
+    operation: suspend () -> T,
 ): T {
-    var currentDelay = initialDelayMs
-    repeat(times - 1) { attempt ->
+    require(attempts > 0)
+    var wait = initialDelayMs
+    repeat(attempts - 1) {
         try {
-            return block()
-        } catch (e: Exception) {
-            if (!shouldRetry(e)) throw e
-            Log.w("Retry", "Attempt ${attempt + 1} failed, retrying in ${currentDelay}ms", e)
-        }
-        delay(currentDelay)
-        currentDelay = (currentDelay * factor).toLong().coerceAtMost(maxDelayMs)
-    }
-    return block() // последняя попытка -- исключение пробрасывается наверх
-}
-
-// Использование
-viewModelScope.launch {
-    val user = retryWithBackoff(times = 3) {
-        api.getUser(userId)
-    }
-    _uiState.value = UserUiState.Success(user)
-}
-```
-
-### Debounce-поиск на Flow
-
-Поиск с debounce -- один из самых частых паттернов в мобильных приложениях. Пользователь печатает текст, и мы не хотим отправлять запрос на каждый символ -- ждём, пока он остановится.
-
-```kotlin
-class SearchViewModel @Inject constructor(
-    private val repository: SearchRepository
-) : ViewModel() {
-
-    private val queryFlow = MutableStateFlow("")
-
-    val searchResults: StateFlow<List<SearchResult>> = queryFlow
-        .debounce(300) // ждём 300ms после последнего символа
-        .distinctUntilChanged() // не повторяем одинаковые запросы
-        .flatMapLatest { query ->
-            // flatMapLatest: при новом значении отменяет предыдущий Flow
-            if (query.length < 2) {
-                flowOf(emptyList())
-            } else {
-                repository.search(query)
-                    .catch { emit(emptyList()) } // fallback при ошибке
-            }
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    fun onQueryChanged(query: String) {
-        queryFlow.value = query
-    }
-}
-```
-
-```
-Пользователь печатает: "k" -> "ko" -> "kot" -> "kotl" -> "kotlin"
-                        |      |       |        |         |
-debounce(300ms):      timer  reset   reset    reset     timer...
-                                                           |
-                                               300ms без изменений
-                                                           |
-flatMapLatest:                                    search("kotlin")
-                                                           |
-                                                     emit results
-```
-
-**Почему `flatMapLatest`, а не `flatMapConcat`?**
-- `flatMapLatest` отменяет предыдущий Flow при получении нового значения. Если пользователь быстро печатает, старые запросы отменяются -- экономия ресурсов.
-- `flatMapConcat` ждёт завершения предыдущего Flow перед запуском нового -- запросы выстраиваются в очередь, UI тормозит.
-```
-
-### Timeout для операций
-
-```kotlin
-// withTimeout -- бросает TimeoutCancellationException
-suspend fun loadWithTimeout(): User {
-    return withTimeout(5000) { // 5 секунд
-        api.getUser(userId)
-    }
-}
-
-// withTimeoutOrNull -- возвращает null при timeout
-suspend fun loadWithTimeoutOrNull(): User? {
-    return withTimeoutOrNull(5000) {
-        api.getUser(userId)
-    }
-}
-
-// В ViewModel:
-viewModelScope.launch {
-    val user = withTimeoutOrNull(10_000) {
-        repository.getUser(userId)
-    }
-    _uiState.value = if (user != null) {
-        UserUiState.Success(user)
-    } else {
-        UserUiState.Error("Request timed out")
-    }
-}
-```
-
-**Важно:** `TimeoutCancellationException` -- подкласс `CancellationException`. Если вы ловите `CancellationException` и пробрасываете его (как и должны), timeout будет обработан корректно. Но если вы используете `catch (e: Exception)` без пробрасывания `CancellationException`, timeout тоже будет "проглочен".
-
-### One-shot vs Observer
-
-```
-+-------------------+--------------------+---------------------+
-|                   | One-shot           | Observer             |
-+-------------------+--------------------+---------------------+
-| Тип               | suspend fun        | Flow<T>             |
-| Use case          | Загрузить один раз | Наблюдать изменения |
-| Room              | suspend @Query     | @Query: Flow<T>     |
-| Retrofit          | suspend fun        | --                  |
-| DataStore         | .first()           | .data (Flow)        |
-| ViewModel scope   | launch { ... }     | stateIn / shareIn   |
-+-------------------+--------------------+---------------------+
-```
-
-```kotlin
-class ProductRepository(
-    private val api: ProductApi,
-    private val dao: ProductDao,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
-) {
-    // One-shot: вызвал -- получил результат
-    suspend fun getProductById(id: String): Product = withContext(ioDispatcher) {
-        dao.getProduct(id) ?: api.getProduct(id).also { dao.insert(it) }
-    }
-
-    // Observer: Flow с автоматическим обновлением
-    fun observeProducts(): Flow<List<Product>> = dao.observeAll()
-
-    // Observer + periodic refresh
-    fun observeProductsWithRefresh(): Flow<List<Product>> = dao.observeAll()
-        .onStart {
-            // При первой подписке -- обновляем из сети
-            try {
-                val remote = api.getProducts()
-                dao.insertAll(remote)
-            } catch (e: Exception) {
-                // Если нет сети -- данные из кеша всё равно придут через Flow
-            }
-        }
-}
-```
-
-### Offline-first
-
-Offline-first -- паттерн, при котором UI всегда получает данные из локального хранилища (Room), а сеть используется только для обновления этого хранилища. Преимущества:
-
-- **Мгновенный отклик:** данные из Room отображаются сразу, без ожидания сети
-- **Работа без интернета:** приложение функционирует с последними кешированными данными
-- **Единый источник правды:** Room -- single source of truth, нет рассинхронизации между UI и данными
-- **Автоматическое обновление:** Room Flow автоматически уведомляет UI об изменениях
-
-```
-+--------+        +------------+         +--------+
-|   UI   | -----> | Repository | ------> | Remote |
-|        | <----- |            | <------ |  API   |
-+--------+  Flow  |  (Room +   |  suspend+--------+
-    ^              |   Network) |
-    |              +-----+------+
-    |                    |
-    |              +-----v------+
-    +------------- |   Room DB  |
-         Flow      +------------+
-         (observe)
-
-Порядок:
-1. UI подписывается на Room Flow (через ViewModel)
-2. Room отдаёт кешированные данные (мгновенно)
-3. Repository запускает network refresh в фоне
-4. Данные из сети сохраняются в Room
-5. Room Flow автоматически emit'ит обновлённые данные
-6. UI обновляется без явного вызова
-```
-
-```kotlin
-class ArticleRepository(
-    private val api: ArticleApi,
-    private val dao: ArticleDao,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-    @ApplicationScope private val appScope: CoroutineScope
-) {
-    // UI подписывается на этот Flow -- всегда получает данные из Room
-    fun observeArticles(): Flow<List<Article>> = dao.observeAll()
-
-    // Trigger refresh: загружаем из сети, сохраняем в Room
-    // Room Flow автоматически отправит обновление в UI
-    suspend fun refreshArticles() = withContext(ioDispatcher) {
-        val remote = api.getArticles()
-        dao.upsertAll(remote) // Room -> Flow emit -> UI update
-    }
-
-    // Начальная загрузка: Room + trigger network refresh
-    fun observeArticlesWithAutoRefresh(): Flow<List<Article>> = dao.observeAll()
-        .onStart {
-            // В фоне запускаем refresh (не блокируем emit из кеша)
-            appScope.launch(ioDispatcher) {
-                try {
-                    refreshArticles()
-                } catch (_: Exception) {
-                    // Offline -- ничего страшного, покажем кеш
-                }
-            }
-        }
-}
-
-// ViewModel
-@HiltViewModel
-class ArticleListViewModel @Inject constructor(
-    private val repository: ArticleRepository
-) : ViewModel() {
-
-    val articles: StateFlow<ArticlesUiState> = repository
-        .observeArticlesWithAutoRefresh()
-        .map<List<Article>, ArticlesUiState> { ArticlesUiState.Success(it) }
-        .catch { emit(ArticlesUiState.Error(it.message)) }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = ArticlesUiState.Loading
-        )
-
-    fun refresh() {
-        viewModelScope.launch {
-            try {
-                repository.refreshArticles()
-                // UI обновится автоматически через Room -> Flow
-            } catch (e: Exception) {
-                // Показать ошибку через Channel/SharedFlow
-            }
+            return operation()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: IOException) {
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(4_000)
         }
     }
+    return operation()
 }
 ```
 
----
+This is a teaching example, not a universal retry policy. It retries only `IOException`, uses no jitter, and assumes repeating the operation is safe. Production policy should be injected and tested.
 
-## Dispatcher best practices
+### Timeouts are cancellation
 
-### Когда какой Dispatcher
-
-```
-+------------------------+--------------------------------------------------+
-| Dispatcher             | Когда использовать                               |
-+------------------------+--------------------------------------------------+
-| Main                   | Обновление UI, если нужен async boundary         |
-|                        | (редко нужен напрямую)                           |
-+------------------------+--------------------------------------------------+
-| Main.immediate         | Обновление UI без redispatch (дефолт в           |
-|                        | viewModelScope и lifecycleScope)                 |
-+------------------------+--------------------------------------------------+
-| IO                     | Сеть, файлы, БД, SharedPreferences               |
-|                        | Пул: 64 потока (или core count, если больше)     |
-+------------------------+--------------------------------------------------+
-| Default                | CPU-intensive: JSON parsing, sorting, encryption  |
-|                        | Пул: кол-во CPU cores                            |
-+------------------------+--------------------------------------------------+
-| IO.limitedParallelism  | Ограничить параллелизм для конкретного ресурса    |
-| (n)                    | Пример: max 4 одновременных записи в файл        |
-+------------------------+--------------------------------------------------+
-| Unconfined             | Тесты, очень специфичные случаи                  |
-|                        | НЕ использовать в production-коде                |
-+------------------------+--------------------------------------------------+
-```
-
-### IO vs Default: общий пул потоков
-
-Dispatchers.IO и Dispatchers.Default разделяют один и тот же пул потоков. Разница -- в лимитах:
-
-```
-Thread Pool (общий):
-+----------------------------------------------------------+
-|  Thread-1  Thread-2  Thread-3  Thread-4  ... Thread-N    |
-|                                                          |
-|  Default: ограничен CPU cores (например, 8)              |
-|  IO:      ограничен max(64, CPU cores)                   |
-|                                                          |
-|  withContext(IO) из Default-корутины НЕ создаёт          |
-|  новый поток -- переиспользует существующий              |
-+----------------------------------------------------------+
-```
-
-Это важно для понимания:
-- `withContext(Dispatchers.IO)` из корутины на `Dispatchers.Default` -- почти бесплатная операция (нет thread switch, если есть свободный слот)
-- Но `limitedParallelism(n)` создаёт "виртуальный" dispatcher поверх пула -- ограничивает сколько корутин одновременно выполняются, не создавая новые потоки
-- Перегрузка IO dispatcher (>64 блокирующих операций) может повлиять на Default dispatcher, т.к. пул общий
-
-### Main vs Main.immediate
+`withTimeout` cancels its block and throws a `TimeoutCancellationException`, a cancellation exception. If the caller needs a timeout value, `withTimeoutOrNull` can represent the timeout created by that call while external cancellation still propagates. Prefer an explicit result type when the UI needs to distinguish timeout from user cancellation or network failure. See the [withTimeoutOrNull API contract](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-timeout-or-null.html).
 
 ```kotlin
-// Dispatchers.Main -- всегда post через Handler
-// Даже если уже на Main Thread, код выполнится на следующем цикле Looper
-viewModelScope.launch(Dispatchers.Main) {
-    // Handler.post(...) -> выполнится позже
-    updateUI()
+sealed interface LoadResult<out T> {
+    data class Value<T>(val value: T) : LoadResult<T>
+    data object TimedOut : LoadResult<Nothing>
 }
 
-// Dispatchers.Main.immediate -- если уже на Main, выполняется сразу
-// Если не на Main -- ведёт себя как Main (post через Handler)
-viewModelScope.launch(Dispatchers.Main.immediate) {
-    // Уже на Main? Выполняется сразу, без post
-    updateUI()
-}
-```
-
-**Когда Main (не immediate):**
-- Нужна гарантия, что текущий callback завершится до выполнения нового кода
-- Предотвращение reentrancy
-
-**Когда Main.immediate:**
-- Стандартный случай (viewModelScope уже использует его)
-- Минимальная задержка, снижение jank
-
-### withContext vs launch(Dispatcher)
-
-```kotlin
-// withContext -- переключает контекст ТЕКУЩЕЙ корутины, ждёт результата
-viewModelScope.launch {
-    val user = withContext(Dispatchers.IO) {
-        // Выполняется на IO, результат возвращается на Main
-        repository.loadUser()
+suspend fun loadWithinDeadline(): LoadResult<Article> {
+    val result = withTimeoutOrNull(5_000) {
+        LoadResult.Value(repository.loadArticle())
     }
-    // Снова на Main
-    _uiState.value = UserUiState.Success(user)
-}
-
-// launch(Dispatcher) -- создаёт НОВУЮ корутину на другом Dispatcher
-viewModelScope.launch {
-    // Новая корутина на IO -- fire-and-forget внутри scope
-    launch(Dispatchers.IO) {
-        analyticsTracker.logEvent("screen_viewed")
-    }
-    // Продолжаем на Main, не ждём analytics
-    _uiState.value = UserUiState.Ready
+    return result ?: LoadResult.TimedOut
 }
 ```
 
-**Правило:** Используйте `withContext` когда нужен результат. Используйте `launch(Dispatcher)` для fire-and-forget операций.
+Be careful: timeout is still cancellation of the timed block. Do not catch every `CancellationException` and translate it to a timeout. If the parent cancels the operation, that cancellation must propagate. Test both deadline and parent-cancellation paths.
 
-### limitedParallelism
+## Dispatcher decisions
+
+Choose a dispatcher based on the work, not on the library name:
+
+| Dispatcher | Intended work | Important limit |
+|---|---|---|
+| `Main` | Short UI work and Android UI access | Blocking it causes jank/ANR risk |
+| `IO` | Blocking I/O | Does not make a non-cancellable blocking call magically cancellable |
+| `Default` | CPU-intensive computation | Keep UI state updates on Main |
+| `Main.immediate` | Main-thread execution that may start inline when already on Main | Inline execution can affect reentrancy/order; do not rely on it casually |
+| `limitedParallelism(n)` | Bound concurrent execution through a dispatcher view | Not a mutex for arbitrary shared mutable state unless the access model guarantees confinement |
+
+Exact dispatcher implementation and pool behavior are library details that can change. Do not teach fixed thread counts as application guarantees. `Dispatchers.IO` and `Dispatchers.Default` can share underlying resources; the semantic distinction is the intended workload and scheduling policy, not “two independent pools of a fixed size.” [Kotlin dispatcher guidance](https://kotlinlang.org/docs/coroutines-basics.html), [Android performance with coroutines](https://developer.android.com/kotlin/coroutines/coroutines-adv)
+
+Use `withContext(dispatcher)` when the current suspend operation must perform a piece of work elsewhere and return a value. Use `launch` when starting a separately owned child job whose lifetime and result handling are explicit. “Fire and forget” is not a reason to detach work from its owner.
+
+## Testing Android coroutine behavior
+
+Test the contract: state transitions, cancellation, retry decisions, and which work is requested. Inject dispatchers at the boundary where the app chooses them. Use `runTest` and a shared `TestCoroutineScheduler`; virtual time advances only for coroutines using its test dispatchers. A hard-coded real dispatcher or blocking call defeats deterministic virtual-time testing. Android's `viewModelScope` uses Main by default, so JVM tests that exercise it should replace Main with a test dispatcher and reset it afterward. See [[android-async-testing]] and [Android coroutine best practices](https://developer.android.com/kotlin/coroutines/coroutines-best-practices).
 
 ```kotlin
-// Проблема: 100 параллельных запросов к БД перегружают connection pool
-// Решение: ограничить параллелизм
-val dbDispatcher = Dispatchers.IO.limitedParallelism(4)
-
-class ImageRepository(
-    private val dao: ImageDao,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
-) {
-    // Ограниченный dispatcher для файловых операций
-    private val fileDispatcher = ioDispatcher.limitedParallelism(2)
-
-    suspend fun saveImage(bitmap: Bitmap, path: String) = withContext(fileDispatcher) {
-        // Максимум 2 параллельных записи в файловую систему
-        val file = File(path)
-        file.outputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-        }
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainDispatcherRule(
+    val dispatcher: TestDispatcher = StandardTestDispatcher(),
+) : TestWatcher() {
+    override fun starting(description: Description) {
+        Dispatchers.setMain(dispatcher)
+    }
+    override fun finished(description: Description) {
+        Dispatchers.resetMain()
     }
 }
 ```
 
-### Никогда не хардкодить Dispatchers
+Use one scheduler for the test and injected test dispatchers. `StandardTestDispatcher` queues work until the scheduler is advanced; `UnconfinedTestDispatcher` enters eagerly and can make ordering tests less representative. Select deliberately rather than calling one universally simpler. For Flow assertions, a collector test library can make item expectations readable, but the test still needs to control collection lifetime and virtual time.
 
-```kotlin
-// ПЛОХО: невозможно тестировать
-class BadRepository {
-    suspend fun loadData(): Data = withContext(Dispatchers.IO) { // хардкод!
-        api.getData()
-    }
-}
+A useful test set for a screen repository includes:
 
-// ХОРОШО: Dispatcher инжектируется
-class GoodRepository @Inject constructor(
-    private val api: Api,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
-) {
-    suspend fun loadData(): Data = withContext(ioDispatcher) {
-        api.getData()
-    }
-}
+- cached data is exposed before/while refresh runs;
+- a transient network failure does not erase valid local state;
+- a new query cancels or supersedes the old result;
+- a cancelled request does not become an ordinary error state;
+- stopped UI collection does not keep a lifecycle-bound collector active;
+- retry is returned only for retryable, repeat-safe operations.
 
-// В тесте:
-@Test
-fun `loadData returns data from api`() = runTest {
-    val repository = GoodRepository(
-        api = fakeApi,
-        ioDispatcher = StandardTestDispatcher(testScheduler)
-        // или UnconfinedTestDispatcher для простых случаев
-    )
-    val data = repository.loadData()
-    assertEquals(expectedData, data)
-}
+### Limited parallelism and dispatcher injection
 
-// StandardTestDispatcher vs UnconfinedTestDispatcher:
-// StandardTestDispatcher -- корутины не выполняются автоматически,
-//   нужен явный advanceUntilIdle() / runCurrent(). Даёт полный контроль.
-// UnconfinedTestDispatcher -- корутины выполняются eagerly.
-//   Проще для тестов, но меньше контроля над порядком.
-```
+`limitedParallelism(n)` can cap how many tasks execute concurrently through a dispatcher view. It is useful for a constrained resource, but it is not a general-purpose lock and does not make shared mutable objects safe if access can happen from other dispatchers. Prefer a library's own connection limits or a `Mutex`/`Semaphore` when that is the actual resource contract. Do not rely on a hard-coded thread count: dispatcher implementation details are not a stable application-level capacity promise. [Dispatcher limited parallelism](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-main-coroutine-dispatcher/limited-parallelism.html)
 
-### SharingStarted.WhileSubscribed(5000) -- объяснение
+Inject the dispatcher where your code chooses to switch context so a test can supply a test dispatcher. Avoid injecting and threading dispatchers through every class that calls already-main-safe suspend functions. A repository should own its blocking implementation boundary; its callers should not need to know which thread happens to run the HTTP library.
 
-При использовании `stateIn` и `shareIn` в ViewModel, параметр `started` определяет, когда upstream Flow активен:
+### Why `Main.immediate` can affect ordering
 
-```kotlin
-val uiState: StateFlow<UiState> = repository.observeData()
-    .map { UiState.Success(it) }
-    .stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(
-            stopTimeoutMillis = 5000,  // ждём 5 секунд после последнего subscriber
-            replayExpirationMillis = Long.MAX_VALUE // кеш не истекает
-        ),
-        initialValue = UiState.Loading
-    )
-```
+The ViewModel scope's default context uses `SupervisorJob` and `MainCoroutineDispatcher.immediate`. When already on Main, an immediate dispatcher may start work inline rather than queueing it. This can reduce an unnecessary dispatch, but also creates reentrancy/order effects: a launched block can update observable state before the current callback returns. Do not depend on a specific inline ordering unless it is an explicit part of your API and tested. [ViewModel API](https://developer.android.com/reference/androidx/lifecycle/ViewModel)
 
-```
-Timeline:
-  Collector 1 subscribes -----> upstream STARTS
-  Collector 1 unsubscribes ---> timer starts (5000ms)
-  ... 3 секунды ...
-  Collector 2 subscribes -----> timer cancelled, upstream still active
-  Collector 2 unsubscribes ---> timer starts (5000ms)
-  ... 5 секунд прошло ...
-  Timer fires -----------------> upstream STOPS
+## A compact decision procedure
 
-Зачем 5000ms?
-- Configuration change (rotation) занимает ~1-3 секунды
-- WhileSubscribed(5000) позволяет upstream пережить rotation
-  без перезапуска (новый collector подключится до истечения таймера)
-- Экономит ресурсы: если пользователь ушёл навсегда, upstream остановится
-```
-```
+1. **Screen-specific request or state?** Start it in `viewModelScope`; expose immutable `StateFlow` or `Flow` as appropriate.
+2. **Touches a Fragment view?** Collect from `viewLifecycleOwner.lifecycleScope` inside `repeatOnLifecycle`.
+3. **Compose state from a Flow?** Prefer `collectAsStateWithLifecycle` for lifecycle-aware screen state.
+4. **Work should outlive the screen but only within this process?** Pass an explicitly owned external scope, document loss-on-process-death, and handle errors.
+5. **Work must be scheduled across app/process restarts?** Persist a request and use an Android background-work API such as WorkManager when its deferrable semantics fit.
+6. **Blocking operation?** Make its suspend wrapper main-safe with an injected dispatcher. Async library APIs may already provide that boundary.
+7. **Need one result or continuous updates?** `suspend` for a snapshot/action; `Flow` for observation; `StateFlow` for current state with an initial value.
+8. **Can work fail independently?** Model partial success explicitly; supervision controls cancellation propagation, not error reporting.
 
----
-
-## Тестирование корутин (краткий обзор)
-
-Тестирование корутин в Android опирается на `kotlinx-coroutines-test`:
-
-```kotlin
-// build.gradle.kts
-testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
-```
-
-### runTest -- основной builder
-
-```kotlin
-@Test
-fun `loadUser returns cached user when available`() = runTest {
-    // runTest создаёт TestScope с TestDispatcher
-    // Виртуальное время: delay(1000) выполняется мгновенно
-    val dao = FakeUserDao(cachedUser = testUser)
-    val api = FakeUserApi()
-    val repository = UserRepository(
-        dao = dao,
-        api = api,
-        ioDispatcher = StandardTestDispatcher(testScheduler)
-    )
-
-    val result = repository.getUser("123")
-
-    assertEquals(testUser, result)
-    assertEquals(0, api.callCount) // API не вызывался
-}
-```
-
-### Тестирование ViewModel с StateFlow
-
-```kotlin
-@Test
-fun `initial state is Loading, then Success after load`() = runTest {
-    val repository = FakeArticleRepository(articles = testArticles)
-    val viewModel = ArticleListViewModel(repository)
-
-    // Начальное состояние
-    assertEquals(ArticleListState.Loading, viewModel.uiState.value)
-
-    // Продвигаем виртуальное время
-    advanceUntilIdle()
-
-    // После загрузки
-    val state = viewModel.uiState.value
-    assertIs<ArticleListState.Success>(state)
-    assertEquals(testArticles, state.articles)
-}
-```
-
-### Turbine -- библиотека для тестирования Flow
-
-```kotlin
-@Test
-fun `search emits loading then results`() = runTest {
-    val viewModel = SearchViewModel(FakeRepository())
-
-    viewModel.searchResults.test {
-        assertEquals(emptyList(), awaitItem()) // initial
-        viewModel.onQueryChanged("kotlin")
-        advanceTimeBy(400) // debounce 300ms + margin
-        val results = awaitItem()
-        assertTrue(results.isNotEmpty())
-        cancelAndIgnoreRemainingEvents()
-    }
-}
-```
-
-Подробное руководство по тестированию -- в [[android-testing]].
-
----
-
-## Распространённые ошибки
-
-Здесь -- краткий обзор. Подробный разбор каждой ошибки с примерами проблемного и правильного кода -- в [[android-coroutines-mistakes]].
-
-| # | Ошибка | Суть | Подробности |
-|---|--------|------|-------------|
-| 1 | GlobalScope | Утечка корутин, нет structured concurrency | [[android-coroutines-mistakes]] |
-| 2 | Проглатывание CancellationException | `catch (e: Exception)` ловит и cancellation | [[android-coroutines-mistakes]] |
-| 3 | Блокирующие вызовы на Main | `Thread.sleep()`, blocking IO на Dispatchers.Main | [[android-coroutines-mistakes]] |
-| 4 | collect без repeatOnLifecycle | Flow продолжает работать в background | [[android-coroutines-mistakes]] |
-| 5 | Хардкод Dispatchers | Невозможно тестировать | [[android-coroutines-mistakes]] |
-| 6 | launch без обработки ошибок | Необработанные исключения crash app | [[android-coroutines-mistakes]] |
-| 7 | async без await | Исключение теряется до вызова await | [[android-coroutines-mistakes]] |
-| 8 | Не main-safe suspend | Suspend-функция делает IO без withContext | [[android-coroutines-mistakes]] |
-| 9 | SharedFlow для state | SharedFlow(replay=0) теряет state для новых подписчиков | [[android-coroutines-mistakes]] |
-| 10 | viewModelScope в конструкторе | init {} запускает корутину до полной инициализации | [[android-coroutines-mistakes]] |
-
-**Cooperative cancellation -- ключевая концепция:**
-
-Корутины не прерываются принудительно (как Thread.interrupt()). Отмена -- cooperative: корутина проверяет isActive в suspension points (delay, withContext, yield, emit). Если ваш код выполняет длительную CPU-операцию без suspension points, он не отменится:
-
-```kotlin
-// ПРОБЛЕМА: бесконечный цикл не отменяется
-viewModelScope.launch {
-    while (true) {
-        // Нет suspension point -- корутина не проверяет isActive
-        processNextItem()
-    }
-}
-
-// РЕШЕНИЕ 1: ensureActive()
-viewModelScope.launch {
-    while (true) {
-        ensureActive() // бросает CancellationException если отменена
-        processNextItem()
-    }
-}
-
-// РЕШЕНИЕ 2: yield()
-viewModelScope.launch {
-    while (true) {
-        yield() // проверяет cancellation + даёт другим корутинам шанс выполниться
-        processNextItem()
-    }
-}
-```
-
-**Быстрая памятка:**
-
-```kotlin
-// CancellationException -- ВСЕГДА пробрасывать
-try {
-    suspendOperation()
-} catch (e: CancellationException) {
-    throw e // ОБЯЗАТЕЛЬНО
-} catch (e: Exception) {
-    handleError(e)
-}
-
-// Или используйте runCatching с осторожностью:
-// kotlin.runCatching{} ловит CancellationException!
-// Альтернатива:
-suspend fun <T> safeCatching(block: suspend () -> T): Result<T> {
-    return try {
-        Result.success(block())
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Result.failure(e)
-    }
-}
-```
-
----
-
-## CS-фундамент
-
-Корутины в Android опираются на ряд фундаментальных концепций computer science. Понимание этих концепций объясняет, почему API спроектировано именно так.
-
-| Концепция | Определение | Связь с корутинами в Android |
-|-----------|-------------|------------------------------|
-| **Continuation Passing Style (CPS)** | Трансформация кода: вместо возврата значения -- передача его в continuation | Компилятор Kotlin превращает suspend-функции в CPS; каждый suspend point -- точка возврата. Подробно: [[kotlin-coroutines]] |
-| **Cooperative Scheduling** | Задачи сами уступают управление (yield), а не прерываются принудительно | Корутины кооперативны: cancellation работает только в suspension points. Поэтому `ensureActive()` и `yield()` нужны в CPU-bound циклах |
-| **Structured Concurrency** | Иерархия задач: parent ждёт children, отмена propagates вниз | viewModelScope -> launch -> withContext: отмена viewModelScope каскадно отменяет все дочерние корутины |
-| **Event Loop** | Цикл, который обрабатывает события по одному из очереди | Android Main Thread = Looper + MessageQueue = event loop. Dispatchers.Main отправляет работу в эту очередь |
-| **Observer Pattern** | Подписчик уведомляется об изменениях, не polling | StateFlow, SharedFlow, Room Flow -- все основаны на observer pattern |
-| **Finite State Machine** | Система с конечным набором состояний и переходами между ними | sealed interface UiState, repeatOnLifecycle (lifecycle states), CoroutineWorker Result (success/retry/failure) |
-| **Thread Pool** | Набор потоков, переиспользуемых для выполнения задач | Dispatchers.IO и Default используют thread pool. limitedParallelism создаёт view над пулом |
-| **Backpressure** | Механизм управления скоростью producer/consumer | Flow -- cold с suspension-based backpressure. Buffer, conflate, collectLatest -- стратегии обработки |
-
-**Structured Concurrency в действии:**
-
-```
-viewModelScope.launch {              // Job A
-    val users = withContext(IO) {    //   Job B (child of A)
-        coroutineScope {             //     Job C (child of B)
-            val a = async { api1() } //       Job D (child of C)
-            val b = async { api2() } //       Job E (child of C)
-            a.await() + b.await()
-        }
-    }
-    _state.value = users
-}
-
-Отмена viewModelScope:
-  cancel A -> cancel B -> cancel C -> cancel D + E
-  Вся иерархия отменяется каскадно.
-
-Exception в Job D (coroutineScope):
-  D fails -> C fails (coroutineScope propagates) -> B fails -> A fails
-  Все sibling и parent корутины отменяются.
-
-Exception в Job D (supervisorScope):
-  D fails -> E НЕ отменяется -> supervisorScope НЕ fails
-  Только сама failed корутина останавливается.
-```
-
----
-
-## Связь с другими темами
-
-```
-                        +-----------------------+
-                        | kotlin-coroutines     |
-                        | (CPS, suspend,        |
-                        |  structured conc.)    |
-                        +----------+------------+
-                                   |
-                                   | языковая основа
-                                   v
-+-------------------+   +----------------------------+   +---------------------+
-| android-threading |-->| android-coroutines-guide   |<--| android-viewmodel-  |
-| (Main Thread,     |   | (ЭТА СТАТЬЯ:              |   | internals           |
-|  Handler, Looper) |   |  scopes, lifecycle,        |   | (viewModelScope,    |
-+-------------------+   |  Jetpack, Hilt, patterns)  |   |  onCleared)         |
-                        +----------------------------+   +---------------------+
-                           |              |
-             +-------------+              +-------------+
-             v                                          v
-+----------------------------+            +----------------------------+
-| android-coroutines-mistakes|            | android-state-management   |
-| (10 anti-patterns,         |            | (StateFlow, SharedFlow,    |
-|  подробный разбор)         |            |  Channel, Compose State)   |
-+----------------------------+            +----------------------------+
-```
-
-| Тема | Связь | Файл |
-|------|-------|------|
-| Kotlin Coroutines (язык) | Языковая основа: suspend, CPS, Dispatchers | [[kotlin-coroutines]] |
-| Threading в Android | Main Thread, Handler, Looper, ANR | [[android-threading]] |
-| ViewModel internals | viewModelScope, onCleared, ViewModelStore | [[android-viewmodel-internals]] |
-| State Management | StateFlow, SharedFlow, Channel для UI | [[android-state-management]] |
-| Ошибки с корутинами | 10 типичных anti-patterns | [[android-coroutines-mistakes]] |
-| Kotlin Flow | Операторы, cold vs hot, backpressure | [[kotlin-flow]] |
-| Activity Lifecycle | Configuration change, process death | [[android-activity-lifecycle]] |
-| DI в Android | Hilt, Dagger, инъекция зависимостей | [[android-dependency-injection]] |
-| Background Work | WorkManager, Services, scheduling | [[android-background-work]] |
-| Android Architecture | MVVM, MVI, Clean Architecture | [[android-architecture-patterns]] |
-
----
-
-## Источники
-
-### Теоретические основы
-
-- **Conway M.E. (1963).** *Design of a Separable Transition-Diagram Compiler.* CACM. — Введение термина «корутина» как подпрограммы с множественными точками входа/выхода.
-- **Smith N.J. (2018).** *Notes on structured concurrency, or: Go statement considered harmful.* — Формализация structured concurrency; прямое влияние на дизайн Kotlin CoroutineScope.
-- **Elizarov R. (2018).** *Structured concurrency.* KotlinConf. — Дизайн structured concurrency в Kotlin корутинах.
-- **Moskala M. (2022).** *Kotlin Coroutines: Deep Dive.* Kt. Academy. — CPS, Job hierarchy, Dispatchers internals, structured concurrency, Flow internals.
-- **Jemerov D., Isakova S. (2024).** *Kotlin in Action.* 2nd ed. Manning. — Главы по корутинам и Flow.
-
-### Практические руководства
-
-### Официальная документация
-
-- [Kotlin coroutines on Android](https://developer.android.com/kotlin/coroutines) -- Android Developers. Основная точка входа.
-- [Best practices for coroutines in Android](https://developer.android.com/kotlin/coroutines/coroutines-best-practices) -- Android Developers. Inject Dispatchers, main-safe suspend, structured concurrency.
-- [Use Kotlin coroutines with lifecycle-aware components](https://developer.android.com/topic/libraries/architecture/coroutines) -- Android Developers. viewModelScope, lifecycleScope, repeatOnLifecycle.
-- [StateFlow and SharedFlow](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow) -- Android Developers. Сбор Flow для UI.
-- [Threading in CoroutineWorker](https://developer.android.com/develop/background-work/background-tasks/persistent/threading/coroutineworker) -- Android Developers. CoroutineWorker API.
-- [Coroutines guide](https://kotlinlang.org/docs/coroutines-guide.html) -- Kotlin Documentation. Языковой reference.
-
-### Статьи и блоги
-
-- Vivo M. [A safer way to collect flows from Android UIs](https://medium.com/androiddevelopers/a-safer-way-to-collect-flows-from-android-uis-23080b1f8bda) -- Android Developers Blog. Объясняет, почему `launchWhenX` -- плохо и зачем нужен `repeatOnLifecycle`.
-- Vivo M. [repeatOnLifecycle API design story](https://medium.com/androiddevelopers/repeatonlifecycle-api-design-story-8670d1a7d333) -- Android Developers Blog. Дизайн-решения за API.
-- Vivo M. [Consuming flows safely in Jetpack Compose](https://medium.com/androiddevelopers/consuming-flows-safely-in-jetpack-compose-cde014d0d5a3) -- collectAsStateWithLifecycle.
-- Vivo M. [Create an application CoroutineScope using Hilt](https://medium.com/androiddevelopers/create-an-application-coroutinescope-using-hilt-dd444e721528) -- @ApplicationScope паттерн.
-- Patil S. [Understanding Dispatchers: Main and Main.immediate](https://blog.shreyaspatil.dev/understanding-dispatchers-main-and-mainimmediate) -- Детальное сравнение.
-- Moskala M. [Best practices](https://kt.academy/article/cc-best-practices) -- Kt. Academy. Практические рекомендации.
-- [Exploring the Secrets of Dispatchers Default and IO](https://www.droidcon.com/2024/11/21/exploring-the-secrets-of-dispatchers-default-and-io-in-kotlin-coroutines/) -- droidcon. Thread pool internals.
-- Muntenescu F. [Room + Coroutines](https://medium.com/androiddevelopers/room-coroutines-422b786dc4c5) -- Android Developers Blog.
-- Muntenescu F. [Room + Flow](https://medium.com/androiddevelopers/room-flow-273acffe5b57) -- Android Developers Blog.
-- Santiago D. [Threading models in Coroutines and Android SQLite API](https://medium.com/androiddevelopers/threading-models-in-coroutines-and-android-sqlite-api-6cab11f7eb90) -- Room transaction threading.
-
-### Talks
-
-- Lake I. "Single source of truth" -- Android Dev Summit talks. viewModelScope design, lifecycle integration.
-- Bader F., Vivo M. -- KotlinConf / droidcon talks на тему coroutines + lifecycle.
-
----
-
-## Проверь себя
-
-**Вопрос 1:** Почему `lifecycleScope.launch { flow.collect {} }` считается утечкой ресурсов, а `lifecycleScope.launch { repeatOnLifecycle(STARTED) { flow.collect {} } }` -- нет?
+## Check your understanding
 
 <details>
-<summary>Ответ</summary>
+<summary>Why is a Fragment view collector tied to viewLifecycleOwner?</summary>
 
-`lifecycleScope.launch { flow.collect {} }` отменяется только при DESTROYED. Это значит, что когда Activity/Fragment уходит в STOPPED (например, пользователь сворачивает приложение), корутина продолжает собирать Flow: upstream остаётся активным, тратит ресурсы (сеть, CPU, батарея). `repeatOnLifecycle(STARTED)` отменяет внутреннюю корутину при переходе ниже STARTED и перезапускает при возврате. Таким образом, в background нет активных подписок.
+A Fragment can outlive its view on the back stack. A collector that captures the old binding must stop at `onDestroyView`; the Fragment lifecycle is too long. Use the view lifecycle and `repeatOnLifecycle(STARTED)` for visibility-aware collection.
 </details>
-
-**Вопрос 2:** У вас есть `AnalyticsRepository`, который должен отправить событие на сервер. Пользователь может уйти с экрана до завершения отправки. В каком скоупе запускать корутину и почему?
 
 <details>
-<summary>Ответ</summary>
+<summary>Does moving a call into a suspend function make it safe on Main?</summary>
 
-В `@ApplicationScope` (или аналогичном application-level скоупе). `viewModelScope` отменится при уходе с экрана -- событие может не отправиться. `GlobalScope` нарушает structured concurrency. Application-level scope с SupervisorJob и CoroutineExceptionHandler -- правильный выбор: корутина завершится независимо от lifecycle экрана, и ошибки будут обработаны.
+No. `suspend` permits suspension, but a blocking implementation can still block the thread. The implementation that owns blocking work should move that portion to an appropriate dispatcher. Conversely, a suspend API backed by asynchronous I/O often needs no extra IO switch.
 </details>
-
-**Вопрос 3:** В чём разница между `Dispatchers.Main` и `Dispatchers.Main.immediate`? Какой используется по умолчанию в `viewModelScope`?
 
 <details>
-<summary>Ответ</summary>
+<summary>Will an application-level CoroutineScope finish an upload after process death?</summary>
 
-`Dispatchers.Main` всегда отправляет работу через `Handler.post()`, даже если код уже выполняется на Main Thread. Это создаёт async boundary -- код выполнится на следующей итерации Looper. `Dispatchers.Main.immediate` проверяет: если уже на Main Thread -- выполняет код сразу (inline), если не на Main -- ведёт себя как `Main`. `viewModelScope` использует `Main.immediate` для минимальной задержки.
+No. It is in-memory process work. Use persistent scheduling or another durable protocol if the product requirement includes process restart, and make remote side effects safe to retry.
 </details>
-
-**Вопрос 4:** В Fragment при navigation + back stack, View уничтожается (onDestroyView), но Fragment продолжает жить. Какой lifecycleScope нужно использовать в `onViewCreated` для сбора Flow и почему?
 
 <details>
-<summary>Ответ</summary>
+<summary>Why should cancellation not be mapped to “network error”?</summary>
 
-`viewLifecycleOwner.lifecycleScope`. Если использовать `this.lifecycleScope` (lifecycle самого Fragment), корутина переживёт уничтожение View. При попытке обратиться к binding или View -- crash (NullPointerException или IllegalStateException). `viewLifecycleOwner` привязан к lifecycle View: его scope отменяется в `onDestroyView`, что гарантирует безопасность работы с UI.
+Cancellation communicates that the owner no longer wants the work. Treating it as an ordinary failure can update a stale screen or start recovery work after its lifecycle has ended. Rethrow cancellation unless the code is specifically handling a timeout it created.
 </details>
 
----
+## Computer science connections
 
-## Ключевые карточки
+- **Structured concurrency:** parent/child lifetime and failure propagation; see [[kotlin-coroutines]].
+- **Event loops and dispatch:** Android's main thread processes UI work serially; see [[android-threading]].
+- **Finite-state models:** explicit UI state makes loading, success, failure, and refresh behavior testable; see [[android-state-management]].
+- **Persistence versus execution:** durable data and a durable work request solve different problems; see [[android-background-work]].
+- **Backpressure and observation:** Flow operators define what happens when producers outpace consumers; see [[kotlin-flow]].
 
-**Карточка 1: viewModelScope**
-- Front: Какую конфигурацию имеет viewModelScope и когда он отменяется?
-- Back: `SupervisorJob() + Dispatchers.Main.immediate`. Отменяется в `ViewModel.onCleared()` -- когда Activity финально уничтожается (не rotation) или Fragment отсоединяется. Переживает configuration change.
+## Further reading
 
-**Карточка 2: repeatOnLifecycle**
-- Front: Что делает `repeatOnLifecycle(Lifecycle.State.STARTED)`?
-- Back: Suspend-функция, которая: (1) ждёт достижения state STARTED, (2) запускает переданный блок в новой корутине, (3) отменяет корутину при уходе ниже STARTED, (4) перезапускает блок при возврате в STARTED. Идеальна для collect Flow в UI.
+### Official documentation and API references
 
-**Карточка 3: collectAsStateWithLifecycle**
-- Front: Зачем нужен `collectAsStateWithLifecycle()` вместо `collectAsState()` в Compose?
-- Back: `collectAsState()` не учитывает lifecycle -- продолжает сбор в background (STOPPED). `collectAsStateWithLifecycle()` внутри использует `repeatOnLifecycle(STARTED)` -- отписывается при уходе в background, экономя ресурсы.
+- [Kotlin coroutines on Android](https://developer.android.com/kotlin/coroutines)
+- [Best practices for coroutines in Android](https://developer.android.com/kotlin/coroutines/coroutines-best-practices)
+- [Coroutine performance and main-safety](https://developer.android.com/kotlin/coroutines/coroutines-adv)
+- [Lifecycle-aware coroutines](https://developer.android.com/topic/libraries/architecture/coroutines)
+- [Lifecycle-aware coroutines for Views](https://developer.android.com/topic/libraries/architecture/views/coroutines-views)
+- [StateFlow and SharedFlow on Android](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow)
+- [Room asynchronous DAO queries](https://developer.android.com/training/data-storage/room/async-queries)
+- [DataStore](https://developer.android.com/topic/libraries/architecture/datastore)
+- [Persistent background work](https://developer.android.com/develop/background-work/background-tasks/persistent)
+- [CoroutineWorker threading](https://developer.android.com/develop/background-work/background-tasks/persistent/threading/coroutineworker)
+- [Defining WorkRequests, constraints, and backoff](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work)
+- [Hilt with WorkManager](https://developer.android.com/training/dependency-injection/hilt-jetpack#workmanager)
+- [ViewModel API and viewModelScope](https://developer.android.com/reference/androidx/lifecycle/ViewModel)
+- [Paging 3 overview](https://developer.android.com/topic/libraries/architecture/paging/v3-overview)
+- [Compose side effects](https://developer.android.com/develop/ui/compose/side-effects)
+- [Compose state](https://developer.android.com/develop/ui/compose/state)
+- [Android architecture recommendations](https://developer.android.com/topic/architecture/recommendations)
+- [Kotlin coroutines guide](https://kotlinlang.org/docs/coroutines-guide.html)
+- [Coroutine contexts and dispatchers](https://kotlinlang.org/docs/coroutine-context-and-dispatchers.html)
+- [StateFlow API semantics](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-state-flow/)
+- [SharedFlow API semantics](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-shared-flow/)
+- [Dispatcher limitedParallelism](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-main-coroutine-dispatcher/limited-parallelism.html)
+- [withTimeoutOrNull API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-timeout-or-null.html)
+- [Retrofit repository](https://github.com/square/retrofit)
+- [Kotlin coroutine exception handling](https://kotlinlang.org/docs/exception-handling.html)
 
-**Карточка 4: Main.immediate**
-- Front: Чем `Dispatchers.Main.immediate` отличается от `Dispatchers.Main`?
-- Back: `Main` всегда делает `Handler.post()` (async boundary). `Main.immediate` -- если уже на Main Thread, выполняет код сразу (inline), без post. Это default в viewModelScope для минимальной задержки.
+## Further study
 
-**Карточка 5: Инъекция Dispatcher**
-- Front: Почему нельзя хардкодить `Dispatchers.IO` в репозиториях?
-- Back: Невозможно тестировать: в unit-тестах нужен `TestDispatcher` для контроля времени и порядка выполнения. Решение: инжектировать через Hilt с квалификаторами (`@IoDispatcher`, `@DefaultDispatcher`).
+The official platform and library references above should take precedence for API details. These books provide deeper background on the language and concurrency model:
 
-**Карточка 6: withContext vs launch**
-- Front: Когда использовать `withContext(Dispatchers.IO)` vs `launch(Dispatchers.IO)`?
-- Back: `withContext` -- переключает контекст текущей корутины и ждёт результата (sequential). `launch` -- создаёт новую корутину (concurrent, fire-and-forget). Правило: `withContext` когда нужен результат, `launch` для параллельных/независимых операций.
+- Marcin Moskala, *Kotlin Coroutines: Deep Dive* (Kt. Academy, 2022): coroutine contexts, structured concurrency, cancellation, and Flow.
+- Dmitry Jemerov and Svetlana Isakova, *Kotlin in Action*, 2nd edition (Manning, 2024): modern Kotlin language features and coroutine usage.
 
----
+## Where to go next
 
-## Куда дальше
-
-| Направление | Тема | Файл | Зачем |
-|-------------|------|------|-------|
-| Углубление | Типичные ошибки с корутинами | [[android-coroutines-mistakes]] | 10 anti-patterns с подробным разбором |
-| Углубление | StateFlow, SharedFlow, Channel | [[android-state-management]] | Паттерны управления UI state |
-| Углубление | ViewModel internals | [[android-viewmodel-internals]] | Как viewModelScope создаётся и хранится |
-| Языковая база | Kotlin Coroutines (язык) | [[kotlin-coroutines]] | CPS, suspend internals, structured concurrency |
-| Flow | Kotlin Flow (язык) | [[kotlin-flow]] | Операторы, cold/hot, backpressure, testing |
-| Architecture | Architecture Patterns | [[android-architecture-patterns]] | MVVM, MVI, Clean Architecture с корутинами |
-| Background | WorkManager + Background Work | [[android-background-work]] | Guaranteed execution, scheduling |
-| Testing | Testing в Android | [[android-testing]] | Тестирование корутин: runTest, TestDispatcher |
-| DI | Dependency Injection | [[android-dependency-injection]] | Hilt/Dagger для Android |
+| If you need to learn… | Continue with |
+|---|---|
+| Kotlin coroutine mechanics, jobs, and context | [[kotlin-coroutines]] |
+| The ten failure patterns and corrected examples | [[android-coroutines-mistakes]] |
+| Testing with virtual time and test dispatchers | [[android-async-testing]] |
+| Durable and deferrable background work | [[android-background-work]] |
+| StateFlow, SharedFlow, and UI event contracts | [[android-state-management]] |
+| Android main thread, Handler, Looper, and ANRs | [[android-threading]], [[android-handler-looper]] |
+| ViewModel and saved-state internals | [[android-viewmodel-internals]] |
+| Activity recreation and lifecycle | [[android-activity-lifecycle]] |
+| Android testing and UI testing | [[android-testing]] |
+| Paging, architecture, and dependency injection | [[android-flow-guide]], [[android-architecture-patterns]], [[android-dependency-injection]] |

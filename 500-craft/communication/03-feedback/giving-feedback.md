@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: intermediate
 teaches:
   - SBI-model
   - radical-candor
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 13
 difficulty: 5
 ---
-
 # Giving Feedback: обратная связь, которая меняет поведение
 
 > **TL;DR:** Эффективная обратная связь = конкретное описание поведения + его влияние + ожидаемое изменение. Ключевая идея: feedback о поведении, не о личности. SBI (Situation-Behavior-Impact) — базовый фреймворк. Применяется в: code review, 1-on-1, performance review, daily collaboration.

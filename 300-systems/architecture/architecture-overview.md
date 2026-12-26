@@ -1,10 +1,11 @@
 ---
-title: "Software Architecture: Карта раздела"
+title: "Software Architecture: A Connected Learning Map"
 created: 2025-12-22
-modified: 2025-12-22
+modified: 2026-10-29
+technical_review: 2026-10-29
+lang: en
 type: moc
 status: published
-confidence: high
 tags:
   - topic/architecture
   - system-design
@@ -12,451 +13,105 @@ tags:
   - type/moc
   - level/beginner
 related:
-  - "[[programming-overview]]"
-  - "[[cloud-overview]]"
-  - "[[databases-overview]]"
-reading_time: 15
-difficulty: 3
+  - "../../100-foundations/programming/programming-overview.md"
+  - "../cloud/cloud-overview.md"
+  - "../databases/databases-overview.md"
+  - "../../400-ai-ml/ai-engineering-moc.md"
 ---
 
-# Software Architecture: Карта раздела
+# Software Architecture: A Connected Learning Map
 
-> Архитектура — это решения, которые сложно изменить. Выбирай мудро.
+Software architecture connects a system's responsibilities to the structures and decisions that make its behavior possible. Those structures include modules, runtime processes, data ownership, deployment boundaries and operational responsibilities. A diagram of services is one view of that system. It does not by itself explain who can change a record, what happens after a timeout or how a user recovers from a failed operation.
 
----
+This section follows those questions from one useful operation to a system that can be changed and operated with evidence. You can begin with a small application; distributing it is not a prerequisite for learning architecture. For a top-down, product-first System Design track with back-of-the-envelope capacity math, 10 end-to-end production blueprints, and runnable labs, start at the [System Design & Distributed Systems MOC](../system-design/system-design-moc.md) and [Systems Engineering Glossary](../system-design/systems-glossary.md). [Bass, Clements and Kazman's *Software Architecture in Practice*, fourth edition (2021)](https://www.sei.cmu.edu/library/software-architecture-in-practice-fourth-edition/) provides a broader treatment of architecture, analysis and evolution. The chapter routes below turn those concerns into concrete local exercises and counterexamples.
 
-## TL;DR
+![End-to-end internet request lifecycle from user device through DNS, CDN, load balancers, stateless services, storage, and observability](../figures/internet-request-lifecycle.png)
 
-- **Архитектура** — структурные решения системы, влияющие на качественные атрибуты (scalability, reliability, maintainability)
-- **Ключевые trade-offs:** Consistency vs Availability, Simplicity vs Flexibility, Cost vs Performance
-- **Главный принцип:** Start simple, evolve when needed. Premature optimization = root of all evil
+All twenty Markdown files directly in this architecture directory now have substantive English reviews, dated October 29, 2026 or earlier. Each chapter records its own evidence and scope. This is directory coverage, not a claim that the entire vault or every linked platform chapter has been reviewed. The [vault audit](../../900-system/_audits/knowledge-base-audit-2026-10-21.md) and [language inventory](../../900-system/_audits/english-migration-2026-10-29.json) preserve exact coverage.
 
----
+## Start with an operation and a quality scenario
 
-## Теоретические основы
+Suppose a customer submits an order and the reply is lost after the order is stored. What should a retry do? A useful answer needs an operation identity, authoritative state, a repeated-intent rule and a response contract. It cannot be derived from a choice of REST versus GraphQL or monolith versus microservices alone. [Api Design](api-design.md) and [Api Rest Deep Dive](api-rest-deep-dive.md) develop that scenario before the distributed-systems chapters explore its more difficult failure cases.
 
-> **Архитектура программного обеспечения** — набор структур, необходимых для рассуждения о системе, каждая из которых включает элементы, отношения между ними и свойства тех и других (Bass, Clements & Kazman, 2012).
+Quality attributes become actionable when expressed as scenarios. Name the actor or stimulus, the conditions, the required response and a measurable outcome. “Fast” is incomplete. “An authenticated customer can obtain the first twenty eligible orders under the stated workload within the response target, with failed requests reported separately” identifies a task and measurement boundary. A recovery scenario needs a loss or corruption event, permitted data loss, recovery time and a tested restoration procedure.
 
-### Формальные определения
+| Concern | Ask a concrete question | Evidence to seek |
+|---|---|---|
+| Correctness | Can a retry create a second charge or overwrite a newer edit? | State invariants, duplicate-intent cases, concurrency schedules |
+| Performance and capacity | Which work is required, and where does it wait under load? | Result-equivalent profiles, distributions, pool/queue waits and errors |
+| Availability and recovery | What can the user do during a dependency failure, and what survives? | Defined service indicators, failure exercises and restore results |
+| Security | Who supplies identity, which operation is authorized, and when is it rechecked? | Trusted context boundaries, refusal cases, tenant and revocation tests |
+| Modifiability | Which teams, modules and stored meanings must change together? | Import/deployment dependencies, compatibility tests, change history |
+| Operability and cost | Who can diagnose, recover and pay for the workload? | Traces, alerts, owned runbooks, resource and billing dimensions |
 
-| Определение | Автор | Суть |
-|-------------|-------|------|
-| «Высокоуровневые структуры системы, дисциплина создания этих структур и документация» | IEEE 1471 / ISO 42010 | Стандартное определение |
-| «Решения, которые вы хотели бы принять правильно на ранней стадии» | Ralph Johnson | Прагматичное определение |
-| «Архитектура — это про significant decisions, где significance измеряется стоимостью изменения» | Grady Booch | Экономическое определение |
-| «Набор архитектурных решений (ADR)» | Michael Nygard | Решение как единица архитектуры |
+These concerns affect one another, but they are not fixed opposite ends of a universal slider. For example, adding an index can improve a read while increasing write costs, whereas a smaller dependency surface can improve security and maintainability together. Adding replicas can help capacity while leaving a shared write bottleneck. State the mechanism and validate the relevant consequences.
 
-### Качественные атрибуты (Quality Attributes)
+## A dependency-ordered route through the section
 
-Архитектура определяется не функциональными требованиями, а **качественными атрибутами** (Bass et al.):
+| Stage | Read and practice | What you should be able to explain afterwards |
+|---|---|---|
+| 1. Operation contracts | [Api Design](api-design.md), [Api Rest Deep Dive](api-rest-deep-dive.md) | Identity, validation, retries, conditional updates, errors and scoped pagination |
+| 2. Alternative interfaces | [Api Graphql Deep Dive](api-graphql-deep-dive.md), [Api Grpc Deep Dive](api-grpc-deep-dive.md), [Api Modern Patterns](api-modern-patterns.md) | Execution and type boundaries, batching, partial results, streaming, cancellation and compatibility |
+| 3. Internal boundaries | [Microservices Vs Monolith](microservices-vs-monolith.md), [Dependency Injection Fundamentals](dependency-injection-fundamentals.md) | Capability/data/deployment separation, object composition, ownership and resource lifetimes |
+| 4. Time and delivery | [Event Driven Architecture](event-driven-architecture.md), [Architecture Distributed Systems](architecture-distributed-systems.md) | Event records, delivery duplication, outboxes, histories and the distinction between known and uncertain outcomes |
+| 5. Distributed guarantees | [Distributed Systems Cap Consistency](distributed-systems-cap-consistency.md), [Distributed Systems Consensus](distributed-systems-consensus.md), [Distributed Systems Quorum Conflicts](distributed-systems-quorum-conflicts.md) | Partition behavior, consensus assumptions, quorum limits, conflict resolution and fencing |
+| 6. Cross-boundary workflows | [Distributed Transactions 2Pc Saga](distributed-transactions-2pc-saga.md) | Prepared decisions, recovery journals, compensation and ambiguous external effects |
+| 7. Bounded operation | [Architecture Resilience Patterns](architecture-resilience-patterns.md), [Architecture Rate Limiting](architecture-rate-limiting.md) | Deadlines, retry eligibility, admission, queue bounds and overload outcomes |
+| 8. Derived results | [Caching Strategies](caching-strategies.md), [Architecture Search Systems](architecture-search-systems.md) | Freshness, invalidation, candidate eligibility, ranking, visibility and stable continuation |
+| 9. Evidence and evolution | [Performance Optimization](performance-optimization.md), [Technical Debt](technical-debt.md) | Workload-based measurement, critical paths, flow control and safe changes with explicit benefit hypotheses |
 
-| Атрибут | Определение | Метрика |
-|---------|-------------|---------|
-| **Availability** | Готовность к выполнению задачи | % uptime, MTBF/MTTR |
-| **Scalability** | Способность обрабатывать рост нагрузки | Throughput при N× нагрузке |
-| **Performance** | Время отклика на событие | Latency P50/P99 |
-| **Modifiability** | Стоимость изменения | Время + стоимость change request |
-| **Security** | Защита от несанкционированного доступа | STRIDE threats mitigated |
-| **Testability** | Лёгкость обнаружения дефектов | Code coverage, fault injection |
+The table is a learning sequence, not a mandated production architecture. A single process can need idempotency, concurrency and durable recovery; a product can depend on remote services from its first release. Revisit earlier chapters when a later failure changes your understanding of an operation's contract.
 
-### Фундаментальные trade-offs
-
-Архитектура — это всегда компромисс. Ключевые оси:
-
-```
-Consistency ◄──────────────► Availability    (CAP theorem, Brewer 2000)
-Simplicity  ◄──────────────► Flexibility     (YAGNI vs extensibility)
-Performance ◄──────────────► Maintainability (оптимизация vs читаемость)
-Coupling    ◄──────────────► Autonomy        (монолит vs микросервисы)
-```
-
-> **См. также**: [[microservices-vs-monolith]] — главный архитектурный выбор, [[event-driven-architecture]] — событийная архитектура, [[dependency-injection-fundamentals]] — управление зависимостями
-
----
-
-
-
-| Вопрос | Куда идти |
-|--------|-----------|
-| Monolith или microservices? | [[microservices-vs-monolith]] |
-| Как проектировать API? | [[api-design]] |
-| Event-driven подход? | [[event-driven-architecture]] |
-| Как кэшировать? | [[caching-strategies]] |
-| Распределённые системы? | [[architecture-distributed-systems]] |
-| Отказоустойчивость? | [[architecture-resilience-patterns]] |
-| Rate limiting? | [[architecture-rate-limiting]] |
-| Поиск и Elasticsearch? | [[architecture-search-systems]] |
-| Оптимизация производительности? | [[performance-optimization]] |
-| Технический долг? | [[technical-debt]] |
-
----
-
-## Architectural Decision Framework
-
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                   ARCHITECTURE DECISION FRAMEWORK                           │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  1. UNDERSTAND REQUIREMENTS                                                │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  Functional:                  Non-Functional:                       │   │
-│  │  • What system does           • Scalability (10x, 100x?)           │   │
-│  │  • Core features              • Availability (99.9%? 99.99%?)      │   │
-│  │  • User flows                 • Latency (P95 < 200ms?)             │   │
-│  │                               • Security, Compliance               │   │
-│  │                               • Cost constraints                   │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                   │                                         │
-│                                   ▼                                         │
-│  2. IDENTIFY TRADE-OFFS                                                    │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                                                                      │   │
-│  │  Consistency ◀──────────────────────────▶ Availability              │   │
-│  │  Simplicity  ◀──────────────────────────▶ Flexibility               │   │
-│  │  Cost        ◀──────────────────────────▶ Performance               │   │
-│  │  Speed       ◀──────────────────────────▶ Quality                   │   │
-│  │                                                                      │   │
-│  │  Pick 2, optimize for them. Accept trade-offs on others.           │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                   │                                         │
-│                                   ▼                                         │
-│  3. EVALUATE OPTIONS                                                       │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                                                                      │   │
-│  │  Option A: Monolith                                                 │   │
-│  │  ├── Pros: Simple, fast, easy debugging                            │   │
-│  │  ├── Cons: Scaling limits, deployment coupling                     │   │
-│  │  └── Fit: Small team, early stage                                  │   │
-│  │                                                                      │   │
-│  │  Option B: Microservices                                           │   │
-│  │  ├── Pros: Independent scaling, team autonomy                      │   │
-│  │  ├── Cons: Complexity, network overhead                            │   │
-│  │  └── Fit: Large team, high scale needs                            │   │
-│  │                                                                      │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                   │                                         │
-│                                   ▼                                         │
-│  4. DOCUMENT DECISION (ADR)                                                │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  Title: Use Event-Driven Architecture for Order Processing          │   │
-│  │  Status: Accepted                                                   │   │
-│  │  Context: Order volume growing, sync processing hits limits        │   │
-│  │  Decision: Use Kafka for async order processing                    │   │
-│  │  Consequences: Added complexity, eventual consistency              │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    O[One useful operation] --> C[Contracts and state invariants]
+    C --> B[Capability data and runtime boundaries]
+    B --> F[Failures delivery and recovery]
+    F --> L[Load freshness and derived results]
+    L --> E[Measure and evolve]
+    E -. revised constraints .-> C
 ```
 
----
-
-## Путь обучения
-
-```
-УРОВЕНЬ 1: Developer (понимаю архитектуру)
-└── [[api-design]] → [[caching-strategies]] → [[microservices-vs-monolith]]
-
-УРОВЕНЬ 2: Senior Developer (принимаю архитектурные решения)
-└── [[event-driven-architecture]] → [[architecture-distributed-systems]] → [[architecture-resilience-patterns]]
-
-УРОВЕНЬ 3: Architect (проектирую системы)
-└── [[architecture-rate-limiting]] → [[architecture-search-systems]] → [[performance-optimization]]
-
-РЕКОМЕНДУЕМЫЙ ПОРЯДОК:
-1. API Design (2-3 дня)           ← REST, GraphQL, gRPC
-2. Caching (2-3 дня)              ← Cache strategies
-3. Monolith vs Microservices      ← Когда что выбирать
-4. Event-Driven (3-5 дней)        ← CQRS, Event Sourcing
-5. Distributed Systems (1 неделя) ← CAP, consistency
-6. Resilience Patterns (2-3 дня)  ← Circuit breaker, retry
-7. Rate Limiting (1-2 дня)        ← Protection patterns
-8. Search Systems (2-3 дня)       ← Elasticsearch
-```
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **Scalability** | Способность обрабатывать растущую нагрузку |
-| **Availability** | Процент времени, когда система работает (99.9% = 8.7h downtime/год) |
-| **Latency** | Время ответа системы |
-| **Throughput** | Количество операций в единицу времени |
-| **CAP Theorem** | Consistency, Availability, Partition Tolerance — выбери 2 |
-| **ACID** | Atomicity, Consistency, Isolation, Durability (транзакции) |
-| **BASE** | Basically Available, Soft state, Eventually consistent |
-| **SLA/SLO/SLI** | Agreement/Objective/Indicator — метрики надёжности |
-
----
-
-## Структура раздела
-
-### Core Architecture
-
-| Статья | Описание |
-|--------|----------|
-| [[microservices-vs-monolith]] | Trade-offs, когда что выбирать |
-| [[api-design]] | REST, GraphQL, gRPC — проектирование API |
-| [[event-driven-architecture]] | Events, CQRS, Event Sourcing |
-
-### Data & Storage
-
-| Статья | Описание |
-|--------|----------|
-| [[caching-strategies]] | Cache-aside, Write-through, TTL стратегии |
-| [[architecture-search-systems]] | Elasticsearch, full-text search |
-| [[databases-overview]] | → Database раздел |
-
-### Distributed Systems
-
-| Статья | Описание |
-|--------|----------|
-| [[architecture-distributed-systems]] | Карта темы — с чего начать |
-| [[distributed-systems-cap-consistency]] | CAP, PACELC, модели согласованности |
-| [[distributed-systems-consensus]] | FLP, Paxos, Raft, split-brain |
-| [[distributed-transactions-2pc-saga]] | 2PC, Saga, компенсации |
-| [[distributed-systems-quorum-conflicts]] | Кворумы, vector clocks, CRDT |
-| [[architecture-resilience-patterns]] | Circuit breaker, retry, bulkhead |
-| [[architecture-rate-limiting]] | Token bucket, distributed limiting |
-
-### Operations
-
-| Статья | Описание |
-|--------|----------|
-| [[performance-optimization]] | Profiling, optimization strategies |
-| [[technical-debt]] | Управление техническим долгом |
-
----
-
-## Architecture Patterns Overview
-
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                    ARCHITECTURE PATTERNS SPECTRUM                           │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  SIMPLICITY ◀────────────────────────────────────────────▶ COMPLEXITY      │
-│                                                                             │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐    │
-│  │ Monolith │  │ Modular  │  │  Service │  │  Micro-  │  │  Distrib │    │
-│  │          │  │ Monolith │  │ Oriented │  │ services │  │  Systems │    │
-│  │          │  │          │  │          │  │          │  │          │    │
-│  │ 1 deploy │  │ 1 deploy │  │ 3-10     │  │ 10-100   │  │ Complex  │    │
-│  │ 1 DB     │  │ modules  │  │ services │  │ services │  │ mesh     │    │
-│  └──────────┘  └──────────┘  └──────────┘  └──────────┘  └──────────┘    │
-│       │              │              │              │              │        │
-│       ▼              ▼              ▼              ▼              ▼        │
-│  Team: 1-5      Team: 5-15     Team: 15-50   Team: 50-200  Team: 200+    │
-│  Stage: MVP     Stage: Growth  Stage: Scale  Stage: Large  Stage: FAANG   │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-```
-
-### Когда что использовать
-
-| Pattern | Team Size | Scale | Когда НЕ использовать |
-|---------|-----------|-------|----------------------|
-| **Monolith** | 1-10 | < 100K users | Нужна независимая масштабируемость |
-| **Modular Monolith** | 5-20 | < 1M users | Уже есть legacy mess |
-| **Microservices** | 20+ | 1M+ users | Маленькая команда, MVP |
-| **Event-Driven** | Any | High throughput | Simple CRUD, low latency |
-| **Serverless** | Any | Variable load | Predictable high load |
-
----
-
-## System Design Checklist
-
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                    SYSTEM DESIGN CHECKLIST                                  │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  □ FUNCTIONAL REQUIREMENTS                                                 │
-│    □ Core features defined                                                 │
-│    □ User stories documented                                               │
-│    □ API contracts specified                                               │
-│                                                                             │
-│  □ NON-FUNCTIONAL REQUIREMENTS                                             │
-│    □ Expected load (users, RPS, data volume)                              │
-│    □ Latency requirements (P50, P95, P99)                                 │
-│    □ Availability target (99.9%? 99.99%?)                                 │
-│    □ Data retention and compliance                                        │
-│                                                                             │
-│  □ DATA DESIGN                                                             │
-│    □ Data model defined                                                   │
-│    □ Database choice justified                                            │
-│    □ Indexing strategy                                                    │
-│    □ Caching strategy                                                     │
-│                                                                             │
-│  □ API DESIGN                                                              │
-│    □ Protocol chosen (REST/GraphQL/gRPC)                                  │
-│    □ Versioning strategy                                                  │
-│    □ Error handling                                                       │
-│    □ Rate limiting                                                        │
-│                                                                             │
-│  □ RESILIENCE                                                              │
-│    □ Failure modes identified                                             │
-│    □ Retry/circuit breaker policies                                       │
-│    □ Fallback strategies                                                  │
-│    □ Disaster recovery plan                                               │
-│                                                                             │
-│  □ SECURITY                                                                │
-│    □ Authentication/Authorization                                         │
-│    □ Data encryption (transit + rest)                                     │
-│    □ Input validation                                                     │
-│    □ Audit logging                                                        │
-│                                                                             │
-│  □ OBSERVABILITY                                                           │
-│    □ Logging strategy                                                     │
-│    □ Metrics and alerts                                                   │
-│    □ Distributed tracing                                                  │
-│    □ Health checks                                                        │
-│                                                                             │
-│  □ OPERATIONS                                                              │
-│    □ Deployment strategy                                                  │
-│    □ Rollback plan                                                        │
-│    □ On-call runbooks                                                     │
-│    □ Capacity planning                                                    │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Key Trade-offs
-
-### Consistency vs Availability (CAP)
-
-| Выбор | Описание | Use Cases |
-|-------|----------|-----------|
-| **CP** | Consistency + Partition tolerance | Banking, inventory |
-| **AP** | Availability + Partition tolerance | Social media, caching |
-
-### Sync vs Async
-
-| Sync | Async |
-|------|-------|
-| Простой код | Сложный код |
-| Blocking | Non-blocking |
-| Меньше throughput | Больше throughput |
-| Immediate feedback | Eventual feedback |
-| User-facing | Background processing |
-
-### SQL vs NoSQL
-
-| SQL | NoSQL |
-|-----|-------|
-| ACID guarantees | Eventual consistency |
-| Fixed schema | Flexible schema |
-| Complex queries | Simple queries |
-| Vertical scaling | Horizontal scaling |
-| Relational data | Document/Key-value |
-
----
-
-## Связи с другими разделами
-
-- [[cloud-overview]] — Cloud patterns
-- [[databases-overview]] — Database architecture
-- [[devops-overview]] — Deployment & operations
-- [[security-overview]] — Security architecture
-- [[programming-overview]] — Code-level patterns
-
----
-
-## Источники
-
-### Теоретические основы
-- **Bass L., Clements P., Kazman R. (2012). Software Architecture in Practice. 3rd ed. Addison-Wesley.** — формальное определение архитектуры, quality attributes, ADD method
-- **ISO/IEC/IEEE 42010:2011. Systems and Software Engineering — Architecture Description.** — международный стандарт описания архитектуры
-- **Brewer E. (2000). Towards Robust Distributed Systems. PODC Keynote.** — CAP theorem: невозможность одновременной гарантии Consistency, Availability, Partition tolerance
-- **Conway M. (1968). How Do Committees Invent? Datamation.** — Conway's Law: структура системы повторяет структуру организации
-
-### Практические руководства
-- "Designing Data-Intensive Applications" by Martin Kleppmann
-- "Building Microservices" by Sam Newman
-- "Software Architecture: The Hard Parts" by Neal Ford
-- [Microsoft Architecture Center](https://docs.microsoft.com/en-us/azure/architecture/)
-- [AWS Architecture Center](https://aws.amazon.com/architecture/)
-
----
-
-## Связь с другими темами
-
-**[[programming-overview]]** — Программирование и архитектура неразрывно связаны: архитектура определяет высокоуровневую структуру системы, а программные паттерны (SOLID, design patterns, clean code) обеспечивают качество реализации на уровне кода. Плохая архитектура невозможна без хорошей кодовой базы, и наоборот — чистый код без продуманной архитектуры превращается в хаос при масштабировании. Понимание обоих уровней — от паттернов проектирования до распределённых систем — необходимо для создания maintainable софта.
-
-**[[cloud-overview]]** — Облачные платформы являются основной средой развёртывания современных архитектур. Managed-сервисы (очереди, базы данных, контейнерные оркестраторы) реализуют архитектурные паттерны: event-driven architecture через SQS/Pub-Sub, микросервисы через ECS/GKE, caching через ElastiCache/Memorystore. Выбор облачной платформы и её сервисов — это архитектурное решение, влияющее на стоимость, vendor lock-in и операционную сложность системы.
-
-**[[databases-overview]]** — Базы данных — фундамент любой архитектуры, и выбор типа БД (реляционная, документная, графовая, колоночная) определяет возможности и ограничения системы. Архитектурные паттерны — CQRS, Event Sourcing, sharding, репликация — тесно связаны с особенностями хранения данных. Понимание CAP-теоремы, consistency моделей и trade-offs различных БД необходимо для принятия обоснованных архитектурных решений.
-
----
-
-## Источники и дальнейшее чтение
-
-- **Kleppmann M. (2017). Designing Data-Intensive Applications. O'Reilly.** — одна из важнейших книг по архитектуре, покрывающая модели данных, репликацию, партиционирование, транзакции и распределённые системы с глубоким теоретическим и практическим подходом
-- **Newman S. (2021). Building Microservices. 2nd edition. O'Reilly.** — практическое руководство по проектированию, развёртыванию и эволюции микросервисных архитектур, включая service mesh, observability и миграцию с монолита
-- **Ford N. et al. (2021). Software Architecture: The Hard Parts. O'Reilly.** — анализ сложных архитектурных решений (trade-off analysis, service granularity, data ownership), которые не имеют однозначно правильного ответа
-
----
-
-*Проверено: 2025-12-22*
-
----
-
-## Проверь себя
-
-> [!question]- У вас стартап из 8 человек, product-market fit ещё не найден. CTO предлагает начать с микросервисов "чтобы потом не переписывать". Какие аргументы вы приведёте против?
-> 1. **Premature optimization:** границы сервисов определяются практикой, не теорией — без понимания нагрузки вы проведёте границы неправильно. 2. **Пивоты:** при смене бизнес-модели придётся переписывать все сервисы и их контракты. 3. **Overhead:** 70% времени уйдёт на инфраструктуру (service discovery, API gateway, distributed tracing) вместо продукта. 4. **Distributed Monolith риск:** без опыта вы получите связанные сервисы с общей БД — худшее из обоих миров. Рекомендация: модульный монолит с чёткими границами модулей — подготовка к разделению без overhead.
-
-> [!question]- Почему каждая дополнительная "девятка" в SLA (99.9% → 99.99% → 99.999%) стоит экспоненциально дороже?
-> 99.9% = 8.7 часов downtime/год, 99.99% = 52 минуты, 99.999% = 5 минут. Переход от 8.7 часов к 52 минутам требует: multi-AZ deployment, автоматический failover, hot standby. Переход к 5 минутам добавляет: multi-region active-active, zero-downtime deployments, automated incident response. Каждый уровень требует удвоения инфраструктуры, команды и процессов. Правило: выбирайте SLA исходя из стоимости downtime для бизнеса, а не "чем больше, тем лучше".
-
-> [!question]- Ваша система требует одновременно high consistency (банковские транзакции) и high availability (99.99%). Как CAP теорема влияет на ваш выбор архитектуры?
-> CAP говорит: при network partition выбирайте CP или AP. Решение — **гибридная архитектура**: критические операции (платежи, баланс) используют CP-систему (PostgreSQL с synchronous replication), некритические (уведомления, аналитика) — AP-систему (Cassandra, eventual consistency). Разные части системы могут иметь разные consistency гарантии. DynamoDB предлагает tunable consistency — strong для чтения баланса, eventual для ленты активности.
-
-> [!question]- Зачем документировать архитектурные решения через ADR, если "код — лучшая документация"?
-> Код показывает КАК, но не ПОЧЕМУ. ADR фиксирует: контекст решения (какая проблема), рассмотренные альтернативы, принятые trade-offs, и последствия. Через 2 года новый разработчик видит Kafka в проекте, но без ADR не знает: почему не RabbitMQ? какие constraints учитывались? когда пересмотреть решение? ADR предотвращает бесконечные дискуссии ("мы это уже обсуждали") и позволяет пересмотреть решение при изменении контекста.
-
----
-
-## Ключевые карточки
-
-Что такое качественные атрибуты (quality attributes) в архитектуре?
-?
-Нефункциональные свойства системы: scalability, reliability, maintainability, security, performance. Архитектура — это решения, которые оптимизируют одни атрибуты за счёт других (trade-offs).
-
-CAP теорема — что можно выбрать на практике?
-?
-При network partition: CP (consistency + partition tolerance) — banking, inventory; AP (availability + partition tolerance) — social media, caching. Без partition все три доступны. Многие системы предлагают tunable consistency (DynamoDB).
-
-Что такое ADR и какой у него формат?
-?
-Architecture Decision Record: Title → Status (accepted/deprecated/superseded) → Context (почему) → Decision (что) → Consequences (trade-offs). Хранятся как нумерованные Markdown файлы в репозитории (ADR-001.md).
-
-Чем SLI отличается от SLO и SLA?
-?
-SLI (Indicator) — метрика (latency P95 = 180ms). SLO (Objective) — целевое значение (P95 < 200ms). SLA (Agreement) — юридическое обязательство с последствиями при нарушении (99.9% uptime, иначе кредит).
-
-В чём разница ACID и BASE?
-?
-ACID: Atomicity, Consistency, Isolation, Durability — строгие транзакции (SQL). BASE: Basically Available, Soft state, Eventually consistent — мягкие гарантии для масштабирования (NoSQL). ACID для корректности, BASE для производительности.
-
-Рекомендуемый порядок эволюции архитектуры?
-?
-Monolith → Modular Monolith → Service-Oriented → Microservices. Start simple, evolve when needed. Modular Monolith (team 5-20, <1M users) — лучший старт в 2024-2025.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Первый шаг | [[api-design]] | Проектирование API — основа взаимодействия между компонентами |
-| Следующий шаг | [[microservices-vs-monolith]] | Главный архитектурный выбор: когда что применять |
-| Углубиться | [[architecture-distributed-systems]] | CAP, consistency, Saga — теория распределённых систем |
-| Практика | [[caching-strategies]] | Оптимизация производительности через кэширование |
-| Отказоустойчивость | [[architecture-resilience-patterns]] | Circuit breaker, retry, bulkhead — паттерны надёжности |
-| Смежная тема | [[databases-overview]] | Выбор БД — фундамент архитектурных решений |
-| Обзор | [[programming-overview]] | Code-level паттерны: SOLID, design patterns |
+## Keep distinct guarantees distinct
+
+CAP concerns the incompatibility of specified consistency and availability properties during a network partition under its formal model. Formal availability is not simply a monthly uptime percentage, and linearizable behavior is not every meaning of “consistent.” [Distributed Systems Cap Consistency](distributed-systems-cap-consistency.md) explains the operation-history scope. Labeling an entire product CP or AP does not tell you how a particular read, write or cross-region failure behaves.
+
+SQL versus NoSQL is not ACID versus eventual consistency. A relational product's guarantee depends on its transaction scope, isolation, replication and client settings; some nonrelational systems offer transactions or strong operations under defined conditions. [Databases Overview](../databases/databases-overview.md) and [Databases Nosql Comparison](../databases/databases-nosql-comparison.md) teach selection through actual access and correctness requirements. Avoid using a business category such as banking or social media as a substitute for an operation contract.
+
+Synchronous versus asynchronous interaction and blocking versus nonblocking execution are also different dimensions. A synchronous API can use nonblocking I/O internally. An asynchronous job can perform blocking work. Queues move waiting and recovery into another boundary, which can improve decoupling while adding delivery, state and monitoring responsibilities. [Event Driven Architecture](event-driven-architecture.md) and [Architecture Resilience Patterns](architecture-resilience-patterns.md) explain what must happen when work is duplicated, delayed or abandoned.
+
+A monolith is not automatically simple, and a service split is not automatically scalable or autonomous. [Microservices Vs Monolith](microservices-vs-monolith.md) separates capability, authoritative data, deployment, runtime and organizational boundaries. [Dependency Injection Fundamentals](dependency-injection-fundamentals.md) applies a related discipline inside a process: receiving an interface does not establish correct ownership, authorization or lifetime. No fixed user count or team size determines the correct combination.
+
+## Describe experience, targets, and agreements precisely
+
+The [Google SRE chapter on service-level objectives](https://sre.google/sre-book/service-level-objectives/) distinguishes an observed indicator (SLI), a target (SLO) and an agreement with defined consequences (SLA). A useful indicator has a numerator, denominator, time window and exclusion policy. Decide what counts as a valid request and a good outcome before measuring the target.
+
+For a request-based 99.9-percent objective across one million valid requests, the arithmetic allows one thousand bad requests under that definition. It does not directly imply an amount of clock-time downtime. A time-based availability indicator has a different denominator. Latency and availability may also use separate or combined good-event criteria. Document those choices, including how missing telemetry and excluded traffic are treated.
+
+Higher targets can require changes in architecture, operations and product behavior, but there is no universal exponential price curve or rule that every extra nine requires active-active regions. Failure domains, recovery paths, deployment practices and common dependencies matter. Replication alone does not provide a tested restore, and a second region can share a bad configuration or corrupted input. Connect the target to [Databases Backup Recovery](../databases/databases-backup-recovery.md), [Cloud Databases Complete](../databases/cloud-databases-complete.md) and the resilience route before estimating the cost.
+
+## Record decisions and show the right views
+
+A useful decision records what was chosen, why its alternatives were rejected, which constraints made it reasonable, and what would cause reconsideration. [Michael Nygard's architecture-decision record](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions) provides a compact context/decision/status/consequences form. Keeping an earlier record and marking it superseded preserves the rationale behind a later change.
+
+For example, an order service might initially keep inventory reservations in the same transaction because the invariant requires an atomic update and the load fits one database. A later proposal to extract inventory must explain how the invariant, failure behavior, compatibility and recovery change. “We need microservices” does not answer those questions. An ADR should point to the workload or tests that support the decision rather than describe a technology as universally best.
+
+Use diagrams to answer a named question. A context view shows users and external systems; a container or runtime view shows major executable/data boundaries; a component view explains responsibilities; a sequence shows ordering and uncertain outcomes; a deployment view shows physical failure domains. The [C4 model](https://c4model.com/) supplies a vocabulary for structural views. [“Container” in that vocabulary](https://c4model.com/abstractions/container) does not necessarily mean a Docker container. Draw trust, state ownership and failure boundaries explicitly where they matter.
+
+Code and configuration remain important evidence, but they rarely preserve why a discarded alternative was unacceptable. Conversely, a diagram can drift from reality. Link views and decisions to actual entry points, schemas, interfaces and checks, and update them when those change. Avoid duplicating a large inventory of service names across pages that cannot be kept synchronized.
+
+## A capstone that connects AI to the rest of the system
+
+Build a small tenant-scoped document assistant, following [Ai Engineering Moc](../../400-ai-ml/ai-engineering-moc.md), [Retrieval And Rag Foundations](../../400-ai-ml/02-core-skills/retrieval-and-rag-foundations.md) and [Aiml Databases Complete](../databases/aiml-databases-complete.md). Start with a source record containing owner, revision and permission state. Retrieval results are derived evidence, not a new authority over the source. Show why a late indexing job cannot safely republish a deleted or superseded document merely because the job succeeds.
+
+Give ingestion an operation identity, durable status and a repeatable-intent rule. Decide whether the HTTP response means accepted work or completed indexing. Add an outbox or another justified handoff, then test duplicate delivery and a lost response. At generation time, check eligibility and provenance under the declared permission model; a database filter supplied from untrusted request data is not sufficient authorization.
+
+Introduce only the distribution needed for the exercise. A remote model already creates a network and cost boundary. Measure time to first useful content, full completion, accepted-answer quality, errors and cost per accepted task. Cancellation of the client response does not prove the provider stopped generating or billing. Bound concurrency and preserve evidence when a tool's external effect becomes uncertain. [Ai Service Boundaries](../../400-ai-ml/05-production/ai-service-boundaries.md), [Agent Production Deployment](../../400-ai-ml/04-agents/agent-production-deployment.md) and [Ai Cost Optimization](../../400-ai-ml/05-production/ai-cost-optimization.md) connect these concerns to AI workloads.
+
+The completion evidence should explain the operation contract, data authority, permission origin, object/resource ownership, failure recovery, load boundary and deployment assumptions. Add an alternative that was rejected and a condition under which it should be reconsidered. Then perform one deliberate failure exercise and one result-equivalent performance comparison. This ties architectural vocabulary to behavior that a reader can inspect and reproduce.
+
+## Continue beyond this directory
+
+[Programming Overview](../../100-foundations/programming/programming-overview.md), [Solid Principles](../../100-foundations/programming/01-principles/solid-principles.md) and [Design Patterns Overview](../../100-foundations/programming/02-design-patterns/design-patterns-overview.md) develop implementation structure. [Databases Overview](../databases/databases-overview.md) connects storage, queries, replication, recovery and clients. [Authentication Authorization](../security/authentication-authorization.md) and [Security Overview](../security/security-overview.md) develop trust and authorization; [Networking Overview](../networking/01-fundamentals/networking-overview.md), [Cloud Overview](../cloud/cloud-overview.md) and [Devops Overview](../devops/devops-overview.md) connect protocols, infrastructure, deployment and operations. Those broader routes retain their own review status; a link from this map is not a factual certification of every linked page.
+
+Begin with stage one if the vocabulary is new. If you already build services, use one failure or difficult change from your own system to choose a route, then return to its prerequisites when a guarantee is unclear. The goal is to explain what a system does, what its evidence establishes and how its boundaries support change—not to reproduce a particular diagram or stack.

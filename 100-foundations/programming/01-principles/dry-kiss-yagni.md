@@ -1,986 +1,280 @@
 ---
-title: "DRY, KISS, YAGNI: мета-принципы проектирования"
+title: "DRY, KISS, and YAGNI: Choosing the Smallest Design That Fits"
+aliases:
+  - "DRY, KISS, YAGNI: мета-принципы проектирования"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-01
 type: concept
+status: published
 tags:
   - topic/programming
-  - topic/principles
+  - topic/design
   - topic/kotlin
 related:
   - "[[clean-code]]"
   - "[[solid-principles]]"
   - "[[code-smells]]"
   - "[[composition-vs-inheritance]]"
-  - "[[oop-fundamentals]]"
+  - "[[coupling-cohesion]]"
+prerequisites:
+  - "[[code-explained-from-zero]]"
+  - "[[clean-code]]"
+  - "[[coupling-cohesion]]"
+reading_time: 17
+difficulty: 3
 ---
 
-# DRY, KISS, YAGNI: мета-принципы проектирования
+# DRY, KISS, and YAGNI: Choosing the Smallest Design That Fits
 
-"Duplication is far cheaper than the wrong abstraction" --- Sandi Metz. Эта фраза противоречит DRY. "Make it work, make it right, make it fast" --- Kent Beck. А ведь "make it right" --- это и KISS, и DRY одновременно. Три мета-принципа звучат просто, но **конфликтуют** друг с другом. Понимание их границ --- то, что отличает инженера от человека, который цитирует акронимы.
+DRY, KISS, and YAGNI are useful questions to ask while code is changing. They are not laws, numerical quality scores, or a recipe to remove every repeated line. A team can apply all three well and still choose different designs, because requirements, risks, and ownership differ.
 
----
+- **DRY** asks whether one fact or rule has several sources of truth.
+- **KISS** asks whether the design is harder to understand or operate than its actual requirements demand.
+- **YAGNI** asks whether a proposed capability solves a need the team has evidence for now.
 
-## Теоретические основы
+The three overlap, but they inspect different costs. Repeating a stable business rule can make it drift. Extracting similar-looking code can hide two policies behind a complicated abstraction. Adding speculative extension points can increase the number of concepts every reader must learn before a second use exists. The goal is not “the fewest lines.” It is a design whose dependencies and choices are understandable, whose important knowledge has a clear owner, and whose complexity pays for a real requirement.
 
-> **Мета-принципы** — принципы более высокого уровня абстракции, чем паттерны проектирования или SOLID: они применимы к любому аспекту системы (код, данные, конфигурация, процессы). DRY, KISS, YAGNI — три фундаментальных мета-принципа, формализующих управление **сложностью** программных систем.
+The examples in [[DesignHeuristicsExamples.kt|the runnable Kotlin module]] are small in-memory models. Its [checker](../../cs-fundamentals/examples/check_design_heuristics.py) compiles every published Kotlin excerpt with warnings as errors and checks representative behavior. The numeric examples use integer minor units and checked arithmetic where shown; they are teaching code, not a payment library or a performance benchmark.
 
-### Формальные определения
-
-| Принцип | Автор | Формальное определение | Что минимизирует |
-|---------|-------|----------------------|-----------------|
-| **DRY** | Hunt & Thomas (1999) | Каждый элемент знания имеет единственное, непротиворечивое, авторитетное представление в системе | Дублирование знания (не кода!) |
-| **KISS** | Kelly Johnson (Lockheed, ~1960) | Системы работают лучше, если остаются простыми, а не усложняются | Accidental complexity |
-| **YAGNI** | Ron Jeffries / Kent Beck (XP, 1999) | Не реализуй функциональность, пока она не нужна прямо сейчас | Speculative generality |
-
-### Связь с теорией сложности
-
-Фред Брукс (1986) в «No Silver Bullet» разделил сложность на:
-- **Essential complexity** — неизбежная сложность предметной области
-- **Accidental complexity** — сложность, привнесённая инструментами и решениями
-
-Мета-принципы направлены на минимизацию accidental complexity:
-- **KISS** → не добавляй сложность без необходимости
-- **YAGNI** → не добавляй функциональность «на будущее»
-- **DRY** → не дублируй знание (дублирование = скрытая сложность синхронизации)
-
-### Фундаментальный конфликт принципов
-
-Мета-принципы **конфликтуют** друг с другом:
-
-```
-DRY + абстракция → может нарушить KISS (лишняя сложность)
-KISS + дублирование → может нарушить DRY (знание в двух местах)
-YAGNI + отказ от абстракции → может создать технический долг
+```mermaid
+flowchart LR
+  requirement[Describe the change or need] --> knowledge[DRY: which fact must stay consistent?]
+  requirement --> comprehension[KISS: what is the clearest working design?]
+  requirement --> evidence[YAGNI: which capability is needed now?]
+  knowledge --> decision[Choose an explicit, proportionate boundary]
+  comprehension --> decision
+  evidence --> decision
+  decision --> feedback[Observe the next real change]
+  feedback --> knowledge
 ```
 
-Сэнди Метц (2016): «Duplication is far cheaper than the wrong abstraction» — разрешение конфликта в пользу KISS/YAGNI над DRY.
+## DRY: keep one authoritative source for a fact
 
-> **См. также**: [[clean-code]] — практики чистого кода, [[code-smells]] — признаки нарушений, [[solid-principles]] — принципы проектирования
+Andrew Hunt and David Thomas use DRY for knowledge that should have one authoritative representation in a system. That definition is narrower and more useful than “never write the same code twice.” Two expressions can be identical while expressing separate rules. Conversely, one rule can be duplicated in different-looking code, configuration, documentation, tests, and database constraints.
 
----
+Ask what the repeated parts mean before extracting them:
 
+| Situation | Usually the important question | Likely direction |
+|---|---|---|
+| A tax rate is copied into several independent call sites | Do these places implement one tax policy? | Give the policy one explicit owner and let callers use it |
+| Two fees both currently multiply by ten percent | Are they governed by one business decision or two? | Keep independent rules separate unless the owner says they change together |
+| Similar parsing code appears at several API boundaries | Does each boundary have a distinct schema or invariant? | Share the stable transformation; keep boundary-specific validation visible |
+| The same fact appears in code and a manually maintained runbook | Which artifact is authoritative, and can the other be generated or checked? | Make the source of truth explicit |
 
-
-### Происхождение и точное определение
-
-Принцип сформулирован Эндрю Хантом и Дэвидом Томасом в книге "The Pragmatic Programmer" (1999):
-
-> "Every piece of knowledge must have a single, unambiguous, authoritative representation within a system."
-
-**Ключевое слово --- "knowledge" (знание), а не "код".** DRY --- это не "нет дублированного кода". Это **единый источник истины** для каждого факта в системе.
-
-### Что DRY на самом деле означает
-
-```
-DRY --- это НЕ:                     DRY --- это:
-──────────────────────────────────── ──────────────────────────────────────
-"Никогда не дублируй код"           "Одно знание --- одно место"
-Механическое удаление дубликатов    Единый источник истины
-Одинаковый код = нарушение DRY      Одинаковый КОД --- случайное совпадение
-                                    Одинаковое ЗНАНИЕ --- нарушение DRY
-```
-
-**Пример "случайного совпадения":**
+A single policy can be expressed once and reused without making callers depend on a generic “everything calculator”:
 
 ```kotlin
-// Два одинаковых метода --- НЕ нарушение DRY!
-// Они описывают РАЗНЫЕ бизнес-правила.
+data class TaxPolicy(val basisPoints: Int) {
+    init { require(basisPoints in 0..10_000) }
+}
 
-fun calculateShippingTax(amount: Double): Double = amount * 0.1
+fun taxAmount(subtotalMinor: Long, policy: TaxPolicy): Long {
+    require(subtotalMinor >= 0)
+    return Math.multiplyExact(subtotalMinor, policy.basisPoints.toLong()) / 10_000L
+}
 
-fun calculateServiceFee(amount: Double): Double = amount * 0.1
-
-// Сегодня обе = 10%. Завтра шиппинг станет 12%, а сервис --- 8%.
-// Если объединить их в одну функцию "calculate10Percent()" ---
-// придётся разделять обратно, добавляя параметры и условия.
+fun orderTax(subtotalMinor: Long, policy: TaxPolicy) = taxAmount(subtotalMinor, policy)
+fun invoiceTax(subtotalMinor: Long, policy: TaxPolicy) = taxAmount(subtotalMinor, policy)
 ```
 
-### Правило трёх (Rule of Three)
+Here `basisPoints` is the shared policy value: `850` means 8.5 percent. The two public functions can retain domain-specific names, while one function owns the arithmetic. The integer division truncates fractional minor units. Real tax calculations must define rounding and may depend on jurisdiction, date, exemptions, currency and audit requirements; this example deliberately handles none of those.
 
-Принцип от Martin Fowler: дублируй спокойно до **третьего раза**. После третьего повторения --- извлекай абстракцию.
+Now compare shipping fees and service fees. Their arithmetic may happen to match today but the policy owners may change them independently:
 
 ```kotlin
-// Первый раз --- напиши
-fun sendWelcomeEmail(user: User) {
-    val subject = "Добро пожаловать, ${user.name}!"
-    val body = loadTemplate("welcome", mapOf("name" to user.name))
-    emailService.send(user.email, subject, body)
-}
-
-// Второй раз --- ОК, можно дублировать
-fun sendOrderConfirmation(user: User, order: Order) {
-    val subject = "Заказ #${order.id} подтверждён"
-    val body = loadTemplate("order_confirm", mapOf("order" to order))
-    emailService.send(user.email, subject, body)
-}
-
-// Третий раз --- пора извлечь абстракцию
-fun sendPasswordReset(user: User, token: String) {
-    val subject = "Сброс пароля"
-    val body = loadTemplate("password_reset", mapOf("token" to token))
-    emailService.send(user.email, subject, body)
-}
-
-// Видим паттерн --- извлекаем:
-data class EmailMessage(
-    val to: String,
-    val subject: String,
-    val template: String,
-    val params: Map<String, Any>
-)
-
-fun sendEmail(message: EmailMessage) {
-    val body = loadTemplate(message.template, message.params)
-    emailService.send(message.to, message.subject, body)
-}
-
-// Теперь каждый вызов:
-sendEmail(EmailMessage(
-    to = user.email,
-    subject = "Добро пожаловать, ${user.name}!",
-    template = "welcome",
-    params = mapOf("name" to user.name)
-))
+fun shippingFee(subtotalMinor: Long): Long = subtotalMinor / 10L
+fun serviceFee(subtotalMinor: Long): Long = subtotalMinor / 10L
 ```
 
-### Когда дублирование ЛУЧШЕ неправильной абстракции
+Combining these into `tenPercentFee(kind, amount)` would make the shared percentage look like one piece of knowledge when there are actually two decisions. If a later rule changes shipping to 12 percent and service to 8 percent, the separate names already expose that independence. Identical code is evidence to inspect, not proof that two concepts should share one abstraction.
 
-Sandi Metz описала типичный путь к "неправильной абстракции":
+### Abstractions should follow a stable relationship
 
-```
-1. Программист видит дублирование
-      ↓
-2. Извлекает абстракцию, даёт имя
-      ↓
-3. Приходит новое требование --- почти подходит
-      ↓
-4. Добавляется параметр и условие
-      ↓
-5. Повторить п.3-4 пять раз
-      ↓
-6. Функция стала: 8 параметров, 12 условий, никто не понимает
+A premature abstraction often begins with duplicated lines. A new case then almost fits; flags, nullable parameters and special cases accumulate; the shared function becomes harder to reason about than the original code. Sandi Metz's essay on the wrong abstraction explores this failure mode; the short phrase “Duplication is far cheaper than the wrong abstraction” is a warning about that trade-off, not a measured cost law. Kent C. Dodds describes a related practice as **AHA: Avoid Hasty Abstractions**.
 
-┌──────────────────────────────────────────────────┐
-│ "Duplication is far cheaper than                 │
-│  the wrong abstraction."  --- Sandi Metz          │
-└──────────────────────────────────────────────────┘
-```
+Before extracting, compare the callers and their change history:
+
+1. Do they represent the same domain rule, or only the same current syntax?
+2. Would they be expected to change together when the requirement changes?
+3. Can the abstraction name its contract without exposing a collection of caller-specific flags?
+4. Does it reduce the knowledge readers need, or merely move code to another file?
+5. Is there already a boundary with an owner, such as a policy, parser, schema or shared component?
+
+There is no universal “wait until the third copy” rule. A team may use a count as a prompt to review an abstraction, but two uses can already share a known invariant, and three similar blocks can still encode independent policies. Start from evidence about meaning and ownership rather than treating a repetition count as proof.
+
+## KISS: prefer a comprehensible path through the design
+
+“KISS” is a shorthand for keeping a system as simple as its real constraints allow. In this chapter it is a design heuristic, not a historical quotation or a claim that one metric defines simplicity. **Simple** does not mean shortest, cleverest, least abstract, or easiest for the author who already knows every hidden assumption.
+
+A useful design makes the normal path and important failure cases easy to find. That may require an explicit type, a boundary, or a few extra lines. A compact function with six boolean switches can expose dozens of behavior combinations and leave callers guessing which combinations are valid. A slightly longer function with named cases may be easier to use correctly.
+
+Kotlin's `when` expression is one tool for expressing a closed choice directly. Here the compiler can require the two response cases to be considered:
 
 ```kotlin
-// Неправильная абстракция: "универсальный" валидатор
-fun validate(
-    value: String,
-    type: ValidationType,
-    minLength: Int? = null,
-    maxLength: Int? = null,
-    pattern: Regex? = null,
-    allowEmpty: Boolean = false,
-    trimBefore: Boolean = true,
-    customValidator: ((String) -> Boolean)? = null,
-    errorPrefix: String = ""
-): ValidationResult {
-    // 50 строк условной логики...
-    // Никто не помнит, какие комбинации параметров валидны
-}
+enum class ResponseClass { SUCCESS, CLIENT_ERROR, SERVER_ERROR }
 
-// Лучше: отдельные, простые валидаторы
-fun validateEmail(email: String): ValidationResult {
-    val trimmed = email.trim()
-    if (trimmed.isBlank()) return ValidationResult.Error("Email обязателен")
-    if (!trimmed.matches(EMAIL_REGEX)) return ValidationResult.Error("Невалидный email")
-    return ValidationResult.Success(trimmed)
-}
-
-fun validatePassword(password: String): ValidationResult {
-    if (password.length < 8) return ValidationResult.Error("Минимум 8 символов")
-    if (!password.any { it.isUpperCase() }) return ValidationResult.Error("Нужна заглавная буква")
-    return ValidationResult.Success(password)
+fun responseClass(code: Int): ResponseClass = when (code) {
+    in 200..299 -> ResponseClass.SUCCESS
+    in 400..499 -> ResponseClass.CLIENT_ERROR
+    else -> ResponseClass.SERVER_ERROR
 }
 ```
 
-### DRY в Kotlin: средства языка
+The function documents its policy in one place. It still makes a simplifying assumption: every code outside the two listed ranges is classified as a server error. If the domain distinguishes redirects, rate limits, or unknown values, the type and mapping should express those requirements instead of pretending the example is universal.
+
+Kotlin's data classes, null-safe operators, named arguments and standard collection functions can reduce ceremony. Language features do not decide whether a class is cohesive or whether a caller understands the result. `when` is exhaustive for suitable closed sets such as enums and sealed hierarchies; it does not make an open interface closed. Use language features to make a model clearer, not to claim that the language has solved the design question.
+
+### Metrics can point to code worth reading; they cannot certify simplicity
+
+A cyclomatic-complexity count summarizes control-flow branches under a particular counting method. Nesting, function length, parameter count and dependency count are also useful inspection signals. None measures the whole mental model, domain difficulty, operational risk, readability for a particular team, or correctness.
+
+The current detekt documentation includes configurable complexity rules and explains their options. A repository may set a threshold in configuration and run the analyzer in CI. That gives the team a consistent warning mechanism; it does not turn the threshold into a universal “simple enough” boundary. A low score can describe an obscure one-line expression, while a higher score can reflect several legitimate business cases that deserve explicit handling.
+
+When an analyzer reports a threshold, inspect the function's cases and contract. Consider naming branches, splitting independent policies, or documenting an invariant. Do not split code solely to satisfy a number if doing so hides the behavior across unrelated files. This connects to [[clean-code]] and [[coupling-cohesion]]: local readability, cohesion and dependency direction are related questions, but no single counter replaces judgment.
+
+## YAGNI: defer capabilities that have no present requirement
+
+**YAGNI** expands to “You Aren't Gonna Need It.” Martin Fowler describes it as an XP mantra that is also used more broadly in agile teams. Applied carefully, it discourages implementing a capability solely because it might someday be useful. It does not mean ignoring requirements that are already known, removing tests, refusing refactoring, or pretending future compatibility has no cost.
+
+Suppose a screen currently needs names in alphabetical order. The standard library already provides that behavior:
 
 ```kotlin
-// --- Extension functions убирают utility-классы ---
-// Java-стиль: StringUtils.isBlankOrEmpty(str)
-// Kotlin DRY: расширение самого типа
-fun String?.isBlankOrEmpty(): Boolean = this.isNullOrBlank()
+fun alphabetize(names: List<String>): List<String> = names.sorted()
+```
 
-// --- Higher-order functions убирают повторяющийся boilerplate ---
-// Вместо дублирования try-catch + logging в каждом методе:
-inline fun <T> withErrorHandling(
-    operationName: String,
-    block: () -> T
-): Result<T> = runCatching {
-    block()
-}.onFailure { error ->
-    logger.error("$operationName failed: ${error.message}", error)
-}
+There is no present requirement for plugin-loaded comparators, locale-aware collation, multiple sorting strategies or runtime policy selection. Adding a generic strategy interface now creates another type and construction path to explain. If the product later requires locale-aware ordering, that requirement provides a reason to add a comparator or a more specific ordering policy. The new abstraction should then express the real behavior rather than the imagined list of all future behaviors.
 
-// Использование:
-fun fetchUser(id: String) = withErrorHandling("fetchUser($id)") {
-    api.getUser(id)
-}
+This is not a rule to reject an interface whenever only one production implementation exists. An interface can already be justified by an external protocol, a domain-owned port, a test seam, independent release ownership or a security boundary. The question is whether the boundary solves a current design need and has a coherent contract, not how many classes implement it today.
 
-fun saveOrder(order: Order) = withErrorHandling("saveOrder(${order.id})") {
-    repository.save(order)
-}
+Likewise, a planned future feature can be a real current requirement when an irreversible decision must be made now. Data retention, migration compatibility, public API versioning and regulatory constraints may make “we will handle it later” expensive or unsafe. YAGNI argues against speculative implementation; it does not excuse skipping risk analysis or delaying a known obligation.
 
-// --- Generics для типобезопасного DRY ---
-interface Repository<T, ID> {
-    fun findById(id: ID): T?
-    fun save(entity: T): T
-    fun delete(id: ID)
-}
+```mermaid
+flowchart TD
+  repeated[Similar implementation appears] --> same{Same rule and same owner?}
+  same -->|No| separate[Keep distinct names or policies]
+  same -->|Yes| source[Identify the authoritative fact]
+  source --> stable{Is the shared contract clear and stable?}
+  stable -->|No| learn[Keep code local and learn from actual changes]
+  stable -->|Yes| extract[Extract the smallest useful shared boundary]
+  learn --> review[Revisit when requirements change]
+  separate --> review
+  extract --> review
+```
 
-class UserRepository : Repository<User, String> {
-    override fun findById(id: String): User? = db.users.find { it.id == id }
-    override fun save(entity: User): User = db.users.upsert(entity)
-    override fun delete(id: String) { db.users.removeById(id) }
-}
+## Resolve the tensions with the requirement in front of you
 
-// --- Делегаты для повторяющихся свойств ---
-class ObservableProperty<T>(
-    initialValue: T,
-    private val onChange: (old: T, new: T) -> Unit
-) : ReadWriteProperty<Any?, T> {
-    private var value = initialValue
+DRY, KISS and YAGNI do not literally contradict one another. They highlight different costs, and a particular design can trade one for another. A team should name the cost it is accepting rather than invoke an acronym as a veto.
 
-    override fun getValue(thisRef: Any?, property: KProperty<*>): T = value
-    override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
-        val old = this.value
-        this.value = value
-        onChange(old, value)
+| Tension | Example | A grounded response |
+|---|---|---|
+| DRY and KISS | One generic endpoint handler has many switches to combine flows that only look similar | Keep clear handlers; share only stable rules such as a validation contract |
+| DRY and independent change | Shipping and service fees use the same formula today | Preserve distinct policies if their owners or change reasons differ |
+| KISS and separation of responsibilities | A short operation needs validation, calculation, persistence and external delivery | Keep a straightforward orchestration path, but let distinct policies and side effects have owners where that improves change and testing |
+| YAGNI and extension points | A design has one implementation and no current variation | Avoid an abstraction added only for hypothetical options; keep a seam when an existing boundary or risk needs it |
+| YAGNI and future safety | A schema or public contract will be hard to change later | Make the known compatibility or safety decision now; do not invent unrelated future capabilities |
+
+An abstraction can simplify the caller while making the whole system more complex. Conversely, a few repeated lines can be the clearest representation when the underlying concepts vary independently. Compare the reader-visible API, deployment and ownership boundaries, testability, and likely change—not the line count alone. [[solid-principles]] offers related design heuristics; it does not require one class per function or one interface per implementation.
+
+## A small worked example: price only what the feature requires
+
+Assume a checkout flow must total a list of lines and apply one configured tax policy. It does not yet support coupons, loyalty points, multiple payment providers or tax jurisdictions. The current requirement does require nonnegative quantities, valid rates and overflow-safe multiplication. Those are not speculative features; they are current input and arithmetic constraints.
+
+```kotlin
+data class CartLine(val unitPriceMinor: Long, val quantity: Int)
+
+data class CheckoutTotal(val subtotalMinor: Long, val taxMinor: Long, val totalMinor: Long)
+
+fun checkoutTotal(lines: List<CartLine>, policy: TaxPolicy): CheckoutTotal {
+    val subtotal = lines.fold(0L) { sum, line ->
+        require(line.unitPriceMinor >= 0 && line.quantity >= 0)
+        Math.addExact(sum, Math.multiplyExact(line.unitPriceMinor, line.quantity.toLong()))
     }
-}
-
-// Использование --- DRY для всех observable свойств:
-class Settings {
-    var theme by ObservableProperty("light") { old, new ->
-        logger.info("Theme changed: $old -> $new")
-    }
-    var fontSize by ObservableProperty(14) { old, new ->
-        logger.info("Font size changed: $old -> $new")
-    }
+    val tax = taxAmount(subtotal, policy)
+    return CheckoutTotal(subtotal, tax, Math.addExact(subtotal, tax))
 }
 ```
+
+This keeps the known tax rate in one policy value (DRY), uses a visible calculation path (KISS), and does not introduce unrequested discount or payment extension systems (YAGNI). The small model still has explicit validity and overflow behavior. It is not production tax or money guidance: real systems must account for currency, rounding, jurisdiction, tax dates, discounts, refunds and audit requirements.
+
+If the next requirement adds coupons, implement that requirement and identify which existing rule it shares. If multiple tax jurisdictions become real, make jurisdiction selection and policy ownership explicit. Do not pre-build a universal pricing framework based only on the possibility that either feature may arrive.
+
+## Kotlin features are options, not replacements for design patterns
+
+A language feature can make a small design direct, but it does not prove that a larger pattern is unnecessary. Choose based on which axis must vary and who owns it:
+
+| Need in the present design | A direct Kotlin option to consider | What it does not automatically replace |
+|---|---|---|
+| A closed set of domain outcomes with exhaustive handling | `sealed interface` or `sealed class` with `when` | An open plugin model or a design where new variants must ship independently |
+| One operation with a small parameterized behavior | A function or lambda | A strategy object with state, lifecycle, several operations or independent ownership |
+| A simple immutable value with named fields | A `data class` and named constructor arguments | A staged builder, validation protocol or complex resource lifecycle |
+| A single language-level singleton within its runtime scope | An `object` declaration | A replaceable scoped service or a test-controlled lifecycle |
+| Convenience logic on a type | An extension function | Dynamic dispatch, a new member, or access to the receiver's private state |
+| A stream with coroutine semantics | `Flow` or a hot-flow type when its lifecycle fits | A generic observer protocol with different delivery guarantees |
+| A wrapper that adds behavior | Delegation or an explicit decorator | Every decorator; extensions and delegation have different dispatch and lifetime behavior |
+
+A visitor may be appropriate when new operations are added more often than the closed set of element types, or when the element hierarchy is controlled separately. A sealed hierarchy can be clearer when variants are closed and callers should handle them exhaustively. Neither is “over-engineering” by pattern name alone. Likewise, builders, factories and interfaces may clarify construction or ownership once those requirements exist.
+
+## A practical review sequence
+
+When a change request arrives, work through these questions in order:
+
+1. **State the current requirement.** What observable behavior must change, and which constraints are already known?
+2. **Trace the knowledge.** Is a rule, schema, value or mapping manually defined in several places? Are two same-looking expressions actually separate business decisions?
+3. **Find the owner.** Which module or team is responsible for the fact and its compatibility contract?
+4. **Choose the smallest clear design.** Share a stable invariant; keep independent policies named; avoid a generic framework without a present reason.
+5. **Preserve real safety and correctness.** Validate inputs, failures, privacy and security needs even when their implementation adds code.
+6. **Test the behavior at its boundary.** Confirm the change and representative failures; use static-analysis findings as prompts, not proof.
+7. **Review the next real change.** If the design becomes hard to extend or repeated knowledge drifts, refactor with evidence. DRY and YAGNI permit refactoring; KISS may require a clearer abstraction.
+
+This sequence applies to configuration and process as well as code. A duplicated operational instruction may be a knowledge-drift risk. A repeated command in two independently owned runbooks may be safer than a shared script no one can deploy or version. Ownership and failure cost belong in the decision.
+
+## Check your understanding
+
+> [!question]- Two functions each multiply by ten percent. Is that automatically a DRY violation?
+> No. First identify whether they implement one shared policy or separate decisions with independent owners and change paths. Identical expressions alone do not establish shared knowledge.
+
+> [!question]- A tax rate is repeated in three services, but each service has a different class layout. What would you inspect?
+> Determine whether the rate is one domain fact, where it is authorized, how it varies by region and time, and whether each service should consume the same policy source. Do not extract unrelated service logic just because the numeric value matches.
+
+> [!question]- A sort operation currently has one use and one required ordering. Does YAGNI forbid an interface?
+> No. It asks what present requirement the interface satisfies. A plugin boundary, independent owner, lifecycle or testing requirement may already justify it; speculative options alone may not.
+
+> [!question]- What does a detekt complexity warning establish?
+> It establishes that the configured rule counted a threshold condition. It invites inspection of branches, nesting and design; it does not prove a function is unreadable or that extracting code will improve it.
+
+> [!question]- A future schema migration will be costly if deferred. Is planning it now YAGNI?
+> No. A known compatibility or safety constraint is a current requirement even if deployment happens later. YAGNI is not an excuse to ignore foreseeable irreversible decisions supported by evidence.
+
+> [!question]- When is a third similar block still not a shared abstraction?
+> When the blocks encode policies that change independently, or a common API would need caller-specific flags and hidden modes. Repetition count is a prompt to inspect meaning, not an automatic extraction threshold.
+
+> [!question]- Which is simpler: one short generic function or three explicit handlers?
+> It depends on what callers must understand and which behaviors change together. Compare the complete contract and change path rather than source-line count.
+
+> [!question]- How can tests and refactoring fit YAGNI?
+> Tests protect behavior the current system must preserve. Refactoring may reduce the cost of a current requirement. YAGNI discourages speculative capability, not verification or improving an existing design.
+
+## Related chapters and sources
+
+| Resource | Why it belongs here |
+|---|---|
+| [[clean-code]] | Names, readable functions and context-sensitive cleanup practices |
+| [[coupling-cohesion]] | Trace knowledge, ownership and real change paths before extracting a shared boundary |
+| [[solid-principles]] | Related design heuristics with different trade-offs; not a command to abstract every operation |
+| [[composition-vs-inheritance]] | Compare collaborator boundaries and reuse when a real variation appears |
+| [[code-smells]] | Use repeated conditions, growing parameter sets and scattered rules as diagnostic signals |
+| [Frederick Brooks, *No Silver Bullet: Essence and Accidents of Software Engineering* (UNC technical report, 1986)](https://www.cs.unc.edu/techreports/86-020.pdf) | Author's original distinction between essential software work and accidental implementation difficulty; the chapter does not imply that every design cost is accidental |
+| [Andrew Hunt and David Thomas, *The Pragmatic Programmer*, 20th anniversary edition (publisher record)](https://pragprog.com/titles/tpp20/the-pragmatic-programmer-20th-anniversary-edition/) | Bibliographic/publisher record for the book associated with DRY; the current publisher page was checked for identity, not treated as a full-book passage |
+| [Martin Fowler, “Yagni”](https://martinfowler.com/bliki/Yagni.html) | Author's description of the XP mantra and its broader use |
+| [Sandi Metz, “The Wrong Abstraction”](https://sandimetz.com/blog/2016/1/20/the-wrong-abstraction) | Author's discussion of the cost of abstractions that force independent cases together |
+| [Kent C. Dodds, “AHA Programming”](https://kentcdodds.com/blog/aha-programming) | Author's framing of “Avoid Hasty Abstractions”; a heuristic rather than a fixed duplication count |
+| [Kent Beck, *Extreme Programming Explained: Embrace Change* (Pearson record)](https://www.pearson.com/en-us/subject-catalog/p/extreme-programming-explained-embrace-change/P200000003361/9780321278654) | Publisher record for the XP book; no unverified quotation or quantitative claim is attributed to it |
+| [detekt complexity rules](https://detekt.dev/docs/rules/complexity/) and [configuration guide](https://detekt.dev/docs/introduction/configurations/) | Current analyzer rule descriptions and configurable thresholds; findings are not a universal measure of design quality |
+| [Kotlin idioms](https://kotlinlang.org/docs/idioms.html) and [coding conventions](https://kotlinlang.org/docs/coding-conventions.html) | Official language guidance for idiomatic Kotlin; examples still need to fit local contracts |
+| [Kotlin data classes](https://kotlinlang.org/docs/data-classes.html) and [sealed classes and interfaces](https://kotlinlang.org/docs/sealed-classes.html) | Official language rules used by the companion examples; see also the current Kotlin documentation linked from [[coupling-cohesion]] |
+
+**Source limits.** The UNC file is the author's technical report, not a claim that software complexity divides neatly into only two measurable quantities. The publisher pages establish book identity and edition details, not full-text access. Fowler, Metz and Dodds are cited for the scope of their own authored posts; no project-wide percentage, universal abstraction threshold, or mandatory three-use rule is inferred. Current detekt and Kotlin documentation was retrieved locally and checked for the specific rule and language claims made above. Failed attempts to reach a dedicated Fowler Rule of Three page and an older Ron Jeffries YAGNI route are retained in the audit, but neither is cited as evidence.
 
 ---
 
-## KISS: Keep It Simple, Stupid
-
-### Происхождение
-
-Принцип приписывают Кларенсу "Келли" Джонсону, ведущему инженеру Lockheed Skunk Works (1960-е). Команда Джонсона создавала шпионский самолёт U-2 и истребитель SR-71 Blackbird.
-
-Требование Джонсона к конструкторам: самолёт должен быть ремонтопригоден средним механиком в полевых условиях с ограниченным набором инструментов. **Сложность = точка отказа.**
-
-> "Keep it simple, stupid" --- не оскорбление. Это напоминание: если конструкция настолько сложна, что её нельзя починить в поле --- она плохо спроектирована.
-
-### Что KISS означает в коде
-
-```
-Простой код:                          Сложный код:
-────────────────────────────────────  ────────────────────────────────────
-Можно понять за 30 секунд             Требует "вчитывания" 5+ минут
-Очевидный поток выполнения            Нелинейный, с callbacks и ветвлениями
-Минимум уровней вложенности           3+ уровня if/for/try
-Использует стандартную библиотеку     Использует custom abstractions
-Легко объяснить новичку               Требует знания "контекста проекта"
-```
-
-### KISS в Kotlin: язык помогает
-
-Kotlin на уровне языка устраняет boilerplate, который в Java заставляет писать "сложно":
-
-```kotlin
-// =============================================
-// Пример 1: Data class вместо 40 строк Java
-// =============================================
-
-// Java --- ~40 строк: class + getters + setters + equals + hashCode + toString + copy
-// Kotlin --- 1 строка:
-data class User(val name: String, val email: String, val age: Int)
-
-// Автоматически: equals(), hashCode(), toString(), copy(), componentN()
-val updated = user.copy(age = user.age + 1)
-val (name, email, _) = user  // destructuring
-
-
-// =============================================
-// Пример 2: Null-safety вместо defensive checks
-// =============================================
-
-// Java --- лесенка проверок:
-// if (user != null) { if (user.getAddress() != null) { ... } }
-
-// Kotlin --- одна строка:
-val city = user?.address?.city ?: "Не указан"
-
-
-// =============================================
-// Пример 3: when вместо switch + break + cast
-// =============================================
-
-// Java: switch без exhaustive check, нужны break, нет smart cast
-// Kotlin: when --- expression, exhaustive для sealed, smart cast
-
-sealed interface PaymentMethod {
-    data class Card(val number: String, val expiry: String) : PaymentMethod
-    data class BankTransfer(val iban: String) : PaymentMethod
-    data object Cash : PaymentMethod
-}
-
-fun describe(method: PaymentMethod): String = when (method) {
-    is PaymentMethod.Card -> "Карта *${method.number.takeLast(4)}"
-    is PaymentMethod.BankTransfer -> "Перевод на ${method.iban}"
-    PaymentMethod.Cash -> "Наличные"
-    // Нет else --- компилятор гарантирует, что все варианты обработаны
-}
-
-
-// =============================================
-// Пример 4: Expression syntax вместо мутабельных переменных
-// =============================================
-
-// Сложно: var + ветвления
-var status: String
-if (code in 200..299) {
-    status = "success"
-} else if (code in 400..499) {
-    status = "client_error"
-} else {
-    status = "server_error"
-}
-
-// Просто: val + when expression
-val status = when (code) {
-    in 200..299 -> "success"
-    in 400..499 -> "client_error"
-    else -> "server_error"
-}
-```
-
-### Метрики простоты
-
-Как измерить, прост ли код? Несколько эвристик:
-
-```
-┌─────────────────────────────────┬─────────────┬───────────────────┐
-│ Метрика                         │ "Просто"    │ "Сложно"          │
-├─────────────────────────────────┼─────────────┼───────────────────┤
-│ Cyclomatic complexity           │ ≤ 5         │ > 10              │
-│ Уровней вложенности             │ ≤ 2         │ > 3               │
-│ Параметров у функции            │ ≤ 3         │ > 5               │
-│ Строк в функции                 │ ≤ 30        │ > 50              │
-│ Зависимостей у класса           │ ≤ 5         │ > 8               │
-│ Время понимания новым человеком │ < 1 мин     │ > 5 мин           │
-└─────────────────────────────────┴─────────────┴───────────────────┘
-```
-
-> [!info] Kotlin-нюанс
-> **detekt** автоматически проверяет cyclomatic complexity, вложенность, длину функций и количество параметров. Настройте пороги в `detekt.yml` и запускайте в CI --- KISS станет не пожеланием, а автоматической проверкой.
-
----
-
-## YAGNI: You Ain't Gonna Need It
-
-### Происхождение
-
-Принцип из Extreme Programming (XP), популяризован Роном Джеффрисом в конце 1990-х. Контекст: XP-команды заметили, что разработчики тратят 50%+ времени на функциональность, которая "понадобится потом". "Потом" обычно не наступает.
-
-> "Always implement things when you actually need them, never when you just foresee that you need them." --- Ron Jeffries
-
-### Стоимость преждевременной генерализации
-
-```
-Написать "на будущее":
-• Время на разработку       → потрачено сейчас
-• Время на тестирование     → потрачено сейчас
-• Время на поддержку        → тратится всегда
-• Когнитивная нагрузка      → увеличена для всех
-• Вероятность использования → 20-30% (исследования Standish Group)
-
-Итого: 70-80% "запасных" фич --- wasted effort.
-```
-
-### Примеры over-engineering
-
-```kotlin
-// =============================================
-// YAGNI-нарушение 1: Visitor вместо sealed class
-// =============================================
-
-// Over-engineering: Visitor pattern "на будущее"
-interface ShapeVisitor<T> {
-    fun visitCircle(circle: Circle): T
-    fun visitRectangle(rectangle: Rectangle): T
-    fun visitTriangle(triangle: Triangle): T
-}
-
-interface Shape {
-    fun <T> accept(visitor: ShapeVisitor<T>): T
-}
-
-class Circle(val radius: Double) : Shape {
-    override fun <T> accept(visitor: ShapeVisitor<T>): T = visitor.visitCircle(this)
-}
-
-class AreaCalculator : ShapeVisitor<Double> {
-    override fun visitCircle(circle: Circle) = Math.PI * circle.radius * circle.radius
-    override fun visitRectangle(rectangle: Rectangle) = rectangle.width * rectangle.height
-    override fun visitTriangle(triangle: Triangle) = 0.5 * triangle.base * triangle.height
-}
-
-// Достаточно: sealed class + when
-sealed interface Shape {
-    data class Circle(val radius: Double) : Shape
-    data class Rectangle(val width: Double, val height: Double) : Shape
-    data class Triangle(val base: Double, val height: Double) : Shape
-}
-
-fun area(shape: Shape): Double = when (shape) {
-    is Shape.Circle -> Math.PI * shape.radius * shape.radius
-    is Shape.Rectangle -> shape.width * shape.height
-    is Shape.Triangle -> 0.5 * shape.base * shape.height
-}
-
-
-// =============================================
-// YAGNI-нарушение 2: Strategy interface с одной реализацией
-// =============================================
-
-// Over-engineering: интерфейс ради интерфейса
-interface SortingStrategy<T : Comparable<T>> {
-    fun sort(items: List<T>): List<T>
-}
-
-class DefaultSortingStrategy<T : Comparable<T>> : SortingStrategy<T> {
-    override fun sort(items: List<T>): List<T> = items.sorted()
-}
-
-class ItemListProcessor<T : Comparable<T>>(
-    private val sortingStrategy: SortingStrategy<T>
-) {
-    fun process(items: List<T>): List<T> = sortingStrategy.sort(items)
-}
-
-// Достаточно: HOF (higher-order function)
-fun <T> process(
-    items: List<T>,
-    comparator: Comparator<T> = compareBy { it.hashCode() }
-): List<T> = items.sortedWith(comparator)
-
-// Или ещё проще:
-val sorted = items.sorted()
-
-
-// =============================================
-// YAGNI-нарушение 3: Abstract Factory "на вырост"
-// =============================================
-
-// Over-engineering: фабрика для одного типа уведомлений
-interface NotificationFactory {
-    fun create(type: String, message: String): Notification
-}
-
-interface Notification {
-    fun send()
-}
-
-class EmailNotification(private val message: String) : Notification {
-    override fun send() { /* email logic */ }
-}
-
-class NotificationFactoryImpl : NotificationFactory {
-    override fun create(type: String, message: String): Notification = when (type) {
-        "email" -> EmailNotification(message)
-        else -> throw IllegalArgumentException("Unknown type: $type")
-    }
-}
-
-// Достаточно: просто функция
-fun sendEmailNotification(message: String) {
-    // email logic
-}
-
-// Когда ДЕЙСТВИТЕЛЬНО появится SMS --- добавить:
-fun sendSmsNotification(phone: String, message: String) {
-    // sms logic
-}
-```
-
-### YAGNI и Kotlin: sealed class вместо паттернов
-
-Kotlin делает YAGNI проще, потому что `sealed class` + `when` заменяет многие паттерны GoF:
-
-```
-┌────────────────────────┬──────────────────────────────────────┐
-│ GoF-паттерн            │ Kotlin-альтернатива (YAGNI)          │
-├────────────────────────┼──────────────────────────────────────┤
-│ Visitor                │ sealed class + when (exhaustive)     │
-│ Strategy               │ Higher-order function (lambda)       │
-│ Builder                │ Named params + default values        │
-│ Factory Method         │ Companion object + invoke()          │
-│ Singleton              │ object declaration                   │
-│ Observer (простой)     │ Flow / StateFlow                     │
-│ Decorator              │ Extension functions / delegation     │
-│ Template Method        │ Higher-order function с lambda       │
-└────────────────────────┴──────────────────────────────────────┘
-```
-
-> [!info] Kotlin-нюанс
-> Sealed class + when --- это **exhaustive pattern matching**. Добавление нового варианта приводит к **ошибке компиляции** во всех when-выражениях. Не нужен Visitor для "расширяемости" --- компилятор уже контролирует полноту обработки.
-
----
-
-## Напряжения между принципами
-
-### DRY vs KISS
-
-```
-Конфликт: абстракция ради DRY добавляет сложность (нарушает KISS)
-
-Пример:
-┌──────────────────────────────────────────────────────────────────┐
-│ DRY говорит: "Извлеки повторяющийся код в общую функцию"       │
-│ KISS говорит: "Два простых метода лучше одного сложного"        │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-```kotlin
-// Два endpoint'а с похожей, но разной логикой
-
-// DRY-подход: одна "универсальная" функция
-fun handleRequest(
-    type: RequestType,
-    payload: Any,
-    validate: Boolean = true,
-    transform: Boolean = true,
-    notify: Boolean = false,
-    audit: Boolean = false
-): Response {
-    if (validate) validate(payload, type)    // Что именно валидируем?
-    val data = if (transform) transform(payload, type) else payload
-    val result = process(data, type)
-    if (notify) sendNotification(result, type)
-    if (audit) auditLog(result, type)
-    return result.toResponse(type)
-}
-
-// KISS-подход: два простых метода
-fun handleUserRegistration(payload: RegistrationRequest): Response {
-    validate(payload)
-    val user = createUser(payload)
-    sendWelcomeEmail(user)
-    return Response.created(user.toDto())
-}
-
-fun handleOrderCreation(payload: OrderRequest): Response {
-    validate(payload)
-    val order = createOrder(payload)
-    auditLog(order)
-    return Response.created(order.toDto())
-}
-```
-
-**Решение:** Дублирование допустимо, если альтернатива --- запутанная абстракция. Применяй DRY к **знаниям** (бизнес-правила, конфигурация), а KISS --- к **коду** (реализация).
-
-### KISS vs SOLID
-
-```
-Конфликт: SRP требует разделения, но разделение добавляет файлы и навигацию
-
-┌──────────────────────────────────────────────────────────────────┐
-│ SOLID (SRP) говорит: "Раздели по причинам изменения"           │
-│ KISS говорит: "20 строк в одном файле проще 3 файлов по 10"    │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-```kotlin
-// SOLID-максимализм: 5 классов для простой операции
-class OrderValidator { fun validate(order: Order) { /* ... */ } }
-class OrderCalculator { fun calculate(order: Order): Double { /* ... */ } }
-class OrderPersister { fun save(order: Order) { /* ... */ } }
-class OrderNotifier { fun notify(order: Order) { /* ... */ } }
-class OrderProcessor(
-    private val validator: OrderValidator,
-    private val calculator: OrderCalculator,
-    private val persister: OrderPersister,
-    private val notifier: OrderNotifier
-) {
-    fun process(order: Order) { /* ... */ }
-}
-
-// KISS-прагматизм: один класс, пока не появятся разные причины изменения
-class OrderService(
-    private val repository: OrderRepository,
-    private val emailService: EmailService
-) {
-    fun processOrder(order: Order) {
-        require(order.items.isNotEmpty()) { "Order must have items" }
-        val total = order.items.sumOf { it.price * it.quantity }
-        val saved = repository.save(order.copy(total = total))
-        emailService.sendConfirmation(saved)
-    }
-}
-```
-
-### YAGNI vs OCP (Open/Closed Principle)
-
-```
-Конфликт: OCP требует "точек расширения", YAGNI --- "не делай заранее"
-
-┌──────────────────────────────────────────────────────────────────┐
-│ OCP говорит: "Предусмотри расширение без изменения кода"        │
-│ YAGNI говорит: "Не предусматривай то, что не нужно сейчас"      │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-```kotlin
-// YAGNI сейчас --- один вариант оплаты
-fun processPayment(order: Order) {
-    stripeApi.charge(order.total, order.paymentToken)
-}
-
-// Когда ДЕЙСТВИТЕЛЬНО понадобится второй способ --- тогда и рефакторим:
-interface PaymentProcessor {
-    fun charge(amount: Double, token: String)
-}
-
-class StripeProcessor(private val api: StripeApi) : PaymentProcessor {
-    override fun charge(amount: Double, token: String) = api.charge(amount, token)
-}
-
-class PayPalProcessor(private val api: PayPalApi) : PaymentProcessor {
-    override fun charge(amount: Double, token: String) = api.process(amount, token)
-}
-```
-
-**Решение:** "Make it work, make it right, make it fast" (Kent Beck). Сначала рабочий код, потом правильный, потом быстрый. Абстракции добавляй при **второй** необходимости (Rule of Three), не при первой.
-
-### Сводная таблица конфликтов
-
-```
-┌──────────────────┬───────────────────────────────────────────────┐
-│ Конфликт         │ Как разрешать                                 │
-├──────────────────┼───────────────────────────────────────────────┤
-│ DRY vs KISS      │ DRY для знаний, KISS для реализации          │
-│ KISS vs SRP      │ Разделяй при реальных причинах изменения     │
-│ YAGNI vs OCP     │ Абстрагируй при 2-й необходимости            │
-│ DRY vs YAGNI     │ Rule of Three: 3-й дубликат → абстракция     │
-│ KISS vs DRY      │ Простая дупликация лучше сложной абстракции   │
-│ YAGNI vs тесты   │ Тестируемость --- реальное требование, не YAGNI│
-└──────────────────┴───────────────────────────────────────────────┘
-```
-
----
-
-## Практические примеры Kotlin: до и после
-
-### Пример 1: DRY через extension function
-
-```kotlin
-// ---- ДО: дублирование форматирования в 5 местах ----
-class UserProfileScreen {
-    fun showCreatedDate(user: User) {
-        val formatter = SimpleDateFormat("dd MMM yyyy", Locale("ru"))
-        createdLabel.text = formatter.format(user.createdAt)
-    }
-}
-
-class OrderDetailScreen {
-    fun showOrderDate(order: Order) {
-        val formatter = SimpleDateFormat("dd MMM yyyy", Locale("ru"))
-        dateLabel.text = formatter.format(order.createdAt)
-    }
-}
-
-// ---- ПОСЛЕ: extension function --- DRY без класса-утилиты ----
-fun Date.formatRussian(): String {
-    val formatter = SimpleDateFormat("dd MMM yyyy", Locale("ru"))
-    return formatter.format(this)
-}
-
-// Использование:
-createdLabel.text = user.createdAt.formatRussian()
-dateLabel.text = order.createdAt.formatRussian()
-```
-
-### Пример 2: KISS через sealed class
-
-```kotlin
-// ---- ДО: сложная иерархия классов + интерфейсы ----
-interface ApiResult
-interface SuccessResult : ApiResult { val data: Any }
-interface ErrorResult : ApiResult { val error: Throwable }
-interface LoadingResult : ApiResult
-class SuccessResultImpl(override val data: Any) : SuccessResult
-class ErrorResultImpl(override val error: Throwable) : ErrorResult
-class LoadingResultImpl : LoadingResult
-
-fun handle(result: ApiResult) {
-    if (result is SuccessResult) { /* ... */ }
-    else if (result is ErrorResult) { /* ... */ }
-    else if (result is LoadingResult) { /* ... */ }
-}
-
-// ---- ПОСЛЕ: sealed class --- KISS + type safety ----
-sealed class ApiResult<out T> {
-    data class Success<T>(val data: T) : ApiResult<T>()
-    data class Error(val exception: Throwable) : ApiResult<Nothing>()
-    data object Loading : ApiResult<Nothing>()
-}
-
-fun <T> handle(result: ApiResult<T>) = when (result) {
-    is ApiResult.Success -> showData(result.data)    // smart cast!
-    is ApiResult.Error -> showError(result.exception)
-    ApiResult.Loading -> showSpinner()
-}
-```
-
-### Пример 3: YAGNI --- не создавай абстракции заранее
-
-```kotlin
-// ---- ДО: "А вдруг понадобится кэш для всего!" ----
-interface Cache<K, V> {
-    fun get(key: K): V?
-    fun put(key: K, value: V)
-    fun invalidate(key: K)
-    fun invalidateAll()
-    fun size(): Int
-}
-
-class InMemoryCache<K, V> : Cache<K, V> {
-    private val map = mutableMapOf<K, V>()
-    override fun get(key: K) = map[key]
-    override fun put(key: K, value: V) { map[key] = value }
-    override fun invalidate(key: K) { map.remove(key) }
-    override fun invalidateAll() { map.clear() }
-    override fun size() = map.size
-}
-
-class UserRepository(private val cache: Cache<String, User>) { /* ... */ }
-
-// ---- ПОСЛЕ: просто Map пока хватает ----
-class UserRepository {
-    private val cache = mutableMapOf<String, User>()
-
-    fun getUser(id: String): User {
-        return cache.getOrPut(id) { api.fetchUser(id) }
-    }
-}
-
-// Когда реально понадобится eviction, TTL, etc. --- тогда подключим
-// полноценную библиотеку (Caffeine, Guava Cache).
-// Не изобретай велосипед заранее.
-```
-
-### Пример 4: Всё вместе --- рефакторинг с тремя принципами
-
-```kotlin
-// ---- ДО: нарушены все три принципа ----
-
-// DRY: валидация дублируется
-// KISS: сложная условная логика
-// YAGNI: поддержка 3 типов скидок, когда есть только 1
-fun processOrder(order: Order, user: User, discountType: String?) {
-    // Валидация (дублирование)
-    if (order.items.isEmpty()) throw Exception("no items")
-    if (user.id.isEmpty()) throw Exception("no user")
-
-    var total = 0.0
-    for (item in order.items) {
-        total += item.price * item.qty
-    }
-
-    // YAGNI: 3 типа скидок, реально есть только процентная
-    when (discountType) {
-        "percentage" -> total *= 0.9
-        "fixed" -> total -= 10.0  // Никогда не используется
-        "loyalty" -> {            // Никогда не используется
-            val points = user.loyaltyPoints ?: 0
-            total -= points * 0.01
-        }
-    }
-
-    // Валидация (дублирование)
-    if (total <= 0) throw Exception("invalid total")
-    if (user.balance < total) throw Exception("insufficient funds")
-
-    // Сохранение
-    database.save(order.copy(total = total))
-}
-
-// ---- ПОСЛЕ: DRY + KISS + YAGNI ----
-
-fun processOrder(order: Order, user: User) {
-    // Валидация: require (DRY + KISS --- стандартные функции Kotlin)
-    require(order.items.isNotEmpty()) { "Order must have items" }
-    require(user.id.isNotBlank()) { "User must have an ID" }
-
-    // Расчёт (KISS: простое выражение)
-    val subtotal = order.items.sumOf { it.price * it.qty }
-    val total = applyDiscount(subtotal, STANDARD_DISCOUNT_RATE)
-
-    // Проверка баланса
-    check(total > 0) { "Total must be positive, got $total" }
-    check(user.balance >= total) {
-        "Insufficient funds: need $total, have ${user.balance}"
-    }
-
-    repository.save(order.copy(total = total))
-}
-
-// YAGNI: только процентная скидка --- потому что только она нужна
-private fun applyDiscount(amount: Double, rate: Double): Double =
-    amount * (1 - rate)
-
-private const val STANDARD_DISCOUNT_RATE = 0.1
-```
-
----
-
-## Знаменитые цитаты
-
-| Цитата | Автор | Контекст |
-|--------|-------|----------|
-| "Premature optimization is the root of all evil" | Donald Knuth, 1974 | "Мы должны забыть о маленьких оптимизациях 97% времени" |
-| "Make it work, make it right, make it fast" | Kent Beck | Порядок приоритетов разработки |
-| "Duplication is far cheaper than the wrong abstraction" | Sandi Metz, 2014 | Критика слепого DRY |
-| "Simplicity is the ultimate sophistication" | Леонардо да Винчи | Применимо к коду: простое решение = зрелое решение |
-| "The best code is no code at all" | Jeff Atwood | Каждая строка --- потенциальный баг |
-| "Always implement things when you actually need them" | Ron Jeffries | Определение YAGNI |
-| "Programs must be written for people to read" | Abelson & Sussman, SICP | KISS для кода |
-
----
-
-## Подводные камни
-
-### 1. "DRY-маньяк": абстрагирует всё
-
-Видит 2 одинаковые строки --- немедленно извлекает в функцию. Через месяц проект из 50 файлов превращается в 200 файлов по 10 строк, где невозможно найти бизнес-логику.
-
-**Лечение:** Rule of Three. Дублирование --- не грех. Неправильная абстракция --- грех.
-
-### 2. "KISS-релятивист": у каждого своё "просто"
-
-"Мне это просто" --- говорит senior про монадический стек трансформеров. Простота --- не субъективное ощущение, а **измеримая** характеристика: cyclomatic complexity, уровни вложенности, число зависимостей.
-
-**Лечение:** Используйте detekt для объективных метрик. Проверяйте: может ли junior-разработчик понять код за 5 минут?
-
-### 3. "YAGNI как оправдание": не рефакторить
-
-"Нам это пока не нужно" --- говорят 6 месяцев подряд. Код обрастает техническим долгом. YAGNI не означает "не рефакторить". YAGNI означает "не добавлять функциональность на будущее".
-
-**Лечение:** Различайте "новый функционал" (YAGNI) и "улучшение существующего" (рефакторинг). Рефакторинг --- не нарушение YAGNI.
-
-### 4. Конфликт принципов в команде
-
-Один разработчик --- фанат DRY, другой --- KISS. Код-ревью превращается в бесконечный спор.
-
-**Лечение:** Явные правила в guidelines проекта: "Rule of Three для DRY", "Макс. cyclomatic complexity = 10", "Интерфейс --- только при 2+ реализациях".
-
----
-
-## Проверь себя
-
-> [!question]- Два метода содержат одинаковый код: `amount * 0.1`. Это нарушение DRY?
-> Нет, если они описывают **разные бизнес-правила** (например, налог на доставку и сервисный сбор). Сегодня оба 10%, но завтра могут измениться независимо. DRY --- о дублировании **знаний**, не кода. Одинаковый код --- случайное совпадение. Объединение приведёт к "неправильной абстракции" Sandi Metz.
-
-> [!question]- Разработчик создал интерфейс `PaymentProcessor` с единственной реализацией `StripeProcessor`. Какой принцип нарушен?
-> YAGNI. Интерфейс для единственной реализации --- преждевременная абстракция. Когда реально появится второй способ оплаты --- тогда и извлекайте интерфейс (это займёт 5 минут в IDE). До этого момента интерфейс только добавляет когнитивную нагрузку при навигации. Исключение: если интерфейс нужен для тестирования (мок).
-
-> [!question]- Функция `handleRequest()` принимает 8 параметров, 5 из которых --- boolean флаги. Какие принципы нарушены?
-> **KISS** --- слишком много параметров, сложно понять поведение (2^5 = 32 комбинации флагов). **DRY в неправильной форме** --- попытка объединить разную логику в одну "универсальную" функцию. Решение: разбить на отдельные функции `handleUserRegistration()`, `handleOrderCreation()` и т.д.
-
-> [!question]- Как Kotlin помогает соблюдать KISS на уровне языка? Назовите 4 фичи.
-> 1) **Data classes** --- убирают boilerplate equals/hashCode/toString (40 строк Java = 1 строка Kotlin). 2) **Null-safety** --- убирает defensive checks (`if != null` лесенки). 3) **Expression syntax** --- `when` и `if` как выражения, без `var` + присвоения. 4) **Default parameters + named arguments** --- убирают цепочки перегрузок и Builder pattern.
-
-> [!question]- Чем отличается "дублирование кода" от "дублирования знания"?
-> Дублирование **кода** --- одинаковые строки в разных местах (может быть случайным совпадением, не требует рефакторинга). Дублирование **знания** --- одно бизнес-правило определено в нескольких местах (при изменении нужно обновить все). Пример: ставка налога `0.2` захардкожена в 5 файлах --- это дублирование знания. Два метода с `amount * 0.1` для разных бизнес-целей --- дублирование кода (допустимо).
-
----
-
-## Ключевые карточки
-
-Что на самом деле означает DRY?
-?
-"Every piece of **knowledge** must have a single, unambiguous, authoritative representation within a system" (Hunt, Thomas, 1999). Ключевое слово --- **knowledge** (знание), а не код. Одинаковый код --- не обязательно нарушение DRY, если он описывает разные бизнес-правила.
-
-Что такое Rule of Three и зачем оно нужно?
-?
-Принцип от Martin Fowler: дублируй до третьего раза, после третьего повторения --- извлекай абстракцию. Защита от преждевременной абстракции: два совпадения могут быть случайностью, три --- паттерн.
-
-Как Sandi Metz описала проблему "неправильной абстракции"?
-?
-"Duplication is far cheaper than the wrong abstraction." Типичный путь: программист видит дубликат → извлекает абстракцию → новые требования "почти подходят" → добавляются параметры и условия → функция превращается в нечитаемый монстр с 8 параметрами и 12 ветвлениями.
-
-Откуда взялся KISS и что он означает в коде?
-?
-Kelly Johnson, Lockheed Skunk Works, 1960-е. Требование: самолёт должен ремонтироваться средним механиком в поле. В коде: решение должно быть понятно любому разработчику без "вчитывания". Метрики: cyclomatic complexity ≤ 5, вложенность ≤ 2, параметров ≤ 3.
-
-Что такое YAGNI и откуда он взялся?
-?
-"You Ain't Gonna Need It" --- принцип из Extreme Programming (Ron Jeffries, конец 1990-х). Реализуй функциональность только когда она реально нужна. Исследования: 70--80% "запасных" фич никогда не используются (Standish Group).
-
-Как разрешить конфликт DRY vs KISS?
-?
-DRY --- для **знаний** (бизнес-правила, конфигурация): одно место определения. KISS --- для **реализации** (код): два простых метода лучше одного сложного "универсального". Простая дупликация кода лучше сложной абстракции.
-
-Как разрешить конфликт YAGNI vs OCP?
-?
-Правило Kent Beck: "Make it work, make it right, make it fast." Абстракции добавляй при **второй** необходимости (Rule of Three), не при первой. YAGNI не запрещает рефакторинг --- он запрещает преждевременную генерализацию.
-
-Какие GoF-паттерны Kotlin заменяет средствами языка?
-?
-Visitor → sealed class + when. Strategy → higher-order function. Builder → named params + default values. Factory Method → companion object + invoke(). Singleton → object declaration. Observer → Flow/StateFlow. Decorator → extension functions / delegation.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Чистый код | [[clean-code]] | Практики именования, функций, комментариев в Kotlin |
-| SOLID | [[solid-principles]] | 5 принципов ООП-дизайна, которые конфликтуют с KISS/YAGNI |
-| Запахи | [[code-smells]] | Как распознать нарушения DRY/KISS/YAGNI в существующем коде |
-| ООП | [[composition-vs-inheritance]] | Композиция vs наследование --- контекст для правильного DRY |
-| Основы ООП | [[oop-fundamentals]] | Фундамент, на котором стоят все принципы |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Brooks F. (1986). No Silver Bullet — Essence and Accident in Software Engineering. IEEE Computer.** — разделение essential и accidental complexity, фундамент для понимания мета-принципов
-- **Hunt A., Thomas D. (1999). The Pragmatic Programmer. Addison-Wesley.** — формальное определение DRY: «Every piece of knowledge must have a single, unambiguous, authoritative representation»
-- **Beck K. (1999). Extreme Programming Explained. Addison-Wesley.** — YAGNI как часть XP-методологии
-- **Metz S. (2016). The Wrong Abstraction.** — формализация конфликта DRY vs KISS: «duplication is far cheaper than the wrong abstraction»
-
-### Первоисточники
-- Hunt A., Thomas D. (1999). *The Pragmatic Programmer*. --- Определение DRY: "Every piece of knowledge must have a single, unambiguous, authoritative representation within a system"
-- Beck K. (1999). *Extreme Programming Explained*. --- YAGNI как часть методологии XP
-- Martin R. C. (2008). *Clean Code*. --- Применение принципов к именованию, функциям, комментариям
-
-### Критика и переосмысление
-- Metz S. (2014). [The Wrong Abstraction](https://sandimetz.com/blog/2016/1/20/the-wrong-abstraction) --- "Duplication is far cheaper than the wrong abstraction"
-- Dodds K. C. [AHA Programming](https://kentcdodds.com/blog/aha-programming) --- "Avoid Hasty Abstractions" как развитие идей Sandi Metz
-- [DRY --- Wikipedia](https://en.wikipedia.org/wiki/Don%27t_repeat_yourself) --- история и контекст принципа
-- [YAGNI --- Wikipedia](https://en.wikipedia.org/wiki/You_aren%27t_gonna_need_it) --- определение и контекст XP
-
-### Kotlin-ресурсы
-- Moskala M. (2024). *Effective Kotlin*. --- Применение принципов в контексте Kotlin
-- [Kotlin Idioms](https://kotlinlang.org/docs/idioms.html) --- официальные идиомы, реализующие KISS
-- [Coding Conventions](https://kotlinlang.org/docs/coding-conventions.html) --- стиль кода Kotlin
-- [KISS in Android: Kotlin and Compose Best Practices](https://medium.com/@ramadan123sayed/keep-it-simple-stupid-kiss-in-android-kotlin-and-jetpack-compose-best-practices-4c910df93659) --- KISS в контексте Android
-
-### Обзорные статьи
-- [DRY, KISS & YAGNI Principles Guide](https://www.boldare.com/blog/kiss-yagni-dry-principles/) --- обзор с примерами
-- [YAGNI: The pragmatic path](https://mikelvu.medium.com/yagni-the-pragmatic-path-to-prevent-over-engineering-in-software-development-e897911dedcb) --- over-engineering примеры
-- [YAGNI Revisited](https://enterprisecraftsmanship.com/posts/yagni-revisited/) --- Enterprise Craftsmanship о границах применения
-
----
-
-*Проверено: 2026-02-19 | Источники верифицированы*
+*English translation and substantive technical review completed 2026-11-01. Seven Kotlin excerpts, local assertions, source retrieval and diagram evidence are scoped in the accompanying audit; these checks do not certify a universal design score.*

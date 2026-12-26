@@ -1,7 +1,7 @@
 ---
-title: "Код с объяснением каждой детали (с нуля)"
+title: "Code explained from zero: Kotlin, algorithms and data structures"
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-31
 type: tutorial
 status: published
 tags:
@@ -12,1933 +12,391 @@ related:
   - "[[code-explained-advanced]]"
   - "[[arrays-strings]]"
   - "[[recursion-fundamentals]]"
-reading_time: 64
+reading_time: 65
 difficulty: 2
+primary_sources:
+  - url: "https://kotlinlang.org/docs/basic-syntax.html"
+    title: "Kotlin basic syntax and language references"
+    accessed: 2026-10-31
+  - url: "https://kotlinlang.org/docs/numbers.html"
+    title: "Kotlin numbers and overflow"
+    accessed: 2026-10-31
+  - url: "https://algs4.cs.princeton.edu/41graph/BreadthFirstPaths.java.html"
+    title: "Sedgewick and Wayne: breadth-first paths implementation"
+    accessed: 2026-10-31
 ---
 
-# Код с объяснением каждой детали (с нуля)
+# Code explained from zero
 
-## Введение
+A program changes state according to rules. To understand one, follow the values, identify which statement runs next, and connect that step to the result the program promises. Syntax matters because it expresses those rules; memorizing a long list of algorithms without tracing their state does not supply the same understanding.
 
-Этот документ объясняет КАЖДУЮ строку кода так, чтобы человек без опыта мог понять что происходит. Мы начнём с самых базовых концепций и постепенно перейдём к сложным алгоритмам.
+This tutorial starts with Kotlin variables, arrays, control flow and functions, then develops search, sorting, containers, recursion, dynamic programming, graphs and range structures. The later sections are a return route, not prerequisites for writing your first loop. Work through the early traces until you can predict them, then revisit the advanced examples after their linked chapters. [[cs-fundamentals-overview]] supplies the broader dependency map.
 
----
+The [complete algorithm module](examples/FromZeroAlgorithms.kt) retains runnable implementations of all these topics, with a separate [verification program](examples/FromZeroChecks.kt). Examples target **Kotlin/JVM**: the recorded compiler is 2.4.21 and the runtime is Java 17. The code uses JVM APIs such as `PriorityQueue` and checked arithmetic where stated; copying it into a Native, JS or Android project requires that target's own build and API checks. The [runner](examples/check_from_zero.py) and [dated record](../../900-system/_audits/from-zero-checks-2026-10-31.json) make the actual execution reproducible.
 
-## Теоретические основы
+## Read a small program before reading an algorithm
 
-> **Программирование** — процесс создания инструкций (программ) для компьютера, описывающих последовательность операций над данными. Любая программа сводится к трём базовым конструкциям: **последовательность**, **ветвление**, **цикл** (Бём и Якопини, 1966).
-
-### Таксономия фундаментальных концепций
-
-| Концепция | Что делает | Аналогия |
-|-----------|-----------|----------|
-| **Переменная** | Хранит данные (число, текст, логическое значение) | Подписанная коробка |
-| **Условие (if/else)** | Выбирает одну из ветвей выполнения | Развилка на дороге |
-| **Цикл (for/while)** | Повторяет действие заданное число раз или пока условие истинно | Конвейер |
-| **Функция** | Именованный блок кода, принимающий входные данные и возвращающий результат | Рецепт |
-| **Массив** | Упорядоченная коллекция элементов с доступом по индексу | Ряд пронумерованных ячеек |
-| **Рекурсия** | Функция вызывает сама себя для решения подзадачи | Матрёшка |
-
-### Путь изучения
-
-Документ строит знания послойно: (1) переменные и типы данных, (2) условия и циклы, (3) функции и массивы, (4) рекурсия и сортировки, (5) деревья и графы. Каждый слой опирается на предыдущий. Для продвинутых тем — см. [[code-explained-advanced]], [[arrays-strings]], [[recursion-fundamentals]].
-
----
-
-# ЧАСТЬ 1: БАЗОВЫЕ КОНЦЕПЦИИ
-
-## 1.1 Что такое переменные и типы данных
+A Kotlin console program begins at `fun main()`. Braces group statements; parentheses contain arguments or a condition; `//` begins a comment. Comments explain intent but do not change execution. The following is a complete independent program:
 
 ```kotlin
-// ПЕРЕМЕННАЯ — это "коробка" для хранения данных
-// val = неизменяемая (нельзя изменить после создания)
-// var = изменяемая (можно изменять)
-
-val name = "Алиса"     // Строка (текст) — нельзя изменить
-var age = 25           // Целое число — можно изменить
-age = 26               // Теперь age = 26
-
-// ТИПЫ ДАННЫХ (что можно хранить):
-val number: Int = 42           // Целое число от -2 млрд до +2 млрд
-val bigNumber: Long = 10000000000L  // Большое целое число (до ~9 квинтиллионов)
-val decimal: Double = 3.14     // Дробное число
-val flag: Boolean = true       // true (да) или false (нет)
-val letter: Char = 'A'         // Один символ
-val text: String = "Привет"    // Строка (много символов)
-```
-
-**Почему это важно:**
-- `Int` может хранить числа до ~2 миллиардов
-- Если числа больше — используем `Long`
-- Если результат вычислений может превысить Int — сразу используем Long
-
----
-
-## 1.2 Что такое массив (Array)
-
-```kotlin
-// МАССИВ — это список элементов, к которым можно обращаться по номеру (индексу)
-// Индексы начинаются с 0!
-
-val numbers = intArrayOf(10, 20, 30, 40, 50)
-//            индекс:     0   1   2   3   4
-
-// Как читать этот код:
-// intArrayOf(...) — создаёт массив целых чисел
-// numbers[0] = 10 (первый элемент)
-// numbers[1] = 20 (второй элемент)
-// numbers[4] = 50 (пятый элемент, последний)
-
-// Получить элемент по индексу:
-val first = numbers[0]   // first = 10
-val third = numbers[2]   // third = 30
-
-// Изменить элемент:
-numbers[0] = 100         // Теперь массив: [100, 20, 30, 40, 50]
-
-// Размер массива:
-val size = numbers.size  // size = 5
-
-// Создать массив заданного размера, заполненный нулями:
-val zeros = IntArray(10)  // [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-
-// Создать массив с формулой:
-val squares = IntArray(5) { index -> index * index }
-// { index -> index * index } — это "лямбда-функция"
-// Для каждого индекса вычисляется index * index
-// Результат: [0, 1, 4, 9, 16]
-// index=0: 0*0=0
-// index=1: 1*1=1
-// index=2: 2*2=4
-// index=3: 3*3=9
-// index=4: 4*4=16
-```
-
----
-
-## 1.3 Циклы — как перебирать элементы
-
-```kotlin
-// ЦИКЛ FOR — повторяет действие несколько раз
-
-// Способ 1: перебрать числа от 0 до 4
-for (i in 0..4) {
-    println(i)  // Выведет: 0, 1, 2, 3, 4
-}
-// 0..4 означает "от 0 до 4 включительно"
-
-// Способ 2: перебрать числа от 0 до 4 (не включая 4)
-for (i in 0 until 4) {
-    println(i)  // Выведет: 0, 1, 2, 3
-}
-// until означает "до, но не включая"
-
-// Способ 3: перебрать все элементы массива
-val arr = intArrayOf(10, 20, 30)
-for (element in arr) {
-    println(element)  // Выведет: 10, 20, 30
-}
-
-// Способ 4: перебрать индексы массива
-for (i in arr.indices) {
-    println("Индекс $i содержит ${arr[i]}")
-}
-// Выведет:
-// Индекс 0 содержит 10
-// Индекс 1 содержит 20
-// Индекс 2 содержит 30
-
-// ЦИКЛ WHILE — повторяет пока условие истинно
-var count = 0
-while (count < 3) {
-    println(count)  // Выведет: 0, 1, 2
-    count++         // count = count + 1
+fun main() {
+    val name: String = "Alice"
+    var visits: Int = 2
+    visits = visits + 1
+    val counts = intArrayOf(3, 1, 4)
+    counts[0] = 5
+    println("$name has $visits visits; first count = ${counts[0]}")
+    check(visits == 3 && counts[0] == 5)
 }
 ```
 
----
+`val name` declares a binding that cannot later be reassigned; `: String` states its type; `=` supplies its initial value. Kotlin can often infer a type, so `val name = "Alice"` is equivalent here. `var visits` permits assignment of another `Int`. The right side of `visits = visits + 1` is evaluated using the old value two, then the result three replaces it. `==` compares values; it does not assign them.
 
-## 1.4 Условия — принятие решений
+The `val counts` binding still points to the same array after `counts[0] = 5`. Its elements are mutable even though the binding is fixed. Thus `val` does not mean that an entire reachable object graph is immutable. A `List<T>` interface is read-only through that reference, but a separate mutable alias can still change the underlying collection. [Basic syntax](https://kotlinlang.org/docs/basic-syntax.html), [array mutability](https://kotlinlang.org/docs/arrays.html), [collection interfaces](https://kotlinlang.org/docs/collections-overview.html).
+
+The string uses `$name` to insert a simple value and `${counts[0]}` to insert an expression. `println` displays text and ends the output line. `check(condition)` throws if a demonstration's expected result is false, so a mistaken prediction stops the program. Public input preconditions in the module usually use `require`, which throws `IllegalArgumentException` when callers violate the stated domain.
+
+### Types and arithmetic have limits
+
+`Int` is a signed 32-bit integer, ranging from −2,147,483,648 to 2,147,483,647; `Long` is signed 64-bit. An `L` suffix selects a Long literal, as in `10_000_000_000L`; underscores improve readability without changing the value. `Double` represents floating-point numbers with finite precision, `Boolean` holds `true` or `false`, and a single-quoted `Char` differs from a double-quoted `String`.
+
+On the JVM, overflowing ordinary Int arithmetic does not automatically throw. Converting the already-overflowed result to Long cannot recover the lost value: `a.toLong() + b` widens before addition, while `(a + b).toLong()` widens afterward. The fixture observes this difference at `Int.MAX_VALUE`. Checked operations such as `Math.addExact` or `Math.multiplyExact` can reject overflow when that is the chosen contract. Using Long moves the boundary; it does not create unlimited integers. An integer literal can take an expected parameter type, while an Int variable needs an explicit conversion when a Long parameter is required. [Numbers and overflow](https://kotlinlang.org/docs/numbers.html).
+
+Integer division discards the fractional part toward zero: `7 / 2` is three, while `7.0 / 2` is 3.5. `%` is remainder. Choose the numeric model before interpreting a formula, especially when a loop accumulates counts, distances or money. Algorithmic correctness over mathematical integers does not prove correctness after machine overflow.
+
+A Kotlin `Char` stores one UTF-16 code unit, not necessarily a complete Unicode character. For example, the supplementary emoji represented by `"\uD83D\uDE00"` occupies two Char values in the tested String. A user-perceived character can involve still more code points. ASCII examples are useful for learning syntax, but a string algorithm must state whether it processes code units, code points or grapheme clusters. [Characters](https://kotlinlang.org/docs/characters.html), [strings](https://kotlinlang.org/docs/strings.html).
+
+### Arrays, indexing and copies
+
+`intArrayOf(10,20,30)` creates a primitive integer array. Its three entries occupy indices `0`, `1` and `2`, while `size` reports `3`. The last valid index is `size-1`; an empty array has no valid index. `values.indices` supplies exactly the valid range, so the code needs no hard-coded boundary. `IntArray(5)` creates five zeros, while `IntArray(5) { index -> index * index }` calls an initializer for each index and produces `[0,1,4,9,16]`.
+
+The braces in that initializer contain a lambda, a function value. `index ->` names its input and the expression after the arrow computes the element. A primitive `IntArray` differs from a generic `Array<Int>`; the latter uses boxed elements on the JVM. Array `==` does not perform element-by-element equality, so the tests use `contentEquals`. `copyOf()` creates a distinct primitive array; assigning `val second = first` creates another reference to the same array. [Array creation, representation and comparison](https://kotlinlang.org/docs/arrays.html).
+
+## Control flow turns state into a process
+
+`for (index in 0..3)` visits zero through three inclusively. The exclusive upper bound in `0 until 3` means the loop never visits index three. In this tutorial, sequence ranges are usually **half-open**: `[left,right)` includes left and excludes right, so their length is `right-left`. An empty range has equal endpoints. The module's binary search deliberately uses a closed candidate interval instead; each algorithm states its own boundaries.
+
+A `while` loop reevaluates a condition before each iteration. A loop needs an argument for progress: which state changes so the condition eventually becomes false? A `for` over a finite array range supplies a finite iteration sequence, but a nested operation can still fail or do more work than expected. An `if/else` selects a branch, `&&` combines conditions with short-circuit evaluation, and `when` chooses among alternatives. [Kotlin control flow](https://kotlinlang.org/docs/control-flow.html).
 
 ```kotlin
-// IF-ELSE — выполняет код в зависимости от условия
-
-val age = 18
-
-if (age >= 18) {
-    println("Совершеннолетний")
-} else {
-    println("Несовершеннолетний")
-}
-
-// Операторы сравнения:
-// ==  равно
-// !=  не равно
-// <   меньше
-// >   больше
-// <=  меньше или равно
-// >=  больше или равно
-
-// Логические операторы:
-// &&  И (оба условия должны быть true)
-// ||  ИЛИ (хотя бы одно условие true)
-// !   НЕ (инвертирует true<->false)
-
-val x = 5
-if (x > 0 && x < 10) {
-    println("x между 0 и 10")
-}
-
-// WHEN — выбор из нескольких вариантов (как switch)
-val grade = 'A'
-when (grade) {
-    'A' -> println("Отлично")
-    'B' -> println("Хорошо")
-    'C' -> println("Удовлетворительно")
-    else -> println("Неизвестная оценка")
+fun main() {
+    val values = intArrayOf(3, 1, 4)
+    var total = 0L
+    for (index in values.indices) {
+        total += values[index]
+    }
+    val description = if (total >= 8) "at least eight" else "below eight"
+    when {
+        values.isEmpty() -> println("No values")
+        total > 0 -> println("Positive total: $description")
+        else -> println("Nonpositive total")
+    }
+    check(total == 8L)
 }
 ```
 
----
+Before the loop, total is zero. After index zero it is three, after index one it is four, and after index two it is eight. The invariant is: before processing index `i`, total equals the sum of elements before `i`. Adding `values[i]` extends that prefix by one element. At exit every element has been processed, so the invariant proves the final sum. This explanation is stronger than saying that the loop “goes through the array.”
 
-## 1.5 Функции — переиспользуемый код
+### Functions name a contract
 
-```kotlin
-// ФУНКЦИЯ — блок кода, который можно вызывать по имени
+A function declaration names inputs and a result: `fun add(a: Int, b: Int): Int { return a + b }`. Calling `add(3,5)` binds those arguments to the parameters for that call. `return` ends that invocation with a value; reaching the end of a Unit-returning function produces no separate data result. An expression-bodied function can write `fun multiply(a: Int, b: Int) = a*b` when the result is a single expression.
 
-// Простая функция без параметров и возврата:
-fun sayHello() {
-    println("Привет!")
-}
-sayHello()  // Вызов функции
+Default arguments reduce repeated call syntax, but they do not change a function's numeric domain. The module's `checkedPower(base: Long, exponent: Int = 2)` multiplies a result initialized to one by the base `exponent` times, requires a nonnegative exponent and rejects Long overflow. Thus `checkedPower(3)` is nine, `checkedPower(3,3)` is twenty-seven, and exponent zero returns the empty product one. Negative exponents would need a different result type and contract. [Functions and arguments](https://kotlinlang.org/docs/functions.html).
 
-// Функция с параметрами:
-fun greet(name: String) {
-    println("Привет, $name!")
-}
-greet("Алиса")  // Выведет: Привет, Алиса!
+A nullable type such as `Link<T>?` can hold either a link or `null`, meaning no link. `?.` accesses a member only when the receiver is nonnull; `?:` supplies an alternative; `!!` asserts nonnull and can fail at runtime. Prefer a checked local value or an explicit branch when explaining an invariant. The fixture separately verifies that direct member access through a nullable receiver is rejected by the compiler. [Null safety](https://kotlinlang.org/docs/null-safety.html).
 
-// Функция с возвратом значения:
-fun add(a: Int, b: Int): Int {
-    return a + b  // Возвращает результат
-}
-val sum = add(3, 5)  // sum = 8
+## Search: keep track of what has been ruled out
 
-// Короткая запись для простых функций:
-fun multiply(a: Int, b: Int) = a * b  // То же что return a * b
+### Maximum and linear search
 
-// Функция с значением по умолчанию:
-fun power(base: Int, exponent: Int = 2): Int {
-    var result = 1
-    for (i in 1..exponent) {
-        result *= base
-    }
-    return result
-}
-power(3)     // = 9 (3^2, exponent по умолчанию = 2)
-power(3, 3)  // = 27 (3^3)
-```
+To find a maximum, start from the first value and retain the largest seen so far. Starting from zero would incorrectly return zero for `[-7,-2,-9]`, whose maximum is −2. Since an empty array has no maximum under this result contract, `maximum` rejects it rather than inventing a value. Each later comparison preserves the invariant that `best` is the maximum of the processed prefix.
 
----
-
-# ЧАСТЬ 2: БАЗОВЫЕ АЛГОРИТМЫ
-
-## 2.1 Поиск максимума в массиве
+The full function appears in the [module](examples/FromZeroAlgorithms.kt); its essential loop is:
 
 ```kotlin
-/**
- * Задача: найти максимальный элемент в массиве
- *
- * Идея: проходим по всем элементам, запоминаем наибольший
- *
- * Временная сложность: O(n) — проходим по каждому элементу один раз
- */
-fun findMax(arr: IntArray): Int {
-    // Шаг 1: Проверка на пустой массив
-    // Если массив пуст, бросаем ошибку (иначе не с чем сравнивать)
-    if (arr.isEmpty()) {
-        throw IllegalArgumentException("Массив не может быть пустым")
-    }
-
-    // Шаг 2: Берём первый элемент как начальный максимум
-    // Почему первый? Потому что он точно есть (массив не пустой)
-    var max = arr[0]
-
-    // Шаг 3: Проходим по остальным элементам
-    // Начинаем с индекса 1, потому что индекс 0 уже учтён в max
-    for (i in 1 until arr.size) {
-        // Шаг 4: Если текущий элемент больше max, обновляем max
-        if (arr[i] > max) {
-            max = arr[i]
-        }
-    }
-
-    // Шаг 5: Возвращаем найденный максимум
-    return max
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// arr = [3, 7, 2, 9, 1]
-//
-// Начало: max = 3 (первый элемент)
-//
-// i=1: arr[1]=7, 7 > 3? ДА → max = 7
-// i=2: arr[2]=2, 2 > 7? НЕТ → max = 7 (без изменений)
-// i=3: arr[3]=9, 9 > 7? ДА → max = 9
-// i=4: arr[4]=1, 1 > 9? НЕТ → max = 9
-//
-// Результат: 9
-```
-
----
-
-## 2.2 Линейный поиск (Linear Search)
-
-```kotlin
-/**
- * Задача: найти индекс элемента target в массиве
- *
- * Идея: проверяем каждый элемент по очереди
- *
- * Временная сложность: O(n) — в худшем случае проверим все элементы
- */
-fun linearSearch(arr: IntArray, target: Int): Int {
-    // Проходим по каждому индексу
-    for (i in arr.indices) {
-        // Если нашли искомый элемент, возвращаем его индекс
-        if (arr[i] == target) {
-            return i  // Нашли! Выходим из функции
-        }
-    }
-    // Если дошли сюда — элемент не найден
-    return -1  // -1 означает "не найдено"
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// arr = [4, 2, 7, 1, 9], target = 7
-//
-// i=0: arr[0]=4, 4 == 7? НЕТ → продолжаем
-// i=1: arr[1]=2, 2 == 7? НЕТ → продолжаем
-// i=2: arr[2]=7, 7 == 7? ДА → return 2
-//
-// Результат: 2 (индекс элемента 7)
-```
-
----
-
-## 2.3 Бинарный поиск (Binary Search) — ВАЖНО!
-
-```kotlin
-/**
- * Задача: найти элемент в ОТСОРТИРОВАННОМ массиве
- *
- * Идея: каждый раз отбрасываем половину массива
- * 1. Смотрим на средний элемент
- * 2. Если он = target → нашли!
- * 3. Если он > target → ищем в левой половине
- * 4. Если он < target → ищем в правой половине
- *
- * Временная сложность: O(log n) — очень быстро!
- * Для 1 миллиона элементов: ~20 сравнений вместо 1 миллиона
- */
-fun binarySearch(arr: IntArray, target: Int): Int {
-    // left и right — границы области поиска
-    var left = 0              // Левая граница (начало массива)
-    var right = arr.size - 1  // Правая граница (конец массива)
-
-    // Пока область поиска не пуста
-    while (left <= right) {
-        // Находим средний индекс
-        // (left + right) / 2 может переполниться, поэтому так:
-        val mid = left + (right - left) / 2
-
-        when {
-            // Случай 1: нашли искомый элемент
-            arr[mid] == target -> return mid
-
-            // Случай 2: средний элемент больше target
-            // Значит target находится СЛЕВА от mid
-            arr[mid] > target -> right = mid - 1
-
-            // Случай 3: средний элемент меньше target
-            // Значит target находится СПРАВА от mid
-            else -> left = mid + 1
-        }
-    }
-
-    // Элемент не найден
-    return -1
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// arr = [1, 3, 5, 7, 9, 11, 13], target = 7
-//        0  1  2  3  4  5   6
-//
-// Шаг 1: left=0, right=6
-//        mid = 0 + (6-0)/2 = 3
-//        arr[3] = 7
-//        7 == 7? ДА → return 3
-//
-// Результат: 3
-
-// ПРИМЕР когда элемент НЕ в середине:
-// arr = [1, 3, 5, 7, 9, 11, 13], target = 11
-//
-// Шаг 1: left=0, right=6, mid=3
-//        arr[3]=7, 7 < 11 → left = 4
-//
-// Шаг 2: left=4, right=6, mid=5
-//        arr[5]=11, 11 == 11? ДА → return 5
-```
-
----
-
-## 2.4 Сортировка пузырьком (Bubble Sort)
-
-```kotlin
-/**
- * Задача: отсортировать массив по возрастанию
- *
- * Идея: многократно проходим по массиву,
- *       меняя местами соседние элементы если они в неправильном порядке.
- *       Большие элементы "всплывают" в конец как пузырьки.
- *
- * Временная сложность: O(n²) — медленно для больших массивов
- */
-fun bubbleSort(arr: IntArray) {
-    val n = arr.size
-
-    // Внешний цикл: сколько раз пройдём по массиву
-    // После i-го прохода, i последних элементов уже на месте
-    for (i in 0 until n - 1) {
-
-        // Внутренний цикл: проход по массиву
-        // n - 1 - i: не проверяем уже отсортированные элементы в конце
-        for (j in 0 until n - 1 - i) {
-
-            // Если текущий элемент больше следующего — меняем местами
-            if (arr[j] > arr[j + 1]) {
-                // Обмен значениями (swap)
-                val temp = arr[j]      // Сохраняем arr[j] во временную переменную
-                arr[j] = arr[j + 1]    // Записываем arr[j+1] в arr[j]
-                arr[j + 1] = temp      // Записываем сохранённое значение в arr[j+1]
-            }
-        }
-    }
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// arr = [5, 3, 8, 1, 2]
-//
-// === Проход 1 (i=0) ===
-// j=0: [5,3,8,1,2] → 5>3? ДА → swap → [3,5,8,1,2]
-// j=1: [3,5,8,1,2] → 5>8? НЕТ
-// j=2: [3,5,8,1,2] → 8>1? ДА → swap → [3,5,1,8,2]
-// j=3: [3,5,1,8,2] → 8>2? ДА → swap → [3,5,1,2,8]
-// После прохода 1: [3,5,1,2,8] — 8 на своём месте!
-//
-// === Проход 2 (i=1) ===
-// j=0: 3>5? НЕТ
-// j=1: 5>1? ДА → swap → [3,1,5,2,8]
-// j=2: 5>2? ДА → swap → [3,1,2,5,8]
-// После прохода 2: [3,1,2,5,8] — 5,8 на местах
-//
-// === Проход 3 (i=2) ===
-// j=0: 3>1? ДА → swap → [1,3,2,5,8]
-// j=1: 3>2? ДА → swap → [1,2,3,5,8]
-// После прохода 3: [1,2,3,5,8] — отсортировано!
-```
-
----
-
-## 2.5 Сортировка слиянием (Merge Sort) — Divide & Conquer
-
-```kotlin
-/**
- * Задача: отсортировать массив
- *
- * Идея (Divide & Conquer — разделяй и властвуй):
- * 1. РАЗДЕЛЯЙ: Делим массив пополам
- * 2. Рекурсивно сортируем обе половины
- * 3. ВЛАСТВУЙ: Сливаем две отсортированные половины в одну
- *
- * Временная сложность: O(n log n) — быстро!
- */
-fun mergeSort(arr: IntArray): IntArray {
-    // Базовый случай: массив из 0 или 1 элемента уже отсортирован
-    if (arr.size <= 1) return arr
-
-    // Шаг 1: Делим массив пополам
-    val mid = arr.size / 2
-
-    // arr.sliceArray создаёт новый массив из части исходного
-    val left = arr.sliceArray(0 until mid)     // Левая половина
-    val right = arr.sliceArray(mid until arr.size)  // Правая половина
-
-    // Шаг 2: Рекурсивно сортируем обе половины
-    val sortedLeft = mergeSort(left)
-    val sortedRight = mergeSort(right)
-
-    // Шаг 3: Сливаем отсортированные половины
-    return merge(sortedLeft, sortedRight)
-}
-
-/**
- * Функция слияния двух отсортированных массивов
- */
-fun merge(left: IntArray, right: IntArray): IntArray {
-    // Результирующий массив
-    val result = IntArray(left.size + right.size)
-
-    // Указатели на текущие элементы в left и right
-    var i = 0  // Указатель для left
-    var j = 0  // Указатель для right
-    var k = 0  // Указатель для result
-
-    // Пока есть элементы в обоих массивах
-    while (i < left.size && j < right.size) {
-        // Берём меньший элемент и кладём в result
-        if (left[i] <= right[j]) {
-            result[k] = left[i]
-            i++  // Двигаем указатель left
-        } else {
-            result[k] = right[j]
-            j++  // Двигаем указатель right
-        }
-        k++  // Двигаем указатель result
-    }
-
-    // Копируем оставшиеся элементы из left (если есть)
-    while (i < left.size) {
-        result[k] = left[i]
-        i++
-        k++
-    }
-
-    // Копируем оставшиеся элементы из right (если есть)
-    while (j < right.size) {
-        result[k] = right[j]
-        j++
-        k++
-    }
-
-    return result
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// arr = [38, 27, 43, 3]
-//
-// mergeSort([38, 27, 43, 3]):
-//   Делим: left=[38,27], right=[43,3]
-//
-//   mergeSort([38, 27]):
-//     Делим: left=[38], right=[27]
-//     mergeSort([38]) → [38] (базовый случай)
-//     mergeSort([27]) → [27] (базовый случай)
-//     merge([38], [27]) → [27, 38]
-//
-//   mergeSort([43, 3]):
-//     Делим: left=[43], right=[3]
-//     mergeSort([43]) → [43]
-//     mergeSort([3]) → [3]
-//     merge([43], [3]) → [3, 43]
-//
-//   merge([27,38], [3,43]):
-//     i=0, j=0: 27 vs 3 → берём 3 → [3,_,_,_]
-//     i=0, j=1: 27 vs 43 → берём 27 → [3,27,_,_]
-//     i=1, j=1: 38 vs 43 → берём 38 → [3,27,38,_]
-//     оставшийся 43 → [3,27,38,43]
-//
-// Результат: [3, 27, 38, 43]
-```
-
----
-
-# ЧАСТЬ 3: СТРУКТУРЫ ДАННЫХ
-
-## 3.1 Стек (Stack) — LIFO
-
-```kotlin
-/**
- * СТЕК — структура данных "последний вошёл — первый вышел" (LIFO)
- *
- * Представьте стопку тарелок:
- * - Новую тарелку кладём СВЕРХУ (push)
- * - Берём тарелку тоже СВЕРХУ (pop)
- *
- * Операции:
- * - push(x): добавить элемент на вершину
- * - pop(): удалить и вернуть элемент с вершины
- * - peek(): посмотреть верхний элемент (не удаляя)
- * - isEmpty(): пустой ли стек?
- */
-class Stack<T> {
-    // Используем MutableList для хранения элементов
-    // Последний элемент списка = вершина стека
-    private val items = mutableListOf<T>()
-
-    // Добавить элемент на вершину
-    fun push(item: T) {
-        items.add(item)  // Добавляем в конец списка
-    }
-
-    // Удалить и вернуть элемент с вершины
-    fun pop(): T {
-        if (isEmpty()) {
-            throw NoSuchElementException("Стек пуст")
-        }
-        return items.removeAt(items.size - 1)  // Удаляем последний
-    }
-
-    // Посмотреть верхний элемент (без удаления)
-    fun peek(): T {
-        if (isEmpty()) {
-            throw NoSuchElementException("Стек пуст")
-        }
-        return items.last()  // Возвращаем последний
-    }
-
-    // Проверить, пуст ли стек
-    fun isEmpty() = items.isEmpty()
-
-    // Размер стека
-    fun size() = items.size
-}
-
-// ПРИМЕР ИСПОЛЬЗОВАНИЯ:
-val stack = Stack<Int>()
-stack.push(1)   // Стек: [1]
-stack.push(2)   // Стек: [1, 2]
-stack.push(3)   // Стек: [1, 2, 3]
-
-println(stack.peek())  // 3 (верхний элемент)
-println(stack.pop())   // 3 (удалили верхний)
-// Стек теперь: [1, 2]
-println(stack.pop())   // 2
-println(stack.pop())   // 1
-// Стек теперь пуст
-
-// ПРИМЕНЕНИЕ: Проверка сбалансированности скобок
-fun isBalanced(s: String): Boolean {
-    val stack = Stack<Char>()
-
-    for (char in s) {
-        when (char) {
-            '(', '[', '{' -> stack.push(char)  // Открывающая → в стек
-            ')' -> {
-                if (stack.isEmpty() || stack.pop() != '(') return false
-            }
-            ']' -> {
-                if (stack.isEmpty() || stack.pop() != '[') return false
-            }
-            '}' -> {
-                if (stack.isEmpty() || stack.pop() != '{') return false
-            }
-        }
-    }
-
-    return stack.isEmpty()  // Стек должен быть пуст в конце
-}
-
-// isBalanced("({[]})") → true
-// isBalanced("([)]") → false
-// isBalanced("((") → false
-```
-
----
-
-## 3.2 Очередь (Queue) — FIFO
-
-```kotlin
-/**
- * ОЧЕРЕДЬ — структура данных "первый вошёл — первый вышел" (FIFO)
- *
- * Как очередь в магазине:
- * - Новый человек встаёт В КОНЕЦ (enqueue)
- * - Обслуживают того, кто С НАЧАЛА (dequeue)
- *
- * Операции:
- * - enqueue(x): добавить в конец
- * - dequeue(): удалить и вернуть элемент с начала
- * - peek(): посмотреть первый элемент
- * - isEmpty(): пуста ли очередь?
- */
-class Queue<T> {
-    private val items = mutableListOf<T>()
-
-    // Добавить в конец очереди
-    fun enqueue(item: T) {
-        items.add(item)
-    }
-
-    // Удалить и вернуть первый элемент
-    fun dequeue(): T {
-        if (isEmpty()) {
-            throw NoSuchElementException("Очередь пуста")
-        }
-        return items.removeAt(0)  // Удаляем первый элемент
-    }
-
-    // Посмотреть первый элемент
-    fun peek(): T {
-        if (isEmpty()) {
-            throw NoSuchElementException("Очередь пуста")
-        }
-        return items.first()
-    }
-
-    fun isEmpty() = items.isEmpty()
-    fun size() = items.size
-}
-
-// ПРИМЕР:
-val queue = Queue<Int>()
-queue.enqueue(1)   // Очередь: [1]
-queue.enqueue(2)   // Очередь: [1, 2]
-queue.enqueue(3)   // Очередь: [1, 2, 3]
-
-println(queue.dequeue())  // 1 (первый вышел первым)
-// Очередь теперь: [2, 3]
-println(queue.dequeue())  // 2
-// Очередь теперь: [3]
-```
-
----
-
-## 3.3 Связный список (Linked List)
-
-```kotlin
-/**
- * СВЯЗНЫЙ СПИСОК — цепочка узлов, каждый узел содержит:
- * 1. Значение (data)
- * 2. Ссылку на следующий узел (next)
- *
- * Преимущества:
- * - Вставка/удаление в начало за O(1)
- * - Динамический размер
- *
- * Недостатки:
- * - Доступ по индексу за O(n) (нет random access)
- */
-
-// Узел списка
-class Node<T>(
-    var data: T,           // Значение
-    var next: Node<T>? = null  // Ссылка на следующий (null если последний)
-)
-
-// Связный список
-class LinkedList<T> {
-    private var head: Node<T>? = null  // Голова списка (первый элемент)
-    private var size = 0
-
-    // Добавить в начало — O(1)
-    fun addFirst(data: T) {
-        // Создаём новый узел, его next указывает на текущую голову
-        val newNode = Node(data, head)
-        // Новый узел становится головой
-        head = newNode
-        size++
-    }
-
-    // Добавить в конец — O(n) (нужно дойти до конца)
-    fun addLast(data: T) {
-        val newNode = Node(data)
-
-        if (head == null) {
-            // Список пуст — новый узел становится головой
-            head = newNode
-        } else {
-            // Ищем последний узел
-            var current = head
-            while (current?.next != null) {
-                current = current.next
-            }
-            // Присоединяем новый узел
-            current?.next = newNode
-        }
-        size++
-    }
-
-    // Удалить первый элемент — O(1)
-    fun removeFirst(): T? {
-        if (head == null) return null
-
-        val data = head!!.data
-        head = head!!.next  // Голова теперь указывает на второй элемент
-        size--
-        return data
-    }
-
-    // Найти элемент по значению — O(n)
-    fun find(data: T): Node<T>? {
-        var current = head
-        while (current != null) {
-            if (current.data == data) return current
-            current = current.next
-        }
-        return null
-    }
-
-    // Вывести все элементы
-    fun printAll() {
-        var current = head
-        while (current != null) {
-            print("${current.data} -> ")
-            current = current.next
-        }
-        println("null")
-    }
-}
-
-// ПРИМЕР:
-val list = LinkedList<Int>()
-list.addFirst(3)   // 3 -> null
-list.addFirst(2)   // 2 -> 3 -> null
-list.addFirst(1)   // 1 -> 2 -> 3 -> null
-list.addLast(4)    // 1 -> 2 -> 3 -> 4 -> null
-
-list.printAll()    // 1 -> 2 -> 3 -> 4 -> null
-
-list.removeFirst() // 2 -> 3 -> 4 -> null
-```
-
----
-
-# ЧАСТЬ 4: РЕКУРСИЯ И ДИНАМИЧЕСКОЕ ПРОГРАММИРОВАНИЕ
-
-## 4.1 Что такое рекурсия
-
-```kotlin
-/**
- * РЕКУРСИЯ — функция, которая вызывает сама себя
- *
- * Обязательные компоненты:
- * 1. Базовый случай — когда остановиться
- * 2. Рекурсивный случай — вызов самой себя с упрощённой задачей
- */
-
-// Пример 1: Факториал (n! = n × (n-1) × (n-2) × ... × 1)
-// 5! = 5 × 4 × 3 × 2 × 1 = 120
-
-fun factorial(n: Int): Long {
-    // БАЗОВЫЙ СЛУЧАЙ: факториал 0 и 1 равен 1
-    if (n <= 1) return 1L
-
-    // РЕКУРСИВНЫЙ СЛУЧАЙ: n! = n × (n-1)!
-    return n * factorial(n - 1)
-}
-
-// КАК ЭТО РАБОТАЕТ (для n=4):
-// factorial(4)
-//   → 4 * factorial(3)
-//       → 3 * factorial(2)
-//           → 2 * factorial(1)
-//               → 1 (базовый случай)
-//           ← 2 * 1 = 2
-//       ← 3 * 2 = 6
-//   ← 4 * 6 = 24
-// Результат: 24
-
-
-// Пример 2: Числа Фибоначчи
-// F(0)=0, F(1)=1, F(n) = F(n-1) + F(n-2)
-// 0, 1, 1, 2, 3, 5, 8, 13, 21, ...
-
-fun fibonacci(n: Int): Long {
-    // БАЗОВЫЕ СЛУЧАИ
-    if (n == 0) return 0
-    if (n == 1) return 1
-
-    // РЕКУРСИВНЫЙ СЛУЧАЙ
-    return fibonacci(n - 1) + fibonacci(n - 2)
-}
-
-// ПРОБЛЕМА: эта реализация медленная!
-// fibonacci(5) вызывает fibonacci(4) и fibonacci(3)
-// fibonacci(4) вызывает fibonacci(3) и fibonacci(2)
-// fibonacci(3) считается ДВАЖДЫ!
-//
-// Решение: МЕМОИЗАЦИЯ или ДИНАМИЧЕСКОЕ ПРОГРАММИРОВАНИЕ
-```
-
----
-
-## 4.2 Динамическое программирование (DP) — основы
-
-```kotlin
-/**
- * ДИНАМИЧЕСКОЕ ПРОГРАММИРОВАНИЕ — метод решения задач через:
- * 1. Разбиение на подзадачи
- * 2. Сохранение результатов подзадач (чтобы не считать дважды)
- * 3. Использование сохранённых результатов
- *
- * Два подхода:
- * - Top-down (сверху вниз) + мемоизация
- * - Bottom-up (снизу вверх) + таблица
- */
-
-// Фибоначчи с мемоизацией (Top-down)
-fun fibonacciMemo(n: Int, memo: MutableMap<Int, Long> = mutableMapOf()): Long {
-    // Проверяем, есть ли уже вычисленное значение
-    if (n in memo) return memo[n]!!
-
-    // Базовые случаи
-    if (n <= 1) return n.toLong()
-
-    // Вычисляем и СОХРАНЯЕМ результат
-    val result = fibonacciMemo(n - 1, memo) + fibonacciMemo(n - 2, memo)
-    memo[n] = result
-
-    return result
-}
-
-
-// Фибоначчи с таблицей (Bottom-up) — РЕКОМЕНДУЕТСЯ
-fun fibonacciDP(n: Int): Long {
-    if (n <= 1) return n.toLong()
-
-    // Создаём массив для хранения результатов
-    val dp = LongArray(n + 1)
-
-    // Базовые случаи
-    dp[0] = 0
-    dp[1] = 1
-
-    // Заполняем таблицу снизу вверх
-    for (i in 2..n) {
-        dp[i] = dp[i - 1] + dp[i - 2]
-    }
-
-    return dp[n]
-}
-
-// ПОШАГОВЫЙ ПРИМЕР для n=6:
-// dp = [0, 0, 0, 0, 0, 0, 0]  (начальное состояние)
-// dp = [0, 1, 0, 0, 0, 0, 0]  (базовые случаи)
-//
-// i=2: dp[2] = dp[1] + dp[0] = 1 + 0 = 1  → [0, 1, 1, 0, 0, 0, 0]
-// i=3: dp[3] = dp[2] + dp[1] = 1 + 1 = 2  → [0, 1, 1, 2, 0, 0, 0]
-// i=4: dp[4] = dp[3] + dp[2] = 2 + 1 = 3  → [0, 1, 1, 2, 3, 0, 0]
-// i=5: dp[5] = dp[4] + dp[3] = 3 + 2 = 5  → [0, 1, 1, 2, 3, 5, 0]
-// i=6: dp[6] = dp[5] + dp[4] = 5 + 3 = 8  → [0, 1, 1, 2, 3, 5, 8]
-//
-// Результат: dp[6] = 8
-
-
-// Оптимизация по памяти: O(1) вместо O(n)
-fun fibonacciOptimized(n: Int): Long {
-    if (n <= 1) return n.toLong()
-
-    var prev2 = 0L  // F(i-2)
-    var prev1 = 1L  // F(i-1)
-
-    for (i in 2..n) {
-        val current = prev1 + prev2
-        prev2 = prev1
-        prev1 = current
-    }
-
-    return prev1
+var best = values[0]
+for (index in 1 until values.size) {
+    if (values[index] > best) best = values[index]
 }
 ```
 
----
-
-## 4.3 Классическая DP задача: Рюкзак (Knapsack)
-
-```kotlin
-/**
- * ЗАДАЧА О РЮКЗАКЕ:
- * Есть N предметов, каждый с весом weight[i] и ценностью value[i].
- * Рюкзак вмещает максимум W единиц веса.
- * Найти максимальную суммарную ценность, которую можно унести.
- *
- * Пример:
- * Предметы: [(вес=1, ценность=6), (вес=2, ценность=10), (вес=3, ценность=12)]
- * Вместимость: W=5
- * Ответ: 22 (берём предметы 1 и 3: вес=1+3=4≤5, ценность=6+12=18)
- *        Или предметы 2 и 3: вес=2+3=5≤5, ценность=10+12=22 ✓
- */
-fun knapsack(weights: IntArray, values: IntArray, capacity: Int): Int {
-    val n = weights.size
-
-    // dp[i][w] = максимальная ценность, которую можно получить
-    //            используя первые i предметов
-    //            с рюкзаком вместимостью w
-    val dp = Array(n + 1) { IntArray(capacity + 1) }
-
-    // Заполняем таблицу
-    for (i in 1..n) {
-        for (w in 0..capacity) {
-            // Вариант 1: НЕ берём предмет i
-            // Тогда результат такой же, как без этого предмета
-            dp[i][w] = dp[i - 1][w]
-
-            // Вариант 2: Берём предмет i (если он влезает)
-            val itemWeight = weights[i - 1]  // Вес текущего предмета
-            val itemValue = values[i - 1]    // Ценность текущего предмета
-
-            if (itemWeight <= w) {
-                // Если берём предмет, добавляем его ценность
-                // и смотрим что можно добавить с оставшимся местом
-                val takeItem = dp[i - 1][w - itemWeight] + itemValue
-
-                // Выбираем лучший вариант
-                dp[i][w] = maxOf(dp[i][w], takeItem)
-            }
-        }
-    }
-
-    return dp[n][capacity]
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// weights = [1, 2, 3], values = [6, 10, 12], capacity = 5
-//
-// Таблица dp (строки = предметы, столбцы = вместимость):
-//
-//        w=0  w=1  w=2  w=3  w=4  w=5
-// i=0     0    0    0    0    0    0   (нет предметов)
-// i=1     0    6    6    6    6    6   (только предмет 1: вес=1, ценность=6)
-// i=2     0    6   10   16   16   16   (предметы 1,2)
-// i=3     0    6   10   16   18   22   (все предметы)
-//
-// Ответ: dp[3][5] = 22
+```mermaid
+flowchart TB
+  Input["Receive a nonempty array"] --> Init["best = first value; index = 1"]
+  Init --> More{"index less than size?"}
+  More -->|No| Return["Return best: maximum of the complete prefix"]
+  More -->|Yes| Compare{"current value greater than best?"}
+  Compare -->|Yes| Update["Replace best with current value"]
+  Compare -->|No| Advance["Advance index by one"]
+  Update --> Advance
+  Advance --> More
 ```
 
----
+Here `values` is a nonempty IntArray supplied to the function. This is an excerpt, not a complete standalone program. `best` must be mutable because a later value can replace it. The algorithm uses one candidate and scans each remaining element once: linear work and constant extra storage under the usual array-operation model.
 
-# ЧАСТЬ 5: ГРАФЫ
+`linearSearch` instead scans indices and returns the first whose value equals the target, or −1 if none matches. The −1 is a documented absence marker because it is not a valid array index. Empty input naturally produces −1 without accessing an element. Worst-case work is linear, while a first-element match can finish immediately; best- and worst-case statements describe different inputs, not conflicting complexity claims.
 
-## 5.1 Что такое граф
+### Binary search requires an ordered candidate interval
+
+For ascending sorted input, maintain possible target positions in the closed interval `[left,right]`. Choose `middle=left+(right-left)/2`, which avoids adding two potentially large indices. If the middle value is too small, every position through middle can be excluded; if too large, exclude middle through right. Equality returns a matching index, which need not be the first among duplicates.
+
+For `[1,3,5,7,9,11,13]` and target eleven, the first interval is `[0,6]`; middle three holds seven, so the interval becomes `[4,6]`. Middle five holds eleven and is returned. For missing target ten, the next comparisons eventually make left exceed right, which proves the candidate interval empty. An empty input starts with right −1, so the loop never indexes it.
+
+The provided function assumes sorted input without scanning to validate it on every query; otherwise that validation would dominate its logarithmic search work. Sorting unsorted input is a separate preprocessing step with its own cost and effect on original indices. A binary search is correct because its exclusion rule follows ordering, not because repeatedly halving any array is inherently a valid search. [[searching-algorithms]] and [[binary-search-pattern]] develop boundary variants and monotone predicates.
 
 ```kotlin
-/**
- * ГРАФ — это набор вершин (узлов) и рёбер (связей между вершинами)
- *
- * Примеры из жизни:
- * - Карта городов: города = вершины, дороги = рёбра
- * - Социальная сеть: люди = вершины, дружба = рёбра
- * - Веб-страницы: страницы = вершины, ссылки = рёбра
- *
- * Типы графов:
- * - Ориентированный: рёбра имеют направление (A→B ≠ B→A)
- * - Неориентированный: рёбра двусторонние (A-B = B-A)
- * - Взвешенный: рёбра имеют вес (расстояние, стоимость)
- */
+import fromzero.binarySearch
+import fromzero.maximum
+import fromzero.mergeSort
 
-// ПРЕДСТАВЛЕНИЕ ГРАФА
-
-// Способ 1: Список смежности (adjacency list) — РЕКОМЕНДУЕТСЯ
-// Для каждой вершины храним список соседей
-// Память: O(V + E), где V = вершины, E = рёбра
-
-// Пример графа:
-//   0 --- 1
-//   |     |
-//   2 --- 3
-
-// Представление:
-// 0: [1, 2]     — вершина 0 соединена с 1 и 2
-// 1: [0, 3]     — вершина 1 соединена с 0 и 3
-// 2: [0, 3]     — вершина 2 соединена с 0 и 3
-// 3: [1, 2]     — вершина 3 соединена с 1 и 2
-
-fun createGraph(n: Int, edges: List<Pair<Int, Int>>): Array<MutableList<Int>> {
-    // Создаём массив из n пустых списков
-    val graph = Array(n) { mutableListOf<Int>() }
-
-    // Добавляем рёбра
-    for ((u, v) in edges) {
-        graph[u].add(v)  // Ребро u → v
-        graph[v].add(u)  // Ребро v → u (для неориентированного графа)
-    }
-
-    return graph
-}
-
-// Использование:
-val n = 4
-val edges = listOf(Pair(0, 1), Pair(0, 2), Pair(1, 3), Pair(2, 3))
-val graph = createGraph(n, edges)
-// graph[0] = [1, 2]
-// graph[1] = [0, 3]
-// graph[2] = [0, 3]
-// graph[3] = [1, 2]
-
-
-// Способ 2: Матрица смежности (adjacency matrix)
-// matrix[i][j] = 1 если есть ребро между i и j, иначе 0
-// Память: O(V²) — много для больших графов с малым числом рёбер
-
-fun createAdjMatrix(n: Int, edges: List<Pair<Int, Int>>): Array<IntArray> {
-    val matrix = Array(n) { IntArray(n) }
-
-    for ((u, v) in edges) {
-        matrix[u][v] = 1
-        matrix[v][u] = 1
-    }
-
-    return matrix
+fun main() {
+    val original = intArrayOf(7, 1, 5, 3)
+    val sorted = mergeSort(original)
+    check(maximum(original) == 7)
+    check(sorted.contentEquals(intArrayOf(1, 3, 5, 7)))
+    check(binarySearch(sorted, 5) == 2)
+    println(sorted.joinToString())
 }
 ```
 
----
+This independent main uses the accompanying module. Sorting returns a copy, so searching its result gives an index in that sorted copy; it does not claim index two was the original position of five.
 
-## 5.2 Обход графа в глубину (DFS)
+## Sorting: explain mutation, order and temporary storage
+
+### Bubble sort makes one final position per pass
+
+The in-place bubble sort compares adjacent values and swaps only when the left one is greater. On `[3,1,2]`, the first comparison produces `[1,3,2]`, and the next produces `[1,2,3]`; the largest value has reached its final position. The next pass need not inspect that settled suffix. A `swapped` flag stops when an entire pass changes nothing.
+
+This version therefore has linear comparison work on an already sorted array, but quadratic worst-case work. Strict greater-than avoids swapping equal neighbors, which is the key to stability in a corresponding keyed-record version. The numeric fixture verifies ordering against an independent standard-library sort; it does not pretend integer equality alone reveals the relative identity of equal records. Bubble sort is useful for visible invariants, not a universal production sorting recommendation.
+
+### Merge sort combines two already ordered answers
+
+The copying merge sort splits an array into two smaller arrays, sorts each recursively, then merges their fronts into a new result. In the merge loop, the next output is the smaller available front; if equal, choose the left front. Once one side is exhausted, append the remaining side in order. The invariant is that the output prefix is sorted and contains precisely the consumed input elements.
+
+The base case returns a distinct copy even for empty or singleton input, so the nonmutation and aliasing contract stays consistent. The conceptual recurrence has logarithmic depth and linear merge/copy work per level, giving `O(n log n)` work. This educational version creates slices and new arrays; it has linear peak live auxiliary storage under the usual reachability model but more cumulative allocation than a reusable-buffer implementation. Actual garbage-collector retention is a separate runtime concern.
+
+Sedgewick and Wayne's [merge implementation](https://algs4.cs.princeton.edu/22mergesort/Merge.java.html) provides an authored comparison with an auxiliary-buffer design. [[sorting-algorithms]], [[divide-and-conquer]] and [[garbage-collection-explained]] connect correctness, allocation and runtime behavior. The tests check the input stays unchanged and every result agrees with `sortedArray()` on bounded adverse samples.
+
+## Containers: choose the next element according to the problem
+
+### Stack and bracket matching
+
+A stack removes the most recently pushed element: last in, first out. The generic `Stack<T : Any>` uses `T` as its element type and excludes nullable payloads for this example. Its private ArrayDeque receives `push` at the end and `pop` from the same end; `peek` reads without removing. Empty removal throws, so callers must either check emptiness or choose an explicitly optional API.
+
+For bracket matching, push an opening bracket. A closing bracket must match the last unmatched opening bracket, which is exactly the stack's next element. `([)]` fails because `)` encounters `[` at the top; `(()` fails because one opening bracket remains at the end. Non-bracket characters are ignored under this function's contract. It is not a programming-language parser: brackets inside quoted text are not specially lexed or ignored.
+
+### Queue and breadth-first work
+
+A queue removes the earliest enqueued element: first in, first out. The module adds at the deque's end and removes at its front. A queue backed by an array list must shift following elements when `removeAt(0)` removes its first element, so repeated front removal can turn otherwise linear queue work quadratic. A resizable deque avoids that repeated shifting for end operations, although occasional resizing and other indexed operations have their own costs. [Kotlin ArrayDeque API](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/-array-deque/).
+
+These wrappers do not add synchronization. A single-thread teaching queue is not automatically a concurrent work queue or a coroutine channel. [[stacks-queues]], [[synchronization-primitives]] and [[async-models-overview]] explain those different contracts. The tests check order, nonremoving peek, empty behavior and reuse after draining.
+
+### Linked nodes, null and a tail pointer
+
+A singly linked list stores a value and a reference to the next link. `head` identifies the first link, and a null next reference ends the chain. The module keeps links private so callers cannot splice arbitrary cycles into its representation. `addFirst` links a new node to the old head; `removeFirstOrNull` returns the old head's value and advances head to its next link.
+
+A head-only implementation must walk to the end to append. This version also stores `tail`, so `addLast` can attach directly. When the last link is removed, both head and tail must become null; otherwise appending after a drain can attach to an obsolete node. The verification includes that empty–refill sequence. Searching still needs a traversal, and a tail pointer does not make arbitrary indexed access constant-time.
+
+The list excludes null payloads, so a null return from `removeFirstOrNull` unambiguously means empty. A returned value snapshot copies references to elements rather than deeply copying arbitrary objects. [[linked-lists]], [[generics-parametric-polymorphism]] and [[memory-model-fundamentals]] supply the next layer of representation and type reasoning.
+
+## Recursion and dynamic programming: make progress and reuse work
+
+### A recursive call needs a smaller problem
+
+Factorial satisfies `0!=1` and `n!=n*(n-1)!` for positive integers. `factorial(4)` waits for `factorial(3)`, which waits for two and then one and zero; results return in reverse call order. Each invocation has its own parameters and pending work on the call stack. The implementation accepts only zero through twenty because 20! fits Long and 21! does not; negative input is rejected rather than silently returning one.
+
+A recursive algorithm needs a base case **and** a well-founded progress argument. A condition that stops some inputs does not prove all calls reach it. Ordinary JVM recursion can exhaust stack space; the JIT does not make arbitrary recursive code safe or automatically faster than iteration. Kotlin's `tailrec` optimization has specific syntactic conditions, and a factorial written as `n*factorial(n-1)` is not tail-recursive in that form. [[recursion-fundamentals]] develops the call-stack model.
+
+### Fibonacci exposes repeated states
+
+Define `F(0)=0`, `F(1)=1` and `F(n)=F(n-1)+F(n-2)`. Naive recursion recomputes overlapping states: `F(5)` requests `F(4)` and `F(3)`, while `F(4)` requests another `F(3)`. The tutorial's naive version is deliberately capped at thirty to keep demonstration work bounded. That cap is a teaching policy; the larger numeric boundary is separate.
+
+Memoization stores a solved state and reuses it on later calls. Bottom-up tabulation computes the same dependency order explicitly, from the base values toward `F(n)`. The constant-space version retains only the previous two numbers because the next transition needs no earlier values. All three optimized versions accept zero through ninety-two, the last Fibonacci index whose result fits signed Long.
+
+The [module](examples/FromZeroAlgorithms.kt) includes all four versions. The memo is created locally for each call rather than accepting an externally prefilled cache that could contain incorrect answers. The conceptual state count is linear, each transition uses bounded-width arithmetic here, and top-down recursion/table storage are linear; retaining two values reduces auxiliary data to constant size. This does not make every recursive problem a linear dynamic program: state count and transition costs must be derived anew.
+
+### Zero–one knapsack needs an item dimension
+
+Given item weights `[1,2,3]`, values `[6,10,12]` and capacity five, the optimum is twenty-two by taking the weight-two and weight-three items. The weight-one and weight-three combination gives eighteen at capacity four, not twenty-two. State `table[i][room]` means the best value using the first `i` items within that capacity.
+
+For each item, either skip it and retain `table[i-1][room]`, or take it when it fits and add its value to `table[i-1][room-weight]`. Both choices read the **previous item row**, so an item cannot be reused in the same transition. Zero-weight items can still be taken once, and negative-valued items can be skipped because choosing nothing is allowed.
+
+| Items available | Capacity 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|---:|
+| None | 0 | 0 | 0 | 0 | 0 | 0 |
+| Weight 1, value 6 | 0 | 6 | 6 | 6 | 6 | 6 |
+| Plus weight 2, value 10 | 0 | 6 | 10 | 16 | 16 | 16 |
+| Plus weight 3, value 12 | 0 | 6 | 10 | 16 | 18 | 22 |
+
+The implementation validates matching array sizes, nonnegative integral weights and nonnegative capacity, and uses Long values. Its work and table storage are `O((n+1)*(C+1))` for capacity `C`, commonly written `O(n*C)` for positive parameters. This is pseudopolynomial in the numeric capacity rather than polynomial in the number of bits encoding it. Large capacity can therefore make this table impractical. The test uses exhaustive subset enumeration as an independent oracle on bounded examples. [[dynamic-programming]] and [[dp-patterns]] develop further state designs.
+
+## Graphs: distinguish reachability, edge counts and weighted distance
+
+A graph contains vertices and edges. A directed edge has a direction; an undirected edge can be traversed both ways. An adjacency list stores neighbors per vertex, while an adjacency matrix stores a value for each vertex pair. The module's undirected builder adds both directions and validates endpoints. Duplicate edges and self-loops are allowed; traversal's visited state prevents repeated output of a vertex.
+
+An adjacency list uses space proportional to vertices plus stored edges. A matrix uses quadratic vertex space even when few edges exist. A matrix lookup can test one edge directly, while listing all neighbors scans a row. Representation is part of an algorithm's cost model, not merely a different spelling of the same container.
+
+### DFS follows a branch and then resumes
+
+Recursive depth-first search marks a vertex before exploring its unvisited neighbors. That mark prevents a cycle from reentering it. Only vertices reachable from the chosen start are returned; traversing the entire disconnected graph requires additional roots. The explicit-frame implementation stores the current vertex and next-neighbor position, then reproduces the recursive neighbor order without growing the JVM call stack.
+
+A simpler stack that pushes every neighbor can also find reachable vertices, but its marking policy affects duplicate entries, memory and order. Do not claim every iterative DFS produces the same order as recursion. The provided frame-based variant makes that correspondence explicit, and the test compares both traversals on a cyclic graph. Validation scans the supplied adjacency representation once; overall work remains `O(V+E)` with `O(V)` visited/frame state for this implementation.
+
+### BFS discovers successive edge-distance layers
+
+Breadth-first search puts the start into a queue and marks it immediately. When processing a vertex, it marks each newly discovered neighbor **when enqueuing**, so multiple incoming edges cannot enqueue it repeatedly. FIFO processing completes earlier distance layers before later ones, which proves shortest edge-count paths in an unweighted graph.
+
+For edges `0–1`, `0–2`, `1–3`, `2–3`, BFS from zero visits `[0,1,2,3]` under the supplied neighbor order. Vertex four is isolated and not visited. Either `[0,1,3]` or `[0,2,3]` is a shortest path to three; the retained parent chooses the first discovered route. The function appends parents while walking backward, then reverses once. Repeated insertion at the front of an array list would add quadratic path-reconstruction work.
+
+```mermaid
+graph LR
+  v0["0: distance 0"] --- v1["1: distance 1"]
+  v0 --- v2["2: distance 1"]
+  v1 --- v3["3: distance 2"]
+  v2 --- v3
+  v4["4: unreachable from 0"]
+  classDef start fill:#dcecff,stroke:#2864a0,color:#152c42
+  classDef next fill:#dff1e3,stroke:#348258,color:#173d25
+  classDef later fill:#fff0cd,stroke:#ad7b16,color:#4b3508
+  classDef isolated fill:#eeeeee,stroke:#777777,color:#333333
+  class v0 start
+  class v1,v2 next
+  class v3 later
+  class v4 isolated
+```
 
 ```kotlin
-/**
- * DFS (Depth-First Search) — обход в глубину
- *
- * Идея: идём как можно глубже, пока можем, потом возвращаемся
- *
- * Аналогия: исследование лабиринта — идём по коридору до тупика,
- *           потом возвращаемся и пробуем другой путь
- *
- * Применение:
- * - Поиск пути
- * - Проверка связности
- * - Топологическая сортировка
- * - Поиск циклов
- */
+import fromzero.bfs
+import fromzero.shortestUnweightedPath
+import fromzero.undirectedGraph
 
-// DFS рекурсивный
-fun dfs(graph: Array<MutableList<Int>>, start: Int, visited: BooleanArray) {
-    // Помечаем текущую вершину как посещённую
-    visited[start] = true
-    println("Посетили вершину $start")
-
-    // Проходим по всем соседям
-    for (neighbor in graph[start]) {
-        // Если сосед ещё не посещён — идём в него
-        if (!visited[neighbor]) {
-            dfs(graph, neighbor, visited)
-        }
-    }
-}
-
-// Использование:
-// val visited = BooleanArray(n)
-// dfs(graph, 0, visited)
-
-// ПОШАГОВЫЙ ПРИМЕР для графа:
-//   0 --- 1
-//   |     |
-//   2 --- 3
-//
-// Начинаем с вершины 0:
-// dfs(0): visited[0]=true, соседи=[1,2]
-//   → dfs(1): visited[1]=true, соседи=[0,3]
-//       0 уже посещён (пропускаем)
-//       → dfs(3): visited[3]=true, соседи=[1,2]
-//           1 уже посещён (пропускаем)
-//           → dfs(2): visited[2]=true, соседи=[0,3]
-//               0 уже посещён (пропускаем)
-//               3 уже посещён (пропускаем)
-//           ← возврат из 2
-//       ← возврат из 3
-//   ← возврат из 1
-//   2 уже посещён (пропускаем)
-// ← возврат из 0
-//
-// Порядок посещения: 0 → 1 → 3 → 2
-
-
-// DFS итеративный (с использованием стека)
-fun dfsIterative(graph: Array<MutableList<Int>>, start: Int): List<Int> {
-    val visited = BooleanArray(graph.size)
-    val result = mutableListOf<Int>()
-    val stack = ArrayDeque<Int>()
-
-    stack.addLast(start)
-
-    while (stack.isNotEmpty()) {
-        val current = stack.removeLast()
-
-        if (visited[current]) continue
-        visited[current] = true
-        result.add(current)
-
-        // Добавляем соседей в стек (в обратном порядке для того же порядка что рекурсия)
-        for (neighbor in graph[current].reversed()) {
-            if (!visited[neighbor]) {
-                stack.addLast(neighbor)
-            }
-        }
-    }
-
-    return result
+fun main() {
+    val graph = undirectedGraph(5, listOf(0 to 1, 0 to 2, 1 to 3, 2 to 3))
+    check(bfs(graph, 0) == listOf(0, 1, 2, 3))
+    check(shortestUnweightedPath(graph, 0, 3) == listOf(0, 1, 3))
+    check(shortestUnweightedPath(graph, 0, 4).isEmpty())
+    println(bfs(graph, 0))
 }
 ```
 
----
+Sedgewick and Wayne's [breadth-first path implementation](https://algs4.cs.princeton.edu/41graph/BreadthFirstPaths.java.html) supplies an authored reference for marked discovery, parents and edge distances. A start-to-itself path contains that one vertex; an unreachable destination returns an empty path in this API. Out-of-range endpoints are rejected. [[graphs]], [[graph-algorithms]] and [[dfs-bfs-patterns]] develop directed graphs, components and cycle-sensitive tasks.
 
-## 5.3 Обход графа в ширину (BFS)
+### Dijkstra requires nonnegative weights and a numeric bound
+
+BFS minimizes edge count; it need not minimize cost when edges have different weights. Dijkstra maintains the best known distance and processes the currently smallest pending distance. With nonnegative weights, a smaller alternative cannot emerge through a route whose pending prefix is already larger. Negative weights invalidate that argument; the module rejects them even when an offending edge is in an unreachable component.
+
+This version uses a Java PriorityQueue and permits multiple queued states for a vertex. A later improvement leaves an older entry behind, so extraction skips a state when its distance differs from the latest stored distance. It does not use a decrease-key operation. In a general multigraph, heap size can depend on edges, giving a bound expressed with `log(E+2)`; the familiar `O((V+E) log V)` form applies under the usual simple-graph relationship. Pending entries can require `O(E+1)` space in addition to vertex distances, unlike an indexed-heap implementation with one entry per vertex.
+
+Distances use Long while each edge has a nonnegative Int weight. A path of two edges weighing two billion each must produce four billion, which overflows Int. A simple shortest path needs at most `V-1` edges; with Int-sized vertex counts and Int weights, the relevant finite sums fit Long, leaving `Long.MAX_VALUE` available as the unreachable marker. Changing the API to arbitrary Long weights would require a different overflow/sentinel policy.
+
+The tests compare this implementation to a bounded Floyd–Warshall oracle, including parallel edges, zero weights and unreachable vertices. [Princeton's Dijkstra implementation](https://algs4.cs.princeton.edu/44sp/DijkstraSP.java.html) uses an indexed priority queue, so its exact storage and operation contract should not be copied onto this lazy-entry variant. [Java PriorityQueue](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/PriorityQueue.html) documents its operations; [[shortest-paths]] develops other weight domains and algorithms.
+
+## Range structures and connectivity: return after the basics
+
+### Segment trees combine summaries
+
+A sum segment tree stores values in leaves and each parent's sum above them. For `[3,1,4,1]`, the two child summaries are four and five, and the root is nine. Changing index two from four to ten changes only its ancestor chain: the right child becomes eleven and the root fifteen. Unrelated branches remain valid.
+
+```mermaid
+flowchart TB
+  Root["Total: 9 → 15"] --> Left["Left sum: 4"]
+  Root --> Right["Right sum: 5 → 11"]
+  Left --> A["index 0: 3"]
+  Left --> B["index 1: 1"]
+  Right --> C["index 2: 4 → 10"]
+  Right --> D["index 3: 1"]
+  classDef changed fill:#dcecff,stroke:#2864a0,color:#152c42
+  class Root,Right,C changed
+```
+
+The module uses a power-of-two leaf base, pads unused leaves with additive identity zero, and builds parents from the bottom up. A half-open query `[left,right)` selects a set of disjoint covered nodes whose sums combine to the answer. A point update replaces one leaf and rebuilds parents up to the root. This provides linear construction/storage and logarithmic query/update work for positive input size.
+
+Empty input has a valid empty sum query `query(0,0)=0`; it is not sent into an invalid recursive interval. Invalid update positions and reversed or out-of-range queries are rejected, and checked index-size arithmetic prevents silent array-size overflow. Allocation can still fail if a caller requests more memory than the runtime can provide. The constructor copies values into its own tree, so later source-array mutation does not secretly update it. [[segment-tree]] develops other aggregates and range-update variants; this implementation supports point updates, not lazy range updates.
+
+### Disjoint sets maintain a partition
+
+Disjoint-set union keeps a partition of vertex IDs. `find` returns a representative; `union` merges two groups and reports whether a merge occurred; `connected` compares representatives. Initially each ID is its own component. Repeating a union within one group does not decrease the component count again.
+
+The implementation links roots by rank and shortens find paths by halving. Rank is a balancing summary, not the exact current height after compression. The familiar inverse-Ackermann bound is amortized over an operation sequence, not a promise that every individual operation takes one machine instruction or strict worst-case constant time. [Sedgewick and Wayne's union-find implementation](https://algs4.cs.princeton.edu/15uf/UF.java.html) provides an authored rank/path-halving comparison.
+
+An independent set-partition oracle checks random bounded unions and connectivity. Disjoint sets do not represent arbitrary directed reachability and do not support general edge deletion through the same simple operations. [[union-find-pattern]], [[minimum-spanning-tree]] and [[trees-advanced]] explain appropriate applications and related representations.
+
+## Sequence patterns: state the property that makes movement safe
+
+### Two pointers on sorted input
+
+For a target sum in an ascending array, compare the leftmost-plus-rightmost candidate. If too small, moving the right pointer left cannot help that left value, so discard the left value; if too large, discard the right value. Each boundary moves inward at most the array length. The module validates ascending order and widens each Int before adding, so a valid pair of maximum Int values can match target 4,294,967,294 as a Long.
+
+The returned pair contains two distinct indices in the supplied sorted array, not necessarily original positions before a separate sorting step. Sorting can change both ordering and index meaning. The function returns null when no pair exists; it does not reuse one element twice. [[two-pointers-pattern]] extends this invariant to other contracts.
+
+### Fixed and variable windows need different arguments
+
+A fixed-width sum removes the value leaving the window and adds the new value entering it. For `[-5,-2,-3]` with width two, the sums are −7 and −5, so the answer is −5, not zero. Width must be between one and the array size; the implementation rejects invalid width rather than returning a fake zero indistinguishable from a genuine result.
+
+The variable-width example asks for the shortest **nonempty** interval of sum at least a positive target, with nonnegative values. Increasing the right boundary cannot decrease its sum; removing the left value cannot increase it. Once a window reaches the target, repeatedly shrink it while recording the best length. Across the whole algorithm, each boundary advances at most `n` times, so nested syntax does not make the work quadratic.
+
+Negative values invalidate that monotone-sum proof, and a nonpositive target changes the empty/nonempty contract. The function explicitly rejects both unsupported cases. Zero means no qualifying nonempty interval, not an invalid call. [[sliding-window-pattern]] explores fixed and variable windows with other maintained properties; no single window template solves every substring or subarray problem.
+
+### One- and two-dimensional prefix sums
+
+A one-dimensional prefix array stores `P[0]=0` and `P[i+1]=P[i]+values[i]`. For the half-open interval `[left,right)`, subtract `P[left]` from `P[right]`. This convention includes empty intervals without a special last-index adjustment. [[cs-fundamentals-overview]] supplies a complete counted example and the tradeoff between preprocessing, queries and later updates.
+
+For a rectangular matrix, define `P[r][c]` as the sum in `[0,r) × [0,c)`. To query `[top,bottom) × [left,right)`, start with `P[bottom][right]`, subtract the area above and the area to the left, and add the overlap once because it was subtracted twice. Equivalently subtract two row-strip prefixes, as the implementation does with checked Long arithmetic.
+
+The builder validates rectangular rows and handles both an empty matrix and zero columns. Query functions expect the prefix produced by their builder and kept unchanged; they do not rescan the entire matrix to certify that precondition on every constant-work query. Arbitrary externally supplied or mutated prefix storage needs validation at its boundary. Two-dimensional totals can exceed Long in sufficiently large mathematical inputs, so checked intermediate arithmetic rejects overflow rather than claiming unlimited exact range sums.
+
+An independent oracle enumerates every rectangle of a small mixed-sign matrix, including empty rectangles. This tests the overlap rule rather than comparing one inclusion–exclusion implementation to another. [[arrays-strings]], [[fenwick-tree]] and [[segment-tree]] connect prefix reasoning to static and dynamic range queries.
 
 ```kotlin
-/**
- * BFS (Breadth-First Search) — обход в ширину
- *
- * Идея: сначала посещаем всех соседей, потом соседей соседей и т.д.
- *       Как волна, расходящаяся от камня, брошенного в воду.
- *
- * Использует ОЧЕРЕДЬ (FIFO)
- *
- * Применение:
- * - Кратчайший путь в невзвешенном графе
- * - Уровни в дереве
- * - Поиск ближайшего объекта
- */
+import fromzero.SegmentTree
+import fromzero.prefixSums
+import fromzero.rangeSum
 
-fun bfs(graph: Array<MutableList<Int>>, start: Int): List<Int> {
-    val visited = BooleanArray(graph.size)
-    val result = mutableListOf<Int>()
-    val queue = ArrayDeque<Int>()
-
-    // Начинаем с начальной вершины
-    queue.addLast(start)
-    visited[start] = true
-
-    while (queue.isNotEmpty()) {
-        // Берём вершину из начала очереди
-        val current = queue.removeFirst()
-        result.add(current)
-
-        // Добавляем всех непосещённых соседей в конец очереди
-        for (neighbor in graph[current]) {
-            if (!visited[neighbor]) {
-                visited[neighbor] = true
-                queue.addLast(neighbor)
-            }
-        }
-    }
-
-    return result
-}
-
-// ПОШАГОВЫЙ ПРИМЕР для графа:
-//   0 --- 1
-//   |     |
-//   2 --- 3
-//
-// Начинаем с вершины 0:
-//
-// Шаг 1: queue=[0], visited=[T,F,F,F]
-//        current=0, добавляем соседей 1,2
-//        queue=[1,2], result=[0]
-//
-// Шаг 2: queue=[1,2], visited=[T,T,T,F]
-//        current=1, добавляем сосед 3 (0 уже посещён)
-//        queue=[2,3], result=[0,1]
-//
-// Шаг 3: queue=[2,3], visited=[T,T,T,T]
-//        current=2, сосед 3 добавляем (0 уже посещён)
-//        Но 3 уже в очереди! (visited[3]=true после предыдущего шага)
-//        queue=[3], result=[0,1,2]
-//
-// Шаг 4: queue=[3], visited=[T,T,T,T]
-//        current=3, все соседи уже посещены
-//        queue=[], result=[0,1,2,3]
-//
-// Порядок посещения: 0 → 1 → 2 → 3 (по уровням)
-
-
-// Кратчайший путь в невзвешенном графе
-fun shortestPath(graph: Array<MutableList<Int>>, start: Int, end: Int): List<Int> {
-    val visited = BooleanArray(graph.size)
-    val parent = IntArray(graph.size) { -1 }  // Для восстановления пути
-    val queue = ArrayDeque<Int>()
-
-    queue.addLast(start)
-    visited[start] = true
-
-    while (queue.isNotEmpty()) {
-        val current = queue.removeFirst()
-
-        if (current == end) {
-            // Нашли! Восстанавливаем путь
-            val path = mutableListOf<Int>()
-            var node = end
-            while (node != -1) {
-                path.add(0, node)  // Добавляем в начало
-                node = parent[node]
-            }
-            return path
-        }
-
-        for (neighbor in graph[current]) {
-            if (!visited[neighbor]) {
-                visited[neighbor] = true
-                parent[neighbor] = current  // Запоминаем откуда пришли
-                queue.addLast(neighbor)
-            }
-        }
-    }
-
-    return emptyList()  // Путь не найден
+fun main() {
+    val values = intArrayOf(3, 1, 4, 1)
+    val prefix = prefixSums(values)
+    val tree = SegmentTree(values)
+    check(rangeSum(prefix, 0, 4) == 9L)
+    tree.update(2, 10)
+    check(tree.query(0, 4) == 15L)
+    check(rangeSum(prefix, 0, 4) == 9L)
+    println("Updated tree = ${tree.query(0, 4)}; old prefix snapshot = ${rangeSum(prefix, 0, 4)}")
 }
 ```
 
----
+The point update changes the tree's own state; it does not retroactively change an independently built prefix snapshot. This is the design distinction between maintaining a dynamic summary and storing a static preprocessing result.
 
-## 5.4 Алгоритм Дейкстры (кратчайший путь во взвешенном графе)
+## Read complexity with the implementation beside it
 
-```kotlin
-/**
- * Алгоритм ДЕЙКСТРЫ — находит кратчайшие пути от одной вершины до всех остальных
- *                     во взвешенном графе с НЕОТРИЦАТЕЛЬНЫМИ весами
- *
- * Идея:
- * 1. Начинаем с расстояния 0 до начальной вершины, ∞ до остальных
- * 2. Выбираем непосещённую вершину с минимальным расстоянием
- * 3. Обновляем расстояния до её соседей
- * 4. Повторяем пока не обработаем все вершины
- *
- * Временная сложность: O((V + E) log V) с приоритетной очередью
- */
+| Implementation here | Work model | Auxiliary state or qualification |
+|---|---|---|
+| Maximum / linear search | Linear worst case | Constant extra data; maximum rejects empty input |
+| Binary search | Logarithmic search | Sorted-input precondition; constant extra data |
+| Bubble sort with early exit | Linear best, quadratic worst | In-place, constant extra data |
+| Copying merge sort | `O(n log n)` | Linear peak live auxiliary arrays under the usual model; cumulative copying differs |
+| BFS / explicit-frame DFS | `O(V+E)` with adjacency lists | `O(V)` traversal state, excluding stored graph |
+| Lazy-entry Dijkstra | `O((V+E) log(E+2))` general bound | Nonnegative Int weights; pending entries can be `O(E+1)` |
+| Zero–one knapsack table | `O((n+1)*(C+1))` | Same order of table storage; pseudopolynomial in capacity |
+| Sum segment tree | Linear build, logarithmic point update/query | Linear tree storage; explicit empty-input behavior |
+| Rank/compressed union-find | Inverse-Ackermann amortized sequence bound | Linear parent/rank arrays; not strict per-call constant time |
+| Two pointers / valid sum windows | Linear aggregate pointer movement | Their ordering/sign/width contracts must hold |
+| Static prefix sums | Linear build, constant arithmetic per query | Stored prefix snapshot; numeric and mutation preconditions |
 
-// Ребро с весом
-data class Edge(val to: Int, val weight: Int)
+These are declared algorithmic models, not predictions that a million elements take a particular number of milliseconds. Libraries, copying, numeric representation, cache locality and runtime behavior can change measured costs within the same growth class. [[big-o-complexity]], [[cpu-architecture-basics]] and [[memory-layout-marshalling]] develop those layers. Correctness, resource bounds, measured speed and maintainability are separate questions to assess together.
 
-fun dijkstra(graph: Array<MutableList<Edge>>, start: Int): IntArray {
-    val n = graph.size
+## Run, inspect and adapt the examples
 
-    // dist[v] = кратчайшее расстояние от start до v
-    val dist = IntArray(n) { Int.MAX_VALUE }
-    dist[start] = 0
+The verification program checks 68 named Kotlin conditions and four expected compiler refusals: reassignment of a val, implicit Long-to-Int narrowing, unsafe nullable member access and mutation through a read-only List interface. Bounded independent oracles cover sorting, subsets for knapsack, Floyd–Warshall distances, set partitions and range queries. Many samples inside one property check are not counted as separate named conditions. The [record](../../900-system/_audits/from-zero-checks-2026-10-31.json) identifies versions, hashes, complete main programs and visual checks.
 
-    // Приоритетная очередь: пары (расстояние, вершина)
-    // Сортирует по расстоянию — минимальное первым
-    val pq = java.util.PriorityQueue<Pair<Int, Int>>(compareBy { it.first })
-    pq.add(Pair(0, start))
+With a compatible Kotlin/JVM compiler and JDK available, the two source files form one executable program:
 
-    while (pq.isNotEmpty()) {
-        // Берём вершину с минимальным расстоянием
-        val (d, u) = pq.poll()
-
-        // Если уже нашли более короткий путь — пропускаем
-        if (d > dist[u]) continue
-
-        // Обновляем расстояния до соседей
-        for (edge in graph[u]) {
-            val v = edge.to
-            val newDist = dist[u] + edge.weight
-
-            // Если нашли более короткий путь
-            if (newDist < dist[v]) {
-                dist[v] = newDist
-                pq.add(Pair(newDist, v))
-            }
-        }
-    }
-
-    return dist
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// Граф:
-//     1
-//  0 ----→ 1
-//  |       |
-// 4|       |2
-//  ↓       ↓
-//  2 ----→ 3
-//     1
-//
-// graph[0] = [(to=1, w=1), (to=2, w=4)]
-// graph[1] = [(to=3, w=2)]
-// graph[2] = [(to=3, w=1)]
-// graph[3] = []
-//
-// Начинаем с вершины 0:
-// dist = [0, ∞, ∞, ∞], pq = [(0,0)]
-//
-// Шаг 1: Берём (0,0), обрабатываем вершину 0
-//   Сосед 1: dist[1] = min(∞, 0+1) = 1, pq += (1,1)
-//   Сосед 2: dist[2] = min(∞, 0+4) = 4, pq += (4,2)
-//   dist = [0, 1, 4, ∞], pq = [(1,1), (4,2)]
-//
-// Шаг 2: Берём (1,1), обрабатываем вершину 1
-//   Сосед 3: dist[3] = min(∞, 1+2) = 3, pq += (3,3)
-//   dist = [0, 1, 4, 3], pq = [(3,3), (4,2)]
-//
-// Шаг 3: Берём (3,3), обрабатываем вершину 3
-//   Нет соседей
-//   dist = [0, 1, 4, 3], pq = [(4,2)]
-//
-// Шаг 4: Берём (4,2), обрабатываем вершину 2
-//   Сосед 3: dist[3] = min(3, 4+1) = 3 (не обновляем, уже лучше)
-//   dist = [0, 1, 4, 3]
-//
-// Результат: dist = [0, 1, 4, 3]
-// От 0 до 1: 1, от 0 до 2: 4, от 0 до 3: 3
+```bash
+kotlinc examples/FromZeroAlgorithms.kt examples/FromZeroChecks.kt -include-runtime -d /tmp/from-zero.jar
+java -jar /tmp/from-zero.jar
 ```
 
----
+The recorded local runner invokes the installed compiler dependencies directly; no Gradle project is required for these examples. A compile error, runtime exception and incorrect algorithmic result are different failure classes. Keep the smallest input that demonstrates each failure and compare the behavior to the stated contract before changing the implementation.
 
-# ЧАСТЬ 6: ПРОДВИНУТЫЕ СТРУКТУРЫ ДАННЫХ
+For self-checking, explain why `val` permits an array element to change, why widening after overflow is too late, and why a nullable link needs a checked access. Trace a missing binary-search target until the candidate interval becomes empty. Then explain why BFS finds minimum edge count but Dijkstra needs a nonnegative weighted model, and why the segment tree's point update does not authorize arbitrary range updates. Each answer should name an invariant or precondition rather than simply restating the algorithm's title.
 
-## 6.1 Дерево отрезков (Segment Tree)
-
-```kotlin
-/**
- * ДЕРЕВО ОТРЕЗКОВ (Segment Tree) — структура данных для:
- * 1. Range queries (запросы на отрезке): сумма, минимум, максимум и т.д.
- * 2. Point/Range updates: изменение элементов
- *
- * Временная сложность:
- * - Построение: O(n)
- * - Запрос/обновление: O(log n)
- *
- * Идея: строим бинарное дерево, где каждый узел хранит информацию
- *       о своём отрезке массива
- */
-
-class SegmentTree(private val arr: IntArray) {
-    private val n = arr.size
-    // Размер дерева: 4*n достаточно для любого n
-    private val tree = IntArray(4 * n)
-
-    init {
-        // Строим дерево
-        build(0, 0, n - 1)
-    }
-
-    /**
-     * Строит дерево рекурсивно
-     *
-     * @param v - индекс текущего узла в массиве tree
-     * @param tl - левая граница отрезка, за который отвечает узел
-     * @param tr - правая граница отрезка
-     */
-    private fun build(v: Int, tl: Int, tr: Int) {
-        // БАЗОВЫЙ СЛУЧАЙ: отрезок из одного элемента
-        if (tl == tr) {
-            tree[v] = arr[tl]
-            return
-        }
-
-        // РЕКУРСИВНЫЙ СЛУЧАЙ: делим отрезок пополам
-        val tm = (tl + tr) / 2
-
-        // Левый ребёнок: узел 2*v+1, отвечает за [tl, tm]
-        build(2 * v + 1, tl, tm)
-
-        // Правый ребёнок: узел 2*v+2, отвечает за [tm+1, tr]
-        build(2 * v + 2, tm + 1, tr)
-
-        // Значение в текущем узле = сумма детей
-        tree[v] = tree[2 * v + 1] + tree[2 * v + 2]
-    }
-
-    /**
-     * Запрос суммы на отрезке [l, r]
-     */
-    fun query(l: Int, r: Int): Int {
-        return query(0, 0, n - 1, l, r)
-    }
-
-    private fun query(v: Int, tl: Int, tr: Int, l: Int, r: Int): Int {
-        // СЛУЧАЙ 1: отрезок [l,r] не пересекается с [tl,tr]
-        if (l > tr || r < tl) {
-            return 0  // Нейтральный элемент для суммы
-        }
-
-        // СЛУЧАЙ 2: отрезок [tl,tr] полностью внутри [l,r]
-        if (l <= tl && tr <= r) {
-            return tree[v]
-        }
-
-        // СЛУЧАЙ 3: частичное пересечение — спрашиваем детей
-        val tm = (tl + tr) / 2
-        val leftSum = query(2 * v + 1, tl, tm, l, r)
-        val rightSum = query(2 * v + 2, tm + 1, tr, l, r)
-
-        return leftSum + rightSum
-    }
-
-    /**
-     * Обновление: arr[pos] = value
-     */
-    fun update(pos: Int, value: Int) {
-        update(0, 0, n - 1, pos, value)
-    }
-
-    private fun update(v: Int, tl: Int, tr: Int, pos: Int, value: Int) {
-        // БАЗОВЫЙ СЛУЧАЙ: дошли до листа
-        if (tl == tr) {
-            tree[v] = value
-            return
-        }
-
-        // Определяем, в какого ребёнка идти
-        val tm = (tl + tr) / 2
-
-        if (pos <= tm) {
-            // pos в левой половине
-            update(2 * v + 1, tl, tm, pos, value)
-        } else {
-            // pos в правой половине
-            update(2 * v + 2, tm + 1, tr, pos, value)
-        }
-
-        // Пересчитываем значение узла
-        tree[v] = tree[2 * v + 1] + tree[2 * v + 2]
-    }
-}
-
-// ВИЗУАЛИЗАЦИЯ для arr = [1, 3, 5, 7, 9, 11]
-//
-//                    [36]              <- сумма всего массива
-//                   /    \
-//              [9]          [27]       <- суммы половин
-//             /   \        /    \
-//          [4]   [5]    [16]   [11]    <- суммы четвертей
-//         / \           /  \
-//       [1] [3]       [7]  [9]         <- отдельные элементы
-//
-// query(1, 4) = сумма arr[1..4] = 3+5+7+9 = 24
-// update(2, 10) → arr[2]=10, пересчитываем путь до корня
-```
-
----
-
-## 6.2 Система непересекающихся множеств (DSU)
-
-```kotlin
-/**
- * DSU (Disjoint Set Union) / Union-Find
- *
- * Поддерживает множества элементов и две операции:
- * 1. find(x) — найти представителя множества, содержащего x
- * 2. union(x, y) — объединить множества, содержащие x и y
- *
- * Применение:
- * - Проверка связности графа
- * - Алгоритм Краскала (MST)
- * - Группировка элементов
- *
- * Временная сложность: O(α(n)) ≈ O(1) на операцию
- * α(n) — обратная функция Аккермана, растёт очень медленно
- */
-
-class DSU(n: Int) {
-    // parent[i] = родитель элемента i (или сам i, если он корень)
-    private val parent = IntArray(n) { it }  // Изначально каждый сам себе родитель
-
-    // rank[i] = "ранг" дерева с корнем i (для балансировки)
-    private val rank = IntArray(n) { 0 }
-
-    /**
-     * Найти представителя (корень) множества, содержащего x
-     *
-     * СЖАТИЕ ПУТЕЙ: при поиске корня, все пройденные элементы
-     * напрямую подвешиваются к корню — ускоряет будущие запросы
-     */
-    fun find(x: Int): Int {
-        if (parent[x] != x) {
-            // x не корень — ищем корень рекурсивно
-            parent[x] = find(parent[x])  // Сжатие пути
-        }
-        return parent[x]
-    }
-
-    /**
-     * Объединить множества, содержащие x и y
-     *
-     * ОБЪЕДИНЕНИЕ ПО РАНГУ: меньшее дерево подвешиваем к большему
-     * Это сохраняет дерево плоским
-     *
-     * @return true если множества были разными и объединены
-     */
-    fun union(x: Int, y: Int): Boolean {
-        val px = find(x)  // Корень множества x
-        val py = find(y)  // Корень множества y
-
-        // Уже в одном множестве
-        if (px == py) return false
-
-        // Подвешиваем дерево с меньшим рангом к дереву с большим
-        when {
-            rank[px] < rank[py] -> parent[px] = py
-            rank[px] > rank[py] -> parent[py] = px
-            else -> {
-                // Ранги равны — выбираем произвольно и увеличиваем ранг
-                parent[py] = px
-                rank[px]++
-            }
-        }
-        return true
-    }
-
-    /**
-     * Проверить, находятся ли x и y в одном множестве
-     */
-    fun connected(x: Int, y: Int): Boolean {
-        return find(x) == find(y)
-    }
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// n = 5 (элементы 0, 1, 2, 3, 4)
-// Начало: каждый в своём множестве
-// parent = [0, 1, 2, 3, 4]
-// rank   = [0, 0, 0, 0, 0]
-//
-// union(0, 1):
-//   find(0) = 0, find(1) = 1
-//   rank[0] == rank[1] → parent[1] = 0, rank[0]++
-//   parent = [0, 0, 2, 3, 4]
-//   rank   = [1, 0, 0, 0, 0]
-//
-//   Визуально:
-//   0       2  3  4
-//   |
-//   1
-//
-// union(2, 3):
-//   find(2) = 2, find(3) = 3
-//   parent[3] = 2, rank[2]++
-//   parent = [0, 0, 2, 2, 4]
-//
-//   Визуально:
-//   0    2    4
-//   |    |
-//   1    3
-//
-// union(0, 3):
-//   find(0) = 0, find(3) = 2
-//   rank[0] == rank[2] → parent[2] = 0, rank[0]++
-//   parent = [0, 0, 0, 2, 4]
-//
-//   Визуально:
-//     0       4
-//    / \
-//   1   2
-//       |
-//       3
-//
-// connected(1, 3)?
-//   find(1) = 0, find(3) = 0 (через 2)
-//   0 == 0 → true, они в одном множестве!
-```
-
----
-
-# ЧАСТЬ 7: ПОЛЕЗНЫЕ ПАТТЕРНЫ
-
-## 7.1 Два указателя (Two Pointers)
-
-```kotlin
-/**
- * ДВА УКАЗАТЕЛЯ — техника для обработки массивов с линейной сложностью
- *
- * Идея: два указателя движутся по массиву, но не произвольно,
- *       а монотонно (только вперёд или с разных концов к центру)
- *
- * Применение:
- * - Поиск пары с заданной суммой в отсортированном массиве
- * - Удаление дубликатов
- * - Слияние отсортированных массивов
- */
-
-// Задача: найти пару чисел с суммой target в ОТСОРТИРОВАННОМ массиве
-fun twoSum(arr: IntArray, target: Int): Pair<Int, Int>? {
-    var left = 0
-    var right = arr.size - 1
-
-    while (left < right) {
-        val sum = arr[left] + arr[right]
-
-        when {
-            sum == target -> return Pair(left, right)
-            sum < target -> left++   // Нужна сумма больше — двигаем left
-            else -> right--          // Нужна сумма меньше — двигаем right
-        }
-    }
-
-    return null  // Не нашли
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// arr = [1, 2, 4, 6, 8, 9], target = 10
-//
-// left=0, right=5: arr[0]+arr[5] = 1+9 = 10 == target → найдено!
-//
-// Другой пример: target = 12
-// left=0, right=5: 1+9 = 10 < 12 → left++
-// left=1, right=5: 2+9 = 11 < 12 → left++
-// left=2, right=5: 4+9 = 13 > 12 → right--
-// left=2, right=4: 4+8 = 12 == target → найдено!
-```
-
----
-
-## 7.2 Скользящее окно (Sliding Window)
-
-```kotlin
-/**
- * СКОЛЬЗЯЩЕЕ ОКНО — техника для обработки подмассивов фиксированного
- *                   или переменного размера
- *
- * Идея: поддерживаем "окно" — непрерывный подмассив,
- *       двигаем его границы и обновляем агрегат (сумму, макс и т.д.)
- */
-
-// Задача: найти максимальную сумму подмассива длины k
-fun maxSumSubarray(arr: IntArray, k: Int): Int {
-    if (arr.size < k) return 0
-
-    // Вычисляем сумму первого окна
-    var windowSum = 0
-    for (i in 0 until k) {
-        windowSum += arr[i]
-    }
-
-    var maxSum = windowSum
-
-    // Двигаем окно вправо
-    for (i in k until arr.size) {
-        // Добавляем новый элемент справа
-        windowSum += arr[i]
-        // Убираем старый элемент слева
-        windowSum -= arr[i - k]
-
-        maxSum = maxOf(maxSum, windowSum)
-    }
-
-    return maxSum
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// arr = [2, 1, 5, 1, 3, 2], k = 3
-//
-// Первое окно [2, 1, 5]: sum = 8, maxSum = 8
-//
-// Сдвиг 1: [1, 5, 1]
-//   windowSum = 8 + 1 - 2 = 7
-//   maxSum = max(8, 7) = 8
-//
-// Сдвиг 2: [5, 1, 3]
-//   windowSum = 7 + 3 - 1 = 9
-//   maxSum = max(8, 9) = 9
-//
-// Сдвиг 3: [1, 3, 2]
-//   windowSum = 9 + 2 - 5 = 6
-//   maxSum = max(9, 6) = 9
-//
-// Результат: 9
-
-
-// Задача со скользящим окном переменного размера:
-// Найти минимальную длину подмассива с суммой >= target
-fun minSubArrayLen(target: Int, arr: IntArray): Int {
-    var left = 0
-    var sum = 0
-    var minLen = Int.MAX_VALUE
-
-    for (right in arr.indices) {
-        // Расширяем окно вправо
-        sum += arr[right]
-
-        // Сжимаем окно слева, пока сумма >= target
-        while (sum >= target) {
-            minLen = minOf(minLen, right - left + 1)
-            sum -= arr[left]
-            left++
-        }
-    }
-
-    return if (minLen == Int.MAX_VALUE) 0 else minLen
-}
-```
-
----
-
-## 7.3 Префиксные суммы (Prefix Sum)
-
-```kotlin
-/**
- * ПРЕФИКСНЫЕ СУММЫ — предподсчёт для быстрых range sum queries
- *
- * prefix[i] = сумма arr[0] + arr[1] + ... + arr[i-1]
- *
- * Сумма на отрезке [l, r] = prefix[r+1] - prefix[l]
- *
- * Временная сложность:
- * - Предподсчёт: O(n)
- * - Запрос: O(1)
- */
-
-fun buildPrefixSum(arr: IntArray): LongArray {
-    val n = arr.size
-    // prefix[0] = 0, prefix[1] = arr[0], prefix[2] = arr[0]+arr[1], ...
-    val prefix = LongArray(n + 1)
-
-    for (i in arr.indices) {
-        prefix[i + 1] = prefix[i] + arr[i]
-    }
-
-    return prefix
-}
-
-// Сумма на отрезке [l, r] (включительно)
-fun rangeSum(prefix: LongArray, l: Int, r: Int): Long {
-    return prefix[r + 1] - prefix[l]
-}
-
-// ПРИМЕР:
-// arr    = [3, 1, 4, 1, 5, 9, 2, 6]
-// prefix = [0, 3, 4, 8, 9, 14, 23, 25, 31]
-//
-// Сумма [2, 5] = prefix[6] - prefix[2] = 23 - 4 = 19
-// Проверка: arr[2]+arr[3]+arr[4]+arr[5] = 4+1+5+9 = 19 ✓
-
-
-// 2D Prefix Sum (для матриц)
-fun build2DPrefixSum(matrix: Array<IntArray>): Array<LongArray> {
-    val n = matrix.size
-    val m = matrix[0].size
-    val prefix = Array(n + 1) { LongArray(m + 1) }
-
-    for (i in 1..n) {
-        for (j in 1..m) {
-            prefix[i][j] = matrix[i-1][j-1].toLong() +
-                           prefix[i-1][j] +
-                           prefix[i][j-1] -
-                           prefix[i-1][j-1]
-        }
-    }
-
-    return prefix
-}
-
-// Сумма в прямоугольнике (r1,c1) - (r2,c2)
-fun rectSum(prefix: Array<LongArray>, r1: Int, c1: Int, r2: Int, c2: Int): Long {
-    return prefix[r2+1][c2+1] -
-           prefix[r1][c2+1] -
-           prefix[r2+1][c1] +
-           prefix[r1][c1]
-}
-```
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Нужно знать много алгоритмов" | Для начала достаточно **10-15 базовых техник**. Остальное строится на них |
-| "Быстрый код = правильный код" | Сначала **корректность**, потом оптимизация. Premature optimization — корень зла |
-| "Рекурсия медленная" | Рекурсия может быть **быстрее** итерации (DFS на стеке vs explicit stack). JIT оптимизирует |
-| "Brute force — плохо" | Brute force — **первый шаг**. Даёт правильный ответ для проверки оптимизированного решения |
-| "Нужно сразу писать оптимально" | Начни с **простого решения**, оптимизируй только если TLE. Часто простое работает |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в алгоритмах |
-|--------------|------------------------|
-| **Big O Notation** | n≤10⁵ → O(n log n) OK, n≤10⁷ → O(n) нужен. Оценка feasibility |
-| **Recursion** | База + рекуррентное соотношение. Мышление сверху вниз (top-down) |
-| **Iteration** | Явные циклы. Мышление снизу вверх (bottom-up). Часто эффективнее по памяти |
-| **Data Structures** | Array O(1) access, HashMap O(1) avg lookup, Heap O(log n) extract-min |
-| **Problem Decomposition** | Разбиение задачи на подзадачи. Ключ к решению complex problems |
-
----
-
-# ЗАКЛЮЧЕНИЕ
-
-## Что дальше?
-
-1. **Практика** — решайте задачи на Codeforces, LeetCode, CSES
-2. **Углубление** — изучайте advanced темы (Segment Tree с lazy, Flows, FFT)
-3. **Upsolving** — разбирайте задачи после контестов
-4. **Шаблоны** — подготовьте свои templates для контестов
-
-## Ключевые сложности для запоминания
-
-| Алгоритм | Время | Пространство |
-|----------|-------|--------------|
-| Binary Search | O(log n) | O(1) |
-| Merge Sort | O(n log n) | O(n) |
-| DFS/BFS | O(V + E) | O(V) |
-| Dijkstra | O((V+E) log V) | O(V) |
-| Segment Tree | O(log n) query | O(n) |
-| DSU | O(α(n)) ≈ O(1) | O(n) |
-| Two Pointers | O(n) | O(1) |
-| Prefix Sum | O(1) query | O(n) |
-
-## Главные принципы
-
-1. **Понимай, не заучивай** — понимание > запоминание
-2. **Начинай с простого** — сначала brute force, потом оптимизация
-3. **Проверяй на примерах** — трейси алгоритм вручную
-4. **Тестируй edge cases** — n=0, n=1, максимальные значения
-5. **Не бойся ошибок** — они часть обучения
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему бинарный поиск работает только с отсортированным массивом?
-> Бинарный поиск отбрасывает половину элементов на каждом шаге, сравнивая средний элемент с целевым. Это возможно только если элементы упорядочены — иначе нельзя определить, в какой половине искать. Без сортировки нужен линейный поиск O(n).
-
-> [!question]- Тебе нужно проверить, является ли строка скобок сбалансированной. Почему стек — идеальная структура данных для этой задачи?
-> Каждая закрывающая скобка должна соответствовать последней открывающей (LIFO принцип). Стек естественно реализует это: открывающие скобки кладём на вершину, при закрывающей — проверяем и снимаем с вершины. В конце стек должен быть пуст.
-
-> [!question]- Почему наивная реализация Фибоначчи без мемоизации имеет экспоненциальную сложность?
-> Каждый вызов fibonacci(n) порождает два рекурсивных вызова, образуя дерево вызовов. При этом одни и те же значения вычисляются многократно: fibonacci(3) вызывается десятки раз при вычислении fibonacci(10). Мемоизация сохраняет результаты и снижает сложность с O(2^n) до O(n).
-
-> [!question]- В чём преимущество связного списка перед массивом для вставки элементов в начало?
-> Вставка в начало связного списка — O(1): создаём новый узел и перенаправляем указатель head. В массиве вставка в начало — O(n), потому что все элементы нужно сдвинуть на одну позицию вправо.
-
----
-
-## Ключевые карточки
-
-Чем отличаются val и var в Kotlin?
-?
-val — неизменяемая переменная (нельзя переприсвоить после создания). var — изменяемая переменная (можно изменять значение). По умолчанию предпочитайте val.
-
-Что такое стек (Stack)?
-?
-Структура данных LIFO (последний вошёл — первый вышел). Операции: push (добавить на вершину), pop (удалить с вершины), peek (посмотреть вершину). Пример: стопка тарелок.
-
-Что такое очередь (Queue)?
-?
-Структура данных FIFO (первый вошёл — первый вышел). Операции: enqueue (добавить в конец), dequeue (удалить с начала). Пример: очередь в магазине.
-
-Какова сложность бинарного поиска?
-?
-O(log n) по времени, O(1) по памяти. Каждая итерация уменьшает пространство поиска вдвое. Для 1 миллиона элементов нужно около 20 сравнений.
-
-В чём идея Dynamic Programming (bottom-up)?
-?
-Решение задачи через заполнение таблицы от базовых случаев к целевому. Каждая ячейка использует ранее вычисленные значения. Избегает повторных вычислений, характерных для наивной рекурсии.
-
-Чем DFS отличается от BFS?
-?
-DFS (обход в глубину) идёт максимально глубоко, затем возвращается — использует стек. BFS (обход в ширину) посещает всех соседей по уровням — использует очередь. BFS находит кратчайший путь в невзвешенном графе.
-
-Какова сложность Merge Sort?
-?
-O(n log n) по времени всегда (best, average, worst). O(n) по памяти (для временного массива при слиянии). Стабильная сортировка, основанная на принципе Divide & Conquer.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[code-explained-advanced]] | Продвинутые алгоритмы с разбором кода |
-| Углубиться | [[data-structures/arrays-strings]] | Детальное изучение массивов и строк |
-| Смежная тема | [[big-o-complexity]] | Формальный анализ сложности алгоритмов |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Последнее обновление: 2026-02-13 — Проверено, соответствует педагогическому стандарту*
+Continue with [[problem-solving-framework]] and [[big-o-complexity]], then use [[code-explained-advanced]] and the individual [[cs-fundamentals-overview|data-structure and algorithm chapters]] for deeper proofs and variants. A reference brute-force solution is useful when it is independently understandable and correct on the tested domain; passing its finite comparisons does not prove every possible input. Practice consists of explaining, testing and adapting these arguments, not reaching a universal problem count or memorizing a fixed set of templates.

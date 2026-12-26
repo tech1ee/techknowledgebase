@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: comparison
 status: published
-difficulty: intermediate
 teaches:
   - harvard-method
   - principled-negotiation
@@ -22,7 +21,6 @@ prerequisites:
 reading_time: 11
 difficulty: 6
 ---
-
 # Negotiation Frameworks: от Harvard Method до современных подходов
 
 > **TL;DR:** Harvard Method (Principled Negotiation) = Focus on Interests, not Positions + Invent Options + Use Objective Criteria + Separate People from Problem. Альтернативы: Competitive (win-lose), Accommodating, Avoiding. Ключевая идея: лучшие переговоры = обе стороны уходят с value. Применяется в: salary talks, contract negotiations, cross-team resource allocation, vendor negotiations.

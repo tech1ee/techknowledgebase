@@ -724,7 +724,7 @@ Glide.with(this).load(R.drawable.photo).override(48, 48).into(imageView)
 | [android-custom-view-fundamentals.md](android-custom-view-fundamentals.md) | invalidate vs requestLayout |
 | [android-canvas-drawing.md](android-canvas-drawing.md) | Оптимизация onDraw() |
 | [android-view-measurement.md](android-view-measurement.md) | Double taxation |
-| [android-performance-profiling.md](android-performance-profiling.md) | Глубокий анализ |
+| [android-performance-profiling.md](../10-quality/android-performance-profiling.md) | Глубокий анализ |
 | [[android-graphics-apis]] | OpenGL, Vulkan — GPU rendering APIs |
 | [[android-animations]] | Choreographer, frame scheduling для анимаций |
 | [[android-window-system]] | Surface, SurfaceFlinger — куда попадают кадры |

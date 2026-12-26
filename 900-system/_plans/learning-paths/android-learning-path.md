@@ -143,12 +143,12 @@ tags:
 
 ### Async Deep Dives
 
-> [!tip] AsyncTask и RxJava — legacy. Пропусти если работаешь только с Coroutines.
+> [!tip] AsyncTask and RxJava are legacy approaches. If you only work with coroutines, you can skip the historical migration chapters.
 
 - [ ] [[android-coroutines-mistakes]] — 10 типичных ошибок с Kotlin Coroutines ⏱ 45m
 - [ ] [[android-async-testing]] — тестирование корутин, Flow, Turbine ⏱ 50m
-- [ ] [[android-asynctask-deprecated]] — AsyncTask: история, проблемы и уроки ⏱ 40m
-- [ ] [[android-executors]] — Executors и ThreadPoolExecutor в Android ⏱ 45m
+- [ ] [[android-asynctask-deprecated]] — AsyncTask: history, failure modes, and migration ⏱ 40m
+- [ ] [[android-executors]] — Java executors, bounded queues, rejection, and ownership on Android ⏱ 45m
 - [ ] [[android-rxjava]] — RxJava и RxAndroid: реактивный подход ⏱ 40m
 - [ ] [[android-rxjava-migration]] — миграция с RxJava на Coroutines/Flow ⏱ 30m
 - 📝 День повторения

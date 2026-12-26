@@ -1,848 +1,275 @@
 ---
-title: "Mobile AI/ML: Complete Guide to On-Device Inference (2024-2025)"
+title: "Mobile AI: on-device models, runtime choices, and application lifecycle"
 created: 2025-12-29
 type: guide
 status: published
+lang: en
+sources_checked: 2026-10-27
 tags:
   - mobile
   - topic/ai-ml
   - on-device
-  - npu
-  - quantization
   - production
   - type/guide
   - level/intermediate
-modified: 2026-02-13
-reading_time: 24
+modified: 2026-10-27
+reading_time: 29
 difficulty: 6
 related:
-  - "[[ai-ml-overview-v2]]"
-  - "[[local-llms-self-hosting]]"
-  - "[[android-overview]]"
-  - "[[llm-inference-optimization]]"
+  - "../01-foundations/ai-ml-overview-v2.md"
+  - "../05-production/local-llms-self-hosting.md"
+  - "../../200-platforms/android/01-fundamentals/android-overview.md"
+  - "../05-production/llm-inference-optimization.md"
 ---
 
-# Mobile AI/ML: Complete Guide to On-Device Inference
+# Mobile AI: make the model a dependable application component
 
-Comprehensive guide covering SDKs, hardware acceleration, mobile-optimized models, quantization techniques, and production patterns for on-device AI/ML as of late 2025.
+An on-device summarizer works in a demonstration, then fails for a user whose model assets have not finished downloading. Another user backgrounds the app during generation. A third starts a new request before the old one finishes and sees an obsolete answer replace the new draft. These are application-lifecycle failures, even when the underlying model is capable.
 
----
+Mobile AI combines model behavior with device constraints and user interaction. The product must decide when a model is available, where computation occurs, how resources are owned, and what the interface shows when work is cancelled or incomplete. A fast inference call is useful only inside that larger contract.
 
-## Prerequisites
+Read [AI and Machine Learning](../01-foundations/ai-ml-overview-v2.md) for the model-development context and [Local LLMs and self-hosting](../05-production/local-llms-self-hosting.md) for artifacts and runtimes. [LLM Inference Optimization](../05-production/llm-inference-optimization.md) explains memory and scheduling, while [Multimodal AI](../03-advanced/multimodal-ai-guide.md) explains image, audio, and video evidence. This chapter focuses on the additional decisions introduced by phones, tablets, and other constrained clients.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Базовое понимание ML** | Что такое модели, inference | [[ai-ml-overview-v2]] |
-| **Mobile Development** | iOS или Android разработка | [[android-overview]], iOS docs |
-| **Оптимизация** | Понимание trade-offs | [[llm-inference-optimization]] |
+## Start with a product capability, not a parameter count
 
-### Для кого этот материал
+A mobile feature may classify an image, detect an object, transcribe speech, rank search results, summarize text, or run a conversational model. A compact task-specific model can be more suitable than a general language model when the task has a stable input and output contract. Conversely, a language model can help when users express requests in varied ways or the output needs flexible composition.
 
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Mobile Developer** | ✅ Да | Интеграция AI в приложения |
-| **AI/ML Engineer** | ✅ Да | On-device deployment |
-| **Product Manager** | ✅ Да | Понимание возможностей и ограничений |
-| **Новичок в ML** | ⚠️ Сложно | Сначала [[ai-ml-overview-v2]] |
+Define the feature's acceptance criteria before choosing a runtime. For a note summarizer, measure whether important facts survive, whether unsupported details appear, how long users wait, and how cancellation behaves. For camera recognition, include motion blur, low light, orientation, and the rate at which frames arrive. For speech, include interruptions, noisy environments, and microphone permission changes.
 
-### Терминология для новичков
+On-device inference means the model computation occurs on the device. It does not imply that model acquisition, telemetry, retrieval, or every fallback is offline. A hybrid feature may process some data locally and send other data remotely. Make that route explicit in the product behavior and controls; a silent cloud fallback can violate the reason the user chose a local feature.
 
-> 💡 **On-Device AI** = AI работает прямо на телефоне, без интернета и API
+### System-provided models and app-managed models differ
 
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **On-Device Inference** | Запуск модели на устройстве | **Офлайн калькулятор** — всё считает сам телефон |
-| **NPU** | Neural Processing Unit | **AI-процессор** — специальный чип для нейросетей |
-| **TOPS** | Trillions of Operations Per Second | **Мощность NPU** — чем больше, тем быстрее AI |
-| **LiteRT** | Lite Runtime (бывший TensorFlow Lite) | **Лёгкий движок** — оптимизирован для мобильных |
-| **ExecuTorch** | PyTorch для мобильных устройств | **PyTorch на телефоне** — привычный фреймворк, мобильный формат |
-| **MLX** | Apple ML framework | **ML для iPhone/Mac** — оптимизирован под Apple Silicon |
-| **Quantization** | Сжатие модели | **Уменьшение размера** — модель меньше, работает быстрее |
-| **GGUF** | Формат мобильных моделей | **Формат файла** — как MP3 для музыки, GGUF для моделей |
-| **tok/s** | Токенов в секунду | **Скорость ответа** — сколько слов генерирует за секунду |
+A system-provided model can reduce application download size and let the platform manage assets and execution. The application depends on device eligibility, operating-system support, region or language availability, model readiness, quotas, and the platform's update lifecycle. It may not control the exact model weights or version.
 
----
+An app-managed model gives the developer more control over the artifact and evaluation version. The app must arrange download, integrity checking, storage, compatibility, loading, and retirement. It also carries more responsibility for memory and runtime packaging. Neither approach is inherently the correct default: choose according to the feature, supported devices, and operational control you need.
 
-## Теоретические основы
+| Decision | System-provided model | App-managed model |
+|---|---|---|
+| Artifact ownership | Platform chooses and updates the model | Application pins and distributes an artifact |
+| Availability | Runtime capability check is essential | Installed assets and runtime compatibility must be checked |
+| Download footprint | Assets may be managed outside the app | Model and tokenizer can dominate feature size |
+| Evaluation | Recheck across platform/model updates | Recheck every artifact and runtime release |
+| Resource control | Platform applies its scheduling and limits | App controls more settings but owns more failure modes |
 
-> **On-Device AI (Edge AI)** — выполнение inference моделей машинного обучения непосредственно на конечном устройстве (смартфон, IoT) без обращения к облачным сервисам. Обеспечивает низкую латентность, работу оффлайн и privacy-by-design.
+## Choose the runtime path by model and platform
 
-On-device AI решает фундаментальный tradeoff между качеством модели и ресурсными ограничениями устройства:
+The following is a dated orientation, checked on 2026-10-27. It is not a ranking of universal speed or quality. Confirm the exact model, operators, device, operating system, and backend before committing to a path.
 
-| Ограничение | Мобильное устройство | Сервер | Разница |
-|-------------|---------------------|--------|---------|
-| **RAM** | 6-12 GB (shared) | 256-1024 GB | 20-100x |
-| **Compute** | 10-40 TOPS (NPU) | 300+ TFLOPS (GPU) | 10-30x |
-| **Power** | 3-5 Wh (батарея) | Неограниченно | Критично |
-| **Storage** | 2-5 GB для модели | Терабайты | 10-100x |
+| Path | Useful role | Important distinction |
+|---|---|---|
+| Apple Foundation Models | Access to platform language-model capabilities | Select the model and check availability; framework membership alone does not establish local execution |
+| ML Kit GenAI | System-managed Gemini Nano capabilities on supported Android devices | Device support, model readiness, task API, and quotas are part of the contract |
+| LiteRT and LiteRT-LM | App-integrated inference, including supported generative models | General model execution and an LLM orchestration layer are different surfaces |
+| Core ML | Apple-platform model execution and conversion | Compute-unit configuration permits placement; it does not prove every operation uses the Neural Engine |
+| ExecuTorch | Exported PyTorch models with supported mobile backends | Export, operator support, backend lowering, and runtime packaging must agree |
+| ONNX Runtime Mobile | ONNX model execution with suitable execution providers | Provider support and graph partitioning determine actual acceleration |
+| llama.cpp or MLX paths | Supported language-model execution in appropriate client environments | Model format and platform support differ; they are not drop-in replacements for every mobile ML task |
 
-> **Model compression** — совокупность техник уменьшения размера и compute-requirements модели. Три основных подхода:
-> 1. **Quantization** (Dettmers et al., 2022): уменьшение precision весов (FP32 → INT4). Потеря: <1-3%
-> 2. **Pruning** (LeCun et al., 1989): удаление незначимых весов. Потеря: 1-5% при 50-80% сжатии
-> 3. **Distillation** (Hinton et al., 2015): обучение маленькой модели имитировать большую. Потеря: 5-15%
+The primary references are [Apple Foundation Models](https://developer.apple.com/documentation/foundationmodels), [ML Kit GenAI](https://developers.google.com/ml-kit/genai), [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), [Core ML Tools](https://apple.github.io/coremltools/docs-guides/source/overview-coremltools.html), [ExecuTorch Android](https://docs.pytorch.org/executorch/stable/using-executorch-android.html), and [ONNX Runtime Mobile](https://onnxruntime.ai/docs/tutorials/mobile/). Read their compatibility and lifecycle sections as well as quickstarts.
 
-**Эволюция мобильных AI-ускорителей:**
+A model file extension is not a performance guarantee. GGUF, ONNX, a Core ML package, an ExecuTorch program, and a LiteRT model describe different serialization or execution ecosystems. Quantization format, tensor layout, operator implementation, and preprocessing must match the selected runtime. Renaming a file does not convert it.
 
-| Поколение | Период | Подход | TOPS | Пример |
-|-----------|--------|--------|------|--------|
-| 1-е | 2017-2019 | CPU + DSP | 1-5 | Snapdragon 845 |
-| 2-е | 2019-2022 | Dedicated NPU | 5-15 | A13 Bionic, Snapdragon 888 |
-| 3-е | 2022-2024 | Enhanced NPU + GPU | 15-40 | A17 Pro, Snapdragon 8 Gen 3 |
-| 4-е | 2025+ | LLM-optimized NPU | 40-75 | A18 Pro, Snapdragon 8 Elite |
+### Android has multiple routes
 
-Теоретический предел: модели 1-3B параметров при INT4 quantization (2-6 GB) комфортно работают на современных флагманах с 10-20 tok/s. Модели 7B+ требуют компромиссов по качеству или offloading на облако.
+ML Kit's GenAI APIs expose system-managed capabilities through AICore on supported devices. The [Prompt API documentation](https://developers.google.com/ml-kit/genai/prompt/android), checked on this date, marks that API as beta and describes text and image-plus-text input with text or structured output. AICore can enforce per-application inference quotas. A device being “an Android phone” is not sufficient evidence that a particular model or feature is ready.
 
-См. также: [[local-llms-self-hosting|Self-Hosting]] — серверный self-hosting, [[llm-inference-optimization|Inference Optimization]] — серверная оптимизация.
+LiteRT-LM provides a different route for integrating supported generative models and runtimes. Task-specific ML Kit APIs or MediaPipe components can still be appropriate for perception features. Choose the abstraction that fits the task rather than forcing every camera, speech, or text feature through a general prompt API.
 
----
+Android's [NNAPI documentation](https://developer.android.com/ndk/guides/neuralnetworks) states that NNAPI was deprecated in Android 15. Deprecation does not mean every existing invocation instantly stops working, but new architecture decisions should use current supported runtime and acceleration paths. The device's vendor SDK and the runtime's delegates or backends need their own compatibility checks.
 
-## Table of Contents
+### Apple model selection is an execution boundary
 
-1. [Executive Summary](#executive-summary)
-2. [SDK Comparison](#sdk-comparison)
-3. [Hardware Acceleration](#hardware-acceleration)
-4. [Mobile-Optimized Models](#mobile-optimized-models)
-5. [Quantization Techniques](#quantization-techniques)
-6. [Production Patterns](#production-patterns)
-7. [Platform Integration](#platform-integration)
-8. [Decision Guide](#decision-guide)
-9. [References](#references)
+Apple's [Foundation Models guide](https://developer.apple.com/documentation/foundationmodels/generating-content-and-performing-tasks-with-foundation-models) describes checking `SystemLanguageModel.default.availability` before creating a session. Availability depends on more than the operating-system version: eligibility, configuration, region, and downloaded assets can matter. A valid SDK symbol at compile time does not establish runtime readiness.
 
----
+The current framework also documents [Private Cloud Compute integration](https://developer.apple.com/documentation/foundationmodels/adding-server-side-intelligence-with-private-cloud-compute). Therefore, “uses Foundation Models” is not a sufficient statement that every request runs locally. Choose the intended model explicitly and document the corresponding data path and availability requirements. The example in this chapter selects `SystemLanguageModel.default` and does not invoke a cloud model.
 
-## Executive Summary
+For a custom model, Core ML and MLX-related paths offer different integration choices. Core ML can schedule supported work across available compute units; MLX uses its own execution model on supported Apple hardware. Do not equate MLX with automatic Neural Engine execution. Compare the actual converted model and device behavior, not framework names alone.
 
-### State of Mobile AI in 2025
+## Understand the resource envelope
 
-Mobile AI has matured from experimental to production-ready:
+A phone shares memory among the operating system, interface, camera buffers, application data, and model runtime. The model's weight file is only one component. Activations, KV cache, temporary workspaces, tokenizer state, and duplicated buffers can raise peak memory. Loading may briefly require both a compressed artifact and a transformed in-memory representation.
 
-| Metric | 2023 | 2025 |
-|--------|------|------|
-| LLM on device | Experimental | Production (Gemma 3n, Llama 3.2) |
-| NPU TOPS | 15-20 | 35-73 |
-| Model size | 1-2GB max | 4-8GB viable |
-| Inference speed | 5-10 tok/s | 20-45 tok/s |
+At four bits per parameter, one billion weights have a theoretical payload of 0.5 billion bytes, about 0.466 GiB. Three billion have 1.5 billion bytes before quantization metadata and other tensors. This corrects a common mistake: multiplying a parameter count by a vague “model size” rule without stating bit width or units. A payload estimate is not a safe application memory budget.
 
-### Key Developments (2024-2025)
+For a language model, context and generated output add state. A model that fits with a short prompt may fail with a long document or several concurrent sessions. For vision, high-resolution frames and intermediate tensors may dominate. For audio, buffering an entire recording differs from streaming bounded windows. Follow the actual data lifetime through the application.
 
-1. **LiteRT** (Sep 2024) — TensorFlow Lite rebranded, multi-framework support
-2. **ExecuTorch 1.0** (Oct 2024) — Native PyTorch deployment, 50KB runtime
-3. **Gemma 3n** (2025) — 2-4GB effective memory, multimodal
-4. **NNAPI Deprecated** — Migration to GPU delegates and NPU SDKs
-5. **On-device LoRA** — Fine-tuning now possible on mobile GPUs
+### TOPS does not predict your feature's latency
 
----
+TOPS describes trillions of operations per second under specified arithmetic and counting conventions. It is not directly comparable with every GPU FLOPs figure, nor does it establish end-to-end latency. Precision, sparsity assumptions, memory bandwidth, supported operators, graph partitioning, and transfer overhead all matter.
 
-## SDK Comparison
+An accelerator may execute only part of the graph. Unsupported operations can fall back to CPU, with conversions or transfers between partitions. A theoretically faster backend can lose on a small model because setup and transfer overhead dominate. Inspect backend assignment and benchmark the complete request, including preprocessing and postprocessing.
 
-### Overview Matrix
+Power and energy are also different. Power is measured in watts; energy in watt-hours or joules. A battery capacity is an energy quantity, while sustained inference draws power over time. A claim that every phone has a “3–5 Wh battery” or that every NPU uses a fixed fraction of GPU power is not a reliable sizing rule. Measure the supported device range and the actual workload.
 
-| SDK | Platforms | Format | NPU | GPU | Best For |
-|-----|-----------|--------|-----|-----|----------|
-| **LiteRT** | Android, iOS, Web | .tflite | Via delegates | Yes | Cross-platform, general |
-| **CoreML** | iOS/macOS | .mlmodel | ANE | Metal | iOS-exclusive |
-| **ONNX Runtime** | All | .onnx | Via EPs | Yes | Framework agnostic |
-| **MediaPipe** | Android, iOS, Web | .task | Via TFLite | Yes | Pre-built tasks |
-| **ExecuTorch** | Android, iOS, Embedded | .pte | QNN, CoreML | Vulkan, Metal | PyTorch native |
+Thermal behavior makes sustained tests necessary. A short run on a cool device can differ from repeated inference while charging, navigating, recording video, or using a bright display. Include the conditions users will encounter and record device temperature or thermal state where the platform supports it. A single peak tokens-per-second figure hides these effects.
 
-### LiteRT (TensorFlow Lite)
+## Compression must preserve the task
 
-**Status:** Production-ready, actively developed
-**Rebrand:** TensorFlow Lite → LiteRT (September 2024)
+Quantization reduces representation precision; pruning removes or structures parts of a model; distillation trains a smaller model using a teacher-derived signal. They affect different components and do not have fixed quality-loss percentages. A smaller artifact is useful only if the runtime can execute it efficiently and the feature remains acceptable.
 
-```kotlin
-// Android: LiteRT inference
-val interpreter = Interpreter(loadModelFile("model.tflite"))
-interpreter.run(inputBuffer, outputBuffer)
+Quantization-aware training and post-training quantization have different workflows. Calibration data should represent the inputs that influence ranges or scaling. Rare but important labels, unfamiliar languages, or numerical outputs can degrade even when an aggregate metric changes little. Evaluate the final exported artifact, not only the original training checkpoint.
+
+Pruning does not automatically reduce latency. An unstructured sparse tensor may need kernels and hardware that exploit its sparsity; otherwise the runtime can still perform dense work. Structured changes may require retraining and architecture support. Distillation can improve a compact model for a narrow task while losing capabilities that were never represented in the teacher data.
+
+For generative models, compare a smaller higher-precision model with a larger more aggressively quantized one under the same memory and latency budget. There is no universal winner. Check context handling, tool arguments, and language coverage as well as response fluency. [Fine-Tuning & Post-Training](../05-production/ai-fine-tuning-guide.md) and [LLM Inference Optimization](../05-production/llm-inference-optimization.md) explain how adaptation and serving transformations interact.
+
+## Treat availability as a state machine
+
+A feature can be unsupported, waiting for assets, ready, loading, generating, cancelled, completed, or failed. These are not all the same as a Boolean `modelLoaded`. The interface should explain the current state and offer an appropriate next action without claiming that incomplete text is a finished result.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unavailable
+    Unavailable --> Ready: capability and assets available
+    Ready --> Generating: start
+    Generating --> Completed: validated final result
+    Generating --> Ready: cancel
+    Generating --> Failed: runtime error
+    Generating --> Unavailable: capability lost
+    Failed --> Ready: recoverable condition resolved
+    Completed --> Generating: new request
+    Ready --> Unavailable: capability lost
 ```
 
-**Key Features:**
-- Multi-framework: PyTorch, JAX, TensorFlow, Keras
-- Minimal runtime: ~300KB
-- Hardware delegates: GPU, NNAPI (deprecated), CoreML, Hexagon
+This is an application model, not a claim that every SDK emits these exact enum values. Map provider and runtime states into your own domain states. Keep error categories useful: unsupported device, missing assets, insufficient resources, invalid input, cancellation, and backend failure call for different responses.
 
-**Delegates:**
-| Delegate | Platform | Acceleration |
-|----------|----------|--------------|
-| GPU | Android/iOS | OpenGL, Metal |
-| CoreML | iOS | Apple Neural Engine |
-| Hexagon | Qualcomm | DSP/NPU |
-| XNNPACK | All | CPU optimization |
+Preloading can improve responsiveness but competes with startup time, memory, battery, and other features. Do not launch an unowned background coroutine from application startup and assume it will finish safely. Assign a lifecycle owner, choose when prewarming is justified, and release resources when the owning feature no longer needs them. On Android, use structured concurrency and appropriate lifecycle scopes; on Apple platforms, keep task ownership and actor isolation explicit.
 
-### CoreML
+### Cancellation and stale results are different problems
 
-**Status:** iOS-exclusive, best for Apple devices
+Cancelling a task requests that work stop. A native runtime may not stop immediately, and a callback may already be queued. The UI therefore needs a second defense: accept a result only if it belongs to the currently active request. A generation identifier or ticket prevents an obsolete response from replacing a newer one.
+
+The [Swift generation gate](../examples/mobile_generation_gate.swift) is an actor that owns the active ticket, phase, and displayed text. Starting a new request invalidates the old ticket. Cancellation clears it. Completion ends acceptance of further updates. Losing availability also invalidates current work. These rules hold even when a delayed callback arrives afterward.
+
+Run the deterministic checks with Swift 6:
+
+```sh
+swiftc -swift-version 6 -parse-as-library \
+  400-ai-ml/examples/mobile_generation_gate.swift \
+  -o /tmp/tech-mobile-generation-gate
+/tmp/tech-mobile-generation-gate
+```
+
+The checks deliberately deliver old output, old completion, and old failure after a new request begins. They also test updates after cancellation and completion, loss of availability, and failure of the current request. This is a lifecycle simulation using a real Swift actor, not a test of a mobile model runtime.
+
+The gate's input is a **cumulative snapshot**. Receiving `Hello` and then `Hello world` replaces the displayed text with `Hello world`. Appending both would produce `HelloHello world`. Some streaming APIs emit snapshots; others emit deltas. Normalize the SDK's contract at the adapter boundary before sending updates to shared UI code.
+
+The gate does not itself cancel native computation, free a model, or enforce a deadline. The task owner must call the runtime's cancellation or close operation and observe its completion where supported. The gate establishes which results may affect the UI while those operational steps occur. Separating these responsibilities prevents a false claim that hiding a result stopped its resource use.
+
+## A small native API adapter with an explicit verification boundary
+
+The [Foundation Models adapter](../examples/foundation_models_adapter.swift) checks nonempty input, verifies system-model availability, creates a fresh session, requests a bounded summary, and checks cancellation before returning it. The essential call is:
 
 ```swift
-// iOS: CoreML inference
-let config = MLModelConfiguration()
-config.computeUnits = .all  // Use ANE
-let model = try MyModel(configuration: config)
-let prediction = try model.prediction(input: inputData)
-```
-
-**Optimization Tips:**
-1. Use `.all` compute units (best performance)
-2. Weight palettization (1-8 bits) for ANE
-3. W8A8 quantization for A17 Pro/M4
-4. EnumeratedShapes over dynamic inputs
-
-### ONNX Runtime Mobile
-
-**Status:** Cross-platform, framework agnostic
-
-```java
-// Android: ONNX Runtime
-OrtEnvironment env = OrtEnvironment.getEnvironment();
-OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
-opts.addXnnpack();  // CPU optimization
-OrtSession session = env.createSession(modelPath, opts);
-```
-
-**Execution Providers:**
-| EP | Platform | Status |
-|----|----------|--------|
-| CPU | All | Default |
-| XNNPACK | Android/iOS | Best for float |
-| CoreML | iOS | Stable |
-| NNAPI | Android | **DEPRECATED** |
-| QNN | Qualcomm | New recommended |
-
-**Known Issue:** Operator coverage gaps — some models need CPU fallback for unsupported ops.
-
-### MediaPipe
-
-**Status:** Best for pre-built ML tasks, experimental for LLM
-
-**Supported Tasks:**
-- Vision: Object detection, segmentation, pose
-- Audio: Speech recognition
-- Text: Classification
-- GenAI: LLM inference (experimental)
-
-```kotlin
-// Android: MediaPipe object detection
-val detector = ObjectDetector.createFromOptions(context, options)
-val results = detector.detect(image)
-```
-
-**LLM API (Experimental):**
-- Models: Gemma 3n, Gemma 2B, Phi-2
-- Features: Multimodal, LoRA adapters
-- Devices: Pixel 8+, Samsung S23+ recommended
-
-### ExecuTorch
-
-**Status:** Production-ready (v1.0 Oct 2024), PyTorch native
-
-```python
-# Export model for mobile
-import torch
-from executorch.exir import to_edge
-
-model = MyModel()
-exported = torch.export.export(model, example_inputs)
-edge_program = to_edge(exported)
-et_program = edge_program.to_executorch()
-```
-
-**Key Advantages:**
-- No format conversion needed
-- 50KB base runtime
-- 12+ hardware backends
-- Production-proven at Meta
-
-**Backends:**
-| Backend | Vendor | Acceleration |
-|---------|--------|--------------|
-| XNNPACK | ARM | CPU |
-| CoreML | Apple | ANE |
-| MPS | Apple | Metal GPU |
-| QNN | Qualcomm | Hexagon NPU |
-| Vulkan | Cross-platform | GPU |
-| NeuroPilot | MediaTek | APU |
-
----
-
-## Hardware Acceleration
-
-### NPU Comparison Matrix
-
-| SoC | NPU | TOPS | LLM Speed | Power Efficiency |
-|-----|-----|------|-----------|------------------|
-| Apple A18 Pro | Neural Engine | 35 | ~33 tok/s (8B) | Best |
-| Snapdragon 8 Gen 3 | Hexagon | 73 | 15 tok/s (10B) | Excellent |
-| MediaTek D9300+ | APU 790 | 46 | 22 tok/s (7B) | Very Good |
-| Samsung Exynos 2400 | Custom | 17 | - | Good |
-| Google Tensor G4 | Edge TPU | ~15 | 45 tok/s (3.5B) | Good |
-
-### Apple Neural Engine
-
-**Optimization for ANE:**
-
-```swift
-// Best practices for CoreML on ANE
-let config = MLModelConfiguration()
-
-// 1. Use all compute units
-config.computeUnits = .all
-
-// 2. For specific ANE targeting
-config.computeUnits = .cpuAndNeuralEngine  // Skip GPU
-
-// 3. Fixed shapes for better optimization
-let constraint = MLImageConstraint(
-    pixelsWide: 224,
-    pixelsHigh: 224
+let response = try await session.respond(
+    to: source,
+    options: GenerationOptions(maximumResponseTokens: 128)
 )
+return response.content
 ```
 
-**Key Techniques:**
-1. **Weight palettization** — Best for ANE (1-8 bits)
-2. **W8A8 quantization** — int8-int8 compute path on A17+
-3. **EnumeratedShapes** — Fixed inputs run faster
-4. **Avoid custom ops** — Fall back to CPU
-
-### Qualcomm Hexagon NPU
-
-**QNN Integration:**
-
-```kotlin
-// Android: LiteRT with QNN delegate
-dependencies {
-    implementation("com.qualcomm.qnn:qnn-runtime:2.34.0")
-    implementation("com.qualcomm.qnn:qnn-litert-delegate:2.34.0")
-}
-
-// Usage
-val delegate = QnnDelegate(options)
-interpreter.modifyGraphWithDelegate(delegate)
-```
-
-**Performance (llama.cpp QNN backend):**
-- 7-10x improvement for quantized LLM inference
-- Optimized for MULMAT operations
-
-### NPU vs GPU Power Consumption
-
-| Metric | NPU | GPU |
-|--------|-----|-----|
-| Peak power | 35W | 75W |
-| Power savings | 35-70% less | Baseline |
-| Latency | Sub-ms | Higher |
-| Batch throughput | Lower | Higher |
-
-**When to Use:**
-- **NPU:** LLM inference, sustained workloads, battery-critical
-- **GPU:** Batch processing, training, graphics-heavy
-
----
-
-## Mobile-Optimized Models
-
-### LLM Models
-
-| Model | Params | Memory | Performance | Multimodal |
-|-------|--------|--------|-------------|------------|
-| Gemma 3n E2B | 5B (2B eff) | ~2GB | 1300+ Elo | Yes |
-| Gemma 3n E4B | 8B (4B eff) | ~3GB | GPT-4.1-nano | Yes |
-| Llama 3.2 1B Q4 | 1B | ~600MB | Basic | No |
-| Llama 3.2 3B Q4 | 3B | ~1.5GB | Good | No |
-| Phi-3-mini | 3.8B | ~2GB | 69% MMLU | No |
-| Qwen3-0.6B | 0.6B | ~400MB | Strong | No |
-
-### Gemma 3n (Google, 2025)
-
-**Architecture: MatFormer**
-- Nested smaller models within larger
-- Per-Layer Embeddings (PLE)
-- Selective parameter activation
+The complete file defines the session and error handling. Creating a fresh session for a single-turn task avoids unintentionally carrying another document's conversation state into the request. A multiturn feature may intentionally reuse a session, but its ownership, context growth, and reset behavior must be designed.
 
-**Features:**
-- Multimodal: text, image, audio, video
-- 140+ languages
-- E2B: 2GB RAM, E4B: 3GB RAM
-
-### Llama 3.2 Quantized (Meta, Oct 2024)
-
-**Quantization Techniques:**
-1. QAT with LoRA (QLoRA)
-2. SpinQuant (post-training)
-
-**Performance:**
-| Metric | Improvement |
-|--------|-------------|
-| Decode speed | 2-4x |
-| Prefill speed | 5x |
-| Model size | -56% |
-| Memory | -41% |
-
-**Device Testing:**
-- OnePlus 12: Full support
-- Samsung S24+: 1B and 3B
-- Samsung S22: 1B only
-
-### Vision Models
-
-| Model | Size | Task | SDK |
-|-------|------|------|-----|
-| MobileViT | ~6M | Classification | CoreML, TFLite |
-| EfficientNet-Lite | 5-25M | Classification | TFLite |
-| YOLO Nano/Small | 3-10M | Detection | CoreML, TFLite |
-| MobileSAM | ~10M | Segmentation | ExecuTorch |
-
-### Audio Models
-
-| Model | Size | Task | Latency |
-|-------|------|------|---------|
-| Whisper Tiny | 39M | STT | Real-time |
-| Whisper Base | 74M | STT | Real-time |
-| OpenWakeWord | ~10M | Wake word | <50ms |
-
----
-
-## Quantization Techniques
-
-### GGUF Format
-
-**Naming Convention:**
-```
-Q + [bits] + [type] + [variant]
-
-Q4_0    — 4-bit legacy
-Q4_K_M  — 4-bit K-quant medium (recommended)
-Q5_K_M  — 5-bit K-quant medium
-Q8_0    — 8-bit legacy
-```
-
-### Recommended Formats
-
-| Device | RAM | Format | Use Case |
-|--------|-----|--------|----------|
-| iPhone 15 Pro+ | 8GB | Q5_K_M | Quality priority |
-| iPhone 13/14 | 6GB | Q4_K_M | General |
-| High-end Android | 12GB+ | Q5_K_M/Q8_0 | Quality |
-| Mid-range Android | 8GB | Q4_K_M | General |
-| Entry-level | 4-6GB | Q4_K_M (small) | Basic |
-
-### Quality vs Size Trade-offs
-
-| Format | Compression | Quality Loss | Recommendation |
-|--------|-------------|--------------|----------------|
-| FP16 | 1x | 0% | Development |
-| Q8_0 | 2x | ~1% | Quality-critical |
-| Q6_K | 2.7x | ~2% | Good balance |
-| Q5_K_M | 3.2x | ~3% | Mac/iPad sweet spot |
-| Q4_K_M | 4x | ~5% | Best for iPhone |
-| Q2_K | 8x | ~20%+ | Not recommended |
-
-### K-Quant vs Legacy
-
-**K-Quant Advantages:**
-- Adaptive precision by layer importance
-- Super blocks reduce memory overhead
-- Better quality at same bit width
-
-### Mobile Quantization Best Practices
-
-1. **Start with Q4_K_M** — Best balance for mobile
-2. **Test on real device** — Simulator differs
-3. **Measure latency** — Not just accuracy
-4. **Consider memory** — Leave room for app
-5. **Profile power** — Battery drain matters
-
----
-
-## Production Patterns
-
-### Hybrid Cloud+Edge Architecture
-
-```
-┌─────────────────────┐
-│   User Request      │
-└──────────┬──────────┘
-           ▼
-┌─────────────────────┐
-│  Confidence Check   │
-│  (threshold: 0.8)   │
-└──────────┬──────────┘
-           │
-     ┌─────┴─────┐
-     │           │
-   High        Low
-     │           │
-     ▼           ▼
-┌─────────┐ ┌─────────┐
-│On-Device│ │ Cloud   │
-│Inference│ │ Fallback│
-└─────────┘ └─────────┘
-```
-
-**Fallback Strategies:**
-- Confidence-based: prediction < threshold
-- Out-of-domain: input doesn't match training
-- Timeout-based: local inference too slow
-
-### Model Caching
-
-**Cache Types:**
-| Type | Purpose | Implementation |
-|------|---------|----------------|
-| Model Cache | Loaded models | Keep warm |
-| KV Cache | LLM context | Token chunks |
-| Prompt Cache | Repeated queries | Hash lookup |
-| Semantic Cache | Similar queries | Embedding |
-
-**KV Cache Optimization:**
-- 2 orders of magnitude latency reduction
-- Token-level granularity
-- LCTRU eviction policy
-
-### Model Preloading
-
-```kotlin
-// Android: Background preloading
-class MyApplication : Application() {
-    override fun onCreate() {
-        super.onCreate()
-        CoroutineScope(Dispatchers.IO).launch {
-            ModelManager.preload("model.tflite")
-        }
-    }
-}
-```
-
-```swift
-// iOS: Async preloading
-class AppDelegate: UIApplicationDelegate {
-    func application(...) -> Bool {
-        Task.detached {
-            try await ModelManager.shared.preload()
-        }
-        return true
-    }
-}
-```
-
-### OTA Model Updates
-
-**A/B Partition Strategy:**
-```
-Partition A (active, v1.0)
-Partition B (staging, v1.1)
-          ↓
-     Validation
-          ↓
-    Success → Swap A↔B
-    Failure → Rollback
-```
-
-**Best Practices:**
-1. Staged rollouts: 1% → 10% → 100%
-2. Automatic rollback on failure
-3. Version compatibility checks
-4. Device capability tracking
-
-### Privacy & Federated Learning
-
-**Industry Adoption:**
-- Google: Gboard, "Hey Google"
-- Apple: Siri, Photos
-- Meta: AI assistants with FL-DP
-
-**Privacy Techniques:**
-| Technique | Protection |
-|-----------|------------|
-| Differential Privacy | Individual data |
-| Secure Aggregation | Model updates |
-| Local-only Inference | No data transfer |
-
-### Observability
-
-**Key Metrics:**
-| Category | Metrics |
-|----------|---------|
-| Performance | Latency, throughput |
-| Accuracy | Confidence, corrections |
-| Resource | Memory, battery, CPU/GPU |
-| Health | Drift, staleness, version |
-
-**Tools:**
-- Arize AI: LLM observability
-- Dynatrace: A/B testing
-- Custom: OpenTelemetry integration
-
----
-
-## Platform Integration
-
-### Android (Kotlin)
-
-```kotlin
-// LiteRT setup
-class AIService(context: Context) {
-    private val interpreter: Interpreter
-
-    init {
-        val options = Interpreter.Options().apply {
-            addDelegate(GpuDelegate())
-            setNumThreads(4)
-        }
-        interpreter = Interpreter(loadModel(context), options)
-    }
-
-    fun predict(input: FloatArray): FloatArray {
-        val output = FloatArray(outputSize)
-        interpreter.run(input, output)
-        return output
-    }
-}
-```
-
-### iOS (Swift)
-
-```swift
-// CoreML setup
-class AIService {
-    private var model: MLModel?
-
-    func load() async throws {
-        let config = MLModelConfiguration()
-        config.computeUnits = .all
-        model = try await MyModel.load(configuration: config)
-    }
-
-    func predict(input: MLFeatureProvider) throws -> MLFeatureProvider {
-        return try model!.prediction(from: input)
-    }
-}
-```
-
-### Flutter
-
-```dart
-// TensorFlow Lite Flutter
-import 'package:tflite_flutter/tflite_flutter.dart';
-
-class AIService {
-  late Interpreter _interpreter;
-
-  Future<void> load() async {
-    _interpreter = await Interpreter.fromAsset('model.tflite');
-  }
-
-  List<double> predict(List<double> input) {
-    var output = List<double>.filled(outputSize, 0);
-    _interpreter.run(input, output);
-    return output;
-  }
-}
-```
-
-### React Native
-
-```javascript
-// react-native-fast-tflite
-import { loadModel } from 'react-native-fast-tflite';
-
-const model = await loadModel('model.tflite');
-const output = model.run([inputData]);
-```
-
-### Kotlin Multiplatform
-
-```kotlin
-// Shared code with expect/actual
-expect class AIService() {
-    suspend fun load()
-    fun predict(input: FloatArray): FloatArray
-}
-
-// Android actual
-actual class AIService {
-    private lateinit var interpreter: Interpreter
-    // TFLite implementation
-}
-
-// iOS actual
-actual class AIService {
-    private var model: MLModel? = null
-    // CoreML implementation
-}
-```
-
----
-
-## Decision Guide
-
-### SDK Selection Flowchart
-
-```
-Need mobile AI?
-├── iOS only?
-│   └── YES → CoreML (best ANE)
-│
-├── Android only?
-│   └── YES → LiteRT (best ecosystem)
-│
-├── Cross-platform?
-│   ├── PyTorch source? → ExecuTorch
-│   ├── Max compatibility? → ONNX Runtime
-│   └── Pre-built tasks? → MediaPipe
-│
-└── LLM specifically?
-    ├── Production? → ExecuTorch/CoreML
-    └── Prototype? → MediaPipe LLM API
-```
-
-### Model Selection by Device
-
-| Device Class | Max Memory | Recommended Model |
-|--------------|------------|-------------------|
-| iPhone 15 Pro+ | 4-6GB | Gemma 3n E4B, Phi-3 |
-| iPhone 13/14 | 2-3GB | Gemma 3n E2B, Llama 3.2 3B |
-| Flagship Android | 6-8GB | Most models |
-| Mid-range Android | 3-4GB | Llama 3.2 3B, Qwen3-1.7B |
-| Entry Android | 1-2GB | Qwen3-0.6B, Llama 3.2 1B |
-
-### Quantization Selection
-
-```
-Quality priority?
-├── YES → Q8_0 or Q5_K_M
-└── NO (size/speed priority)
-    ├── iPhone → Q4_K_M
-    ├── High-end Android → Q5_K_M
-    └── Mid-range → Q4_K_M
-```
-
-### Hardware Acceleration Selection
-
-```
-Model type?
-├── Quantized (INT8/4)
-│   └── NPU (best efficiency)
-│
-├── Float32
-│   └── GPU or XNNPACK
-│
-├── LLM
-│   └── NPU (sustained low power)
-│
-└── Batch processing
-    └── GPU (throughput)
-```
-
----
-
-## References
-
-### Official Documentation
-
-- [LiteRT (TensorFlow Lite)](https://ai.google.dev/edge/litert)
-- [CoreML](https://developer.apple.com/documentation/coreml)
-- [ONNX Runtime Mobile](https://onnxruntime.ai/docs/tutorials/mobile/)
-- [MediaPipe](https://ai.google.dev/edge/mediapipe)
-- [ExecuTorch](https://pytorch.org/executorch/)
-
-### Research Papers
-
-- [Gemma 3n Architecture](https://ai.google.dev/gemma/docs/gemma-3n)
-- [Llama 3.2 Quantization](https://ai.meta.com/blog/llama-3-2-connect-2024-vision-edge-mobile-devices/)
-- [On-Device Language Models Survey](https://arxiv.org/html/2409.00088v1)
-
-### Research Reports (This Guide)
-
-- [Mobile AI SDKs Research](../docs/research/2025-12-29-mobile-ai-sdks.md)
-- [NPU Hardware Acceleration](../docs/research/2025-12-29-mobile-npu-acceleration.md)
-- [Mobile Models & Quantization](../docs/research/2025-12-29-mobile-models-quantization.md)
-- [Production Mobile AI Patterns](../docs/research/2025-12-29-mobile-ai-production.md)
-
----
-
-*Last updated: 2025-12-29*
-*Research depth: 100+ sources across 4 deep research sessions*
-
----
-
-## Связь с другими темами
-
-**[[ai-ml-overview-v2]]** — Общий обзор AI/ML Engineering даёт контекст, в который вписывается мобильный AI. On-device inference — это одна из стратегий deployment, наряду с cloud API и self-hosted решениями. Понимание общей картины помогает принимать решения о том, какие задачи выносить на устройство, а какие оставить в облаке, учитывая trade-offs между latency, privacy, стоимостью и качеством.
-
-**[[llm-inference-optimization]]** — Серверная оптимизация инференса и мобильная оптимизация решают одну и ту же фундаментальную проблему: memory bandwidth bottleneck. Техники квантизации (AWQ, GPTQ, FP8), описанные в серверном гайде, адаптированы для мобильных платформ в форматах GGUF и K-quant. KV cache management, описанный через PagedAttention на серверах, имеет мобильные аналоги с ещё более жёсткими ограничениями памяти.
-
-**[[android-overview]]** — Android — одна из двух ключевых платформ для on-device AI. Интеграция с LiteRT (TensorFlow Lite), ExecuTorch и QNN delegate для Qualcomm Hexagon NPU описана в данном материале. Гайд по Android даёт общий контекст платформы: lifecycle management, background work, permissions — всё, что влияет на архитектуру мобильного AI-приложения.
-
----
-
-## Источники
-
-### Теоретические основы
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| 1 | Hinton G. et al. (2015). *Distilling the Knowledge in a Neural Network*. arXiv:1503.02531 | Knowledge distillation |
-| 2 | LeCun Y. et al. (1989). *Optimal Brain Damage*. NeurIPS | Pruning — удаление несущественных весов |
-| 3 | Dettmers T. et al. (2022). *GPT3.int8(): 8-bit Matrix Multiplication for Transformers*. NeurIPS | Quantization для трансформеров |
-| 4 | Howard A. et al. (2017). *MobileNets: Efficient CNNs for Mobile Vision Applications*. arXiv:1704.04861 | Архитектура для мобильных |
-| 5 | Jacob B. et al. (2018). *Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference*. CVPR | Теория quantization-aware training |
-
-### Практические руководства
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| 1 | [MediaPipe — Google](https://ai.google.dev/edge/mediapipe/) | On-device ML framework |
-| 2 | [ExecuTorch — Meta](https://pytorch.org/executorch/) | PyTorch для мобильных |
-| 3 | [Core ML — Apple](https://developer.apple.com/documentation/coreml) | iOS ML framework |
-| 4 | [MLX — Apple](https://github.com/ml-explore/mlx) | ML на Apple Silicon |
-| 5 | [llama.cpp](https://github.com/ggerganov/llama.cpp) | LLM inference на мобильных |
-
----
-
-## Проверь себя
-
-> [!question]- Какие SDK и фреймворки используются для on-device AI на Android и iOS?
-> Android: MediaPipe (Google, универсальный), TensorFlow Lite (классический), ExecuTorch (Meta, PyTorch models). iOS: Core ML (Apple native), Create ML (обучение), MLX (Apple Silicon optimized). Кросс-платформенные: ONNX Runtime, MediaPipe. Для LLM: llama.cpp через C++ binding.
-
-> [!question]- Какие ограничения существуют для on-device AI и как их обходить?
-> Ограничения: размер модели (RAM), latency (CPU/NPU), battery drain, thermal throttling. Обходы: квантизация (INT8/INT4), model pruning, knowledge distillation (маленькая модель учится у большой), NPU delegation, и гибридный подход (простое on-device, сложное в облаке).
-
-> [!question]- Что такое NPU и как он ускоряет AI на мобильных устройствах?
-> Neural Processing Unit --- специализированный чип для ML inference. На iPhone: Apple Neural Engine (16-core), на Android: Qualcomm Hexagon, Google Tensor TPU, Samsung NPU. Ускорение 5-10x по сравнению с CPU, при меньшем энергопотреблении. Доступ через Core ML (iOS) или NNAPI (Android).
-
----
-
-## Ключевые карточки
-
-Какие форматы моделей используются на мобильных устройствах?
-?
-TFLite (.tflite) для TensorFlow Lite, Core ML (.mlmodel/.mlpackage) для iOS, ONNX (.onnx) кросс-платформенный, ExecuTorch (.pte) для PyTorch Mobile, и GGUF для llama.cpp. Конвертация между форматами через ONNX как промежуточный.
-
-Как работает квантизация для мобильных моделей?
-?
-Преобразование весов из float32 в int8/int4, сокращение размера модели в 2-4x и ускорение inference. Post-training quantization: после обучения (проще). Quantization-aware training: во время обучения (точнее). Для мобильных --- INT8 стандарт, INT4 для агрессивной оптимизации.
-
-Что такое MediaPipe и какие задачи он решает?
-?
-Google framework для on-device ML: object detection, face mesh, pose estimation, hand tracking, text classification, LLM inference. Кросс-платформенный (Android, iOS, Web, Python). Включает pre-trained модели и pipeline для custom задач.
-
-Когда использовать on-device AI vs cloud API?
-?
-On-device: offline access, real-time (camera, audio), privacy-sensitive data, низкая latency (<50ms). Cloud: сложные задачи (GPT-4 level), большие модели, редкие запросы. Гибридный: simple tasks on-device, complex tasks in cloud. Решение зависит от UX и connectivity.
-
-Как оптимизировать battery consumption для on-device AI?
-?
-Использовать NPU/GPU delegation вместо CPU, batch inference (обрабатывать пачками), throttle частоту inference, model caching (не загружать при каждом вызове), и background processing с low priority. iOS: Energy Gauges в Xcode, Android: Battery Historian.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[local-llms-self-hosting]] | Запуск LLM локально |
-| Углубиться | [[llm-inference-optimization]] | Оптимизация inference |
-| Смежная тема | [[android-app-startup-performance]] | Производительность мобильных приложений |
-| Обзор | [[ai-engineering-moc]] | Вернуться к карте AI Engineering |
-
-*Проверено: 2026-01-09*
+The adapter was type-checked with Apple Swift 6.4 and the installed macOS 27 and iOS 27 SDKs on 2026-10-27 (including an arm64 iOS 26 deployment target). Compilation checks API shape and types; it does not establish device eligibility, downloaded model readiness, output quality, or successful inference on a phone. No system-model generation was invoked for this check. The separate actor exercise ran locally without model or network calls.
+
+For an application, connect this adapter to the ticket gate and a UI-owned task. Map unavailable and cancellation outcomes to appropriate UI states. If using guided structured generation, validate domain constraints after decoding: a generated date can have the right type while being unsupported by the source. [Structured Outputs and Tool Use](../03-advanced/structured-outputs-tools.md) explains that boundary.
+
+An Android adapter should expose the same product-level concepts—availability, start, streamed update, completion, failure, and cancellation—while using the selected Android API's actual lifecycle. Avoid inventing a universal `FloatArray → FloatArray` interface for every model. Images, token sequences, attention state, structured outputs, and streaming sessions require different contracts.
+
+## Cross-platform code should share policy, not pretend runtimes are identical
+
+Flutter, React Native, and Kotlin Multiplatform can share significant application logic, but native model execution still depends on platform libraries, memory ownership, and lifecycle. A wrapper must correctly handle tensor layout, buffer lifetime, cancellation, errors, and threading. “Has a plugin” is not enough evidence that the required model and backend are supported.
+
+Share the task specification, output schema, evaluation cases, artifact metadata, routing policy, and UI state machine where practical. Keep native adapters responsible for model loading, capability checks, backend selection, and platform-specific errors. This makes a fallback or a missing feature explicit instead of forcing both platforms through an interface that hides important differences.
+
+Test the adapter contract independently on each platform. A model may use different kernels or conversions and produce different numerical results. Exact bitwise equality may be inappropriate, but task-level equivalence and acceptable tolerances should be defined. For generative output, compare required content and failure behavior rather than expecting identical wording.
+
+The same principle applies to a cloud adapter. Sharing a result type does not make cloud and local privacy, latency, availability, or cost equivalent. A routing policy should expose those differences to the product and respect the user's selected data boundary.
+
+## Deliver model updates as versioned releases
+
+An app-managed model update is a software release. The compatible bundle may include weights, tokenizer, labels, normalization, chat template, runtime requirements, and postprocessing. Updating only one file can break the contract even when the new weights load successfully.
+
+Download into a staging location, verify the artifact against a trusted manifest, check compatibility, and run a small functional validation before activation. Activate through an atomic reference or transaction supported by the platform's storage model. Keep the previous usable version until the new one has passed the intended release checks and rollback remains possible.
+
+A checksum proves that bytes match a recorded digest; the manifest itself needs a trusted origin or signature. An attacker who can replace both file and untrusted checksum can preserve that superficial check. Also distinguish resumable downloads from complete artifacts: a partial file should never be treated as a ready model merely because it has the expected name.
+
+Account for storage during update. Staging a new model beside the active model temporarily requires both copies, plus conversion or compilation artifacts if applicable. Handle low-storage conditions, process death, interrupted downloads, and cleanup of abandoned staging files. Do not delete the only working version before the replacement is verified.
+
+For a system-provided model, the app may not control weight rollout. Maintain an evaluation suite across supported operating-system and model updates, record observable version information when available, and avoid depending on undocumented wording. [Delivering AI Services](../05-production/ai-devops-deployment.md) connects release evidence to artifact identity; the same reasoning applies on a client even when the platform owns part of the bundle.
+
+## Cache according to what is actually reusable
+
+Loaded-model caches avoid repeated loading. KV caches retain model state for compatible prefixes or sessions. Response caches reuse outputs. These are different mechanisms with different validity conditions. A loaded model is not a persistent conversation, and a similar prompt is not necessarily entitled to the same answer.
+
+A response cache may need model and artifact identity, prompt, source-data version, locale, user or tenant scope, and preprocessing configuration. A document summary becomes stale when the document changes. A personalized answer must not be reused for another account simply because its embedding is nearby. [AI Cost Engineering](../05-production/ai-cost-optimization.md) discusses semantic caching and its evaluation risks.
+
+Keep cache memory within the application budget. An aggressive prewarm or multiple retained sessions can cause memory pressure that harms the interface or triggers process termination. Measure the complete application with realistic concurrent features, not an isolated inference benchmark whose only resident data is the model.
+
+## Privacy techniques solve different problems
+
+Local inference can reduce transmission of raw inputs to a remote inference service. It does not prevent sensitive data from appearing in application logs, crash reports, screenshots, backups, or tool requests. Trace the whole data path, including telemetry and any hybrid route. Keep observability useful without storing every user document or audio segment.
+
+Federated learning trains across distributed data holders by aggregating updates; it is different from simply running inference locally. [McMahan et al.](https://arxiv.org/abs/1602.05629) describe a foundational approach. Model updates can still reveal information, so keeping raw training examples on a device is not a complete privacy guarantee.
+
+Secure aggregation, as studied by [Bonawitz et al.](https://arxiv.org/abs/1611.04482), protects individual updates within an aggregation protocol under its assumptions. Differential privacy bounds how much a mechanism's output can depend on an individual's data under a specified definition and privacy budget. These are distinct guarantees; neither should be reduced to a checkbox labeled “private.” A mobile inference feature does not need federated training merely to qualify as on-device AI.
+
+User permission and task authority remain application concerns. A model that can read a local note should not automatically gain permission to upload it, send a message, or modify a file. Tool actions need explicit authorization and current-state checks even when all model computation is local. [Securing AI Applications](../05-production/ai-security-safety.md) provides the corresponding backend-independent principles.
+
+## Evaluate on the devices and conditions you support
+
+Build a device matrix that reflects actual users: operating-system versions, memory classes, accelerator support, storage availability, language settings, and model readiness. Include at least one resource-constrained supported device, not only the newest flagship. Document unsupported combinations and give the UI a meaningful unavailable state.
+
+Measure cold asset acquisition, cold load, warm inference, first useful output, full completion, peak memory, sustained latency, and energy impact. Record preprocessing and postprocessing time. For camera and audio pipelines, measure dropped frames or buffered delay. Run sustained workloads long enough to expose thermal effects and repeat under representative foreground and background conditions.
+
+Quality evaluation should use the final exported model and application preprocessing. Include task correctness, unsupported claims, critical fields, and user-visible failure behavior. A benchmark model score does not cover a broken tokenizer conversion or an image rotated incorrectly by the app. [Evaluating Agents](../04-agents/agent-evaluation-testing.md) and [Multimodal AI](../03-advanced/multimodal-ai-guide.md) explain how to separate these error sources.
+
+Test lifecycle cases deliberately: a second request superseding the first, cancellation during load, loss of availability, app backgrounding, process recreation, low storage during download, and update rollback. Preserve enough state to explain what happened without resuming a cancelled user action automatically. A durable action and a disposable generated draft require different recovery policies.
+
+### Route to the cloud only under an explicit policy
+
+A classifier's calibrated confidence may support routing, but a language model saying “I am 80% confident” is not automatically calibrated evidence. Validate the routing signal against held-out cases and consider out-of-distribution behavior. A fixed threshold copied from another task has no general meaning.
+
+A hybrid policy can use a local result when it passes a defined check and offer remote processing when the user permits it and the task needs it. Compare the routed policy with always-local and always-remote baselines on quality, latency, cost, and data exposure. The first local attempt may be wasted work, and cloud escalation may still fail. Measure the whole policy rather than celebrating routing as an optimization by itself.
+
+If the user's requirement is offline operation, the fallback should remain within that boundary: defer, offer a smaller local capability, request missing input, or report unavailability. Network failure and model unavailability should not quietly change the privacy contract.
+
+## Check your understanding
+
+<details>
+<summary>Why is a cancellation flag insufficient to prevent an old answer from appearing?</summary>
+
+Native work or a queued callback may complete after cancellation. The UI must also reject updates whose request ticket is no longer active. Cancelling computation and controlling result acceptance are separate responsibilities.
+
+</details>
+
+<details>
+<summary>Why does a model's four-bit file size underestimate application memory?</summary>
+
+It omits metadata, unquantized tensors, activations, KV state, workspaces, conversion buffers, and the rest of the app. Peak loading and concurrent features can require more than steady-state inference.
+
+</details>
+
+<details>
+<summary>Does selecting all Core ML compute units guarantee Neural Engine execution?</summary>
+
+No. It permits the framework to choose among supported units. Operator support, graph partitioning, shapes, and runtime behavior determine actual placement. Inspect and measure the resulting execution.
+
+</details>
+
+<details>
+<summary>What does the Foundation Models compilation check establish?</summary>
+
+The adapter matches the installed SDK's types and API surface. It does not establish model readiness, phone performance, successful generation, or factual quality. Those require separate runtime and task evaluation.
+
+</details>
+
+<details>
+<summary>Why must an over-the-air model release include tokenizer and preprocessing identity?</summary>
+
+The model consumes representations produced by those components. Changing them can alter meaning or break execution even when the weights are unchanged. Evaluation and rollback need the complete compatible bundle.
+
+</details>
+
+Continue through [Android](../../200-platforms/android/01-fundamentals/android-overview.md) for platform foundations, [Delivering AI Services](../05-production/ai-devops-deployment.md) for release evidence, and [LLM Inference Optimization](../05-production/llm-inference-optimization.md) for resource accounting. [AI Engineering](../ai-engineering-moc.md) places mobile execution within the broader route from model behavior to dependable products.

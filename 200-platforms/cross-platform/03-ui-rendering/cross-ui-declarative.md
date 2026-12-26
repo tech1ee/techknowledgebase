@@ -20,8 +20,8 @@ related:
   - "[[android-compose]]"
   - "[[ios-swiftui]]"
   - "[[compose-mp-overview]]"
+modified: 2026-12-26
 ---
-
 # Declarative UI: SwiftUI vs Jetpack Compose
 
 ## TL;DR: Сравнительная таблица

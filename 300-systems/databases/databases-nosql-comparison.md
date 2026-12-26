@@ -1,1018 +1,189 @@
 ---
-title: "NoSQL: MongoDB, Redis, DynamoDB, Cassandra — когда что выбирать"
+title: "Choosing a Database: Workloads, Guarantees, and Operational Evidence"
 created: 2025-12-22
-modified: 2026-02-13
-type: concept
+modified: 2026-10-28
+technical_review: 2026-10-28
+type: comparison
 status: published
 confidence: high
+lang: en
 tags:
   - topic/databases
-  - nosql
-  - mongodb
-  - redis
-  - dynamodb
-  - cassandra
-  - type/concept
+  - type/comparison
   - level/intermediate
 related:
-  - "[[databases-overview]]"
-  - "[[database-design-optimization]]"
-  - "[[databases-replication-sharding]]"
+  - "databases-overview.md"
+  - "nosql-databases-complete.md"
+  - "databases-replication-sharding.md"
+  - "../architecture/caching-strategies.md"
 prerequisites:
-  - "[[databases-sql-fundamentals]]"
-  - "[[caching-strategies]]"
-reading_time: 29
+  - "databases-sql-fundamentals.md"
+  - "databases-fundamentals-complete.md"
+reading_time: 21
 difficulty: 5
 ---
 
-# NoSQL: MongoDB, Redis, DynamoDB, Cassandra — когда что выбирать
+# Choosing a Database: Workloads, Guarantees, and Operational Evidence
 
-> NoSQL — это не "против SQL", а "Not Only SQL". Разные типы баз данных для разных задач. Выбор зависит от паттернов доступа, требований к консистентности и масштабированию.
+A product catalogue, an inventory ledger, and a search page can contain overlapping data while needing different guarantees. The catalogue may tolerate a short delay in a description update. The ledger must not reserve the same remaining unit twice. Search may need relevance ranking that neither record layout supplies efficiently. The useful selection question is how to meet each contract with an operable system, including the synchronization between representations.
 
-**Этот файл отвечает на вопрос «что выбрать»:** критерии, сравнительная таблица, CAP-раскладка, polyglot persistence. Справочник по самим движкам — модель данных, команды, индексы, compaction — в [[nosql-databases-complete]]. Теория (ACID/BASE, CAP, eventual consistency) — в [[databases-fundamentals-complete]].
+“NoSQL” groups several data models and products; it does not specify isolation, durability, consistency, or deployment. A SQL engine can support JSON, replication, and distributed placement. A document store can enforce validation and transactions. Begin with [Databases Overview](databases-overview.md) and [Databases Transactions Acid](databases-transactions-acid.md) for the shared foundations, then use this chapter to compare candidates through the same workload and failure scenarios. [Nosql Databases Complete](nosql-databases-complete.md) is the separate engine/reference route, whose individual review status remains independent.
 
----
+## Write the contract before scoring candidates
 
-## Теоретические основы
+Describe the operations rather than only the nouns. “Store JSON for products” says little about whether updates change one aggregate, whether merchants need ad-hoc reporting, or whether stock and orders must change together. “One million users” says little about concurrent load, hot keys, item sizes, or retention. Those facts determine work more directly than a user-count architecture ladder.
 
-> **NoSQL (Not Only SQL)** — класс СУБД, отказавшихся от реляционной модели и SQL в пользу специализированных моделей данных. Возникновение связано с потребностями Web 2.0 в горизонтальном масштабировании и гибкой схеме.
+For each important operation, record the keys and filters, result size and order, expected frequency, peak/concurrent demand, and the allowed response behavior. Then specify the invariant and failure boundary. Can a reservation be accepted twice after a timeout? Can a reader see an older password epoch? Can a region continue accepting writes while isolated? What data loss is acceptable after an acknowledged write, and how is restoration tested?
 
-### BASE vs ACID
+Separate **required guarantees**, **preferences**, and **unknowns**. A low latency score cannot compensate for a required residency or restore property that fails. An untested property is not a passing property. The [decision model](examples/database_selection_lab.py) expresses that distinction without maintaining a pretend registry of database capabilities:
 
-| Свойство | ACID (SQL) | BASE (NoSQL) |
-|----------|-----------|-------------|
-| **A**tomicity / **B**asically **A**vailable | Всё или ничего | Система всегда отвечает |
-| **C**onsistency / **S**oft state | Данные всегда валидны | Данные могут быть временно несогласованы |
-| **I**solation / **E**ventually consistent | Транзакции не влияют друг на друга | Со временем данные станут согласованы |
-| **D**urability | Данные сохранены | — |
+```python
+from database_selection_lab import Candidate, assess
 
-### Теорема Брюэра в контексте NoSQL
-
-При network partition каждая NoSQL БД выбирает:
-- **CP**: MongoDB (single-document ACID), HBase — consistency > availability
-- **AP**: Cassandra, DynamoDB — availability > consistency (tunable per query)
-
-> **См. также**: [[databases-overview]] — карта раздела, [[databases-replication-sharding]] — масштабирование
-
----
-
-## TL;DR
-
-| Тип | Представитель | Когда использовать |
-|-----|---------------|-------------------|
-| **Document** | MongoDB | Гибкая схема, вложенные объекты, прототипы |
-| **Key-Value** | Redis | Кэш, сессии, очереди, pub/sub |
-| **Wide-Column** | Cassandra | Огромные объёмы записи, time-series |
-| **Graph** | Neo4j | Связи между сущностями (соцсети, рекомендации) |
-| **Search** | Elasticsearch | Full-text поиск, логи, аналитика |
-
-**Золотое правило:** Начни с PostgreSQL. Добавляй NoSQL когда SQL не справляется с конкретной задачей.
-
----
-
-## Часть 1: Интуиция без кода
-
-> NoSQL — это не "лучше" и не "хуже" чем SQL. Это набор инструментов, каждый для своей задачи. Как в кухне: вилка, ложка, нож — все нужны.
-
-### Аналогия 1: Кухонные приборы — у каждого своя задача
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│            БАЗА ДАННЫХ КАК КУХОННЫЕ ПРИБОРЫ                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   🍴 ВИЛКА (SQL/PostgreSQL)                                     │
-│   • Универсальный инструмент                                    │
-│   • Подходит для большинства блюд                               │
-│   • Проверен временем                                           │
-│   → Начни с этого!                                              │
-│                                                                  │
-│   🥢 ПАЛОЧКИ (MongoDB)                                          │
-│   • Идеальны для определённых блюд                              │
-│   • Гибкость в использовании                                    │
-│   • Требуют привычки                                            │
-│   → Когда данные как "вложенные контейнеры"                     │
-│                                                                  │
-│   🥄 ЛОЖКА (Redis)                                               │
-│   • Для жидкого/горячего — идеально                             │
-│   • Не заменяет вилку для стейка                                │
-│   • Быстро и просто                                             │
-│   → Кэш, сессии, счётчики                                       │
-│                                                                  │
-│   🍕 НОЖ ДЛЯ ПИЦЦЫ (Cassandra)                                  │
-│   • Специализированный инструмент                               │
-│   • Режет огромные объёмы быстро                                │
-│   • Бесполезен для супа                                         │
-│   → Миллиарды записей, time-series                              │
-│                                                                  │
-│   🕸️ СПАГЕТТИ-ЛОЖКА (Neo4j)                                     │
-│   • Для запутанных связей                                       │
-│   • Обычная ложка не справится                                  │
-│   → Соцсети, рекомендации, графы                                │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+candidate = Candidate("fixture deployment", {
+    "reservation_atomicity": True,
+    "tested_restore": None,
+})
+result = assess(candidate, ["reservation_atomicity", "tested_restore"])
+assert not result["eligible"]
+assert result["unknown"] == ["tested_restore"]
 ```
 
-### Аналогия 2: Типы хранения — разные шкафы для разного
+The facts here are caller-supplied observations about a **particular deployment and operation**. A product name is not evidence for them. Add a version, topology, configuration, test, and owner to a real assessment. A required property may legitimately eliminate every candidate until the design or evidence changes.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│               МОДЕЛИ ДАННЫХ КАК СИСТЕМЫ ХРАНЕНИЯ                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   SQL (PostgreSQL) — КАРТОТЕЧНЫЙ ШКАФ                           │
-│   ┌─────────────────────────────────────┐                       │
-│   │ ┌──────┐ ┌──────┐ ┌──────┐ ┌──────┐ │ Строгий порядок       │
-│   │ │ФИО   │ │Дата  │ │Адрес │ │Тел.  │ │ Каждая карточка      │
-│   │ │      │ │рожд. │ │      │ │      │ │ одинакового формата  │
-│   │ └──────┘ └──────┘ └──────┘ └──────┘ │                       │
-│   └─────────────────────────────────────┘                       │
-│                                                                  │
-│   MongoDB — ПАПКИ С ДОКУМЕНТАМИ                                  │
-│   ┌─────────────────────────────────────┐                       │
-│   │ 📁 Клиент_1                         │ Каждая папка может    │
-│   │   ├── контракт.pdf                  │ содержать разное:     │
-│   │   ├── фото.jpg                      │ • кто-то с фото      │
-│   │   └── 📁 заказы                     │ • кто-то без         │
-│   │        ├── заказ_1.doc              │ Гибкая структура     │
-│   │        └── заказ_2.doc              │                       │
-│   └─────────────────────────────────────┘                       │
-│                                                                  │
-│   Redis — ЗАПИСНАЯ КНИЖКА НА ХОЛОДИЛЬНИКЕ                       │
-│   ┌─────────────────────────────────────┐                       │
-│   │ "молоко" → купить                    │ Простые пометки      │
-│   │ "Маша" → позвонить в 18:00          │ Быстрый доступ       │
-│   │ "пароль WiFi" → 12345               │ Временные данные     │
-│   └─────────────────────────────────────┘                       │
-│                                                                  │
-│   Cassandra — ТАБЛИЦА С РАСШИРЯЕМЫМИ КОЛОНКАМИ                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ sensor_1 │ 10:00→25° │ 10:01→26° │ 10:02→25° │ ...     │   │
-│   │ sensor_2 │ 10:00→30° │ 10:01→31° │ 10:02→32° │ ...     │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│   Бесконечно добавляем колонки справа (time-series)             │
-│                                                                  │
-│   Neo4j — КАРТА МЕТРО                                            │
-│       (А)───────(Б)                                              │
-│        │ ╲       │                                               │
-│        │  ╲      │     Важны не станции, а связи между ними     │
-│        │   ╲     │     "Как добраться от А до Д?"               │
-│       (В)───(Г)──(Д)                                             │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+## Compare data models without inventing capability walls
 
-### Аналогия 3: CAP-теорема — светофор в шторм
+Relational modelling is useful when shared identities, references, constraints, and varied queries matter. A document aggregate is useful when related fields are normally read or changed together and their size/lifecycle is bounded. Key/value and specialized structures suit known-key or specific ordered/set operations. Wide-column designs emphasize partition-key and clustering access. A property graph makes relationships and traversal explicit.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                CAP-ТЕОРЕМА: ВЫБОР В ЭКСТРЕМАЛЬНОЙ СИТУАЦИИ       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Представьте два банкомата в разных городах:                   │
-│                                                                  │
-│   🏧 Москва                    🏧 Питер                         │
-│       │                            │                             │
-│       │         ⚡ ШТОРМ ⚡         │                             │
-│       └─────────── ✗ ──────────────┘                             │
-│              Связь потеряна!                                     │
-│                                                                  │
-│   Баланс клиента: 10,000₽                                       │
-│   Клиент хочет снять: 8,000₽ в Москве                           │
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  ВЫБОР 1: CONSISTENCY (консистентность)                  │   │
-│   │  CP: MongoDB, PostgreSQL                                 │   │
-│   │                                                          │   │
-│   │  "Извините, банкомат временно не работает"              │   │
-│   │  • ❌ Услуга недоступна                                  │   │
-│   │  • ✅ Деньги точно в безопасности                        │   │
-│   │  → Банки, финансы, критичные данные                      │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  ВЫБОР 2: AVAILABILITY (доступность)                     │   │
-│   │  AP: Cassandra, DynamoDB                                 │   │
-│   │                                                          │   │
-│   │  "Выдаём деньги, баланс синхронизируем позже"           │   │
-│   │  • ✅ Услуга работает                                    │   │
-│   │  • ⚠️ Риск: оба снимут, овердрафт                       │   │
-│   │  → Соцсети, метрики, логи (eventual consistency OK)      │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   P (Partition Tolerance) — шторм СЛУЧИТСЯ.                     │
-│   Сетевые разрывы неизбежны в распределённой системе.           │
-│   Выбор: что важнее при разрыве — C или A?                      │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+These are investigation directions rather than automatic winners. Embedding a growing history inside one document can create size or update contention problems. Splitting an aggregate across tables can introduce joins without being incorrect or slow. A graph traversal with a high branching factor can produce enormous work. A time-series system needs a retention and partitioning design, not merely a timestamp column.
+
+| Candidate | Useful mechanisms to investigate | Boundary to verify |
+|---|---|---|
+| PostgreSQL and other relational engines | Constraints, joins, transactions, JSON/indexing options | Actual isolation, plans, replication/failover and operating model |
+| MongoDB | BSON documents, aggregation, validation, replication/sharding, transactions | Aggregate boundaries, concerns, deployment restrictions and cross-document costs |
+| Redis | Specialized structures, atomic commands/scripts, expiry, persistence, replication | Memory/eviction, acknowledged durability, failover loss and command-error behavior |
+| DynamoDB | Managed item/key access, secondary indexes, conditional operations, transactions | Consistency per operation/index/region mode, partitions, capacity and feature limits |
+| Cassandra | Partition/clustering access, distributed replication, tunable consistency, indexing options | Partition skew/size, query legality and cost, repair/deletion and conditional-update semantics |
+| Search, graph, analytical engines | Relevance, traversal, scan/aggregation-oriented layouts | Freshness, transaction scope, amplification, recovery and source-of-truth policy |
+
+The table intentionally omits universal millisecond rankings. Compare end-to-end tail latency under the same result sizes, network placement, concurrency, durability, and failure assumptions. An in-process lookup, a network cache request, and a remote quorum write do different work even when their output contains the same string.
+
+## MongoDB: choose document boundaries, then verify transaction and read rules
+
+A product with category-specific attributes can fit a document model, but it can also fit relational columns plus JSON. MongoDB's [schema validation](https://www.mongodb.com/docs/manual/core/schema-validation/) can enforce selected document rules; “schemaless” does not mean compatibility and validation disappear. PostgreSQL's [JSON types and indexing](https://www.postgresql.org/docs/current/datatype-json.html) provide another set of tradeoffs, rather than proof that either product covers an invented percentage of all applications.
+
+MongoDB supports [multi-document transactions](https://www.mongodb.com/docs/manual/core/transactions/) on supported replica-set and sharded deployments. The former statement that it has no real transactions was false. The useful questions are the intended transaction scope, read/write concerns, retry/commit ambiguity, limits, and measured contention. Transactions are not a substitute for choosing reasonable aggregate boundaries, and the database transaction still cannot roll back an external payment provider.
+
+A read's behavior depends on read preference, read concern, write concern, sessions, and the actual topology. A majority write alone is not a complete proof of the reader's freshness, causal behavior, or linearizability. MongoDB's [read isolation, consistency, and recency guidance](https://www.mongodb.com/docs/manual/core/read-isolation-consistency-recency/) explains those distinctions. Preserve them in the assessment instead of calling the entire deployment simply “CP.”
+
+For a catalogue, test the real update/read journey, document growth, needed filters and indexes, and how a newly introduced field interacts with old clients. For inventory, additionally test the conditional/transactional invariant and ambiguous retry. The choice can differ even within one application because the operations differ.
+
+## Redis: specify persistence and authority, not just speed
+
+Redis is a database with [persistence options](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/), not officially “only a cache.” Whether a deployment should hold authoritative state depends on its acknowledged-write, persistence, replication, failover, eviction, recovery, and operational contracts. RDB snapshots and AOF policies have different loss and recovery tradeoffs. Persistence does not automatically make every acknowledged change survive every failover, and a replica is not a historical backup.
+
+This distinction matters for sessions and quotas as well as business records. Losing a cache entry can be harmless when it is recomputable. Losing a session store may sign people out. Losing consumed quota or idempotency state may admit work twice. Decide which effect is acceptable rather than declaring all key/value data disposable. [Auth Sessions Jwt Tokens](../security/auth-sessions-jwt-tokens.md) and [Architecture Rate Limiting](../architecture/architecture-rate-limiting.md) show how these state roles differ.
+
+Redis [MULTI/EXEC transactions](https://redis.io/docs/latest/develop/using-commands/transactions/) execute their queued commands with defined isolation from other clients, but do not supply SQL-style rollback of earlier successful commands after every execution-time error. Scripts also need validation before mutations where partial effects matter. The existing rate-admission exercise demonstrates that boundary against a real Redis server. “Atomic” must name the specific guarantee rather than imply arbitrary compensation.
+
+Likewise, Pub/Sub, a list used as a queue, and a stream with consumer handling have different delivery contracts. They are not interchangeable because they all move messages. Current Redis [Search and Query](https://redis.io/docs/latest/develop/ai/search-and-query/) capabilities also invalidate the blanket claim that Redis can never index/query fields. Check the installed distribution, version, data type, and configuration rather than assuming either every feature exists or none can exist.
+
+A memory budget must include object/index overhead, fragmentation, replicas, persistence/rewrite headroom, and operating margin, not merely payload bytes. The old universal RAM-versus-SSD price ratio was unsupported. Calculate a dated deployment scenario; verify what happens when memory pressure triggers eviction, refusal, or process failure under the chosen policy.
+
+## DynamoDB: evaluate the key access path and the consistency mode
+
+A DynamoDB table's partition/sort keys and secondary indexes shape the operations it can serve efficiently. A `Query` uses a partition-key value and supported sort-key conditions; secondary indexes supply additional access paths. A `Scan` and PartiQL syntax do not remove the underlying work. The presence of a query language is not a guarantee of cheap arbitrary joins or filters.
+
+A [filter expression](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html) is evaluated after the Query reads its candidates. The documented one-megabyte page limit applies before filtering, and filtering does not reduce the read capacity already consumed for those items. Design pagination around the actual continuation state; an empty returned page need not prove there are no more matching items. A query returning ten records can therefore have read far more than ten records.
+
+DynamoDB's [read-consistency documentation](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html) distinguishes eventually and strongly consistent reads. Table and local-secondary-index reads support both choices; global-secondary-index and stream reads are eventually consistent. Do not infer that a strong base-table read makes an independently updated index equally fresh.
+
+[Global tables](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html) now distinguish multi-Region eventual consistency (MREC) from multi-Region strong consistency (MRSC). Their topology, region availability, and feature restrictions differ. The old permanent “DynamoDB is AP/eventual” label omitted an important current capability. Conversely, an MRSC label does not imply every transaction, TTL, or index feature has the same behavior as an MREC deployment. Validate the exact supported combination against the provider's current documentation.
+
+DynamoDB also supports [transactional APIs](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html) with documented scope and limits. Conditional writes are useful for item-level invariants. Neither mechanism should be replaced by a client-side read/check/write race, and neither is an implicit atomic transaction across arbitrary external systems.
+
+[TTL deletion](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html) is asynchronous: expired items can remain pending deletion. An authorization rule that says “this token expires at time T” must enforce the timestamp at use, rather than wait for a background cleanup. The same principle applies to many retention/expiry systems, but the cleanup behavior is product-specific.
+
+Before selecting DynamoDB, test the required accesses under hot-key skew, item sizes, pagination/filtering, capacity limits, and failure/retry behavior. Include indexes, transactional work, replication, backups, exports, and transfers in cost. Server-managed infrastructure changes who operates the service; it does not make latency, capacity, or invoices independent of the workload.
+
+## Cassandra: bound partitions and test supported query paths
+
+Cassandra's [data-modelling guidance](https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html) starts from access patterns. The partition key selects placement; clustering columns determine the organization within that partition. A common time-series design uses a device plus time bucket as a partition key and a timestamp/event identifier for ordering. The bucket limits how much one partition can accumulate, but a hot device can still concentrate load.
+
+An example access contract is “fetch one device's events for these bounded daily buckets.” A request for all devices above a value threshold is a different query and may need another representation or supported index. It is incorrect to claim Cassandra cannot filter any non-key field: [Storage-Attached Indexing](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexing/sai/sai-overview.html) supplies additional indexed access. It is equally incorrect to assume arbitrary queries will execute efficiently just because filtering is syntactically possible.
+
+Normal writes, logged batches, conditional/lightweight transactions, and selected consistency levels have distinct semantics; the [CQL data-manipulation reference](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html) specifies their atomicity and isolation boundaries. Do not describe Cassandra as simply having “no transactions,” or assume `QUORUM` turns every operation into a fully serializable transaction. [Distributed Systems Quorum Conflicts](../architecture/distributed-systems-quorum-conflicts.md) develops the relevant counterexamples and repair/deletion assumptions. Capacity expansion also involves data placement, streaming, repair, and workload skew; adding a node is not a universal promise of linear throughput.
+
+For a candidate test, specify partition sizes, update/delete patterns, consistency requirements, failed-node behavior, and repair obligations. Denormalizing one fact into multiple query tables introduces a synchronization problem; it does not erase relationships or their correctness requirements. A design with heavy updates can be suitable, but its amplification and maintenance costs must be measured rather than prohibited by a categorical rule.
+
+## Graph, search, and analytical stores solve different query problems
+
+A graph database represents nodes and relationships directly; Neo4j's [modelling guide](https://neo4j.com/docs/getting-started/data-modeling/) is a useful starting point. Ask which traversals, path lengths, predicates, and authorization checks matter. “Relationships are more important than data” is not a technical criterion: relational data also contains relationships, and a large unbounded graph expansion can still be expensive.
+
+Search engines organize data for retrieval, ranking, and aggregation. Elasticsearch's [near-real-time search explanation](https://www.elastic.co/docs/manage-data/data-store/near-real-time-search) distinguishes indexing from search visibility. A write acknowledged by the source database and a result visible in the search index are separate milestones. Analytical columnar layouts likewise favor some scans/aggregations while imposing their own ingestion, update, and freshness contracts.
+
+Time-series workloads need retention, downsampling, late-arrival, cardinality, and deduplication decisions. An event timestamp alone does not select Cassandra, a time-series product, or a relational extension. Vector search needs embedding/version/filter/retrieval-quality decisions in addition to index performance; follow [Vector Databases Guide](../../400-ai-ml/02-core-skills/vector-databases-guide.md) for that route. Evaluate the complete query and lifecycle rather than adding a new product for each field type.
+
+## Polyglot persistence adds a data contract between stores
+
+Multiple stores can be valuable when a measured query or operating requirement justifies the additional representation. They also introduce synchronization, schema evolution, authorization, backup/restore, reconciliation, and ownership responsibilities. A team-size limit such as “no more than three databases” is no more universal than saying all large systems require four.
+
+```mermaid
+flowchart LR
+    C[Validate command and tenant] --> A[Authoritative transaction]
+    A --> O[Durable publication obligation]
+    O --> P[Versioned projection worker]
+    P --> S[Search or catalogue view]
+    P --> K[Cache representation]
+    S --> R[Freshness-aware read path]
+    K --> R
+    R --> F[Authoritative fallback when required]
 ```
 
-### Аналогия 4: Redis — оперативная память вашего приложения
+Assign authority per fact. An order can snapshot a product description and price at purchase time intentionally, while the current catalogue later changes. That is different from accidentally treating two unsynchronized prices as equally authoritative. For a search result, validate current resource authorization where required; a stale indexed permission must not become a new source of access rights.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              REDIS В АРХИТЕКТУРЕ ПРИЛОЖЕНИЯ                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Компьютер:                      Веб-приложение:               │
-│                                                                  │
-│   ┌─────────────────┐             ┌─────────────────┐           │
-│   │   CPU           │             │   Код           │           │
-│   │   (обработка)   │             │   (бизнес-логика)│          │
-│   └────────┬────────┘             └────────┬────────┘           │
-│            │                               │                     │
-│            ▼                               ▼                     │
-│   ┌─────────────────┐             ┌─────────────────┐           │
-│   │   RAM           │             │   Redis         │           │
-│   │   (быстро!)     │ ← 0.1 мс →  │   (in-memory)   │           │
-│   │   но мало места │             │   кэш, сессии   │           │
-│   └────────┬────────┘             └────────┬────────┘           │
-│            │                               │                     │
-│            ▼                               ▼                     │
-│   ┌─────────────────┐             ┌─────────────────┐           │
-│   │   SSD/HDD       │             │   PostgreSQL    │           │
-│   │   (медленно)    │ ← 5-50 мс → │   MongoDB       │           │
-│   │   но много места│             │   основная БД   │           │
-│   └─────────────────┘             └─────────────────┘           │
-│                                                                  │
-│   Redis = RAM для вашего приложения:                            │
-│   • Быстрый доступ к "горячим" данным                           │
-│   • Ограничен памятью сервера                                   │
-│   • Не для долгосрочного хранения                               │
-│                                                                  │
-│   Типичное использование:                                       │
-│   • Кэш результатов тяжёлых запросов                            │
-│   • Сессии пользователей                                        │
-│   • Rate limiting счётчики                                      │
-│   • Очереди задач                                               │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+Avoid an unsafe dual write that commits the source database and then independently updates search with no durable recovery obligation. A transactional outbox or equivalent supported change-data-capture design can preserve the obligation, but downstream delivery can still be delayed, duplicated, or reordered. [Event Driven Architecture](../architecture/event-driven-architecture.md) explains durable handoff and consumer receipts. Each consumer still needs a contract for applying events.
+
+The [projection model](examples/database_selection_lab.py) uses one ordered source version per tenant/entity. It ignores older updates, accepts an exact duplicate, rejects conflicting content under the same version, and retains deletion tombstones. Its **22 tests** include all six delivery orders of a three-version history, duplicate delivery, explicit recreation, tenant isolation, a minimum-version read requirement, and the counterexample where dropping a tombstone lets an older event resurrect a deleted record.
+
+```python
+from database_selection_lab import Change, Projection
+
+view = Projection()
+view.apply(Change("shop", "product-7", 2, None))  # Versioned deletion.
+assert view.apply(Change("shop", "product-7", 1, "old title")) == "stale"
+assert view.read("shop", "product-7", minimum_version=2) is None
 ```
 
-### Аналогия 5: Cassandra — конвейер для массового производства
+These are application-side rules in memory, not a complete broker or projection service. Versions must come from one ordering authority per entity; arbitrary client timestamps or unrelated writers cannot manufacture that order. Minimum-version checks only establish that this view reached a known version, not that no later source update exists. Tombstone cleanup needs a replay/retention horizon, and rebuilding needs a consistent source snapshot plus a catch-up plan.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              CASSANDRA: ПРОМЫШЛЕННЫЙ КОНВЕЙЕР                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Обычная БД (PostgreSQL) — ремесленная мастерская:            │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  Мастер                                                  │   │
-│   │    │                                                     │   │
-│   │    ▼                                                     │   │
-│   │  ┌─────┐    Один мастер делает всё:                     │   │
-│   │  │ 🔧  │    • Обработка заказа                          │   │
-│   │  │     │    • Проверка качества                         │   │
-│   │  └─────┘    • Упаковка                                   │   │
-│   │                                                          │   │
-│   │  Максимум: 1000 изделий/день                            │   │
-│   │  Если мастер заболел — производство стоит               │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   Cassandra — промышленный конвейер:                            │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │    Вход                                        Выход     │   │
-│   │      │                                          │        │   │
-│   │      ▼                                          │        │   │
-│   │  ┌─────┐  ┌─────┐  ┌─────┐  ┌─────┐  ┌─────┐   │        │   │
-│   │  │ 🔧1 │→ │ 🔧2 │→ │ 🔧3 │→ │ 🔧4 │→ │ 🔧5 │───┘        │   │
-│   │  └─────┘  └─────┘  └─────┘  └─────┘  └─────┘            │   │
-│   │                                                          │   │
-│   │  • Каждый узел независим                                │   │
-│   │  • Добавить узел = увеличить мощность                   │   │
-│   │  • Один упал = остальные работают                       │   │
-│   │  • Миллионы записей/секунду                             │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   Цена: нужно знать заранее, что будешь спрашивать              │
-│   (нельзя "покажи все заказы где сумма > 1000")                 │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+## Compare cost with units and validate the decision
+
+A defensible cost estimate states quantities, units, prices, date, region, and omitted terms. Include writes and reads, evaluated rather than only returned data where relevant, secondary indexes, replication, retention, backups, transfers, monitoring, and operating effort. Fixed instance cost and request-priced capacity are different shapes; neither is inherently cheaper without a workload.
+
+The model's decimal helper performs only a dimensional scenario sum. The following numbers are deliberately invented exercise inputs, not current provider prices:
+
+```python
+from decimal import Decimal
+from database_selection_lab import scenario_cost
+
+cost = scenario_cost(
+    {"request_millions": "1.5", "operator_hours": 2},
+    {"request_millions": "0.1", "operator_hours": "30.25"},
+)
+assert cost == Decimal("60.65")
 ```
 
----
+The helper refuses mismatched unit keys, negative quantities/prices, and nonfinite values. It does not model billing tiers, burst credits, rounding, discounts, or capacity reservations. Add those deliberately from an actual current quotation. A precise decimal result is still only as valid as its assumptions.
 
-## Часть 2: Почему это сложно — типичные ошибки
+For finalists, run the same correctness and workload cases: hot versus ordinary keys, expected and oversized payloads, retry after uncertain acknowledgement, concurrent mutation, replica/index lag, node/network failure, backup restore, and denied cross-tenant access. Record what actually ran, which configuration it covered, and the acceptance threshold. A local SQLite reservation experiment establishes its local atomicity boundary; it cannot certify a managed DynamoDB deployment or a Cassandra cluster.
 
-### Ошибка 1: "MongoDB для всего!"
+A useful decision record names the selected contract, rejected alternatives and reasons, remaining unknowns, ownership, costs, and conditions that would trigger reconsideration. The system can evolve after measured requirements change. [Databases Replication Sharding](databases-replication-sharding.md), [Databases Backup Recovery](databases-backup-recovery.md), [Databases Monitoring Security](databases-monitoring-security.md), and [Caching Strategies](../architecture/caching-strategies.md) provide the connected operational route.
 
-**СИМПТОМ:** "Нам нужна гибкость, берём MongoDB" (для e-commerce с транзакциями)
+1. A document database supports transactions. Which additional facts are needed before approving it for an inventory invariant and an external payment workflow?
+2. A DynamoDB filter returns no records but includes a continuation key. Explain why neither “no more matches” nor “zero read cost” follows.
+3. A Redis write was acknowledged. List the configuration and failure facts needed to state its durability, rather than answering from the product name.
+4. A deleted product returns after a consumer rebuild. Explain how replay ordering, tombstone retention, and snapshot/catch-up boundaries can cause the problem.
+5. A weighted score ranks one candidate first, but its required restore test is unknown. Explain why the assessment must not treat the score as a passing guarantee.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              MONGODB — НЕ СЕРЕБРЯНАЯ ПУЛЯ                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ❌ ПРОБЛЕМА: E-commerce на чистом MongoDB                      │
-│                                                                  │
-│   Требования:                                                    │
-│   • Заказы со статусами ✓                                       │
-│   • Оплата (ACID транзакции!) ✗                                 │
-│   • Связь заказ↔товар↔склад (JOIN) ✗                           │
-│   • Отчёты по продажам (агрегация) △                            │
-│                                                                  │
-│   Через год:                                                     │
-│   • "Деньги списались, заказ не создался"                       │
-│   • "Товар продан дважды"                                       │
-│   • "Отчёт считается 10 минут"                                  │
-│                                                                  │
-│   ✅ ПРАВИЛЬНО:                                                  │
-│   • PostgreSQL для: заказов, платежей, склада (ACID)            │
-│   • MongoDB для: каталога товаров (гибкая схема атрибутов)      │
-│   • Redis для: корзины, кэша каталога                           │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:** PostgreSQL с JSONB покрывает 95% случаев "гибкой схемы". MongoDB — когда реально нужен document store.
-
-### Ошибка 2: "Redis как основная база данных"
-
-**СИМПТОМ:** "Redis быстрый, будем хранить всё там"
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  REDIS — ЭТО КЭШ, НЕ БД                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Проблемы Redis как основной БД:                               │
-│                                                                  │
-│   1. ПАМЯТЬ = ДЕНЬГИ                                            │
-│      • 100 GB данных = 100 GB RAM                               │
-│      • RAM стоит ~$10/GB/месяц, SSD ~$0.10/GB/месяц             │
-│      • 100x дороже!                                              │
-│                                                                  │
-│   2. PERSISTENCE НЕНАДЁЖЕН                                      │
-│      • RDB: snapshot раз в N минут → потеря данных             │
-│      • AOF: медленнее, занимает место, не 100% надёжен         │
-│      • Официальная позиция Redis: "это кэш"                    │
-│                                                                  │
-│   3. НЕТ СЛОЖНЫХ ЗАПРОСОВ                                       │
-│      • Нет SQL, нет JOINs                                       │
-│      • Нет индексов по произвольным полям                       │
-│      • "Найди всех пользователей из Москвы" — невозможно       │
-│                                                                  │
-│   ✅ ПРАВИЛЬНО:                                                  │
-│   Redis + PostgreSQL/MongoDB                                     │
-│   • Redis: кэш, сессии, очереди, rate limiting                  │
-│   • Основная БД: всё остальное                                  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:** Redis — вспомогательная БД. Всегда есть "source of truth" в PostgreSQL/MongoDB.
-
-### Ошибка 3: Cassandra без понимания access patterns
-
-**СИМПТОМ:** "Cassandra масштабируется, возьмём её" → "почему запросы такие медленные?"
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│            CASSANDRA: PARTITION KEY = ЖИЗНЬ ИЛИ СМЕРТЬ           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Таблица: sensor_data                                          │
-│   PRIMARY KEY (sensor_id, timestamp)                            │
-│                                                                  │
-│   ✅ БЫСТРО (запрос по partition key):                           │
-│   SELECT * FROM sensor_data                                      │
-│   WHERE sensor_id = 'sensor_001'                                │
-│   AND timestamp > '2025-01-01';                                  │
-│   → Прямой доступ к одной партиции                              │
-│                                                                  │
-│   ❌ МЕДЛЕННО (без partition key):                               │
-│   SELECT * FROM sensor_data                                      │
-│   WHERE timestamp > '2025-01-01';                                │
-│   → FULL CLUSTER SCAN! Все узлы, все партиции                   │
-│   → Таймаут, OOM, падение кластера                              │
-│                                                                  │
-│   ❌ НЕВОЗМОЖНО:                                                 │
-│   SELECT * FROM sensor_data WHERE value > 25;                   │
-│   → Агрегации, фильтры по не-ключевым полям                     │
-│                                                                  │
-│   ✅ РЕШЕНИЕ: Денормализация (несколько таблиц)                  │
-│                                                                  │
-│   -- Для запроса "данные сенсора за период"                     │
-│   CREATE TABLE sensor_by_id (...) PRIMARY KEY (sensor_id, ts);  │
-│                                                                  │
-│   -- Для запроса "все сенсоры за дату"                          │
-│   CREATE TABLE sensor_by_date (...) PRIMARY KEY (date, sensor); │
-│                                                                  │
-│   Одни данные — несколько таблиц под разные запросы!            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:** Спроектируй access patterns ПЕРЕД выбором Cassandra. Таблица = один тип запроса.
-
-### Ошибка 4: Игнорирование CAP-последствий
-
-**СИМПТОМ:** "Eventual consistency? Да какая разница..." → потеря данных
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│         EVENTUAL CONSISTENCY — ЭТО НЕ "СКОРО СТАНЕТ ОК"          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Сценарий: DynamoDB (AP система), пользователь меняет пароль   │
-│                                                                  │
-│   T=0: Пользователь меняет пароль на "newPass"                  │
-│        → Запись попала на Node A                                │
-│                                                                  │
-│   T=1: Пользователь логинится с "newPass"                       │
-│        → Запрос попал на Node B (ещё не синхронизирован)        │
-│        → "Неверный пароль!"                                     │
-│                                                                  │
-│   T=2: Пользователь в панике меняет пароль снова на "panicPass" │
-│        → Запись попала на Node B                                │
-│                                                                  │
-│   T=3: Синхронизация...                                         │
-│        Node A: "newPass" (T=0)                                  │
-│        Node B: "panicPass" (T=2)                                │
-│        → Конфликт! Какой пароль правильный?                     │
-│                                                                  │
-│   Last-Write-Wins: "panicPass" (но пользователь уже ушёл)       │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-- Критичные данные (пароли, балансы) — только CP системы (PostgreSQL, MongoDB)
-- AP системы — для данных, где "почти правильно" приемлемо (счётчики лайков, аналитика)
-
-### Ошибка 5: Преждевременная NoSQL-оптимизация
-
-**СИМПТОМ:** "У нас будет миллион пользователей, нужен NoSQL кластер!"
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ПРЕЖДЕВРЕМЕННАЯ ОПТИМИЗАЦИЯ                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Стартап День 1:                                               │
-│   "Нам нужен MongoDB кластер с шардингом на 10 серверов,        │
-│    Redis Cluster, Elasticsearch, и Kafka для событий"           │
-│                                                                  │
-│   Через год:                                                     │
-│   • Пользователей: 1,000                                        │
-│   • Данных: 10 GB                                               │
-│   • Команда: 3 человека поддерживают 5 технологий              │
-│   • Инфраструктура: $3,000/месяц                                │
-│                                                                  │
-│   ✅ ЧТО НУЖНО БЫЛО:                                             │
-│   • Один PostgreSQL                                             │
-│   • $50/месяц                                                    │
-│   • Один человек на ops                                         │
-│   • Время на продукт, а не инфраструктуру                       │
-│                                                                  │
-│   ПРАВИЛО: PostgreSQL держит 10,000+ RPS на одном сервере       │
-│            с правильными индексами и пулом соединений           │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:** Начни с PostgreSQL. Добавляй NoSQL когда PostgreSQL объективно не справляется (не "возможно не справится").
-
-### Ошибка 6: Недооценка операционной сложности polyglot
-
-**СИМПТОМ:** "У нас PostgreSQL, MongoDB, Redis, Elasticsearch, Cassandra..." → Хаос
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ЦЕНА POLYGLOT PERSISTENCE                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Каждая БД — это:                                              │
-│   • Отдельный мониторинг и алерты                               │
-│   • Отдельный бэкап и восстановление                            │
-│   • Отдельная экспертиза в команде                              │
-│   • Отдельные security патчи                                    │
-│   • Синхронизация данных между БД                               │
-│   • Отдельная документация                                      │
-│                                                                  │
-│   5 БД в проекте:                                               │
-│   ┌───────────────────────────────────────────────────────────┐ │
-│   │ PostgreSQL ←→ MongoDB ←→ Redis ←→ Elasticsearch           │ │
-│   │      ↑           ↑          ↑            ↑                │ │
-│   │      └───────────┴──────────┴────────────┘                │ │
-│   │         Синхронизация? Консистентность? Кто главный?      │ │
-│   └───────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│   Вопросы:                                                       │
-│   • Заказ в PostgreSQL, товар в MongoDB — как JOIN?             │
-│   • Redis кэш устарел — как инвалидировать?                     │
-│   • Elasticsearch рассинхронизировался — как понять?            │
-│                                                                  │
-│   ✅ ПРАВИЛО:                                                    │
-│   Добавляй БД только когда выгода > стоимости поддержки         │
-│   Для команды < 10 человек: максимум 2-3 БД                     │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:** Каждая новая БД должна решать конкретную проблему, которую нельзя решить существующими средствами.
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Дерево решений — какую БД выбрать
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                   ВЫБОР БАЗЫ ДАННЫХ                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│                    Какие данные?                                 │
-│                         │                                        │
-│     ┌───────────────────┼───────────────────┐                   │
-│     │                   │                   │                   │
-│     ▼                   ▼                   ▼                   │
-│  Связанные          Документы/         Key-Value               │
-│  таблицы            JSON-объекты       (кэш, сессии)           │
-│     │                   │                   │                   │
-│     ▼                   │                   ▼                   │
-│  ACID нужен?            │               ┌───────┐               │
-│  ┌───┴───┐              │               │ Redis │               │
-│  │       │              │               └───────┘               │
-│ Да      Нет             │                                       │
-│  │       │              │                                       │
-│  ▼       ▼              ▼                                       │
-│ ┌────┐ ┌────────┐    Схема часто                               │
-│ │SQL │ │Может   │    меняется?                                 │
-│ │PG  │ │SQL +   │    ┌───┴───┐                                 │
-│ └────┘ │JSONB?  │   Да      Нет                                │
-│        └────────┘    │       │                                  │
-│                      ▼       ▼                                  │
-│                  ┌───────┐ ┌────────────┐                       │
-│                  │MongoDB│ │PostgreSQL  │                       │
-│                  └───────┘ │+ JSONB     │                       │
-│                            └────────────┘                       │
-│                                                                  │
-│         Огромный объём записи (>100K WPS)?                      │
-│                         │                                        │
-│                    ┌────┴────┐                                  │
-│                   Да        Нет                                 │
-│                    │         │                                  │
-│                    ▼         ▼                                  │
-│              ┌──────────┐  PostgreSQL                           │
-│              │Cassandra │  справится                            │
-│              │ScyllaDB  │                                       │
-│              └──────────┘                                       │
-│                                                                  │
-│         Связи важнее данных (граф)?                             │
-│                         │                                        │
-│                    ┌────┴────┐                                  │
-│                   Да        Нет                                 │
-│                    │         │                                  │
-│                    ▼         ▼                                  │
-│              ┌──────────┐  Другие                               │
-│              │  Neo4j   │  варианты                             │
-│              └──────────┘                                       │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 2: CAP-выбор в реальных сценариях
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                CAP В РЕАЛЬНЫХ ЗАДАЧАХ                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   CP (Consistency + Partition Tolerance)                        │
-│   "Лучше недоступен, чем неправильный"                          │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ • Банковские переводы                                    │   │
-│   │ • Платёжные системы                                      │   │
-│   │ • Инвентарь (остатки на складе)                         │   │
-│   │ • Бронирование (билеты, отели)                          │   │
-│   │                                                          │   │
-│   │ БД: PostgreSQL, MongoDB (с WriteConcern: majority)       │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   AP (Availability + Partition Tolerance)                       │
-│   "Лучше приблизительно, но работает"                           │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ • Лента новостей                                         │   │
-│   │ • Счётчики просмотров/лайков                            │   │
-│   │ • Аналитика и метрики                                    │   │
-│   │ • Логи и события                                         │   │
-│   │ • DNS, CDN                                               │   │
-│   │                                                          │   │
-│   │ БД: Cassandra, DynamoDB, CouchDB                        │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   CA (Consistency + Availability) — только single-node          │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │ • Маленькие проекты                                      │   │
-│   │ • Прототипы                                              │   │
-│   │ • Single-region deployment                               │   │
-│   │                                                          │   │
-│   │ БД: PostgreSQL, MySQL (single instance)                 │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 3: Latency пирамида
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ПИРАМИДА LATENCY                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│                         ▲                                        │
-│                        ╱ ╲      0.1 - 1 мс                      │
-│                       ╱   ╲     Redis / Memcached               │
-│                      ╱ RAM ╲    In-memory                       │
-│                     ╱───────╲                                   │
-│                    ╱         ╲  1 - 10 мс                       │
-│                   ╱   SSD     ╲ PostgreSQL с индексами          │
-│                  ╱    Local    ╲ MongoDB local                  │
-│                 ╱───────────────╲                               │
-│                ╱                 ╲ 10 - 100 мс                  │
-│               ╱   Network DB      ╲ RDS, Cloud SQL              │
-│              ╱    Same region      ╲ DynamoDB                   │
-│             ╱───────────────────────╲                           │
-│            ╱                         ╲ 100 - 500 мс             │
-│           ╱      Cross-region         ╲ Global DB               │
-│          ╱       Distributed           ╲ Cassandra multi-DC     │
-│         ╱───────────────────────────────╲                       │
-│                                                                  │
-│   Оптимизация: данные ближе к вычислениям                       │
-│   • Горячие данные → Redis                                      │
-│   • Тёплые данные → Local SSD                                   │
-│   • Холодные данные → Object Storage                            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 4: Data Model Fit
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│            СООТВЕТСТВИЕ ДАННЫХ И МОДЕЛИ БД                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌───────────────────────────────────────────────────────────┐ │
-│   │             ТИП ДАННЫХ              │    ЛУЧШИЙ FIT        │ │
-│   ├─────────────────────────────────────┼─────────────────────┤ │
-│   │                                     │                     │ │
-│   │ Структурированные, связанные       │ SQL (PostgreSQL)    │ │
-│   │ Пользователи → Заказы → Товары     │                     │ │
-│   │                                     │                     │ │
-│   │ JSON с переменной структурой       │ MongoDB / JSONB     │ │
-│   │ Каталог: {CPU: "i7", RAM: "16GB"}  │                     │ │
-│   │          {Size: "XL", Color: "red"}│                     │ │
-│   │                                     │                     │ │
-│   │ Временные ряды, логи               │ Cassandra, InfluxDB │ │
-│   │ sensor_id + timestamp → value      │ TimescaleDB         │ │
-│   │                                     │                     │ │
-│   │ Кэш, сессии, счётчики              │ Redis               │ │
-│   │ session:abc → {user_id: 1, ...}    │                     │ │
-│   │                                     │                     │ │
-│   │ Полнотекстовый поиск               │ Elasticsearch       │ │
-│   │ "найди товары со словом iPhone"    │                     │ │
-│   │                                     │                     │ │
-│   │ Графы и связи                      │ Neo4j, ArangoDB     │ │
-│   │ Друзья друзей, рекомендации        │                     │ │
-│   │                                     │                     │ │
-│   └───────────────────────────────────────────────────────────┘ │
-│                                                                  │
-│   Правило: Выбирай БД под форму данных, не под хайп            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 5: Эволюция архитектуры БД
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│             ЭВОЛЮЦИЯ АРХИТЕКТУРЫ ПО МЕРЕ РОСТА                   │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ЭТАП 1: MVP / Стартап (0-10K пользователей)                   │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │           ┌─────────────────┐                            │   │
-│   │           │   PostgreSQL    │  ← Одна БД для всего      │   │
-│   │           │   (single)      │                            │   │
-│   │           └─────────────────┘                            │   │
-│   │   Фокус: скорость разработки, простота                  │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   ЭТАП 2: Рост (10K-100K пользователей)                         │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │   ┌─────────────────┐    ┌─────────────────┐            │   │
-│   │   │   PostgreSQL    │◄──►│     Redis       │            │   │
-│   │   │   (primary)     │    │   (cache)       │            │   │
-│   │   └─────────────────┘    └─────────────────┘            │   │
-│   │   + Добавляем кэш для горячих данных                    │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   ЭТАП 3: Масштабирование (100K-1M пользователей)              │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │   ┌────────────┐  ┌────────────┐  ┌─────────────────┐   │   │
-│   │   │ PostgreSQL │  │  MongoDB   │  │     Redis       │   │   │
-│   │   │ (ACID)     │  │ (catalog)  │  │ (cache+queue)   │   │   │
-│   │   └──────┬─────┘  └──────┬─────┘  └────────┬────────┘   │   │
-│   │          │               │                 │            │   │
-│   │          └───────────────┼─────────────────┘            │   │
-│   │                          │                              │   │
-│   │                  ┌───────▼───────┐                      │   │
-│   │                  │ Elasticsearch │  + Полнотекстовый    │   │
-│   │                  │  (search)     │    поиск             │   │
-│   │                  └───────────────┘                      │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                  │
-│   ЭТАП 4: Enterprise (>1M пользователей)                        │
-│   + Шардинг, multi-region, специализированные БД                │
-│                                                                  │
-│   ПРАВИЛО: Усложняй архитектуру только когда простое            │
-│            решение объективно не справляется                    │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **Document Store** | БД хранит JSON/BSON документы (MongoDB, CouchDB) |
-| **Key-Value Store** | Простое хранилище ключ→значение (Redis, Memcached) |
-| **Wide-Column Store** | Динамические колонки в строках (Cassandra, HBase) |
-| **Graph Database** | Узлы и связи как первоклассные сущности (Neo4j) |
-| **CAP теорема** | Consistency, Availability, Partition Tolerance — выбери 2 |
-| **Eventual Consistency** | Данные станут консистентными "в итоге" (не сразу) |
-| **Sharding** | Горизонтальное разделение данных между узлами |
-| **Partition Key** | Ключ для распределения данных по шардам |
-| **TTL** | Time-To-Live — автоматическое удаление старых данных |
-| **Polyglot Persistence** | Использование разных БД для разных задач в одном проекте |
-
----
-
-## CAP на практике: к какому углу тяготеет каждая СУБД
-
-Формулировка теоремы, определения Gilbert & Lynch (2002) и уточнения Brewer (2012) разобраны один раз в [[databases-fundamentals-complete]]. Здесь — только прикладной срез: куда попадают конкретные хранилища.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                      CAP ТЕОРЕМА                                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│                    Consistency (C)                              │
-│                         ▲                                       │
-│                        /│\                                      │
-│                       / │ \                                     │
-│                      /  │  \                                    │
-│                     /   │   \                                   │
-│           CA       / CP │ AP \       AP                         │
-│        (RDBMS)    /     │     \   (Cassandra)                  │
-│                  /      │      \                                │
-│                 /       │       \                               │
-│                ▼────────┴────────▼                              │
-│          Availability (A)    Partition                          │
-│                              Tolerance (P)                      │
-│                                                                 │
-│  CA: PostgreSQL, MySQL (single node)                            │
-│  CP: MongoDB, HBase, Redis Cluster                              │
-│  AP: Cassandra, DynamoDB, CouchDB                               │
-│                                                                 │
-│  ⚠️  В распределённой системе P обязателен → выбор C или A     │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-Треугольник — удобная мнемоника, но огрублённая. Во-первых, «CA» существует только для одноузловой установки: как только появляется сеть между узлами, partition возможен, и отказаться от P нельзя. Во-вторых, выбор между C и A делается **не навсегда, а на время сетевого разделения** — в нормальном режиме система даёт и то, и другое. В-третьих, у большинства хранилищ это настройка, а не свойство: MongoDB с `writeConcern: majority` и Cassandra с `QUORUM`-чтением/записью ведут себя ближе к CP, а та же Cassandra с `ONE` — к AP.
-
----
-
-## MongoDB: Document Database
-
-### Когда использовать
-
-- Гибкая/меняющаяся схема данных
-- Вложенные объекты (nested documents)
-- Прототипирование и быстрая разработка
-- Данные приходят как JSON (IoT, API интеграции)
-
-### Когда НЕ использовать
-
-- Сложные транзакции между документами
-- Много связей между сущностями (joins)
-- Строгие требования к консистентности
-
-> Модель данных, операции и индексы MongoDB подробно разобраны в [[nosql-databases-complete]] (раздел «Document Databases → MongoDB Deep Dive»).
-
-### MongoDB vs PostgreSQL
-
-| Критерий | MongoDB | PostgreSQL |
-|----------|---------|------------|
-| Схема | Гибкая (schemaless) | Строгая |
-| Транзакции | Есть (с 4.0), но ограничены | Полноценные ACID |
-| Связи | Embedded или manual refs | Foreign keys + JOINs |
-| Масштабирование | Встроенный sharding | Сложнее (Citus, pg_partman) |
-| JSON | Нативный BSON | JSONB (очень хорош!) |
-| Зрелость | ~15 лет | ~35 лет |
-
----
-
-## Redis: In-Memory Key-Value Store
-
-### Когда использовать
-
-- Кэширование (горячие данные)
-- Сессии пользователей
-- Rate limiting / counters
-- Pub/Sub messaging
-- Очереди задач
-- Leaderboards / rankings
-
-### Когда НЕ использовать
-
-- Основное хранилище данных (persistence ненадёжен)
-- Данные больше RAM
-- Сложные запросы
-
-> Структуры данных, команды, persistence и паттерны кэширования Redis — в [[nosql-databases-complete]] (раздел «Key-Value Stores → Redis Deep Dive»).
-
----
-
-## DynamoDB: Serverless Key-Value
-
-### Когда использовать
-
-- AWS-first архитектура
-- Serverless (Lambda, API Gateway)
-- Предсказуемая latency на любом масштабе
-- Автоматическое масштабирование
-
-### Когда НЕ использовать
-
-- Сложные запросы (ad-hoc queries)
-- Аналитика (используй Athena/Redshift)
-- Малый бюджет (может быть дорого)
-- Vendor lock-in неприемлем
-
-> Single-table design, ключи разделения и access patterns DynamoDB — в [[nosql-databases-complete]] (раздел «Key-Value Stores»).
-
----
-
-## Cassandra: Wide-Column Store
-
-### Когда использовать
-
-- Огромные объёмы записи (IoT, логи, metrics)
-- Time-series данные
-- Географическое распределение (multi-DC)
-- Нет single point of failure
-
-### Когда НЕ использовать
-
-- Много обновлений существующих записей
-- Сложные транзакции
-- Ad-hoc запросы (нужно знать паттерны заранее)
-
-> Модель данных, CQL и compaction Cassandra — в [[nosql-databases-complete]] (раздел «Wide-Column Stores»).
-
----
-
-## Сравнительная таблица
-
-| Критерий | MongoDB | Redis | DynamoDB | Cassandra |
-|----------|---------|-------|----------|-----------|
-| **Тип** | Document | Key-Value | Key-Value | Wide-Column |
-| **Консистентность** | Strong/Eventual | Strong | Eventual | Eventual |
-| **Масштабирование** | Sharding | Cluster | Auto | Linear |
-| **Latency** | ~5-50ms | ~0.5-2ms | ~5-10ms | ~5-20ms |
-| **Транзакции** | Да (с 4.0) | MULTI/EXEC | Есть | Нет |
-| **Схема** | Гибкая | Нет | Гибкая | Строгая |
-| **Query язык** | MQL | Commands | PartiQL | CQL |
-| **Hosting** | Atlas, self | Redis Cloud | AWS only | Astra, self |
-| **Use case** | General | Cache | Serverless | IoT/Logs |
-
----
-
-## Polyglot Persistence: комбинируем БД
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                   E-COMMERCE EXAMPLE                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ┌─────────────┐     ┌─────────────┐     ┌─────────────┐       │
-│  │ PostgreSQL  │     │   MongoDB   │     │    Redis    │       │
-│  │             │     │             │     │             │       │
-│  │ • Users     │     │ • Products  │     │ • Sessions  │       │
-│  │ • Orders    │     │ • Reviews   │     │ • Cart      │       │
-│  │ • Payments  │     │ • Catalogs  │     │ • Cache     │       │
-│  │             │     │             │     │ • Rate limit│       │
-│  └──────┬──────┘     └──────┬──────┘     └──────┬──────┘       │
-│         │                   │                   │               │
-│         └───────────────────┼───────────────────┘               │
-│                             │                                   │
-│                    ┌────────▼────────┐                          │
-│                    │ Elasticsearch   │                          │
-│                    │ • Product search│                          │
-│                    │ • Logs          │                          │
-│                    │ • Analytics     │                          │
-│                    └─────────────────┘                          │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-
-PostgreSQL: Транзакции, финансы, ACID (заказы, платежи)
-MongoDB: Гибкая схема (каталоги с разными атрибутами)
-Redis: Скорость (сессии, корзина, кэш)
-Elasticsearch: Поиск (full-text по товарам)
-```
-
----
-
-## Связи
-
-- [[databases-overview]] — карта раздела
-- [[databases-replication-sharding]] — масштабирование БД
-- [[caching-strategies]] — паттерны кэширования
-- [[architecture-distributed-systems]] — распределённые системы
-
----
-
-## Источники
-
-### Теоретические основы
-- DeCandia G. et al. (2007). *Dynamo: Amazon's Highly Available Key-Value Store*. — Основа DynamoDB и Cassandra (eventual consistency, consistent hashing)
-- Chang F. et al. (2006). *Bigtable: A Distributed Storage System for Structured Data*. — Модель column-family (Google)
-- Brewer E. (2012). *CAP Twelve Years Later: How the "Rules" Have Changed*. — Уточнение CAP-теоремы
-- Vogels W. (2008). *Eventually Consistent*. — Формализация eventual consistency
-
-### Практические руководства
-- [MongoDB Documentation](https://www.mongodb.com/docs/)
-- [Redis Documentation](https://redis.io/docs/)
-- [AWS DynamoDB Developer Guide](https://docs.aws.amazon.com/amazondynamodb/)
-- [Apache Cassandra Documentation](https://cassandra.apache.org/doc/latest/)
-- Kleppmann M. (2017). *Designing Data-Intensive Applications*. — Chapters 2-3
-
----
-
-## Проверь себя
-
-> [!question]- Как выбрать между MongoDB и DynamoDB для нового проекта?
-> MongoDB — гибкая схема, мощные запросы ($lookup, aggregation pipeline), self-hosted или Atlas. DynamoDB — serverless, предсказуемая latency, автомасштабирование, глубокая интеграция с AWS. Если проект на AWS и основной паттерн — key-value с предсказуемыми запросами, DynamoDB. Если нужны сложные запросы, агрегации и облачная независимость — MongoDB.
-
-> [!question]- Почему Polyglot Persistence лучше единой БД для крупных систем?
-> Разные данные имеют разные паттерны доступа: заказы требуют ACID (PostgreSQL), сессии — быстрый TTL (Redis), каталог товаров — гибкую схему (MongoDB), поиск — full-text (Elasticsearch). Одна БД не оптимальна для всех паттернов. Polyglot Persistence использует правильный инструмент для каждой задачи, как разная посуда для разных блюд.
-
-> [!question]- Почему нельзя игнорировать CAP-теорему при выборе NoSQL-решения?
-> CAP определяет поведение системы при сетевых сбоях (которые неизбежны). Если выбрать CP-систему (MongoDB) — при partition некоторые узлы будут недоступны. Если AP-систему (Cassandra) — ответы могут быть устаревшими. Незнание CAP-характеристик приводит к неожиданному поведению в production при сбоях.
-
-> [!question]- В чём ключевая разница между Redis и Memcached?
-> Redis — структуры данных (lists, sets, sorted sets, hashes), persistence (RDB/AOF), pub/sub, Lua-скрипты, кластеризация. Memcached — только строки, нет persistence, проще. Redis заменил Memcached в большинстве сценариев благодаря богатым типам данных и встроенным фичам.
-
----
-
-## Ключевые карточки
-
-Когда выбирать Document DB (MongoDB)?
-?
-Для данных с переменной структурой, быстрого прототипирования, content management, каталогов товаров с разными атрибутами. Не подходит для сильно связанных данных с частыми JOIN.
-
-Когда выбирать Wide-Column (Cassandra)?
-?
-Для write-heavy нагрузки (логи, метрики, IoT), высокой доступности без single point of failure, линейного горизонтального масштабирования. Требует проектирования схемы от запросов (query-driven design).
-
-Когда выбирать Key-Value (Redis)?
-?
-Для кэширования, сессий, rate limiting, pub/sub, leaderboard (sorted sets). Данные должны помещаться в RAM. Не подходит для сложных запросов и данных больше объёма памяти.
-
-Что такое Polyglot Persistence?
-?
-Использование разных типов баз данных в одном проекте для разных задач: PostgreSQL для транзакций, Redis для кэша, MongoDB для каталога, Elasticsearch для поиска. Каждая БД оптимальна для своего паттерна.
-
-Чем отличается CP от AP системы (CAP)?
-?
-CP (Consistency + Partition tolerance): при сбое жертвует доступностью (MongoDB, HBase). AP (Availability + Partition tolerance): при сбое жертвует консистентностью (Cassandra, DynamoDB). CA без Partition — невозможно в реальных сетях.
-
-Что такое DynamoDB и его ключевое преимущество?
-?
-Managed key-value/document DB от AWS. Serverless, автомасштабирование, single-digit millisecond latency, pay-per-request. Глубокая интеграция с Lambda, S3, streams. Ограничение — query только по partition key + sort key.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[nosql-databases-complete]] | Глубокое погружение в каждый тип NoSQL |
-| Следующий шаг | [[databases-replication-sharding]] | Масштабирование и распределённые системы |
-| Углубиться | [[database-design-optimization]] | Оптимизация запросов в SQL и NoSQL |
-| Смежная тема | [[caching-strategies]] | Стратегии кэширования с Redis |
-| Смежная тема | [[architecture-distributed-systems]] | CAP, consensus, eventual consistency |
-| Обзор | [[databases-overview]] | Вернуться к карте раздела |
-
----
-
-*Проверено: 2025-12-22*
-*Обновлено: 2026-01-09 — добавлены педагогические секции (5 аналогий: кухонные приборы, системы хранения, CAP-банкоматы, Redis как RAM, Cassandra как конвейер; 6 типичных ошибок: MongoDB для всего, Redis как основная БД, Cassandra без access patterns, игнорирование CAP, преждевременная оптимизация, недооценка polyglot; 5 ментальных моделей: дерево решений, CAP в реальности, latency пирамида, data model fit, эволюция архитектуры)*
+For the roots, DeCandia and colleagues' Dynamo paper explains a particular highly available key/value design; it is not a current specification of every DynamoDB mode. Chang and colleagues' Bigtable paper describes a particular distributed structured-data system; it does not make Cassandra and Bigtable interchangeable. The reviewed distributed-systems chapters connect those papers to their original claims. Pair architectural reading such as [Designing Data-Intensive Applications](https://dataintensive.net/) with the primary product documentation and dated experiments above, and keep historical design influence separate from current implementation capabilities.

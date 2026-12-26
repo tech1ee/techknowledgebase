@@ -1,12 +1,15 @@
 ---
-title: "Kotlin Flow в Android: полный практический гайд"
+title: "Kotlin Flow on Android: From Data Source to Screen"
+aliases:
+  - Android Flow Guide
 created: 2026-02-14
-modified: 2026-02-14
+modified: 2026-11-07
 type: deep-dive
 status: published
 confidence: high
 tags:
   - topic/android
+  - topic/kotlin
   - type/deep-dive
   - level/intermediate
 related:
@@ -15,2183 +18,776 @@ related:
   - "[[android-state-management]]"
   - "[[android-room-deep-dive]]"
   - "[[android-datastore-guide]]"
+  - "[[android-async-testing]]"
 prerequisites:
   - "[[kotlin-flow]]"
   - "[[android-coroutines-guide]]"
-reading_time: 50
+reading_time: 35
 difficulty: 6
 ---
 
-# Kotlin Flow в Android: полный практический гайд
+# Kotlin `Flow` on Android: From Data Source to Screen
 
-Kotlin Flow стал стандартным способом работы с реактивными потоками данных в Android. Но между знанием API (операторы, builders, StateFlow/SharedFlow) и умением правильно использовать Flow на каждом слое Android-приложения лежит пропасть. Эта статья заполняет этот разрыв: от Room-запросов и DataStore до ViewModel и Compose UI -- полное практическое руководство по тому, как Flow пронизывает все слои архитектуры и какие паттерны Google рекомендует в 2025-2026 году.
+A database query changes, a user types into search, or a connectivity callback arrives. In each case, the application needs to move values through several layers without tying storage to a screen, doing blocking work on the main thread, or delivering stale results after the user has moved on. Kotlin `Flow` gives Kotlin code a composable representation for values that arrive over time. It does not decide who owns the work, whether every value matters, or how long collection should continue. Those decisions remain architectural responsibilities.
 
-Языковые основы Flow (builders, операторы, StateFlow, SharedFlow, backpressure) рассмотрены в [[kotlin-flow]]. Управление состоянием UI (StateFlow vs Channel, State vs Events, Compose State) -- в [[android-state-management]]. Эта статья фокусируется на практической стороне: как Flow используется в каждом слое Android-приложения, какие паттерны работают, какие ошибки типичны, и как всё это связано с lifecycle.
+This guide follows a value from a data source through a repository and a `ViewModel` to a lifecycle-aware UI collector. It explains where a cold `Flow` is useful, when `StateFlow` or `SharedFlow` changes the contract, how dispatchers and lifecycle scopes affect work, and how to test the result. The central principle is simple: **make the data and lifetime contract explicit before choosing an operator.** A stream of durable state, a transient user effect, and a sensor measurement are different products even when all three can be represented as `Flow<T>`.
 
----
+> **Scope and freshness.** The Android and Kotlin API claims in this guide were checked against first-party documentation on 2026-11-07. Library behavior and suggested patterns can evolve; verify dependency versions and platform constraints for the app you are shipping. The examples illustrate boundaries and contracts. Android-specific snippets need the named Android APIs and permissions, while the executable contract tests linked in the audit exercise only the coroutine/`Flow` semantics stated here.
 
-## Зачем это нужно
+## Learning path
 
-Android-приложение -- это набор слоёв (Data, Domain, Presentation, UI), через которые данные проходят от источника (база, сеть, сенсоры) до пикселей на экране. Каждый слой имеет свои требования к реактивности:
+After this chapter, you should be able to:
 
-- **Data Layer** -- Room возвращает `Flow<List<Entity>>`, DataStore возвращает `Flow<Preferences>`, сенсоры генерируют непрерывный поток значений
-- **Domain Layer** -- UseCase должен трансформировать, комбинировать и фильтровать потоки из нескольких репозиториев
-- **Presentation Layer** -- ViewModel превращает холодные Flow в горячие StateFlow, которые переживают configuration change
-- **UI Layer** -- Compose и Fragment должны собирать Flow lifecycle-aware, чтобы не тратить ресурсы в background
+1. distinguish cold flows, hot flows, state, and event delivery;
+2. expose database and settings observations without leaking Android details upward;
+3. `combine` and transform streams while preserving loading and error states;
+4. select a sharing policy from the actual owner and subscriber lifetime;
+5. `collect` in Compose or a View only while the screen should observe;
+6. adapt callback APIs with cleanup and a deliberate `buffer` policy; and
+7. test emissions, cancellation, time, and sharing without relying on wall-clock sleeps.
 
-До Flow каждый слой использовал свой механизм: Room возвращал LiveData, сенсоры работали через Callback, сеть через RxJava, а UI подписывался на LiveData. Единого реактивного слоя не было. Flow унифицирует все слои одним API, который встроен в Kotlin и не требует сторонних библиотек.
+If `flow`, suspend, `CoroutineScope`, and `StateFlow` are unfamiliar, begin with [[kotlin-flow]] and [[android-coroutines-guide]]. This article concentrates on Android architecture and operational semantics rather than cataloging every `Flow` operator.
 
-### Актуальность 2025-2026
+## Start with the contract
 
-| API / Подход | Статус | Описание |
+Before selecting an API, ask four questions.
+
+| Question | Example answer | Design consequence |
 |---|---|---|
-| `collectAsStateWithLifecycle()` | Стандарт | Lifecycle-aware сбор Flow в Compose |
-| `repeatOnLifecycle` | Стандарт | Правильный collect в Activity/Fragment |
-| `stateIn(WhileSubscribed(5_000))` | Best Practice | Конвертация cold Flow в hot StateFlow |
-| `MutableStateFlow.update{}` | Рекомендован | Атомарное обновление вместо `.value =` |
-| `Channel` для one-time events | Рекомендован | Замена SharedFlow(replay=0) для событий |
-| `launchWhenStarted` | Устарел | Заменён на `repeatOnLifecycle` |
-| `LiveData` | Legacy | Только для поддержки старого кода |
-| `flowWithLifecycle` | Альтернатива | Для одиночного Flow без launch |
+| Is this a snapshot, a stream, or a command? | “Show the latest rows” is state; “save this row” is a command. | Use an observable read for state and a suspending function for a one-time operation. |
+| Who owns the work? | A screen model owns screen state; a repository may expose durable data; `WorkManager` owns deferrable persistent work. | Put the coroutine scope at the narrowest owner that matches the required lifetime. |
+| Can intermediate values be dropped? | A search field usually needs the latest query; an audit record may need every accepted event. | Choose cancellation, conflation, buffering, or durable storage deliberately. |
+| What should a new observer see? | A recreated screen needs current UI state; a snackbar effect may not be replayed. | Choose `StateFlow`, a configured `SharedFlow`, or explicit persisted state based on semantics. |
 
-Google полностью перешёл на Flow как рекомендуемый реактивный подход. Все новые Jetpack-библиотеки (Room 2.6+, DataStore, Paging 3) возвращают Flow. Codelab и документация больше не содержат примеров с LiveData для новых проектов. Flow -- это не опция, а стандарт.
+A suspend function is not automatically a background function. A `Flow` is not automatically shared, lifecycle-aware, or buffered. `StateFlow` does not persist through process death. `viewModelScope` is structured and lifecycle-bound, but it does not make a non-idempotent retry safe. A correct design names these limits instead of relying on an operator's name to imply a guarantee.
 
-**Историческая перспектива.** В 2018-2019 Android-разработчики использовали LiveData повсеместно. LiveData решала проблему lifecycle-awareness, но создавала другие: невозможность трансформаций без `Transformations.map` (который работает только на Main thread), отсутствие backpressure, зависимость от Android SDK (невозможно использовать в чистом Kotlin-модуле). RxJava давала мощные трансформации, но имела сложный API с сотнями операторов и отдельную модель управления подписками (Disposable). В 2020 Google представил StateFlow и SharedFlow как замену LiveData, а к 2022 году -- `repeatOnLifecycle` и `collectAsStateWithLifecycle` как стандартные способы сбора Flow в UI. К 2025 году миграция завершена: все новые Android-проекты строятся на Flow, а LiveData остаётся только в legacy-коде.
+~~~mermaid
+flowchart LR
+    SOURCE[Room, settings, network, callback] --> REPO[Repository: source of truth and policy]
+    REPO --> DOMAIN[Optional domain transformation]
+    DOMAIN --> VM[ViewModel: screen state]
+    VM --> SCREEN[Lifecycle-aware UI collector]
+    SCREEN --> ACTION[User action]
+    ACTION --> VM
+    VM --> COMMAND[Repository command]
+    COMMAND --> REPO
+~~~
 
-**Ключевое преимущество Flow перед LiveData.** LiveData привязан к Android SDK -- его нельзя использовать в Kotlin Multiplatform, в чистых Kotlin-модулях (domain layer), в серверном коде. Flow -- часть kotlinx.coroutines, работает везде, где работает Kotlin. Это означает, что domain layer и data layer могут быть полностью platform-independent, а LiveData (если нужна) добавляется только на границе с UI.
+The arrows upward carry observations or derived state; the user-intent path travels back down as an explicit action. A repository is not merely a pass-through wrapper: it is a useful place to define the source of truth, transform storage models, and coordinate cache and network policy. A domain use case is valuable when it names reusable business behavior, not because every `map` needs another class. Android's architecture guidance describes these as choices to apply consistently, not mandatory layers for every app.[^1]
 
-**Ключевое преимущество Flow перед RxJava.** RxJava требует отдельной библиотеки (~2.5 MB), своей модели threading (Schedulers), своей модели отписки (Disposable), своей модели обработки ошибок (onError). Flow использует корутины: `suspend` для backpressure, structured concurrency для отписки, `try/catch` + `catch` оператор для ошибок. Один инструмент вместо двух параллельных миров.
+## The model `Flow` gives you
 
----
+A normal `Flow<T>` describes a computation that can `emit` values and complete or fail. Most flows are cold: the body starts when a terminal operator collects it, and a second collection starts another execution. `Flow` operators are sequential by default, unless an operator explicitly introduces concurrency or a channel boundary. This makes a chain readable, but the phrase “`flow` of values” alone does not tell a caller whether collection repeats work.[^2]
 
-## TL;DR
+~~~kotlin
+val latestTasks: Flow<List<Task>> = dao.observeTasks()
+    .map { rows -> rows.map(TaskEntity::toDomain) }
+    .distinctUntilChanged()
+~~~
 
-- **Data Layer**: Room возвращает `Flow<List<T>>` -- автоматический re-emit при INSERT/UPDATE/DELETE; DataStore возвращает `Flow<Preferences>`; для callback-API используй `callbackFlow` + `awaitClose`
-- **Domain Layer**: UseCase возвращает `operator fun invoke(): Flow<T>`, трансформации через `map`, `combine`, `flatMapLatest`
-- **Presentation Layer**: ViewModel конвертирует cold Flow в hot StateFlow через `stateIn(WhileSubscribed(5_000))`, UI-state описывается sealed-классом или data class
-- **UI Layer**: Compose -- `collectAsStateWithLifecycle()`, Views -- `repeatOnLifecycle(Lifecycle.State.STARTED)`
-- **Events**: `Channel<Event>` + `receiveAsFlow()` для one-time events (navigation, snackbar); НЕ SharedFlow(replay=0)
-- **Типичные ошибки**: collect без lifecycle, SharedFlow для состояния, stateIn с `Eagerly`, забытый `flowOn` для тяжёлых операций
+If two independent consumers `collect` this cold value, each collection may run the DAO observation and mapping again. That may be entirely correct; it is not automatically a bug. Share the work only if the consumers should observe the same running upstream and the sharing scope is a suitable owner.
 
----
+`StateFlow<T>` is a hot state holder with a current value. New collectors observe the latest value, and equal values according to Any.equals are conflated rather than emitted again. A collector may skip intermediate updates if a newer state arrives before it processes the old one; that is appropriate for state snapshots, not for a record of every event. `SharedFlow<T>` is a configurable hot broadcast stream with replay and `buffer` settings. With the default replay = 0, an emission is not retained for a future subscriber. A channel instead represents communication through a queue with one receiver taking each element; that is not the same as a durable, acknowledged delivery system.[^3]
 
-## Теоретические основы
+| Type | What a new collector can expect | Common use | Important limit |
+|---|---|---|---|
+| Cold `Flow<T>` | Runs the `flow` for that collection. | Observe or calculate data for one consumer. | Multiple collectors can duplicate upstream work. |
+| `StateFlow<T>` | Immediately sees current state, then later state changes. | UI state and in-process current values. | Equality conflation drops intermediate states; it is not durable storage. |
+| `SharedFlow<T>` | Sees replayed values, if any, plus future emissions. | Broadcast when replay/`buffer` behavior is intentional. | replay = 0 does not queue for a collector that is absent. |
+| `Channel<T>` | One receiver consumes each queued element. | Internal coroutine communication with a single-consumer contract. | Buffer and process lifetime are finite; no automatic persistence or acknowledgement. |
 
-### Reactive Streams: от формальной спецификации к Android
+`Flow` and the Reactive Streams specification solve related but distinct problems. Reactive Streams defines a protocol with explicit downstream demand (request(n)) and cancellation. Kotlin `Flow`'s ordinary `emit` suspends and is sequential by default; operators such as `buffer`, `conflate`, `collectLatest`, and `flatMapMerge` alter where and how producer and collector work interact. Do not describe suspend as the Reactive Streams request protocol or assume every `Flow` pipeline offers a bounded queue. See [[kotlin-flow]] for the language-level semantics and [[android-rxjava]] for the RxJava comparison.[^2][^4]
 
-> **Reactive Streams** — межъязыковая спецификация (2013–2014), определяющая минимальный контракт для асинхронных потоков с non-blocking backpressure. Четыре интерфейса: `Publisher`, `Subscriber`, `Subscription`, `Processor`. Kotlin Flow **не реализует** Reactive Streams напрямую, но следует тем же принципам: cold stream семантика, backpressure через `suspend` (вместо `request(n)`), cancellation через structured concurrency.
+### Context and fusion are not magic thread switches
 
-| Концепция | Reactive Streams (2014) | Kotlin Flow (2019) | Отличие |
-|-----------|------------------------|--------------------|---------|
-| Backpressure | `Subscription.request(n)` — явный pull | `suspend` — неявный pull через приостановку | Flow проще: нет ручного управления demand |
-| Cancellation | `Subscription.cancel()` | `Job.cancel()` через structured concurrency | Flow автоматически отменяется при отмене scope |
-| Error handling | `onError(Throwable)` — терминальный | `catch { }` оператор — перехват + recovery | Flow позволяет emit() после catch |
-| Hot streams | Нет в спецификации | `StateFlow`, `SharedFlow` | Kotlin добавил hot streams как first-class |
+`Flow` preserves context downstream. `flowOn`(context) affects upstream operators that do not establish their own context; operators below it continue in the collector's context. Changing dispatcher can introduce a channel and concurrent upstream/downstream coroutines. Adjacent `buffer`, `flowOn`, channelFlow, and produceIn applications can fuse; multiple adjacent `flowOn` contexts are combined, with earlier context elements taking precedence when keys conflict. Therefore, “the last `flowOn` always wins” is an unsafe rule. Place the boundary where the expensive or blocking upstream operation is defined, and understand that cancellation across a dispatcher boundary can discard an in-flight value.[^5]
 
-### Наблюдатели и реактивность: исторический контекст
+~~~kotlin
+val models: Flow<Model> = rawRows
+    .map(::decode)                         // upstream work
+    .flowOn(Dispatchers.Default)           // moves decode upstream
+    .map(::toUiModel)                      // remains in collector context
+~~~
 
-> Паттерн **Observer** (GoF, 1994) — фундамент реактивного программирования. LiveData (Android 2017) — lifecycle-aware Observer. Flow — следующая эволюция: Observer + backpressure + structured concurrency + coroutines.
+Prefer a main-safe repository API: a repository that performs blocking I/O should move that operation to an injected dispatcher internally. Do not add `flowOn`(`Dispatchers.IO`) merely because a chain contains a `Flow`; many libraries already provide suspending, non-blocking APIs. Keep CPU-heavy transformations off the main thread when measurement and the operation justify it. This distinction connects `Flow` to [[android-coroutines-guide]] and [[android-coroutines-mistakes]].
 
-Эволюция реактивных примитивов в Android:
+## Trace a value through the app
 
-| Год | Технология | Паттерн | Ограничение |
-|-----|-----------|---------|-------------|
-| 2008 | `ContentObserver` | Observer | Привязан к ContentProvider |
-| 2012 | `RxJava Observable` | Reactive Streams (неформально) | Нет lifecycle-awareness |
-| 2017 | `LiveData` | Observer + Lifecycle | Нет backpressure, Main Thread only, нет операторов |
-| 2019 | `Flow` | Reactive Streams + Coroutines | Cold по умолчанию — нужен `stateIn` для hot |
-| 2020 | `StateFlow` / `SharedFlow` | Hot Reactive Streams | Заменяет LiveData + ConflatedBroadcastChannel |
+A typical unidirectional path looks like this:
 
-### Flow Fusion и оптимизация
+~~~mermaid
+sequenceDiagram
+    participant DB as Room database
+    participant Repo as Repository
+    participant VM as ViewModel
+    participant UI as Lifecycle-aware screen
+    UI->>VM: collect uiState
+    VM->>Repo: collect observation
+    Repo->>DB: execute observable query
+    DB-->>Repo: rows
+    Repo-->>VM: domain values
+    VM-->>UI: Loading or Content state
+    DB-->>Repo: observed table invalidated
+    Repo-->>VM: refreshed rows
+    VM-->>UI: updated state
+~~~
 
-> Kotlin Flow реализует **operator fusion**: цепочка `flowOn(Dispatchers.IO).flowOn(Dispatchers.Default)` не создаёт два переключения контекста — только последний `flowOn` определяет dispatcher для upstream. Это аналог **stream fusion** из функционального программирования (Coutts et al., 2007, *"Stream Fusion: From Lists to Streams to Nothing at All"*).
+The `first` collection and each later database invalidation are distinct causes of emissions. Collection of a cold `Flow` does not by itself guarantee that a network request has already completed, and a `StateFlow` initial value is not evidence that a database or network has returned data. Model loading, stale data, success, and failure as values when the UI must distinguish them.
 
-> **Связь**: Reactive Streams → [[android-rxjava]], Observer Pattern → design-patterns-behavioral, LiveData → [[android-state-management]], Flow API → [[kotlin-flow]]
+### `Room`: observable reads versus one-shot work
 
----
+`Room` separates one-shot writes, one-shot reads, and observable reads. Kotlin DAO writes and one-shot reads can be suspending functions. Observable reads can return `Flow<T>`. For a query that observes a table, `Room` reruns the query when the observed table is invalidated and emits the result. The invalidation signal is table-oriented, so a write to a row outside the query's `filter` can still trigger a rerun whose result is unchanged. This does not mean `Room` promises an emission for every individual row operation: transaction and invalidation behavior, equality, and result shape matter.[^6]
 
-## Пререквизиты
-
-| Тема | Зачем нужно | Где изучить |
-|---|---|---|
-| Kotlin Flow API | Builders, операторы, StateFlow, SharedFlow, backpressure | [[kotlin-flow]] |
-| Kotlin Coroutines | suspend, CoroutineScope, Dispatchers, structured concurrency | [[kotlin-coroutines]] |
-| Android Lifecycle | Activity/Fragment lifecycle, configuration change | [[android-activity-lifecycle]] |
-| ViewModel | viewModelScope, переживание configuration change | [[android-viewmodel-internals]] |
-| Compose basics | @Composable, State, recomposition | [[android-compose]] |
-
----
-
-## Терминология
-
-| Термин | Определение |
-|---|---|
-| **Cold Flow** | Поток, который начинает выполнение только при вызове `collect`. Каждый collector получает свой экземпляр потока |
-| **Hot Flow** | Поток, который существует независимо от collectors. StateFlow и SharedFlow -- hot |
-| **StateFlow** | Hot Flow с текущим значением (replay = 1). Всегда хранит последнее состояние |
-| **SharedFlow** | Configurable hot Flow. Позволяет задать replay, buffer, onBufferOverflow |
-| **Channel** | FIFO-очередь для передачи значений. Каждое значение доставляется ровно одному receiver |
-| **stateIn** | Оператор, превращающий cold Flow в hot StateFlow. Требует scope, started и initialValue |
-| **shareIn** | Оператор, превращающий cold Flow в hot SharedFlow. Требует scope и started |
-| **WhileSubscribed** | Стратегия SharingStarted: upstream активен, пока есть подписчики (+ timeout) |
-| **callbackFlow** | Builder для создания Flow из callback-based API (сенсоры, location, WebSocket) |
-| **collectAsStateWithLifecycle** | Compose-функция для lifecycle-aware сбора Flow. Останавливает сбор в background |
-| **repeatOnLifecycle** | Lifecycle-aware блок: запускает корутину при STARTED, отменяет при STOPPED |
-| **flowOn** | Оператор, переключающий upstream Flow на указанный Dispatcher |
-
----
-
-## Flow в каждом слое архитектуры
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                         UI LAYER                                     │
-│                                                                      │
-│  Compose:  collectAsStateWithLifecycle()                            │
-│  Views:    repeatOnLifecycle(STARTED) { flow.collect {} }           │
-│                                                                      │
-│  Получает: StateFlow<UiState>, Channel<UiEvent>                     │
-├─────────────────────────────────────────────────────────────────────┤
-│                    PRESENTATION LAYER                                │
-│                                                                      │
-│  ViewModel:                                                          │
-│    repository.observe()                                              │
-│      .map { toUiState(it) }                                         │
-│      .stateIn(viewModelScope, WhileSubscribed(5000), initial)       │
-│                                                                      │
-│  Превращает: Flow<DomainModel> --> StateFlow<UiState>               │
-├─────────────────────────────────────────────────────────────────────┤
-│                      DOMAIN LAYER                                    │
-│                                                                      │
-│  UseCase:                                                            │
-│    operator fun invoke(): Flow<Result<List<Item>>>                  │
-│    combine(repoA.flow, repoB.flow) { a, b -> merge(a, b) }        │
-│                                                                      │
-│  Трансформирует: Flow<Entity> --> Flow<DomainModel>                 │
-├─────────────────────────────────────────────────────────────────────┤
-│                       DATA LAYER                                     │
-│                                                                      │
-│  Room:      @Query("SELECT * FROM items") fun observe(): Flow<..>  │
-│  DataStore: preferences.data: Flow<Preferences>                     │
-│  Network:   callbackFlow { webSocket.onMessage { trySend(it) } }   │
-│  Sensors:   callbackFlow { sensorManager.registerListener(..) }    │
-│                                                                      │
-│  Источники: Flow<List<Entity>>, Flow<Preferences>, Flow<Event>     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-Поток данных всегда идёт снизу вверх: Data -> Domain -> Presentation -> UI. Каждый слой получает Flow от нижнего слоя, трансформирует его и передаёт верхнему. На границе Presentation-UI происходит ключевое преобразование: cold Flow превращается в hot StateFlow через `stateIn`, чтобы UI всегда получал последнее значение и не запускал повторные запросы при recomposition.
-
----
-
-## Data Layer: Flow из источников данных
-
-Data Layer -- первый уровень, где Flow рождаются. Каждый источник данных (Room, DataStore, Retrofit, сенсоры) предоставляет свой Flow, который репозиторий экспонирует наружу.
-
-### Room + Flow
-
-Room -- самый распространённый источник реактивных данных в Android. Когда DAO-метод возвращает `Flow`, Room автоматически перевыполняет запрос при любом изменении в таблице.
-
-```kotlin
+~~~kotlin
 @Dao
 interface TaskDao {
-    // Реактивный запрос: Flow переизлучает при каждом изменении таблицы
-    @Query("SELECT * FROM tasks WHERE is_completed = 0 ORDER BY created_at DESC")
-    fun observeActiveTasks(): Flow<List<TaskEntity>>
+    @Query("SELECT * FROM tasks WHERE completed = 0 ORDER BY updated_at DESC")
+    fun observeOpenTasks(): Flow<List<TaskEntity>>
 
-    // Одноразовый запрос: suspend для операций без подписки
-    @Query("SELECT * FROM tasks WHERE id = :taskId")
-    suspend fun getTaskById(taskId: Long): TaskEntity?
+    @Query("SELECT * FROM tasks WHERE id = :id")
+    suspend fun getTask(id: Long): TaskEntity?
 
-    // Реактивный запрос с параметром
-    @Query("SELECT * FROM tasks WHERE category = :category")
-    fun observeByCategory(category: String): Flow<List<TaskEntity>>
-
-    // Агрегация: Flow<Int> для счётчиков
-    @Query("SELECT COUNT(*) FROM tasks WHERE is_completed = 0")
-    fun observeActiveCount(): Flow<Int>
-
-    // Одноразовые операции -- всегда suspend
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insertTask(task: TaskEntity)
 
-    @Update
-    suspend fun updateTask(task: TaskEntity)
-
-    @Delete
-    suspend fun deleteTask(task: TaskEntity)
+    @Query("UPDATE tasks SET completed = 1 WHERE id = :id")
+    suspend fun markCompleted(id: Long)
 }
-```
+~~~
 
-**Когда использовать Flow, когда suspend в DAO:**
+Use an observable read when callers need to react to later database changes. Use a suspending read when the operation needs one snapshot. A write is a command, not a stream, unless the product explicitly models write progress or repeated outcomes.
 
-| Сценарий | Тип возврата | Причина |
-|---|---|---|
-| Список на экране (обновляется при изменениях) | `Flow<List<T>>` | UI должен реагировать на INSERT/UPDATE/DELETE |
-| Счётчик badge в навигации | `Flow<Int>` | Обновляется автоматически при изменении данных |
-| Загрузка одного элемента для редактирования | `suspend fun`: T? | Одноразовая операция, подписка не нужна |
-| Вставка/обновление/удаление | `suspend fun` | Операция записи, не поток данных |
+If equal query results cause costly mapping or UI work, `distinctUntilChanged`() can suppress equal results downstream. That comparison has a cost of its own, and correctness depends on the entity equality definition. Avoid reflexively adding it to every query. For large tables, prefer a query that returns the needed projection and paging rather than repeatedly materializing a huge list. Paging integrates with `Flow` through `Pager.flow`; see [[android-room-deep-dive]] for storage design and the Paging guide in the official sources below.[^6][^7]
 
-**Механизм автоматического re-emission.** Room использует SQLite triggers на уровне таблиц (не строк). Любое изменение в таблице `tasks` (INSERT, UPDATE, DELETE) вызывает invalidation -- Room перевыполняет запрос и Flow излучает новый `List<TaskEntity>`. Это означает важный нюанс: если вы обновили строку, которая не попадает в WHERE-условие вашего запроса, Flow всё равно перевыполнится. Результат будет тем же, но работа будет проделана.
-
-Решение -- `distinctUntilChanged()`:
-
-```kotlin
-@Dao
-interface TaskDao {
-    @Query("SELECT * FROM tasks WHERE is_completed = 0")
-    fun observeActiveTasks(): Flow<List<TaskEntity>>
-}
-
-// В репозитории: фильтруем дубликаты
+~~~kotlin
 class TaskRepository(private val dao: TaskDao) {
-    fun observeActiveTasks(): Flow<List<Task>> =
-        dao.observeActiveTasks()
-            .distinctUntilChanged()  // Не переизлучает, если List не изменился
-            .map { entities -> entities.map { it.toDomain() } }
+    fun observeOpenTasks(): Flow<List<Task>> = dao.observeOpenTasks()
+        .distinctUntilChanged()
+        .map { entities -> entities.map(TaskEntity::toDomain) }
 }
-```
+~~~
 
-`distinctUntilChanged()` сравнивает предыдущий и текущий результат через `equals()`. Для `List<TaskEntity>` это означает поэлементное сравнение. Если данные не изменились -- новое значение не пройдёт дальше по цепочке.
+### `DataStore`: small durable settings, observed as values
 
-### DataStore + Flow
+`DataStore` exposes its data as a `Flow`; Preferences `DataStore` uses typed keys, while Proto `DataStore` exposes a typed message. Updates are suspending transactions. `DataStore` is intended for small datasets and settings, not relational queries or large collections where a database is more appropriate. Keep key definitions stable and `map` storage values into an app-owned settings model at the repository boundary.[^8]
 
-DataStore предоставляет `Flow<Preferences>`, который излучает новое значение при каждом изменении любого ключа.
+~~~kotlin
+private val DARK_MODE = booleanPreferencesKey("dark_mode")
+private val FONT_SIZE = intPreferencesKey("font_size")
 
-```kotlin
-class SettingsRepository(
-    private val dataStore: DataStore<Preferences>
-) {
-    // Отдельные настройки через map
-    val isDarkMode: Flow<Boolean> = dataStore.data
-        .map { preferences ->
-            preferences[PreferencesKeys.DARK_MODE] ?: false
-        }
-        .distinctUntilChanged()
+data class AppSettings(val darkMode: Boolean, val fontSize: Int)
 
-    val fontSize: Flow<Int> = dataStore.data
-        .map { preferences ->
-            preferences[PreferencesKeys.FONT_SIZE] ?: 14
-        }
-        .distinctUntilChanged()
-
-    // Комбинированная модель настроек
-    val settings: Flow<UserSettings> = dataStore.data
-        .map { preferences ->
-            UserSettings(
-                darkMode = preferences[PreferencesKeys.DARK_MODE] ?: false,
-                fontSize = preferences[PreferencesKeys.FONT_SIZE] ?: 14,
-                language = preferences[PreferencesKeys.LANGUAGE] ?: "en",
-                notificationsEnabled = preferences[PreferencesKeys.NOTIFICATIONS] ?: true
+class SettingsRepository(private val store: DataStore<Preferences>) {
+    val settings: Flow<AppSettings> = store.data
+        .map { values ->
+            AppSettings(
+                darkMode = values[DARK_MODE] ?: false,
+                fontSize = values[FONT_SIZE] ?: 16,
             )
         }
         .distinctUntilChanged()
 
-    // Запись -- suspend, не Flow
     suspend fun setDarkMode(enabled: Boolean) {
-        dataStore.edit { preferences ->
-            preferences[PreferencesKeys.DARK_MODE] = enabled
+        store.edit { values -> values[DARK_MODE] = enabled }
+    }
+}
+~~~
+
+`distinctUntilChanged` here is useful if the mapped settings object is equal after an unrelated preference changes. It is not a persistence guarantee: `DataStore` owns persistence; `Flow` communicates observed values. For transactional relationships, joins, or many records, use `Room` and see [[android-datastore-guide]] and [[android-room-deep-dive]].
+
+### Network APIs: one response or a stream?
+
+Most HTTP calls are one-shot requests. A suspending Retrofit endpoint is normally a clearer contract than wrapping one response in `Flow`. Use a stream for a genuinely long-lived protocol or callback source—such as WebSocket messages or server-sent events—and then specify reconnection, parsing, `buffer`, and cancellation behavior. `callbackFlow` adapts a multi-shot callback; `suspendCancellableCoroutine` is usually the right shape for a single callback result.[^9]
+
+The data layer should not pretend that “latest response” is a durable source of truth. For a screen that must work offline, a common design is: database observation supplies UI data; a refresh command fetches remote changes; the repository validates and writes them transactionally; the observed query then emits the new snapshot. Conflict resolution, freshness metadata, retry, and mutation replay are separate policies, not properties of `Flow`. See [[android-repository-pattern]] and [[android-room-deep-dive]].
+
+### Adapting callbacks safely
+
+`callbackFlow` is cold: its block is invoked for each collection. It is thread-safe for callback sends, uses a channel `buffer`, and the `flow` remains active only while the producer block stays open. `awaitClose` keeps the adapter alive and runs cleanup when collection is cancelled or the channel closes. Returning from the block while the callback is still registered is an error; the API throws to expose this leak risk. Check `trySend`'s result and select the `buffer` policy according to whether every event or only the latest value matters.[^10]
+
+~~~kotlin
+fun observeSensor(manager: SensorManager): Flow<FloatArray> = callbackFlow {
+    val sensor = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        ?: run {
+            close(IllegalStateException("Accelerometer unavailable"))
+            return@callbackFlow
         }
-    }
 
-    private object PreferencesKeys {
-        val DARK_MODE = booleanPreferencesKey("dark_mode")
-        val FONT_SIZE = intPreferencesKey("font_size")
-        val LANGUAGE = stringPreferencesKey("language")
-        val NOTIFICATIONS = booleanPreferencesKey("notifications")
-    }
-}
-```
-
-**Combine нескольких DataStore.** Если приложение использует несколько DataStore (например, для разных категорий настроек), их Flow можно комбинировать:
-
-```kotlin
-class AppConfigRepository(
-    private val userPrefsStore: DataStore<Preferences>,
-    private val featureFlagsStore: DataStore<Preferences>
-) {
-    val appConfig: Flow<AppConfig> = combine(
-        userPrefsStore.data.map { it[THEME_KEY] ?: "light" },
-        featureFlagsStore.data.map { it[NEW_UI_KEY] ?: false }
-    ) { theme, newUiEnabled ->
-        AppConfig(theme = theme, newUiEnabled = newUiEnabled)
-    }.distinctUntilChanged()
-}
-```
-
-**Proto DataStore** работает аналогично, но вместо `Flow<Preferences>` возвращает `Flow<YourProtoMessage>` с типобезопасной схемой:
-
-```kotlin
-class UserProfileRepository(
-    private val protoStore: DataStore<UserProfile>
-) {
-    // Уже типизированный Flow -- map не нужен для простого чтения
-    val userProfile: Flow<UserProfile> = protoStore.data
-
-    // Извлечение конкретного поля
-    val userName: Flow<String> = protoStore.data
-        .map { it.name }
-        .distinctUntilChanged()
-
-    suspend fun updateName(newName: String) {
-        protoStore.updateData { current ->
-            current.toBuilder().setName(newName).build()
-        }
-    }
-}
-```
-
-### Retrofit + Flow
-
-Retrofit-запросы -- одноразовые (single-shot), поэтому основной тип возврата -- `suspend fun`. Flow используется для потоковых протоколов: WebSocket, SSE (Server-Sent Events).
-
-```kotlin
-// Обычные запросы -- suspend, НЕ Flow
-interface ApiService {
-    @GET("tasks")
-    suspend fun getTasks(): List<TaskDto>
-
-    @POST("tasks")
-    suspend fun createTask(@Body task: TaskDto): TaskDto
-}
-
-// WebSocket через callbackFlow
-class WebSocketDataSource(private val okHttpClient: OkHttpClient) {
-
-    fun observeMessages(url: String): Flow<WebSocketMessage> = callbackFlow {
-        val request = Request.Builder().url(url).build()
-
-        val webSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                val message = Json.decodeFromString<WebSocketMessage>(text)
-                trySend(message)  // Неблокирующая отправка в Flow
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                close(t)  // Закрытие Flow с ошибкой
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                close()  // Нормальное закрытие Flow
-            }
-        })
-
-        // ОБЯЗАТЕЛЬНО: cleanup при отмене Flow
-        awaitClose {
-            webSocket.close(1000, "Flow cancelled")
-        }
-    }
-}
-```
-
-**SSE (Server-Sent Events) через Ktor:**
-
-```kotlin
-class SseDataSource(private val httpClient: HttpClient) {
-
-    fun observeEvents(url: String): Flow<ServerEvent> = callbackFlow {
-        val job = CoroutineScope(coroutineContext).launch {
-            httpClient.prepareGet(url).execute { response ->
-                val channel = response.bodyAsChannel()
-                while (!channel.isClosedForRead) {
-                    val line = channel.readUTF8Line() ?: break
-                    if (line.startsWith("data:")) {
-                        val event = parseEvent(line.removePrefix("data:").trim())
-                        trySend(event)
-                    }
-                }
+    val listener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            // Copy the callback-owned array before retaining a sensor snapshot.
+            val result = trySend(event.values.copyOf())
+            if (result.isFailure && !isClosedForSend) {
+                // Choose logging, dropping, or a different buffer policy deliberately.
             }
         }
-
-        awaitClose { job.cancel() }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     }
-}
-```
 
-### Sensors / Location / Bluetooth: callbackFlow
+    if (!manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)) {
+        close(IllegalStateException("Could not register sensor listener"))
+        return@callbackFlow
+    }
 
-Android SDK использует callback-паттерн для большинства системных API. `callbackFlow` -- мост между callback-миром и Flow-миром.
+    awaitClose { manager.unregisterListener(listener) }
+}.buffer(Channel.CONFLATED)
+~~~
 
-**Location updates:**
+The conflated `buffer` above says that a slow UI needs the newest sensor reading, not a backlog of every sample. That is reasonable for a display gauge and wrong for a measurement recorder. An unlimited `buffer` is not a delivery guarantee: if the producer outpaces the consumer, memory can grow without bound. A bounded `buffer` with an explicit overflow strategy is safer when the product can tolerate a known drop policy. `trySendBlocking` may block a callback thread and should not be used casually.
 
-```kotlin
-class LocationDataSource(
-    private val fusedClient: FusedLocationProviderClient
-) {
-    @SuppressLint("MissingPermission")
-    fun observeLocation(
-        interval: Long = 10_000L,
-        priority: Int = Priority.PRIORITY_HIGH_ACCURACY
-    ): Flow<Location> = callbackFlow {
+A location adapter follows the same lifecycle pattern, but permissions and service failures are part of the contract. Check runtime permission before registering; do not silence a missing-permission lint warning and call that security. Handle failed registration tasks, remove updates on cancellation, and choose accuracy/frequency with battery and product needs in mind. Each collector of a cold adapter can register another callback, so share it only when multiple consumers genuinely need the same sensor session.[^11]
 
-        val request = LocationRequest.Builder(priority, interval).build()
-
-        val callback = object : LocationCallback() {
-            override fun onLocationResult(result: LocationResult) {
-                result.lastLocation?.let { location ->
-                    trySend(location)
-                }
+~~~kotlin
+fun observeLocation(
+    client: FusedLocationProviderClient,
+    request: LocationRequest,
+): Flow<Location> = callbackFlow {
+    val callback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            result.lastLocation?.let { location ->
+                trySend(location).onFailure { /* collection ended or buffer policy rejected it */ }
             }
         }
-
-        fusedClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
-
-        // awaitClose ОБЯЗАТЕЛЕН: без него -- утечка ресурсов
-        awaitClose {
-            fusedClient.removeLocationUpdates(callback)
-        }
     }
+    val registration = client.requestLocationUpdates(request, callback, Looper.getMainLooper())
+    registration.addOnFailureListener { close(it) }
+    awaitClose { client.removeLocationUpdates(callback) }
 }
-```
+~~~
 
-**Sensor data:**
+This sketch assumes permission was checked and the selected Play services API version provides the shown overload. A production adapter should also define whether to `emit` a cached location before live updates and what a normal service shutdown means. Bluetooth APIs evolve across Android releases; prefer the callback overload supported by the app's compileSdk, account for runtime Bluetooth permissions, copy mutable byte arrays before retaining them, and disable notifications/close the connection at the owner that opened it.[^12]
 
-```kotlin
-class SensorDataSource(
-    private val sensorManager: SensorManager
-) {
-    fun observeAccelerometer(): Flow<FloatArray> = callbackFlow {
-        val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            ?: run { close(); return@callbackFlow }
+Connectivity deserves a semantic name. `NET_CAPABILITY_INTERNET` means a network is configured for Internet access; it does not prove a public endpoint can be reached. `NET_CAPABILITY_VALIDATED` is a better system signal that Android validated Internet connectivity, but it still cannot prove that a particular API, DNS name, account, or backend is healthy. Network callbacks can observe multiple networks and capability changes, so modeling a single Boolean isOnline may be too weak for routing decisions. Treat connectivity as a hint to attempt work, then handle the request result.[^13]
 
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-                trySend(event.values.copyOf())  // copyOf -- значения переиспользуются!
-            }
+## Transform streams without erasing meaning
 
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-        }
+The domain and presentation layers often transform source values into a smaller model for a screen. The best operator chain says what changed and why; it should not turn an error into a plausible success value merely to keep collection alive.
 
-        sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+### Combine sources with an explicit loading state
 
-        awaitClose {
-            sensorManager.unregisterListener(listener)
-        }
-    }
+`combine` emits after each upstream has produced at least one value, then recomputes when any source changes. A `StateFlow` already has a current value; a cold database `flow` or network `flow` may not have emitted yet. If a source is slow, represent that absence rather than pretending a default is confirmed data.[^14]
+
+~~~kotlin
+sealed interface DashboardState {
+    data object Loading : DashboardState
+    data class Content(val tasks: List<Task>, val displayName: String) : DashboardState
+    data class Failed(val cause: UiFailure) : DashboardState
 }
-```
 
-**Bluetooth GATT notifications:**
-
-```kotlin
-fun observeCharacteristic(
-    gatt: BluetoothGatt,
-    characteristic: BluetoothGattCharacteristic
-): Flow<ByteArray> = callbackFlow {
-    val callback = object : BluetoothGattCallback() {
-        override fun onCharacteristicChanged(
-            gatt: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-            value: ByteArray
-        ) {
-            trySend(value.copyOf())
-        }
-    }
-
-    gatt.setCharacteristicNotification(characteristic, true)
-
-    awaitClose {
-        gatt.setCharacteristicNotification(characteristic, false)
-    }
-}
-```
-
-**Паттерн callbackFlow -- три правила:**
-
-1. **trySend** для отправки значений из callback (неблокирующий, не-suspend)
-2. **close(cause)** для сигнала об ошибке или завершении
-3. **awaitClose** для cleanup ресурсов -- ОБЯЗАТЕЛЕН, иначе callback продолжит работать после отмены Flow
-
-Без `awaitClose` callbackFlow бросает `IllegalStateException`. Это защита от утечки ресурсов по дизайну.
-
-**trySend vs send.** Внутри callbackFlow используется `trySend` (неблокирующий, возвращает `ChannelResult`), а не `send` (suspend). Причина: callback вызывается из произвольного потока (Main, Binder, Sensor), который не является suspend-контекстом. `trySend` пытается отправить значение в буфер и возвращает результат (success/failure). Если буфер переполнен, значение будет потеряно. Для большинства случаев (location, sensors) это приемлемо -- мы всегда хотим последнее значение. Если потеря недопустима, увеличьте буфер:
-
-```kotlin
-fun observeCriticalEvents(): Flow<Event> = callbackFlow {
-    // Увеличенный буфер для критичных событий
-    channel.invokeOnClose { /* cleanup */ }
-
-    val callback = EventCallback { event ->
-        val result = trySend(event)
-        if (result.isFailure) {
-            Log.w("Flow", "Event dropped: buffer overflow")
-        }
-    }
-
-    registerCallback(callback)
-    awaitClose { unregisterCallback(callback) }
-}.buffer(Channel.BUFFERED)  // Или Channel.UNLIMITED для гарантии доставки
-```
-
-### Network connectivity
-
-```kotlin
-class ConnectivityDataSource(
-    private val connectivityManager: ConnectivityManager
-) {
-    val isOnline: Flow<Boolean> = callbackFlow {
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                trySend(true)
-            }
-
-            override fun onLost(network: Network) {
-                trySend(false)
-            }
-        }
-
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-
-        connectivityManager.registerNetworkCallback(request, callback)
-
-        // Начальное состояние
-        val currentNetwork = connectivityManager.activeNetwork
-        trySend(currentNetwork != null)
-
-        awaitClose {
-            connectivityManager.unregisterNetworkCallback(callback)
-        }
-    }.distinctUntilChanged()
-}
-```
-
----
-
-## Domain Layer: Flow transformations
-
-Domain Layer содержит UseCase-классы, которые инкапсулируют бизнес-логику. UseCase получает Flow от репозитория, трансформирует его и возвращает наружу.
-
-### UseCase с Flow: конвенции
-
-```kotlin
-// Конвенция: operator fun invoke() для единообразного вызова
-class ObserveActiveTasksUseCase(
-    private val taskRepository: TaskRepository,
-    private val settingsRepository: SettingsRepository
-) {
-    operator fun invoke(): Flow<List<TaskUiModel>> =
-        combine(
-            taskRepository.observeActiveTasks(),
-            settingsRepository.settings
-        ) { tasks, settings ->
-            tasks
-                .sortedWith(getSortComparator(settings.sortOrder))
-                .map { task -> task.toUiModel(settings.dateFormat) }
-        }
-
-    private fun getSortComparator(order: SortOrder): Comparator<Task> = when (order) {
-        SortOrder.BY_DATE -> compareByDescending { it.createdAt }
-        SortOrder.BY_PRIORITY -> compareByDescending { it.priority }
-        SortOrder.BY_NAME -> compareBy { it.name }
-    }
-}
-```
-
-**Почему `operator fun invoke()`?** Это позволяет вызывать UseCase как функцию: `observeActiveTasks()` вместо `observeActiveTasks.execute()`. Стандартная конвенция в Android-проектах.
-
-### Типичные трансформации в Domain Layer
-
-```kotlin
-// combine: агрегация нескольких источников
-class ObserveDashboardUseCase(
-    private val taskRepo: TaskRepository,
-    private val userRepo: UserRepository,
-    private val statsRepo: StatsRepository
-) {
-    operator fun invoke(): Flow<DashboardModel> = combine(
-        taskRepo.observeActiveTasks(),
-        userRepo.observeCurrentUser(),
-        statsRepo.observeWeeklyStats()
-    ) { tasks, user, stats ->
-        DashboardModel(
-            userName = user.name,
-            activeTasks = tasks.size,
-            completedThisWeek = stats.completedCount,
-            topPriorityTask = tasks.maxByOrNull { it.priority }
-        )
+fun dashboard(
+    tasks: Flow<List<Task>>,
+    displayName: Flow<String>,
+): Flow<DashboardState> = combine(
+    tasks.map { value -> Loadable.Ready(value) as Loadable<List<Task>> }
+        .onStart { emit(Loadable.Loading) },
+    displayName.map { value -> Loadable.Ready(value) as Loadable<String> }
+        .onStart { emit(Loadable.Loading) },
+) { taskState, nameState ->
+    when {
+        taskState is Loadable.Ready && nameState is Loadable.Ready ->
+            DashboardState.Content(taskState.value, nameState.value)
+        else -> DashboardState.Loading
     }
 }
 
-// distinctUntilChanged: фильтрация дубликатов по бизнес-логике
-class ObserveUnreadCountUseCase(
-    private val messageRepo: MessageRepository
-) {
-    operator fun invoke(): Flow<Int> =
-        messageRepo.observeMessages()
-            .map { messages -> messages.count { !it.isRead } }
-            .distinctUntilChanged()  // UI обновляется только при изменении счётчика
+sealed interface Loadable<out T> {
+    data object Loading : Loadable<Nothing>
+    data class Ready<T>(val value: T) : Loadable<T>
+}
+~~~
+
+This small example treats both sources as one all-or-nothing load. A real screen may show partial content or retain stale data while refreshing; model those choices in the state type instead of adding magic sentinel values. If the transformation becomes hard to read, `combine` related sources into a named model before combining that model with more inputs. That improves type safety and debugging; it does not impose an arbitrary maximum number of flows.
+
+### Search: latest intent wins
+
+A search field is a good use for `debounce` and `flatMapLatest`: wait for a short pause, normalize or ignore blank input, cancel collection of the previous request when a newer query arrives, and retain an explicit error state. Cancellation is cooperative. It stops the previous `Flow` collection, but cannot guarantee that a remote server has undone work already received.
+
+~~~kotlin
+sealed interface SearchState {
+    data object Empty : SearchState
+    data object Loading : SearchState
+    data class Results(val items: List<Product>) : SearchState
+    data class Failed(val message: String) : SearchState
 }
 
-// debounce + flatMapLatest: поиск с задержкой
-class SearchProductsUseCase(
-    private val productRepo: ProductRepository
-) {
-    operator fun invoke(queryFlow: Flow<String>): Flow<List<Product>> =
-        queryFlow
-            .debounce(300)
-            .distinctUntilChanged()
-            .flatMapLatest { query ->
-                if (query.isBlank()) {
-                    flowOf(emptyList())
-                } else {
-                    productRepo.search(query)
-                        .catch { emit(emptyList()) }  // Fallback при ошибке
-                }
-            }
-}
-
-// map + filter: трансформация и фильтрация
-class ObserveHighPriorityTasksUseCase(
-    private val taskRepo: TaskRepository
-) {
-    operator fun invoke(): Flow<List<Task>> =
-        taskRepo.observeActiveTasks()
-            .map { tasks ->
-                tasks.filter { it.priority >= Priority.HIGH }
-            }
-            .distinctUntilChanged()
-}
-```
-
-### Обработка ошибок в Domain Layer
-
-UseCase -- правильное место для обработки ошибок. Вместо того чтобы пробрасывать исключения до UI, UseCase оборачивает результат в `Result` или sealed-класс:
-
-```kotlin
-class ObserveOrdersUseCase(
-    private val orderRepo: OrderRepository,
-    private val analyticsRepo: AnalyticsRepository
-) {
-    operator fun invoke(): Flow<Result<List<Order>>> =
-        orderRepo.observeOrders()
-            .map { orders ->
-                Result.success(orders.sortedByDescending { it.createdAt })
-            }
-            .catch { error ->
-                // Логируем ошибку, но не роняем поток
-                analyticsRepo.logError("ObserveOrders", error)
-                emit(Result.failure(error))
-            }
-}
-
-// Альтернативный подход: sealed class для более детальных ошибок
-sealed interface DataResult<out T> {
-    data class Success<T>(val data: T) : DataResult<T>
-    data class Error(val exception: Throwable) : DataResult<Nothing>
-    data object Loading : DataResult<Nothing>
-}
-
-class ObserveProductsUseCase(
-    private val productRepo: ProductRepository
-) {
-    operator fun invoke(): Flow<DataResult<List<Product>>> = flow {
-        emit(DataResult.Loading)
-        emitAll(
-            productRepo.observeProducts()
-                .map<List<Product>, DataResult<List<Product>>> { DataResult.Success(it) }
-                .catch { emit(DataResult.Error(it)) }
-        )
-    }
-}
-```
-
-Принцип: чем выше по стеку, тем менее технические ошибки. Data Layer бросает `IOException`, Domain Layer превращает его в `DataResult.Error`, Presentation Layer показывает `"Нет подключения к интернету"`. Каждый слой понижает уровень абстракции ошибки.
-
-### Retry и fallback в Domain Layer
-
-Flow предоставляет операторы `retry` и `retryWhen` для автоматического восстановления после ошибок:
-
-```kotlin
-class ObserveNewsUseCase(
-    private val newsRepo: NewsRepository,
-    private val cacheRepo: CacheRepository
-) {
-    operator fun invoke(): Flow<List<NewsItem>> =
-        newsRepo.observeNews()
-            .retryWhen { cause, attempt ->
-                // Повторяем до 3 раз для сетевых ошибок
-                if (cause is IOException && attempt < 3) {
-                    delay(1000L * (attempt + 1))  // Exponential backoff
-                    true  // retry
-                } else {
-                    false  // propagate error
-                }
-            }
-            .catch { error ->
-                // Fallback: отдаём кэшированные данные при полном отказе
-                val cached = cacheRepo.getCachedNews()
-                if (cached.isNotEmpty()) {
-                    emit(cached)
-                } else {
-                    throw error  // Пробрасываем, если и кэша нет
-                }
-            }
-}
-```
-
-### flowOn в Domain Layer
-
-Если трансформация в UseCase тяжёлая (парсинг JSON, обработка изображений, криптография), укажите Dispatcher явно:
-
-```kotlin
-class ProcessDataUseCase(
-    private val repo: DataRepository
-) {
-    operator fun invoke(): Flow<ProcessedData> =
-        repo.observeRawData()
-            .map { raw -> heavyTransformation(raw) }  // CPU-intensive
-            .flowOn(Dispatchers.Default)  // Только для upstream (map и выше)
-}
-```
-
-`flowOn` влияет только на upstream -- операторы выше по цепочке. Collect всегда происходит в контексте вызывающей корутины.
-
----
-
-## Presentation Layer: Flow в ViewModel
-
-ViewModel -- ключевое место, где cold Flow превращается в hot StateFlow. Это необходимо, потому что:
-
-1. UI может переподписаться в любой момент (rotation, navigation back) и должен получить последнее значение
-2. Cold Flow запускает новый upstream при каждом collect -- горячий StateFlow разделяет один upstream между всеми collectors
-3. ViewModel живёт дольше Activity/Fragment -- StateFlow сохраняет состояние между пересозданиями UI
-
-### Паттерн MutableStateFlow + StateFlow
-
-```kotlin
-class TaskListViewModel(
-    private val observeTasks: ObserveActiveTasksUseCase,
-    private val deleteTask: DeleteTaskUseCase
-) : ViewModel() {
-
-    // Приватный MutableStateFlow -- только ViewModel может изменять
-    private val _uiState = MutableStateFlow<TaskListUiState>(TaskListUiState.Loading)
-
-    // Публичный StateFlow -- UI только читает
-    val uiState: StateFlow<TaskListUiState> = _uiState.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            observeTasks()
+fun search(queries: Flow<String>): Flow<SearchState> = queries
+    .map(String::trim)
+    .debounce(300)
+    .distinctUntilChanged()
+    .flatMapLatest { query ->
+        if (query.isBlank()) {
+            flowOf(SearchState.Empty)
+        } else {
+            repository.search(query)
+                .map<List<Product>, SearchState> { products -> SearchState.Results(products) }
+                .onStart { emit(SearchState.Loading) }
                 .catch { error ->
-                    _uiState.value = TaskListUiState.Error(error.message ?: "Unknown error")
-                }
-                .collect { tasks ->
-                    _uiState.value = TaskListUiState.Success(tasks)
+                    if (error is CancellationException) throw error
+                    emit(SearchState.Failed(error.message ?: "Search failed"))
                 }
         }
     }
+~~~
 
-    fun onDeleteTask(taskId: Long) {
-        viewModelScope.launch {
-            _uiState.update { current ->
-                if (current is TaskListUiState.Success) {
-                    current.copy(isDeleting = true)
-                } else current
-            }
+`flatMapLatest` cancels the prior inner collection; the `catch` is inside that inner `Flow` so one failed request becomes a failed state without terminating the outer query stream. `catch` is transparent to cancellation and does not `catch` exceptions thrown downstream from the `catch` operator. Do not `map` every error to an empty result: “no matches” and “could not search” mean different things to a user and to telemetry.
 
-            deleteTask(taskId)
-                .onFailure { error ->
-                    // Показать ошибку
-                }
+### Errors and retries are product behavior
 
-            _uiState.update { current ->
-                if (current is TaskListUiState.Success) {
-                    current.copy(isDeleting = false)
-                } else current
-            }
-        }
+A `Flow` can complete normally, fail, or be cancelled. Handle expected failures at a boundary that can make a meaningful decision—often a repository or use case—and expose a typed outcome. Rethrow `CancellationException`; cancellation is control `flow`, not a network error. `catch` only observes upstream failures. A failure in `collect` { ... } is downstream and must be handled by the collector's owner.
+
+`retryWhen` recollects the upstream after a matching failure. That means upstream side effects can happen again. Retry safe reads or idempotent commands, `filter` for transient failures, cap attempts and delays, use jitter for fleets of clients, and respect server retry hints such as Retry-After where applicable. Never blanket-retry a payment or create operation without an idempotency contract. The `Flow` retry operator does not provide offline persistence or a guaranteed schedule.[^15]
+
+~~~kotlin
+fun observeCatalog(): Flow<CatalogState> = flow {
+    emit(CatalogState.Loading)
+    emit(CatalogState.Content(api.fetchCatalog()))
+}.retryWhen { cause, attempt ->
+    val transient = cause is IOException
+    if (transient && attempt < 3) {
+        val base = 500L * (1L shl attempt.toInt())
+        delay(base.coerceAtMost(4_000L) + jitterMillis())
+        true
+    } else {
+        false
+    }
+}.catch { cause ->
+    if (cause is CancellationException) throw cause
+    emit(CatalogState.Failed(toUiFailure(cause)))
+}
+~~~
+
+For a polling stream, put the delay after a successful response and keep retry delay separate. A `catch` that emits an empty list can falsely tell the UI that the server returned no items. Preserve the distinction between stale cached data, empty data, and a failed refresh.
+
+### Mutable state: publish snapshots, not live objects
+
+A `StateFlow` is safe to `update` concurrently through `update` { }, but the transformation must be pure: the implementation may evaluate the lambda more than once under contention. Do not log, increment external counters, or perform other side effects inside it. Build a new immutable snapshot so readers cannot mutate data behind the `flow`'s equality check.[^16]
+
+~~~kotlin
+data class CartState(val quantities: Map<String, Int> = emptyMap())
+
+private val _cart = MutableStateFlow(CartState())
+val cart: StateFlow<CartState> = _cart.asStateFlow()
+
+fun add(productId: String) {
+    _cart.update { old ->
+        val next = old.quantities.toMutableMap()
+        next[productId] = (next[productId] ?: 0) + 1
+        CartState(next.toMap())
     }
 }
+~~~
 
-// UI State -- sealed interface для исчерпывающего when
-sealed interface TaskListUiState {
-    data object Loading : TaskListUiState
-    data class Success(
-        val tasks: List<TaskUiModel>,
-        val isDeleting: Boolean = false
-    ) : TaskListUiState
-    data class Error(val message: String) : TaskListUiState
+A mutable `map`.values view is not a snapshot. Publishing it can expose concurrent mutation and may fail to `emit` because the collection compares equal to itself. Kotlin persistent collections are an option for efficient structural sharing, but immutable snapshots with ordinary collections are often sufficient. ConcurrentHashMap makes selected `map` operations thread-safe; it does not make a multi-step read/transform/publish protocol atomic, and it does not make an exposed mutable view immutable. See [[kotlin-coroutines]] for shared-state protection and [[android-compose-performance]] for stability and recomposition.[^16]
+
+## Turn an upstream into screen state
+
+A `ViewModel` is a natural owner for state that belongs to a screen model across configuration recreation. Expose a read-only `StateFlow` and keep the mutable producer private. `stateIn` converts a `Flow` into a shared state holder in a supplied scope; it needs a scope, a start policy, and an initial value. If the upstream can fail, convert expected errors into state before `stateIn`; an uncaught upstream exception is not transformed into a Failed value for collectors.
+
+~~~kotlin
+sealed interface TasksUiState {
+    data object Loading : TasksUiState
+    data class Content(val tasks: List<Task>) : TasksUiState
+    data class Failed(val message: String) : TasksUiState
 }
-```
 
-**Почему `update{}` вместо `.value =`?** Метод `update` атомарен -- он использует `compareAndSet` под капотом. Если два потока одновременно пытаются изменить state, `update` гарантирует, что оба изменения будут применены последовательно. С `.value =` второе присваивание может перезаписать первое.
-
-### stateIn: cold-to-hot conversion
-
-`stateIn` -- более декларативный подход, чем ручной collect в init:
-
-```kotlin
-class TaskListViewModel(
-    observeTasks: ObserveActiveTasksUseCase
-) : ViewModel() {
-
-    val uiState: StateFlow<TaskListUiState> = observeTasks()
-        .map<List<TaskUiModel>, TaskListUiState> { tasks ->
-            TaskListUiState.Success(tasks)
-        }
+class TasksViewModel(repository: TaskRepository) : ViewModel() {
+    val uiState: StateFlow<TasksUiState> = repository.observeOpenTasks()
+        .map<List<Task>, TasksUiState> { tasks -> TasksUiState.Content(tasks) }
+        .onStart { emit(TasksUiState.Loading) }
         .catch { error ->
-            emit(TaskListUiState.Error(error.message ?: "Unknown error"))
+            if (error is CancellationException) throw error
+            emit(TasksUiState.Failed(error.message ?: "Could not load tasks"))
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = TaskListUiState.Loading
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000),
+            initialValue = TasksUiState.Loading,
         )
 }
-```
+~~~
 
-**Три стратегии SharingStarted:**
+`WhileSubscribed`(5_000) starts when a subscriber appears and stops upstream after the last subscriber has been absent for five seconds. The timeout is often used to bridge short gaps such as configuration recreation; it is not a universal Android constant and does not mean “stop five seconds after the app backgrounds” in every navigation/lifecycle arrangement. The upstream can remain active while any collector still subscribes. The replayed `StateFlow` value remains available by default even while upstream collection is stopped. Choose Eagerly when work should begin as soon as the sharing scope exists and remain active for that scope; choose Lazily when it should begin at the `first` subscriber and continue thereafter. None is inherently wrong—the owner and resource contract decide.[^17]
 
-| Стратегия | Поведение | Когда использовать |
-|---|---|---|
-| `Eagerly` | Upstream запускается немедленно и никогда не останавливается | Данные нужны всегда (редко в Android) |
-| `Lazily` | Upstream запускается при первом collector и никогда не останавливается | Один collector, данные нужны постоянно |
-| `WhileSubscribed(timeout)` | Upstream останавливается через timeout после ухода последнего collector | Стандарт для Android ViewModel |
+A common counterexample is to put `stateIn` inside a getter that constructs a new `flow` every time. Each call creates another sharing coroutine. Declare it once as a property or cache the result. Also remember that `viewModelScope` ends when the `ViewModel` is cleared; it is not process-death persistence. If state must be restored after process recreation, use saved state for suitable small UI inputs and durable storage for durable app data. See [[android-state-management]] and [[android-viewmodel-internals]].
 
-**Почему именно 5000 миллисекунд?** Число 5000 (5 секунд) -- не произвольное. При configuration change (rotation) Android уничтожает Activity и создаёт новую. Между уничтожением старого collector и появлением нового проходит от 100ms до нескольких секунд. 5 секунд -- достаточный запас, чтобы:
+### Sharing work with `shareIn`
 
-1. Новая Activity успела подписаться
-2. Upstream не перезапускался при каждом rotation
-3. При уходе в background (HOME) upstream останавливался через 5 секунд, экономя ресурсы
+Use `shareIn` when several consumers should observe the same cold upstream and duplicate subscriptions are materially undesirable. Its scope defines the maximum lifetime of the shared work; its start policy and replay define subscription behavior. A repository-level `shareIn` backed by an application scope can outlive a screen, but then it can also keep a database listener or network connection alive beyond that screen. Application scope is not automatically better than `viewModelScope`; it is a longer lease with a resource cost.
 
-Если поставить 0 -- upstream перезапустится при каждом rotation. Если поставить Eagerly -- upstream никогда не остановится, даже когда приложение в background. 5000 -- оптимальный баланс.
-
-### shareIn для общих вычислений
-
-Когда несколько StateFlow используют один и тот же upstream, `shareIn` позволяет разделить вычисление:
-
-```kotlin
-class DashboardViewModel(
-    private val observeTasks: ObserveActiveTasksUseCase,
-    private val observeUser: ObserveCurrentUserUseCase
-) : ViewModel() {
-
-    // Общий upstream, разделённый между несколькими StateFlow
-    private val tasks: SharedFlow<List<Task>> = observeTasks()
-        .shareIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            replay = 1  // Последнее значение для новых подписчиков
-        )
-
-    val taskCount: StateFlow<Int> = tasks
-        .map { it.size }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-
-    val highPriorityTasks: StateFlow<List<Task>> = tasks
-        .map { it.filter { task -> task.priority >= Priority.HIGH } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-}
-```
-
-Без `shareIn` каждый `stateIn` запустил бы свой экземпляр `observeTasks()` -- два запроса к базе вместо одного.
-
-### combine для композитного UiState
-
-```kotlin
-class ProfileViewModel(
-    private val userRepo: UserRepository,
-    private val settingsRepo: SettingsRepository,
-    private val statsRepo: StatsRepository
-) : ViewModel() {
-
-    private val _isEditing = MutableStateFlow(false)
-
-    val uiState: StateFlow<ProfileUiState> = combine(
-        userRepo.observeCurrentUser(),
-        settingsRepo.settings,
-        statsRepo.observeUserStats(),
-        _isEditing
-    ) { user, settings, stats, isEditing ->
-        ProfileUiState(
-            name = user.name,
-            email = user.email,
-            avatarUrl = user.avatarUrl,
-            theme = settings.theme,
-            taskCount = stats.totalTasks,
-            isEditing = isEditing
-        )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ProfileUiState.DEFAULT
-    )
-
-    fun toggleEditing() {
-        _isEditing.update { !it }
-    }
-}
-```
-
-### Derived state: map + stateIn
-
-**Паттерн combine + stateIn** -- основной способ создания композитного UI state в ViewModel. Каждый раз, когда любой из source Flow излучает новое значение, `combine` пересчитывает результат. Это означает, что UI state обновляется при изменении любого из источников -- пользовательских данных, настроек, статистики.
-
-Важный нюанс: `combine` ждёт, пока каждый source Flow излучит хотя бы одно значение, прежде чем выполнить трансформацию. Если один из Flow "молчит" (например, сеть ещё не ответила), UI state не будет излучён. Решение -- предоставить initialValue через `onStart { emit(default) }`:
-
-```kotlin
-val uiState: StateFlow<UiState> = combine(
-    userRepo.observeCurrentUser().onStart { emit(User.ANONYMOUS) },
-    settingsRepo.settings.onStart { emit(Settings.DEFAULT) },
-    statsRepo.observeStats().onStart { emit(Stats.EMPTY) }
-) { user, settings, stats ->
-    UiState(user = user, settings = settings, stats = stats)
-}.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState.INITIAL)
-```
-
-### Derived state: map + stateIn
-
-Если из одного StateFlow нужно вывести несколько производных значений:
-
-```kotlin
-class OrderViewModel(
-    private val orderRepo: OrderRepository
-) : ViewModel() {
-
-    private val orders: StateFlow<List<Order>> = orderRepo.observeOrders()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    // Производное состояние через map + stateIn
-    val pendingCount: StateFlow<Int> = orders
-        .map { list -> list.count { it.status == OrderStatus.PENDING } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-
-    val totalRevenue: StateFlow<Double> = orders
-        .map { list -> list.sumOf { it.amount } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0.0)
-}
-```
-
----
-
-## UI Layer: сбор Flow
-
-UI Layer -- последний этап: Flow доходит до экрана и превращается в пиксели. Критически важно собирать Flow lifecycle-aware, чтобы не тратить ресурсы (батарея, CPU, сеть) когда приложение в background.
-
-### Compose: collectAsStateWithLifecycle
-
-```kotlin
-// Зависимость: implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9+")
-
-@Composable
-fun TaskListScreen(
-    viewModel: TaskListViewModel = hiltViewModel()
+~~~kotlin
+class NotificationsRepository(
+    dao: NotificationDao,
+    applicationScope: CoroutineScope,
 ) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    when (val state = uiState) {
-        is TaskListUiState.Loading -> LoadingIndicator()
-        is TaskListUiState.Success -> TaskList(
-            tasks = state.tasks,
-            onDelete = viewModel::onDeleteTask
+    val unread: StateFlow<List<Notification>> = dao.observeUnread()
+        .map { rows -> rows.map(NotificationEntity::toDomain) }
+        .stateIn(
+            applicationScope,
+            SharingStarted.WhileSubscribed(stopTimeoutMillis = 2_000),
+            emptyList(),
         )
-        is TaskListUiState.Error -> ErrorMessage(state.message)
+}
+~~~
+
+For UI state, `StateFlow` is usually clearer than a `SharedFlow`(replay = 1) because it requires an initial value and exposes the current value. Share only at the scope where consumers truly overlap. A single `ViewModel` can often derive once and expose a `StateFlow`; across independent consumers, dependency injection should make the scope and singleton lifetime visible. Sharing is not a guarantee that a particular database or HTTP implementation deduplicates all lower-level work.[^3]
+
+## Collect only while the UI should observe
+
+A UI collector often exists only while a screen is visible. Lifecycle-aware collection controls observation and can stop collection when the lifecycle falls below a chosen state. It does not automatically stop work that has another subscriber or runs in an application scope.
+
+### Compose
+
+For state rendered by an Android Compose screen, `collectAsStateWithLifecycle()` is the usual lifecycle-aware bridge from `Flow`/`StateFlow` to Compose State. This lets Compose recompose when a new value arrives and avoids collecting for an inactive lifecycle. `collectAsState()` remains appropriate in contexts without Android lifecycle or when collection should follow composition alone, such as some multiplatform screens. Neither function makes a hot producer durable.[^18][^25]
+
+~~~kotlin
+@Composable
+fun TasksScreen(viewModel: TasksViewModel) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    when (val current = state) {
+        TasksUiState.Loading -> LoadingIndicator()
+        is TasksUiState.Content -> TaskList(current.tasks)
+        is TasksUiState.Failed -> RetryPanel(current.message)
     }
 }
-```
+~~~
 
-**collectAsStateWithLifecycle vs collectAsState:**
+Use `LaunchedEffect(key)` when a coroutine is genuinely owned by a composition instance and should restart when a key changes. Use `rememberCoroutineScope()` for a callback-triggered UI coroutine whose lifetime is that composition. These APIs are not substitutes for a `ViewModel`'s state pipeline or a persistent work scheduler.[^19]
 
-| Аспект | collectAsState | collectAsStateWithLifecycle |
-|---|---|---|
-| Lifecycle-aware | Нет | Да |
-| Останавливает collect в background | Нет | Да |
-| Экономия ресурсов | Нет | Да |
-| Multiplatform | Да | Только Android |
-| Когда использовать | KMP/Desktop | Android-приложения |
+### Views and multiple streams
 
-`collectAsStateWithLifecycle()` -- обёртка над `repeatOnLifecycle`. Когда Activity уходит в STOPPED (пользователь нажал HOME), collection останавливается. Когда Activity возвращается в STARTED -- collection возобновляется. Это критично для Flow, которые запускают сетевые запросы, запросы к базе или прослушивают сенсоры.
+For a Fragment view, `collect` inside viewLifecycleOwner.`repeatOnLifecycle`. The block is cancelled below the target state and relaunched when the lifecycle becomes active again. This is especially useful for collecting several flows concurrently: `launch` a child coroutine for each stream inside the repeating block.
 
-**Параметр minActiveState:**
-
-```kotlin
-// По умолчанию: Lifecycle.State.STARTED
-val state by viewModel.uiState.collectAsStateWithLifecycle()
-
-// Для данных, которые нужны только когда экран полностью видим
-val cameraData by viewModel.cameraFlow.collectAsStateWithLifecycle(
-    minActiveState = Lifecycle.State.RESUMED
-)
-```
-
-### Views: repeatOnLifecycle
-
-Для Fragment и Activity с XML-layout:
-
-```kotlin
-class TaskListFragment : Fragment(R.layout.fragment_task_list) {
-
-    private val viewModel: TaskListViewModel by viewModels()
-
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-
-        // ПРАВИЛЬНО: viewLifecycleOwner.lifecycleScope + repeatOnLifecycle
-        viewLifecycleOwner.lifecycleScope.launch {
-            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                // Каждый collect -- в отдельном launch внутри repeatOnLifecycle
-                launch {
-                    viewModel.uiState.collect { state ->
-                        updateUi(state)
-                    }
-                }
-                launch {
-                    viewModel.events.collect { event ->
-                        handleEvent(event)
-                    }
-                }
-            }
-        }
-    }
-}
-```
-
-**Почему viewLifecycleOwner, а не this (Fragment)?** Fragment живёт дольше, чем его View. При возврате из back stack Fragment не пересоздаётся, но View уничтожается и создаётся заново. `viewLifecycleOwner.lifecycleScope` привязан к lifecycle View, а не Fragment -- корутина отменится при уничтожении View, а не Fragment.
-
-**Почему НЕ launchWhenStarted:**
-
-```kotlin
-// УСТАРЕЛО и ОПАСНО
-lifecycleScope.launchWhenStarted {
-    viewModel.uiState.collect { state ->
-        updateUi(state)
-    }
-}
-```
-
-`launchWhenStarted` приостанавливает (suspend) корутину при STOPPED, но НЕ отменяет её. Это означает:
-- Upstream Flow продолжает работать в background
-- Database queries, network requests, sensor listeners -- всё продолжает потреблять ресурсы
-- Буфер Flow наполняется данными, которые никто не обрабатывает
-
-`repeatOnLifecycle` отменяет (cancel) корутину при STOPPED и запускает новую при STARTED. Upstream полностью останавливается.
-
-### flowWithLifecycle: альтернатива для одиночного Flow
-
-Если нужно собрать только один Flow:
-
-```kotlin
+~~~kotlin
 viewLifecycleOwner.lifecycleScope.launch {
-    viewModel.uiState
-        .flowWithLifecycle(viewLifecycleOwner.lifecycle, Lifecycle.State.STARTED)
-        .collect { state ->
-            updateUi(state)
-        }
-}
-```
-
-`flowWithLifecycle` -- обёртка, которая внутри использует `repeatOnLifecycle`. Для нескольких Flow лучше использовать `repeatOnLifecycle` напрямую с отдельным `launch` для каждого.
-
-### LaunchedEffect + Flow в Compose
-
-Для обработки side-effects (events, navigation) в Compose:
-
-```kotlin
-@Composable
-fun TaskListScreen(
-    viewModel: TaskListViewModel = hiltViewModel(),
-    onNavigateToDetail: (Long) -> Unit
-) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    // LaunchedEffect для one-time events
-    LaunchedEffect(Unit) {
-        viewModel.navigationEvents.collect { event ->
-            when (event) {
-                is NavigationEvent.ToDetail -> onNavigateToDetail(event.taskId)
-            }
-        }
-    }
-
-    // Snackbar events
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) {
-        viewModel.snackbarEvents.collect { message ->
-            snackbarHostState.showSnackbar(message)
-        }
-    }
-
-    Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) {
-        // UI content
+    viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        launch { viewModel.uiState.collect(::render) }
+        launch { viewModel.effects.collect(::handleBestEffortEffect) }
     }
 }
-```
+~~~
 
-Заметьте: `LaunchedEffect(Unit)` запускается один раз и живёт, пока Composable в composition. Он НЕ lifecycle-aware -- если Composable активен, collect работает. Для events это подходит, потому что Channel/SharedFlow и так не генерирует лишних значений в background.
+`collect` is suspending and normally does not return, so sequentially collecting two never-ending flows inside one block means the second is never reached. `flowWithLifecycle` can be convenient for one stream; with multiple independent streams, `repeatOnLifecycle` makes the child collection and cancellation structure explicit. Older launchWhenStarted APIs suspend their coroutine at lifecycle transitions rather than cancelling and restarting the collection in the same way; suspended upstream work can continue consuming resources. Use the current lifecycle APIs recommended by AndroidX and verify the exact API available in the lifecycle library version you use.[^20]
 
-### Сравнение подходов: полная таблица
+~~~mermaid
+flowchart TD
+    STOPPED[Below STARTED] -->|owner reaches STARTED| RUN[Child collectors running]
+    RUN -->|owner falls below STARTED: cancel children| STOPPED
+    RUN -->|owner is destroyed| DONE[Collection ends permanently]
+~~~
 
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│               СПОСОБЫ СБОРА FLOW В ANDROID UI                        │
-├──────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  Compose:                                                            │
-│    collectAsStateWithLifecycle()  -- для State (StateFlow)          │
-│    LaunchedEffect + collect       -- для Events (Channel)           │
-│                                                                      │
-│  Views (Fragment/Activity):                                          │
-│    repeatOnLifecycle(STARTED) {                                      │
-│        launch { stateFlow.collect { } }  -- для State               │
-│        launch { events.collect { } }     -- для Events              │
-│    }                                                                 │
-│                                                                      │
-│  УСТАРЕВШИЕ:                                                        │
-│    launchWhenStarted   -- suspend, НЕ cancel (утечка ресурсов)     │
-│    launchWhenResumed   -- то же самое                               │
-│    lifecycleScope.launch { collect } -- НЕ lifecycle-aware          │
-│                                                                      │
-│  MULTIPLATFORM:                                                      │
-│    collectAsState()    -- НЕ lifecycle-aware, только для KMP/Desktop│
-└──────────────────────────────────────────────────────────────────────┘
-```
+## State and one-time effects need different contracts
 
-### Интеграция с Navigation Compose
+UI state answers “what should the screen render now?” A one-time effect answers “what should the currently active UI do in response to this outcome?” Android's architecture guidance emphasizes that events which must not be lost across lifecycle changes are often better represented as state and acknowledged by the UI than as fire-and-forget effects. For example, if a successful save must navigate even after rotation, the saved result or destination should be represented so the recreated UI can derive the correct screen. A transient snackbar may be intentionally best-effort.[^21]
 
-При использовании Navigation Compose важно учитывать, что каждый NavBackStackEntry имеет свой lifecycle. Composable на предыдущем экране (в back stack) переходит в STOPPED, и `collectAsStateWithLifecycle` автоматически прекращает сбор:
+A `SharedFlow`(replay = 0) can lose an emission when there is no active collector. A channel can queue within its configured capacity for one receiver while the process and channel owner remain alive, but that does not make it durable, acknowledged, or exactly-once across process death, collector restarts, or retries. Select a mechanism based on the product requirement rather than a blanket “`Channel` is always better” rule.
 
-```kotlin
-@Composable
-fun AppNavHost(navController: NavHostController) {
-    NavHost(navController, startDestination = "list") {
-        composable("list") {
-            // Когда пользователь переходит на "detail",
-            // этот composable уходит в STOPPED
-            // collectAsStateWithLifecycle автоматически
-            // прекратит сбор Flow
-            val viewModel: ListViewModel = hiltViewModel()
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
-            ListScreen(state, onItemClick = { id ->
-                navController.navigate("detail/$id")
-            })
-        }
-        composable("detail/{id}") { backStackEntry ->
-            val viewModel: DetailViewModel = hiltViewModel()
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
-            DetailScreen(state)
-        }
-    }
-}
-```
-
-Это означает, что `stateIn(WhileSubscribed(5_000))` в ViewModel экрана "list" получит нулевых подписчиков через 5 секунд после навигации на "detail" -- upstream остановится. При возврате назад collector появится снова, upstream перезапустится и UI получит свежие данные.
-
----
-
-## SharedFlow для events
-
-Подробное сравнение State vs Events описано в [[android-state-management]]. Здесь -- практические паттерны для events в контексте Flow.
-
-### SharedFlow vs Channel для one-time events
-
-| Аспект | SharedFlow(replay=0) | Channel |
+| Requirement | Suitable direction | Why |
 |---|---|---|
-| Множественные collectors | Все получают одно значение | Только один получает |
-| Потеря значений | Да, если нет активного collector | Нет, ждёт collector |
-| Повторная доставка | Нет (replay=0) | Нет |
-| Process death | Теряется | Теряется |
-| Рекомендация Google | Для broadcasts | Для UI events |
+| Current screen must render the latest data after recreation | `StateFlow<UiState>` derived from repository state | A new collector receives current in-process state; durable data remains in storage. |
+| Best-effort transient message for the currently visible screen | Lifecycle-aware effect stream, with explicit replay/`buffer` choice | Loss while no screen is active may be acceptable. |
+| A result must survive rotation and be handled consistently | Encode the result/destination in state, then acknowledge if needed | Recreated UI can still derive what should happen. |
+| Work must be retried after process death | Persist a request/command and use an appropriate scheduler or durable queue | An in-memory `Flow`/channel cannot provide this guarantee. |
 
-**Рекомендация:** Для one-time UI events (navigation, snackbar, toast) используйте `Channel`, а не `SharedFlow(replay=0)`. Channel гарантирует, что событие будет доставлено ровно одному receiver и не потеряется, даже если collector временно отсутствует (буфер Channel сохраняет значение).
+Avoid a generic event bus where unrelated components publish stringly typed events. It hides ownership, creates accidental global coupling, and makes tests order-dependent. A screen-scoped effect interface can still be useful when its lifetime and best-effort semantics are explicit. For navigation and UI state trade-offs, continue with [[android-state-management]] and [[android-navigation]].
 
-### Navigation events: паттерн с Channel
+## Patterns that solve recurring problems
 
-```kotlin
-class TaskListViewModel(
-    private val observeTasks: ObserveActiveTasksUseCase
-) : ViewModel() {
+### Offline-`first` observation and refresh
 
-    val uiState: StateFlow<TaskListUiState> = /* ... */
+The database is the source the UI observes; a refresh is a separate command. This keeps the screen useful while the network is unavailable and makes a successful local write visible through the same query. The repository should define cache freshness, remote error handling, transaction boundaries, and conflict policy. A single refresh() call does not make the system offline-`first` by itself.
 
-    // Channel для one-time events
-    private val _events = Channel<TaskListEvent>(Channel.BUFFERED)
-    val events: Flow<TaskListEvent> = _events.receiveAsFlow()
-
-    fun onTaskClicked(taskId: Long) {
-        viewModelScope.launch {
-            _events.send(TaskListEvent.NavigateToDetail(taskId))
-        }
-    }
-
-    fun onTaskDeleted(taskId: Long) {
-        viewModelScope.launch {
-            val result = deleteTask(taskId)
-            if (result.isSuccess) {
-                _events.send(TaskListEvent.ShowSnackbar("Task deleted"))
-            } else {
-                _events.send(TaskListEvent.ShowSnackbar("Failed to delete"))
-            }
-        }
-    }
+~~~kotlin
+sealed interface RefreshStatus {
+    data object Idle : RefreshStatus
+    data object Running : RefreshStatus
+    data object Complete : RefreshStatus
+    data class Failed(val message: String) : RefreshStatus
 }
 
-sealed interface TaskListEvent {
-    data class NavigateToDetail(val taskId: Long) : TaskListEvent
-    data class ShowSnackbar(val message: String) : TaskListEvent
-}
-```
+class TasksViewModel(private val repository: TaskRepository) : ViewModel() {
+    val tasks: StateFlow<List<Task>> = repository.observeOpenTasks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-### Event bus: анти-паттерн
+    private val _refresh = MutableStateFlow<RefreshStatus>(RefreshStatus.Idle)
+    val refresh: StateFlow<RefreshStatus> = _refresh.asStateFlow()
 
-```kotlin
-// АНТИ-ПАТТЕРН: глобальный event bus на SharedFlow
-object EventBus {
-    private val _events = MutableSharedFlow<AppEvent>()
-    val events: SharedFlow<AppEvent> = _events.asSharedFlow()
-
-    suspend fun emit(event: AppEvent) {
-        _events.emit(event)
-    }
-}
-```
-
-Проблемы глобального event bus:
-- **Неявные зависимости** -- кто отправляет, кто получает, никому не понятно
-- **Утечки** -- забытые collectors слушают события вечно
-- **Тестируемость** -- невозможно изолировать компонент для тестирования
-- **Потеря событий** -- SharedFlow(replay=0) теряет события без активного collector
-
-**Почему event bus -- анти-паттерн в 2025.** В эпоху EventBus (GreenRobot) и Otto этот подход был популярен, потому что Android не предоставлял удобного механизма коммуникации между компонентами. Сегодня ViewModel + Channel решает ту же задачу типобезопасно, с lifecycle-awareness и без глобального состояния. Единственное исключение -- межмодульная коммуникация в модуляризированном приложении, где scoped event bus через DI может быть оправдан.
-
-Альтернатива -- scoped events через DI:
-
-```kotlin
-// Scoped event: передаётся через DI, привязан к конкретному scope
-class NavigationEventBus @Inject constructor() {
-    private val _events = Channel<NavigationEvent>(Channel.BUFFERED)
-    val events: Flow<NavigationEvent> = _events.receiveAsFlow()
-
-    suspend fun send(event: NavigationEvent) {
-        _events.send(event)
-    }
-}
-```
-
----
-
-## Практические паттерны
-
-### Search с debounce + distinctUntilChanged + flatMapLatest
-
-Полный пример от ViewModel до UI:
-
-```kotlin
-// ViewModel
-class SearchViewModel(
-    private val searchProducts: SearchProductsUseCase
-) : ViewModel() {
-
-    private val _query = MutableStateFlow("")
-
-    val searchResults: StateFlow<SearchUiState> = _query
-        .debounce(300)                  // Ждём 300ms паузы в наборе текста
-        .distinctUntilChanged()         // Игнорируем, если текст не изменился
-        .flatMapLatest { query ->       // Отменяем предыдущий поиск
-            if (query.length < 2) {
-                flowOf(SearchUiState.Empty)
-            } else {
-                flow {
-                    emit(SearchUiState.Loading)
-                    val results = searchProducts(query)
-                    emit(SearchUiState.Success(results))
-                }.catch { error ->
-                    emit(SearchUiState.Error(error.message ?: "Search failed"))
-                }
-            }
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = SearchUiState.Empty
-        )
-
-    fun onQueryChanged(query: String) {
-        _query.value = query
-    }
-}
-
-sealed interface SearchUiState {
-    data object Empty : SearchUiState
-    data object Loading : SearchUiState
-    data class Success(val products: List<Product>) : SearchUiState
-    data class Error(val message: String) : SearchUiState
-}
-
-// Compose UI
-@Composable
-fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
-    val uiState by viewModel.searchResults.collectAsStateWithLifecycle()
-
-    Column {
-        var text by remember { mutableStateOf("") }
-
-        TextField(
-            value = text,
-            onValueChange = { newText ->
-                text = newText
-                viewModel.onQueryChanged(newText)
-            },
-            placeholder = { Text("Search products...") }
-        )
-
-        when (val state = uiState) {
-            is SearchUiState.Empty -> { /* пустой экран */ }
-            is SearchUiState.Loading -> CircularProgressIndicator()
-            is SearchUiState.Success -> ProductList(state.products)
-            is SearchUiState.Error -> Text(state.message)
+    fun refresh() = viewModelScope.launch {
+        _refresh.value = RefreshStatus.Running
+        _refresh.value = try {
+            repository.refreshAndPersist()
+            RefreshStatus.Complete
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: IOException) {
+            RefreshStatus.Failed(error.message ?: "Refresh failed")
         }
     }
 }
-```
+~~~
 
-**Как работает цепочка:**
-1. Пользователь набирает "k-o-t-l-i-n" -- каждый символ обновляет `_query`
-2. `debounce(300)` пропускает только последнее значение, если 300ms не было новых
-3. `distinctUntilChanged` отфильтрует, если пользователь удалил и набрал ту же букву
-4. `flatMapLatest` отменяет предыдущий запрос "kotli" и запускает новый для "kotlin"
-5. Результат попадает в StateFlow через `stateIn`
+The repository's suspending refresh should perform blocking work on an appropriate dispatcher, validate the response, and commit a consistent `update`. If the user can trigger repeated refreshes, decide whether to cancel, queue, coalesce, or reject a second request. Avoid hiding refresh failure by emitting an empty list; the `Room` stream remains the data state while refresh status describes the command outcome.
 
-### Offline-first: Room Flow + API refresh
+### Paging large result sets
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                    OFFLINE-FIRST PATTERN                  │
-│                                                          │
-│   UI  <-- observe ---- Room (Flow) ---- Single Source   │
-│                           ^             of Truth         │
-│                           |                              │
-│   Refresh --> Repository --+--> API --> Insert to Room   │
-│                                    (triggers Flow re-emit)│
-└─────────────────────────────────────────────────────────┘
-```
+A manually incremented page integer is easy to teach but omits duplicate requests, concurrent load guards, refresh keys, errors, and dataset changes. For large lists, use Paging 3. A `Pager` exposes `Flow<PagingData<T>>`; `RemoteMediator` can coordinate network fetching with a local database, keeping the database as the UI source of truth. In a `ViewModel`, `cachedIn`(viewModelScope) shares the paging generation within that scope; it is not a general-purpose `Flow` cache.[^7]
 
-```kotlin
-class ArticleRepository(
-    private val dao: ArticleDao,
-    private val api: ArticleApi
-) {
-    // UI подписывается на Room -- единственный источник правды
-    fun observeArticles(): Flow<List<Article>> =
-        dao.observeAll()
-            .map { entities -> entities.map { it.toDomain() } }
-            .distinctUntilChanged()
+~~~kotlin
+val pagingData: Flow<PagingData<Task>> = Pager(
+    config = PagingConfig(pageSize = 30, enablePlaceholders = false),
+    remoteMediator = TasksRemoteMediator(api, database),
+    pagingSourceFactory = { database.taskDao().pagingSource() },
+).flow.cachedIn(viewModelScope)
+~~~
 
-    // Refresh: загрузить с API, сохранить в Room --> Flow автоматически переизлучит
-    suspend fun refresh(): Result<Unit> = runCatching {
-        val articles = api.getArticles()
-        dao.insertAll(articles.map { it.toEntity() })
-        // НЕ НУЖНО вручную обновлять Flow!
-        // Room сам определит изменение и переизлучит Flow
-    }
-}
+This assumes a `PagingSource` and `RemoteMediator` whose keys, database transaction, and refresh semantics match the backend. See [[android-room-deep-dive]] before implementing a custom paginator.
 
-// ViewModel: объединяем observe + refresh
-class ArticleListViewModel(
-    private val repository: ArticleRepository
-) : ViewModel() {
+### Form validation
 
-    private val _isRefreshing = MutableStateFlow(false)
+Validation can be derived from input flows. Keep the raw input as the source state; derive error messages and form eligibility so the UI cannot drift between independently mutated booleans. Do not treat “blank has no error yet” as “valid to submit.” The submit command must validate again at its boundary.
 
-    val uiState: StateFlow<ArticleListUiState> = combine(
-        repository.observeArticles(),
-        _isRefreshing
-    ) { articles, isRefreshing ->
-        ArticleListUiState(
-            articles = articles,
-            isRefreshing = isRefreshing,
-            isEmpty = articles.isEmpty() && !isRefreshing
-        )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ArticleListUiState()
-    )
+~~~kotlin
+val email = MutableStateFlow("")
+val password = MutableStateFlow("")
+val confirmation = MutableStateFlow("")
 
-    fun onRefresh() {
-        viewModelScope.launch {
-            _isRefreshing.value = true
-            repository.refresh()
-            _isRefreshing.value = false
-        }
-    }
+val canSubmit: Flow<Boolean> = combine(email, password, confirmation) { e, p, c ->
+    e.isNotBlank() && e.contains('@') && p.length >= 12 && p == c
+}.distinctUntilChanged()
+~~~
 
-    init {
-        onRefresh()  // Начальная загрузка при первом открытии
-    }
-}
+For real applications, use a proper email policy and server-side validation. Client validation improves feedback; it is not a security boundary.
 
-data class ArticleListUiState(
-    val articles: List<Article> = emptyList(),
-    val isRefreshing: Boolean = false,
-    val isEmpty: Boolean = true
-)
-```
+### Pull to refresh
 
-Суть паттерна: UI никогда не получает данные напрямую от API. UI подписан на Room. API только записывает в Room. Room автоматически уведомляет UI через Flow. Это даёт:
-- Мгновенное отображение кэшированных данных при открытии экрана
-- Автоматическое обновление UI при получении свежих данных из API
-- Работоспособность без интернета
+A refresh indicator must return to idle on success, failure, and cancellation. State should be updated in a finally block or represented by a request state machine whose transitions include all outcomes. If errors are converted into state, do not also throw them to a global handler unless that double report is intended.
 
-**Почему именно Room как Single Source of Truth?** Можно было бы хранить данные в MutableStateFlow в ViewModel и обновлять его из API. Но это не переживёт process death (Android убивает процесс в background). Room сохраняет данные на диске -- при возвращении в приложение данные уже там. Кроме того, Room Flow уведомляет все активные экраны одновременно: если на одном экране данные обновились, на другом (badge, список) они обновятся автоматически без дополнительного кода.
-
-**Обработка ошибок при refresh.** В offline-first архитектуре ошибка сети -- это не фатальная ошибка, а штатная ситуация. UI показывает кэшированные данные с индикатором "данные устарели", а не экран ошибки:
-
-```kotlin
-// В ViewModel: отдельный StateFlow для ошибок сети
-private val _networkError = MutableStateFlow<String?>(null)
-val networkError: StateFlow<String?> = _networkError.asStateFlow()
-
-fun onRefresh() {
-    viewModelScope.launch {
-        _isRefreshing.value = true
-        _networkError.value = null
-
-        repository.refresh()
-            .onFailure { error ->
-                _networkError.value = when (error) {
-                    is IOException -> "Нет подключения к интернету"
-                    is HttpException -> "Ошибка сервера (${error.code()})"
-                    else -> "Неизвестная ошибка"
-                }
-            }
-
+~~~kotlin
+fun refresh() = viewModelScope.launch {
+    _isRefreshing.value = true
+    try {
+        repository.refreshAndPersist()
+        _refreshError.value = null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: IOException) {
+        _refreshError.value = error.message ?: "Refresh failed"
+    } finally {
         _isRefreshing.value = false
     }
 }
-```
+~~~
 
-### Pagination с Flow
+### Countdown and timers
 
-Простая pagination без Paging 3:
+A loop that subtracts one every second measures scheduler wakeups, not elapsed time. The app may be backgrounded, delayed, or suspended. Store a target instant (or monotonic deadline for an in-process duration), then recompute remaining time from the clock on each tick and when the screen resumes. For a user-visible timer that must survive process death or device restart, persist the deadline and define which clock semantics the product requires. A `Flow` can drive display refreshes; it should not be the sole source of timing truth.
 
-```kotlin
-class PaginatedRepository(
-    private val api: ItemApi,
-    private val dao: ItemDao
-) {
-    fun observeItems(): Flow<List<Item>> = dao.observeAll()
-        .map { entities -> entities.map { it.toDomain() } }
+## Failure modes worth recognizing
 
-    suspend fun loadNextPage(page: Int): Result<Boolean> = runCatching {
-        val response = api.getItems(page = page, pageSize = 20)
-        dao.insertAll(response.items.map { it.toEntity() })
-        response.hasNextPage  // true, если есть ещё страницы
-    }
-}
+### Collecting without a lifecycle owner
 
-class PaginatedListViewModel(
-    private val repository: PaginatedRepository
-) : ViewModel() {
+Launching a permanent collector from an Activity or Fragment can retain a view or continue UI work after the view is gone. For a Fragment, bind the collector to viewLifecycleOwner; for Compose, use lifecycle-aware collection when collection should track screen visibility. The exception is intentional application- or process-scoped observation, whose owner must then clean it up.
 
-    private val _paginationState = MutableStateFlow(PaginationState())
+### Assuming collection is shared
 
-    val items: StateFlow<List<Item>> = repository.observeItems()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+Two collectors of a cold `Room` or transformation `Flow` can create two subscriptions. Profile the cost and share only if both should observe the same upstream lifetime. Applying `shareIn`(`viewModelScope`, ...) to solve duplicate work is counterproductive if the sharing scope dies before another consumer needs it.
 
-    val paginationState: StateFlow<PaginationState> = _paginationState.asStateFlow()
+### Moving the wrong work with `flowOn`
 
-    init {
-        loadPage(0)
-    }
+Putting `flowOn(Dispatchers.IO)` after a repository call may not make an already-blocking API main-safe if the call happens before the returned `Flow` is collected. Put dispatcher control around the actual blocking operation, commonly inside a suspending repository method with `withContext(ioDispatcher)`. Conversely, adding dispatcher switches to every non-blocking operation adds boundaries without benefit.
 
-    fun onLoadMore() {
-        val current = _paginationState.value
-        if (!current.isLoading && current.hasMore) {
-            loadPage(current.currentPage + 1)
-        }
-    }
+### Treating `WhileSubscribed`(5_000) as a universal recipe
 
-    private fun loadPage(page: Int) {
-        viewModelScope.launch {
-            _paginationState.update { it.copy(isLoading = true) }
+It can bridge a brief subscriber gap, but the delay consumes resources and does not define a product lifetime on its own. The scope, number of collectors, screen navigation, replay expiration, and desired freshness all matter. Use Eagerly when always-on sharing is intentional; use Lazily when start-once behavior is intentional; use `WhileSubscribed` when subscriber count should govern upstream work.
 
-            repository.loadNextPage(page)
-                .onSuccess { hasMore ->
-                    _paginationState.update {
-                        it.copy(
-                            currentPage = page,
-                            hasMore = hasMore,
-                            isLoading = false
-                        )
-                    }
-                }
-                .onFailure {
-                    _paginationState.update { it.copy(isLoading = false) }
-                }
-        }
-    }
-}
+### Publishing a mutable object as `StateFlow` state
 
-data class PaginationState(
-    val currentPage: Int = 0,
-    val hasMore: Boolean = true,
-    val isLoading: Boolean = false
-)
-```
+If the same mutable list is modified in place, equality may say the state is unchanged and a collector may retain a reference that changes behind its back. Publish an immutable snapshot or use a well-defined persistent collection. Also keep `update` { } pure because contention can cause the transform to be re-evaluated.
 
-### Form validation с combine
+### Swallowing failures into success-looking defaults
 
-```kotlin
-class RegistrationViewModel : ViewModel() {
+An empty list can mean “there are no records,” “the cache has not loaded,” or “the network failed and we discarded the old data.” Model those states explicitly. This also makes analytics and retry behavior testable.
 
-    val email = MutableStateFlow("")
-    val password = MutableStateFlow("")
-    val confirmPassword = MutableStateFlow("")
+### Forgetting callback cleanup or result policy
 
-    val emailError: StateFlow<String?> = email
-        .debounce(500)
-        .map { value ->
-            when {
-                value.isBlank() -> null  // Не показывать ошибку для пустого поля
-                !Patterns.EMAIL_ADDRESS.matcher(value).matches() -> "Invalid email"
-                else -> null
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+`awaitClose` should unregister exactly the callback registered by that collection. Check failed registration, failed `trySend`, permission and `buffer` conditions. Be clear whether the adapter is cold and creates one listener per collector or shared at a longer-lived owner.
 
-    val passwordError: StateFlow<String?> = password
-        .debounce(500)
-        .map { value ->
-            when {
-                value.isBlank() -> null
-                value.length < 8 -> "Minimum 8 characters"
-                !value.any { it.isUpperCase() } -> "Need uppercase letter"
-                else -> null
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+### Treating a channel as a durable event log
 
-    val confirmError: StateFlow<String?> = combine(password, confirmPassword) { pass, confirm ->
-        when {
-            confirm.isBlank() -> null
-            confirm != pass -> "Passwords don't match"
-            else -> null
-        }
-    }
-        .debounce(500)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+Channels and SharedFlows are in-memory communication primitives. They do not survive process death, confirm that a UI effect completed, or guarantee exactly-once delivery through arbitrary failure. Persist a command or represent important outcomes in state when correctness requires recovery.
 
-    // Кнопка активна, только если все поля валидны и заполнены
-    val isFormValid: StateFlow<Boolean> = combine(
-        email, password, confirmPassword,
-        emailError, passwordError, confirmError
-    ) { values ->
-        val (email, password, confirm) = values.take(3).map { it as String }
-        val errors = values.drop(3).map { it as String? }
-        email.isNotBlank() && password.isNotBlank() && confirm.isNotBlank()
-            && errors.all { it == null }
-    }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-}
-```
+## Test behavior, not operator names
 
-#### Retry с exponential backoff для API-вызовов
+`Flow` tests are strongest when they assert externally observable contracts: what arrives, in what order, what cancellation stops, whether a retry repeats a safe operation, and whether an adapter unregisters its listener. Use runTest and a shared test scheduler for virtual time. A cold finite `Flow` can be collected directly. A hot state `flow` needs an active collector when its sharing strategy is `WhileSubscribed`; an infinite job belongs in backgroundScope, which is cancelled at the end of the test.[^22]
 
-```kotlin
-class ApiRepository(private val api: ApiService) {
+Android's `Flow` testing guide recommends asserting values rather than relying on implementation details, and notes that a `StateFlow` represents a conflated state holder: a test should not assume it observes every rapid intermediate `update`. Turbine is a popular third-party test library that offers suspending assertions, but it is a dependency, not part of Kotlin or AndroidX.[^23]
 
-    fun observeWithRetry(): Flow<List<Item>> = flow {
-        while (true) {
-            val items = api.getItems()
-            emit(items)
-            delay(30_000)  // Поллинг каждые 30 секунд
-        }
-    }.retryWhen { cause, attempt ->
-        if (cause is IOException && attempt < 5) {
-            val delayMs = minOf(
-                1000L * (1L shl attempt.toInt()),  // Exponential: 1s, 2s, 4s, 8s, 16s
-                30_000L  // Максимум 30 секунд
-            )
-            delay(delayMs)
-            true
-        } else {
-            false
-        }
-    }.catch { error ->
-        // После исчерпания retry -- отправить пустой список и сообщение об ошибке
-        emit(emptyList())
-    }
-}
-```
-
-Этот паттерн полезен для polling-сценариев (когда сервер не поддерживает WebSocket или SSE). `retryWhen` получает причину ошибки и номер попытки, позволяя реализовать exponential backoff. После исчерпания попыток `catch` обрабатывает финальную ошибку.
-
-### Countdown / Timer с Flow
-
-```kotlin
-fun countdownFlow(
-    totalSeconds: Int,
-    intervalMs: Long = 1_000L
-): Flow<Int> = flow {
-    var remaining = totalSeconds
-    while (remaining >= 0) {
-        emit(remaining)
-        remaining--
-        if (remaining >= 0) delay(intervalMs)
-    }
-}
-
-// В ViewModel
-class TimerViewModel : ViewModel() {
-
-    private val _isRunning = MutableStateFlow(false)
-
-    val timeRemaining: StateFlow<Int> = _isRunning
-        .flatMapLatest { running ->
-            if (running) {
-                countdownFlow(totalSeconds = 60)
-            } else {
-                flowOf(60)
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 60)
-
-    fun start() { _isRunning.value = true }
-    fun stop() { _isRunning.value = false }
-}
-```
-
-### Multicast: один upstream, несколько экранов
-
-Когда несколько экранов наблюдают одни и те же данные (например, список уведомлений виден и в badge навигации, и на экране уведомлений), Repository может предоставить shared Flow:
-
-```kotlin
-class NotificationRepository(
-    private val dao: NotificationDao,
-    private val scope: CoroutineScope  // Application-scoped CoroutineScope
-) {
-    // Shared Flow на уровне Repository -- живёт дольше ViewModel
-    val unreadNotifications: SharedFlow<List<Notification>> =
-        dao.observeUnread()
-            .map { entities -> entities.map { it.toDomain() } }
-            .shareIn(
-                scope = scope,              // Application scope, НЕ viewModelScope
-                started = SharingStarted.WhileSubscribed(10_000),
-                replay = 1
-            )
-
-    val unreadCount: StateFlow<Int> = unreadNotifications
-        .map { it.size }
-        .stateIn(scope, SharingStarted.WhileSubscribed(10_000), 0)
-}
-```
-
-Внимание: `shareIn` и `stateIn` на уровне Repository требуют application-scoped CoroutineScope (не viewModelScope). Если использовать viewModelScope, upstream умрёт вместе с ViewModel, и другие экраны потеряют данные. Application scope обычно предоставляется через DI (Hilt `@Singleton`).
-
-### Pull-to-refresh
-
-```kotlin
-class RefreshableViewModel(
-    private val repository: DataRepository
-) : ViewModel() {
-
-    private val refreshTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-
-    private val _isRefreshing = MutableStateFlow(false)
-    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
-
-    val data: StateFlow<List<Item>> = repository.observeItems()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    init {
-        viewModelScope.launch {
-            refreshTrigger.collect {
-                _isRefreshing.value = true
-                repository.refresh()
-                _isRefreshing.value = false
-            }
-        }
-    }
-
-    fun onRefresh() {
-        refreshTrigger.tryEmit(Unit)
-    }
-}
-```
-
----
-
-## Распространённые ошибки
-
-### 1. Collect без lifecycle
-
-```kotlin
-// ОШИБКА: collect работает даже в background
-lifecycleScope.launch {
-    viewModel.uiState.collect { state -> updateUi(state) }
-}
-
-// ПРАВИЛЬНО: Compose
-val state by viewModel.uiState.collectAsStateWithLifecycle()
-
-// ПРАВИЛЬНО: Views
-viewLifecycleOwner.lifecycleScope.launch {
-    viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-        viewModel.uiState.collect { state -> updateUi(state) }
-    }
-}
-```
-
-Без lifecycle-aware collection: Flow продолжает работать, когда приложение в background. Room-запросы, сетевые вызовы, обработка сенсоров -- всё тратит батарею впустую.
-
-### 2. Множественный collect на cold Flow
-
-```kotlin
-// ОШИБКА: два независимых upstream запускаются
-val expensiveFlow = repository.observeItems() // cold Flow
-    .map { heavyTransformation(it) }
-
-viewModelScope.launch { expensiveFlow.collect { /* collector A */ } }
-viewModelScope.launch { expensiveFlow.collect { /* collector B */ } }
-// heavyTransformation выполняется ДВАЖДЫ
-
-// ПРАВИЛЬНО: shareIn для разделения upstream
-val sharedFlow = repository.observeItems()
-    .map { heavyTransformation(it) }
-    .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
-
-viewModelScope.launch { sharedFlow.collect { /* collector A */ } }
-viewModelScope.launch { sharedFlow.collect { /* collector B */ } }
-// heavyTransformation выполняется ОДИН РАЗ
-```
-
-### 3. Забытый flowOn для тяжёлых вычислений
-
-```kotlin
-// ОШИБКА: тяжёлый парсинг на Main thread
-val data = repository.observeRawData()
-    .map { parseJsonManually(it) }  // Main thread!
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-// ПРАВИЛЬНО: flowOn переключает upstream на Default
-val data = repository.observeRawData()
-    .map { parseJsonManually(it) }
-    .flowOn(Dispatchers.Default)  // Парсинг на Default
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-```
-
-`stateIn` и `collect` выполняются в scope (viewModelScope = Main), но `flowOn` переключает всё, что выше него, на указанный Dispatcher.
-
-### 4. stateIn с Eagerly вместо WhileSubscribed
-
-```kotlin
-// ОШИБКА: upstream НИКОГДА не останавливается
-val state = repository.observeItems()
-    .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-// Даже если UI в background -- Flow работает!
-
-// ПРАВИЛЬНО: upstream останавливается через 5 секунд без collectors
-val state = repository.observeItems()
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-```
-
-`Eagerly` оправдан, только если данные нужны постоянно (очень редкий случай). Для 99% Android UI -- `WhileSubscribed(5_000)`.
-
-### 5. SharedFlow для состояния
-
-```kotlin
-// ОШИБКА: SharedFlow теряет значение для новых подписчиков
-private val _state = MutableSharedFlow<UiState>()  // replay = 0!
-val state: SharedFlow<UiState> = _state
-
-// Новый подписчик (после rotation) НЕ получит текущее состояние
-
-// ПРАВИЛЬНО: StateFlow всегда хранит текущее значение
-private val _state = MutableStateFlow<UiState>(UiState.Loading)
-val state: StateFlow<UiState> = _state.asStateFlow()
-```
-
-StateFlow -- это SharedFlow(replay=1) с гарантией текущего значения. Для состояния UI всегда используйте StateFlow.
-
-### 6. StateFlow equality trap
-
-```kotlin
-data class UiState(
-    val items: List<String>,
-    val timestamp: Long = System.currentTimeMillis()
-)
-
-val _state = MutableStateFlow(UiState(emptyList()))
-
-// ПРОБЛЕМА: StateFlow НЕ переизлучает, если новое значение == старому
-_state.value = UiState(listOf("a", "b"))  // Излучит
-_state.value = UiState(listOf("a", "b"))  // НЕ излучит! equals() == true
-
-// Обратная проблема: timestamp делает каждое значение уникальным
-_state.value = UiState(listOf("a"), timestamp = 1)  // Излучит
-_state.value = UiState(listOf("a"), timestamp = 2)  // Излучит (timestamp разный!)
-// UI перерисуется, хотя данные не изменились
-```
-
-StateFlow использует `Any.equals()` для определения, изменилось ли значение. Если data class содержит поля, которые не влияют на UI (timestamp, requestId), StateFlow будет излучать "ложные" обновления. Если data class не содержит изменённых данных -- StateFlow пропустит обновление.
-
-Решения:
-- Исключить non-UI поля из data class (вынести в отдельный объект)
-- Использовать `distinctUntilChangedBy { it.relevantField }` после StateFlow
-
-### 7. Отсутствие обработки ошибок
-
-```kotlin
-// ОШИБКА: исключение в Flow обрушит корутину
-val data = repository.observeItems()
-    .map { transform(it) }  // Если бросит -- Flow и корутина умрут
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-// ПРАВИЛЬНО: catch перехватывает ошибки в upstream
-val data = repository.observeItems()
-    .map { transform(it) }
-    .catch { error ->
-        emit(emptyList())  // Fallback value
-        // Или: emit(Result.failure(error))
-    }
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-```
-
-`catch` перехватывает исключения из upstream (операторы выше по цепочке). Исключения в `collect` или downstream НЕ перехватываются.
-
-### 8. callbackFlow без awaitClose
-
-```kotlin
-// ОШИБКА: IllegalStateException + утечка ресурсов
-fun observeLocation(): Flow<Location> = callbackFlow {
-    val callback = object : LocationCallback() {
-        override fun onLocationResult(result: LocationResult) {
-            trySend(result.lastLocation)
-        }
-    }
-    fusedClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
-    // Нет awaitClose! callbackFlow БРОСИТ ИСКЛЮЧЕНИЕ
-}
-
-// ПРАВИЛЬНО: awaitClose с cleanup
-fun observeLocation(): Flow<Location> = callbackFlow {
-    val callback = /* ... */
-    fusedClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
-
-    awaitClose {
-        fusedClient.removeLocationUpdates(callback)
-    }
-}
-```
-
-### 9. stateIn внутри функции (пересоздание при каждом вызове)
-
-```kotlin
-// ОШИБКА: stateIn вызывается при каждом обращении к свойству
-class BadViewModel(repository: Repository) : ViewModel() {
-    // Каждый вызов uiState создаёт НОВЫЙ StateFlow!
-    fun getUiState(): StateFlow<UiState> =
-        repository.observe()
-            .map { UiState.Success(it) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState.Loading)
-}
-
-// ПРАВИЛЬНО: stateIn один раз в свойстве (val, не fun)
-class GoodViewModel(repository: Repository) : ViewModel() {
-    val uiState: StateFlow<UiState> =
-        repository.observe()
-            .map { UiState.Success(it) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState.Loading)
-}
-```
-
-`stateIn` создаёт новый StateFlow и запускает upstream в указанном scope. Если вызвать его внутри функции -- каждый вызов создаст новый StateFlow с новым upstream. Это и утечка памяти, и лишние запросы.
-
-### 10. combine с большим количеством Flow
-
-```kotlin
-// ПРОБЛЕМА: combine с 5+ Flow становится нечитаемым
-val uiState = combine(flow1, flow2, flow3, flow4, flow5) { a, b, c, d, e ->
-    // 5 параметров, непонятно что есть что
-}
-
-// ПРАВИЛЬНО: промежуточные combine или data class
-// Вариант 1: вложенные combine
-val userInfo = combine(nameFlow, emailFlow) { name, email ->
-    UserInfo(name, email)
-}
-val appSettings = combine(themeFlow, langFlow) { theme, lang ->
-    AppSettings(theme, lang)
-}
-val uiState = combine(userInfo, appSettings, itemsFlow) { user, settings, items ->
-    UiState(user = user, settings = settings, items = items)
-}
-
-// Вариант 2: combine с Array (для 6+ Flow)
-val uiState = combine(
-    flow1, flow2, flow3, flow4, flow5, flow6
-) { values: Array<Any> ->
-    // values[0], values[1], ... -- нужны cast
-    // Менее типобезопасно, но работает для 6+ Flow
-}
-```
-
-### 11. Эмиссия мутабельной коллекции (ConcurrentModificationException)
-
-Классический краш, который выглядит как «баг корутин», а на деле — утечка изменяемого состояния наружу.
-
-```kotlin
-// ОШИБКА: наружу уходит ССЫЛКА на живую коллекцию
-class CartRepository {
-    private val cart = mutableMapOf<ItemId, CartItem>()
-    private val _cartFlow = MutableStateFlow<Collection<CartItem>>(emptyList())
-    val cartFlow: StateFlow<Collection<CartItem>> = _cartFlow
-
-    fun add(item: CartItem) {
-        cart[item.id] = item
-        _cartFlow.value = cart.values      // ❌ это VIEW на map, а не копия
-    }
-}
-```
-
-`cart.values` — не снимок, а **живое представление**. Подписчик итерирует его в `LazyColumn`, параллельно приходит `add()` — и получаем `ConcurrentModificationException` в отрисовке, в стектрейсе которой нет ни слова про репозиторий. Вторая беда тише: `MutableStateFlow` сравнивает значения через `equals`, а ссылка на `values` не меняется — новые значения **не эмитятся вовсе**.
-
-```kotlin
-// ЛЕЧЕНИЕ В ОДНУ СТРОКУ: эмитить копию
-_cartFlow.value = cart.values.toList()
-```
-
-```kotlin
-// ПРАВИЛЬНО: состояние — неизменяемый снимок по определению
-class CartRepository {
-    private val _cart = MutableStateFlow<PersistentMap<ItemId, CartItem>>(persistentMapOf())
-    val cart: StateFlow<PersistentMap<ItemId, CartItem>> = _cart.asStateFlow()
-
-    fun add(item: CartItem) = _cart.update { it.put(item.id, item) }
-    fun remove(id: ItemId)  = _cart.update { it.remove(id) }
-}
-```
-
-Что даёт третий вариант помимо отсутствия краша:
-
-1. **Каждый эмит — новый объект.** Итерировать нечего мутировать: предыдущий снимок неизменен и остаётся валидным сколь угодно долго.
-2. **`update {}` атомарен.** Это CAS-цикл: `read → transform → compareAndSet → повтор при гонке`. `_cart.value = _cart.value + x` — три отдельные операции, и между ними теряется параллельная запись.
-3. **Стабильность для Compose.** `PersistentMap`/`ImmutableList` из `kotlinx.collections.immutable` компилятор Compose считает стабильными, а `Map`/`List` — нет (см. [[android-compose-performance]]).
-
-> Общее правило: **изменяемая коллекция не пересекает границу класса.** Внутри — что угодно, наружу — снимок. Копия через `toList()` закрывает краш; persistent-коллекция закрывает ещё и потерянные эмиты, и гонки, и нестабильность в Compose.
-
-**Про `ConcurrentHashMap`.** Он решает другую задачу и здесь не помогает: делает атомарными *отдельные* операции (`get`, `put`), но не составные `прочитал → изменил → записал` — для них есть `computeIfAbsent`/`merge`. И он ничего не говорит про то, что вы отдали наружу живую ссылку. В suspend-мире каноничный ответ на «защитить составную операцию» — не concurrent-коллекция, а `Mutex` или один confined-диспетчер (см. [[kotlin-coroutines]] § Разделяемое состояние).
-
----
-
-## Тестирование Flow
-
-Тестирование Flow -- отдельная обширная тема (подробнее в [[kotlin-flow]]). Здесь -- ключевые паттерны для Android.
-
-### Turbine: библиотека для тестирования Flow
-
-Turbine (от Cash App) -- стандартная библиотека для тестирования Flow. Она предоставляет удобный DSL для проверки emissions.
-
-```kotlin
-// build.gradle.kts
-// testImplementation("app.cash.turbine:turbine:1.1+")
-
-class TaskListViewModelTest {
-
-    @Test
-    fun `initial state is Loading, then Success after data arrives`() = runTest {
-        val fakeRepository = FakeTaskRepository()
-        val viewModel = TaskListViewModel(ObserveActiveTasksUseCase(fakeRepository))
-
-        viewModel.uiState.test {
-            // Первое значение -- Loading (initialValue stateIn)
-            assertEquals(TaskListUiState.Loading, awaitItem())
-
-            // Фейковый репозиторий отправляет данные
-            fakeRepository.emit(listOf(Task(1, "Test")))
-
-            // Второе значение -- Success
-            val success = awaitItem()
-            assertIs<TaskListUiState.Success>(success)
-            assertEquals(1, success.tasks.size)
-
-            cancelAndConsumeRemainingEvents()
-        }
-    }
-}
-```
-
-### Фейковый репозиторий для тестов
-
-```kotlin
-class FakeTaskRepository : TaskRepository {
-    private val _tasks = MutableSharedFlow<List<Task>>()
-
-    override fun observeActiveTasks(): Flow<List<Task>> = _tasks
-
-    suspend fun emit(tasks: List<Task>) {
-        _tasks.emit(tasks)
-    }
-}
-```
-
-### Тестирование stateIn с WhileSubscribed
-
-`WhileSubscribed(5_000)` создаёт проблему в тестах: upstream останавливается через 5 секунд после последнего collector. В тестах это означает, что Flow может перестать излучать раньше, чем ожидается. Решения:
-
-1. Использовать `backgroundScope` из `runTest` для keep-alive
-2. Тестировать upstream Flow (до stateIn) отдельно от ViewModel
-3. Использовать `Eagerly` в тестовой конфигурации
-
-```kotlin
+~~~kotlin
 @Test
-fun `stateIn test with backgroundScope`() = runTest {
-    val viewModel = TaskListViewModel(/* ... */)
-
-    // backgroundScope не завершается автоматически --
-    // stateIn WhileSubscribed имеет активного подписчика
-    backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-        viewModel.uiState.collect()
+fun searchUsesLatestQuery() = runTest {
+    val queries = MutableSharedFlow<String>()
+    val seen = mutableListOf<String>()
+    val job = backgroundScope.launch {
+        queries.debounce(300).toList(seen)
     }
 
-    // Теперь stateIn считает, что есть подписчик
-    // и upstream активен
-    assertEquals(TaskListUiState.Loading, viewModel.uiState.value)
+    queries.emit("ca")
+    advanceTimeBy(250)
+    queries.emit("cat")
+    advanceTimeBy(299)
+    assertTrue(seen.isEmpty())
+    advanceTimeBy(1)
+    runCurrent()
+    assertEquals(listOf("cat"), seen)
+
+    job.cancel()
 }
-```
+~~~
 
----
+The test observes the `debounce` contract, not an Android screen. For a `ViewModel` exposing `stateIn`(`WhileSubscribed`(...)), start a collector in the test and drive it with runCurrent()/virtual time. Do not call advanceUntilIdle() on a deliberately infinite stream: the scheduler may never become idle. For testing platform callback adapters, inject a small callback-source interface and assert both emitted values and the cleanup call when collection is cancelled.
 
-## CS-фундамент
+A compact JVM contract suite accompanies this chapter. It checks cold recollection, `combine`'s `first` emission requirement, `flatMapLatest` cancellation, and `callbackFlow` cleanup using coroutine test virtual time. It does not claim to test `Room`, Android lifecycle behavior, sensor permissions, rendering, or a real network. Android integration tests should cover those platform boundaries with the corresponding test APIs. See [[android-async-testing]] and [[android-testing]].
 
-| Концепция | Связь с Flow в Android |
-|---|---|
-| **Reactive Streams** | Flow реализует паттерн Publisher-Subscriber. Room и DataStore -- publishers, UI -- subscriber. Backpressure через suspend |
-| **Observer Pattern** | StateFlow -- observable state. UI подписывается и реагирует на изменения. `collect` -- это `subscribe` |
-| **Single Source of Truth** | Offline-first: Room -- единственный источник. API пишет в Room, UI читает из Room. Flow обеспечивает реактивность |
-| **Cold vs Hot Streams** | Cold Flow (flow{}) -- ленивый, запускается при collect. Hot StateFlow -- всегда активен. stateIn -- мост между ними |
-| **Structured Concurrency** | viewModelScope отменяет все Flow при уничтожении ViewModel. repeatOnLifecycle отменяет при STOPPED |
-| **Cooperative Cancellation** | Flow проверяет cancellation на каждом emit и suspend. callbackFlow + awaitClose обеспечивает cleanup |
-| **Producer-Consumer** | Channel -- FIFO-очередь между producer (ViewModel) и consumer (UI). Гарантирует exactly-once delivery |
-| **Memoization** | stateIn кэширует последнее значение. distinctUntilChanged предотвращает повторные вычисления при одинаковых данных |
+## A debugging sequence
 
----
+When a `Flow`-backed screen is stale, duplicated, or unexpectedly expensive, inspect it in this order:
 
-## Связь с другими темами
+1. **Find the source.** Is it a `Room` query, `DataStore`, network request, callback, or in-memory state? Is that source cold or hot?
+2. **Count collectors.** Does each collector create a listener, query, or request? Is that intentional?
+3. **Trace ownership.** Which scope starts and cancels collection? Does a UI lifecycle collector control only observation, or also the producer?
+4. **Inspect context boundaries.** Where does blocking or CPU-heavy work actually execute? What does each `flowOn` affect?
+5. **Check equality and mutability.** Is a `StateFlow` value immutable? Are equal values intentionally conflated?
+6. **Separate data state from command status.** Does a refresh error overwrite cached data or masquerade as empty success?
+7. **Check the delivery contract.** Is dropping, replaying, buffering, or cancellation acceptable for this value?
+8. **Test the boundary.** Can a fake source prove the sequence and cleanup without a device? Which behavior still requires Android integration testing?
 
-```
-                        ┌──────────────────────┐
-                        │   kotlin-flow         │
-                        │   (API, операторы,    │
-                        │   StateFlow/Shared)   │
-                        └──────────┬───────────┘
-                                   |
-                    ┌──────────────┼──────────────┐
-                    |              |              |
-          ┌─────────v────┐  ┌─────v──────┐  ┌───v─────────────┐
-          │ android-flow  │  │ android-   │  │ android-        │
-          │ -guide        │  │ state-mgmt │  │ coroutines-     │
-          │ (ЭТА СТАТЬЯ) │  │ (UI State) │  │ mistakes        │
-          └──┬───────┬───┘  └────────────┘  └─────────────────┘
-             |       |
-    ┌────────v──┐  ┌─v──────────────┐
-    │ android-  │  │ android-       │
-    │ room-     │  │ datastore-     │
-    │ deep-dive │  │ guide          │
-    └───────────┘  └────────────────┘
-```
+This sequence follows the `flow` from its origin, rather than adding `shareIn`, `flowOn`, or retry operators until the symptoms appear to stop.
 
-| Тема | Связь |
-|---|---|
-| [[kotlin-flow]] | Языковые основы: builders, операторы, hot/cold, backpressure. Эта статья -- Android-специфика |
-| [[android-state-management]] | UI state: StateFlow vs Channel, State vs Events, Compose State. Эта статья -- Flow через все слои |
-| [[android-coroutines-guide]] | Корутины: scope, Dispatcher, structured concurrency. Flow построен на корутинах |
-| [[android-room-deep-dive]] | Room: DAO, Entity, Relations. Здесь -- как Room возвращает Flow и механизм re-emission |
-| [[android-datastore-guide]] | DataStore: Preferences, Proto. Здесь -- как Flow из DataStore интегрируется в архитектуру |
-| [[android-viewmodel-internals]] | ViewModel: viewModelScope, SavedStateHandle. Здесь -- как stateIn использует viewModelScope |
-| [[android-compose]] | Compose: recomposition, State. Здесь -- collectAsStateWithLifecycle |
-| [[android-coroutines-mistakes]] | Типичные ошибки корутин. Эта статья дополняет ошибками, специфичными для Flow |
+## Connections to broader computer science and Android topics
 
----
+| Concept | Connection | The useful distinction |
+|---|---|---|
+| Observer pattern | Collectors react to emitted changes. | Observation alone says nothing about lifetime, buffering, or persistence. |
+| Producer/consumer | A producer creates values and a collector processes them. | Queue capacity and overflow policy determine whether producers wait, values are dropped, or memory grows. |
+| Structured concurrency | A coroutine scope owns child collection. | Scope cancellation is in-process cancellation, not durable job scheduling. |
+| Database invalidation | `Room` reruns observable queries when observed tables change. | A table invalidation can cause an unchanged result; query result and invalidation signal are not identical. |
+| Unidirectional data `flow` | User intent changes state through a defined owner. | A UI event and the resulting durable state have different replay requirements. |
+| Immutability and equality | `StateFlow` suppresses equal current values. | In-place mutation can hide a change; immutable snapshots make comparison meaningful. |
+| Functional transformation | `map`, `filter`, `combine` derive values. | Pure transforms are easier to replay and test; side effects need an explicit owner. |
+| Backpressure and buffering | Producers and consumers may run at different rates. | `Flow`'s suspending defaults, channels, conflation, and Reactive Streams demand are related but not interchangeable protocols. |
 
-## Источники
+~~~mermaid
+flowchart TD
+    COLD[Cold Flow: new collection runs upstream] --> SHARE[stateIn or shareIn: scope + start policy]
+    SHARE --> STATE[StateFlow: latest equal-distinct state]
+    SHARE --> BROADCAST[SharedFlow: replay and buffer configured]
+    STATE --> LIFE[UI collector follows lifecycle]
+    BROADCAST --> LIFE
+    STORE[Room, DataStore, or durable scheduler] -->|"persistence boundary"| RESTORE[State after process recreation]
+~~~
 
-### Теоретические основы
+This diagram distinguishes in-memory sharing from durable storage. `stateIn` and `shareIn` can share work and cache values while their scope exists; they do not replace `Room`, `DataStore`, or a persistent scheduler. For deeper connections, continue with [[kotlin-flow]], [[android-state-management]], [[android-coroutines-guide]], [[android-room-deep-dive]], [[android-datastore-guide]], [[android-compose]], [[android-navigation]], [[android-room-deep-dive]], and [[android-async-testing]].
 
-- **Reactive Streams Specification (2014).** [reactive-streams.org](https://www.reactive-streams.org/) — формальная спецификация non-blocking backpressure для асинхронных потоков, фундамент RxJava и концептуальный предшественник Flow.
-- **Coutts D., Leshchinskiy R., Stewart D. (2007).** *Stream Fusion: From Lists to Streams to Nothing at All.* ICFP. — Теория operator fusion, применённая в Kotlin Flow `flowOn`.
-- **Gamma E. et al. (1994).** *Design Patterns.* — Observer Pattern (глава 5) — фундамент всех реактивных примитивов от LiveData до Flow.
-- **Moskala M. (2022).** *Kotlin Coroutines: Deep Dive.* Ch. 25-29. — Flow fundamentals, lifecycle, StateFlow/SharedFlow, testing Flow.
+## Check your understanding
 
-### Практические руководства
+1. A search request starts for "ca", then the user types "cat". Which part of `flatMapLatest` cancels, and what can it not guarantee about the server?
+2. Why can `Room` rerun a filtered query after an `update` that does not change its result? When is `distinctUntilChanged`() useful, and what does its equality comparison cost?
+3. What is the difference between `StateFlow` retaining a current in-process value and a database retaining data across process death?
+4. When does `WhileSubscribed`(5_000) stop upstream collection? What other subscribers or scope decisions can keep the work alive?
+5. Why is `NET_CAPABILITY_INTERNET` not proof that the app's API is reachable?
+6. What must a `callbackFlow` adapter do if its callback registration fails, if `trySend` fails, and when collection is cancelled?
+7. Give one example where conflation is appropriate and one where dropping intermediate values would corrupt the result.
+8. Why can retrying a POST be unsafe even if the `Flow` operator itself works correctly?
+9. Which of the following should be represented as screen state, and which may be best-effort: cached task list, refresh spinner, "saved successfully" destination, transient snackbar? Explain the product contract.
+10. What does `flowOn(Dispatchers.Default)` move in `source.map(::decode).flowOn(...).map(::toUi)`? What remains in the collector context?
 
-- [Kotlin flows on Android](https://developer.android.com/kotlin/flow) -- Google developer guide, основные паттерны Flow в Android
-- [StateFlow and SharedFlow](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow) -- официальное руководство по hot flows
-- [Consuming flows safely in Jetpack Compose](https://medium.com/androiddevelopers/consuming-flows-safely-in-jetpack-compose-cde014d0d5a3) -- Manuel Vivo, collectAsStateWithLifecycle
-- [repeatOnLifecycle API design story](https://manuelvivo.dev/repeatonlifecycle) -- Manuel Vivo, почему launchWhenStarted устарел и как проектировался repeatOnLifecycle
-- [UI State production](https://developer.android.com/topic/architecture/ui-layer/state-production) -- Google guide по stateIn и WhileSubscribed в ViewModel
-- [Room + Flow](https://medium.com/androiddevelopers/room-flow-273acffe5b57) -- Florina Muntenescu, механизм реактивных запросов Room
+## Key cards
 
-### Блоги и статьи
+**Cold versus shared**
+- **Question:** Why can two collectors repeat a repository `Flow`?
+- **Answer:** Most flows are cold; collection starts the upstream for that collector. Use `stateIn` or `shareIn` only when a shared upstream and its scope match the consumer contract.
 
-- [WhileSubscribed(5000)](https://blog.p-y.wtf/whilesubscribed5000) -- Pierre-Yves Ricau, подробный разбор магического числа 5000ms
-- [Simplifying APIs with coroutines and Flow](https://manuelvivo.dev/simplifying-apis-coroutines) -- Manuel Vivo, callbackFlow и адаптация callback-API
-- [Turning Any Android Callback into a Flow with callbackFlow](http://michaelevans.org/blog/2025/03/22/turning-any-android-callback-into-a-flow-with-callbackflow/) -- Michael Evans, практические примеры callbackFlow
-- [callbackFlow: A lightweight architecture for location-aware Android apps](https://barbeau.medium.com/kotlin-callbackflow-a-lightweight-architecture-for-location-aware-android-apps-f97b5e66aaa2) -- Sean Barbeau, location + callbackFlow
-- [SharedFlow vs Channel: When to Use Which in Android?](https://kamaldeepkakkar.medium.com/sharedflow-vs-channel-in-kotlin-coroutines-when-to-use-which-in-android-c7c3bc8da90d) -- сравнение подходов для events
-- [The Complete Guide to Offline-First Architecture in Android](https://www.droidcon.com/2025/12/16/the-complete-guide-to-offline-first-architecture-in-android/) -- offline-first с Room Flow
-- [Instant Search Using Kotlin Flow Operators](https://outcomeschool.com/blog/instant-search-using-kotlin-flow-operators) -- паттерн debounce + distinctUntilChanged + flatMapLatest
+**State versus event**
+- **Question:** Why is `StateFlow` a natural UI state holder?
+- **Answer:** A new collector can read current in-process state, and equal updates are conflated. It is not a durable event log, so persist important outcomes separately.
 
-### Видео
+**Lifecycle collection**
+- **Question:** What does `repeatOnLifecycle(STARTED)` do?
+- **Answer:** It launches the collection block while the owner is at least STARTED, cancels it below that state, and launches it again when active. It does not cancel an independent application-scoped producer.
 
-- [StateFlow vs Flow vs SharedFlow vs LiveData - When to Use What](https://www.classcentral.com/course/youtube-stateflow-vs-flow-vs-sharedflow-vs-livedata-when-to-use-what-android-studio-tutorial-211356) -- Philipp Lackner, визуальное сравнение
+**Callback adapter**
+- **Question:** Why use `awaitClose` in `callbackFlow`?
+- **Answer:** It keeps the callback adapter open and provides the cancellation/close point where the registered listener is removed. Pair it with checked sends and an intentional `buffer` policy.
 
----
+**Search**
+- **Question:** What does each operator contribute to `debounce` → `distinctUntilChanged` → `flatMapLatest`?
+- **Answer:** Debounce waits for a pause, distinct suppresses repeated queries, and `flatMapLatest` cancels the prior inner collection when a new query arrives. None can undo server-side work already performed.
 
-## Проверь себя
+## Where to go next
 
-1. **Почему `stateIn` использует `WhileSubscribed(5_000)`, а не `Eagerly` или `Lazily`?** Объясни связь 5-секундного таймаута с configuration change в Android. Что произойдёт, если использовать 0 вместо 5000? А если Eagerly?
+- [[kotlin-flow]] — builders, operators, cold/hot semantics, context, buffering, and testing.
+- [[android-state-management]] — state, effects, unidirectional `flow`, saved state, and Compose state.
+- [[android-coroutines-guide]] — scopes, dispatchers, cancellation, and main-safe APIs.
+- [[android-room-deep-dive]] and [[android-datastore-guide]] — persistence contracts and observable reads.
+- [[android-async-testing]] and [[android-testing]] — deterministic coroutine tests and Android boundaries.
+- [[android-room-deep-dive]] — paged data streams and database/network coordination.
+- [[android-background-work]] — work that must outlive a screen and may need persistent scheduling.
 
-2. **Room-запрос с `Flow<List<Entity>>` переизлучает при каждом изменении в таблице, даже если данные запроса не изменились. Почему это происходит и как это исправить?** Укажи конкретный оператор и объясни, как он работает.
+## Sources and further reading
 
-3. **Почему `launchWhenStarted` устарел, а `repeatOnLifecycle` -- нет?** Опиши разницу в поведении при переходе Activity из STARTED в STOPPED. Что происходит с upstream Flow в каждом случае?
+The first-party references below support the API and behavior claims in this chapter. The Kotlin and AndroidX dependency versions in an app still determine the exact signatures and annotations available at compile time.
 
-4. **В приложении ViewModel отправляет navigation events через `SharedFlow(replay=0)`. После rotation пользователь видит пустой экран вместо перехода на следующий экран. Почему? Какое решение?**
+1. Android Developers, [Kotlin flows on Android](https://developer.android.com/kotlin/flow).
+2. Android Developers, [`StateFlow` and `SharedFlow`](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow).
+3. Kotlin API reference, [`Flow`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-flow/).
+4. Reactive Streams, [JVM specification](https://github.com/reactive-streams/reactive-streams-jvm).
+5. Kotlin API reference, [`flowOn`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/flow-on.html).
+6. Android Developers, [Asynchronous DAO queries](https://developer.android.com/training/data-storage/room/async-queries).
+7. Android Developers, [Paging 3 overview](https://developer.android.com/topic/libraries/architecture/paging/v3-overview).
+8. Android Developers, [`DataStore`](https://developer.android.com/topic/libraries/architecture/datastore).
+9. Android Developers, [Use Kotlin coroutines with lifecycle-aware components](https://developer.android.com/topic/libraries/architecture/coroutines).
+10. Kotlin API reference, [`callbackFlow`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/callback-flow.html).
+11. Android Developers, [Request location updates](https://developer.android.com/develop/sensors-and-location/location/request-updates); [Sensors overview](https://developer.android.com/develop/sensors-and-location/sensors/sensors_overview).
+12. Android API reference, [BluetoothGattCallback](https://developer.android.com/reference/android/bluetooth/BluetoothGattCallback).
+13. Android Developers, [Read network state](https://developer.android.com/develop/connectivity/network-ops/reading-network-state).
+14. Android Developers, [UI state production](https://developer.android.com/topic/architecture/ui-layer/state-production).
+15. Kotlin API reference, [`Flow` operators](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/).
+16. Kotlin API reference, [`MutableStateFlow`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-mutable-state-flow/).
+17. Android Developers, [UI state production](https://developer.android.com/topic/architecture/ui-layer/state-production); Kotlin API reference, [`SharingStarted`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-sharing-started/).
+18. AndroidX Lifecycle API reference, [`collectAsStateWithLifecycle`](https://developer.android.com/reference/kotlin/androidx/lifecycle/compose/package-summary).
+19. Android Developers, [Compose side effects](https://developer.android.com/develop/ui/compose/side-effects).
+20. Android Developers, [Lifecycle-aware coroutines in Views](https://developer.android.com/topic/libraries/architecture/views/coroutines-views); AndroidX Lifecycle API reference, [`repeatOnLifecycle`](https://developer.android.com/reference/kotlin/androidx/lifecycle/Lifecycle).
+21. Android Developers, [UI events](https://developer.android.com/topic/architecture/ui-layer/events).
+22. Kotlin API reference, [runTest](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-test/kotlinx.coroutines.test/run-test.html).
+23. Android Developers, [Testing Kotlin flows](https://developer.android.com/kotlin/flow/test); Cash App, [Turbine](https://github.com/cashapp/turbine). Turbine is a third-party test dependency.
+24. Android Developers, [LiveData](https://developer.android.com/topic/libraries/architecture/livedata).
+25. Android Developers, [Compose state](https://developer.android.com/develop/ui/compose/state).
+26. Android API reference, [SensorEvent](https://developer.android.com/reference/android/hardware/SensorEvent).
+27. Android Developers, [Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions).
 
----
+[^1]: Android's architecture guides describe recommended separation of concerns and data `flow`; the exact layer count is an app design choice. See [Data layer](https://developer.android.com/topic/architecture/data-layer) and [UI layer](https://developer.android.com/topic/architecture/ui-layer).
+[^2]: The `Flow` API describes default sequential execution, coldness as the usual behavior, and the hot `SharedFlow` subtype. See the [Kotlin `Flow` API reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-flow/).
+[^3]: See Android's [`StateFlow` and `SharedFlow` guide](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow) and the [Kotlin `SharedFlow` API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-shared-flow/).
+[^4]: Reactive Streams defines explicit subscription demand. Its [JVM specification](https://github.com/reactive-streams/reactive-streams-jvm) is separate from Kotlin `Flow`'s suspending emission model.
+[^5]: See the Kotlin [`flowOn` API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/flow-on.html), including context preservation, dispatcher boundaries, buffering, fusion, and cancellation behavior.
+[^6]: Android's [`Room` asynchronous query guide](https://developer.android.com/training/data-storage/room/async-queries) distinguishes observable reads, one-shot reads, and writes.
+[^7]: See Android's [Paging 3 overview](https://developer.android.com/topic/libraries/architecture/paging/v3-overview).
+[^8]: See the Android [`DataStore` guide](https://developer.android.com/topic/libraries/architecture/datastore), including Preferences and Proto `DataStore`.
+[^9]: Android recommends coroutines for Kotlin asynchronous work in its [lifecycle-aware components guide](https://developer.android.com/topic/libraries/architecture/coroutines).
+[^10]: The Kotlin [`callbackFlow` API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/callback-flow.html) defines cold collection, channel buffering, `awaitClose`, and callback cleanup.
+[^11]: See Android's [location update guidance](https://developer.android.com/develop/sensors-and-location/location/request-updates), [sensor overview](https://developer.android.com/develop/sensors-and-location/sensors/sensors_overview), and [SensorEvent API reference](https://developer.android.com/reference/android/hardware/SensorEvent).
+[^12]: Check the app's target and compile SDK against the Android [BluetoothGattCallback reference](https://developer.android.com/reference/android/bluetooth/BluetoothGattCallback) and [Bluetooth permission guide](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions).
+[^13]: See Android's [network state guide](https://developer.android.com/develop/connectivity/network-ops/reading-network-state), which distinguishes INTERNET from validated connectivity.
+[^14]: See Android's [UI state production guide](https://developer.android.com/topic/architecture/ui-layer/state-production) and Kotlin's [`combine` API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/combine.html).
+[^15]: See the Kotlin [`Flow` operator API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/), especially `catch` and `retryWhen` semantics.
+[^16]: The `MutableStateFlow`.`update` API documents its atomic `update` operation and notes that the function may be evaluated multiple times under contention: [API reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/update.html).
+[^17]: See the Android [UI state production guide](https://developer.android.com/topic/architecture/ui-layer/state-production) and the Kotlin [`SharingStarted` API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-sharing-started/).
+[^18]: See the AndroidX [Lifecycle Compose API reference](https://developer.android.com/reference/kotlin/androidx/lifecycle/compose/package-summary).
+[^19]: See Android's [Compose side-effects guide](https://developer.android.com/develop/ui/compose/side-effects).
+[^20]: See the Android guides for [lifecycle-aware `Flow` collection in Views](https://developer.android.com/topic/libraries/architecture/views/coroutines-views) and the [`repeatOnLifecycle` API](https://developer.android.com/reference/kotlin/androidx/lifecycle/Lifecycle).
+[^21]: Android's [UI events guide](https://developer.android.com/topic/architecture/ui-layer/events) discusses reducing one-off events by modeling outcomes as state where appropriate.
+[^22]: The Kotlin [runTest API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-test/kotlinx.coroutines.test/run-test.html) documents virtual time, single-threaded test execution, and backgroundScope cancellation.
+[^23]: See Android's [`Flow` testing guide](https://developer.android.com/kotlin/flow/test) and Cash App's [Turbine repository](https://github.com/cashapp/turbine). Turbine is a third-party test dependency.
 
-## Ключевые карточки
-
-**Карточка 1: stateIn -- cold to hot**
-- **Вопрос:** Зачем конвертировать cold Flow в StateFlow через stateIn в ViewModel?
-- **Ответ:** Cold Flow запускает новый upstream при каждом collect. При recomposition Compose вызывает collect повторно -- это запустит повторный запрос к базе/сети. StateFlow через stateIn разделяет один upstream между всеми collectors и хранит последнее значение для мгновенного отображения.
-
-**Карточка 2: collectAsStateWithLifecycle**
-- **Вопрос:** Чем collectAsStateWithLifecycle отличается от collectAsState?
-- **Ответ:** collectAsStateWithLifecycle останавливает сбор Flow, когда Activity в STOPPED (background). collectAsState продолжает собирать даже в background, тратя ресурсы. Для Android-приложений всегда используй collectAsStateWithLifecycle. collectAsState -- для multiplatform.
-
-**Карточка 3: callbackFlow + awaitClose**
-- **Вопрос:** Зачем awaitClose обязателен в callbackFlow?
-- **Ответ:** awaitClose приостанавливает callbackFlow до момента отмены. Без него callbackFlow завершится мгновенно, но callback останется зарегистрирован -- утечка ресурсов. Внутри awaitClose вызывается cleanup: removeLocationUpdates, unregisterListener и т.д. Без awaitClose callbackFlow бросает IllegalStateException.
-
-**Карточка 4: distinctUntilChanged для Room**
-- **Вопрос:** Почему Room Flow переизлучает даже без изменения данных?
-- **Ответ:** Room использует SQLite triggers на уровне таблиц. Любая операция INSERT/UPDATE/DELETE в таблице вызывает invalidation всех Flow, наблюдающих эту таблицу. distinctUntilChanged() сравнивает предыдущий и текущий результат через equals() и пропускает дубликаты.
-
-**Карточка 5: Channel vs SharedFlow для events**
-- **Вопрос:** Почему Channel лучше SharedFlow(replay=0) для one-time UI events?
-- **Ответ:** SharedFlow(replay=0) теряет событие, если нет активного collector (например, при rotation). Channel буферизирует событие и доставляет его, когда collector подпишется. Channel гарантирует exactly-once delivery одному receiver -- именно то, что нужно для navigation и snackbar events.
-
-**Карточка 6: debounce + distinctUntilChanged + flatMapLatest**
-- **Вопрос:** Зачем нужны все три оператора для поиска? Что делает каждый?
-- **Ответ:** debounce(300) -- ждёт 300ms паузы, предотвращает запрос на каждый символ. distinctUntilChanged -- пропускает, если текст не изменился (пользователь удалил и набрал то же). flatMapLatest -- отменяет предыдущий запрос при новом вводе, оставляет только актуальный результат. Вместе: минимум сетевых запросов, максимум отзывчивости.
-
----
-
-## Куда дальше
-
-После освоения Flow в Android рекомендуется изучить:
-
-1. **[[android-state-management]]** -- углублённое управление состоянием: State vs Events, UDF, SavedStateHandle, Compose State hoisting
-2. **[[android-coroutines-mistakes]]** -- 10 типичных ошибок с корутинами, включая ошибки с scope, cancellation и exception handling
-3. **[[android-room-deep-dive]]** -- Room internals: annotation processing, миграции, TypeConverter, Relation, FTS
-4. **[[kotlin-flow]]** -- языковые основы Flow: все операторы, backpressure, тестирование Flow с Turbine
-5. **Testing Flow** -- `Turbine` библиотека для тестирования Flow, `runTest` для корутин, `TestScope` для контроля времени
-6. **Molecule / Circuit** -- экспериментальные библиотеки (Cash App, Slack) для production state management поверх Compose runtime и Flow
-
----
-
-*Последнее обновление: 2026-02-14. Актуально для Kotlin 2.1+, kotlinx.coroutines 1.9+, Compose BOM 2025.01+, lifecycle-runtime-compose 2.9+.*
+[^25]: See Android's [Compose state documentation](https://developer.android.com/develop/ui/compose/state) for the composition-only state bridge and lifecycle-aware collection distinctions.
+[^26]: The Android [SensorEvent API](https://developer.android.com/reference/android/hardware/SensorEvent) describes event values and their array-backed payload. Copy data before retaining a callback snapshot.
+[^27]: Check runtime permission requirements in Android's [Bluetooth permissions guide](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions) for the app's target SDK and platform version.

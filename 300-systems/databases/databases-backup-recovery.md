@@ -1,7 +1,7 @@
 ---
-title: "Backup & Recovery: PITR, WAL, RTO/RPO"
+title: "Database Backup and Recovery: Prove the Recovery Path"
 created: 2025-12-22
-modified: 2026-02-13
+modified: 2026-10-28
 type: concept
 status: published
 confidence: high
@@ -14,959 +14,157 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[databases-overview]]"
-  - "[[databases-replication-sharding]]"
-  - "[[cloud-disaster-recovery]]"
+  - "databases-overview.md"
+  - "databases-replication-sharding.md"
+  - "../cloud/cloud-disaster-recovery.md"
+  - "database-internals-complete.md"
 prerequisites:
-  - "[[databases-transactions-acid]]"
-  - "[[databases-replication-sharding]]"
-reading_time: 17
-difficulty: 5
+  - "databases-transactions-acid.md"
+  - "databases-replication-sharding.md"
+reading_time: 28
+difficulty: 6
+lang: en
 ---
 
-# Backup & Recovery: PITR, WAL, RTO/RPO
+# Database Backup and Recovery: Prove the Recovery Path
 
-> Бэкапы — страховка от катастроф. Без тестированного recovery бэкап бесполезен. Планируй RTO/RPO до того, как случится инцидент.
+A backup is one input to recovery. To restore service, an operator also needs a usable database version, the right recovery history, keys and permissions, enough infrastructure, and a way to establish that the recovered data is the intended data. A successful copy command proves much less than a successful application-level recovery drill.
 
----
+Consider a publishing service whose latest deployment accidentally deletes its documents. A healthy replica can faithfully reproduce that deletion. A backup taken yesterday preserves older data, but omits today's valid work. Point-in-time recovery can combine a suitable physical backup with later write-ahead log records to stop before the deletion, provided that the required history is complete and the target is reachable. It restores the database state at that boundary, including the consequences for other transactions; it does not selectively undo one harmful statement while preserving every later good change.
 
-## Теоретические основы
+Read [Database Internals Complete](database-internals-complete.md) for WAL and crash recovery and [Databases Replication Sharding](databases-replication-sharding.md) for failover and durable acknowledgements. The executable lab in this chapter uses PostgreSQL 17.11, including native incremental backups. Primary documentation was checked on 2026-10-28; the retrieved current PostgreSQL manual identifies itself as version 18.
 
-> **Backup & Recovery** — подсистема СУБД и операционных процедур, обеспечивающая **durability** за пределами одного сервера: защита от аппаратных сбоев, человеческих ошибок, катастроф и кибератак.
+## Define the loss and outage objectives separately
 
-### Формальные определения RPO/RTO
+The **recovery point objective**, or RPO, specifies how far back in time the organization can tolerate losing recoverable data after a particular disruption. The **recovery time objective**, or RTO, specifies the targeted time to restore the required service. Both need a defined scope. A database accepting connections is not necessarily a working checkout service, and restoring one database does not necessarily make its state consistent with an external payment system.
 
-| Метрика | Определение | Единица | Определяет |
-|---------|------------|---------|-----------|
-| **RPO** (Recovery Point Objective) | Максимально допустимый объём потерянных данных | Время (секунды → часы) | Частоту бэкапов / WAL archiving |
-| **RTO** (Recovery Time Objective) | Максимально допустимое время простоя | Время (секунды → часы) | Тип recovery (hot standby vs cold restore) |
+Suppose an incident happens at 14:00 and the latest independently recoverable transaction is from 13:55. The demonstrated recovery-point gap is five minutes. A nightly full backup does not necessarily imply a day of loss if a complete later WAL archive exists. Conversely, a backup scheduled every hour does not prove a one-hour recovery point if the last three jobs failed or the repository is inaccessible under the incident's failure conditions.
 
-```
-Потеря данных (RPO)        Время простоя (RTO)
-◄──────────────────►       ◄──────────────────►
-                    │       │
-────────────────────┼───────┼──────────────────► время
-        последний   │сбой   │восстановление
-        бэкап       │       │завершено
-```
+Measure the outage from the agreed event boundary through detection, decision, provisioning, data transfer, recovery processing, validation, and routing or application restart. Some phases overlap, but none should disappear from the budget. At a sustained 100 MB/s, transferring 500 GB takes about 5,000 seconds, or 83 minutes, using decimal units. That excludes decompression, storage contention, index creation, log replay, validation, and application warm-up. A restore plan that consumes the entire RTO in ideal transfer time has no operational margin.
 
-### Типы бэкапов
+Neither objective follows automatically from a product choice. A standby can shorten recovery after a machine failure, but it can already contain a damaging deletion. Synchronous replication can protect acknowledged writes against specified failures when promotion respects the acknowledgement policy; it is not a universal zero-loss guarantee against deletion, credential compromise, or loss of all acknowledged copies. Set objectives for named scenarios and then test those scenarios.
 
-| Тип | Что копируется | Скорость создания | Скорость восстановления | PITR |
-|-----|---------------|-------------------|------------------------|------|
-| **Full (logical)** | SQL-дамп всех данных | Медленно (scan всех таблиц) | Медленно (replay SQL) | Нет |
-| **Full (physical)** | Файлы БД целиком | Быстро (копирование файлов) | Быстро | Да (с WAL) |
-| **Incremental** | Только изменённые блоки | Очень быстро | Средне (base + increments) | Да |
-| **Continuous (WAL)** | Поток журнальных записей | Непрерывно | Зависит от объёма WAL | Да |
+## Choose the representation you need to recover
 
-### Правило 3-2-1 (формализация)
+| Representation | What it preserves | Useful recovery role | Dependencies to retain |
+|---|---|---|---|
+| Logical dump | Schema and data expressed through logical objects | Migration, selective restoration, an additional recovery representation | Roles and ownership decisions, compatible SQL/extensions, restore capacity |
+| Physical base backup | A coordinated copy of cluster files | Starting a compatible cluster and replaying WAL | Required WAL, tablespaces, matching storage/version assumptions |
+| Physical incremental backup | Changed relation blocks plus other required files and metadata | Reducing repeated backup transfer and storage | The predecessor chain, manifests, reconstruction tooling, WAL |
+| Continuous WAL archive | Recovery history after and during a base backup | Extending a physical backup to reachable later recovery targets | A suitable base, a gap-free required log range, timeline history |
+| Coordinated storage snapshot | A storage-level image under defined consistency rules | Fast capture or provisioning in an appropriate architecture | All relevant volumes and PostgreSQL consistency/recovery requirements |
 
-Три инварианта надёжного бэкапа:
-1. **3 копии** данных (оригинал + 2 бэкапа) → защита от единичного сбоя
-2. **2 типа носителей** (disk + tape/cloud) → защита от системного сбоя носителя
-3. **1 копия off-site** (другая география) → защита от катастроф
+These categories do not imply fixed speed rankings. A logical restore may rebuild indexes and constraints, while a physical restore copies their existing representation. Compression, parallelism, object counts, bandwidth, storage, and the amount of WAL can dominate different phases. “Use logical below 100 GB and physical above it” is not a general design rule.
 
-> **Расширение 3-2-1-1-0**: +1 offline/immutable копия (защита от ransomware) + 0 ошибок при тестировании restore.
+A live recursive copy of a PostgreSQL data directory is not a coordinated physical backup: files can be copied at incompatible points in their updates. Use supported backup APIs or a snapshot procedure whose consistency assumptions cover the database, WAL, and tablespaces. A backup's “hot” or “cold” description refers to whether the source is running during capture; it is separate from whether a standby accepts queries or is ready for failover.
 
-> **См. также**: [[databases-replication-sharding]] — репликация vs бэкапы, [[cloud-disaster-recovery]] — DR в облаке
+### Logical dumps are consistent exports, not copies of everything
 
----
+`pg_dump` takes a consistent snapshot of one database while ordinary activity continues. A plain dump is SQL text consumed by `psql`; custom and directory formats are archive formats consumed by `pg_restore`. A custom-format dump is therefore not something to inspect as a plain SQL file. Directory format supports parallel dumping; custom and directory archives support parallel restoration under the documented restrictions. [The pg_dump manual](https://www.postgresql.org/docs/current/app-pgdump.html) and [pg_restore manual](https://www.postgresql.org/docs/current/app-pgrestore.html) describe the options.
 
-## TL;DR
+A database dump does not include cluster-wide roles and tablespaces as complete global definitions. Capture those separately, for example with `pg_dumpall --globals-only`, and decide how ownership and privileges should be mapped during restoration. Multiple database dumps are not automatically one atomic snapshot of the whole cluster. Extension definitions in a dump also do not supply the extension's executable libraries on the target host.
 
-- **RTO** — Recovery Time Objective: сколько времени на восстановление
-- **RPO** — Recovery Point Objective: сколько данных можно потерять
-- **Logical backup** — pg_dump: читаемый SQL, медленный restore
-- **Physical backup** — pg_basebackup: быстрый restore, PITR
-- **PITR** — Point-in-Time Recovery: восстановление на любой момент времени
-- **Правило 3-2-1:** 3 копии, 2 разных носителя, 1 offsite
+Selective restoration needs dependency awareness. Restoring one table can require its type definitions, sequences, referenced rows, and application interpretation. Copying old orders into a live database with newer customers or reused identities can violate invariants even when the import command succeeds. A safer recovery pattern is often to restore into an isolated environment, inspect the historical records, then perform a separately designed reconciliation into the live system.
 
----
+A logical dump is often useful across major versions, but compatibility is directional and subject to documented client/server and SQL behavior. Test the intended upgrade path. Physical files are not a substitute for a major-version upgrade procedure. A usable dump can also contain executable SQL chosen by its source's administrators; restoring an untrusted archive is not a harmless data-only operation.
 
-## Часть 1: Интуиция без кода
+The lab uses a custom-format dump, restores it into a new empty database, verifies a known row, and verifies that an invalid row is rejected by the restored constraint. It separately captures a fixture role in the global dump. Restoration uses `--exit-on-error`; a process that continues past errors should not be reported as a clean recovery merely because it reaches the end of its input. Restoring the same archive twice into the same populated target is not a sound way to measure a second clean restore.
 
-### Аналогия 1: Страховка на автомобиль (RTO и RPO)
+### Physical backups include a consistency boundary
 
-Представь автострахование с двумя параметрами:
+`pg_basebackup` coordinates a physical backup of the cluster. Its WAL options determine how the WAL needed to make that backup consistent is obtained. The lab uses plain format with `-X stream`, retaining the required WAL during the backup. A fast checkpoint makes this tiny disposable experiment bounded; on a busy server, that choice can create an I/O burst and needs an operational decision.
 
-```
-RTO (время восстановления):
-┌─────────────────────────────────────────────────────┐
-│ КАСКО Премиум:  Замена авто за 24 часа  │ $$$$$   │
-│ КАСКО Стандарт: Ремонт за 7 дней        │ $$$     │
-│ ОСАГО базовое:  Ремонт за 30 дней       │ $       │
-└─────────────────────────────────────────────────────┘
+The earliest usable recovery state is constrained by backup consistency. A backup that finishes after the desired historical target cannot necessarily be replayed backward to that target. Start from a suitable earlier backup and replay forward through a continuous required history. Tablespaces and configuration located outside the data directory require deliberate handling, and recovery hosts must have compatible binaries, extensions, file ownership, and storage layout.
 
-RPO (потеря данных = франшиза):
-┌─────────────────────────────────────────────────────┐
-│ Франшиза 0₽:    Полное возмещение       │ $$$$$   │
-│ Франшиза 10K₽:  Потеряете до 10 тыс.    │ $$$     │
-│ Франшиза 50K₽:  Потеряете до 50 тыс.    │ $       │
-└─────────────────────────────────────────────────────┘
-```
+`pg_verifybackup` checks a manifest and backup contents and, for supported formats, the WAL needed to make the backup consistent. It catches many missing or changed files, but cannot prove all the checks a running server and application will perform. The lab verifies a physical backup, deliberately changes its copied `PG_VERSION` file, and confirms that verification rejects it. It then actually starts a restored cluster. [Backup verification](https://www.postgresql.org/docs/current/app-pgverifybackup.html) explicitly recommends test restores in addition to file verification.
 
-**Ключевая идея:**
-- **RTO** = как быстро вернут машину (время простоя)
-- **RPO** = сколько денег готов потерять (франшиза = потерянные данные)
-- Меньше потери → дороже страховка → чаще бэкапы
+Checksums also do not establish that a backup is the desired business state, or that a hostile actor has not replaced both data and its manifest. Protect repository access and metadata as well as checking integrity. A verified backup containing yesterday's already-corrupted application data is still the wrong recovery point for an earlier corruption.
 
-### Аналогия 2: Машина времени (PITR)
+## Native incremental backups introduce a dependency chain
 
-PITR — это как машина времени для базы данных:
+PostgreSQL 17 introduced native incremental physical backups through `pg_basebackup --incremental`, using the manifest of a previous backup. The server needs WAL summaries covering the required interval to identify changed blocks. Summaries are metadata about changes; they are not a replacement for the WAL required for recovery. If the required summaries are unavailable, a later incremental backup cannot simply infer the missing history. [PostgreSQL's incremental-backup documentation](https://www.postgresql.org/docs/17/continuous-archiving.html#BACKUP-INCREMENTAL-BACKUP) describes the prerequisites.
 
-```
-                    Сегодня, 14:00
-                    Ошибка! DELETE без WHERE!
-                           │
-                           ▼
-───┬─────────┬─────────┬───┼───────────────────▶ время
-   │         │         │   │
- Пн 02:00  Вт 02:00  Ср 02:00
- (full)    (incr)    (incr)
-   │         │         │
-   └─────────┴─────────┴─── WAL файлы ────────┘
+An incremental directory can contain files named `INCREMENTAL.*` that require reconstruction. It is not directly interchangeable with a normal data directory. `pg_combinebackup` consumes the necessary predecessor backups in order and writes a synthetic full backup suitable for subsequent use. Keeping an incremental while deleting its required predecessor can make it unusable. The [combination tool](https://www.postgresql.org/docs/current/app-pgcombinebackup.html) defines the chain and manifest requirements.
 
-PITR: "Отмотай время на Ср 13:59!"
+The lab enables WAL summarization, takes a full base backup, inserts another document, takes an incremental referencing the base manifest, and combines the chain. It verifies the resulting backup and starts a separate cluster from it, checking that both documents are present. This establishes the native workflow on the tested version; it does not benchmark the space or transfer benefit of a large production database.
 
-1. Загружаем бэкап понедельника (отправная точка)
-2. Проигрываем WAL файлы как кинолёнту
-3. Останавливаемся ЗА МИНУТУ до катастрофы
-4. Вуаля — DELETE никогда не было!
+Backup tools may use different definitions and implementations of incremental and differential backups. A differential commonly depends on a full backup, while an incremental can depend on the immediately preceding relevant backup. File-level versus block-level changes, compression, bundling, and repository deduplication can further change the physical representation. Read the chosen tool's dependency and expiration rules instead of applying a generic deletion schedule to every repository.
+
+## WAL archiving is a delivery protocol with a correctness contract
+
+PostgreSQL normally archives completed WAL segments. Segment size is commonly 16 MiB, but it is configurable at cluster initialization; it is not an immutable constant. `archive_timeout` can force segment switching when there is activity, helping bound the time before a partly filled segment becomes archivable. It does not guarantee repository availability, upload completion, zero backlog, or a business RPO. Early-switched segments can also occupy a full segment's storage before compression.
+
+The archive command must report success only after it has met the repository's durability contract. PostgreSQL may then recycle the source segment. A command that exits successfully before an asynchronous upload is durable can create an unrecoverable gap. A command must also handle retries: an identical already-stored segment should be acceptable, while a different payload under the same archive identity must not silently overwrite the earlier object. See [continuous archiving](https://www.postgresql.org/docs/current/continuous-archiving.html) for the required exit-status and collision behavior.
+
+A bare `cp %p /archive/%f` leaves important questions unanswered: can it overwrite another cluster's object, expose a partially copied file, or acknowledge before persistence? The lab's [local archive helper](examples/archive_file.py) writes a temporary file, flushes it, atomically publishes a hard link without overwriting an existing name, and flushes the directory. Identical retries succeed; conflicting bytes fail. Four tests exercise publication, retry, collision refusal, and a missing source. This is a local-filesystem teaching helper, not an object-storage client or a substitute for a maintained backup tool.
+
+Archive identities need cluster and timeline context. Separate unrelated clusters' namespaces, retain timeline-history files, and make repository ownership explicit. Monitor the oldest unarchived work, failures, backlog, retained WAL, and free space. A repeatedly failing archive command can cause WAL accumulation until the source runs out of space. Suppressing the error or deleting required WAL makes the monitoring graph look better while damaging recovery.
+
+Retention must preserve a recovery graph, not just files newer than an arbitrary date. For each retained recovery window, keep a usable base or complete incremental chain and the WAL needed to reach its supported targets. A policy retaining four weeks of bases but only seven days of necessary WAL may preserve some individual backups while destroying the promised four-week PITR window. Let the backup catalog manage dependencies and validate expiration behavior before relying on it.
+
+## Reach the intended target, then decide whether to resume writes
+
+PostgreSQL can target a time, transaction ID, LSN, or named restore point under the relevant recovery settings. A named point is useful before a planned risky operation, but it cannot be created retroactively before an accident. Time targets require an unambiguous timezone and careful interpretation of transaction boundaries; a transaction can start before the target and commit afterward. Transaction IDs are assigned before commit and do not provide a simple wall-clock commit order.
+
+A restore begins from the chosen backup, obtains WAL through `restore_command`, and runs with `recovery.signal` present. A restore command must return failure for an unavailable requested file; it must not fabricate success or conceal corruption. The correct recovery timeline matters after earlier promotions or recoveries because history can branch. Choose a timeline consistent with the incident and backup lineage rather than assuming that the numerically latest history is always the desired one. [Recovery-target settings](https://www.postgresql.org/docs/current/runtime-config-wal.html#RUNTIME-CONFIG-WAL-RECOVERY-TARGET) define inclusivity, timelines, and target actions.
+
+```mermaid
+flowchart LR
+    B[Consistent base backup] --> W[Replay complete WAL history]
+    W --> T[Reach named target before deletion]
+    T --> P[Pause and inspect recovered rows]
+    P --> D{Correct business state?}
+    D -->|Yes| N[End recovery and begin new history]
+    D -->|No| R[Choose another valid target<br/>and restore again]
 ```
 
-**Без PITR:** Можно только вернуться на момент бэкапа (потерять 2 дня).
-**С PITR:** Можно вернуться на ЛЮБУЮ секунду между бэкапами.
+For the lab, the recovery configuration uses this target action:
 
-### Аналогия 3: Сейф с документами (Правило 3-2-1)
-
-Представь важные документы (паспорт, свидетельства):
-
-```
-ПЛОХО (1-1-0):                    ХОРОШО (3-2-1):
-┌─────────────────┐               ┌─────────────────┐
-│ Оригинал дома   │               │ 1. Оригинал дома│
-│ в одном месте   │               │ 2. Копия в сейфе│
-└────────┬────────┘               │ 3. Скан в облаке│
-         │                        └─────────────────┘
-         ▼                                │
-    Пожар?                               ├── Бумага + диск
-    Потоп?                               ├── Локально + удалённо
-    Кража?                               └── Автономно от дома
-         │
-         ▼
-    ВСЁ ПОТЕРЯНО
-
-Правило 3-2-1:
-• 3 копии = выживает при 2 катастрофах
-• 2 носителя = защита от сбоя одного типа
-• 1 offsite = защита от локальной катастрофы
+```conf
+recovery_target_name = 'before_mistake'
+recovery_target_action = 'pause'
 ```
 
-### Аналогия 4: Фотоальбом vs Клон комнаты (Logical vs Physical)
+The runner writes an owned local `restore_command`, creates `recovery.signal`, and starts the restore on its own private socket. It waits until replay is actually paused at the target, checks that three documents exist, and confirms that writes are still rejected. The original source has zero documents after the deliberate deletion. This proves that the restore includes valid work after the base backup while excluding the later deletion.
 
-**Logical backup (pg_dump)** — как сфотографировать содержимое комнаты:
+Calling `pg_wal_replay_resume()` after the configured target has been reached ends this targeted recovery and allows a new writable history; it does not mean “ignore the target and apply the harmful remainder.” The lab then inserts a fourth document into that recovered history. Choosing `promote` instead of `pause` automates the transition but removes that inspection opportunity. A `shutdown` action has its own restart/configuration handling and should be tested in the selected workflow.
 
-```
-┌──────────────────────────────────┐
-│          КОМНАТА                 │
-│  🛋️ Диван    🖼️ Картина         │
-│  📺 Телевизор 🪴 Растение        │
-│  📚 Книги (расположение!)        │
-└──────────────────────────────────┘
-              │
-              ▼ pg_dump
-┌──────────────────────────────────┐
-│ ФОТОАЛЬБОМ (SQL файл):           │
-│ "1 диван синий,                  │
-│  1 картина 50x70,                │
-│  1 телевизор Samsung..."         │
-└──────────────────────────────────┘
+Readiness is a weaker condition than target completion. In the negative case, the runner asks for a restore-point name that was never created. PostgreSQL can briefly become available for hot-standby reads after reaching a consistent state, then fail when recovery ends without reaching the configured target. The test waits for the failure and verifies its diagnostic. An open port or a successful `pg_ctl start` would have been the wrong success criterion.
 
-✅ Легко прочитать что внутри
-✅ Можно "переехать" (другая версия PostgreSQL)
-✅ Можно взять только диван (одну таблицу)
-❌ Восстановление = заново покупать и расставлять
-```
+PITR acts on the recovered physical cluster's history, not one selected business record. Before promoting it into service, reconcile external effects and dependent systems. Search indexes may need rebuilding, caches invalidation, event consumers repositioning, and application identifiers checked for reuse or divergence. If only a few deleted rows are needed, recovering a separate historical cluster and extracting those rows can avoid replacing the entire live history, but the merge still needs a correctness plan.
 
-**Physical backup (pg_basebackup)** — как сделать точный клон комнаты:
+## Protect the recovery path from correlated failure
 
-```
-┌──────────────────────────────────┐
-│          КОМНАТА                 │
-│  🛋️ Диван    🖼️ Картина         │
-│  📺 Телевизор 🪴 Растение        │
-│  📚 Книги (расположение!)        │
-└──────────────────────────────────┘
-              │
-              ▼ pg_basebackup
-┌──────────────────────────────────┐
-│   ТОЧНАЯ КОПИЯ КОМНАТЫ          │
-│  🛋️ Диван    🖼️ Картина         │  (даже пыль!)
-│  📺 Телевизор 🪴 Растение        │
-│  📚 Книги (расположение!)        │
-└──────────────────────────────────┘
+The 3-2-1 mnemonic encourages multiple copies, different storage arrangements, and an off-site copy. It is a useful design prompt, not a mathematical guarantee that three copies survive any two disasters. Three copies accessible through one compromised administrator account can be deleted together. Two nominal media types can still depend on the same power, storage controller, identity provider, or encryption key.
 
-✅ Мгновенно "въехать" (быстрый restore)
-✅ Всё на своих местах (включая индексы)
-❌ Нельзя "переехать" в другой дом (только та же версия)
-❌ Нельзя взять только диван
-```
+Offline or suitably immutable copies reduce some ransomware and accidental-deletion risks. Their retention modes, administrative overrides, encryption keys, and restore access need testing. An immutable encrypted object is unusable if the only key was lost with the production environment. Separate the authority to write backups from the authority to expire them where practical, and preserve a documented emergency access path under the failure assumptions.
 
-### Аналогия 5: Чёрный ящик самолёта (WAL)
+Capture configuration and dependencies alongside data: server and extension versions, tablespaces, authentication rules, ownership mappings, repository configuration, deployment artifacts, and the location and recovery procedure for keys. Sensitive configuration and global-role dumps must be stored appropriately; committing every secret-bearing file to source control is not a recovery strategy. A schema-only dump can record extension declarations but does not package extension binaries or every external dependency.
 
-WAL работает как бортовой самописец:
+Define retention from the period in which problems may be discovered as well as from storage cost. A corruption found a month later can predate every backup in a one-week retention window. Recovery exercises should include finding a usable point, not merely restoring the newest object. Longer retention also increases storage, access-control, and data-governance responsibilities, which should be explicit in the policy.
 
-```
-САМОЛЁТ (PostgreSQL):
-┌─────────────────────────────────────────────────┐
-│  Пилот даёт команды:                            │
-│  • 14:00:01 — Набор высоты 10,000 м             │
-│  • 14:00:02 — Курс 270°                         │
-│  • 14:00:03 — Скорость 800 км/ч                 │
-│                                                 │
-│  ЧЁРНЫЙ ЯЩИК (WAL) ЗАПИСЫВАЕТ ВСЁ:              │
-│  ┌─────────────────────────────────────────┐   │
-│  │ 14:00:01 altitude=10000                 │   │
-│  │ 14:00:02 heading=270                    │   │
-│  │ 14:00:03 speed=800                      │   │
-│  │ ...                                     │   │
-│  └─────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────┘
+## Use maintained tools to manage the repository and its lifecycle
 
-При crash:
-1. Знаем состояние на момент катастрофы
-2. Можем "проиграть" записи для расследования
-3. Можем восстановить любой момент полёта
+`pg_basebackup`, WAL archiving, and verification utilities provide important primitives. A production backup system also needs scheduling, catalogs, expiration, repository authentication, monitoring, and recovery procedures. **pgBackRest** combines full, differential, and incremental backup workflows with archive management and repository features. Its [user guide](https://pgbackrest.org/user-guide.html) explains stanzas, retention, repository encryption, restore behavior, and cloud-storage support. A short configuration example without those surrounding decisions is insufficient for a production recommendation.
 
-В PostgreSQL:
-• WAL = журнал ВСЕХ изменений
-• COMMIT → сначала в WAL, потом в таблицу
-• Crash recovery: читаем WAL, восстанавливаем
-```
+**Barman** is another PostgreSQL backup and recovery manager, with capabilities depending on its version and selected backup method. The retrieved [Barman 3.20.1 user guide](https://docs.pgbarman.org/release/3.20.1/user_guide/) documents streaming, rsync, snapshot, and incremental backup paths. Test the chosen recovery workflow; the label “enterprise” does not establish suitability or replace an evaluation. Neither tool is a universal replacement for logical exports, nor does installing one prove that the recovery objectives are met.
 
----
+Managed services move some responsibilities to a provider while retaining others for the operator. For example, [RDS point-in-time restoration](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html) creates a restored instance rather than silently rewinding the original. The application still needs validation and a connection/routing transition. Confirm the available restore window, region/account failure assumptions, encryption-key access, permissions, service quotas, and actual recovery time. Avoid carrying a provider's feature name into an unsupported promise about cross-region or cross-account recovery.
 
-## Часть 2: Почему это сложно
+## Run a recovery drill that can fail meaningfully
 
-### Ошибка 1: Бэкапы без тестирования restore
-
-**СИМПТОМ:** "Бэкапы делаем каждый день!" Инцидент → бэкап повреждён или не восстанавливается.
-
-```
-Статистика:
-┌─────────────────────────────────────────────────────┐
-│ 34% компаний никогда не тестировали restore        │
-│ 77% столкнулись с проблемами при реальном restore  │
-│ "Бэкап — гипотеза. Restore — доказательство."      │
-└─────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-1. Автоматизированный restore test еженедельно
-2. Проверка целостности данных (checksums, row counts)
-3. Измерение времени restore (укладываемся в RTO?)
-4. Документирование процедуры restore
-
-### Ошибка 2: Одна копия бэкапа (нет offsite)
-
-**СИМПТОМ:** Бэкап на том же сервере или в том же датацентре.
-
-```
-СЦЕНАРИЙ:
-┌─────────────────┐
-│    Сервер       │
-│  ┌───────────┐  │
-│  │ Database  │  │
-│  └───────────┘  │
-│  ┌───────────┐  │     Ransomware / Пожар / Наводнение
-│  │ Backup    │  │  ←────────────────────────────────
-│  └───────────┘  │
-└─────────────────┘
-        │
-        ▼
-   ОБА ПОТЕРЯНЫ!
-```
-
-**РЕШЕНИЕ:**
-- Offsite копия в другом регионе/облаке
-- Air-gapped бэкапы (изолированные от сети)
-- Immutable storage (нельзя перезаписать/удалить)
-- Минимум 3-2-1: S3 + локальный диск + tape
-
-### Ошибка 3: RPO не соответствует частоте бэкапов
-
-**СИМПТОМ:** "RPO = 1 час" при ночных бэкапах.
-
-```
-Обещание:  RPO = 1 час
-Реальность: Full backup раз в сутки
-
-Инцидент в 17:00:
-• Последний бэкап: 02:00
-• Потеря данных: 15 ЧАСОВ (не 1 час!)
-
-┌──────────────────────────────────────────────────┐
-│ RPO     │ Минимальная частота бэкапов           │
-├─────────┼────────────────────────────────────────┤
-│ 1 час   │ Incremental каждый час + WAL archive  │
-│ 15 мин  │ WAL archive + archive_timeout=900     │
-│ 0 (!)   │ Synchronous replication               │
-└──────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:** Настроить WAL archiving + archive_timeout для реального RPO.
-
-### Ошибка 4: Physical backup без WAL = нет PITR
-
-**СИМПТОМ:** Делают pg_basebackup, но WAL не архивируют.
-
-```
-С WAL архивами:
-Base backup (Пн) ──── WAL ──── WAL ──── WAL ──── (Пт)
-       │                                           │
-       └───── PITR на ЛЮБОЙ момент Пн-Пт ─────────┘
-
-БЕЗ WAL архивов:
-Base backup (Пн) ─ ─ ─ ─ ─ ─ пустота ─ ─ ─ ─ ─ (Пт)
-       │                                           │
-       └───── Только состояние понедельника ──────┘
-```
-
-**РЕШЕНИЕ:**
-```bash
-# postgresql.conf
-wal_level = replica
-archive_mode = on
-archive_command = 'cp %p /archive/%f'
-archive_timeout = 60  # Форсировать архив каждую минуту
-```
-
-### Ошибка 5: Restore не укладывается в RTO
-
-**СИМПТОМ:** RTO = 4 часа, но restore 500GB базы занимает 8 часов.
-
-```
-Проблема:
-┌─────────────────────────────────────────────────────┐
-│ Размер БД:        500 GB                            │
-│ Сеть S3 → сервер: 100 MB/s                          │
-│ Время скачивания: 500GB / 100MB/s = 1.5 часа       │
-│ Время restore:    pg_restore -j4 = 6 часов         │
-│ ИТОГО:            7.5 часов > RTO 4 часа!          │
-└─────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-1. **Hot standby:** Реплика готова принять нагрузку за минуты
-2. **Local backup:** Держать копию локально (быстрее чем S3)
-3. **Parallel restore:** `pg_restore -j N` (больше потоков)
-4. **Physical backup:** Быстрее logical для больших БД
-5. **Тестировать RTO:** Регулярно измерять реальное время restore
-
-### Ошибка 6: Бэкап только БД, забыли конфиги
-
-**СИМПТОМ:** Восстановили данные, но сервер не запускается — нет postgresql.conf, pg_hba.conf.
-
-```
-ЧТО НУЖНО БЭКАПИТЬ:
-┌─────────────────────────────────────────────────────┐
-│ ✅ Данные (pg_dump / pg_basebackup)                 │
-│ ✅ postgresql.conf (настройки)                      │
-│ ✅ pg_hba.conf (аутентификация)                     │
-│ ✅ Roles/users: pg_dumpall --roles-only            │
-│ ✅ Tablespaces (если используются)                  │
-│ ✅ Extensions: pg_dump --no-data --schema-only     │
-│ ✅ Cron jobs / скрипты бэкапов                     │
-│ ✅ Мониторинг алерты конфиги                       │
-└─────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:** Включить конфиги в бэкап, хранить в Git, документировать setup.
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: RTO/RPO как SLA с бизнесом
-
-```
-             СТОИМОСТЬ ПРОСТОЯ
-                    │
-    ┌───────────────┼───────────────┐
-    │               │               │
-  $$$$$           $$$             $
-    │               │               │
-    ▼               ▼               ▼
-┌────────┐    ┌────────┐    ┌────────┐
-│ Tier 1 │    │ Tier 2 │    │ Tier 3 │
-│ Core   │    │Business│    │ Dev/   │
-│ Banking│    │ Apps   │    │ Test   │
-├────────┤    ├────────┤    ├────────┤
-│RPO: 0  │    │RPO: 1h │    │RPO: 24h│
-│RTO: 15m│    │RTO: 4h │    │RTO: 48h│
-├────────┤    ├────────┤    ├────────┤
-│Sync rep│    │WAL+Incr│    │Daily   │
-│Hot stby│    │Local+S3│    │S3 only │
-│$$$$$   │    │$$$     │    │$       │
-└────────┘    └────────┘    └────────┘
-
-Вопрос к бизнесу: "Сколько стоит час простоя?"
-• $5,600/мин = $336,000/час → Tier 1
-• $1,000/час → Tier 2
-• "Подождут" → Tier 3
-```
-
-### Модель 2: Пирамида бэкапов
-
-```
-                    ▲
-                   ╱ ╲
-                  ╱ W ╲     WAL архивы
-                 ╱ A L ╲    (каждую минуту)
-                ╱───────╲   RPO: минуты
-               ╱ INCR   ╲   Incremental
-              ╱ BACKUP   ╲  (ежедневно)
-             ╱─────────────╲ RPO: часы
-            ╱  FULL BACKUP  ╲
-           ╱   (еженедельно) ╲
-          ╱───────────────────╲
-         ╱   OFFSITE ARCHIVE   ╲
-        ╱   (ежемесячно, годовой)╲
-       ╱─────────────────────────╲
-
-Восстановление:
-1. Берём последний FULL
-2. Накатываем INCREMENTAL
-3. Проигрываем WAL до нужного момента
-
-Чем выше в пирамиде — тем чаще, но меньше размер.
-```
-
-### Модель 3: Матрица выбора типа бэкапа
-
-```
-┌─────────────────┬──────────────────┬──────────────────┐
-│                 │   pg_dump        │  pg_basebackup   │
-│                 │   (Logical)      │  (Physical)      │
-├─────────────────┼──────────────────┼──────────────────┤
-│ Размер БД       │  < 100 GB ✅     │  > 100 GB ✅     │
-├─────────────────┼──────────────────┼──────────────────┤
-│ Скорость restore│  Медленно ❌     │  Быстро ✅       │
-├─────────────────┼──────────────────┼──────────────────┤
-│ PITR            │  Нет ❌          │  Да (с WAL) ✅   │
-├─────────────────┼──────────────────┼──────────────────┤
-│ Cross-version   │  Да ✅           │  Нет ❌          │
-├─────────────────┼──────────────────┼──────────────────┤
-│ Partial restore │  Да (таблица) ✅ │  Нет ❌          │
-├─────────────────┼──────────────────┼──────────────────┤
-│ Читаемость      │  SQL текст ✅    │  Бинарник ❌     │
-└─────────────────┴──────────────────┴──────────────────┘
-
-ВЕРДИКТ:
-• Маленькая БД + миграция версий → pg_dump
-• Большая БД + DR + PITR → pg_basebackup + WAL
-• Идеально: ОБА (pg_dump для гибкости, physical для DR)
-```
-
-### Модель 4: Временная шкала recovery
-
-```
-             ПРОШЛОЕ                    СЕЙЧАС
-                │                          │
-────────────────┼──────────────────────────┼──────────────▶
-                │                          │           время
-                │                          │
-         ┌──────┴──────┐            ┌──────┴──────┐
-         │ Момент      │            │ Момент      │
-         │ бэкапа      │            │ инцидента   │
-         └──────┬──────┘            └──────┬──────┘
-                │                          │
-                ◀──────────────────────────▶
-                        RPO зона
-                   (данные потеряны)
-
-                               │
-                               ▼
-                        ┌──────────────┐
-                        │ Начало       │
-                        │ восстановления│
-                        └──────┬───────┘
-                               │
-                               ◀─────────────────────▶
-                                      RTO зона
-                                 (время простоя)
-                                              │
-                                              ▼
-                                       ┌──────────────┐
-                                       │ Система      │
-                                       │ работает     │
-                                       └──────────────┘
-```
-
-### Модель 5: Цена защиты vs цена потери
-
-```
-                    СТОИМОСТЬ
-                        │
-                        │
-    Стоимость           │                    ╱
-    потери данных       │                 ╱
-    (downtime +         │              ╱
-     lost revenue)      │           ╱
-                        │        ╱
-                        │     ╱
-                        │  ╱                    Стоимость
-                        ├╱─────────────────── защиты
-                       ╱│                      (инфраструктура +
-                    ╱   │                       операции)
-                 ╱      │
-              ╱         │
-           ╱            │
-        ╱               │
-     ╱                  │
-  ╱                     │
-────────────────────────┼───────────────────────▶
-                        │                     RPO/RTO
-  0 min    15 min    1 hour    4 hour    24 hour
-
-                     ★ ОПТИМУМ
-                    (пересечение)
-
-ВЫВОД: Не переплачивай за RPO=0, если потеря данных за час
-       стоит меньше, чем synchronous replication.
-```
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **RTO** | Recovery Time Objective — максимальное время простоя |
-| **RPO** | Recovery Point Objective — максимальная потеря данных |
-| **Logical Backup** | Экспорт данных как SQL (pg_dump) |
-| **Physical Backup** | Копия файлов БД (pg_basebackup) |
-| **WAL** | Write-Ahead Log — журнал транзакций |
-| **PITR** | Point-in-Time Recovery — восстановление на момент времени |
-| **Incremental Backup** | Только изменения с последнего бэкапа |
-| **Full Backup** | Полная копия всех данных |
-| **Hot Backup** | Бэкап работающей БД без остановки |
-| **Cold Backup** | Бэкап остановленной БД |
-
----
-
-## RTO и RPO: бизнес-требования
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    RTO / RPO                                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Инцидент                                                       │
-│     │                                                           │
-│     ▼                                                           │
-│  ───┼───────────────────────────────────────────────────────▶  │
-│     │                                                     time  │
-│     │                                                           │
-│  ◀──┼──▶                           ◀────────────────────────▶  │
-│    RPO                                      RTO                 │
-│  Потеря данных                        Время простоя            │
-│  (сколько можно потерять)            (сколько восстанавливать) │
-│                                                                 │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ Примеры требований:                                     │   │
-│  │                                                         │   │
-│  │ Банк:        RPO = 0 (нет потерь)      RTO = 15 min    │   │
-│  │ E-commerce:  RPO = 1 hour              RTO = 4 hours   │   │
-│  │ Blog:        RPO = 24 hours            RTO = 24 hours  │   │
-│  │ Analytics:   RPO = 1 week              RTO = 1 week    │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  Меньше RTO/RPO = дороже инфраструктура                        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Типы бэкапов
-
-### Logical vs Physical
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              LOGICAL vs PHYSICAL BACKUP                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  LOGICAL (pg_dump)                                              │
-│  ──────────────────                                             │
-│  ✅ Читаемый SQL                                                 │
-│  ✅ Переносимость (версии, платформы)                            │
-│  ✅ Выборочный restore (одна таблица)                            │
-│  ✅ Маленький размер (без индексов)                              │
-│  ❌ Медленный backup (читает данные)                             │
-│  ❌ Медленный restore (INSERT + индексы)                         │
-│  ❌ Нет PITR                                                     │
-│                                                                 │
-│  PHYSICAL (pg_basebackup)                                       │
-│  ─────────────────────────                                      │
-│  ✅ Быстрый backup (копия файлов)                                │
-│  ✅ Быстрый restore (просто скопировать)                         │
-│  ✅ PITR с WAL архивами                                          │
-│  ❌ Только та же версия PostgreSQL                               │
-│  ❌ Нельзя выбрать часть данных                                  │
-│  ❌ Больший размер (включая индексы)                             │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Logical Backup: pg_dump
+From the vault root, with PostgreSQL 17 or later server and backup binaries on `PATH`:
 
 ```bash
-# Полный дамп БД в SQL
-pg_dump -h localhost -U postgres mydb > backup.sql
-
-# Кастомный формат (сжатие + параллельный restore)
-pg_dump -Fc mydb > backup.dump
-
-# Параллельный дамп (быстрее для больших БД)
-pg_dump -j 4 -Fd mydb -f backup_dir/
-
-# Только схема (без данных)
-pg_dump --schema-only mydb > schema.sql
-
-# Только данные (без схемы)
-pg_dump --data-only mydb > data.sql
-
-# Одна таблица
-pg_dump -t orders mydb > orders.sql
-
-# Restore
-psql mydb < backup.sql
-pg_restore -d mydb backup.dump
-pg_restore -j 4 -d mydb backup_dir/
+python3 300-systems/databases/examples/postgres_recovery_lab.py
+python3 -m unittest discover -s 300-systems/databases/examples \
+  -p test_recovery_monitoring.py -v
 ```
 
-### Physical Backup: pg_basebackup
+The [recovery runner](examples/postgres_recovery_lab.py) passed fourteen checks on PostgreSQL 17.11: global-role capture, logical contents and constraints, physical verification, deliberate corruption rejection, incremental-file creation and combination, a running combined restore, an actual destructive source change, named-target pause and contents, read-only inspection, transition to a new history, and unreachable-target failure. It creates only owned private Unix-socket clusters, ignores inherited `PG*` connection settings, and stops and removes its clusters. Its local trust authentication is confined to private temporary sockets; it is not an example of network authentication policy.
 
-```bash
-# Базовый бэкап
-pg_basebackup -h localhost -U replicator -D /backup/base \
-  -Fp -Xs -P
+An operational drill should identify its source, backup IDs, target, expected records and invariants, dependencies, and acceptance criteria before restoration. Measure elapsed phases and record failures as well as success. Check application behavior, ownership and privileges, extensions, sequences, constraints, and required integrations. Row counts and checksum agreement are useful but insufficient: equal counts can hide different rows, and a perfectly restored database can still be paired with the wrong application configuration.
 
-# С checkpoint
-pg_basebackup -h localhost -U replicator -D /backup/base \
-  --checkpoint=fast -Fp -Xs -P
+Choose drill frequency according to risk and change rate. Exercise after material database, extension, backup-tool, credential, or storage changes; also test the failure of a normally available dependency. Restore into an environment that cannot accidentally send customer messages or duplicate external effects. A tiny local drill proves mechanisms and catches procedural errors, while a representative capacity drill is needed to establish an RTO.
 
-# Сжатый tar
-pg_basebackup -h localhost -U replicator -D /backup \
-  -Ft -z -Xs -P
-# Создаёт base.tar.gz и pg_wal.tar.gz
-```
-
----
-
-## WAL и PITR
-
-### Как работает WAL
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                      WAL (Write-Ahead Log)                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  1. Транзакция делает изменения                                │
-│                                                                 │
-│  2. Изменения записываются в WAL (append-only)                 │
-│     ┌──────────────────────────────────────────────────────┐   │
-│     │ LSN 0/1000: INSERT INTO orders VALUES (1, ...)       │   │
-│     │ LSN 0/1050: UPDATE accounts SET balance = ...        │   │
-│     │ LSN 0/1100: COMMIT                                   │   │
-│     └──────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  3. COMMIT возвращается после записи в WAL (не в таблицы!)     │
-│                                                                 │
-│  4. Фоновый процесс записывает данные в таблицы               │
-│                                                                 │
-│  DURABILITY: Даже при crash данные есть в WAL → recovery       │
-│                                                                 │
-│  WAL файлы: pg_wal/000000010000000000000001 (16MB each)        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Настройка архивирования WAL
-
-```bash
-# postgresql.conf
-wal_level = replica          # minimal, replica, logical
-archive_mode = on
-archive_command = 'cp %p /archive/%f'
-# Или в S3:
-# archive_command = 'aws s3 cp %p s3://mybucket/wal/%f'
-
-archive_timeout = 60         # Архивировать частично заполненный WAL каждые 60 сек
-```
-
-### PITR: Point-in-Time Recovery
-
-```bash
-# 1. Восстановить base backup
-pg_basebackup_restore или tar -xf base.tar.gz
-
-# 2. Создать recovery.signal
-touch /pgdata/recovery.signal
-
-# 3. Настроить postgresql.conf
-restore_command = 'cp /archive/%f %p'
-recovery_target_time = '2025-01-15 14:30:00'
-# Или: recovery_target_lsn = '0/1A000060'
-# Или: recovery_target_name = 'before_migration'
-
-# 4. Запустить PostgreSQL
-pg_ctl start -D /pgdata
-
-# PostgreSQL применит WAL до указанного момента
-```
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                         PITR                                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Base backup         WAL archives           Recovery target     │
-│  (понедельник)       (пн-пт)                (пятница 14:30)    │
-│                                                                 │
-│      │                  │                        │              │
-│      ▼                  ▼                        ▼              │
-│  ────┼──────────────────┼────────────────────────┼────▶        │
-│      │                                           │     time     │
-│      │◀──────────────────────────────────────────▶│              │
-│      │         Replay WAL до target time          │              │
-│      │                                           │              │
-│  ┌───┴───┐                                   ┌───┴───┐          │
-│  │ Base  │                                   │Restored│         │
-│  │Backup │                                   │  State │         │
-│  └───────┘                                   └────────┘         │
-│                                                                 │
-│  Можно восстановить на ЛЮБОЙ момент между base backup и        │
-│  последним заархивированным WAL                                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Инструменты
-
-### pgBackRest
-
-```bash
-# Конфигурация /etc/pgbackrest.conf
-[mydb]
-pg1-path=/var/lib/postgresql/16/main
-
-[global]
-repo1-path=/var/lib/pgbackrest
-repo1-retention-full=2
-
-# Full backup
-pgbackrest --stanza=mydb backup --type=full
-
-# Incremental backup
-pgbackrest --stanza=mydb backup --type=incr
-
-# Restore
-pgbackrest --stanza=mydb restore
-
-# PITR
-pgbackrest --stanza=mydb restore \
-  --target="2025-01-15 14:30:00" \
-  --target-action=promote
-```
-
-### Barman (для enterprise)
-
-```bash
-# Конфигурация /etc/barman.d/mydb.conf
-[mydb]
-conninfo = host=primary user=barman dbname=postgres
-backup_method = postgres
-streaming_conninfo = host=primary user=streaming_barman
-
-# Backup
-barman backup mydb
-
-# List backups
-barman list-backup mydb
-
-# Restore
-barman recover mydb 20250115T140000 /var/lib/postgresql/restore
-```
-
----
-
-## Стратегии бэкапов
-
-### Правило 3-2-1
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ПРАВИЛО 3-2-1                                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  3 копии данных                                                │
-│  │                                                              │
-│  ├── Primary database                                          │
-│  ├── Local backup (быстрый restore)                            │
-│  └── Offsite backup (disaster recovery)                        │
-│                                                                 │
-│  2 разных типа носителей                                       │
-│  │                                                              │
-│  ├── SSD/HDD на сервере                                        │
-│  └── Object storage (S3, GCS)                                  │
-│                                                                 │
-│  1 копия offsite                                               │
-│  │                                                              │
-│  └── Другой datacenter / регион / облако                       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Расписание бэкапов
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  ТИПИЧНОЕ РАСПИСАНИЕ                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Для RPO = 1 hour, RTO = 4 hours:                              │
-│                                                                 │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │ Full backup:    Воскресенье 02:00                        │  │
-│  │ Incremental:    Ежедневно 02:00                          │  │
-│  │ WAL archive:    Непрерывно (каждый полный сегмент)       │  │
-│  │ WAL timeout:    60 секунд (форсировать архив)            │  │
-│  └──────────────────────────────────────────────────────────┘  │
-│                                                                 │
-│  Retention:                                                     │
-│  • Full backups: 4 недели                                      │
-│  • Incremental: 7 дней                                         │
-│  • WAL archives: 7 дней (или до oldest backup)                 │
-│                                                                 │
-│  Для RPO = 0 (zero data loss):                                 │
-│  • Synchronous replication + streaming backup                   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Тестирование восстановления
-
-```bash
-#!/bin/bash
-# restore_test.sh — ОБЯЗАТЕЛЬНО тестировать регулярно!
-
-# 1. Восстановить в отдельную директорию
-pg_restore -d testdb backup.dump
-
-# 2. Проверить целостность
-psql testdb -c "SELECT count(*) FROM orders;"
-psql testdb -c "SELECT count(*) FROM users;"
-
-# 3. Проверить constraints
-psql testdb -c "
-  SELECT conname, conrelid::regclass
-  FROM pg_constraint
-  WHERE NOT convalidated;"
-
-# 4. Замерить время
-time pg_restore -d testdb backup.dump
-
-# 5. Отправить алерт если проблема
-if [ $? -ne 0 ]; then
-  send_alert "Restore test failed!"
-fi
-```
-
----
-
-## Связи
-
-- [[databases-overview]] — карта раздела
-- [[databases-replication-sharding]] — репликация для HA
-- [[cloud-disaster-recovery]] — DR в облаке
-- [[devops-incident-management]] — incident response
-
----
-
-## Источники
-
-### Теоретические основы
-- Mohan C. et al. (1992). *ARIES: A Transaction Recovery Method*. — WAL-based recovery: redo + undo + checkpoints
-- Gray J., Reuter A. (1993). *Transaction Processing: Concepts and Techniques*. — Формальные модели recovery и backup
-
-### Практические руководства
-- [PostgreSQL Backup and Restore](https://www.postgresql.org/docs/current/backup.html)
-- [pgBackRest Documentation](https://pgbackrest.org/)
-- [Barman Documentation](https://www.pgbarman.org/)
-- *PostgreSQL 16 Administration Cookbook*. — Chapter on Backup
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему репликация не заменяет бэкапы?
-> Репликация копирует ВСЕ изменения, включая ошибочные: DROP TABLE на мастере мгновенно удалит данные на реплике. Бэкап — это snapshot на определённый момент, позволяющий откатиться к состоянию до ошибки. PITR (Point-in-Time Recovery) через WAL-архивы позволяет восстановить БД на любой момент в прошлом. Репликация для HA, бэкапы для DR.
-
-> [!question]- Чем отличается RTO от RPO и как они определяют стратегию бэкапов?
-> RPO (Recovery Point Objective) — максимально допустимая потеря данных (сколько данных можно потерять). RTO (Recovery Time Objective) — максимально допустимое время восстановления. RPO 0 = streaming replication + synchronous commit. RPO 1 час = hourly WAL archiving. RTO 5 мин = hot standby. RTO 1 час = cold restore from backup. Стоимость растёт экспоненциально при снижении RPO/RTO.
-
-> [!question]- Почему правило 3-2-1 критично для стратегии бэкапов?
-> 3-2-1: 3 копии данных, на 2 разных типах носителей, 1 копия off-site (в другом физическом месте). Защищает от: аппаратного сбоя (разные носители), стихийного бедствия/пожара (off-site), человеческой ошибки (несколько копий), ransomware (offline копия). Без off-site бэкапа пожар в дата-центре уничтожит все данные.
-
-> [!question]- Когда использовать logical backup (pg_dump) а когда physical (pg_basebackup)?
-> Logical backup (pg_dump): портируемый SQL, можно выбрать таблицы, переносить между версиями PostgreSQL, но медленный для больших БД (TB). Physical backup (pg_basebackup): копия файлов БД, быстрее для больших объёмов, поддерживает PITR через WAL, но привязан к конкретной версии и платформе.
-
----
-
-## Ключевые карточки
-
-Что такое PITR (Point-in-Time Recovery)?
-?
-Восстановление БД на любой момент в прошлом. Работает через базовый бэкап + replay WAL-архивов до нужного момента. Позволяет откатить случайный DROP TABLE, восстановив данные на секунду до ошибки.
-
-Что такое WAL archiving?
-?
-Непрерывное копирование WAL-сегментов (журнала изменений) в безопасное хранилище (S3, NFS). Каждый сегмент 16 MB. В связке с base backup позволяет PITR. Команда: archive_command в postgresql.conf.
-
-Что такое правило 3-2-1 для бэкапов?
-?
-3 копии данных, 2 разных типа носителей (SSD + S3), 1 копия off-site (другой регион/дата-центр). Защищает от любого одиночного сбоя: железо, пожар, ransomware, человеческая ошибка.
-
-Чем отличается Hot Standby от Cold Standby?
-?
-Hot Standby: реплика постоянно работает, принимает read-запросы, мгновенный failover (секунды). Cold Standby: сервер выключен, при сбое нужно запустить и восстановить из бэкапа (минуты-часы). Hot дороже, но RTO значительно ниже.
-
-Что делает pgBackRest?
-?
-Enterprise-инструмент для бэкапов PostgreSQL: full/incremental/differential backup, параллельное сжатие, WAL archiving в S3/GCS, PITR, верификация бэкапов. Замена pg_basebackup для production.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[databases-monitoring-security]] | Мониторинг и безопасность БД |
-| Углубиться | [[cloud-databases-complete]] | Managed backups в AWS RDS, Aurora, GCP Cloud SQL |
-| Смежная тема | [[cloud-disaster-recovery]] | DR-стратегии в облаке, multi-region failover |
-| Смежная тема | [[devops-incident-management]] | Incident response при сбое БД |
-| Обзор | [[databases-overview]] | Вернуться к карте раздела |
-
----
-
-*Обновлено: 2026-01-09 — добавлены педагогические секции (5 аналогий: страховка/RTO-RPO, машина времени/PITR, сейф/3-2-1, фотоальбом vs клон/logical-physical, чёрный ящик/WAL; 6 типичных ошибок с решениями; 5 ментальных моделей DR) | PostgreSQL 16*
+Gray and Reuter's *Transaction Processing: Concepts and Techniques* develops recovery foundations, while Mohan and colleagues' ARIES work explains an influential WAL-based recovery design. PostgreSQL's specific recovery model should be read through its own manuals and [Database Internals Complete](database-internals-complete.md). Continue with [Databases Monitoring Security](databases-monitoring-security.md) for the signals and privileges protecting the recovery path, [Cloud Disaster Recovery](../cloud/cloud-disaster-recovery.md) for wider infrastructure failures, and [Devops Incident Management](../devops/devops-incident-management.md) for incident coordination. [Cloud Databases Complete](cloud-databases-complete.md) and [Databases Overview](databases-overview.md) connect the topic to managed services and the rest of the database route.

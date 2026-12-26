@@ -1,7 +1,7 @@
 ---
 title: "Home"
 created: 2025-11-24
-modified: 2026-02-14
+modified: 2026-12-26
 type: index
 aliases:
   - Home
@@ -9,524 +9,199 @@ aliases:
 tags:
   - type/index
   - navigation
+lang: en
 ---
 
 # Knowledge Vault
 
-> Персональная база знаний по IT, архитектуре и мышлению.
-> **820 материалов** в 5 зонах знаний с **системой активного обучения**.
-> Счётчики ниже сверены с диском 2026-07-25.
+A learning reference for software, systems, AI, and engineering practice. Use a question or prerequisite to choose an entry point, then follow the connections into greater depth.
 
-**Для обучения:** [[study-dashboard]] — дашборд прогресса | [[learning-system-guide]] — как учиться с vault | [[recommended-plugins]] — рекомендуемые плагины
+The vault is moving to English. As of 2026-11-07, the curated inventory marks **281 of 851** files as editorially reviewed; **545** unreviewed files contain Cyrillic; **25** additional files without Cyrillic also await editorial review. Language coverage does not certify technical correctness. The Android quality route connects [[android-app-startup-performance]], [[android-performance-profiling]], [[android-permissions-security]], [[android-notifications]], [[android-on-device-ai]], [[android-background-work]], [[android-async-evolution]], [[android-async-testing]], [[android-coroutines-mistakes]], [[android-coroutines-guide]], and [[android-flow-guide]]: measure before optimizing, diagnose from traces, request only the access a feature needs, distinguish notification presentation from guaranteed delivery, select on-device ML with explicit capability checks and fallbacks, match persistent deferred work to user-visible ongoing tasks, test coroutine timing with virtual schedulers, review coroutine ownership, cancellation, and failure contracts, and match Android scope and library choices to lifecycle, delivery, and durability requirements. [[english-migration-2026-10-27]] records file-level status, and [[knowledge-base-audit-2026-10-21]] records the broader technical audit.
 
----
+For personal study, [[study-dashboard]] displays learning progress, [[learning-system-guide]] explains study workflows, and [[recommended-plugins]] describes optional Obsidian plugins. These older guides are also subject to review.
 
-## Точки входа
+## Choose an entry point
 
-> Одна база, много способов войти. Выбери свой формат.
-
-| Формат | Описание |
-|--------|----------|
-| **Я [роль]** | Персональная карта: [[role-mobile-developer]] · [[role-tech-lead]] · [[role-backend-engineer]] · [[role-interview-candidate]] |
-| **Концепция X везде** | Одна тема на всех платформах: [[concept-concurrency-everywhere]] · [[concept-memory-management]] · [[concept-architecture-patterns]] · [[concept-dependency-injection]] · [[concept-testing-strategies]] · [[concept-build-systems]] |
-| **У меня проблема** | Диагностика: [[problem-app-performance]] · [[problem-interview-preparation]] · [[problem-team-not-shipping]] · [[problem-choosing-architecture]] · [[problem-scaling-codebase]] |
-| **Помоги выбрать** | Деревья решений: [[decide-di-framework]] · [[decide-architecture-pattern]] · [[decide-database-approach]] · [[decide-cross-platform-strategy]] · [[decide-api-style]] |
-| **Построить X** | От нуля до прода: [[build-production-android-app]] · [[build-production-ios-app]] · [[build-kmp-shared-library]] · [[build-ai-powered-feature]] |
-| **К интервью** | По ролям и таймингу: [[interview-android-senior]] · [[interview-system-design]] · [[interview-behavioral-leadership]] |
-| **Мой уровень** | Оцени себя: [[maturity-ladder]] |
-| **Топ файлы** | 30 самых полезных: [[quick-reference]] |
-| **Что нового** | Последние обновления: [[whats-new]] |
-| **Глоссарий** | Найти термин: [[glossary-index]] |
-
----
-
-## Быстрая навигация
-
-| Вопрос | Куда идти |
-|--------|-----------|
-| Готовлюсь к интервью? | [[cs-fundamentals-overview]] → [[cs-fundamentals-moc]] |
-| Изучаю Android? | [[android-overview]] → [[android-moc]] |
-| Изучаю iOS? | [[ios-overview]] → [[ios-moc]] |
-| Изучаю язык Swift? | [[swift-overview]] → [[swift-moc]] |
-| Перехожу с Android на iOS? | [[cross-languages]] → [[swift-value-semantics]] |
-| Изучаю Kotlin Multiplatform? | [[kmp-overview]] → [[kmp-moc]] |
-| Сравниваю iOS и Android? | [[cross-platform-overview]] → [[cross-platform-moc]] |
-| Хочу понять JVM? | [[jvm-overview]] → [[jvm-moc]] |
-| Проектирую архитектуру? | [[architecture-overview]] → [[architecture-moc]] |
-| Работаю с базами данных? | [[databases-overview]] → [[databases-moc]] |
-| Настраиваю CI/CD? | [[devops-overview]] → [[devops-moc]] |
-| Безопасность приложения? | [[security-overview]] → [[security-moc]] |
-| Работаю с AI/ML? | [[ai-ml-overview-v2]] → [[ai-engineering-moc]] |
-| Ищу работу? | [[career-moc]] |
-| Хочу стать лидером? | [[leadership-overview]] → [[leadership-moc]] |
-| Улучшаю коммуникацию? | [[communication-overview]] → [[communication-moc]] |
-
----
-
-## Учебные маршруты
-
-> Структурированные пути обучения от основ до экспертного уровня по ключевым областям.
-> Каждый путь содержит чек-листы, время чтения, дни повторения и рекомендации по пропуску.
-
-### По областям (фокус на одной теме)
-
-| Область | Путь обучения | Файлов |
-|---------|---------------|--------|
-| Android | [[android-learning-path]] | 66 |
-| CS Fundamentals | [[cs-fundamentals-learning-path]] | 62 |
-| iOS | [[ios-learning-path]] | 45 |
-| JVM | [[jvm-learning-path]] | 37 |
-| Kotlin Multiplatform | [[kmp-learning-path]] | 37 |
-| CS Foundations | [[cs-foundations-learning-path]] | 23 |
-
-### Интерливинг-пути (чередование тем для лучшего усвоения)
-
-| Роль / Цель | Путь обучения | Области | Недель |
-|-------------|---------------|---------|--------|
-| Backend Engineer | [[interleaved-backend-engineer]] | Architecture, DB, Security, DevOps, Cloud, Networking | ~9 |
-| Mobile Expert | [[interleaved-mobile-expert]] | Android, iOS, Cross-Platform, KMP | ~12 |
-| Interview Prep | [[interleaved-interview-prep]] | CS Fundamentals, Career, Architecture | ~10 |
-| Tech Lead | [[interleaved-tech-lead]] | Leadership, Communication, Architecture, Career | ~10 |
-| Full Stack Foundation | [[interleaved-full-stack-foundation]] | Programming, DB, Networking, Security, OS, Cloud | ~10 |
-
----
-
-## Зоны знаний
-
-### 100 — Foundations: Фундамент
-
-> Прежде чем строить — пойми, как работает компьютер.
-
-#### CS Fundamentals
-> 63 материала: алгоритмы, структуры данных, паттерны решения
-
-**Рекомендуемый путь:** [[cs-fundamentals-overview]]
-
-**Ключевые материалы:**
-- [[patterns-overview]] — 30+ алгоритмических паттернов
-- [[two-pointers-pattern]] — Two Pointers, Fast/Slow
-- [[dp-patterns]] — Dynamic Programming
-- [[binary-search-pattern]] — Binary Search и вариации
-
-**MOC:** [[cs-fundamentals-moc]]
-
----
-
-#### Operating Systems
-> 8 материалов: процессы, память, файловые системы
-
-- [[os-overview]] — Обзор ОС
-- [[os-processes-threads]] — Процессы и потоки
-- [[os-memory-management]] — Управление памятью
-- [[os-synchronization]] — Синхронизация
-- [[os-scheduling]] — Планировщики
-- [[os-file-systems]] — Файловые системы
-- [[os-io-devices]] — I/O
-- [[os-virtualization]] — Виртуализация
-
-**MOC:** [[os-moc]]
-
----
-
-#### JVM Platform
-> 39 материалов: JVM internals, Java, Kotlin
-
-**Рекомендуемый путь:** [[jvm-overview]]
-
-**JVM Internals:**
-- [[jvm-basics-history]] — История, архитектура
-- [[jvm-memory-model]] — Память, GC
-- [[jvm-concurrency-overview]] — Concurrency, JMM
-- [[jvm-production-debugging]] — Профилирование, debugging
-
-**Kotlin:**
-- [[kotlin-overview]] — Обзор языка
-- [[kotlin-coroutines]] — Корутины
-- [[kotlin-flow]] — Reactive streams
-
-**MOC:** [[jvm-moc]], [[kotlin-moc]]
-
----
-
-#### Programming Fundamentals
-> 30 материалов: чистый код, паттерны, принципы, инструментарий
-
-- [[programming-overview]] — Обзор
-- [[solid-principles]] — SOLID принципы
-- [[design-patterns-overview]] — Factory, Strategy, Observer
-- [[testing-fundamentals]] — Пирамида тестов, TDD
-- [[functional-programming]] — FP основы
-- [[concurrency-fundamentals]] — Concurrency
-- [[error-handling]] — Обработка ошибок
-- [[refactoring-catalog]] — Рефакторинг
-
-**MOC:** [[programming-moc]]
-
----
-
-### 200 — Platforms: Платформы
-
-> Где твой код работает. Мобильные платформы, JVM, кроссплатформа.
-
-#### Android Development
-> 154 материала: от основ до продвинутых паттернов, включая курс по 3D-графике (66 материалов)
-
-**Рекомендуемый путь:** [[android-overview]]
-
-**Ключевые материалы:**
-- [[android-architecture-patterns]] — MVVM, MVI, Clean Architecture
-- [[android-compose]] — Jetpack Compose
-- [[android-coroutines-mistakes]] — Ошибки с корутинами
-- [[android-dependency-injection]] — Hilt, Koin, Dagger
-- [[android-graphics-3d-moc]] — ⭐ курс по 3D-графике: 16 модулей от математики до capstone
-
-**MOC:** [[android-moc]]
-
----
-
-#### iOS Development
-> 45 материалов: SwiftUI, UIKit, async/await, архитектура
-
-**Рекомендуемый путь:** [[ios-overview]]
-
-**Ключевые материалы:**
-- [[ios-architecture-patterns]] — MVVM, VIPER, TCA
-- [[ios-swiftui]] — SwiftUI
-- [[ios-concurrency-mistakes]] — async/await, Actors
-- [[ios-process-memory]] — ARC, retain cycles
-
-**MOC:** [[ios-moc]]
-
----
-
-#### Swift (язык)
-> 14 материалов: типы, протоколы, семантика значений, метапрограммирование, ABI
-
-**Рекомендуемый путь:** [[swift-overview]]
-
-**Ключевые материалы:**
-- [[swift-value-semantics]] — struct vs class, copy-on-write, владение
-- [[swift-type-system]] — `some` против `any`, овеществлённые дженерики
-- [[swift-protocols]] — protocol-oriented programming и его ловушки
-- [[swift-runtime-dispatch]] — во что компилируется вызов и сколько он стоит
-
-**MOC:** [[swift-moc]]
-
----
-
-#### Kotlin Multiplatform
-> 37 материалов: shared code, Compose MP, production
-
-**Рекомендуемый путь:** [[kmp-overview]]
-
-- [[kmp-overview]] — Обзор KMP
-- [[kmp-architecture-patterns]] — Архитектура KMP проектов
-- [[compose-mp-overview]] — Compose Multiplatform
-
-**MOC:** [[kmp-moc]]
-
----
-
-#### Cross-Platform
-> 24 материала: iOS vs Android сравнения по аспектам
-
-**Рекомендуемый путь:** [[cross-platform-overview]]
-
-- [[cross-memory-management]] — ARC vs GC
-- [[cross-lifecycle]] — Lifecycle сравнение
-- [[cross-architecture]] — Архитектурные паттерны
-
-**MOC:** [[cross-platform-moc]]
-
----
-
-#### CS Foundations
-> 29 материалов: низкоуровневые основы — память, компиляция, типы, interop
-
-**Рекомендуемый путь:** [[cs-foundations-overview]]
-
-- Memory, Compilation, Concurrency
-- Type Systems, Platform Interop
-
-**MOC:** [[cs-foundations-moc]]
-
----
-
-### 300 — Systems: Проектирование и эксплуатация
-
-> Как проектировать, строить и поддерживать production-системы.
-
-#### Архитектура систем
-> 16 материалов: проектирование систем, паттерны, API Design, технический долг
-
-- [[microservices-vs-monolith]] — Когда что выбирать
-- [[technical-debt]] — $2 триллиона проблем
-- [[api-design]] — REST, GraphQL и когда что использовать
-- [[caching-strategies]] — Redis и стратегии кэширования
-- [[event-driven-architecture]] — Kafka, Event Sourcing, Saga
-- [[performance-optimization]] — От 3s до 300ms
-- [[architecture-distributed-systems]] — Распределённые системы
-- [[architecture-resilience-patterns]] — Circuit Breaker, Retry, Bulkhead
-
-**MOC:** [[architecture-moc]]
-
----
-
-#### Databases
-> 15 материалов: SQL, NoSQL, оптимизация запросов
-
-- [[databases-overview]] — Обзор баз данных
-- [[databases-sql-fundamentals]] — SQL основы
-- [[databases-transactions-acid]] — Транзакции, ACID
-- [[databases-nosql-comparison]] — MongoDB, Redis, Cassandra
-- [[database-design-optimization]] — Индексы, N+1
-- [[databases-replication-sharding]] — Репликация, шардинг
-- [[databases-backup-recovery]] — Бэкапы
-- [[databases-monitoring-security]] — Мониторинг
-
-**MOC:** [[databases-moc]]
-
----
-
-#### Networking
-> 23 материала: от физического уровня до cloud networking
-
-- [[networking-overview]] — Обзор сетей
-- [[network-physical-layer]] — L1: физический уровень
-- [[network-ip-routing]] — L3: IP, маршрутизация
-- [[network-transport-layer]] — L4: TCP, UDP
-- [[network-dns-tls]] — DNS, TLS
-- [[network-http-evolution]] — HTTP/1.1 → HTTP/3
-- [[network-cloud-modern]] — Cloud networking
-- [[os-networking]] — Сетевой стек ОС
-
-**MOC:** [[networking-moc]]
-
----
-
-#### Security
-> 19 материалов: безопасность приложений, OWASP, AuthN/AuthZ, DevSecOps
-
-- [[security-overview]] — Обзор безопасности
-- [[web-security-owasp]] — OWASP Top 10
-- [[authentication-authorization]] — Навигационный хаб AuthN/AuthZ (7 файлов)
-- [[security-cryptography-fundamentals]] — Криптография
-- [[security-https-tls]] — HTTPS, TLS
-- [[security-api-protection]] — API Security
-- [[security-secrets-management]] — Secrets
-- [[security-incident-response]] — Incident response
-
-**MOC:** [[security-moc]]
-
----
-
-#### DevOps & Platform
-> 10 материалов: контейнеры, CI/CD, инфраструктура, мониторинг
-
-- [[devops-overview]] — Обзор DevOps практик
-- [[docker-for-developers]] — Docker для разработчиков
-- [[ci-cd-pipelines]] — Автоматизация от коммита до прода
-- [[git-workflows]] — Trunk-Based, GitFlow
-- [[kubernetes-basics]] — Оркестрация контейнеров
-- [[kubernetes-advanced]] — HPA, Operators, Service Mesh
-- [[observability]] — Logs, Metrics, Traces
-- [[infrastructure-as-code]] — Terraform
-- [[gitops-argocd-flux]] — GitOps практики
-- [[devops-incident-management]] — Incident management
-
-**MOC:** [[devops-moc]]
-
----
-
-#### Cloud & Infrastructure
-> 7 материалов: AWS, GCP, Azure, Serverless
-
-- [[cloud-overview]] — Обзор облачных платформ
-- [[cloud-platforms-essentials]] — AWS, GCP, Azure основы
-- [[cloud-aws-core-services]] — EC2, S3, Lambda, RDS
-- [[cloud-gcp-core-services]] — Compute, Storage, BigQuery
-- [[cloud-serverless-patterns]] — Serverless
-- [[cloud-networking-security]] — VPC, Security Groups
-- [[cloud-disaster-recovery]] — DR стратегии
-
-**MOC:** [[cloud-moc]]
-
----
-
-### 400 — AI/ML: Интеллект
-
-> Слой интеллекта: от основ LLM до production AI-систем.
-
-#### AI/ML Engineering
-> 43 материала: от основ LLM до production-ready AI систем
-
-**Рекомендуемый путь:** [[ai-ml-overview-v2]] — полная карта знаний
-
-**Быстрый старт:**
-- [[llm-fundamentals]] — Архитектура Transformer, токенизация
-- [[models-landscape]] — GPT-4o, Claude, Gemini, Llama, DeepSeek
-- [[prompt-engineering-masterclass]] — Zero-shot, Few-shot, CoT, ReAct
-
-**Практические проекты:**
-- [[tutorial-rag-chatbot]] — RAG чат-бот с LangChain + ChromaDB
-- [[tutorial-ai-agent]] — AI Agent с инструментами
-- [[tutorial-document-qa]] — Document Q&A с extraction
-
-**Справочники:**
-- [[ai-tools-ecosystem-2025]] — Каталог инструментов 2025
-- [[agent-frameworks-comparison]] — LangGraph vs CrewAI vs AutoGen
-
-**MOC:** [[ai-engineering-moc]]
-
----
-
-### 500 — Craft: Мастерство
-
-> Человеческий фактор: лидерство, коммуникация, мышление, карьера.
-
-#### Карьера и поиск работы
-> 40 материалов: от анализа рынка до negotiation
-
-**Рекомендуемый путь:** [[career-moc]]
-
-**Ключевые материалы:**
-- [[se-interview-foundation]] — Основы интервью SE
-- [[android-senior-2026]] — Android Senior подготовка
-- [[salary-benchmarks]] — Зарплаты по регионам
-- [[ai-interview-preparation]] — AI-powered подготовка
-
-**MOC:** [[career-moc]]
-
----
-
-#### Leadership
-> 44 материала: менеджмент, найм, командная динамика, стратегия
-
-**Рекомендуемый путь:** [[leadership-overview]]
-
-- Роли: Tech Lead, Engineering Manager, Director
-- Engineering Management, найм, 1-1
-- Организационный дизайн, tech strategy
-
-**MOC:** [[leadership-moc]]
-
----
-
-#### Communication
-> 26 материалов: презентации, переговоры, письменная речь
-
-**Рекомендуемый путь:** [[communication-overview]]
-
-- Fundamentals → Listening → Feedback
-- Difficult Conversations → Negotiations
-- Presentations → Written → Cross-cultural
-
-**MOC:** [[communication-moc]]
-
----
-
-#### Мышление и обучение
-> 22 материала: метакогниция, когнитивные искажения, фокус
-
-- [[thinking-overview]] — Обзор
-- [[metacognition]] — Думать о том, как думаешь
-- [[cognitive-biases]] — Ловушки разума
-- [[deep-work]] — Фокус в мире отвлечений
-- [[mental-models]] — Инструментарий мышления
-- [[systems-thinking]] — Системное мышление
-- [[learning-complex-things]] — Как изучать сложное
-- [[how-brain-learns]] — Нейронаука обучения
-- [[flow-state]] — Состояние потока
-- [[deliberate-practice]] — Осознанная практика
-
-**MOC:** [[thinking-moc]]
-
----
-
-## Структура базы
-
-```
-100-foundations/   → Фундамент (144 файла)
-  ├── cs-fundamentals/    → 63: Алгоритмы и паттерны
-  ├── cs-foundations/      → 61: Память, компиляция, типы
-  ├── operating-systems/   → 8: Процессы, планировщики
-  ├── jvm/                 → 37: JVM, Java, Kotlin
-  └── programming/         → 12: Код, SOLID, паттерны
-
-200-platforms/     → Платформы (246 файлов)
-  ├── android/             → 70: Android Development
-  ├── ios/                 → 45: iOS Development
-  ├── kotlin-multiplatform/ → 70: KMP, Compose MP
-  ├── cross-platform/      → 24: iOS vs Android
-  └── cs-foundations/ (→ в 100-foundations)
-
-300-systems/       → Проектирование и эксплуатация (91 файл)
-  ├── architecture/        → 16: System Design, API
-  ├── databases/           → 16: SQL, NoSQL
-  ├── networking/          → 23: Сети и протоколы
-  ├── security/            → 19: OWASP, AuthN/AuthZ
-  ├── devops/              → 10: Docker, K8s, CI/CD
-  └── cloud/               → 7: AWS, GCP, Azure
-
-400-ai-ml/         → Интеллект (43 файла)
-  ├── 01-foundations/      → LLM, модели, обзоры
-  ├── 02-core-skills/      → RAG, Embeddings, Prompt Eng.
-  ├── 03-advanced/         → Agents, MCP, Multimodal
-  ├── 04-agents/           → Фреймворки, отладка, production
-  ├── 05-production/       → Cost, Deploy, Monitoring
-  ├── 06-specialized/      → Mobile AI, Data Prep
-  └── 07-tutorials/        → Практические проекты
-
-500-craft/         → Мастерство (149 файлов)
-  ├── leadership/          → 44: Лидерство и менеджмент
-  ├── career/              → 40: Карьера, поиск работы
-  ├── communication/       → 26: Коммуникация
-  └── thinking/            → 22: Мышление и обучение
-
-800-resources/     → Справочники
-900-system/        → Навигация, индексы, мета
-  ├── _MOCs/               → 21 карта навигации
-  ├── _views/              → 31 точка входа
-  ├── _meta/               → Стандарты контента, в т.ч. versions.md
-  ├── _plans/              → Планы развития, в т.ч. unwritten.md
-  └── _templates/          → Шаблоны заметок
-```
-
-**Служебное — куда смотреть, когда правишь базу:**
-
-| Файл | Зачем |
+| Approach | Where to begin |
 |---|---|
-| [[versions]] | Единый источник правды по версиям. В прозе материалов версий быть не должно |
-| [[unwritten]] | Реестр тем, на которые ссылались, но которых нет. Колонка «Спрос» = приоритет |
-| [[frontmatter-standard]] | Какие поля обязательны и что они означают |
-| [[study-dashboard]] | Прогресс обучения (Dataview); поля SRS — opt-in |
+| My role | [[role-mobile-developer]] · [[role-tech-lead]] · [[role-backend-engineer]] · [[role-interview-candidate]] · [System Design & Staff Architect](../300-systems/system-design/system-design-moc.md) · [AI Engineer](../400-ai-ml/ai-engineering-moc.md) |
+| One concept across platforms | [[concept-concurrency-everywhere]] · [[concept-memory-management]] · [[concept-architecture-patterns]] · [[concept-dependency-injection]] · [[concept-testing-strategies]] · [[concept-build-systems]] |
+| A problem to diagnose | [[problem-app-performance]] · [[problem-interview-preparation]] · [[problem-team-not-shipping]] · [[problem-choosing-architecture]] · [[problem-scaling-codebase]] |
+| A decision to compare | [[decide-di-framework]] · [[decide-architecture-pattern]] · [[decide-database-approach]] · [[decide-cross-platform-strategy]] · [[decide-api-style]] |
+| A project to build | [[build-production-android-app]] · [[build-production-ios-app]] · [[build-kmp-shared-library]] · [[build-ai-powered-feature]] |
+| An interview format | [[interview-android-senior]] · [[interview-system-design]] · [[interview-behavioral-leadership]] |
+| Assess preparation | [[maturity-ladder]] |
+| Find a reference | [[quick-reference]] |
+| Find a term | [[glossary-index]] |
+| Browse recorded updates | [[whats-new]] |
 
----
+## Quick navigation
 
-## Карта навигации
+| Question | Route |
+|---|---|
+| Preparing for algorithms interviews? | [[cs-fundamentals-overview]] → [[cs-fundamentals-moc]] |
+| Learning Android? | [[android-overview]] → [[android-moc]] |
+| Understanding Android async work? | [[android-threading]] → [[android-async-evolution]] → [[android-asynctask-deprecated]] → [[android-executors]] → [[android-coroutines-guide]] → [[android-flow-guide]] → [[android-async-testing]] → [[android-coroutines-mistakes]] |
+| Learning iOS? | [[ios-overview]] → [[ios-moc]] |
+| Learning Swift? | [[swift-overview]] → [[swift-moc]] |
+| Moving from Android to iOS? | [[cross-languages]] → [[swift-value-semantics]] |
+| Learning Kotlin Multiplatform? | [[kmp-overview]] → [[kmp-moc]] |
+| Comparing iOS and Android? | [[cross-platform-overview]] → [[cross-platform-moc]] |
+| Understanding the JVM? | [[jvm-overview]] → [[jvm-moc]] |
+| Designing architecture & systems? | [System Design MOC](../300-systems/system-design/system-design-moc.md) → [How Modern Internet Systems Work](../300-systems/system-design/how-modern-internet-systems-work.md) → [Systems Glossary](../300-systems/system-design/systems-glossary.md) |
+| Working with databases? | [[databases-overview]] → [[databases-moc]] |
+| Building CI/CD? | [[devops-overview]] → [[devops-moc]] |
+| Securing an application? | [[security-overview]] → [[security-moc]] |
+| Building an AI system? | [AI Engineering MOC](../400-ai-ml/ai-engineering-moc.md) → [How Modern AI Tools Work](../400-ai-ml/00-start-here/how-modern-ai-tools-work.md) → [AI Glossary](../400-ai-ml/ai-glossary.md) |
+| Looking for work? | [[career-moc]] |
+| Developing leadership skills? | [[leadership-overview]] → [[leadership-moc]] |
+| Improving communication? | [[communication-overview]] → [[communication-moc]] |
 
-```
-                    ┌──────────────────┐
-                    │    Home.md       │
-                    │  (этот файл)     │
-                    └────────┬─────────┘
-                             │
-      ┌──────────────────────┼──────────────────────┐
-      │                      │                      │
-      ▼                      ▼                      ▼
-┌───────────┐      ┌──────────────┐       ┌──────────────┐
-│ 900-system│      │  5 зон знаний │       │ 800-resources│
-│  /_MOCs/  │      │  (контент)   │       │ (справочники)│
-├───────────┤      └──────────────┘       └──────────────┘
-│21 карта   │
-│навигации  │
-├───────────┤      Каждая область:
-│ _views/   │      ├── *-overview.md (вход)
-│31 точка   │      └── *-moc.md     (карта)
-│входа      │
-└───────────┘
-```
+## Learning paths
 
----
+[System Design & Distributed Systems](../300-systems/system-design/system-design-moc.md) and [AI Engineering](../400-ai-ml/ai-engineering-moc.md) are the revised top-down sequences with canonical visual diagrams, glossaries, end-to-end production blueprints, and tested local labs. The other routes below remain useful navigation, but their schedules, completeness, and technical details have not all received the same editorial pass. Reading a route does not by itself establish professional mastery.
 
-*Последнее обновление: 2026-02-14*
+| Subject | Focused path |
+|---|---|
+| Android | [[android-learning-path]] |
+| CS fundamentals | [[cs-fundamentals-learning-path]] |
+| iOS | [[ios-learning-path]] |
+| JVM | [[jvm-learning-path]] |
+| Kotlin Multiplatform | [[kmp-learning-path]] |
+| CS foundations | [[cs-foundations-learning-path]] |
+
+Routes that alternate related topics connect a practical goal to several foundations:
+
+| Goal | Route | Connected subjects |
+|---|---|---|
+| Backend engineering | [[interleaved-backend-engineer]] | Architecture, databases, security, DevOps, cloud, networking |
+| Mobile development | [[interleaved-mobile-expert]] | Android, iOS, cross-platform comparisons, KMP |
+| Interview preparation | [[interleaved-interview-prep]] | Algorithms, career preparation, architecture |
+| Technical leadership | [[interleaved-tech-lead]] | Leadership, communication, architecture, career |
+| Full-stack foundations | [[interleaved-full-stack-foundation]] | Programming, databases, networking, security, operating systems, cloud |
+
+## 100 — Foundations
+
+Foundations explain the mechanisms on which languages, platforms, and services depend. The directory contains 129 Markdown files in the October 27, 2026 inventory; a file count does not measure review coverage.
+
+### Algorithms and data structures
+
+Start with [[cs-fundamentals-overview]], then use [[patterns-overview]] to connect problem constraints with techniques. [[two-pointers-pattern]] develops coordinated traversal, [[dp-patterns]] develops reuse of subproblems, and [[binary-search-pattern]] develops ordered and monotone search. The wider map is [[cs-fundamentals-moc]].
+
+### Computer science foundations
+
+[[cs-foundations-overview]] connects memory, compilation, concurrency, type systems, and platform interoperability. [[cs-foundations-moc]] maps the deeper explanations. These files live under `100-foundations/cs-foundations`.
+
+### Operating systems
+
+[[os-overview]] introduces the subject. Follow [[os-processes-threads]] for execution units, [[os-memory-management]] for memory, [[os-synchronization]] for coordination, and [[os-scheduling]] for allocating execution time. [[os-file-systems]], [[os-io-devices]], and [[os-virtualization]] explain persistent storage, device interaction, and virtualized environments. Use [[os-moc]] to navigate the whole area.
+
+### Programming practice
+
+[[programming-overview]] leads into [[solid-principles]] and [[design-patterns-overview]]. Connect those design techniques with [[testing-fundamentals]], [[tdd-practice]], [[functional-programming]], [[concurrency-fundamentals]], [[error-handling]], [[refactoring-catalog]], [[module-systems]] for visibility and API boundaries, [[build-systems-theory]] for dependency graphs and invalidation, and [[dependency-resolution]] for version selection and lock files; [[type-systems-theory]] explains the guarantees and limits of type rules. [[programming-overview]] → [[programming-moc]] organizes the broader material.
+
+## 200 — Platforms
+
+These chapters explain where code runs and how platform constraints shape it. The October 27 inventory contains 324 Markdown files across Android, iOS, Swift, JVM, KMP, and cross-platform comparisons.
+
+### Android
+
+For task selection and on-device model architecture, continue to [[android-on-device-ai]]. Then use [[android-background-work]] to distinguish deferred persistent tasks, user-started transfers, foreground services, and exact alarms by their user-facing contract; [[android-async-testing]] explains deterministic tests for coroutine scheduling, Flow, and cancellation.
+
+Begin with [[android-overview]]. [[android-architecture-patterns]] compares architectural approaches, [[android-compose]] covers UI construction, [[android-coroutines-mistakes]] examines concurrency failures, and [[android-dependency-injection]] covers dependency management. [[android-graphics-3d-moc]] provides a separate graphics route from mathematical foundations toward practical projects. For platform internals, begin with [[android-architecture]], then follow [[android-boot-process]], [[android-kernel-extensions]] and [[android-binder-ipc]] into startup, kernel, IPC, memory pressure, security, storage and power boundaries. [[android-moc]] is the main map.
+
+### iOS
+
+Begin with [[ios-overview]]. [[ios-architecture-patterns]] covers architectural choices, [[ios-swiftui]] develops UI construction, [[ios-concurrency-mistakes]] examines async/await and actor pitfalls, and [[ios-process-memory]] explains ARC and retain cycles. Use [[ios-moc]] for the full route.
+
+### Swift
+
+[[swift-overview]] introduces the language. [[swift-value-semantics]] develops structures, classes, copy-on-write, and ownership; [[swift-type-system]] compares features such as `some`, `any`, and generics. [[swift-protocols]] examines protocol-oriented design and its limits. [[swift-runtime-dispatch]] connects a call in source code to runtime dispatch and its cost. The map is [[swift-moc]].
+
+### JVM and Kotlin
+
+The JVM materials live under `200-platforms/jvm`. Start with [[jvm-overview]], then follow [[jvm-basics-history]], [[jvm-memory-model]], [[jvm-concurrency-overview]], and [[jvm-production-debugging]] for architecture, memory, concurrency, and diagnosis. Kotlin’s route begins with [[kotlin-overview]] and continues into [[kotlin-coroutines]] and [[kotlin-flow]]. Use [[jvm-moc]] and [[kotlin-moc]] for navigation.
+
+### Kotlin Multiplatform
+
+[[kmp-overview]] introduces shared code. [[kmp-architecture-patterns]] examines how to structure it, and [[compose-mp-overview]] covers shared UI. [[kmp-moc]] connects the broader platform material.
+
+### Cross-platform comparisons
+
+[[cross-platform-overview]] frames comparisons by mechanism. [[cross-memory-management]] compares ARC and garbage collection, [[cross-lifecycle]] examines lifecycle differences, and [[cross-architecture]] compares architectural patterns. [[cross-platform-moc]] maps the area.
+
+## 300 — Systems
+
+This zone contains **100** English Markdown chapters connecting system design with production operations: distributed architecture, databases, networking, security, DevOps, and cloud infrastructure—all using standard relative Markdown links, `<details>` blocks, 11 verified visuals, and runnable Python labs for native GitHub and Obsidian compatibility.
+
+### System Design (Start Here)
+
+Start with [System Design & Distributed Systems: Zero to Staff Engineer](../300-systems/system-design/system-design-moc.md), trace one real tap end-to-end in [How Modern Internet Systems Work](../300-systems/system-design/how-modern-internet-systems-work.md), master capacity math & tail latency in [System Design Framework & Estimation](../300-systems/system-design/system-design-framework-and-estimation.md), study all 10 production designs in [Blueprints Part 1](../300-systems/system-design/system-design-blueprints-part1.md) & [Part 2](../300-systems/system-design/system-design-blueprints-part2.md), and keep [Systems Engineering Glossary](../300-systems/system-design/systems-glossary.md) open alongside.
+
+### Architecture
+
+[Architecture Overview](../300-systems/architecture/architecture-overview.md) and [Architecture MOC](_MOCs/architecture-moc.md) organize the deep building blocks: [Microservices vs Monolith](../300-systems/architecture/microservices-vs-monolith.md), [API Design](../300-systems/architecture/api-design.md), [Caching Strategies](../300-systems/architecture/caching-strategies.md), [Rate Limiting](../300-systems/architecture/architecture-rate-limiting.md), [Event-Driven Architecture](../300-systems/architecture/event-driven-architecture.md), [Consensus](../300-systems/architecture/distributed-systems-consensus.md), [Distributed Transactions](../300-systems/architecture/distributed-transactions-2pc-saga.md), [Resilience Patterns](../300-systems/architecture/architecture-resilience-patterns.md), and [Performance Optimization](../300-systems/architecture/performance-optimization.md).
+
+### Databases
+
+Start with [[databases-overview]] and [[databases-sql-fundamentals]]. [[databases-transactions-acid]] explains transaction guarantees; [[databases-nosql-comparison]] compares alternative data models. [[database-design-optimization]] addresses indexes and query patterns, while [[databases-replication-sharding]] covers replication and partitioning. [[databases-backup-recovery]] and [[databases-monitoring-security]] connect storage to recovery and operation. The map is [[databases-moc]].
+
+### Networking
+
+[[networking-overview]] connects [[network-physical-layer]], [[network-ip-routing]], and [[network-transport-layer]] from physical transmission through IP routing to TCP and UDP. [[network-dns-tls]] covers naming and secure connections; [[network-http-evolution]] follows HTTP through HTTP/3. [[network-cloud-modern]] and [[os-networking]] connect those mechanisms to cloud infrastructure and the operating-system stack. Use [[networking-moc]] for navigation.
+
+### Security
+
+Begin with [[security-overview]] and [[web-security-owasp]]. [[authentication-authorization]] is the entry point for identity and permission concepts. [[security-cryptography-fundamentals]], [[security-https-tls]], and [[security-api-protection]] connect cryptographic mechanisms to transport and application interfaces. [[security-secrets-management]] addresses credentials; [[security-incident-response]] addresses failures and response. [[security-moc]] maps the subject.
+
+### DevOps and platform engineering
+
+[[devops-overview]] introduces the area. [[docker-for-developers]], [[ci-cd-pipelines]], and [[git-workflows]] connect environments, automated delivery, and collaboration. [[kubernetes-basics]] and [[kubernetes-advanced]] develop container orchestration when its complexity is justified. [[observability]] explains logs, metrics, and traces. [[infrastructure-as-code]], [[gitops-argocd-flux]], and [[devops-incident-management]] cover infrastructure changes, GitOps, and incidents. The map is [[devops-moc]].
+
+### Cloud infrastructure
+
+[[cloud-overview]] and [[cloud-platforms-essentials]] introduce cloud choices. [[cloud-aws-core-services]] and [[cloud-gcp-core-services]] organize provider-specific material. [[cloud-serverless-patterns]], [[cloud-networking-security]], and [[cloud-disaster-recovery]] connect execution, network boundaries, and recovery. Check version-sensitive claims against current provider documentation. The map is [[cloud-overview]].
+
+## 400 — AI and machine learning
+
+This zone contains the English AI Engineering sequence, organized top-down from everyday AI tools (**ChatGPT, OpenAI Codex, Claude Code, Grok Build / Cursor**) down through harnesses, context engineering, retrieval, model APIs, inference engines, Transformer math, post-training, and production systems.
+
+Start with [AI Engineering: From Modern AI Tools to Production Systems](../400-ai-ml/ai-engineering-moc.md), jump straight into [How Modern AI Tools Work](../400-ai-ml/00-start-here/how-modern-ai-tools-work.md), and keep the [AI Engineering Glossary](../400-ai-ml/ai-glossary.md) open as a companion index. All 44 chapters, tutorials, system design blueprints, glossary, and MOC in `400-ai-ml/` use standard relative Markdown links, `<details>` blocks, and 14 verified figures for native Obsidian and GitHub compatibility.
+
+## 500 — Engineering craft
+
+This zone contains 149 Markdown files covering career development, leadership, communication, thinking, and design references.
+
+### Career development
+
+[[career-moc]] connects the materials. [[se-interview-foundation]] develops software-engineering interview preparation, [[android-senior-2026]] addresses Android interviews, and [[ai-interview-preparation]] explores AI-assisted preparation. [[salary-benchmarks]] is time-sensitive; verify its period, region, and evidence before using a figure.
+
+### Leadership
+
+Start with [[leadership-overview]], then use [[leadership-moc]] for technical leadership, engineering management, hiring, one-to-one conversations, organizational design, and technical strategy.
+
+### Communication
+
+[[communication-overview]] and [[communication-moc]] connect listening, feedback, difficult conversations, negotiation, presentations, writing, and cross-cultural communication.
+
+### Thinking and learning
+
+[[thinking-overview]] introduces the area. [[metacognition]] examines monitoring your own understanding; [[cognitive-biases]] examines recurring judgment errors. [[deep-work]] and [[flow-state]] address attention and focused work. [[mental-models]] and [[systems-thinking]] provide ways to analyze situations. [[learning-complex-things]], [[how-brain-learns]], and [[deliberate-practice]] concern learning and practice; their scientific claims remain subject to source review. Use [[thinking-moc]] to navigate.
+
+## How the vault is organized
+
+The five knowledge zones contain the chapters. `800-resources` holds supporting references. `900-system/_MOCs` holds maps; `_views` supplies alternative entry points; `_meta` defines editorial conventions; `_templates` contains writing templates. The repository README shows the full directory tree.
+
+A useful navigation sequence is Home → subject overview → explanatory chapter → worked example → related mechanism. A MOC helps choose the next question; it does not replace the explanation itself.
+
+| Editorial reference | Purpose |
+|---|---|
+| [[versions]] | Existing version inventory; verify entries and retain versions beside claims when reproducibility requires them |
+| [[unwritten]] | Referenced topics that still need material |
+| [[frontmatter-standard]] | Metadata fields and their meaning |
+| [[depth-standard]] | Explanatory depth, examples, sources, and cross-topic connections |
+| [[content-levels]] | Preparation and independence, separate from quality |
+| [[english-language-standard]] | English prose and translation safeguards |
+| [[study-dashboard]] | Personal study state; spaced-repetition fields are optional |
+
+File counts above describe the directory inventory on October 27, 2026. They do not count translated or fact-checked chapters. Use the audit records for those distinctions.

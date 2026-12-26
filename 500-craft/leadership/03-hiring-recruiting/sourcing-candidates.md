@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, hr, recruiter]
 teaches:
   - каналы sourcing
@@ -23,7 +22,6 @@ prerequisites:
 reading_time: 20
 difficulty: 4
 ---
-
 # Где искать кандидатов
 
 > **TL;DR:** Referrals — лучший канал (5x better retention). Но не достаточно для масштаба. Диверсифицируй: referrals + inbound (employer brand) + outbound (active sourcing). Passive candidates (не ищут работу) часто лучше, но требуют больше effort. Персонализация outreach критична — generic messages = 5% response, персонализированные = 30%+.

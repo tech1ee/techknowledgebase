@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="690" viewBox="0 0 1280 690">
+  <defs>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="690" fill="#FAF9F6"/>
+  <text x="36" y="42" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#0F172A">Rate Limiting Algorithms: Boundary Spike vs Burst vs Smooth Pacing</text>
+  <text x="36" y="66" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" fill="#475569">Same nominal policy (limit = 10 req / 10s), dramatically different burst behavior and distributed Redis execution.</text>
+  <rect x="36" y="88" width="760" height="492" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="58" y="118" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0F172A">A. Traffic Burst Behavior Across Window Boundary (t = 10s)</text>
+  <rect x="58" y="148" width="716" height="122" rx="9" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1.4"/>
+  <text x="74" y="172" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#7F1D1D">1. Fixed Window Counter (10 req / 10s) — FAILS AT BOUNDARY</text>
+  <text x="74" y="191" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">Admits 10 at t=9.5-9.95s + 10 at t=10.02-10.20s = 20 req in 0.7s (2x spike!)</text>
+  <line x1="74" y1="240" x2="758" y2="240" stroke="#334155" stroke-width="1.5"/>
+  <line x1="416.0" y1="202" x2="416.0" y2="250" stroke="#64748B" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <text x="416.0" y="262" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10.5" fill="#475569">t = 10s boundary</text>
+  <line x1="398.9" y1="240" x2="398.9" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="400.6" y1="240" x2="400.6" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="402.3" y1="240" x2="402.3" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="404.0" y1="240" x2="404.0" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="405.7" y1="240" x2="405.7" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="407.4" y1="240" x2="407.4" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="409.2" y1="240" x2="409.2" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="410.9" y1="240" x2="410.9" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="412.6" y1="240" x2="412.6" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="414.3" y1="240" x2="414.3" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="416.7" y1="240" x2="416.7" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="417.4" y1="240" x2="417.4" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="418.1" y1="240" x2="418.1" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="418.7" y1="240" x2="418.7" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="419.4" y1="240" x2="419.4" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="420.1" y1="240" x2="420.1" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="420.8" y1="240" x2="420.8" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="421.5" y1="240" x2="421.5" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="422.2" y1="240" x2="422.2" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <line x1="422.8" y1="240" x2="422.8" y2="214" stroke="#B91C1C" stroke-width="3.2"/>
+  <rect x="58" y="292" width="716" height="122" rx="9" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.4"/>
+  <text x="74" y="316" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1E3A8A">2. Token Bucket (rate = 1/s, burst capacity = 5) — CONTROLLED BURST</text>
+  <text x="74" y="335" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">Admits initial burst of 5 + refilled t=3.0, rejects excess, then admits smoothly at 1/s</text>
+  <line x1="74" y1="384" x2="758" y2="384" stroke="#334155" stroke-width="1.5"/>
+  <line x1="416.0" y1="346" x2="416.0" y2="394" stroke="#64748B" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <text x="416.0" y="406" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10.5" fill="#475569">t = 10s boundary</text>
+  <line x1="142.4" y1="384" x2="142.4" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="149.2" y1="384" x2="149.2" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="156.1" y1="384" x2="156.1" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="162.9" y1="384" x2="162.9" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="169.8" y1="384" x2="169.8" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="176.6" y1="384" x2="176.6" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="210.8" y1="384" x2="210.8" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="245.0" y1="384" x2="245.0" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="279.2" y1="384" x2="279.2" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="313.4" y1="384" x2="313.4" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="347.6" y1="384" x2="347.6" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="381.8" y1="384" x2="381.8" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="416.0" y1="384" x2="416.0" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="450.2" y1="384" x2="450.2" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="484.4" y1="384" x2="484.4" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="518.6" y1="384" x2="518.6" y2="358" stroke="#1D4ED8" stroke-width="3.2"/>
+  <line x1="183.4" y1="384" x2="183.4" y2="366" stroke="#B91C1C" stroke-width="2" stroke-dasharray="2,2"/>
+  <text x="183.4" y="363" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#7F1D1D">x</text>
+  <line x1="190.3" y1="384" x2="190.3" y2="366" stroke="#B91C1C" stroke-width="2" stroke-dasharray="2,2"/>
+  <text x="190.3" y="363" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#7F1D1D">x</text>
+  <line x1="422.8" y1="384" x2="422.8" y2="366" stroke="#B91C1C" stroke-width="2" stroke-dasharray="2,2"/>
+  <text x="422.8" y="363" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#7F1D1D">x</text>
+  <line x1="429.7" y1="384" x2="429.7" y2="366" stroke="#B91C1C" stroke-width="2" stroke-dasharray="2,2"/>
+  <text x="429.7" y="363" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#7F1D1D">x</text>
+  <rect x="58" y="436" width="716" height="122" rx="9" fill="#ECFDF5" stroke="#047857" stroke-width="1.4"/>
+  <text x="74" y="460" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#064E3B">3. GCRA / Leaky Bucket (1 req/s, burst = 1) — SMOOTH PACING</text>
+  <text x="74" y="479" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">Stores ONLY 1 timestamp (TAT) per key; zero boundary spike, minimal RAM</text>
+  <line x1="74" y1="528" x2="758" y2="528" stroke="#334155" stroke-width="1.5"/>
+  <line x1="416.0" y1="490" x2="416.0" y2="538" stroke="#64748B" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <text x="416.0" y="550" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10.5" fill="#475569">t = 10s boundary</text>
+  <line x1="108.2" y1="528" x2="108.2" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="142.4" y1="528" x2="142.4" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="176.6" y1="528" x2="176.6" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="210.8" y1="528" x2="210.8" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="245.0" y1="528" x2="245.0" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="279.2" y1="528" x2="279.2" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="313.4" y1="528" x2="313.4" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="347.6" y1="528" x2="347.6" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="381.8" y1="528" x2="381.8" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="416.0" y1="528" x2="416.0" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="450.2" y1="528" x2="450.2" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="484.4" y1="528" x2="484.4" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="518.6" y1="528" x2="518.6" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="552.8" y1="528" x2="552.8" y2="502" stroke="#047857" stroke-width="3.2"/>
+  <line x1="395.5" y1="528" x2="395.5" y2="510" stroke="#B91C1C" stroke-width="2" stroke-dasharray="2,2"/>
+  <text x="395.5" y="507" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#7F1D1D">x</text>
+  <line x1="405.7" y1="528" x2="405.7" y2="510" stroke="#B91C1C" stroke-width="2" stroke-dasharray="2,2"/>
+  <text x="405.7" y="507" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#7F1D1D">x</text>
+  <line x1="426.3" y1="528" x2="426.3" y2="510" stroke="#B91C1C" stroke-width="2" stroke-dasharray="2,2"/>
+  <text x="426.3" y="507" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#7F1D1D">x</text>
+  <line x1="436.5" y1="528" x2="436.5" y2="510" stroke="#B91C1C" stroke-width="2" stroke-dasharray="2,2"/>
+  <text x="436.5" y="507" text-anchor="middle" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#7F1D1D">x</text>
+  <rect x="816" y="88" width="428" height="492" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="836" y="118" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0F172A">B. Atomic Distributed Enforcement</text>
+  <rect x="836" y="142" width="388" height="86" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+  <text x="850" y="166" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1E3A8A">1. API Gateway Fleet (50 Stateless Nodes)</text>
+  <text x="850" y="186" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Extracts verified subject (tenant_id / user_id)</text>
+  <text x="850" y="203" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Computes endpoint cost (read=1, report=5)</text>
+  <rect x="836" y="260" width="388" height="128" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+  <text x="850" y="284" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#4C1D95">2. Redis / Valkey Single-RTT Lua Script</text>
+  <text x="850" y="304" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Atomic read + refill + decrement inside 1 script</text>
+  <text x="850" y="321" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Eliminates GET -&gt; calc -&gt; SET race conditions</text>
+  <text x="850" y="338" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Returns {allowed, remaining, retry_after_ms}</text>
+  <text x="850" y="355" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">GCRA stores just 1 timestamp (32-64 B/key)</text>
+  <rect x="836" y="420" width="388" height="140" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+  <text x="850" y="444" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#78350F">3. Failure Policy When Redis Is Down</text>
+  <text x="850" y="464" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Public Read APIs -&gt; Fail-Open + conservative</text>
+  <text x="850" y="481" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">   in-process local fallback bucket.</text>
+  <text x="850" y="498" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Auth / OTP / Billing / AI -&gt; Fail-Closed</text>
+  <text x="850" y="515" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">   (protect money &amp; credentials first).</text>
+  <text x="850" y="532" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Always emit RateLimit-* &amp; Retry-After headers.</text>
+  <line x1="1030.0" y1="228.0" x2="1030.0" y2="258.0" stroke="#6D28D9" stroke-width="2" marker-end="url(#arr-purple)"/>
+  <line x1="1030.0" y1="388.0" x2="1030.0" y2="418.0" stroke="#B45309" stroke-width="2" stroke-dasharray="6,4" marker-end="url(#arr-amber)"/>
+  <rect x="36" y="598" width="1208" height="76" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.4"/>
+  <text x="52" y="622" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">How to Read This Diagram</text>
+  <text x="52" y="643" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• Vertical solid bars = admitted requests; dotted red bars with x = rejected HTTP 429 responses.</text>
+  <text x="52" y="662" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• Run the deterministic simulation &amp; boundary-spike proof: python3 300-systems/examples/rate_limiter_lab.py</text>
+</svg>

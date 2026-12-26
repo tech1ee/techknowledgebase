@@ -1,7 +1,7 @@
 ---
-title: "Сетевые потоки (Network Flow)"
+title: Network Flow
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 tags:
@@ -12,1001 +12,280 @@ related:
   - "[[graph-algorithms]]"
   - "[[graph-advanced]]"
   - "[[shortest-paths]]"
+  - "[[dfs-bfs-patterns]]"
 prerequisites:
   - "[[graphs]]"
   - "[[graph-algorithms]]"
-  - "[[dfs-bfs-patterns]]"
   - "[[shortest-paths]]"
-
-reading_time: 36
+aliases:
+  - Сетевые потоки (Network Flow)
+reading_time: 40
 difficulty: 8
 ---
 
 # Network Flow
 
-## Теоретические основы
+A flow network models limited throughput through directed connections. It can answer how many compatible worker–job assignments can be made, how much traffic can pass between two terminals, or which profitable projects should be selected together. The difficult part is usually defining the capacities and conservation rules that make a feasible flow correspond to a feasible application solution.
 
-> **Сетевой поток** (Network Flow) — задача нахождения максимального потока из источника (source) в сток (sink) в ориентированном графе с пропускными способностями рёбер, при соблюдении ограничений пропускной способности и закона сохранения потока в промежуточных вершинах.
+Read [[graphs]] and [[graph-algorithms]] for directed edges, BFS and explicit traversal state; [[shortest-paths]] supplies useful optimization context. The application patterns in [[dfs-bfs-patterns]] provide further practice. Complete [Python](../examples/flow_models.py) and [Kotlin](../examples/FlowAlgorithms.kt) companions implement arbitrary-path augmentation, Edmonds–Karp, iterative Dinic, flow/cut verification, bipartite matching with a vertex cover, and project selection.
 
-### Хронология ключевых результатов
+## A feasible flow obeys capacity and balance
 
-| Год | Авторы | Результат | Сложность |
-|-----|--------|-----------|-----------|
-| **1956** | Форд, Фалкерсон | Метод Ford-Fulkerson + теорема max-flow min-cut | O(E * max_flow) |
-| **1970** | Диниц (Dinic) | Алгоритм Диница (layered graphs + blocking flows) | O(V^2 * E) |
-| **1972** | Эдмондс, Карп | BFS-версия Ford-Fulkerson (Edmonds-Karp) | O(V * E^2) |
-| **1973** | Хопкрофт, Карп | Максимальное паросочетание в двудольном графе | O(E * sqrt(V)) |
-| **1988** | Голдберг, Тарьян | Push-relabel алгоритм | O(V^2 * E) |
+Let a finite directed network have distinct terminals `s` and `t`. Each original edge `e` has capacity `c(e) >= 0` and flow `0 <= f(e) <= c(e)`. At every other vertex, total incoming flow equals total outgoing flow. The objective is the **net** flow leaving the source, equal to net flow entering the sink.
 
-### Теорема Max-Flow Min-Cut
+Incoming edges at the source and outgoing edges at the sink are allowed by this definition. Subtract them when calculating the value; a convention that forbids such edges is a special input model. Self-loops add equally to incoming and outgoing totals and cannot increase terminal throughput. Parallel edges and real edges in opposite directions remain separate original records.
 
-> **Теорема Форда–Фалкерсона (1956):** в любой сети максимальный поток из s в t равен минимальной пропускной способности разреза, разделяющего s и t. Это один из фундаментальных результатов комбинаторной оптимизации, связывающий задачу потока с задачей разреза через LP-двойственность.
+Capacities are exact integers. Python uses its growing integer type and Kotlin uses `BigInteger`; the companions validate nonnegativity and require two valid, distinct terminals.
 
-### Residual Graph
+Every solve starts fresh. The network is copied at construction, and each query builds its own residual state, so repeating the same query returns the complete maximum flow from zero instead of only an increment left over from an earlier mutation.
 
-Ключевая конструкция: residual graph (остаточный граф) содержит для каждого ребра (u,v) с capacity c и flow f: прямое ребро с остаточной capacity (c - f) и обратное ребро с capacity f. Augmenting path в residual graph позволяет увеличить поток.
+Capacity is a limit, not a cost. A maximum flow can use a longer route than another solution with the same value. Physical pipe pressure, queueing delay, uncertain service rates and simultaneous competing commodities need additional models; conservation and fixed capacities alone do not describe them.
 
-### Связи
+## Residual edges represent both unused capacity and cancellation
 
-- [[graph-algorithms]] — BFS/DFS как основа поиска augmenting paths
-- [[graph-advanced]] — SCC, двудольные графы, связанные с потоками
-- [[shortest-paths]] — BFS для кратчайшего augmenting path (Edmonds-Karp)
+For an original edge `u→v` with capacity `c` and current flow `f`, the residual network offers a forward move with capacity `c - f` and a backward move with capacity `f`. A backward move cancels previously assigned flow on that original edge. It does not create a physical reverse connection in the application.
 
----
+Real antiparallel edges make identity essential. Suppose original edge 0 is `A→B` with capacity five and flow two, while original edge 1 is `B→A` with capacity seven and flow zero. Two different residual records then lead from `B` to `A`: one cancels edge 0 and the other uses edge 1.
 
-## TL;DR
-
-Network Flow — нахождение максимального потока из source в sink. **Ford-Fulkerson** — O(E × max_flow), **Edmonds-Karp** (BFS) — O(VE²), **Dinic** — O(V²E). Max-Flow = Min-Cut (теорема). Применения: bipartite matching, edge-disjoint paths, project selection.
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: Водопроводная система
-
-Представьте городское водоснабжение:
-
-```
-            ┌─────────────────────────────────────────────────────┐
-            │            ВОДОПРОВОДНАЯ СИСТЕМА ГОРОДА             │
-            └─────────────────────────────────────────────────────┘
-
-     ВОДОХРАНИЛИЩЕ (source)                          ГОРОД (sink)
-           ▼                                              ▲
-           ║                                              ║
-           ║ труба 10 л/сек                              ║
-           ╠════════════════╗                             ║
-           ║                ║                             ║
-           ║            НАСОСНАЯ А                        ║
-           ║                ║                             ║
-           ║                ╠═══════════════╗            ║
-           ║                ║     5 л/сек   ║            ║
-           ║                ║               ╠════════════╝
-           ║            труба 8 л/сек       ║   7 л/сек
-           ║                ║               ║
-           ║                ╠═══════════════╣
-           ║                    НАСОСНАЯ Б
-           ║                         ║
-           ╠═════════════════════════╝
-                        6 л/сек
+```mermaid
+block-beta
+  columns 4
+  h0["Residual ID"] h1["Direction"] h2["Role"] h3["Remaining"]
+  i0["0"] d0["A to B"] r0["Original 0: forward"] c0["3 = 5 - 2"]
+  i1["1"] d1["B to A"] r1["Original 0: cancel"] c1["2"]
+  i2["2"] d2["B to A"] r2["Original 1: forward"] c2["7"]
+  i3["3"] d3["A to B"] r3["Original 1: cancel"] c3["0"]
+  style r1 fill:#dbeafe,stroke:#1d4ed8
+  style r3 fill:#dbeafe,stroke:#1d4ed8
 ```
 
-**Ключевые ограничения:**
-- Каждая труба имеет **пропускную способность** (capacity) — максимум воды в секунду
-- Вода не появляется и не исчезает в промежуточных точках (conservation)
-- Мы хотим максимизировать поток воды в город
+The implementations store each original edge’s forward and cancellation records consecutively, so residual record `i` is paired with `i xor 1`. Augmenting by `delta` subtracts it from the chosen residual record and adds it to its pair. This works for self-loops too, because the pair identity does not depend on two different adjacency-list lengths.
 
-**Bottleneck (узкое место):** Если путь идёт через трубы 10→8→5, то максимум 5 л/сек — лимитирует самая узкая труба.
+A matrix indexed only by endpoints needs an aggregation policy for parallel and antiparallel edges. Overwriting `capacity[u][v]` loses parallel capacity; adding capacities can preserve the maximum value for some models but loses per-edge identity unless separately tracked. The companion retains original edge IDs and returns one flow value per original input record.
 
-### Аналогия 2: Дорожное движение
+[Princeton’s flow-edge implementation](https://algs4.cs.princeton.edu/64maxflow/FlowEdge.java.html) exposes forward and backward residual updates using a different edge-object interface. Its [network type](https://algs4.cs.princeton.edu/64maxflow/FlowNetwork.java.html) separates original connections from traversal through their endpoints. Inspect the actual state conventions before adapting a source implementation.
 
-```
-                    ПРОБКА НА ВЪЕЗДЕ В ГОРОД
+### An augmenting path can revise an earlier decision
 
-      Трасса             Развязка А          Центр города
-     (source)    ════════════════════════>      (sink)
-         │          3 полосы                      ▲
-         │                                        │
-         │                                        │
-         └────────> Развязка Б ──────────────────┘
-               2 полосы        2 полосы
+Consider unit-capacity original edges `s→A`, `A→B`, `B→t`, `s→B` and `A→t`, in that input order. A depth-first search may first choose `s→A→B→t`, sending one unit. A forward-only algorithm would then get stuck, although a flow of two exists.
 
-    Пропускная способность:
-    • Трасса → А: 3000 машин/час
-    • А → Центр: 2000 машин/час    ← BOTTLENECK!
-    • Трасса → Б: 2000 машин/час
-    • Б → Центр: 2000 машин/час
+The residual path `s→B→A→t` sends a second unit and cancels the first path’s `A→B` assignment. The final original flows use `s→A→t` and `s→B→t`, with zero remaining flow on `A→B`.
 
-    Max flow = 4000 машин/час (2000 через А + 2000 через Б)
-    Узкое место НЕ на въезде, а на выезде из развязки А!
+```mermaid
+flowchart TB
+  subgraph P1["First augmentation: one unit"]
+    direction LR
+    S1["s"] --> A1["A"] --> B1["B"] --> T1["t"]
+  end
+  subgraph P2["Second residual augmentation: one unit"]
+    direction LR
+    S2["s"] --> B2["B"] -->|"cancel A to B"| A2["A"] --> T2["t"]
+  end
+  P1 ~~~ P2
 ```
 
-**Интуиция про Min-Cut:** Чтобы заблокировать весь трафик в город, нужно перекрыть минимум рёбер с суммарной пропускной способностью = max flow.
+```python
+from flow_models import FlowNetwork, verify
 
-### Аналогия 3: Сеть курьеров (Bipartite Matching)
-
-```
-                    СЛУЖБА ДОСТАВКИ
-
-    КУРЬЕРЫ              ЗАКАЗЫ           Вопрос: Сколько заказов
-       │                   │              можно выполнить одновременно?
-       ▼                   ▼
-
-    Петя ─────────────> Заказ 1           Каждый курьер берёт 1 заказ
-       │ ╲
-       │  ╲
-    Вася ───────────────> Заказ 2         Каждый заказ выполняет 1 курьер
-       │   ╲
-       │    ╲
-    Маша ─────────────────> Заказ 3       Max matching = Max flow
-                                          с capacity=1 везде
+network = FlowNetwork(4, [(0,1,1), (1,2,1), (2,3,1), (0,2,1), (1,3,1)])
+result = network.solve(0, 3, 'dfs')
+assert result.value == 2 and result.cancellation_arcs > 0
+assert result.flows == (1, 0, 1, 1, 1)
+assert verify(network, 0, 3, result)
+assert network.solve(0, 3).value == network.solve(0, 3).value == 2
 ```
 
-**Редукция к Flow:**
-- Добавляем виртуальный **source** — начальник отдела
-- Добавляем виртуальный **sink** — клиенты
-- Все рёбра capacity = 1 (каждый работает один раз)
+Every path must use strictly positive residual capacity. Its bottleneck is the minimum residual capacity along the path, so augmentation cannot violate an original capacity. Internal path vertices gain and lose the same amount; terminal net value increases by the bottleneck. Reverse moves obey the same balance argument because they subtract from an earlier original-edge assignment.
 
-### Числовой пример: Ford-Fulkerson пошагово
+## Why maximum flow equals minimum cut
 
-```
-    ИСХОДНАЯ СЕТЬ:
+An `s–t` cut partitions vertices into `S` containing `s` and its complement containing `t`. Its capacity sums original capacities directed **from** `S` **to** the complement. Edges in the opposite direction do not contribute to that cut’s capacity.
 
-         s ──(10)──> A ──(5)──> t
-         │          ▲ │         ▲
-        (10)       (5)(2)      (10)
-         │          │ ▼         │
-         └───────> B ──(8)─────┘
+When conservation is summed over the source-side vertices, every internal edge appears once as an outgoing term and once as an incoming term, so those terms cancel and only flow crossing the cut contributes to the net source value. Hence `value = f(S, outside) - f(outside, S)`, which cannot exceed the outgoing cut capacity because forward flow is capacity-bounded and incoming flow is nonnegative.
 
-    Числа в скобках = capacity
-```
+The bounds meet at optimality. A feasible flow supplies a lower-bound witness and a cut supplies an upper-bound witness; equal values certify a maximum flow and a minimum cut, connecting this construction to linear programming duality.
 
-**Итерация 1: Находим путь s → A → t**
-```
-    Путь: s → A → t
-    Bottleneck: min(10, 5) = 5
-    Пропускаем 5 единиц
+When no positive-residual path reaches `t`, let `S` be the residual vertices reachable from `s`. Every original edge leaving `S` is saturated, or its remaining forward capacity would reach another vertex. Every original edge entering `S` has zero flow, or its cancellation record would leave `S`. Therefore the feasible flow attains the cut capacity. The matching lower and upper witnesses prove optimality.
 
-    Residual graph после итерации 1:
-         s ──(5)──> A ──(0)──> t
-         │   (5)←  ▲ │   (5)←  ▲
-        (10)      (5)(2)      (10)
-         │         │ ▼         │
-         └───────> B ──(8)─────┘
-
-    Красным: обратные рёбра (можно "отменить" поток)
+```mermaid
+flowchart LR
+  subgraph S["Residual source side S"]
+    O["s"] -->|"capacity 10"| A["A"]
+    O -->|"capacity 10"| B["B"]
+  end
+  T["t: outside S"]
+  A -->|"cut edge: capacity 5"| T
+  B -->|"cut edge: capacity 8"| T
+  linkStyle 2,3 stroke:#b91c1c,stroke-width:4px
 ```
 
-**Итерация 2: Находим путь s → B → t**
-```
-    Путь: s → B → t
-    Bottleneck: min(10, 8) = 8
-    Пропускаем 8 единиц
+The only edges entering the sink have capacities five and eight, so no trace can deliver more than thirteen. Additional edges between `A` and `B` do not change that bound. A claimed augmenting path through an already saturated sink edge has bottleneck zero and cannot increase the flow.
 
-    Total flow = 5 + 8 = 13
-```
+```python
+from flow_models import FlowNetwork, verify
 
-**Итерация 3: Находим путь s → B → A → t**
-```
-    Остаточная сеть:
-         s ──(5)──> A ──(0)──> t
-         │   (5)←  ▲ │   (5)←  ▲
-        (2)       (5)(2)      (10-8=2)
-         │  (8)←   │ ▼         │
-         └───────> B ──(0)─────┘
-
-    Путь: s → B → A → t (через обратное B→A!)
-    Но B→A capacity = 5, и s→B осталось 2
-    Bottleneck: min(2, 5, 2) = 2
-
-    Total flow = 13 + 2 = 15
+network = FlowNetwork(4, [(0,1,10), (0,2,10), (1,3,5), (2,3,8), (1,2,2), (2,1,5)])
+for algorithm in ['dfs', 'edmonds_karp', 'dinic']:
+    result = network.solve(0, 3, algorithm)
+    assert result.value == 13 and verify(network, 0, 3, result)
+    assert sum(network.edges[i][2] for i in result.cut_edges) == 13
+parallel = FlowNetwork(2, [(0,1,2**100), (0,1,2**100)])
+assert parallel.solve(0, 1).value == 2**101
 ```
 
-**Итерация 4: Нет путей из s в t**
-```
-    Все пути заблокированы → MAX FLOW = 15
-```
+The cut witness must refer to original edges crossing the partition. Scanning every zero-capacity residual record can incorrectly include dummy cancellation records or omit original identity. A zero-capacity original edge may legitimately appear in the cut list while contributing zero to its total.
 
-### Магия обратных рёбер
+Residual reachability identifies this cut after a complete solve; an arbitrary early stop may still leave the sink reachable. Minimum cuts can also be found by other methods, so the issue is the certificate’s precondition rather than a universal claim that cuts cannot be considered before computing flow. [The authored Edmonds–Karp treatment](https://cp-algorithms.com/graph/edmonds_karp.html) develops residual augmentation, integrality and the max-flow/min-cut connection.
 
-```
-    ЗАЧЕМ НУЖНЫ ОБРАТНЫЕ РЁБРА?
+### Verify feasibility as well as the value
 
-    Представьте: вы начали не с лучшего пути.
+A result with the right total can still contain impossible per-edge flows. The companion verifier independently checks each capacity bound, conservation at internal vertices, terminal net values, residual source reachability, original cut-edge identities and equality of flow value with cut capacity. It reconstructs residual reachability from the returned original flow vector rather than trusting the solver’s mutable state.
 
-    Шаг 1: s → A → B → t (плохой выбор!)
-    ┌───────────────────────────────────┐
-    │     s ───> A ───> B ───> t        │
-    │         ↓     ↓                   │
-    │     Заняли ребро A→B              │
-    └───────────────────────────────────┘
+That certificate proves optimality without replaying every augmentation. The tests additionally enumerate all vertex cuts on small networks, so the solver and verifier are compared with an independent objective reference. A feasible circulation through a self-loop is permitted by the verifier even though the solvers, starting from zero and using simple augmenting paths, leave such loop flow at zero.
 
-    Шаг 2: Хотим s → B → t, но B занята!
-    ┌───────────────────────────────────┐
-    │     Обратное ребро B→A позволяет  │
-    │     "переместить" поток:          │
-    │                                   │
-    │     s → B → A (отменяем A→B)      │
-    │           ↓                       │
-    │           t                       │
-    └───────────────────────────────────┘
+## Three augmentation policies
 
-    По сути: "Ой, ошибся! Переделываю маршрут."
-```
+### Ford–Fulkerson is a method, not a prescribed search order
 
-### Теорема Max-Flow = Min-Cut
+The Ford–Fulkerson method repeatedly chooses any residual augmenting path. The companion’s `dfs` policy uses explicit iterator frames, so it can follow a deep path without recursive call-stack dependence. BFS is another valid policy and gives the specific Edmonds–Karp algorithm.
 
-```
-    ИНТУИЦИЯ: Горлышко бутылки
+With integer capacities, each augmentation increases the integer value by at least one. The familiar `O(E F)` bound depends on the maximum flow value `F`, which may be exponentially large relative to its binary representation. It is therefore a pseudo-polynomial bound, not a capacity-independent polynomial guarantee. A single augmentation can also push an enormous bottleneck, so augmentation count is not the number of flow units.
 
-    ═══════════════════════════════════════════════════
+Arbitrary path choices with irrational capacities need not terminate or converge to the maximum value. The companion deliberately accepts exact nonnegative integers; it does not claim to solve that numeric setting. The method remains useful for understanding residual revisions, while the instance structure and path policy determine practical behavior.
 
-        SOURCE                               SINK
-           │                                   │
-           │      ┌─────────────────────┐      │
-           ●══════│    УЗКОЕ МЕСТО      │══════●
-                  │    (Min-Cut)        │
-                  └─────────────────────┘
+### Edmonds–Karp uses shortest residual paths
 
-    ═══════════════════════════════════════════════════
+BFS finds an augmenting path with the fewest residual edges. The relevant distances do not decrease as augmentation proceeds; when an edge becomes a bottleneck again after reverse use, its distance position has advanced. This bounds the number of augmentations and yields `O(V E²)` main graph work, independent of the numerical flow value.
 
-    Сколько бы труб ни было на входе,
-    если все они проходят через узкое место capacity = C,
-    то max flow ≤ C.
+A class named Ford–Fulkerson may already use BFS internally. Read the search policy rather than assigning complexity from the class name. [Princeton’s implementation](https://algs4.cs.princeton.edu/64maxflow/FordFulkerson.java.html) is an example of this naming convention and rejects equal source and sink; it also documents its floating-point domain. Our implementation uses exact integer arithmetic and fresh state.
 
-    И наоборот: max flow достигает этого предела!
-```
+### Dinic blocks an entire level phase
 
-**Min-Cut — это ответ на вопрос:** "Какие трубы перерезать, чтобы полностью остановить поток, и при этом 'стоимость' резки минимальна?"
+Dinic first runs BFS over positive residual records and assigns each reachable vertex a level. During the phase, admissible records move from level `d` to exactly level `d + 1`. A blocking flow leaves no forward level-graph `s–t` path; each such path has at least one saturated record. It does not require every edge to become saturated.
 
----
+A current-arc cursor at each vertex skips records that cannot lead to another successful admissible path in that phase. A vertex exhausted by the cursor cannot acquire a new forward-level continuation during the same phase, because every augmentation creates reverse residual capacity only toward a lower level; this is why discarded candidates can stay discarded until the next BFS. The complete companion uses explicit vertex and path stacks: descend through admissible records, backtrack from a dead end, and augment at the sink. This retains the level invariant without relying on recursion depth.
 
-## Часть 2: Почему это сложно
-
-### Типичные ошибки студентов
-
-#### Ошибка 1: Забыли обратные рёбра
+After a blocking phase, the next successful BFS reaches the sink at a strictly larger distance. General networks need fewer than `V` successful phases, with `O(VE)` blocking work per phase for the standard current-arc approach, giving `O(V²E)` main work. The tests include a network whose phase distances are exactly `1, 2, 3`.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: нет обратных рёбер
-fun addEdge(from: Int, to: Int, cap: Int) {
-    capacity[from][to] = cap
-    adj[from].add(to)
-    // Где обратное ребро?!
-}
+import flowstudy.*
+import java.math.BigInteger
 
-// ✅ ПРАВИЛЬНО: обязательно добавляем обратное
-fun addEdge(from: Int, to: Int, cap: Int) {
-    capacity[from][to] = cap
-    adj[from].add(to)
-    adj[to].add(from)  // Обратное ребро с capacity=0!
+fun main() {
+    fun e(u: Int, v: Int, c: Long) = Edge(u, v, BigInteger.valueOf(c))
+    val network = FlowNetwork(4, listOf(e(0,3,1), e(0,1,2), e(1,3,1), e(1,2,1), e(2,3,1)))
+    val result = network.solve(0, 3)
+    check(result.value == BigInteger.valueOf(3))
+    check(result.phaseLevels == listOf(1, 2, 3))
+    check(verify(network, 0, 3, result))
 }
 ```
 
-**СИМПТОМ:** Алгоритм находит неоптимальный поток, зависит от порядка поиска путей.
+Do not confuse a **unit network** with an arbitrary network whose edges all have capacity one. Unit networks have an additional restricted incoming or outgoing unit edge at every nonterminal vertex, as in the bipartite matching reduction. They support the `O(E sqrt(V))` Dinic analysis. General unit-capacity networks instead have bounds such as `O(E sqrt(E))`; the stronger vertex-based bound does not follow merely from writing capacity one everywhere. [The authored Dinic analysis](https://cp-algorithms.com/graph/dinic.html) distinguishes these cases.
 
-**РЕШЕНИЕ:** Обратные рёбра — это НЕ реальные трубы. Это механизм "отмены" неудачных решений. В начале их capacity = 0.
+| Policy | Main graph-work bound | Assumption or interpretation |
+| --- | --- | --- |
+| Arbitrary-path Ford–Fulkerson | `O(E F)` textbook form | Integral capacities; value-dependent augmentation bound |
+| Edmonds–Karp | `O(V E²)` | BFS residual paths; capacity-independent iteration bound |
+| Standard Dinic | `O(V² E)` | BFS levels, current arcs and blocking phases |
+| Dinic on unit networks | `O(E sqrt(V))` textbook form | Additional vertex structure, including matching networks |
+| Hopcroft–Karp | `O((V + E) sqrt(V))` | Specialized bipartite matching, not arbitrary max flow |
 
-#### Ошибка 2: Путаница между capacity и flow
+Include network construction, per-phase vertex-array initialization, output and certificate work when estimating a concrete run, especially with many isolated vertices. The companions store `O(V + E)` residual/flow state, and exact integer arithmetic has a bit cost beyond these operation counts. They contain no recursive path traversal or arbitrary numeric infinity sentinel.
 
+Push–relabel takes a different route: it maintains a preflow with excess at intermediate vertices and height labels, then pushes excess or relabels vertices until a feasible optimum is obtained. Its variants have different bounds; [the authored treatment](https://cp-algorithms.com/graph/push-relabel.html) explains the generic method. It is background here, not a hidden implementation behind the Dinic name.
+
+## Reduce bipartite matching with explicit partitions
+
+Let left vertices be `0 .. L-1` and right vertices be `0 .. R-1`, each in its own namespace. An input pair `(left_id, right_id)` describes an allowed assignment. Add a new source to every left vertex, each left-to-right allowed edge, and every right vertex to a new sink, all with capacity one.
+
+The source edges limit each left vertex to one assignment, while sink edges limit each right vertex. Integral augmentation gives zero/one flows on the assignment edges, so the selected original edges form a matching. Conversely every matching defines a feasible flow of the same size, proving equality of the two optima. Capacities greater than one would describe a different assignment limit.
+
+The internal right-vertex offset is a representation detail: the public API remains zero-based independently on each side. Duplicate allowed pairs do not permit a vertex to be matched twice because terminal capacities still enforce its limit.
+
+```python
+from flow_models import bipartite_matching
+
+allowed = [(0,0), (0,1), (1,0)]
+result = bipartite_matching(2, 2, allowed)
+assert result.size == 2 and set(result.pairs) == {(0,1), (1,0)}
+assert len(result.left_cover) + len(result.right_cover) == 2
+assert all(left in result.left_cover or right in result.right_cover for left, right in allowed)
+assert bipartite_matching(0, 3, []).size == 0
 ```
-    ПУТАНИЦА:
 
-    capacity[u][v] = ?
+For a maximum matching, residual reachability from unmatched left vertices corresponds to alternating unmatched/matched traversal. If `S` is the residual source side, take the left vertices outside `S` and the right vertices inside `S`. They cover every original bipartite edge, and their count equals the matching size. This is Kőnig’s theorem; it does not claim that minimum vertex cover in every graph is solved by the same reduction.
 
-    Версия 1: Это ИЗНАЧАЛЬНАЯ пропускная способность
-    Версия 2: Это ОСТАТОЧНАЯ пропускная способность
-
-    В большинстве реализаций capacity[u][v] — это RESIDUAL,
-    то есть "сколько ЕЩЁ можно пропустить".
-
-    flow = original_capacity - current_capacity
-```
-
-**СИМПТОМ:** Неправильные обновления, поток превышает capacity.
-
-**РЕШЕНИЕ:** Чётко определите, что хранит ваш массив capacity. Для простоты храните residual capacity.
-
-#### Ошибка 3: Неправильное обновление residual graph
+The companion returns both the pairs and this cover certificate. [Princeton’s Hopcroft–Karp source](https://algs4.cs.princeton.edu/65reductions/HopcroftKarp.java.html) develops the specialized matching/cover contract. [NetworkX’s cover API](https://networkx.org/documentation/stable/reference/algorithms/generated/networkx.algorithms.bipartite.matching.to_vertex_cover.html) requires a maximum matching and may need an explicit bipartition when disconnected input makes inference ambiguous. Verifying a matching’s size alone would miss these constraints.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: только уменьшаем прямое ребро
-capacity[u][v] -= pathFlow
+import flowstudy.*
 
-// ✅ ПРАВИЛЬНО: обновляем оба направления
-capacity[u][v] -= pathFlow  // Прямое: уменьшаем
-capacity[v][u] += pathFlow  // Обратное: увеличиваем
-
-// ЛОГИКА:
-// - Прямое ребро: "осталось меньше capacity"
-// - Обратное ребро: "можем отменить этот поток"
+fun main() {
+    val allowed = listOf(0 to 0, 0 to 1, 1 to 0)
+    val result = bipartiteMatching(2, 2, allowed)
+    check(result.pairs.toSet() == setOf(0 to 1, 1 to 0))
+    check(result.leftCover.size + result.rightCover.size == result.size)
+    check(allowed.all { it.first in result.leftCover || it.second in result.rightCover })
+}
 ```
 
-**СИМПТОМ:** Алгоритм зацикливается или даёт неверный ответ.
+## Project selection turns a cut into a closed decision set
 
-#### Ошибка 4: Ford-Fulkerson с DFS на больших capacities
+Suppose selecting project `i` earns signed profit `p[i]`, and selecting `u` requires selecting `v`. Connect the source to positive-profit projects with capacity `p[i]`, and negative-profit projects to the sink with capacity `-p[i]`. A project on the source side is selected.
 
-```
-    ПРОБЛЕМА С DFS:
+No literal infinity is needed. For each dependency `u requires v`, add `u→v` with the finite capacity `M = sumPositive + 1`. Any cut violating that dependency would cost more than excluding every project, a feasible choice whose cut costs exactly the sum of positive profits, so such a violating cut cannot be minimum.
 
-    Capacity рёбер: 1000000
-
-    DFS может выбирать "плохие" пути:
-    Итерация 1: поток +1
-    Итерация 2: поток +1
-    ...
-    Итерация 1000000: поток +1
-
-    Время: O(E × max_flow) = O(E × 10^6) — СЛИШКОМ ДОЛГО!
-
-    РЕШЕНИЕ: Используйте BFS (Edmonds-Karp) или Dinic
+```mermaid
+flowchart LR
+  S["Source"] -->|"10"| A["Project 0: profit +10"]
+  A -->|"requires project 1; capacity 13"| B["Project 1: profit -7"]
+  B -->|"cut capacity 7"| T["Sink"]
+  S -->|"2"| C["Project 2: profit +2"]
 ```
 
-**СИМПТОМ:** TLE на больших графах или больших capacities.
+Selecting all three projects earns `10 - 7 + 2 = 5`. The minimum cut costs seven, and the total positive profit is twelve, so `bestProfit = sumPositive - minCut = 5`. Reversing the dependency edge would enforce a different implication and solve a different selection problem.
 
-**РЕШЕНИЕ:** Никогда не используйте чистый Ford-Fulkerson с DFS в продакшене. Используйте Edmonds-Karp (BFS) или Dinic.
+```python
+from flow_models import project_selection
 
-#### Ошибка 5: Неправильная редукция к потокам
-
-```
-    ЗАДАЧА: Максимальное паросочетание
-
-    ❌ НЕПРАВИЛЬНО:
-    - Просто соединили левые с правыми
-    - Забыли source и sink
-    - Поставили capacity > 1
-
-    ✅ ПРАВИЛЬНО:
-
-        SOURCE ──(1)──> Левые вершины
-                            │
-                           (1) для каждого ребра
-                            │
-                            ▼
-                        Правые вершины ──(1)──> SINK
-
-    Все capacity = 1, чтобы каждая вершина
-    участвовала максимум в одном паросочетании!
+result = project_selection([10, -7, 2], [(0,1)])
+assert (result.profit, result.chosen, result.cut_value) == (5, frozenset({0,1,2}), 7)
+assert project_selection([10, -100], [(0,1)]).profit == 0
+assert project_selection([], []).profit == 0
+assert project_selection([2**100, -1], [(0,1), (1,0)]).profit == 2**100 - 1
 ```
 
-**СИМПТОМ:** Результат не соответствует условию задачи.
-
-**РЕШЕНИЕ:** Тщательно продумайте редукцию. Нарисуйте граф потока. Проверьте, что constraints исходной задачи отражены в capacities.
-
-#### Ошибка 6: Min-Cut находят до вычисления Max-Flow
+Dependency cycles are allowed: they require the projects to be selected together or excluded together. Empty input and all-negative profits have an empty optimal selection. Zero-profit projects can create several equally good closed sets, so do not insist on one arbitrary set when only the profit and closure constraints matter.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: ищем min-cut в исходном графе
-fun wrongMinCut() {
-    // BFS в ИСХОДНОМ графе — бессмысленно!
-    // Min-cut определяется ПОСЛЕ насыщения потоком
-}
+import flowstudy.*
+import java.math.BigInteger
 
-// ✅ ПРАВИЛЬНО: сначала max flow, потом min cut
-fun correctMinCut() {
-    maxFlow(source, sink)  // СНАЧАЛА насыщаем сеть
-
-    // ТЕПЕРЬ BFS в RESIDUAL графе
-    // Вершины, достижимые из source = одна сторона разреза
-    // Недостижимые = другая сторона
-    // Насыщенные рёбра между ними = min cut
+fun main() {
+    val result = projectSelection(listOf(10L, -7L, 2L).map { BigInteger.valueOf(it) }, listOf(0 to 1))
+    check(result.profit == BigInteger.valueOf(5) && result.chosen == setOf(0,1,2))
+    val huge = BigInteger.ONE.shiftLeft(100)
+    check(projectSelection(listOf(huge, -BigInteger.ONE), listOf(0 to 1)).profit == huge - BigInteger.ONE)
 }
 ```
 
-**СИМПТОМ:** Получаете неправильный разрез или его вес ≠ max flow.
+The reduction models additive profits and logical prerequisites. It does not automatically enforce a separate budget, task durations, shared staffing or uncertain returns. Those constraints need their own justified model rather than being inferred from a dependency arrow.
 
----
+## Extend the model deliberately
 
-## Часть 3: Ментальные модели
+Unit-capacity edges reduce maximum edge-disjoint path count to flow. Vertex-disjoint variants split each intermediate vertex into an input and output joined by a capacity-one edge. Do not add that same restriction blindly to the terminals, which may need to support several paths. [Princeton’s max-flow exercises](https://algs4.cs.princeton.edu/64maxflow/) explore these transformations.
 
-### Модель 1: Жидкость в трубах
+Minimum-cost flow adds per-unit edge costs to the capacity model and needs an objective beyond maximum throughput; [[shortest-paths]] explains relaxation and potentials used in some methods. Lower-bound circulations add minimum required flows and balance demands. Multiple commodities or an unsplittable demand may invalidate a single-commodity flow reduction even though each individual edge has a capacity.
 
-```
-    ФИЗИЧЕСКАЯ МОДЕЛЬ
+Library contracts matter too. [NetworkX maximum_flow](https://networkx.org/documentation/stable/reference/algorithms/generated/networkx.algorithms.flow.maximum_flow.html) treats a missing capacity as infinite, rejects MultiGraph/MultiDiGraph inputs, and has its own residual conventions and default algorithm policy. Our finite-capacity per-edge network accepts parallel and antiparallel records explicitly. Choosing a library wrapper does not erase these semantic differences.
 
-    ●═══════════════●═══════════════●
-    SOURCE          junction         SINK
+## Practice and deeper reading
 
-    Законы:
-    1. Жидкость не сжимается (conservation)
-    2. Труба не пропускает больше своей ширины (capacity)
-    3. Жидкость течёт от высокого давления к низкому (source→sink)
+Start by proving a small flow’s capacity and conservation constraints by hand. Then force the unit cancellation example, verify the cut-thirteen bound, and add parallel edges, actual reverse edges, self-loops and zero capacities. Derive original-edge flows from residual pairs and confirm that repeated queries rebuild state.
 
-    Max flow = Сколько воды дойдёт до sink, если открыть кран на максимум
-```
+For matching, check that every returned pair exists and that no vertex occurs twice; then check every allowed edge against the cover. For project selection, enumerate small closed subsets, compare their profit, and verify dependency direction. A result with the correct total but invalid assignments or dependencies is still wrong.
 
-**Когда использовать:** Для понимания базовой концепции. Жидкость — интуитивно понятная аналогия.
+Run `python3 100-foundations/cs-fundamentals/examples/check_flow.py` from the vault root for the [complete checks](../examples/check_flow.py). Individual Python fragments import the examples directory’s modules; Kotlin mains compile with the flow companion. Tests compare all three solvers against exhaustive cuts, verify full certificates, enumerate matching/cover and project-selection cases, and exercise deep iterative paths and values beyond `Long`. They do not execute Hopcroft–Karp, push–relabel, min-cost flow or a production routing service.
 
-### Модель 2: Игра "Толкай поток"
-
-```
-    ПОШАГОВАЯ ИГРА
-
-    Правила:
-    1. Стоишь в SOURCE с бесконечным запасом "монет"
-    2. Каждый ход: выбираешь путь до SINK
-    3. Толкаешь по нему min(capacities) монет
-    4. Уменьшаешь capacity на пути
-    5. Повторяешь, пока есть пути
-
-    Хитрость: Обратные рёбра позволяют "забрать" монеты обратно
-    и направить по другому пути.
-
-    Победа: Собрать максимум монет в SINK
-```
-
-**Когда использовать:** Для понимания алгоритма Ford-Fulkerson. Каждая итерация — один ход.
-
-### Модель 3: Бухгалтерия потоков
-
-```
-    БАЛАНС В КАЖДОЙ ВЕРШИНЕ
-
-    ┌─────────────────────────────────────────────────┐
-    │  Для каждой вершины v ≠ source, sink:          │
-    │                                                 │
-    │       Σ (входящий поток) = Σ (исходящий поток) │
-    │                                                 │
-    │  "Что пришло — то и ушло"                       │
-    │  "Деньги не появляются из воздуха"              │
-    └─────────────────────────────────────────────────┘
-
-    SOURCE: только исходящий поток (производитель)
-    SINK: только входящий поток (потребитель)
-
-    Max Flow = Σ исходящего из SOURCE = Σ входящего в SINK
-```
-
-**Когда использовать:** Для проверки корректности. Если баланс не сходится — ошибка.
-
-### Модель 4: Дуальность Max-Flow / Min-Cut
-
-```
-    ДВЕ СТОРОНЫ ОДНОЙ МЕДАЛИ
-
-    ┌──────────────────────┐    ┌──────────────────────┐
-    │      MAX FLOW        │ =  │       MIN CUT        │
-    │                      │    │                      │
-    │ "Максимум, что можно │    │ "Минимум, что нужно  │
-    │  пропустить"         │    │  перерезать, чтобы   │
-    │                      │    │  остановить поток"   │
-    └──────────────────────┘    └──────────────────────┘
-
-         ПРЯМАЯ ЗАДАЧА              ДВОЙСТВЕННАЯ
-
-    Пример:
-    Max flow = 15 единиц
-    Значит, чтобы полностью заблокировать,
-    нужно перерезать рёбра с суммой capacity = 15
-```
-
-**Когда использовать:** Для задач типа "минимальная стоимость разделения", "критические рёбра". Min-Cut часто имеет практический смысл.
-
-### Модель 5: Слоёный торт Dinic
-
-```
-    LEVEL GRAPH = СЛОИ ТОРТА
-
-    Уровень 0:    [SOURCE]
-                     │
-                     ▼
-    Уровень 1:    [A] [B] [C]
-                     │ ╲ │ / │
-                     ▼  ╲▼/  ▼
-    Уровень 2:    [D]  [E]  [F]
-                      ╲  │  /
-                       ╲ │ /
-                        ▼▼▼
-    Уровень 3:        [SINK]
-
-    BLOCKING FLOW: Насыщаем ВСЕ пути в торте до дна!
-
-    После каждой итерации:
-    - Расстояние от SOURCE до SINK увеличивается
-    - "Слоёв" становится больше
-    - Но максимум V-1 итераций → O(V²E)
-```
-
-**Когда использовать:** Для понимания, почему Dinic быстрее. Каждая итерация делает "срез" торта толще.
-
-### Сравнение ментальных моделей
-
-| Модель | Лучше всего для | Ограничения |
-|--------|-----------------|-------------|
-| Жидкость | Интуиция, объяснения | Не объясняет обратные рёбра |
-| Игра "толкай" | Понимание алгоритма | Может быть медленной (DFS) |
-| Бухгалтерия | Проверка корректности | Абстрактна |
-| Дуальность | Задачи min-cut, оптимизация | Требует доказательства |
-| Слоёный торт | Dinic, оптимизация | Только для Dinic |
-
----
-
-## Зачем это нужно?
-
-**Проблема:**
-
-```
-Сеть труб от источника к стоку.
-Каждая труба имеет пропускную способность.
-Какой максимальный объём можно перекачать?
-```
-
-**Применения:**
-
-| Задача | Редукция к flow |
-|--------|-----------------|
-| Bipartite matching | Max flow = max matching |
-| Edge-disjoint paths | Capacity = 1 |
-| Min vertex cover | Min cut |
-| Project selection | Source/sink модель |
-
----
-
-## Основные понятия
-
-### Flow Network
-
-```
-G = (V, E) — ориентированный граф
-s — source (исток)
-t — sink (сток)
-c(u,v) — capacity ребра (u,v)
-f(u,v) — поток по ребру
-
-Ограничения:
-1. Capacity: 0 ≤ f(u,v) ≤ c(u,v)
-2. Conservation: Σf(v,u) = Σf(u,w) для всех v ≠ s,t
-   (что входит = что выходит)
-```
-
-### Residual Graph
-
-```
-Остаточная сеть Gf показывает "что ещё можно пустить":
-
-Для ребра (u,v) с capacity c и flow f:
-- cf(u,v) = c(u,v) - f(u,v)  (можем добавить)
-- cf(v,u) = f(u,v)            (можем отменить)
-```
-
-### Augmenting Path
-
-```
-Путь от s к t в residual graph.
-Если существует — поток не максимален!
-```
-
----
-
-## Ford-Fulkerson
-
-### Идея
-
-```
-1. Пока существует augmenting path P в Gf:
-   a. Найти bottleneck = min capacity на P
-   b. Увеличить flow по P на bottleneck
-   c. Обновить residual graph
-2. Вернуть total flow
-```
-
-### Реализация (Kotlin)
-
-```kotlin
-/**
- * FORD-FULKERSON / EDMONDS-KARP — алгоритм максимального потока
- *
- * Идея: находим путь из source в sink, пропускаем поток,
- * повторяем пока есть пути.
- *
- * BFS вместо DFS (Edmonds-Karp) гарантирует O(VE²)
- */
-class FordFulkerson(private val n: Int) {
-    // capacity[u][v] = сколько ещё можно пропустить из u в v
-    // Изначально = пропускная способность ребра
-    // После пропуска потока — уменьшается
-    private val capacity = Array(n) { IntArray(n) }
-    private val adj = Array(n) { mutableListOf<Int>() }
-
-    fun addEdge(from: Int, to: Int, cap: Int) {
-        capacity[from][to] = cap
-        adj[from].add(to)
-        // ВАЖНО: добавляем ОБРАТНОЕ ребро!
-        // Это нужно для residual graph — возможности "отменить" поток
-        adj[to].add(from)
-    }
-
-    /**
-     * BFS находит augmenting path (дополняющий путь)
-     * Использование BFS вместо DFS = алгоритм Edmonds-Karp
-     */
-    private fun bfs(source: Int, sink: Int, parent: IntArray): Boolean {
-        val visited = BooleanArray(n)
-        val queue = ArrayDeque<Int>()
-
-        queue.add(source)
-        visited[source] = true
-
-        while (queue.isNotEmpty()) {
-            val u = queue.removeFirst()
-
-            for (v in adj[u]) {
-                // Ребро существует в residual graph если capacity > 0
-                // capacity = 0 означает: пропускная способность исчерпана
-                if (!visited[v] && capacity[u][v] > 0) {
-                    visited[v] = true
-                    parent[v] = u
-                    if (v == sink) return true
-                    queue.add(v)
-                }
-            }
-        }
-
-        return false
-    }
-
-    fun maxFlow(source: Int, sink: Int): Int {
-        val parent = IntArray(n)
-        var maxFlow = 0
-
-        // Пока существует путь из source в sink
-        while (bfs(source, sink, parent)) {
-            // Находим BOTTLENECK — минимальную пропускную способность на пути
-            var pathFlow = Int.MAX_VALUE
-            var s = sink
-            while (s != source) {
-                pathFlow = minOf(pathFlow, capacity[parent[s]][s])
-                s = parent[s]
-            }
-
-            // Обновляем RESIDUAL GRAPH:
-            var v = sink
-            while (v != source) {
-                val u = parent[v]
-                capacity[u][v] -= pathFlow  // Прямое ребро: уменьшаем capacity
-                capacity[v][u] += pathFlow  // Обратное: увеличиваем (возможность отмены)
-                v = parent[v]
-            }
-
-            maxFlow += pathFlow
-        }
-
-        return maxFlow
-    }
-}
-```
-
-### Сложность
-
-- Ford-Fulkerson (DFS): O(E × max_flow) — может быть медленным
-- **Edmonds-Karp (BFS): O(V × E²)**
-
----
-
-## Dinic's Algorithm
-
-### Идея
-
-```
-Улучшение: используем level graph + blocking flow
-
-1. Построить level graph (BFS от s)
-2. Найти blocking flow (DFS, saturating edges)
-3. Повторять пока есть путь s→t
-
-WHY быстрее?
-Каждая итерация увеличивает distance s→t минимум на 1.
-Максимум V-1 итераций.
-```
-
-### Реализация
-
-```kotlin
-/**
- * DINIC — быстрый алгоритм максимального потока O(V²E)
- *
- * Улучшение над Ford-Fulkerson:
- * 1. Строим LEVEL GRAPH (BFS) — каждая вершина имеет "уровень" от source
- * 2. Ищем BLOCKING FLOW (DFS) — насыщаем все пути в level graph
- * 3. Повторяем пока sink достижим
- *
- * Почему быстрее? Каждая итерация увеличивает расстояние s→t минимум на 1.
- */
-class Dinic(private val n: Int) {
-    data class Edge(val to: Int, var cap: Int, val rev: Int)
-
-    private val graph = Array(n) { mutableListOf<Edge>() }
-    private val level = IntArray(n)  // Уровень вершины от source
-    private val iter = IntArray(n)   // Итератор для DFS (оптимизация)
-
-    fun addEdge(from: Int, to: Int, cap: Int) {
-        graph[from].add(Edge(to, cap, graph[to].size))
-        // Обратное ребро с capacity=0 (для residual graph)
-        // rev указывает на индекс прямого ребра в списке to
-        graph[to].add(Edge(from, 0, graph[from].size - 1))
-    }
-
-    /**
-     * BFS строит LEVEL GRAPH
-     * level[v] = расстояние от source до v
-     * Возвращает true если sink достижим
-     */
-    private fun bfs(s: Int, t: Int): Boolean {
-        level.fill(-1)
-        val queue = ArrayDeque<Int>()
-        level[s] = 0
-        queue.add(s)
-
-        while (queue.isNotEmpty()) {
-            val v = queue.removeFirst()
-            for (e in graph[v]) {
-                if (e.cap > 0 && level[e.to] < 0) {
-                    level[e.to] = level[v] + 1
-                    queue.add(e.to)
-                }
-            }
-        }
-
-        return level[t] >= 0
-    }
-
-    /**
-     * DFS находит BLOCKING FLOW в level graph
-     *
-     * Blocking flow = поток, после которого нет пути s→t в level graph
-     * (все пути "заблокированы" насыщенными рёбрами)
-     */
-    private fun dfs(v: Int, t: Int, f: Int): Int {
-        if (v == t) return f
-
-        while (iter[v] < graph[v].size) {
-            val e = graph[v][iter[v]]
-            // Идём ТОЛЬКО по level graph:
-            // level[v] < level[e.to] гарантирует движение "вперёд"
-            if (e.cap > 0 && level[v] < level[e.to]) {
-                val d = dfs(e.to, t, minOf(f, e.cap))
-                if (d > 0) {
-                    e.cap -= d
-                    graph[e.to][e.rev].cap += d
-                    return d
-                }
-            }
-            iter[v]++
-        }
-
-        return 0
-    }
-
-    fun maxFlow(s: Int, t: Int): Long {
-        var flow = 0L
-
-        while (bfs(s, t)) {
-            iter.fill(0)
-            var f: Int
-            while (true) {
-                f = dfs(s, t, Int.MAX_VALUE)
-                if (f == 0) break
-                flow += f
-            }
-        }
-
-        return flow
-    }
-}
-```
-
-### Сложность
-
-- General: **O(V² × E)**
-- Unit capacity: O(E × √V)
-- Bipartite matching: O(E × √V)
-
----
-
-## Max-Flow Min-Cut Theorem
-
-```
-Максимальный поток = Минимальный разрез
-
-Min-cut: минимальная сумма capacities рёбер,
-         удаление которых отсоединяет s от t.
-
-WHY равны?
-- Flow ≤ Cut для любого cut (flow ограничен capacity)
-- При max flow существует saturating cut
-```
-
-### Нахождение Min-Cut
-
-```kotlin
-/**
- * Нахождение MIN CUT после вычисления max flow
- *
- * Алгоритм:
- * 1. После max flow делаем BFS из source по рёбрам с capacity > 0
- * 2. visited вершины = S-сторона разреза
- * 3. Рёбра из visited в unvisited = минимальный разрез
- */
-fun minCut(source: Int): List<Pair<Int, Int>> {
-    // BFS находит все вершины, достижимые из source в residual graph
-    val visited = BooleanArray(n)
-    val queue = ArrayDeque<Int>()
-    queue.add(source)
-    visited[source] = true
-
-    while (queue.isNotEmpty()) {
-        val u = queue.removeFirst()
-        for (e in graph[u]) {
-            if (e.cap > 0 && !visited[e.to]) {
-                visited[e.to] = true
-                queue.add(e.to)
-            }
-        }
-    }
-
-    // Рёбра, пересекающие границу visited → unvisited
-    // Это и есть минимальный разрез!
-    // e.cap == 0 означает: ребро насыщено (весь поток через него)
-    val cutEdges = mutableListOf<Pair<Int, Int>>()
-    for (u in 0 until n) {
-        if (visited[u]) {
-            for (e in graph[u]) {
-                if (!visited[e.to] && e.cap == 0) {
-                    cutEdges.add(u to e.to)
-                }
-            }
-        }
-    }
-
-    return cutEdges
-}
-```
-
----
-
-## Bipartite Matching
-
-```
-Задача: Максимальное паросочетание в двудольном графе.
-
-Редукция к max flow:
-1. Добавить source s, соединить со всеми левыми вершинами (cap=1)
-2. Добавить sink t, соединить все правые вершины с ним (cap=1)
-3. Все рёбра графа имеют cap=1
-4. Max flow = max matching
-```
-
-```kotlin
-/**
- * МАКСИМАЛЬНОЕ ПАРОСОЧЕТАНИЕ через max flow
- *
- * Редукция: двудольный граф → flow network
- * - Source соединяется со всеми ЛЕВЫМИ вершинами (cap=1)
- * - Все ПРАВЫЕ вершины соединяются с sink (cap=1)
- * - Рёбра графа имеют cap=1
- *
- * Max flow = количество рёбер в максимальном паросочетании
- */
-fun maxBipartiteMatching(left: Int, right: Int, edges: List<Pair<Int, Int>>): Int {
-    val n = left + right + 2
-    val source = 0
-    val sink = n - 1
-
-    val dinic = Dinic(n)
-
-    // Source → все левые вершины (cap=1)
-    // Каждая левая вершина может быть выбрана только один раз
-    for (i in 1..left) {
-        dinic.addEdge(source, i, 1)
-    }
-
-    // Все правые вершины → sink (cap=1)
-    // Каждая правая вершина может быть выбрана только один раз
-    for (i in left + 1 until sink) {
-        dinic.addEdge(i, sink, 1)
-    }
-
-    // Рёбра двудольного графа (cap=1)
-    for ((l, r) in edges) {
-        dinic.addEdge(l, left + r, 1)
-    }
-
-    return dinic.maxFlow(source, sink).toInt()
-}
-```
-
----
-
-## Практика
-
-### LeetCode задачи
-
-| # | Название | Сложность | Тема |
-|---|----------|-----------|------|
-| 785 | Is Graph Bipartite | Medium | Prereq |
-| — | Maximum Bipartite Matching | — | Classic |
-| — | Min Cut | — | Max-flow min-cut |
-
----
-
-## Связанные темы
-
-### Prerequisites
-- [Graphs](../data-structures/graphs.md)
-- BFS/DFS
-
-### Unlocks
-- Min-cost max-flow
-- Matching algorithms
-- Linear programming duality
-
----
-
-## Источники
-
-### Теоретические основы
-
-- Ford L.R., Fulkerson D.R. (1956). *Maximal Flow Through a Network*. Canadian Journal of Mathematics. — метод Ford-Fulkerson и доказательство теоремы max-flow min-cut
-- Dinic E.A. (1970). *Algorithm for Solution of a Problem of Maximum Flow in Networks with Power Estimation*. Soviet Mathematics Doklady. — алгоритм Диница с layered graphs, O(V^2 * E)
-- Edmonds J., Karp R.M. (1972). *Theoretical Improvements in Algorithmic Efficiency for Network Flow Problems*. Journal of the ACM. — BFS-вариант Ford-Fulkerson, O(V * E^2)
-- Cormen T. et al. (2009). *Introduction to Algorithms (CLRS), Chapter 26*. — теория потоков, min-cut, bipartite matching
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [CP-Algorithms: Max Flow](https://cp-algorithms.com/graph/edmonds_karp.html) | Reference | Edmonds-Karp |
-| 2 | [CP-Algorithms: Dinic](https://cp-algorithms.com/graph/dinic.html) | Reference | Dinic |
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему max flow = min cut (теорема Форда-Фалкерсона)?
-> Поток ограничен любым разрезом (все единицы потока должны пересечь разрез). Минимальный разрез -- bottleneck. Max-flow min-cut theorem доказывает, что максимальный поток равен пропускной способности минимального разреза. Алгоритм находит и то, и другое.
-
-> [!question]- Почему алгоритм Диница быстрее Ford-Fulkerson?
-> Ford-Fulkerson ищет любой augmenting path (DFS), что может дать O(V*E) путей. Диниц строит layered graph через BFS и ищет blocking flows -- после каждого BFS расстояние до sink увеличивается. Максимум V фаз, итого O(V^2 * E).
-
-> [!question]- Как свести задачу bipartite matching к max flow?
-> Добавляем source S и sink T. S соединяем со всеми вершинами левой доли (capacity 1), все вершины правой доли -- с T (capacity 1). Рёбра между долями capacity 1. Max flow = maximum matching. Hopcroft-Karp быстрее для этой конкретной задачи.
-
----
-
-## Ключевые карточки
-
-Что такое Network Flow?
-?
-Задача: найти максимальный поток от source (s) до sink (t) в сети с пропускными способностями рёбер. Max-flow min-cut theorem: максимальный поток = минимальный разрез. Применение: matching, routing, scheduling.
-
-Какие алгоритмы max flow существуют?
-?
-Ford-Fulkerson: DFS augmenting paths, O(V*E^2). Edmonds-Karp: BFS augmenting paths, O(V*E^2). Dinic: layered graph + blocking flow, O(V^2*E). Push-Relabel: O(V^2*E) или O(V^3). Dinic -- наиболее практичный.
-
-Что такое residual graph?
-?
-Граф остаточных пропускных способностей: для каждого ребра (u,v) с потоком f и capacity c, residual capacity = c-f (прямое) и f (обратное). Обратные рёбра позволяют отменять ранее направленный поток.
-
-Что такое min cut?
-?
-Минимальный разрез: разделение вершин на S (содержит source) и T (содержит sink), минимизирующее суммарную capacity рёбер из S в T. Равен max flow. Находится через BFS в residual graph после max flow.
-
-Где применяется Network Flow?
-?
-Bipartite matching, project selection, image segmentation, airline scheduling, network routing, baseball elimination. Многие задачи сводятся к max flow через конструирование графа.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[algorithms/string-algorithms]] | Строковые алгоритмы |
-| Углубиться | [[algorithms/graph-advanced]] | Другие продвинутые графовые алгоритмы |
-| Смежная тема | [[algorithms/minimum-spanning-tree]] | MST как Greedy на графах |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-01-08 — добавлены педагогические секции (интуиция Flow: водопровод/пробки/курьеры, 6 типичных ошибок включая обратные рёбра, 5 ментальных моделей включая дуальность Max-Flow/Min-Cut)*
+For foundational study, read Cormen, Leiserson, Rivest and Stein’s *Introduction to Algorithms* alongside the authored sources. The publisher record identifies [Ford and Fulkerson’s 1956 paper](https://doi.org/10.4153/CJM-1956-045-5), while records identify [Edmonds and Karp’s 1972 analysis](https://api.crossref.org/works/10.1145/321694.321699), [Hopcroft and Karp’s 1973 matching paper](https://api.crossref.org/works/10.1137/0202019), and [Goldberg and Tarjan’s 1988 preflow work](https://api.crossref.org/works/10.1145/48014.61051). Bibliographic pages establish authors, titles and print dates rather than full-paper reading. Continue with [[graph-advanced]] for further graph structure or [[string-algorithms]] for the next major algorithm family.

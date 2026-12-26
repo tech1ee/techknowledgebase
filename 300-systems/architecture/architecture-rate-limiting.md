@@ -1,11 +1,11 @@
 ---
-title: "Rate Limiting: защита API от перегрузки"
+title: "Rate Limiting: Policies, Algorithms, and Distributed Admission"
 created: 2025-12-22
-modified: 2026-01-02
+modified: 2026-10-28
 type: deep-dive
 status: published
 confidence: high
-sources_verified: true
+lang: en
 tags:
   - topic/architecture
   - rate-limiting
@@ -16,1792 +16,316 @@ tags:
   - type/deep-dive
   - level/intermediate
 related:
-  - "[[architecture-overview]]"
-  - "[[architecture-resilience-patterns]]"
+  - "architecture-overview.md"
+  - "architecture-resilience-patterns.md"
+  - "../security/security-api-protection.md"
+  - "distributed-systems-quorum-conflicts.md"
 prerequisites:
-  - "[[api-design]]"
-  - "[[architecture-distributed-systems]]"
-  - "[[api-design]]"
-  - "[[caching-strategies]]"
+  - "api-design.md"
+  - "architecture-distributed-systems.md"
+  - "caching-strategies.md"
 reading_time: 55
 difficulty: 6
 ---
 
-# Rate Limiting: защита API от перегрузки
+# Rate Limiting: Policies, Algorithms, and Distributed Admission
 
-Представь, что ты владеешь маленькой кофейню. Утром приходит 10 клиентов — ты справляешься. Но однажды автобус с туристами высаживает 200 человек, и все хотят кофе СЕЙЧАС. Бариста не успевает, очередь растёт, клиенты злятся, кофемашина перегревается и ломается. **Rate limiting — это турникет на входе**, который говорит: "Извините, мы можем обслужить только 20 человек в минуту. Остальные — подождите или приходите позже."
+An API offers both a cheap catalog read and a report that scans millions of rows. Giving every customer one hundred requests per minute does not give them equal resource usage: one report can cost more than hundreds of reads. A useful limiter begins with the resource and the contract being protected, then chooses how to measure and admit work.
 
----
+Rate limiting controls how quickly work may start. It can protect capacity, allocate a commercial quota, slow credential guessing, or keep an application within a provider's allowance. Those goals need different identities, time scales, failure policies, and accounting. An algorithm is only one part of the design.
 
-## Теоретические основы
+This chapter develops fixed and rolling windows, token buckets, and paced queues before examining shared Redis admission. It includes deterministic models and a real Redis exercise, with counterexamples for approximate windows, command races, script errors, state loss, and response encoding. [Architecture Resilience Patterns](architecture-resilience-patterns.md) explains how deadlines and retries interact with these controls; read [Api Design](api-design.md) for the surrounding HTTP contract and [Architecture Distributed Systems](architecture-distributed-systems.md) for failure and consistency boundaries.
 
-### Формальное определение
+## Define a policy before choosing a data structure
 
-> **Rate Limiting** — механизм контроля скорости поступления запросов в систему, ограничивающий число операций, которые сущность (пользователь, IP, API-ключ) может выполнить за единицу времени.
+![Comparison of fixed window boundary spike, token bucket burst, and GCRA smooth pacing with atomic Redis Lua execution](../figures/rate-limiter-algorithms-comparison.png)
 
-Rate limiting — частный случай более общей концепции **flow control** (управление потоком), которая изучается в теории массового обслуживания (queueing theory) и теории управления.
+*(Run the local boundary-spike simulation in [rate_limiter_lab.py](../examples/rate_limiter_lab.py) and see the end-to-end production design in [System Design Blueprint 2](../system-design/system-design-blueprints-part1.md#blueprint-2-distributed-rate-limiter-and-api-abuse-guard).)*
 
-### Теоретические корни
+A policy identifies the **subject**, **operation group**, **cost unit**, **allowance**, **time model**, and **enforcement scope**. “One hundred requests” is incomplete until the reader knows whose requests, which operations, whether rejected attempts count, and where the count is authoritative. A **quota** commonly describes a larger allowance, such as monthly export units. A **burst** is the work that can be admitted over a short interval beyond the sustained rate.
 
-| Теория | Вклад в Rate Limiting | Автор/Год |
-|--------|----------------------|-----------|
-| **Queueing Theory** | Модели M/M/1, M/M/c — анализ очередей, throughput, latency | Erlang, 1909; Kendall, 1953 |
-| **Token Bucket** | Формальная модель контроля скорости в сетях | Turner, 1986 (Bell Labs) |
-| **Leaky Bucket** | Регулирование трафика с постоянной скоростью выхода | Turner, 1986 |
-| **Little's Law** | `L = λW` (среднее число в системе = rate × среднее время) | Little, 1961 |
-| **Congestion Control** | Additive Increase / Multiplicative Decrease (AIMD) | Chiu & Jain, 1989 |
+For a public read API, a policy might admit a burst of twenty units per authenticated account and refill ten units per second, with reports costing five units each. A login defense might count attempted authentication by account and a coarser network signal, including failures. A billing budget might reserve a maximum cost before dispatch and reconcile measured usage afterward. These are distinct contracts even if all three use counters.
 
-### Формальная модель Token Bucket
+| Policy question | Why its answer changes the implementation |
+|---|---|
+| Who is the subject? | IP addresses, accounts, API credentials, and tenants have different trust and fairness properties |
+| What counts? | Admitted work, all attempts, completed work, and successful effects are different events |
+| What is the cost unit? | Requests, bytes, CPU estimates, generation tokens, and money are not interchangeable |
+| What time interval applies? | A fixed calendar window, any rolling interval, and a refill envelope permit different bursts |
+| Where is it enforced? | One process, a region, and a whole account across regions need different coordination |
+| What happens when the authority fails? | Fail-open, fail-closed, and a bounded local allowance have different consequences |
 
-**Token Bucket** — наиболее распространённый алгоритм rate limiting. Формально:
+Admission usually charges a unit before the expensive work starts. If only successful completions consume quota, concurrent operations may all enter before any is charged. Reserving allowance avoids that gap, but now the design needs a policy for cancellation, partial effects, reservation expiry, and refunds. Do not refund automatically on a timeout if the provider may already have performed the work.
 
-> **Определение:** Token Bucket — тройка `(r, b, tokens(t))`, где:
-> - `r` — rate (скорость пополнения токенов, tokens/sec)
-> - `b` — burst size (ёмкость корзины)
-> - `tokens(t) = min(b, tokens(t₀) + r·(t - t₀))` — количество токенов в момент `t`
+### Identity is part of the security boundary
 
-**Свойства:**
-- Долгосрочная средняя скорость ≤ `r` запросов/сек
-- Допускает **burst** до `b` запросов мгновенно
-- Сглаживает трафик: `lim(t→∞) throughput(t) = r`
+Use the authenticated subject for account-level quotas. An API key can identify a credential, but rotating or creating credentials must not silently grant a new account-wide budget. An untrusted request header is not proof of identity. When using forwarded client addresses behind a proxy, accept forwarding metadata only from the verified proxy chain; otherwise a caller can choose a new apparent address on every request.
 
-### Leaky Bucket vs Token Bucket
+An IP limit can be useful before authentication, but it can group an office or mobile carrier behind one address and fail to group an attacker with many addresses. Combine coarse network protection with account, credential, and operation policies where justified. Hashing a subject for storage can reduce raw identifier exposure, but does not authenticate it or remove the need to control key cardinality.
 
-| Свойство | Token Bucket | Leaky Bucket |
-|----------|-------------|--------------|
-| **Модель** | Ведро с токенами, пополняемое с rate `r` | Ведро с дырой, вытекающее с rate `r` |
-| **Burst** | Разрешён (до `b` мгновенно) | Запрещён (выход строго `r` req/sec) |
-| **Аналогия** | Билетная касса: копишь билеты, тратишь пачкой | Капельница: постоянная скорость |
-| **Формула** | `tokens = min(b, tokens + r·Δt)` | `water = max(0, water - r·Δt) + 1` |
-| **Применение** | API rate limiting (Stripe, GitHub) | Traffic shaping в сетях |
+Internal callers can overload a dependency through a bug, a batch job, or retries. Webhook receivers need admission and durable acceptance boundaries too; a queue does not supply unlimited storage. Health checks should be cheap, isolated, and intentionally budgeted so they remain useful without becoming an unbounded path. CDNs and network defenses protect different resources from an application limiter. There is no blanket exemption based only on “internal,” “webhook,” or “static.”
 
-### Sliding Window — комбинаторная модель
+## Separate arrival rate, concurrency, and queueing
 
-**Sliding Window Log** хранит timestamp каждого запроса и подсчитывает попадающие в окно `[t - W, t]`:
+A rate limit bounds starts over time. A concurrency limit bounds active work. A queue limit bounds waiting work. At a stable rate of one hundred starts per second and an average duration of five seconds, Little's law suggests roughly five hundred active operations. The same arrival rate with ten-millisecond operations has a very different concurrency cost. The relationship concerns averages under its assumptions, not tail latency or permission to overload a queue.
 
-> `count(t) = |{tᵢ : tᵢ ∈ [t - W, t]}|`
+A per-subject rate limit also does not bound the aggregate if the number of subjects grows. Ten thousand accounts each within their allowance can still exceed the fleet's capacity. Use aggregate admission, operation priorities, and measured load shedding alongside individual policies. If expensive reports and checkout share the same workers, separate their resources or scheduling priority rather than hoping equal request counts make the system fair.
 
-**Sliding Window Counter** (Redis-оптимизированный) аппроксимирует точный подсчёт через взвешенную сумму двух смежных фиксированных окон:
-
-> `count ≈ count_prev × (1 - elapsed/W) + count_curr`
-
-Cloudflare показала, что эта аппроксимация даёт ошибку ≤ `max(count_prev, count_curr) × elapsed/W` — на практике <0.003% при нормальном трафике.
-
-### Distributed Rate Limiting: теоретические ограничения
-
-В распределённой системе **точный** глобальный rate limit невозможен без синхронизации (следствие CAP-теоремы):
-
-- **Strict consistency** (Redis + Lua): точный лимит, но latency синхронизации
-- **Eventual consistency** (local counters + sync): минимальная latency, но возможен кратковременный overshoot
-- **Практический компромисс**: допустить ~5-10% overshoot ради latency (подход Stripe, Lyft)
-
----
-
-## Прежде чем читать
-
-Для понимания этого материала полезно знать:
-- Базовые понятия HTTP (запросы, ответы, статус-коды) → [[api-design]]
-- Что такое Redis (in-memory хранилище) → [[caching-strategies]]
-- Основы Python или любого языка программирования
-
----
-
-## TL;DR (если совсем нет времени)
-
-- **Rate limiting** — ограничение количества запросов за период времени
-- **Зачем:** защита от DDoS, справедливое распределение ресурсов, контроль затрат
-- **Главные алгоритмы:** Token Bucket (позволяет всплески), Leaky Bucket (равномерный поток)
-- **В distributed системах:** используй Redis + Lua скрипты для атомарности
-- **Ответ клиенту:** HTTP 429 + заголовок `Retry-After`
-
----
-
-## Терминология (объяснение каждого термина)
-
-| Термин | Что это простыми словами | Аналогия из жизни |
-|--------|--------------------------|-------------------|
-| **Rate Limit** | Максимум запросов за период (например, 100 запросов в минуту) | Лимит на снятие наличных: не больше 50 000 ₽ в день |
-| **Throttling** | Замедление запросов вместо полного отклонения | Вместо "Нет мест!" — "Подождите 5 минут" |
-| **Quota** | Лимит за длительный период (например, 10 000 запросов в день) | Месячный лимит интернета в тарифе |
-| **Burst** | Кратковременный всплеск запросов выше обычной нормы | Толпа покупателей в Чёрную пятницу |
-| **Token** | "Жетон" на право сделать один запрос | Талончик в очереди в банке |
-| **Bucket** | "Ведро", где хранятся токены | Копилка с монетами |
-| **Window** | Временное окно для подсчёта запросов | Период с 10:00 до 10:01 |
-| **429** | HTTP код "Too Many Requests" (слишком много запросов) | Табличка "Извините, мы закрыты" |
-| **Retry-After** | Заголовок, говорящий "попробуй через X секунд" | "Приходите через 10 минут" |
-
----
-
-## Зачем нужен Rate Limiting? (проблема без решения)
-
-### Реальная история: GitHub упал из-за одного клиента
-
-В 2018 году GitHub столкнулся с проблемой: один автоматизированный клиент отправлял миллионы запросов в минуту, пытаясь синхронизировать репозитории. Серверы не справились — GitHub был недоступен для миллионов разработчиков по всему миру.
-
-**Без rate limiting:**
-
-```
-Ситуация:
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│   Клиент A: 1 000 000 запросов/мин    ──────┐                       │
-│   Клиент B: 10 запросов/мин           ──────┼───▶  СЕРВЕР  ──▶ 💥   │
-│   Клиент C: 50 запросов/мин           ──────┘      (упал)          │
-│                                                                     │
-│   Результат: Клиент A "съел" все ресурсы                           │
-│              Клиенты B и C не получили ничего                      │
-│              Сервер перегружен и недоступен                        │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    I[Verified subject and operation] --> R[Rate or quota admission]
+    R -->|Admitted| C[Concurrency admission]
+    R -->|Denied| D[Explicit rejection and retry guidance]
+    C -->|Capacity available| W[Execute useful work]
+    C -->|No capacity| Q[Bounded queue]
+    Q -->|Before deadline| W
+    Q -->|Full or expired| D
 ```
 
-**С rate limiting:**
+This is one arrangement, not a mandatory middleware order. A cheap coarse network limit can precede expensive authentication, while account policies require authenticated context. A queue might sit before or after quota reservation depending on what admission promises. Trace which state is consumed when a later control rejects work, and define whether that state should be returned.
 
-```
-Ситуация:
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│   Клиент A: 1 000 000 запросов/мин ──┐                              │
-│              │                        │                             │
-│              ▼                        │                             │
-│         [Rate Limiter]                │                             │
-│         "Стоп! Лимит 100/мин"         │                             │
-│              │                        │                             │
-│              ▼                        ▼                             │
-│         100 запросов/мин ────────────────▶  СЕРВЕР  ──▶ ✅          │
-│   Клиент B: 10 запросов/мин   ───────────▶  (работает)             │
-│   Клиент C: 50 запросов/мин   ───────────▶                         │
-│                                                                     │
-│   Результат: Все клиенты получают справедливую долю                │
-│              Сервер работает стабильно                             │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
+## Fixed windows count named intervals
 
-### Пять причин использовать Rate Limiting
+For a window width $W$, a fixed-window counter uses an index such as $\lfloor t/W\rfloor$. It admits at most $L$ unit requests in each named interval. The implementation needs a consistent window origin and one atomic decision/update for a shared subject. On advancing to a new interval, the old count no longer applies.
 
-| Причина | Проблема без rate limiting | Решение |
-|---------|---------------------------|---------|
-| **1. Защита от DDoS** | Атакующий отправляет миллионы запросов, сервер падает | Ограничить каждый IP до N запросов/сек |
-| **2. Справедливость** | Один клиент потребляет 99% ресурсов | Равные лимиты для всех |
-| **3. Контроль затрат** | Дорогие операции (OpenAI API, база данных) выполняются бесконтрольно | Лимиты на дорогие endpoints |
-| **4. Защита от брутфорса** | Взломщик пробует 10 000 паролей в секунду | 5 попыток логина в минуту |
-| **5. Стабильность** | Внезапный наплыв трафика ломает систему | Отклонять излишек, сохранять стабильность |
+The boundary consequence is easy to demonstrate. A limit of three per sixty-second window can admit three requests at time 59.9 and three more at time 60.0. Six requests start within a tenth of a second while both fixed windows remain valid. That is a property of the contract, not a race condition. If the requirement is three in **any** sixty-second interval, choose another algorithm.
 
-### Когда НЕ использовать Rate Limiting
+A fixed window can be appropriate for a documented calendar quota or a simple coarse safeguard. Calling it unsafe for every important API misses the point: it is exact for its fixed-window contract, while permitting a boundary burst. A high burst may still require a separate concurrency or short-term rate control.
 
-| Ситуация | Почему не нужен | Что делать вместо |
-|----------|-----------------|-------------------|
-| Внутренние сервисы | Доверенный трафик, известная нагрузка | Circuit Breaker, масштабирование |
-| Health checks | Критически важны для мониторинга | Исключить из rate limiting |
-| Webhooks от партнёров | Нельзя просить партнёра "подождать" | Очередь + обработка в фоне |
-| Статические файлы | CDN справляется лучше | Использовать CDN |
+## An exact rolling log stores admitted events
 
----
+Choose the rolling interval precisely. The models use $(t-W,t]$: an event exactly $W$ time units old expires. Remove older accepted timestamps, count the retained events, and append the candidate only if the count is below the limit. Duplicate timestamps remain separate events because simultaneous requests can be distinct.
 
-## Алгоритмы Rate Limiting (от простого к сложному)
-
-Существует 5 основных алгоритмов. Каждый решает проблему по-своему. Разберём каждый.
-
-### Алгоритм 1: Fixed Window Counter (Фиксированное окно)
-
-**Аналогия:** Представь ночной клуб с вместимостью 100 человек. Каждый час охранник обнуляет счётчик и впускает следующие 100.
-
-**Как работает:**
-
-```
-FIXED WINDOW COUNTER
-
-Лимит: 100 запросов в минуту
-
-Время:     00:00                 01:00                 02:00
-           ◄─── Окно 1 ──────────►◄─── Окно 2 ──────────►
-
-           Счётчик: 0 → 1 → 2 → ... → 100 → СТОП!
-                                            │
-           В 01:00 счётчик обнуляется: 0 → 1 → 2 → ...
-
-Пример:
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│  Окно 00:00-01:00          │  Окно 01:00-02:00                   │
-│  ┌──────────────────────┐  │  ┌──────────────────────┐           │
-│  │ Запросы: ████████░░ │  │  │ Запросы: █████░░░░░ │           │
-│  │ Счётчик: 80/100     │  │  │ Счётчик: 50/100     │           │
-│  │ Статус: ОК          │  │  │ Статус: ОК          │           │
-│  └──────────────────────┘  │  └──────────────────────┘           │
-│                                                                   │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-**Проблема "пограничного всплеска" (Boundary Burst):**
-
-```
-ПРОБЛЕМА FIXED WINDOW — почему этот алгоритм опасен
-
-Лимит: 100 запросов в минуту
-
-Что может произойти:
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│  Время:  00:00        00:59  │  01:00  01:01        02:00        │
-│          ◄─── Окно 1 ────────┼────────── Окно 2 ──────►          │
-│                              │                                    │
-│          0 запросов... 99    │  99 запросов... 0                 │
-│                        ↑     │  ↑                                 │
-│                        │     │  │                                 │
-│                За 2 секунды: 99 + 99 = 198 запросов!              │
-│                Это почти 2x от лимита!                            │
-│                                                                   │
-│  Проблема: Клиент отправил 99 запросов в 00:59                   │
-│            и ещё 99 запросов в 01:01                             │
-│            Оба раза формально в лимите, но сервер перегружен     │
-│                                                                   │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-**Реализация (простая, но с проблемой):**
+For an accepted-work policy, rejected attempts do not enter the log. Otherwise a continuous stream of denied requests can keep extending the state and change when a client becomes eligible. Counting every attempt can be a valid abuse policy, but it must be named as such and use bounded storage. These two meanings should not be mixed accidentally inside a generic “rate limiter.”
 
 ```python
-# Объяснение: Fixed Window — самый простой алгоритм.
-# Мы храним счётчик для каждого временного окна.
-# Когда окно меняется — счётчик обнуляется.
+from rate_limit_models import FixedWindow, SlidingLog
 
-import time
-from typing import Tuple
-
-class FixedWindowLimiter:
-    """
-    Fixed Window Rate Limiter.
-
-    Принцип работы:
-    1. Разбиваем время на окна (например, по 60 секунд)
-    2. Считаем запросы в текущем окне
-    3. Если превысили лимит — отклоняем
-    4. Когда окно меняется — счётчик = 0
-    """
-
-    def __init__(self, limit: int, window_seconds: int):
-        # limit = максимум запросов (например, 100)
-        self.limit = limit
-
-        # window_seconds = размер окна в секундах (например, 60)
-        self.window_seconds = window_seconds
-
-        # Словарь: ключ → (номер_окна, счётчик)
-        # Ключ — это идентификатор клиента (IP, user_id и т.д.)
-        self.counters = {}
-
-    def _get_window(self) -> int:
-        """
-        Вычисляем номер текущего окна.
-
-        Пример:
-        - Сейчас 125 секунд с начала эпохи
-        - Размер окна = 60 секунд
-        - Номер окна = 125 // 60 = 2
-        """
-        return int(time.time() // self.window_seconds)
-
-    def is_allowed(self, key: str) -> Tuple[bool, int]:
-        """
-        Проверяем, можно ли пропустить запрос.
-
-        Возвращает:
-        - (True, remaining) — запрос разрешён, осталось remaining попыток
-        - (False, 0) — лимит превышен
-        """
-        current_window = self._get_window()
-
-        # Получаем данные для этого ключа
-        if key not in self.counters:
-            # Первый запрос — создаём запись
-            self.counters[key] = (current_window, 0)
-
-        stored_window, count = self.counters[key]
-
-        # Если окно изменилось — обнуляем счётчик
-        if stored_window != current_window:
-            count = 0
-
-        # Проверяем лимит
-        if count >= self.limit:
-            return False, 0
-
-        # Увеличиваем счётчик и сохраняем
-        count += 1
-        self.counters[key] = (current_window, count)
-
-        return True, self.limit - count
-
-
-# Пример использования:
-limiter = FixedWindowLimiter(limit=100, window_seconds=60)
-
-# Проверяем запрос от пользователя с IP "192.168.1.1"
-allowed, remaining = limiter.is_allowed("192.168.1.1")
-if allowed:
-    print(f"Запрос разрешён. Осталось попыток: {remaining}")
-else:
-    print("Лимит превышен! Попробуйте через минуту.")
+fixed = FixedWindow(limit=3, window=60)
+rolling = SlidingLog(limit=3, window=60)
+for _ in range(3):
+    assert fixed.admit(59.9).allowed
+    assert rolling.admit(59.9).allowed
+assert fixed.admit(60).allowed
+assert not rolling.admit(60).allowed
+assert rolling.admit(119.9).allowed
 ```
 
-**Плюсы и минусы:**
+This complete example runs with `300-systems/architecture/examples` on `PYTHONPATH`. Its explicit times make the boundary reproducible without sleeping. The [model implementation](examples/rate_limit_models.py) represents one policy key and one owner. A deployed service needs a bounded key lifecycle, synchronization, and an authoritative clock appropriate to its scope.
 
-| ✅ Плюсы | ❌ Минусы |
-|---------|----------|
-| Очень просто реализовать | Проблема пограничного всплеска (2x лимит!) |
-| Минимум памяти (1 число на клиента) | Неравномерное распределение |
-| Быстро работает | Не подходит для критичных API |
+An accepted-only unit log retains at most $L$ live events per key, rather than one event for every rejected arrival. Across $K$ active subjects, that can still be $O(KL)$ state. A deque provides cheap append/expiry in a local ordered stream. A Redis sorted set supports score-based pruning and membership, but insertion and removal costs differ from a local deque. “Exact log” does not mean free memory or constant work for every operation.
 
----
+On denial, the oldest retained accepted event determines the earliest possible release for a unit request under this one policy. Other requests may consume that release before the caller returns, so `retry_after` is guidance rather than a reserved future slot. Weighted events require cumulative cost accounting, not merely counting the number of timestamps.
 
-### Алгоритм 2: Sliding Window Log (Скользящее окно с логом)
+## Two-window weighting is an approximation
 
-**Аналогия:** Вместо подсчёта "сколько человек вошло с 10:00 до 11:00", охранник записывает время входа КАЖДОГО посетителя и считает: "Сколько человек вошло за ПОСЛЕДНИЕ 60 минут от текущего момента?"
+A compact rolling estimate combines the current fixed-window count $C$ with the previous count $P$. If a fraction $f$ of the current window has elapsed, it estimates:
 
-**Как работает:**
+$$
+\widehat{N}=C+(1-f)P.
+$$
 
-```
-SLIDING WINDOW LOG
+The weighting assumes a distribution of events within the previous window that the two counters do not record. At time 90 with sixty-second windows, one hundred previous-window requests at time 59 are all still in $(30,90]$, but the estimate counts fifty. A limiter checking `estimate + 1 <= 100` can admit fifty more at time 90, leaving 150 actual events in the rolling interval.
 
-Лимит: 5 запросов в 60 секунд
+If those same one hundred events occurred at time 1, none remains at time 90, yet the estimate still contributes fifty. The same compact state can therefore undercount or overcount different histories. The [tests](examples/test_rate_limit_models.py) execute both cases. Checking the **candidate cost** matters too: an estimate of 0.5 under a limit of one does not permit adding a full unit while retaining the estimate-based limit.
 
-Храним timestamp (время) каждого запроса:
+Cloudflare's [published counting design](https://blog.cloudflare.com/counting-things-a-lot-of-different-things/) reported a 0.003% misclassification rate in its analyzed traffic and an average count difference of 6%. Those are observations about a workload and implementation, not a universal error bound or proof that adversarial bursts have negligible error. Keep the empirical result separate from the algorithm's guarantee.
 
-Лог запросов: [00:15, 00:23, 00:45, 00:58, 01:02, 01:15]
+Use the approximation when its compact state and operational cost fit an explicitly permitted error policy. For a hard contractual rolling limit, a counterexample matters more than a favorable average. Conversely, an exact rolling log may be unnecessary when the actual requirement is a burst-and-refill envelope. Choose the contract before ranking algorithms as more or less accurate.
 
-Сейчас 01:20. Окно = последние 60 секунд = [00:20, 01:20]
+## Token buckets separate burst capacity from refill rate
 
-Запросы в окне:
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│  Время:  00:00   00:15  00:23   00:45  00:58  01:02  01:15  01:20 │
-│                   │      │       │      │      │      │      │   │
-│                   ▼      ▼       ▼      ▼      ▼      ▼      │   │
-│                   ●      ●       ●      ●      ●      ●      │   │
-│                   │      │       │      │      │      │      │   │
-│          ◄────────┼──────┼───────┼──────┼──────┼──────┼──────┤   │
-│          Вне окна │             Внутри окна [00:20 - 01:20]  │   │
-│                   │                                          │   │
-│  00:15 — УДАЛИТЬ (вне окна)                                  │   │
-│  00:23, 00:45, 00:58, 01:02, 01:15 — СЧИТАТЬ                 │   │
-│                                                               │   │
-│  Итого в окне: 5 запросов. Новый запрос = ОТКЛОНИТЬ          │   │
-│                                                                   │
-└──────────────────────────────────────────────────────────────────┘
-```
+A token bucket has capacity $B$, refill rate $r$, current tokens $T$, and a last update time. Before a decision at $t$, refill to:
 
-**Почему это лучше Fixed Window?**
+$$
+T\leftarrow\min(B,T+r(t-t_{\mathrm{last}})).
+$$
 
-```
-РЕШЕНИЕ ПРОБЛЕМЫ ПОГРАНИЧНОГО ВСПЛЕСКА
+A request costing $c$ is admitted only if $T\ge c$, after which $c$ is deducted. With an initially full bucket, accepted cost over an interval is bounded by the available starting burst plus refill, giving the familiar envelope $B+r\Delta t$ under the model's time and atomicity assumptions. Long-run admitted rate is bounded above by $r$; it need not equal $r$ when demand is lower.
 
-Fixed Window:
-┌────────────────┬────────────────┐
-│   Окно 1       │   Окно 2       │
-│   99 запросов  │   99 запросов  │
-│                │                │
-│    ──────99────┼99───────       │  198 запросов за 2 секунды!
-└────────────────┴────────────────┘
+A capacity of twenty is twenty **cost units**, not twenty requests per second. With a refill of ten units per second, a full bucket can admit twenty units immediately and more as tokens arrive. It is not a strict “at most ten in every one-second interval” policy. [RFC 3290's token/leaky-bucket discussion](https://www.rfc-editor.org/rfc/rfc3290.html#appendix-A) provides the networking model behind this distinction without establishing a universal algorithm for application APIs.
 
-Sliding Window Log:
-┌──────────────────────────────────┐
-│                                  │
-│     ◄──── 60 секунд ────►        │
-│                                  │
-│  Любой момент времени:           │
-│  Считаем запросы за ПОСЛЕДНИЕ    │
-│  60 секунд, не за "с 00:00"      │
-│                                  │
-│  99 в 00:59 + 1 в 01:00?         │
-│  Считаем: за последние 60 сек    │
-│  от 01:00 = [00:00, 01:00]       │
-│  Уже есть 99 → ОТКЛОНЯЕМ         │
-│                                  │
-└──────────────────────────────────┘
-```
+For a denied cost that fits within capacity, the earliest refill delay is:
 
-**Реализация:**
+$$
+d=\frac{c-T}{r}.
+$$
+
+If $c>B$, waiting will never make the request fit. Reject that impossible cost or route it through a different policy, rather than returning a finite wait. Validate positive rate, capacity, and cost, and reject nonfinite values. Preserve fractional refill so frequent denied checks do not throw away progress.
 
 ```python
-# Объяснение: Sliding Window Log точнее Fixed Window,
-# но требует хранить timestamp каждого запроса.
-# Используй для API с небольшим трафиком, где важна точность.
+from rate_limit_models import TokenBucket
 
-import time
-from collections import defaultdict
-from typing import Tuple, List
-
-class SlidingWindowLogLimiter:
-    """
-    Sliding Window Log Rate Limiter.
-
-    Принцип работы:
-    1. Храним timestamp каждого запроса
-    2. Удаляем старые записи (за пределами окна)
-    3. Считаем оставшиеся записи
-    4. Если меньше лимита — пропускаем
-    """
-
-    def __init__(self, limit: int, window_seconds: int):
-        self.limit = limit
-        self.window_seconds = window_seconds
-
-        # Словарь: ключ → список timestamp'ов
-        # Например: {"user123": [1704067200.5, 1704067201.3, ...]}
-        self.logs: dict[str, List[float]] = defaultdict(list)
-
-    def is_allowed(self, key: str) -> Tuple[bool, int, float]:
-        """
-        Проверяем, можно ли пропустить запрос.
-
-        Возвращает:
-        - (True, remaining, 0) — разрешён
-        - (False, 0, retry_after) — отклонён, ждать retry_after секунд
-        """
-        now = time.time()
-        window_start = now - self.window_seconds
-
-        # Шаг 1: Удаляем старые записи
-        # Оставляем только те, что в текущем окне
-        self.logs[key] = [
-            ts for ts in self.logs[key]
-            if ts > window_start
-        ]
-
-        # Шаг 2: Проверяем лимит
-        current_count = len(self.logs[key])
-
-        if current_count >= self.limit:
-            # Лимит превышен
-            # Вычисляем, когда освободится место
-            oldest = self.logs[key][0]  # Самый старый запрос
-            retry_after = oldest + self.window_seconds - now
-            return False, 0, max(0, retry_after)
-
-        # Шаг 3: Добавляем текущий запрос
-        self.logs[key].append(now)
-
-        remaining = self.limit - current_count - 1
-        return True, remaining, 0
-
-
-# Пример использования:
-limiter = SlidingWindowLogLimiter(limit=5, window_seconds=60)
-
-for i in range(7):
-    allowed, remaining, retry_after = limiter.is_allowed("user123")
-    if allowed:
-        print(f"Запрос {i+1}: ОК. Осталось: {remaining}")
-    else:
-        print(f"Запрос {i+1}: ОТКЛОНЁН. Повторите через {retry_after:.1f} сек")
-    time.sleep(0.1)
-
-# Вывод:
-# Запрос 1: ОК. Осталось: 4
-# Запрос 2: ОК. Осталось: 3
-# Запрос 3: ОК. Осталось: 2
-# Запрос 4: ОК. Осталось: 1
-# Запрос 5: ОК. Осталось: 0
-# Запрос 6: ОТКЛОНЁН. Повторите через 59.5 сек
-# Запрос 7: ОТКЛОНЁН. Повторите через 59.4 сек
+bucket = TokenBucket(rate=2, capacity=3)
+assert bucket.admit(0, cost=2).allowed
+assert not bucket.admit(0, cost=2).allowed
+assert bucket.admit(0.25, cost=2).retry_after == 0.25
+assert bucket.admit(0.5, cost=2).allowed
 ```
 
-**Плюсы и минусы:**
+The deterministic model uses rational arithmetic so its envelope checks are not obscured by binary floating-point rounding. The Redis exercise below uses bounded floating-point values and documents that scope. A hard financial allowance may require integer or fixed-point units and stronger durable accounting; a request-protection bucket should not silently become a billing ledger.
 
-| ✅ Плюсы | ❌ Минусы |
-|---------|----------|
-| Максимально точный | Память растёт с трафиком |
-| Нет проблемы пограничного всплеска | При 1M запросов = 1M timestamp'ов |
-| Точный Retry-After | Медленнее при высокой нагрузке |
+For AI generation, request count alone can miss token cost, output length, and accelerator occupancy. Reserve a bounded estimate before starting, enforce a maximum output budget, and reconcile actual usage according to the commercial contract. A timed-out generation can still consume provider resources. [Ai Cost Optimization](../../400-ai-ml/05-production/ai-cost-optimization.md) connects those units to accepted task outcomes, while [Architecture Resilience Patterns](architecture-resilience-patterns.md) explains why a retry consumes new work budget.
 
----
+## Leaky buckets and paced queues need precise meanings
 
-### Алгоритм 3: Sliding Window Counter (Гибридный)
+The term **leaky bucket** is used for related but different mechanisms: a meter that tracks accumulated work and a shaper that queues work for paced release. State which meaning applies. A shaper can reserve starts at least $1/r$ apart, with finite waiting capacity and a maximum useful wait. It does not guarantee that handlers complete at that exact rate.
 
-**Аналогия:** Компромисс между точностью и памятью. Вместо хранения каждого timestamp, мы храним только 2 счётчика (текущее и предыдущее окно) и вычисляем приблизительное значение.
+A single worker that executes a handler and then sleeps for $1/r$ spaces starts by the **handler duration plus the sleep**, so it can run more slowly than the nominal rate. A scheduler that launches work at the reserved times needs a separate active-work bound. Under slow handlers, pacing starts alone still allows active work to accumulate.
 
-**Формула (разбор по шагам):**
+The model's `StartShaper` reserves start times and bounds future waiting reservations. A job whose start time has passed no longer counts as waiting, even if its handler remains active. At rate two per second, two waiting slots, and ten seconds maximum wait, a burst reserves starts at 0, 0.5, and 1; the fourth request is rejected. The first reservation starts immediately and does not occupy a waiting slot.
 
-```
-SLIDING WINDOW COUNTER — формула
+The original asynchronous queue example could create several workers before its `processing` flag was set inside the scheduled task. Those workers could drain the same queue concurrently. A handler exception could also leave the state stuck. A real worker needs explicit ownership established before scheduling, task tracking, cancellation cleanup, terminal error handling, and durable acceptance if work must survive process death. The planning model makes none of those delivery promises.
 
-Входные данные:
-- previous_count = запросы в предыдущем окне (например, 80)
-- current_count = запросы в текущем окне (например, 40)
-- time_in_window = сколько % текущего окна прошло (например, 70%)
+NGINX's [`limit_req` module](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html) is useful concrete reading for burst allowance, delayed processing, and `nodelay` behavior. Its options define a particular admission/shaping policy; the phrase “leaky bucket” alone does not tell a reader whether requests are queued, rejected, or allowed through a burst.
 
-Формула:
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│   estimated_count = previous_count × (1 - time_in_window)        │
-│                   + current_count                                 │
-│                                                                   │
-│   Пример:                                                         │
-│   estimated = 80 × (1 - 0.70) + 40                               │
-│             = 80 × 0.30 + 40                                      │
-│             = 24 + 40                                             │
-│             = 64 запроса                                          │
-│                                                                   │
-└──────────────────────────────────────────────────────────────────┘
+## Distributed admission needs an authority or bounded rights
 
-Визуализация:
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│   Предыдущее окно          Текущее окно                          │
-│   ┌───────────────────┐    ┌───────────────────┐                 │
-│   │ 80 запросов       │    │ 40 запросов       │                 │
-│   │ ████████████████ │    │ █████████░░░░░░░░ │                 │
-│   └───────────────────┘    └───────────────────┘                 │
-│                            ▲                 ▲                    │
-│                            │     70%        │                    │
-│                            │   прошло       │                    │
-│                            │                │                    │
-│   ◄────────────────────────┼────────────────┤                    │
-│   │  30% предыдущего       │ 70% текущего   │                    │
-│   │  ещё "в окне"          │ прошло         │                    │
-│   │                        │                │                    │
-│   │  80 × 0.30 = 24        │ 40             │                    │
-│   │                        │                │                    │
-│   │  Итого: 24 + 40 = 64 запроса                                 │
-│   │                                                               │
-│   Скользящее окно = [30% предыдущего] + [текущее]                │
-│                                                                   │
-└──────────────────────────────────────────────────────────────────┘
+Three replicas each enforcing a local burst of one hundred can admit three hundred. Sticky routing may keep one subject on one replica during normal operation, but failover, key migration, and restarts still change its state. Local limits are useful as local safeguards; they are not automatically account-wide quotas.
+
+One shared owner can serialize decisions for a subject. Redis scripts can implement that decision cheaply for keys on the same instance. A different design can preallocate disjoint admission rights: if three regions hold two, two, and one unit, they can admit at most five in total without consulting one another, as long as ownership and transfer remain safe. A region that exhausts its rights must reject or coordinate for more. [Distributed Systems Quorum Conflicts](distributed-systems-quorum-conflicts.md) explains this bounded-rights approach and its costs.
+
+It is therefore too broad to say that any exact limit is impossible during a partition “because CAP.” The actual question is which subjects, time/refill rules, availability requirements, and rights are allowed. Independent replicas that both spend the same remaining global unit cannot promise a strict shared budget. Preallocated rights preserve a bound while restricting where unused capacity can be spent. Live global borrowing and dynamic refill require additional coordination.
+
+```mermaid
+flowchart LR
+    A[Replica A] --> S[Shared decision owner for a subject]
+    B[Replica B] --> S
+    C[Replica C] --> S
+    S --> D[Read state, decide, and debit atomically]
+    D --> R[Return admission or denial]
 ```
 
-**Реализация:**
+Atomic local execution and durable global authority are separate properties. Redis replication is [asynchronous by default](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/); its documentation warns that `WAIT` does not turn the deployment into a strongly consistent CP system, and acknowledged writes can still be lost in some failovers. A lost debit can admit work again. Eviction, manual deletion, or restoring an old snapshot can have the same accounting consequence.
 
-```python
-# Объяснение: Sliding Window Counter — лучший компромисс.
-# Точность близка к Log, память как у Fixed Window.
-# Используется в большинстве production-систем.
+For strict irreversible budgets, evaluate the authoritative durable ledger, reservation identity, failure protocol, and recovery behavior. For overload protection, a small bounded overshoot may be acceptable, but derive that bound and its failure assumptions. An unexplained “5–10% overshoot is the standard compromise” is not a design or a guarantee.
 
-import time
-from typing import Tuple
+## Redis: keep the decision and mutation together
 
-class SlidingWindowCounterLimiter:
-    """
-    Sliding Window Counter Rate Limiter.
+`GET`, application-side comparison, then `SET` can lose admissions: two callers read zero under a limit of one, both decide to admit, and both write one. The final counter says one even though two callers proceeded. Atomicity must cover the **decision and debit**, rather than merely the individual commands.
 
-    Принцип работы:
-    1. Храним счётчики для текущего и предыдущего окна
-    2. Вычисляем взвешенную сумму
-    3. Сравниваем с лимитом
-    """
+Pipelining reduces network round trips; it does not inherently supply isolation or branching. A client can add transactions: the current [redis-py source](https://github.com/redis/redis-py/blob/master/redis/client.py) defines `pipeline(transaction=True)` by default. The original Python example therefore could not be diagnosed simply as “pipeline is non-atomic.” Its transactional command list still appended every request unconditionally and only made the allow/deny decision afterward in Python. Transactional execution does not fix that policy error.
 
-    def __init__(self, limit: int, window_seconds: int):
-        self.limit = limit
-        self.window_seconds = window_seconds
+For a sorted-set rolling log, the member must distinguish actual events. Using the timestamp string as both member and score merges distinct requests that happen to share a timestamp. A stable request identity can be appropriate if duplicate admission decisions should be deduplicated, but that requires an explicit trusted identity and receipt contract. Generating arbitrary fresh UUIDs records separate attempts; accepting attacker-chosen duplicate IDs without checking intent can let them reuse one admission improperly.
 
-        # Для каждого ключа храним:
-        # {key: (prev_window, prev_count, curr_window, curr_count)}
-        self.data: dict[str, tuple] = {}
+### What a Lua script guarantees
 
-    def _get_window(self) -> int:
-        """Номер текущего окна."""
-        return int(time.time() // self.window_seconds)
+Redis [script execution](https://redis.io/docs/latest/develop/programmability/eval-intro/) prevents another command from interleaving during that script on its executing server. Keep it short: a long script blocks unrelated work there. All shared keys needed for one atomic decision must be accessible under the deployment's key-placement rules. In Redis Cluster, multi-key operations generally require [the same hash slot](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/); a cross-tenant global key and many tenant keys do not become colocated automatically.
 
-    def _get_window_position(self) -> float:
-        """
-        Какая часть текущего окна прошла (от 0.0 до 1.0).
+A script error does **not** roll back writes it already performed. The exercise sets a key and then invokes an invalid command; the error returns while the key remains written. Redis [transaction documentation](https://redis.io/docs/latest/develop/using-commands/transactions/) likewise distinguishes execution isolation from rollback. Validate arguments, policy compatibility, key type, and computed bounds before writes wherever possible, and keep the remaining mutation path simple.
 
-        Пример:
-        - Окно = 60 секунд
-        - Сейчас 00:45 (45 секунд в окне)
-        - Позиция = 45 / 60 = 0.75 (75% окна прошло)
-        """
-        current_time = time.time()
-        window_start = (current_time // self.window_seconds) * self.window_seconds
-        elapsed = current_time - window_start
-        return elapsed / self.window_seconds
+The complete [token-bucket script](examples/token_bucket.lua) uses the server's `TIME`, reads one hash, checks the policy, refills, decides, and stores state in one execution. It validates positive finite inputs, rejects a cost larger than capacity, and limits its numeric and refill horizon to the documented exercise domain. Existing malformed state and changed policy parameters produce an error instead of silently resetting a full bucket. A production policy migration must reconcile old state or deliberately document a reset.
 
-    def is_allowed(self, key: str) -> Tuple[bool, int]:
-        """
-        Проверяем, можно ли пропустить запрос.
-        """
-        current_window = self._get_window()
-        window_position = self._get_window_position()
+The time source removes disagreement between application clocks, but server wall time can still jump. The script freezes refill when the stored time is ahead of the current server time; a forward jump can refill up to capacity. A monotonic process clock is useful for local models, but cannot simply be persisted as a timestamp and compared across arbitrary hosts or restarts. Clock behavior remains part of a strict time-based contract.
 
-        # Получаем или инициализируем данные
-        if key not in self.data:
-            self.data[key] = (current_window - 1, 0, current_window, 0)
+### TTL is a policy decision
 
-        prev_window, prev_count, curr_window, curr_count = self.data[key]
+Deleting an idle bucket is safe for the model only after even an empty bucket could have filled completely. The script sets an idle TTL at least as long as `capacity / rate`, with a one-second minimum for the fixture. Expiring it earlier would recreate full capacity before the policy permits. Extending the idle TTL during denied checks can retain hot abuse keys longer; it does not grant extra tokens.
 
-        # Сдвигаем окна если нужно
-        if curr_window != current_window:
-            if curr_window == current_window - 1:
-                # Предыдущее окно стало current
-                prev_window = curr_window
-                prev_count = curr_count
-            else:
-                # Прошло больше одного окна — обнуляем предыдущее
-                prev_window = current_window - 1
-                prev_count = 0
-            curr_window = current_window
-            curr_count = 0
+TTL does not protect against early eviction, administrative deletion, or restored old state. The real test deletes an exhausted bucket and proves that the next call receives a new full burst. Capacity planning, eviction policy, key cardinality, retention, and failure behavior are therefore part of enforcement. Raw untrusted identifiers can create many keys even when each key's allowance is small.
 
-        # Вычисляем взвешенную сумму
-        # (1 - window_position) — сколько предыдущего окна ещё "в зоне"
-        prev_weight = 1 - window_position
-        estimated = (prev_count * prev_weight) + curr_count
+### RESP result types can change the answer
 
-        # Проверяем лимит
-        if estimated >= self.limit:
-            return False, 0
+Under RESP2, returning a Lua floating-point number directly converts it to an integer in the result. The exercise evaluates `{0.5, 1.75}` and receives `[0, 1]`. A fractional wait can thus become zero if the adapter assumes ordinary numbers preserve decimals. The [Redis protocol reference](https://redis.io/docs/latest/develop/reference/protocol-spec/) explains response types; the script returns decimal strings for tokens and wait time so the fixture can parse the fractions explicitly.
 
-        # Увеличиваем счётчик текущего окна
-        curr_count += 1
-        self.data[key] = (prev_window, prev_count, curr_window, curr_count)
+The boolean admission flag remains an integer. A live adapter must validate result shape and units and avoid treating a malformed response as permission. If it exposes `Retry-After` in whole seconds, round a positive delay upward rather than truncating it to zero. For an integer quota ledger, choose a representation whose arithmetic and serialization preserve the required bound.
 
-        remaining = int(self.limit - estimated - 1)
-        return True, max(0, remaining)
+## Run the actual Redis contract
 
+The [Redis contract runner](examples/redis_rate_contract.py) accepts an explicit `redis-server` executable, creates a private temporary directory and Unix socket, disables TCP and persistence for the disposable fixture, then stops only its owned process. It uses a small RESP2 fixture client, so no package installation or access to an existing Redis service is required.
 
-# Пример использования:
-limiter = SlidingWindowCounterLimiter(limit=100, window_seconds=60)
-allowed, remaining = limiter.is_allowed("user123")
-print(f"Разрешено: {allowed}, осталось: {remaining}")
+```bash
+python3 300-systems/architecture/examples/redis_rate_contract.py --redis-server /path/to/redis-server
 ```
 
-**Сравнение трёх оконных алгоритмов:**
+The recorded run built Redis **8.10.3** from its official source archive and passed **16 checks**. They cover burst admission, fractional response preservation, RESP2 truncation, full-refill TTL, invalid cost/nonfinite rejection, weighted debit, changed policy, corrupt state, backwards-time handling, concurrent admission, the separate-command race, lack of rollback after a script error, repeated debit without a receipt, state-loss reset, and safe idle expiry. Eighty concurrent candidates compete for a burst of twenty-five on one key; exactly twenty-five are admitted under the fixture's very slow refill.
 
-| Алгоритм | Память | Точность | Скорость | Рекомендация |
-|----------|--------|----------|----------|--------------|
-| Fixed Window | O(1) | Низкая | Очень быстро | Только для некритичных API |
-| Sliding Log | O(n) | Идеальная | Медленно | Малый трафик, нужна точность |
-| Sliding Counter | O(1) | Высокая | Быстро | **Лучший выбор для большинства** |
+This exercises one local Redis authority and its script semantics. It does not test replication, Sentinel, Cluster, persistence, eviction under memory pressure, failover, production latency, or a deployed HTTP adapter. The direct `DEL` counterexample demonstrates the effect of lost state without pretending to simulate all those causes. The source archive hash and runtime output are retained in the audit evidence.
 
----
+The script has no idempotent admission receipt. Repeating an admission after losing its response can consume another unit; the test demonstrates that too. Business-effect idempotency is a separate contract. Depending on policy, repeated attempts may intentionally consume units, but the client must not assume a transport retry is free. If exact retryable admission is required, bind a stable identifier to subject, policy, and cost and retain the decision for the relevant lifetime.
 
-### Алгоритм 4: Token Bucket (Ведро с токенами)
+## HTTP responses and client adaptation
 
-**Аналогия для 5-летнего:**
+[HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) indicates that the user has sent too many requests in a given amount of time. Its response should explain the condition and **may** include `Retry-After`; the field is not mandatory on every 429. Include useful guidance when it can be calculated, and document whether it refers to this policy's next possible admission or another restriction. General service unavailability can require a different response, such as 503, rather than attributing every overload or authority failure to a user's quota.
 
-Представь, что у тебя есть копилка с монетками. Каждую секунду мама кладёт в неё 1 монетку (но не больше 10 — копилка маленькая). Когда хочешь купить конфету, нужна 1 монетка. Если монетки есть — берёшь и покупаешь. Если копилка пустая — жди, пока мама положит ещё.
+```http
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/json
+Retry-After: 2
+Cache-Control: private, no-store
 
-**Почему Token Bucket лучше оконных алгоритмов для многих случаев:**
-
-```
-ПРЕИМУЩЕСТВО TOKEN BUCKET: разрешает всплески
-
-Ситуация: лимит 10 запросов в секунду
-
-Оконный алгоритм:
-┌─────────────────────────────────────────────────────────────────┐
-│  Секунда 1: 10 запросов ✅                                       │
-│  Секунда 2: 0 запросов (клиент спал)                            │
-│  Секунда 3: 15 запросов → только 10 ✅, 5 ❌                     │
-│                                                                  │
-│  Проблема: клиент "потерял" 10 запросов за секунду 2            │
-└─────────────────────────────────────────────────────────────────┘
-
-Token Bucket (rate=10/сек, capacity=20):
-┌─────────────────────────────────────────────────────────────────┐
-│  Секунда 1: 10 запросов ✅ (было 10 токенов, стало 0)           │
-│  Секунда 2: 0 запросов (токены накапливаются: 0 → 10)           │
-│  Секунда 3: 15 запросов ✅ (было 10+10=20, стало 5)             │
-│                                                                  │
-│  Бонус: накопленные токены позволяют "всплеск"                  │
-└─────────────────────────────────────────────────────────────────┘
+{"error":"rate_limit_exceeded","policy":"catalog-read","retry_after_seconds":2}
 ```
 
-**Визуализация работы Token Bucket:**
+This is an illustrative application response, not a universal required schema. `Retry-After` accepts delay-seconds or an HTTP date under [RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3). A client should respect that lower bound, add an appropriate retry policy, and stop when its deadline or repeatability contract disallows another attempt. A server need not grant the next request just because the client waited: another request or a different quota may consume capacity.
 
-```
-TOKEN BUCKET — как работает
+Legacy `X-RateLimit-*` fields are application conventions with provider-specific semantics. In particular, “reset” can mean an epoch time, a duration, a fixed-window boundary, or something else in different APIs. Define names, units, and scope explicitly rather than calling all such fields mandatory or standardized.
 
-Параметры:
-- rate = 10 токенов/секунду (скорость пополнения)
-- capacity = 20 токенов (максимум в ведре)
+As checked on **October 28, 2026**, the [IETF RateLimit header-field work](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/) is **Internet-Draft `draft-ietf-httpapi-ratelimit-headers-11`**, not a published RFC. That draft describes `RateLimit-Policy` and `RateLimit`, including multiple policies, and explicitly says advertised availability does not guarantee a later request's success. If adopting it, pin the intended draft behavior and check implementation interoperability; do not copy an older draft's field names while claiming the current specification.
 
-Начальное состояние: ведро полное (20 токенов)
+Apply admission before expensive execution, with a cheap bound on the authority call itself. In an asynchronous HTTP service, a synchronous Redis round trip on the event-loop thread can delay unrelated requests. Choose an appropriate asynchronous adapter or bounded blocking bridge and test its cancellation and pool behavior. The earlier commented FastAPI wrapper was not an executed integration and is replaced here with the tested boundary plus the adapter responsibilities.
 
-┌────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│            ┌─────────────────────┐                                  │
-│            │   Генератор токенов │                                  │
-│            │   (rate: 10/сек)    │                                  │
-│            └──────────┬──────────┘                                  │
-│                       │                                             │
-│                       │ +10 токенов каждую секунду                  │
-│                       │ (но не больше capacity)                     │
-│                       ▼                                             │
-│            ┌─────────────────────┐                                  │
-│            │      ВЕДРО          │                                  │
-│            │   ┌───────────┐     │ ← capacity = 20 (максимум)       │
-│            │   │ ● ● ● ● ● │     │                                  │
-│            │   │ ● ● ● ● ● │     │                                  │
-│            │   │ ● ● ● ●   │     │ ← текущие токены = 14            │
-│            │   │           │     │                                  │
-│            │   └───────────┘     │                                  │
-│            └──────────┬──────────┘                                  │
-│                       │                                             │
-│     Запрос ──────────▶│ Берём 1 токен                              │
-│                       │                                             │
-│            ┌──────────┴──────────┐                                  │
-│            │                     │                                  │
-│      токены >= 1?          токены == 0?                             │
-│            │                     │                                  │
-│            ▼                     ▼                                  │
-│     ┌──────────┐          ┌──────────┐                              │
-│     │ РАЗРЕШИТЬ│          │ ОТКЛОНИТЬ│                              │
-│     │ (токен--)│          │  (429)   │                              │
-│     └──────────┘          └──────────┘                              │
-│                                                                     │
-└────────────────────────────────────────────────────────────────────┘
+## Failure policy, hierarchy, and costs
+
+If the shared authority is unavailable, fail-open preserves admission availability but may allow unbounded work under an attack. Fail-closed protects the budget but can deny useful service. A local emergency allowance preserves some operation while changing the aggregate bound; one hundred local units on each of ten replicas can permit a thousand. Pick the behavior per operation and document the bound, rather than declaring local fallback universally correct.
+
+A limiter call can also time out after the debit committed. An immediate retry may charge again; treating the timeout as denial may consume capacity without executing useful work. Decide whether conservative overcharging is acceptable, whether a decision receipt is needed, and how recovery reconciles reservations. Those choices connect rate limiting to the uncertain-outcome reasoning in [Distributed Transactions 2Pc Saga](distributed-transactions-2pc-saga.md).
+
+Hierarchical policies might include account, credential, endpoint, concurrent-operation, and fleet limits. Charging the first bucket and then failing the second can consume allowance for rejected work. That may be intentional, but if admission promises all-or-none reservation, the hierarchy needs an atomic compatible placement or a reservation/compensation protocol. Independent reads of several counters do not establish that their combined decision was valid at one instant.
+
+Cost-aware limits also need trustworthy cost estimation. A client-supplied “cost=1” field cannot price its own expensive report. Derive cost from verified parameters or reserve a server-calculated upper bound. Large jobs whose cost exceeds bucket capacity need a different queue or commercial quota, not an infinite retry hint. Unknown output size, database fan-out, and model-generation length need execution bounds in addition to request admission.
+
+### Read real provider documentation as a contract
+
+Stripe's [current rate-limit documentation](https://docs.stripe.com/rate-limits) distinguishes global rate, endpoint rate, global concurrency, endpoint concurrency, and resource-specific restrictions, with `Stripe-Rate-Limited-Reason` identifying several categories. It also documents 429 `lock_timeout` cases that do not mean the ordinary rate limiter rejected the request. This is concrete evidence that status alone is insufficient classification.
+
+The historical [Stripe engineering article](https://stripe.com/blog/rate-limiters) explains several protection layers, including fleet and worker load shedding. Use it for architectural reasoning, then consult current API documentation for active limits and account-specific exceptions. A historical sandbox number should not be presented as every account's current default. Similar caution applies to claiming that a named provider universally uses one bucket algorithm for every endpoint.
+
+## Verification and operational learning
+
+The [sixteen model tests](examples/test_rate_limit_models.py) cover fixed-window boundary bursts, exact rolling expiration, duplicate timestamps, denied-work accounting, weighted-window under/overcount, candidate-cost checks, gaps, fractional/weighted bucket debit, idle capacity, invalid values, backwards time, bounded shaping, and independent versus disjoint budgets. Token-envelope checks enumerate all **1,024 five-step arrival histories** with zero through three candidates at each step and compare every discrete subinterval against the envelope.
+
+Run the complete architecture examples from the vault root:
+
+```bash
+python3 -m unittest discover -s 300-systems/architecture/examples -p 'test_*.py' -v
 ```
 
-**Математические формулы Token Bucket:**
+Operational measurements should distinguish original requests, admission checks, admitted cost, rejected cost, queued work, authority latency/errors, and emergency-policy use. Track bounded policy and operation labels, not raw account IDs or URLs in every metric. Measure the downstream resource and user latency alongside rejection counts; fewer 429s is not automatically better if the service is then overloaded.
 
-```
-ФОРМУЛЫ TOKEN BUCKET
+Test the policy under bursts at window boundaries, many subjects, expensive operations, clock changes, authority timeouts, and configuration changes. Test recovery too: restarting a limiter, restoring old state, adding replicas, or changing capacity can grant new allowance. Shadow evaluation can reveal who would be rejected before enforcement, but the shadow result is not itself a capacity guarantee. Load tests should use an owned environment and a declared resource budget.
 
-1. Пополнение токенов:
-   ┌────────────────────────────────────────────────────────────────┐
-   │                                                                 │
-   │   new_tokens = old_tokens + (elapsed_time × rate)              │
-   │   tokens = min(new_tokens, capacity)                           │
-   │                                                                 │
-   │   Пример:                                                       │
-   │   - old_tokens = 5                                              │
-   │   - elapsed_time = 2 секунды                                    │
-   │   - rate = 10 токенов/сек                                       │
-   │   - capacity = 20                                               │
-   │                                                                 │
-   │   new_tokens = 5 + (2 × 10) = 25                                │
-   │   tokens = min(25, 20) = 20  ← ограничено вместимостью         │
-   │                                                                 │
-   └────────────────────────────────────────────────────────────────┘
+## Exercises and reading path
 
-2. Время ожидания (если токенов не хватает):
-   ┌────────────────────────────────────────────────────────────────┐
-   │                                                                 │
-   │   tokens_needed = requested - current_tokens                   │
-   │   wait_time = tokens_needed / rate                             │
-   │                                                                 │
-   │   Пример:                                                       │
-   │   - Хотим 5 токенов, есть 2                                    │
-   │   - rate = 10 токенов/сек                                       │
-   │                                                                 │
-   │   tokens_needed = 5 - 2 = 3                                     │
-   │   wait_time = 3 / 10 = 0.3 секунды                             │
-   │                                                                 │
-   └────────────────────────────────────────────────────────────────┘
+1. State a contract for “one hundred per minute” as a fixed window, an exact rolling interval, and a token bucket. Give a request history that one admits and another rejects.
+2. Reproduce the weighted-window example with all previous requests at time 59, then at time 1. Explain why two counters cannot reconstruct both exact histories at time 90.
+3. Give a report a cost greater than bucket capacity. Decide whether to reject it, split the work, or route it through a durable job policy, and explain the resulting acceptance promise.
+4. Lose the response after a Redis admission. Compare an attempt-charging policy with a stable decision receipt, including the receipt's subject, intent, and expiration.
+5. Allocate five rights across three regions and partition them. Explain how the bound survives, where unused capacity can become stranded, and why live borrowing needs an ownership protocol.
+6. Combine account and endpoint quotas. Trace what happens when the first debit succeeds and the second rejects; decide whether rejected work should remain charged.
+7. Design a login policy for users behind a shared carrier address. Explain how pre-authentication signals, account limits, and global attack protection interact without treating an IP address as a person.
 
-3. Максимальная скорость всплеска:
-   ┌────────────────────────────────────────────────────────────────┐
-   │                                                                 │
-   │   max_burst_rate = capacity / 1 секунду                        │
-   │                                                                 │
-   │   Если capacity = 20 и rate = 10:                              │
-   │   - Мгновенный всплеск: до 20 запросов                         │
-   │   - Устойчивая скорость: 10 запросов/сек                       │
-   │                                                                 │
-   └────────────────────────────────────────────────────────────────┘
-```
+<details>
+<summary>Does a Redis Lua script make a quota globally exact through failover?</summary>
 
-**Полная реализация с подробными комментариями:**
+It makes the local decision noninterleaving on the executing authority. Replication, durable state, policy ownership, and recovery determine whether a debit survives and whether another authority can spend the same allowance.
 
-```python
-# Token Bucket — самый популярный алгоритм.
-# Используется в: Amazon AWS, Stripe, GitHub, Google Cloud.
-# Причина: позволяет всплески, при этом ограничивая среднюю скорость.
+</details>
 
-import time
-from dataclasses import dataclass
-from typing import Tuple
+<details>
+<summary>Why can an exact rolling log retain only admitted requests?</summary>
 
-@dataclass
-class TokenBucket:
-    """
-    Token Bucket Rate Limiter.
+For an accepted-work policy, denial does not consume allowance. Retaining denied attempts changes the policy and can keep moving its effective release time. An abuse-attempt counter can intentionally use different accounting, with its own bounded state.
 
-    Параметры:
-    - rate: сколько токенов добавляется в секунду (средняя скорость)
-    - capacity: максимум токенов в ведре (размер всплеска)
+</details>
 
-    Пример: rate=10, capacity=20
-    - Средняя скорость: 10 запросов/сек
-    - Максимальный всплеск: 20 запросов мгновенно
-    """
-    rate: float          # Токенов в секунду
-    capacity: float      # Максимум токенов
-    tokens: float = None # Текущее количество токенов
-    last_update: float = None  # Время последнего обновления
+<details>
+<summary>Why is an advertised remaining count not a reservation?</summary>
 
-    def __post_init__(self):
-        # При создании ведро полное
-        if self.tokens is None:
-            self.tokens = self.capacity
-        if self.last_update is None:
-            self.last_update = time.time()
+Other callers and other policies can change admission before the next request arrives. A reserved future right requires a separate protocol and ownership contract.
 
-    def _refill(self):
-        """
-        Пополняем токены на основе прошедшего времени.
+</details>
 
-        Это "ленивое" пополнение:
-        - Не используем таймер
-        - Вычисляем, сколько токенов накопилось с прошлого раза
-        """
-        now = time.time()
+Read [RFC 3290 Appendix A](https://www.rfc-editor.org/rfc/rfc3290.html#appendix-A) for the token/leaky-bucket foundations, then compare the exact policy of a concrete implementation such as [NGINX `limit_req`](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html). Read the [Cloudflare counting article](https://blog.cloudflare.com/counting-things-a-lot-of-different-things/) as a measured approximation case study. Redis's [script](https://redis.io/docs/latest/develop/programmability/eval-intro/), [transaction](https://redis.io/docs/latest/develop/using-commands/transactions/), [replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/), and [cluster](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) documentation supply separate execution and failure contracts.
 
-        # Сколько секунд прошло с последнего обновления
-        elapsed = now - self.last_update
-
-        # Сколько токенов накопилось
-        # Формула: новые_токены = прошло_секунд × скорость_пополнения
-        new_tokens = elapsed * self.rate
-
-        # Добавляем токены, но не больше вместимости
-        self.tokens = min(self.capacity, self.tokens + new_tokens)
-
-        # Обновляем время
-        self.last_update = now
-
-    def consume(self, tokens: int = 1) -> Tuple[bool, float]:
-        """
-        Пытаемся "потратить" токены.
-
-        Параметры:
-        - tokens: сколько токенов нужно (обычно 1)
-
-        Возвращает:
-        - (True, 0) — запрос разрешён
-        - (False, wait_time) — отклонён, ждать wait_time секунд
-        """
-        # Сначала пополняем
-        self._refill()
-
-        # Проверяем, хватает ли токенов
-        if self.tokens >= tokens:
-            # Токенов хватает — тратим и разрешаем
-            self.tokens -= tokens
-            return True, 0
-
-        # Токенов не хватает — вычисляем время ожидания
-        tokens_needed = tokens - self.tokens
-        wait_time = tokens_needed / self.rate
-
-        return False, wait_time
-
-    def get_state(self) -> dict:
-        """Получить текущее состояние для отладки/мониторинга."""
-        self._refill()
-        return {
-            "tokens": round(self.tokens, 2),
-            "capacity": self.capacity,
-            "rate": self.rate,
-            "fill_percentage": round(self.tokens / self.capacity * 100, 1)
-        }
-
-
-# ═══════════════════════════════════════════════════════════════════
-# ПРИМЕР ИСПОЛЬЗОВАНИЯ
-# ═══════════════════════════════════════════════════════════════════
-
-# Создаём лимитер:
-# - 10 запросов в секунду (средняя скорость)
-# - Максимальный всплеск: 20 запросов
-limiter = TokenBucket(rate=10, capacity=20)
-
-# Симулируем запросы
-print("=== Token Bucket Demo ===\n")
-
-# Тест 1: Всплеск запросов
-print("Тест 1: 25 запросов подряд")
-for i in range(25):
-    allowed, wait_time = limiter.consume()
-    status = "✅" if allowed else f"❌ (ждать {wait_time:.2f}с)"
-    print(f"  Запрос {i+1:2d}: {status}")
-
-print(f"\nСостояние: {limiter.get_state()}")
-
-# Ждём пополнения
-print("\nЖдём 1 секунду...")
-time.sleep(1)
-
-print(f"Состояние после ожидания: {limiter.get_state()}")
-
-# Тест 2: Ещё запросы после ожидания
-print("\nТест 2: 5 запросов после ожидания")
-for i in range(5):
-    allowed, wait_time = limiter.consume()
-    status = "✅" if allowed else f"❌ (ждать {wait_time:.2f}с)"
-    print(f"  Запрос {i+1}: {status}")
-```
-
----
-
-### Алгоритм 5: Leaky Bucket (Дырявое ведро)
-
-**Аналогия:** Представь ведро с дыркой внизу. Вода (запросы) наливается сверху с разной скоростью, но вытекает (обрабатывается) всегда одинаково — по капле в секунду.
-
-**Главное отличие от Token Bucket:**
-
-```
-TOKEN BUCKET vs LEAKY BUCKET
-
-Token Bucket:                    Leaky Bucket:
-┌─────────────────────┐          ┌─────────────────────┐
-│                     │          │                     │
-│  Запросы: ●●●●●●●●  │          │  Запросы: ●●●●●●●●  │
-│           ↓↓↓↓↓↓↓↓  │          │           ↓↓↓↓↓↓↓↓  │
-│    ┌───────────┐    │          │    ┌───────────┐    │
-│    │ Токены    │    │          │    │ Очередь   │    │
-│    │ ● ● ● ●   │    │          │    │ → → → → → │    │
-│    └─────┬─────┘    │          │    └─────┬─────┘    │
-│          │          │          │          │          │
-│          ▼          │          │          ▼          │
-│   ПЕРЕМЕННАЯ        │          │   ПОСТОЯННАЯ        │
-│   скорость выхода   │          │   скорость выхода   │
-│   (до capacity/сек) │          │   (всегда rate/сек) │
-│                     │          │                     │
-│   Подходит для:     │          │   Подходит для:     │
-│   • API клиентов    │          │   • Запись в БД     │
-│   • Burst-трафик    │          │   • Внешние API     │
-│   • User-facing     │          │   • Стабильность    │
-│                     │          │                     │
-└─────────────────────┘          └─────────────────────┘
-```
-
-**Когда использовать Leaky Bucket:**
-
-| Сценарий | Почему Leaky Bucket |
-|----------|---------------------|
-| Запись в базу данных | БД не любит всплесков, нужна равномерная нагрузка |
-| Вызов внешнего API со строгим лимитом | Stripe API: точно 100 запросов/сек, не больше |
-| Отправка email/SMS | Провайдер ограничивает скорость |
-| Логирование | Равномерный поток в систему логов |
-
-**Реализация с очередью:**
-
-```python
-# Leaky Bucket — когда нужна РАВНОМЕРНАЯ обработка.
-# Запросы ставятся в очередь и обрабатываются с постоянной скоростью.
-
-import asyncio
-from collections import deque
-from dataclasses import dataclass, field
-from typing import Any, Callable, Awaitable
-
-@dataclass
-class LeakyBucket:
-    """
-    Leaky Bucket Rate Limiter с очередью.
-
-    Параметры:
-    - rate: сколько запросов обрабатывать в секунду
-    - capacity: максимальный размер очереди
-
-    Принцип:
-    1. Запросы добавляются в очередь
-    2. Очередь обрабатывается с постоянной скоростью
-    3. Если очередь полная — отклоняем запрос
-    """
-    rate: float                          # Запросов в секунду
-    capacity: int                        # Размер очереди
-    queue: deque = field(default_factory=deque)
-    processing: bool = False
-
-    # Функция для обработки элементов (переопределяется)
-    handler: Callable[[Any], Awaitable[None]] = None
-
-    async def add(self, item: Any) -> bool:
-        """
-        Добавить элемент в очередь.
-
-        Возвращает:
-        - True — добавлен в очередь
-        - False — очередь полная, отклонён
-        """
-        # Проверяем, есть ли место в очереди
-        if len(self.queue) >= self.capacity:
-            return False
-
-        # Добавляем в очередь
-        self.queue.append(item)
-
-        # Запускаем обработку, если ещё не запущена
-        if not self.processing:
-            asyncio.create_task(self._process())
-
-        return True
-
-    async def _process(self):
-        """
-        Обрабатывать очередь с постоянной скоростью.
-
-        Интервал между обработками = 1 / rate
-        Например, rate=10 → интервал = 0.1 сек
-        """
-        self.processing = True
-
-        # Интервал между обработками
-        interval = 1.0 / self.rate
-
-        while self.queue:
-            # Берём элемент из начала очереди
-            item = self.queue.popleft()
-
-            # Обрабатываем
-            if self.handler:
-                await self.handler(item)
-
-            # Ждём перед следующей обработкой
-            await asyncio.sleep(interval)
-
-        self.processing = False
-
-
-# ═══════════════════════════════════════════════════════════════════
-# ПРАКТИЧЕСКИЙ ПРИМЕР: Отправка уведомлений
-# ═══════════════════════════════════════════════════════════════════
-
-async def send_notification(message: str):
-    """Имитация отправки уведомления."""
-    print(f"📤 Отправлено: {message}")
-
-async def demo():
-    # Создаём Leaky Bucket:
-    # - Скорость: 2 уведомления в секунду
-    # - Очередь: максимум 10 уведомлений
-    bucket = LeakyBucket(rate=2, capacity=10)
-    bucket.handler = send_notification
-
-    # Добавляем 5 уведомлений мгновенно
-    messages = [
-        "Привет!",
-        "Ваш заказ принят",
-        "Доставка завтра",
-        "Скидка 20%",
-        "Новый товар"
-    ]
-
-    print("=== Leaky Bucket Demo ===\n")
-    print("Добавляем 5 сообщений в очередь...")
-
-    for msg in messages:
-        added = await bucket.add(msg)
-        if added:
-            print(f"✅ В очереди: {msg}")
-        else:
-            print(f"❌ Очередь полная: {msg}")
-
-    print(f"\nОчередь: {len(bucket.queue)} сообщений")
-    print("Начинаем отправку (2 сообщения/сек)...\n")
-
-    # Ждём, пока очередь опустеет
-    while bucket.queue or bucket.processing:
-        await asyncio.sleep(0.1)
-
-    print("\n✅ Все сообщения отправлены!")
-
-# Запуск: asyncio.run(demo())
-```
-
----
-
-## Distributed Rate Limiting (распределённая система)
-
-### Проблема: несколько серверов
-
-В реальном мире у тебя не один сервер, а несколько (для надёжности и скорости). Как синхронизировать лимиты между ними?
-
-```
-ПРОБЛЕМА РАСПРЕДЕЛЁННОГО RATE LIMITING
-
-Лимит: 100 запросов в минуту на пользователя
-
-Без синхронизации:
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│   Пользователь отправляет 300 запросов                              │
-│             │                                                       │
-│             ▼                                                       │
-│      ┌──────────────┐                                               │
-│      │ Load Balancer│                                               │
-│      └──────┬───────┘                                               │
-│             │                                                       │
-│    ┌────────┼────────┐                                              │
-│    │        │        │                                              │
-│    ▼        ▼        ▼                                              │
-│ ┌──────┐ ┌──────┐ ┌──────┐                                          │
-│ │App 1 │ │App 2 │ │App 3 │                                          │
-│ │      │ │      │ │      │                                          │
-│ │Лимит:│ │Лимит:│ │Лимит:│ ← Каждый считает отдельно!               │
-│ │100   │ │100   │ │100   │                                          │
-│ │      │ │      │ │      │                                          │
-│ │Видит:│ │Видит:│ │Видит:│                                          │
-│ │100   │ │100   │ │100   │ ← Все пропустили!                        │
-│ └──────┘ └──────┘ └──────┘                                          │
-│                                                                     │
-│   Итого пропущено: 100 + 100 + 100 = 300 запросов                   │
-│   Вместо лимита 100!                                                │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Решение: централизованное хранилище (Redis)
-
-```
-РЕШЕНИЕ: Redis как центральный счётчик
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│   Пользователь отправляет 300 запросов                              │
-│             │                                                       │
-│             ▼                                                       │
-│      ┌──────────────┐                                               │
-│      │ Load Balancer│                                               │
-│      └──────┬───────┘                                               │
-│             │                                                       │
-│    ┌────────┼────────┐                                              │
-│    │        │        │                                              │
-│    ▼        ▼        ▼                                              │
-│ ┌──────┐ ┌──────┐ ┌──────┐                                          │
-│ │App 1 │ │App 2 │ │App 3 │                                          │
-│ └──┬───┘ └──┬───┘ └──┬───┘                                          │
-│    │        │        │                                              │
-│    └────────┼────────┘                                              │
-│             │                                                       │
-│             ▼                                                       │
-│      ┌──────────────┐                                               │
-│      │    Redis     │ ← Единый источник правды                      │
-│      │              │                                               │
-│      │ user:123 = 87│ ← Общий счётчик для пользователя              │
-│      └──────────────┘                                               │
-│                                                                     │
-│   Все серверы проверяют и обновляют ОДИН счётчик                   │
-│   100-й запрос отклонён, остальные 200 тоже                        │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Проблема race condition и решение
-
-```
-RACE CONDITION — главная ошибка новичков
-
-Наивный подход (НЕПРАВИЛЬНО):
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  App 1                          App 2                               │
-│    │                              │                                 │
-│    │ 1. GET counter               │ 1. GET counter                  │
-│    │ ──────────────▶ Redis        │ ──────────────▶ Redis           │
-│    │ ◀────────────── 99           │ ◀────────────── 99              │
-│    │                              │                                 │
-│    │ 2. if 99 < 100:              │ 2. if 99 < 100:                 │
-│    │      allow                   │      allow                      │
-│    │                              │                                 │
-│    │ 3. SET counter = 100         │ 3. SET counter = 100            │
-│    │ ──────────────▶ Redis        │ ──────────────▶ Redis           │
-│    │                              │                                 │
-│    │                                                                │
-│  ⚠️ Оба пропустили! Счётчик = 100, но прошло 101 запрос!           │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-
-Решение: Lua скрипт (атомарная операция)
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  Lua скрипт выполняется АТОМАРНО                                    │
-│  (никто не может вмешаться посередине)                              │
-│                                                                     │
-│  App 1                          App 2                               │
-│    │                              │                                 │
-│    │ 1. EVAL lua_script           │                                 │
-│    │ ──────────────▶ Redis        │ (ждёт)                          │
-│    │    ┌─────────────────────┐   │                                 │
-│    │    │ READ counter = 99    │   │                                 │
-│    │    │ IF 99 < 100:         │   │                                 │
-│    │    │   counter = 100      │   │                                 │
-│    │    │   RETURN "allowed"   │   │                                 │
-│    │    └─────────────────────┘   │                                 │
-│    │ ◀────────────── allowed      │                                 │
-│    │                              │ 2. EVAL lua_script               │
-│    │                              │ ──────────────▶ Redis           │
-│    │                              │    ┌─────────────────────┐      │
-│    │                              │    │ READ counter = 100   │      │
-│    │                              │    │ IF 100 < 100: FALSE  │      │
-│    │                              │    │   RETURN "denied"    │      │
-│    │                              │    └─────────────────────┘      │
-│    │                              │ ◀────────────── denied          │
-│                                                                     │
-│  ✅ Первый прошёл, второй отклонён                                  │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Redis + Lua: полная реализация с объяснениями
-
-```python
-# Distributed Rate Limiter с Redis.
-# Использует Lua скрипты для атомарности.
-# Подходит для production-систем с несколькими серверами.
-
-import redis
-import time
-from typing import Tuple
-
-class RedisRateLimiter:
-    """
-    Distributed Rate Limiter using Redis.
-
-    Почему Redis:
-    - Быстрый (in-memory)
-    - Поддерживает атомарные операции через Lua
-    - Легко масштабируется (Redis Cluster)
-    - Автоматическое удаление старых ключей (TTL)
-    """
-
-    def __init__(self, redis_client: redis.Redis, key_prefix: str = "rate_limit"):
-        self.redis = redis_client
-        self.key_prefix = key_prefix
-
-    def _key(self, identifier: str) -> str:
-        """Формируем Redis ключ для пользователя."""
-        return f"{self.key_prefix}:{identifier}"
-
-    # ═══════════════════════════════════════════════════════════════
-    # МЕТОД 1: Sliding Window с Sorted Set
-    # ═══════════════════════════════════════════════════════════════
-
-    def check_sliding_window(
-        self,
-        identifier: str,
-        limit: int,
-        window_seconds: int
-    ) -> Tuple[bool, int, int]:
-        """
-        Sliding Window Counter using Redis Sorted Set.
-
-        Как работает:
-        1. Храним timestamp каждого запроса в Sorted Set
-        2. Score = timestamp
-        3. Удаляем старые записи (за пределами окна)
-        4. Считаем оставшиеся
-
-        Параметры:
-        - identifier: ID пользователя (IP, user_id, API key)
-        - limit: максимум запросов
-        - window_seconds: размер окна в секундах
-
-        Возвращает:
-        - (allowed, remaining, reset_after_seconds)
-        """
-        key = self._key(identifier)
-        now = time.time()
-        window_start = now - window_seconds
-
-        # Pipeline — группируем команды для одного round-trip
-        pipe = self.redis.pipeline()
-
-        # Шаг 1: Удаляем старые записи
-        # ZREMRANGEBYSCORE удаляет элементы со score от 0 до window_start
-        pipe.zremrangebyscore(key, 0, window_start)
-
-        # Шаг 2: Считаем текущие записи
-        # ZCARD возвращает количество элементов в Sorted Set
-        pipe.zcard(key)
-
-        # Шаг 3: Добавляем текущий запрос
-        # ZADD добавляет элемент с score = now
-        # Используем now как и ключ, и score (уникальность)
-        pipe.zadd(key, {str(now): now})
-
-        # Шаг 4: Устанавливаем TTL (автоудаление)
-        pipe.expire(key, window_seconds)
-
-        # Выполняем все команды
-        results = pipe.execute()
-
-        # results[1] = результат ZCARD (количество до добавления)
-        current_count = results[1]
-
-        if current_count >= limit:
-            # Лимит превышен
-            # Находим самый старый запрос для вычисления reset time
-            oldest = self.redis.zrange(key, 0, 0, withscores=True)
-            if oldest:
-                oldest_ts = oldest[0][1]
-                reset_after = int(oldest_ts + window_seconds - now) + 1
-            else:
-                reset_after = window_seconds
-            return False, 0, reset_after
-
-        remaining = limit - current_count - 1
-        return True, remaining, window_seconds
-
-    # ═══════════════════════════════════════════════════════════════
-    # МЕТОД 2: Token Bucket с Lua скриптом
-    # ═══════════════════════════════════════════════════════════════
-
-    def check_token_bucket(
-        self,
-        identifier: str,
-        rate: float,
-        capacity: float,
-        tokens: int = 1
-    ) -> Tuple[bool, float, float]:
-        """
-        Token Bucket using Redis + Lua.
-
-        Lua скрипт выполняется АТОМАРНО — это ключевое!
-        Никакой race condition.
-
-        Возвращает:
-        - (allowed, tokens_remaining, retry_after_seconds)
-        """
-        key = self._key(identifier)
-        now = time.time()
-
-        # ────────────────────────────────────────────────────────────
-        # LUA СКРИПТ — сердце алгоритма
-        # ────────────────────────────────────────────────────────────
-
-        lua_script = """
-        -- KEYS[1] = Redis ключ для этого пользователя
-        -- ARGV[1] = rate (токенов в секунду)
-        -- ARGV[2] = capacity (максимум токенов)
-        -- ARGV[3] = now (текущее время)
-        -- ARGV[4] = requested (сколько токенов нужно)
-
-        local key = KEYS[1]
-        local rate = tonumber(ARGV[1])
-        local capacity = tonumber(ARGV[2])
-        local now = tonumber(ARGV[3])
-        local requested = tonumber(ARGV[4])
-
-        -- Получаем текущее состояние bucket
-        -- HMGET возвращает несколько полей из Hash
-        local bucket = redis.call('HMGET', key, 'tokens', 'last_update')
-
-        -- Если bucket не существует, начинаем с полного ведра
-        local tokens = tonumber(bucket[1]) or capacity
-        local last_update = tonumber(bucket[2]) or now
-
-        -- ══════════════════════════════════════════════════════════
-        -- ПОПОЛНЕНИЕ ТОКЕНОВ
-        -- ══════════════════════════════════════════════════════════
-        -- Формула: новые_токены = (сейчас - прошлый_раз) × скорость
-        -- Но не больше capacity
-
-        local elapsed = now - last_update
-        tokens = math.min(capacity, tokens + elapsed * rate)
-
-        -- ══════════════════════════════════════════════════════════
-        -- ПРОВЕРКА И РЕШЕНИЕ
-        -- ══════════════════════════════════════════════════════════
-
-        local allowed = 0      -- 0 = отклонено, 1 = разрешено
-        local retry_after = 0  -- сколько ждать если отклонено
-
-        if tokens >= requested then
-            -- Токенов хватает — разрешаем
-            tokens = tokens - requested
-            allowed = 1
-        else
-            -- Токенов не хватает — отклоняем
-            -- Вычисляем время ожидания:
-            -- (сколько_нужно - сколько_есть) / скорость_пополнения
-            retry_after = (requested - tokens) / rate
-        end
-
-        -- ══════════════════════════════════════════════════════════
-        -- СОХРАНЕНИЕ СОСТОЯНИЯ
-        -- ══════════════════════════════════════════════════════════
-
-        -- Сохраняем новое состояние в Redis Hash
-        redis.call('HMSET', key, 'tokens', tokens, 'last_update', now)
-
-        -- Устанавливаем TTL — автоудаление неактивных ключей
-        -- Время жизни = время заполнения пустого ведра + запас
-        redis.call('EXPIRE', key, math.ceil(capacity / rate) + 1)
-
-        -- Возвращаем результат
-        return {allowed, tokens, retry_after}
-        """
-
-        # Выполняем Lua скрипт
-        result = self.redis.eval(
-            lua_script,
-            1,              # Количество KEYS
-            key,            # KEYS[1]
-            rate,           # ARGV[1]
-            capacity,       # ARGV[2]
-            now,            # ARGV[3]
-            tokens          # ARGV[4]
-        )
-
-        allowed = result[0] == 1
-        tokens_remaining = result[1]
-        retry_after = result[2]
-
-        return allowed, tokens_remaining, retry_after
-
-
-# ═══════════════════════════════════════════════════════════════════
-# ИНТЕГРАЦИЯ С FASTAPI
-# ═══════════════════════════════════════════════════════════════════
-
-# Пример middleware для FastAPI:
-"""
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-import redis
-import time
-
-app = FastAPI()
-redis_client = redis.Redis(host='localhost', port=6379, decode_responses=True)
-rate_limiter = RedisRateLimiter(redis_client)
-
-@app.middleware("http")
-async def rate_limit_middleware(request: Request, call_next):
-    # Определяем идентификатор клиента
-    # В production используй: API key, user_id, или комбинацию
-    client_ip = request.client.host
-
-    # Проверяем лимит: 100 запросов в минуту
-    allowed, remaining, reset = rate_limiter.check_sliding_window(
-        identifier=client_ip,
-        limit=100,
-        window_seconds=60
-    )
-
-    if not allowed:
-        # HTTP 429 Too Many Requests
-        return JSONResponse(
-            status_code=429,
-            content={
-                "error": "rate_limit_exceeded",
-                "message": f"Превышен лимит запросов. Повторите через {reset} сек.",
-                "retry_after": reset
-            },
-            headers={
-                "Retry-After": str(reset),
-                "X-RateLimit-Limit": "100",
-                "X-RateLimit-Remaining": "0",
-                "X-RateLimit-Reset": str(int(time.time()) + reset)
-            }
-        )
-
-    # Запрос разрешён — обрабатываем
-    response = await call_next(request)
-
-    # Добавляем информационные заголовки
-    response.headers["X-RateLimit-Limit"] = "100"
-    response.headers["X-RateLimit-Remaining"] = str(remaining)
-    response.headers["X-RateLimit-Reset"] = str(int(time.time()) + 60)
-
-    return response
-"""
-```
-
----
-
-## Как это делает Stripe (реальный пример)
-
-Stripe обрабатывает миллиарды API-запросов. Вот их подход ([источник](https://stripe.com/blog/rate-limiters)):
-
-### Четыре уровня защиты Stripe
-
-```
-STRIPE: 4 УРОВНЯ RATE LIMITING
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  УРОВЕНЬ 1: Request Rate Limiter                                   │
-│  ───────────────────────────────                                    │
-│  Что делает: Ограничивает запросы/секунду для каждого клиента     │
-│  Алгоритм: Token Bucket                                            │
-│  Лимит: 25 запросов/сек (по умолчанию)                             │
-│  Зачем: Защита от слишком активных клиентов                        │
-│                                                                     │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  УРОВЕНЬ 2: Concurrent Requests Limiter                            │
-│  ────────────────────────────────────────                           │
-│  Что делает: Ограничивает ОДНОВРЕМЕННЫЕ запросы                    │
-│  Зачем: CPU-тяжёлые операции (валидация карт)                      │
-│  Пример: Не более 10 параллельных запросов от клиента              │
-│                                                                     │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  УРОВЕНЬ 3: Fleet Usage Load Shedder                               │
-│  ─────────────────────────────────────                              │
-│  Что делает: Резервирует ресурсы для критичных операций            │
-│                                                                     │
-│  Критичные:           Некритичные:                                 │
-│  • Создание платежа   • Список платежей                            │
-│  • Возврат            • Статистика                                  │
-│                                                                     │
-│  При перегрузке: Отклоняем некритичные, пропускаем критичные       │
-│                                                                     │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  УРОВЕНЬ 4: Worker Utilization Load Shedder                        │
-│  ─────────────────────────────────────────────                      │
-│  Что делает: Мониторит загрузку серверов                           │
-│  При перегрузке: Отключаем по приоритету                           │
-│                                                                     │
-│  Приоритет (от низкого к высокому):                                │
-│  4. Test mode трафик (sandbox) — отключаем первым                  │
-│  3. GET запросы                                                     │
-│  2. POST запросы                                                    │
-│  1. Критичные методы — отключаем последними                        │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## HTTP Headers: что отправлять клиенту
-
-Правильные заголовки помогают клиенту понять лимиты и адаптироваться:
-
-```
-HTTP RESPONSE HEADERS
-
-При успешном запросе (200 OK):
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  HTTP/1.1 200 OK                                                    │
-│  X-RateLimit-Limit: 100          ← Максимум запросов в окне        │
-│  X-RateLimit-Remaining: 45       ← Осталось запросов               │
-│  X-RateLimit-Reset: 1704067200   ← Unix timestamp сброса           │
-│                                                                     │
-│  Что клиент понимает:                                              │
-│  "У меня лимит 100, осталось 45, сброс в 12:00:00"                 │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-
-При превышении лимита (429 Too Many Requests):
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  HTTP/1.1 429 Too Many Requests                                     │
-│  Retry-After: 30                 ← ОБЯЗАТЕЛЬНО! Сколько ждать      │
-│  X-RateLimit-Limit: 100                                            │
-│  X-RateLimit-Remaining: 0                                          │
-│  X-RateLimit-Reset: 1704067200                                     │
-│  Content-Type: application/json                                     │
-│                                                                     │
-│  {                                                                  │
-│    "error": "rate_limit_exceeded",                                 │
-│    "message": "Превышен лимит. Повторите через 30 секунд.",        │
-│    "retry_after": 30,                                              │
-│    "documentation_url": "https://docs.api.com/rate-limiting"       │
-│  }                                                                  │
-│                                                                     │
-│  Что клиент понимает:                                              │
-│  "Нужно подождать 30 секунд и повторить"                           │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Типичные ошибки и как их избежать
-
-На основе реального опыта компаний ([источники исследования](#источники)):
-
-### Ошибка 1: Race Condition
-
-```
-❌ НЕПРАВИЛЬНО: GET → проверка → SET
-
-if redis.get("counter") < 100:
-    redis.set("counter", redis.get("counter") + 1)
-    allow_request()
-
-Проблема: Между GET и SET другой сервер тоже может прочитать 99
-
-✅ ПРАВИЛЬНО: Атомарная операция с Lua
-
-result = redis.eval(lua_script, ...)
-if result == "allowed":
-    allow_request()
-```
-
-### Ошибка 2: Не синхронизированы часы
-
-```
-❌ Проблема:
-Сервер A: 12:00:00
-Сервер B: 12:00:05 (отстаёт на 5 сек)
-
-При Fixed Window сервер B сбросит счётчик позже,
-пропустив лишние запросы.
-
-✅ Решение:
-1. Используй NTP для синхронизации часов
-2. Используй Redis TIME вместо локального времени
-3. Используй Sliding Window (менее чувствителен)
-```
-
-### Ошибка 3: Sticky Sessions не масштабируются
-
-```
-❌ Идея: Направлять пользователя всегда на один сервер
-
-Проблемы:
-- Сервер упал → все его пользователи без сервиса
-- Неравномерная нагрузка (один сервер перегружен)
-- Сложно масштабировать
-
-✅ Решение: Centralized rate limiting (Redis)
-```
-
-### Ошибка 4: Нет fallback при отказе Redis
-
-```
-❌ Если Redis недоступен:
-throw error → Все запросы падают
-
-✅ Правильный fallback:
-
-try:
-    allowed = rate_limiter.check(user_id)
-except redis.RedisError:
-    # Redis недоступен
-    # Вариант 1: Пропускаем всех (опасно при атаке)
-    # Вариант 2: Local rate limiting (менее точно)
-    # Вариант 3: Отклоняем всех (безопасно, но жёстко)
-
-    allowed = local_rate_limiter.check(user_id)  # Fallback
-    log.warning("Redis unavailable, using local limiter")
-```
-
----
-
-## Чеклист внедрения Rate Limiting
-
-### Перед запуском
-
-- [ ] Выбрал алгоритм (Token Bucket для API, Sliding Window для точности)
-- [ ] Определил лимиты по tier'ам (free: 10/мин, pro: 100/мин)
-- [ ] Настроил Redis для distributed системы
-- [ ] Написал Lua скрипты для атомарности
-- [ ] Добавил все HTTP заголовки (Retry-After обязателен!)
-- [ ] Реализовал fallback при отказе Redis
-- [ ] Добавил kill switch (быстрое отключение)
-- [ ] Настроил мониторинг (количество 429, latency)
-
-### После запуска
-
-- [ ] Проверяю метрики: сколько 429 возвращаем?
-- [ ] Анализирую: лимиты слишком строгие/мягкие?
-- [ ] Документация API обновлена с информацией о лимитах
-- [ ] Клиенты знают о лимитах и имеют SDK с retry logic
-
----
-
-## Связи
-
-### Прежде чем читать
-- [[api-design]] — Проектирование API (нужно понимать HTTP)
-- [[caching-strategies]] — Стратегии кэширования (Redis используется там же)
-
-### Куда дальше
-- [[architecture-resilience-patterns]] — Circuit Breaker, Retry, Fallback (что делать ПОСЛЕ rate limiting)
-- [[security-api-protection]] — DDoS защита, WAF (другие уровни защиты)
-- [[performance-optimization]] — Оптимизация производительности
-
-### Связанные темы
-- [[architecture-overview]] — Общий обзор архитектуры
-- [[microservices-vs-monolith]] — Архитектура микросервисов
-
----
-
-## Источники
-
-### Теоретические основы
-- Erlang, A.K. (1909). "The Theory of Probabilities and Telephone Conversations" — основа queueing theory
-- Little, J.D.C. (1961). "A Proof for the Queuing Formula: L = λW" — Operations Research
-- Turner, J.S. (1986). "New Directions in Communications (or Which Way to the Information Age?)" — IEEE, Token/Leaky Bucket
-- Chiu, D.-M. & Jain, R. (1989). "Analysis of the Increase and Decrease Algorithms for Congestion Avoidance" — AIMD
-
-### Практические руководства
-- [Stripe: Scaling your API with rate limiters](https://stripe.com/blog/rate-limiters) — как Stripe делает rate limiting
-- [AlgoMaster: Rate Limiting Algorithms Explained with Code](https://blog.algomaster.io/p/rate-limiting-algorithms-explained-with-code) — разбор всех алгоритмов
-- [Arpit Bhayani: Sliding Window Rate Limiter](https://arpitbhayani.me/blogs/sliding-window-ratelimiter/) — глубокий разбор формул
-- [freeCodeCamp: Distributed Rate Limiting with Redis](https://www.freecodecamp.org/news/build-rate-limiting-system-using-redis-and-lua/) — Redis + Lua tutorial
-- [Wikipedia: Token Bucket](https://en.wikipedia.org/wiki/Token_bucket) — формальное определение
-- [Hello Interview: Design a Distributed Rate Limiter](https://www.hellointerview.com/learn/system-design/problem-breakdowns/distributed-rate-limiter) — разбор для интервью
-- System Design Interview by Alex Xu, Chapter 4 — книга
-
----
-
-*Проверено: 2026-01-09*
-*Источники: 15+ (Stripe, freeCodeCamp, Wikipedia, Hello Interview, AlgoMaster и др.)*
-*Уровень достоверности: high*
-
----
-
-## Проверь себя
-
-> [!question]- Твой API обслуживает и бесплатных, и платных пользователей. Бесплатные генерируют 80% трафика, но приносят 5% дохода. Платные жалуются на медленные ответы. Какую стратегию rate limiting ты выберешь и почему одного алгоритма недостаточно?
-> Нужна многоуровневая стратегия, как у Stripe. Уровень 1: разные лимиты по tier'ам (free: 10 req/мин, pro: 100 req/мин) через Token Bucket. Уровень 2: Fleet Usage Load Shedding — при перегрузке приоритизируем запросы платных клиентов и отклоняем некритичные запросы бесплатных. Уровень 3: Concurrent Requests Limiter для тяжёлых эндпоинтов. Одного алгоритма недостаточно, потому что rate limiting по количеству запросов не учитывает стоимость запроса (GET списка vs. генерация отчёта) и бизнес-приоритеты.
-
-> [!question]- Почему Token Bucket стал стандартом для публичных API (AWS, Stripe, GitHub), а не Sliding Window Counter, хотя последний точнее?
-> Token Bucket позволяет контролируемые burst'ы — кратковременные всплески трафика, которые естественны для реальных клиентов (например, при загрузке страницы браузер одновременно запрашивает несколько ресурсов). Sliding Window Counter строго ограничивает среднюю скорость без возможности всплесков, что ухудшает пользовательский опыт. Token Bucket разделяет два параметра: среднюю скорость (rate) и допустимый всплеск (capacity), давая оператору API гибкость настройки. Точность Sliding Window избыточна, когда цель — не идеальный подсчёт, а защита инфраструктуры и справедливое распределение ресурсов.
-
-> [!question]- Команда реализовала rate limiting через Redis, но при нагрузочном тесте с 3 серверов лимит 100 req/мин пропускает до 300 запросов. Архитектор говорит "используйте Lua скрипты". Объясни, какую именно проблему решают Lua скрипты и почему pipeline из ZREMRANGEBYSCORE + ZCARD + ZADD без Lua тоже может иметь race condition.
-> Pipeline группирует команды в один round-trip для снижения latency, но НЕ делает их атомарными — между командами pipeline другой сервер может выполнить свои команды. Между ZCARD (чтение количества) и ZADD (запись) другой сервер может тоже прочитать то же количество и тоже записать — классический TOCTOU race condition. Lua скрипт выполняется Redis'ом атомарно: пока скрипт работает, никакая другая команда не может вмешаться. Это гарантирует, что чтение счётчика и инкремент происходят как единая неделимая операция.
-
-> [!question]- Как концепция rate limiting связана с TCP congestion control (управление перегрузкой в сети)? Какой алгоритм rate limiting концептуально ближе всего к TCP и почему?
-> TCP congestion control и rate limiting решают одну и ту же фундаментальную проблему — управление потоком в системе с ограниченной пропускной способностью. Leaky Bucket концептуально ближе всего к TCP: оба обеспечивают равномерный выходной поток независимо от входного. TCP использует скользящее окно (sliding window) для контроля потока, аналогично Sliding Window Counter в rate limiting. А механизм slow start в TCP напоминает Token Bucket с пустым начальным состоянием — пропускная способность нарастает постепенно. Эта связь не случайна: Token Bucket изначально был формализован именно в контексте сетевого traffic shaping.
-
----
-
-## Ключевые карточки
-
-Какую проблему решает rate limiting?
-?
-Rate limiting защищает серверы от перегрузки, обеспечивает справедливое распределение ресурсов между клиентами, предотвращает DDoS-атаки и брутфорс, а также контролирует затраты на дорогие операции.
-
-В чём проблема "пограничного всплеска" (boundary burst) у Fixed Window Counter?
-?
-Клиент может отправить почти 2x от лимита за короткий период на границе двух окон: например, 99 запросов в конце первого окна и 99 в начале второго — оба раза формально в лимите, но сервер получает 198 запросов за 2 секунды.
-
-Чем Token Bucket отличается от Leaky Bucket?
-?
-Token Bucket позволяет всплески (burst) — накопленные токены можно потратить мгновенно, скорость выхода переменная. Leaky Bucket обеспечивает постоянную скорость обработки — запросы ставятся в очередь и обрабатываются равномерно. Token Bucket подходит для API клиентов, Leaky Bucket — для записи в БД или вызовов внешних API.
-
-Какая формула у Sliding Window Counter для оценки количества запросов?
-?
-`estimated = previous_count × (1 - time_in_window) + current_count`, где `time_in_window` — доля прошедшего времени в текущем окне (от 0.0 до 1.0). Это взвешенная сумма предыдущего и текущего окна, дающая приближение к точному скользящему окну при O(1) памяти.
-
-Почему в distributed rate limiting нужны Lua скрипты в Redis, а не обычные GET/SET?
-?
-Между GET (чтение счётчика) и SET (запись нового значения) другой сервер может выполнить свой GET и тоже получить старое значение — это race condition. Lua скрипт в Redis выполняется атомарно: никакая другая команда не может вмешаться между чтением и записью внутри скрипта.
-
-Какие HTTP заголовки обязательны при rate limiting?
-?
-При 429: `Retry-After` (обязателен — сколько секунд ждать). При всех ответах: `X-RateLimit-Limit` (максимум запросов), `X-RateLimit-Remaining` (сколько осталось), `X-RateLimit-Reset` (Unix timestamp сброса лимита).
-
-Какой алгоритм rate limiting лучше всего подходит для большинства production-систем и почему?
-?
-Sliding Window Counter — лучший компромисс: O(1) памяти как у Fixed Window, высокая точность близкая к Sliding Log, быстрая работа. Для API с burst-трафиком — Token Bucket (разделяет среднюю скорость и допустимый всплеск).
-
-Что делать если Redis (центральный rate limiter) недоступен?
-?
-Нужен fallback: переключение на локальный rate limiter (менее точный, но работающий). Нельзя просто пропускать все запросы (опасно при атаке) или отклонять все (сервис недоступен). Также обязательно логировать событие для мониторинга.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[architecture-resilience-patterns]] | Circuit Breaker, Retry, Fallback — что делать после срабатывания rate limit |
-| Глубже в тему | [[architecture-distributed-systems]] | Понять CAP-теорему и консенсус — фундамент для distributed rate limiting |
-| Практика | [[api-design]] | Спроектировать API с правильными лимитами, заголовками и документацией |
-| Смежная тема | [[caching-strategies]] | Redis используется и для кэширования, и для rate limiting — общие паттерны |
-| Смежная тема | [[event-driven-architecture]] | Альтернативный подход: вместо отклонения запросов — буферизация через очереди |
-| Кросс-домен | [[network-security-fundamentals]] | DDoS-защита на сетевом уровне — другая линия обороны помимо application rate limiting |
-| Обзор | [[architecture-overview]] | Вернуться к карте архитектурных тем и выбрать следующее направление |
+Continue with [Security Api Protection](../security/security-api-protection.md) and [Network Security Fundamentals](../networking/04-operations/network-security-fundamentals.md) for protection at other layers, [Event Driven Architecture](event-driven-architecture.md) for durable buffering, [Performance Optimization](performance-optimization.md) for capacity evidence, and [Architecture Resilience Patterns](architecture-resilience-patterns.md) for useful retry behavior after rejection. Rate limiting complements those mechanisms; its success is measured by preserved capacity and truthful service behavior under the stated contract.

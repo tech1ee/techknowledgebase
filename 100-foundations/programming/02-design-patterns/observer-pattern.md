@@ -1,7 +1,9 @@
 ---
-title: "Observer: реакция на изменения состояния"
+title: "Observer: Subscriptions, State, Events, and Lifecycle"
+aliases:
+  - "Observer: реакция на изменения состояния"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: concept
 tags:
   - topic/programming
@@ -16,1056 +18,319 @@ related:
   - "[[android-state-management]]"
 ---
 
-# Observer: реакция на изменения состояния
+# Observer: Subscriptions, State, Events, and Lifecycle
 
-GoF Observer --- это `Subject.addObserver()` / `notify()` / `Observer.update()`. В Kotlin этот паттерн прошёл четыре эволюционные стадии: **callback-интерфейсы** (Java-стиль) -> **`Delegates.observable()`** (property-level) -> **`Flow`/`StateFlow`/`SharedFlow`** (реактивные потоки) -> **Compose `State`** (UI-наблюдение). Каждая стадия решала проблемы предыдущей. Сегодня `StateFlow` --- стандарт для наблюдения за состоянием, а `callbackFlow` --- мост из мира callback в мир корутин.
+Observer is a way to notify interested consumers through a subscription contract instead of making one producer call every consumer directly. That separation is useful when the set of consumers changes independently of the producer. It does not make delivery durable, ordered, asynchronous, lifecycle-aware, or leak-free by itself. Those guarantees belong to the concrete subscription or stream API.
 
----
+Kotlin offers several mechanisms that can express parts of this problem: callback interfaces, functions, delegated properties, `Flow`, `StateFlow`, `SharedFlow`, and Compose state. They are not four successive replacements where each makes the previous one obsolete. Each carries a different contract. A setter callback is synchronous property observation; a `StateFlow` exposes current state to asynchronous collectors; a `SharedFlow` broadcasts values under configurable replay and buffering rules; Compose state participates in the Compose snapshot system. Select by what consumers need to observe and how long they should observe it.
 
-## Теоретические основы
+The companion module [ObserverExamples.kt](ObserverExamples.kt) provides executable examples for a direct subscription, a property delegate, current state, broadcast events, and adapting a callback API to `Flow`. It uses Kotlin/JVM and `kotlinx.coroutines`; Android lifecycle and Compose APIs are explained separately and are not simulated in the module.
 
-> **Observer (Publish-Subscribe)** — поведенческий паттерн, определяющий зависимость «один-ко-многим» между объектами так, что при изменении состояния одного объекта все зависимые уведомляются автоматически (GoF, 1994).
+## Prerequisites and vocabulary
 
-### Формальная модель
+This chapter assumes you understand functions, interfaces, properties, and coroutines. Begin with [[design-patterns-overview]] for the catalog and pattern-selection vocabulary. Compare [[strategy-pattern]] when a caller chooses a policy, and [[state-pattern]] when an object’s own behavior changes across explicit states. A stream can carry state or events, but the fact that it is a stream does not decide which domain contract it represents.
 
+A **subject** is the source that owns or publishes values. An **observer** subscribes and reacts to notifications. In a direct Observer design, subscribers register with the subject, which keeps a subscription list and invokes them on change. In a brokered publish/subscribe design, publishers and subscribers communicate through a mediator such as a topic or event broker; they may not know each other or the same publisher. Everyday use often blurs these labels, so state whether a producer owns the listener list or a separate broker routes messages.
+
+| Question | Why it matters |
+|---|---|
+| Is the value durable state or a one-time event? | A new observer often needs the latest state; replaying a past navigation event may be wrong. |
+| Who owns subscription lifetime? | A listener that outlives its screen can retain objects or keep work running. |
+| What happens when a consumer is slow? | The source may block, buffer, conflate, drop, or fail. |
+| Are order and delivery important? | A `Set`, callback list, `SharedFlow`, and persistent queue make different promises. |
+| Which thread or coroutine context runs handlers? | Synchronous callbacks run where the subject invokes them unless the API says otherwise. |
+| What does failure mean? | One listener throwing can interrupt other listeners; a stream may instead close or propagate an exception. |
+
+## Start with the dependency problem
+
+Imagine a price source that directly redraws a chart, updates a portfolio screen, writes analytics, and sends alerts. Every new consumer forces a change to the source and introduces another dependency. A subscription boundary lets the source publish a change while consumers implement their own reactions.
+
+```mermaid
+flowchart LR
+    Source[State source] --> Contract[Subscription contract]
+    Contract --> Chart[Chart observer]
+    Contract --> Alert[Alert observer]
+    Contract --> Audit[Audit observer]
+    Chart -. registers and cancels .-> Contract
+    Alert -. registers and cancels .-> Contract
+    Audit -. registers and cancels .-> Contract
 ```
-Subject (Observable)                    Observer
-  - observers: List<Observer>             - update(state)
-  - attach(observer)
-  - detach(observer)
-  - notify() → для всех o в observers: o.update(state)
-```
 
-### Связь с реактивным программированием
+The producer no longer needs concrete chart or alert types. That is the benefit. The extra contract also creates work: registration, removal, event shape, dispatch semantics, failure behavior, and object lifetime must be defined. If there is only one consumer and one caller, a direct function call may be clearer.
 
-Observer — предшественник реактивных потоков. Эволюция:
+## A direct observer contract
 
-| Поколение | Модель | Пример | Проблема |
-|-----------|--------|--------|----------|
-| **GoF (1994)** | Subject/Observer с callbacks | Java Observable, Android OnClickListener | Memory leaks (lapsed listener problem), thread-unsafe |
-| **Rx (2009)** | Observable streams | RxJava, RxKotlin | Сложная модель ошибок, обратное давление (backpressure) |
-| **Flow (2019)** | Cold/Hot coroutine streams | Kotlin Flow, StateFlow, SharedFlow | Structured concurrency решает lifecycle |
-
-### Lapsed Listener Problem
-
-Формально: если Observer зарегистрирован в Subject, но не отписан при уничтожении → Subject удерживает ссылку → **memory leak**. Это фундаментальная проблема паттерна Observer, решаемая в Kotlin через:
-- `lifecycleScope` / `repeatOnLifecycle` (Android)
-- `StateFlow` + structured concurrency (автоматическая отписка при отмене корутины)
-
-> **См. также**: [[design-patterns-overview]] — каталог паттернов, [[strategy-pattern]] — другой поведенческий паттерн, [[state-pattern]] — управление состоянием
-
----
-
-
-
-Представь приложение для торговли акциями. Цена акции изменилась --- и об этом должны узнать: график на экране, таблица портфолио, виджет уведомлений, модуль аналитики, push-сервис. Каждый из них живёт в своём модуле и не должен знать друг о друге.
+A small synchronous implementation makes those decisions visible. This example is single-thread-confined, does not replay the current value on subscription, suppresses assignments equal to the current value, and iterates over a snapshot of listeners when publishing. The subscription handle is idempotent. An observer exception propagates from `set` and stops later callbacks in that dispatch; a real system may instead isolate and report subscriber failures.
 
 ```kotlin
-// ПЛОХО: StockPrice знает обо ВСЕХ зависимых объектах
-class StockPrice(var price: Double) {
-
-    fun updatePrice(newPrice: Double) {
-        price = newPrice
-
-        // StockPrice привязан ко ВСЕМ потребителям
-        chartWidget.redraw(price)
-        portfolioTable.recalculate(price)
-        notificationWidget.check(price)
-        analyticsModule.track("price_change", price)
-        pushService.notifySubscribers(price)
-        // Каждый новый потребитель = изменение StockPrice
-    }
-}
-```
-
-**Три проблемы:**
-1. **Tight coupling** --- StockPrice знает обо всех потребителях
-2. **Нарушение Open/Closed** --- добавление потребителя = изменение StockPrice
-3. **Невозможность тестирования** --- нельзя протестировать StockPrice без всех зависимостей
-
----
-
-## Классический Observer: Subject/Observer
-
-```
-+---------------------------------------------------------+
-|                      OBSERVER                           |
-+---------------------------------------------------------+
-|   Subject (interface)          Observer (interface)     |
-|   +-- attach(observer)         +-- update(state)        |
-|   +-- detach(observer)                |                 |
-|   +-- notify()                 +------+------+          |
-|          |                ConcreteA    ConcreteB         |
-|   ConcreteSubject         update()     update()         |
-|   +-- state                                             |
-|   +-- notify() {                                        |
-|     observers.forEach { it.update(state) }              |
-|   }                                                     |
-+---------------------------------------------------------+
-```
-
-| Компонент | Роль | Без него |
-|-----------|------|----------|
-| **Subject** | Управляет подписками, уведомляет | Нет механизма подписки |
-| **ConcreteSubject** | Хранит состояние, вызывает notify | Нет источника событий |
-| **Observer** | Контракт с методом update() | Нет единого способа реагировать |
-| **ConcreteObserver** | Конкретная реакция на событие | Нечему реагировать |
-
-**Ключевой принцип:** Subject и Observer связаны только через интерфейс. Subject не знает конкретных типов подписчиков.
-
----
-
-## Эволюция Observer в Kotlin
-
-```
-Callback (Java-style)
-    |
-    | Проблемы: callback hell, утечки памяти, ручная отписка
-    v
-Delegates.observable()
-    |
-    | Проблемы: одно свойство, синхронно, нет backpressure
-    v
-Flow / StateFlow / SharedFlow
-    |
-    | Проблемы: нужны корутины
-    v
-Compose State / MutableState
-    |
-    Для UI: автоматическая рекомпозиция
-```
-
----
-
-## Стадия 1: Callback-интерфейсы (Java-style)
-
-```kotlin
-// Классический Observer через callback interface
-interface StockObserver {
-    fun onPriceChanged(symbol: String, oldPrice: Double, newPrice: Double)
+fun interface ChangeObserver<T> {
+    fun changed(before: T, after: T)
 }
 
-class StockTicker(private val symbol: String) {
-    private val observers = mutableSetOf<StockObserver>()
-    private var price: Double = 0.0
+class Subscription(private val cancelAction: () -> Unit) : AutoCloseable {
+    private var closed = false
 
-    fun addObserver(observer: StockObserver) {
-        observers.add(observer)
-    }
-
-    fun removeObserver(observer: StockObserver) {
-        observers.remove(observer)
-    }
-
-    fun updatePrice(newPrice: Double) {
-        val oldPrice = price
-        price = newPrice
-        // Уведомляем всех подписчиков
-        observers.forEach { it.onPriceChanged(symbol, oldPrice, newPrice) }
-    }
-}
-
-// Конкретные observers
-class ChartWidget : StockObserver {
-    override fun onPriceChanged(symbol: String, oldPrice: Double, newPrice: Double) {
-        println("Chart: $symbol $oldPrice -> $newPrice")
-        // Перерисовать график
-    }
-}
-
-class AlertService(private val threshold: Double) : StockObserver {
-    override fun onPriceChanged(symbol: String, oldPrice: Double, newPrice: Double) {
-        if (newPrice > threshold) {
-            println("ALERT: $symbol exceeded $threshold!")
+    override fun close() {
+        if (!closed) {
+            closed = true
+            cancelAction()
         }
     }
 }
 
-// Использование
-val ticker = StockTicker("AAPL")
-val chart = ChartWidget()
-val alert = AlertService(150.0)
+class ObservableState<T>(initial: T) {
+    private var current = initial
+    private var nextId = 0L
+    private val observers = linkedMapOf<Long, ChangeObserver<T>>()
 
-ticker.addObserver(chart)
-ticker.addObserver(alert)
-ticker.updatePrice(155.0)
-// Chart: AAPL 0.0 -> 155.0
-// ALERT: AAPL exceeded 150.0!
+    val value: T get() = current
 
-// КРИТИЧНО: не забыть отписаться!
-ticker.removeObserver(chart)  // Иначе --- утечка памяти
-```
-
-### Lambda-style callbacks (Kotlin-улучшение)
-
-```kotlin
-// Вместо interface --- лямбда
-class StockTicker(private val symbol: String) {
-    private val listeners = mutableSetOf<(String, Double, Double) -> Unit>()
-    private var price: Double = 0.0
-
-    fun onPriceChanged(listener: (String, Double, Double) -> Unit): () -> Unit {
-        listeners.add(listener)
-        // Возвращаем функцию отписки
-        return { listeners.remove(listener) }
+    fun subscribe(observer: ChangeObserver<T>): Subscription {
+        val id = nextId++
+        observers[id] = observer
+        return Subscription { observers.remove(id) }
     }
 
-    fun updatePrice(newPrice: Double) {
-        val oldPrice = price
-        price = newPrice
-        listeners.forEach { it(symbol, oldPrice, newPrice) }
+    fun set(next: T) {
+        val previous = current
+        if (previous == next) return
+        current = next
+        observers.values.toList().forEach { it.changed(previous, next) }
     }
 }
-
-// Использование --- компактнее
-val ticker = StockTicker("AAPL")
-
-val unsubscribe = ticker.onPriceChanged { symbol, old, new ->
-    println("$symbol: $old -> $new")
-}
-
-ticker.updatePrice(155.0)
-unsubscribe()  // Отписка
 ```
 
-**Проблемы callback-подхода:**
-- Memory leaks --- забытая подписка держит объект в памяти
-- Callback hell --- вложенные callbacks при цепочке операций
-- Threading --- callbacks вызываются в потоке уведомителя
-- Нет backpressure --- медленный observer не тормозит быстрый subject
+The source updates its value before calling observers. Therefore a callback can read the new value. Snapshotting the listener collection avoids mutating the collection currently being iterated, but an observer removed during a dispatch may still appear in that dispatch’s snapshot. Those are implementation choices, not universal Observer guarantees. This implementation also is not safe for concurrent subscription and publication; confine it to one thread or provide an explicit synchronization/dispatch policy.
 
----
+In the runnable checks, one subscriber records the old/new pair, an equal assignment causes no notification, and closing the subscription twice prevents later notifications. These tests demonstrate this class’s contract only; they do not establish a general listener API, UI lifecycle, or concurrent safety.
 
-## Стадия 2: `Delegates.observable()` --- наблюдение за свойством
+### Failure and reentrancy are part of the contract
+
+Consider two observers: the first throws, and the second expects every change. If dispatch is a plain `forEach`, the exception escapes and the second observer is not called for that change. Catching exceptions and continuing is a different contract and should report failures somewhere useful. Similarly, an observer that changes the subject again while processing a notification can trigger nested dispatch. If reentrant updates are possible, define whether nested events are allowed, queued, coalesced, or rejected.
+
+Do not silently promise “all subscribers are notified” unless the implementation actually isolates callback failures and handles mutation during dispatch. A return type such as `AutoCloseable`, a cancellation function, or a collector `Job` can make unsubscription explicit, but no handle can decide the owning lifecycle for its caller.
+
+## Property observation is narrower
+
+Kotlin’s `Delegates.observable(initial) { property, old, new -> ... }` runs its handler after each assignment. `Delegates.vetoable` calls its handler before assignment and accepts the new value only when the handler returns `true`. These delegates are useful for a local property rule; they do not create a general multi-subscriber event bus.
 
 ```kotlin
-import kotlin.properties.Delegates
+class Profile {
+    val changes = mutableListOf<Pair<String, String>>()
 
-class UserProfile {
-    // observable --- вызывает лямбду ПОСЛЕ изменения значения
-    var name: String by Delegates.observable("Unknown") { property, oldValue, newValue ->
-        println("${property.name}: '$oldValue' -> '$newValue'")
-        // Обновить UI, сохранить в БД, отправить аналитику...
+    var name: String by Delegates.observable("Unknown") { _, old, new ->
+        changes += old to new
     }
 
-    // vetoable --- вызывает лямбду ПЕРЕД изменением, может отклонить
-    var age: Int by Delegates.vetoable(0) { _, _, newValue ->
-        newValue in 0..150  // Отклоняем невалидные значения
+    var age: Int by Delegates.vetoable(0) { _, _, proposed ->
+        proposed >= 0
     }
 }
-
-val profile = UserProfile()
-profile.name = "Alice"   // Выведет: name: 'Unknown' -> 'Alice'
-profile.name = "Bob"     // Выведет: name: 'Alice' -> 'Bob'
-
-profile.age = 25         // OK
-profile.age = -5         // Отклонено! age остаётся 25
-println(profile.age)     // 25
 ```
 
-> [!info] Kotlin-нюанс
-> `Delegates.observable()` --- Observer на уровне одного свойства. Это мини-паттерн, не требующий инфраструктуры Subject/Observer. Идеален для простых случаев: логирование изменений, валидация, обновление связанного свойства.
+The handler is synchronous with the assignment, so slow work runs on the setter’s caller. The standard delegate has no lifecycle scope and no thread-safety guarantee. If the callback persists to disk or calls the network, the property assignment now has that side effect and latency; a separate application operation or stream may make the boundary easier to control. If validation determines whether a value is legal, prefer enforcing the invariant where the value enters the domain rather than relying on incidental UI property observation.
 
-### Custom delegate для наблюдения
+## State and events are different requirements
+
+A state consumer usually asks, “What is true now?” A new observer should see a current value, and intermediate updates may be conflated when a consumer is slow. An event consumer asks, “What happened?” Replaying a past event, dropping one, or processing one twice may have a different consequence. Modeling a one-time action as state can repeat it when a screen re-collects; modeling current state as a zero-replay event can leave a new screen with no value to render.
+
+| Contract | Example | Typical stream shape |
+|---|---|---|
+| Current state | Selected tab, loading/result/error UI state | Retain and expose a current value; equal values may be conflated. |
+| Transient event | Snackbar request, navigation command | Decide whether a late subscriber should replay it and what happens when nobody is collecting. |
+| Durable work | Payment command, upload request, audit record | Persist and acknowledge according to application requirements; an in-memory observer stream is not a durable queue. |
+
+### `StateFlow` publishes a current value
+
+`StateFlow` is a hot flow subtype with a current value. A new collector can read the current state; updates are equality-conflated, and a slow collector may skip intermediate values while still seeing the latest one. It does not complete normally. These are useful state semantics, but they are not automatic UI-lifecycle management. A `StateFlow` held by a long-lived scope continues to exist even when no screen collects it.
+
+```mermaid
+sequenceDiagram
+    participant Store as MutableStateFlow
+    participant UI as State collector
+    Store->>UI: Current value 0
+    Store->>UI: Update 1
+    Store->>UI: Update 2
+    Note over UI: A slow collector may see the latest value without each intermediate update
+    UI-->>Store: Collection cancelled by its owner
+```
+
+A common Kotlin design keeps `MutableStateFlow` private and exposes `StateFlow` to readers. The runnable module demonstrates initial value, sequential updates, and state reads. A production state holder still needs an owner for mutation, a scope for derived flows, and a collection policy for each UI.
+
+### `SharedFlow` broadcasts values under explicit replay/buffer rules
+
+`SharedFlow` is a hot broadcast stream with configurable replay and buffering. With `replay = 0`, an emission made when there are no subscribers is not saved for a future subscriber. `extraBufferCapacity` helps with lagging active subscribers; it does not turn a zero-replay stream into durable storage. `tryEmit` can return `true` when there are no subscribers even though a zero-replay value is immediately lost. The companion module’s `expect` helper checks that behavior before collecting, then verifies an active subscriber receives the next event.
 
 ```kotlin
-import kotlin.properties.ReadWriteProperty
-import kotlin.reflect.KProperty
-
-// Кастомный delegate --- observable с поддержкой нескольких listeners
-class ObservableProperty<T>(
-    private var value: T,
-    private val listeners: MutableList<(T, T) -> Unit> = mutableListOf()
-) : ReadWriteProperty<Any?, T> {
-
-    fun addListener(listener: (old: T, new: T) -> Unit): () -> Unit {
-        listeners.add(listener)
-        return { listeners.remove(listener) }
-    }
-
-    override fun getValue(thisRef: Any?, property: KProperty<*>): T = value
-
-    override fun setValue(thisRef: Any?, property: KProperty<*>, value: T) {
-        val old = this.value
-        this.value = value
-        if (old != value) {
-            listeners.forEach { it(old, value) }
+suspend fun stateAndEventExamples() = coroutineScope {
+    val state = MutableStateFlow(0)
+    val seen = mutableListOf<Int>()
+    val sawZero = CompletableDeferred<Unit>()
+    val sawOne = CompletableDeferred<Unit>()
+    val collector = launch {
+        state.take(3).collect { value ->
+            seen += value
+            if (value == 0) sawZero.complete(Unit)
+            if (value == 1) sawOne.complete(Unit)
         }
     }
-}
+    sawZero.await()
+    state.value = 1
+    sawOne.await()
+    state.value = 2
+    collector.join()
 
-// Использование
-class Settings {
-    private val _themeDelegate = ObservableProperty("light")
-    var theme: String by _themeDelegate
-
-    init {
-        _themeDelegate.addListener { old, new ->
-            println("Theme changed: $old -> $new")
-            // Применить тему
-        }
+    val events = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 1)
+    val emittedWithoutSubscriber = events.tryEmit("not retained")
+    val received = mutableListOf<String>()
+    val eventCollector = launch(start = CoroutineStart.UNDISPATCHED) {
+        events.take(1).toList(received)
     }
+    events.emit("delivered to active collector")
+    eventCollector.join()
+
+    expect(seen == listOf(0, 1, 2))
+    expect(emittedWithoutSubscriber && events.replayCache.isEmpty())
+    expect(received == listOf("delivered to active collector"))
 }
 ```
 
-**Ограничения `Delegates.observable()`:**
-- Наблюдение за одним свойством (не за объектом в целом)
-- Синхронное выполнение (блокирует setter)
-- Нет lifecycle awareness
-- Нет backpressure
+This event example is an in-memory broadcast, not exactly-once delivery. If a consumer must process work after restart, survive zero subscribers, or acknowledge completion, use a durable work/state design with explicit persistence and retry semantics. Do not choose `SharedFlow` merely because an event has multiple consumers.
 
----
+## Flow is a stream interface, not one hot/cold behavior
 
-## Стадия 3: `Flow` / `StateFlow` / `SharedFlow` --- реактивные потоки
+The `flow { ... }` builder creates a cold flow: its block runs for each collection. The `Flow` interface itself does not imply coldness; `StateFlow` and `SharedFlow` are hot implementations. Flow operators also carry context and buffering rules. For example, `flowOn` changes the context of upstream operators without leaking that context downstream. These differences matter when moving work off a UI dispatcher or adapting a callback API.
 
-### Cold Flow: ленивый поток данных
+A callback bridge must register when collection begins and unregister when collection ends. `callbackFlow` keeps its block alive with `awaitClose`; without it, the resulting flow closes when the block returns. A send can fail after cancellation or because a configured buffer is full, so producers need an explicit overflow/error policy rather than discarding the `trySend` result.
 
 ```kotlin
-import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.delay
-
-// Cold Flow --- поток, который начинает emit при collect
-fun stockPrices(symbol: String): Flow<Double> = flow {
-    var price = 100.0
-    while (true) {
-        price += (-5..5).random()
-        emit(price)               // Отправляем значение подписчику
-        delay(1000)               // Каждую секунду
-    }
+interface IntListener {
+    fun onValue(value: Int)
+    fun onError(cause: Throwable)
 }
 
-// Подписка --- через collect в корутине
-suspend fun main() {
-    stockPrices("AAPL")
-        .filter { it > 100 }             // Фильтруем
-        .map { "%.2f".format(it) }        // Форматируем
-        .take(10)                          // Берём первые 10
-        .collect { price ->                // Подписываемся
-            println("AAPL: $$price")
-        }
-}
-```
-
-**Cold vs Hot:**
-- **Cold Flow** (flow {}) --- запускается заново для каждого collector. Как видео по запросу.
-- **Hot Flow** (StateFlow, SharedFlow) --- существует независимо от collectors. Как прямой эфир.
-
-### `StateFlow` --- Subject из Observer pattern
-
-```kotlin
-import kotlinx.coroutines.flow.*
-
-// StateFlow --- Observable + текущее значение
-class StockRepository {
-    // MutableStateFlow --- Subject (источник данных)
-    private val _price = MutableStateFlow(0.0)
-
-    // StateFlow --- read-only для наблюдателей
-    val price: StateFlow<Double> = _price.asStateFlow()
-
-    fun updatePrice(newPrice: Double) {
-        _price.value = newPrice  // Все collectors получат новое значение
-    }
-}
-```
-
-```
-+---------------------------------------------------------------+
-|                  StateFlow как Observer                        |
-+---------------------------------------------------------------+
-|                                                               |
-|   MutableStateFlow    =    Subject (хранит state, notify)     |
-|   .value = newVal     =    setState() + notifyAll()           |
-|                                                               |
-|   StateFlow           =    Read-only Subject (for observers)  |
-|   .collect { }        =    Observer.update()                  |
-|                                                               |
-|   Автоматическая      =    Нет memory leaks                  |
-|   отписка при cancel        (lifecycle-aware)                 |
-|                                                               |
-+---------------------------------------------------------------+
-```
-
-### Android ViewModel + StateFlow
-
-```kotlin
-// ViewModel --- Subject
-class StockViewModel(
-    private val repository: StockRepository
-) : ViewModel() {
-
-    // UI State --- StateFlow (hot, всегда имеет значение)
-    private val _uiState = MutableStateFlow<StockUiState>(StockUiState.Loading)
-    val uiState: StateFlow<StockUiState> = _uiState.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            repository.price
-                .map { price ->
-                    StockUiState.Data(
-                        price = price,
-                        change = calculateChange(price),
-                        trend = if (price > previousPrice) Trend.UP else Trend.DOWN
-                    )
-                }
-                .catch { error ->
-                    _uiState.value = StockUiState.Error(error.message ?: "Unknown error")
-                }
-                .collect { state ->
-                    _uiState.value = state
-                }
-        }
-    }
+interface IntSource {
+    fun addListener(listener: IntListener)
+    fun removeListener(listener: IntListener)
 }
 
-sealed class StockUiState {
-    data object Loading : StockUiState()
-    data class Data(val price: Double, val change: Double, val trend: Trend) : StockUiState()
-    data class Error(val message: String) : StockUiState()
-}
-
-// Activity/Fragment --- Observer
-class StockActivity : ComponentActivity() {
-    private val viewModel: StockViewModel by viewModels()
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        // collect в lifecycle-aware scope --- автоматическая отписка
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.uiState.collect { state ->
-                    when (state) {
-                        is StockUiState.Loading -> showLoading()
-                        is StockUiState.Data -> showData(state)
-                        is StockUiState.Error -> showError(state.message)
-                    }
-                }
+fun IntSource.values(): Flow<Int> = callbackFlow {
+    val listener = object : IntListener {
+        override fun onValue(value: Int) {
+            trySend(value).onFailure { cause ->
+                close(cause ?: IllegalStateException("Callback value could not be buffered"))
             }
         }
-    }
-}
-```
 
-> [!info] Kotlin-нюанс
-> `repeatOnLifecycle(Lifecycle.State.STARTED)` решает проблему memory leaks Observer: подписка автоматически отменяется когда Activity уходит в background и возобновляется в foreground. Это то, чего не хватало callback-подходу.
-
-### `SharedFlow` --- для событий (one-shot)
-
-```kotlin
-class EventBus {
-    // SharedFlow --- для событий, которые не нужно "помнить"
-    private val _events = MutableSharedFlow<AppEvent>(
-        replay = 0,              // Не воспроизводить старые события
-        extraBufferCapacity = 64 // Буфер для быстрых emit
-    )
-    val events: SharedFlow<AppEvent> = _events.asSharedFlow()
-
-    suspend fun emit(event: AppEvent) {
-        _events.emit(event)
-    }
-}
-
-sealed class AppEvent {
-    data class ShowSnackbar(val message: String) : AppEvent()
-    data class NavigateTo(val route: String) : AppEvent()
-    data object LogOut : AppEvent()
-}
-
-// Использование: несколько подписчиков получают одно событие
-class MainViewModel(private val eventBus: EventBus) : ViewModel() {
-    val events = eventBus.events  // Expose как SharedFlow
-
-    fun onLogout() {
-        viewModelScope.launch {
-            eventBus.emit(AppEvent.LogOut)
-        }
-    }
-}
-```
-
-### StateFlow vs SharedFlow: когда что
-
-```
-+---------------------------------------------------------------+
-|              StateFlow           |   SharedFlow               |
-+---------------------------------------------------------------+
-|  Всегда имеет значение          |   Может не иметь значений  |
-|  (.value доступен)              |   (нет .value)             |
-|                                 |                            |
-|  Хранит только последнее        |   Настраиваемый replay     |
-|  значение                       |   (0, 1, N)               |
-|                                 |                            |
-|  Не emit дубликаты              |   Emit всё                |
-|  (distinctUntilChanged)         |                            |
-|                                 |                            |
-|  Для STATE:                     |   Для EVENTS:              |
-|  UI state, settings,            |   navigation, snackbar,    |
-|  current data                   |   one-shot actions         |
-+---------------------------------------------------------------+
-```
-
----
-
-## Стадия 4: Compose `State` (UI observation)
-
-```kotlin
-// Jetpack Compose --- Observer встроен в UI framework
-@Composable
-fun StockPriceCard(viewModel: StockViewModel) {
-    // collectAsState() --- автоматическая подписка на StateFlow
-    val uiState by viewModel.uiState.collectAsState()
-
-    when (val state = uiState) {
-        is StockUiState.Loading -> CircularProgressIndicator()
-        is StockUiState.Data -> {
-            Card(modifier = Modifier.padding(16.dp)) {
-                Column {
-                    Text(
-                        text = "$${state.price}",
-                        style = MaterialTheme.typography.headlineLarge
-                    )
-                    Text(
-                        text = "${if (state.change >= 0) "+" else ""}${state.change}%",
-                        color = if (state.change >= 0) Color.Green else Color.Red
-                    )
-                }
-            }
-        }
-        is StockUiState.Error -> {
-            Text(text = "Error: ${state.message}", color = Color.Red)
-        }
-    }
-}
-
-// MutableState --- локальный Observer внутри Composable
-@Composable
-fun Counter() {
-    // remember + mutableStateOf = observable state
-    var count by remember { mutableStateOf(0) }
-
-    // При изменении count --- автоматическая рекомпозиция
-    Button(onClick = { count++ }) {
-        Text("Count: $count")
-    }
-}
-```
-
-> [!info] Kotlin-нюанс
-> В Compose Observer-паттерн полностью скрыт от разработчика. Ты просто читаешь `state.value`, и Compose автоматически отслеживает зависимости и перерисовывает только затронутые участки. Это **snapshot system** --- продвинутая реализация Observer на уровне runtime.
-
----
-
-## Callback -> Flow: миграция
-
-### `callbackFlow` --- мост из callback-мира в Flow
-
-```kotlin
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.callbackFlow
-
-// Было: callback-based API
-interface LocationCallback {
-    fun onLocationUpdate(lat: Double, lon: Double)
-    fun onError(error: Throwable)
-}
-
-class LocationManager {
-    fun requestUpdates(callback: LocationCallback) { /* ... */ }
-    fun removeUpdates(callback: LocationCallback) { /* ... */ }
-}
-
-// Стало: Flow-based API через callbackFlow
-fun LocationManager.locationFlow(): Flow<Location> = callbackFlow {
-    val callback = object : LocationCallback {
-        override fun onLocationUpdate(lat: Double, lon: Double) {
-            // trySend --- неблокирующая отправка в канал
-            trySend(Location(lat, lon))
-        }
-
-        override fun onError(error: Throwable) {
-            close(error)  // Закрываем Flow с ошибкой
+        override fun onError(cause: Throwable) {
+            close(cause)
         }
     }
 
-    requestUpdates(callback)
-
-    // awaitClose вызывается когда collector отменяет подписку
-    awaitClose {
-        removeUpdates(callback)  // Cleanup! Нет утечек памяти
-    }
-}
-
-// Использование --- reactive!
-lifecycleScope.launch {
-    repeatOnLifecycle(Lifecycle.State.STARTED) {
-        locationManager.locationFlow()
-            .filter { it.accuracy < 50 }       // Только точные
-            .distinctUntilChanged()             // Без дубликатов
-            .debounce(1000)                     // Не чаще раза в секунду
-            .collect { location ->
-                updateMap(location)
-            }
-    }
+    addListener(listener)
+    awaitClose { removeListener(listener) }
 }
 ```
 
-### `suspendCancellableCoroutine` --- one-shot callback -> suspend
+The bridge example uses a deliberately simple source that emits only while a collector is active. The companion check calls `take(1)`, observes the value, then verifies that cancellation invokes `removeListener`. A real API may call back concurrently with cancellation; its registration/removal and buffer contracts must be checked separately. If values can arrive faster than downstream can handle them, choose a buffer, conflation, dropping policy, or backpressure protocol intentionally.
+
+For a single callback result, `suspendCancellableCoroutine` can adapt a one-shot API to a suspending function. It is not a substitute for a multi-value `callbackFlow`. Cancellation must unregister or cancel the underlying request, and callback/cancellation races need to follow the continuation API’s contract. The JDK or framework callback’s own thread and cancellation semantics remain relevant.
+
+## Lifecycle-aware collection on Android
+
+Flow cancellation follows coroutine ownership; it is not inherently tied to an Activity or Fragment becoming invisible. A coroutine launched in `lifecycleScope` is cancelled when that lifecycle is destroyed, but it can continue collecting while the UI is stopped unless collection is additionally limited. For a screen, use a lifecycle-aware collection API or `repeatOnLifecycle` with the lifecycle that owns the view. The official Android guidance uses `collectAsStateWithLifecycle` for Compose and documents `repeatOnLifecycle` for coroutine collection.
 
 ```kotlin
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-
-// One-shot callback -> suspend function
-suspend fun LocationManager.getLastLocation(): Location =
-    suspendCancellableCoroutine { continuation ->
-        getLastKnownLocation(
-            onSuccess = { lat, lon ->
-                continuation.resume(Location(lat, lon))
-            },
-            onError = { error ->
-                continuation.resumeWithException(error)
-            }
-        )
-
-        continuation.invokeOnCancellation {
-            // Cleanup при отмене корутины
-            cancelLocationRequest()
-        }
-    }
-
-// Использование --- как обычная suspend-функция
-val location = locationManager.getLastLocation()
-```
-
-### Android: LiveData -> StateFlow
-
-```kotlin
-// БЫЛО: LiveData (Android-specific)
-class OldViewModel : ViewModel() {
-    private val _data = MutableLiveData<String>()
-    val data: LiveData<String> = _data
-
-    fun load() {
-        _data.value = "loaded"
-    }
-}
-
-// СТАЛО: StateFlow (Kotlin-стандарт, мультиплатформенный)
-class NewViewModel : ViewModel() {
-    private val _data = MutableStateFlow("")
-    val data: StateFlow<String> = _data.asStateFlow()
-
-    fun load() {
-        _data.value = "loaded"
-    }
-}
-
-// Room: возвращает Flow вместо LiveData
-@Dao
-interface UserDao {
-    // Каждое изменение таблицы --- новое значение в Flow
-    @Query("SELECT * FROM users WHERE active = 1")
-    fun getActiveUsers(): Flow<List<User>>
-}
-
-// ViewModel конвертирует cold Flow -> hot StateFlow
-class UserViewModel(private val dao: UserDao) : ViewModel() {
-    val users: StateFlow<List<User>> = dao.getActiveUsers()
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-}
-```
-
----
-
-## Когда что использовать
-
-```
-+---------------------------------------------------------------+
-|  Сценарий                    |  Инструмент                    |
-+---------------------------------------------------------------+
-|  Простой 1-к-1 callback      |  Lambda: (T) -> Unit           |
-|  (кнопка, dialog)           |                                |
-+---------------------------------------------------------------+
-|  Наблюдение за одним         |  Delegates.observable()        |
-|  свойством                   |                                |
-+---------------------------------------------------------------+
-|  Поток данных (реактивный)   |  Flow (cold)                   |
-|  Room queries, network       |                                |
-+---------------------------------------------------------------+
-|  UI State (текущее значение) |  StateFlow (hot)               |
-|  ViewModel -> UI             |                                |
-+---------------------------------------------------------------+
-|  Events (one-shot)           |  SharedFlow (replay=0)         |
-|  Navigation, snackbar        |  или Channel                   |
-+---------------------------------------------------------------+
-|  UI-наблюдение (Compose)     |  mutableStateOf / collectAsState|
-+---------------------------------------------------------------+
-|  Legacy callback -> Flow     |  callbackFlow {}               |
-+---------------------------------------------------------------+
-|  Legacy callback -> suspend  |  suspendCancellableCoroutine   |
-+---------------------------------------------------------------+
-```
-
----
-
-## Anti-patterns
-
-### 1. Memory leaks: забытая подписка
-
-```kotlin
-// ПЛОХО: подписка без отписки
-class StockFragment : Fragment() {
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        // Collect в lifecycleScope БЕЗ repeatOnLifecycle
-        lifecycleScope.launch {
-            viewModel.uiState.collect { state ->
-                // Продолжает обновлять UI даже когда fragment в background!
-                updateUI(state)
-            }
-        }
-    }
-}
-
-// ХОРОШО: lifecycle-aware подписка
-class StockFragment : Fragment() {
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        viewLifecycleOwner.lifecycleScope.launch {
-            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.uiState.collect { state ->
-                    updateUI(state)
-                }
-            }
-        }
+viewLifecycleOwner.lifecycleScope.launch {
+    viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        viewModel.uiState.collect(::render)
     }
 }
 ```
 
-### 2. Callback hell
-
-```kotlin
-// ПЛОХО: вложенные callbacks
-fun loadUserData(userId: String) {
-    fetchUser(userId) { user ->
-        fetchOrders(user.id) { orders ->
-            fetchRecommendations(user.id) { recs ->
-                updateUI(user, orders, recs)
-                // 3+ уровня вложенности --- ад
-            }
-        }
-    }
-}
-
-// ХОРОШО: Flow + combine
-fun loadUserData(userId: String): Flow<UserData> {
-    return combine(
-        fetchUserFlow(userId),
-        fetchOrdersFlow(userId),
-        fetchRecommendationsFlow(userId)
-    ) { user, orders, recs ->
-        UserData(user, orders, recs)
-    }
-}
-```
-
-### 3. Нарушение порядка событий
-
-```kotlin
-// ПЛОХО: observers обрабатываются в произвольном порядке
-class EventBus {
-    private val listeners = mutableSetOf<(Event) -> Unit>()
-
-    fun emit(event: Event) {
-        // Порядок Set не гарантирован!
-        listeners.forEach { it(event) }
-    }
-}
-
-// ХОРОШО: если порядок важен --- используй List
-class OrderedEventBus {
-    private val listeners = mutableListOf<Pair<Int, (Event) -> Unit>>()
-
-    fun on(priority: Int = 0, listener: (Event) -> Unit) {
-        listeners.add(priority to listener)
-        listeners.sortByDescending { it.first }
-    }
-
-    fun emit(event: Event) {
-        listeners.forEach { (_, listener) -> listener(event) }
-    }
-}
-```
-
-### 4. StateFlow emit в UI-потоке
-
-```kotlin
-// ПЛОХО: тяжёлая операция в Main thread при emit
-private val _state = MutableStateFlow<List<Item>>(emptyList())
-
-fun loadItems() {
-    viewModelScope.launch {
-        val items = repository.fetchAll()  // IO thread
-        val sorted = items.sortedBy { it.name }  // Тяжёлая сортировка 10K items
-        _state.value = sorted  // ОК, но map/filter в collect будет на Main
-    }
-}
-
-// ХОРОШО: трансформации на background
-val items: StateFlow<List<Item>> = repository.itemsFlow()
-    .map { items -> items.sortedBy { it.name } }  // На IO dispatcher
-    .flowOn(Dispatchers.Default)                    // Явный dispatcher
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-```
-
----
-
-## Real-world примеры
-
-### Room + Flow: реактивные запросы к БД
-
-```kotlin
-@Dao
-interface TaskDao {
-    @Query("SELECT * FROM tasks ORDER BY created_at DESC")
-    fun getAllTasks(): Flow<List<TaskEntity>>
-
-    @Query("SELECT * FROM tasks WHERE completed = 0")
-    fun getPendingTasks(): Flow<List<TaskEntity>>
-
-    @Query("SELECT COUNT(*) FROM tasks WHERE completed = 0")
-    fun getPendingCount(): Flow<Int>
-}
-
-// ViewModel автоматически обновляется при изменении таблицы
-class TaskViewModel(private val dao: TaskDao) : ViewModel() {
-
-    val tasks: StateFlow<List<Task>> = dao.getAllTasks()
-        .map { entities -> entities.map { it.toDomain() } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val pendingBadge: StateFlow<Int> = dao.getPendingCount()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-}
-```
-
-### Click listeners -> callbackFlow (Android Views)
-
-```kotlin
-// Extension: View clicks как Flow
-fun View.clicks(): Flow<Unit> = callbackFlow {
-    setOnClickListener { trySend(Unit) }
-    awaitClose { setOnClickListener(null) }
-}
-
-// Extension: EditText text changes как Flow
-fun EditText.textChanges(): Flow<String> = callbackFlow {
-    val watcher = object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-            trySend(s?.toString().orEmpty())
-        }
-        override fun afterTextChanged(s: Editable?) {}
-    }
-    addTextChangedListener(watcher)
-    awaitClose { removeTextChangedListener(watcher) }
-}
-
-// Использование: debounce для поиска
-lifecycleScope.launch {
-    repeatOnLifecycle(Lifecycle.State.STARTED) {
-        searchEditText.textChanges()
-            .debounce(300)                    // Ждём 300ms после остановки ввода
-            .distinctUntilChanged()           // Игнорируем одинаковые запросы
-            .filter { it.length >= 2 }        // Минимум 2 символа
-            .flatMapLatest { query ->         // Отменяем предыдущий запрос
-                repository.search(query)
-            }
-            .collect { results ->
-                adapter.submitList(results)
-            }
-    }
-}
-```
-
-### Multiplatform: StateFlow в KMP
-
-```kotlin
-// Shared module (commonMain)
-class SharedViewModel {
-    private val _counter = MutableStateFlow(0)
-    val counter: StateFlow<Int> = _counter.asStateFlow()
-
-    fun increment() {
-        _counter.value++
-    }
-}
-
-// Android --- collect как обычно
-lifecycleScope.launch {
-    viewModel.counter.collect { count ->
-        textView.text = "Count: $count"
-    }
-}
-
-// iOS (Swift) --- через wrapper
-// StateFlow.collect --- suspend, нужен wrapper для Swift
-class FlowWrapper<T>(private val flow: StateFlow<T>) {
-    fun watch(block: (T) -> Unit): Closeable {
-        val job = CoroutineScope(Dispatchers.Main).launch {
-            flow.collect { block(it) }
-        }
-        return object : Closeable {
-            override fun close() { job.cancel() }
-        }
-    }
-}
-```
-
----
-
-## Подводные камни
-
-### Pitfall 1: `stateIn` и `shareIn` --- когда начинать
-
-```kotlin
-// SharingStarted.Eagerly --- сразу при создании
-// SharingStarted.Lazily --- при первом collector
-// SharingStarted.WhileSubscribed(timeout) --- пока есть collectors + timeout
-
-// Для UI: WhileSubscribed(5000) --- оптимальный выбор
-// 5 секунд после последнего collector (rotation, navigation)
-val data: StateFlow<Data> = repository.dataFlow()
-    .stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = Data.empty()
-    )
-```
-
-### Pitfall 2: StateFlow не emit дубликаты
-
-```kotlin
-val _state = MutableStateFlow(listOf("a", "b"))
-
-_state.value = listOf("a", "b")  // НЕ будет emit! equals() == true
-
-// Если нужно принудительно обновить:
-// Используй data class с counter или SharedFlow
-```
-
-### Pitfall 3: SharedFlow без подписчиков теряет события
-
-```kotlin
-val _events = MutableSharedFlow<Event>(replay = 0)
-
-// Если emit вызван до collect --- событие потеряно!
-viewModelScope.launch {
-    _events.emit(Event.ShowError("Oops"))  // Потеряно если нет collectors
-}
-
-// Решение: replay = 1 или Channel для гарантированной доставки
-val _events = MutableSharedFlow<Event>(replay = 1)
-// или
-val _events = Channel<Event>(Channel.BUFFERED)
-```
-
----
-
-## Проверь себя
-
-> [!question]- Чем StateFlow отличается от SharedFlow?
-> StateFlow всегда имеет текущее значение (.value), хранит только последнее, не emit дубликаты (distinctUntilChanged встроен). SharedFlow может не иметь значений, поддерживает настраиваемый replay (0, 1, N), emit все значения включая дубликаты. StateFlow для STATE (UI state, settings), SharedFlow для EVENTS (navigation, snackbar).
-
-> [!question]- Как `callbackFlow` решает проблему memory leaks?
-> `callbackFlow` использует `awaitClose {}` --- блок, который вызывается при отмене collect. В нём разработчик отписывается от callback. Когда collector отменяется (lifecycle, scope cancel), awaitClose автоматически вызывает cleanup. Это встроенный аналог removeObserver/unsubscribe.
-
-> [!question]- Почему `repeatOnLifecycle` нужен при collect в Android?
-> Без `repeatOnLifecycle` collect продолжается даже когда Activity в background: (1) обновляет невидимый UI (лишняя работа); (2) может вызвать crashes (обращение к detached views); (3) держит ресурсы. `repeatOnLifecycle(STARTED)` автоматически cancel/restart collect при переходах foreground/background.
-
-> [!question]- Когда `Delegates.observable()` лучше Flow?
-> Для простых случаев: наблюдение за одним свойством, синхронная реакция, нет необходимости в lifecycle awareness. Примеры: логирование изменений, валидация при setter, обновление зависимого свойства. Flow лучше когда: асинхронные данные, множество observers, нужен backpressure, lifecycle-aware.
-
-> [!question]- Чем `suspendCancellableCoroutine` отличается от `callbackFlow`?
-> `suspendCancellableCoroutine` --- для one-shot callback (один результат или ошибка). Возвращает `T`. Аналог: Promise/Future. `callbackFlow` --- для streaming callback (много значений). Возвращает `Flow<T>`. Аналог: Observable. Location один раз = suspendCancellableCoroutine. GPS updates непрерывно = callbackFlow.
-
----
-
-## Ключевые карточки
-
-Какие четыре стадии эволюции Observer в Kotlin?
-?
-1) Callback interfaces (Java-style) --- ручная подписка/отписка, memory leaks. 2) Delegates.observable() --- property-level observation, синхронное. 3) Flow/StateFlow/SharedFlow --- реактивные потоки, lifecycle-aware, backpressure. 4) Compose State --- UI observation, автоматическая рекомпозиция.
-
-Что такое MutableStateFlow и как он реализует Observer?
-?
-MutableStateFlow = Subject из GoF Observer. Хранит текущее значение (.value), уведомляет всех collectors при изменении. StateFlow (read-only) экспонируется для observers. collect {} = Observer.update(). Отмена корутины = автоматическая отписка. Нет memory leaks.
-
-Что делает callbackFlow и зачем нужен awaitClose?
-?
-callbackFlow конвертирует callback-based API в Flow. Внутри: регистрирует callback, trySend отправляет значения в Flow. awaitClose {} вызывается при отмене collect --- в нём разработчик отписывается от callback. Без awaitClose Flow завершится немедленно.
-
-Чем hot Flow отличается от cold Flow?
-?
-Cold Flow (flow {}) --- запускается заново для каждого collector, как видео по запросу. Hot Flow (StateFlow, SharedFlow) --- существует независимо от collectors, как прямой эфир. StateFlow всегда имеет значение; SharedFlow может не иметь.
-
-Когда StateFlow, когда SharedFlow, когда Channel?
-?
-StateFlow: UI state (текущее значение, distinctUntilChanged). SharedFlow: broadcast events для нескольких observers (replay настраиваемый). Channel: one-to-one events с гарантированной доставкой (не теряются без subscribers).
-
-Что такое Delegates.observable() и его ограничения?
-?
-Property delegate, вызывающий лямбду после каждого изменения значения: `var name by Delegates.observable("") { _, old, new -> ... }`. Ограничения: одно свойство, синхронное, нет lifecycle awareness, нет backpressure. Для простых случаев (логирование, валидация).
-
-Как repeatOnLifecycle решает проблему Observer в Android?
-?
-repeatOnLifecycle(Lifecycle.State.STARTED) автоматически cancel collect когда Activity/Fragment уходит в background и restart когда возвращается. Решает: memory leaks, crashes от обновления detached UI, лишнюю работу в background. Стандарт для collect StateFlow в Android.
-
-Как Compose реализует Observer-паттерн?
-?
-mutableStateOf / collectAsState() --- Compose автоматически отслеживает чтение state в @Composable функциях. При изменении state --- рекомпозиция только затронутых участков. Snapshot system --- продвинутый Observer, полностью скрытый от разработчика. Нет явной подписки/отписки.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Фундамент | [[design-patterns-overview]] | Обзор всех GoF паттернов |
-| Связанный паттерн | [[strategy-pattern]] | Strategy --- выбор алгоритма, Observer --- реакция на события |
-| Связанный паттерн | [[state-pattern]] | State machine + Observer = reactive state management |
-| Kotlin-инструменты | [[kotlin-flow]] | Глубокое погружение в Flow API |
-| Android | [[android-state-management]] | LiveData, StateFlow, Compose State в Android |
-| Android | [[android-mvvm-deep-dive]] | Observer через LiveData/StateFlow в MVVM |
-| Android | [[android-mvi-deep-dive]] | Observer в MVI через единый StateFlow |
-| Обзор | [[design-patterns-overview]] | Вернуться к карте раздела Design Patterns |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Gamma E. et al. (1994). Design Patterns. Addison-Wesley.** — оригинальный Observer: Subject/Observer, pull vs push model, change propagation
-- **Eugster P. et al. (2003). The Many Faces of Publish/Subscribe. ACM Computing Surveys.** — формальная таксономия Pub/Sub систем: topic-based, content-based, type-based
-- **Bainomugisha E. et al. (2013). A Survey on Reactive Programming. ACM Computing Surveys.** — от Observer к Reactive Streams: FRP, Rx, формальные модели
-
-### Практические руководства
-- Gamma E. et al. (1994). *Design Patterns: Elements of Reusable Object-Oriented Software* --- оригинальное описание Observer pattern в GoF каталоге
-- Moskala M. (2024). *Kotlin Coroutines: Deep Dive* --- StateFlow, SharedFlow, callbackFlow, реактивные паттерны
-- Nystrom R. (2014). *Game Programming Patterns*, Chapter "Observer" --- наглядное объяснение с примерами из геймдева
-- [Android Developers: StateFlow and SharedFlow](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow) --- официальный guide по hot flows в Android
-- [Kotlin Documentation: callbackFlow](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/callback-flow.html) --- API reference для callbackFlow
-- [Kotlin Documentation: Delegated properties](https://kotlinlang.org/docs/delegated-properties.html) --- Delegates.observable(), vetoable() и custom delegates
-- [Callbacks and Kotlin Flows (Roman Elizarov)](https://elizarov.medium.com/callbacks-and-kotlin-flows-2b53aa2525cf) --- миграция callback -> Flow от lead разработчика корутин
-- [Converting Callbacks to Coroutines and Flows (carrion.dev)](https://carrion.dev/en/posts/callback-to-flow-conversion/) --- практический guide по конвертации
-- [SharedFlow and StateFlow (Kt. Academy)](https://kt.academy/article/cc-sharedflow-stateflow) --- глубокое сравнение hot flows
-- [Observable and Vetoable delegates (Kt. Academy)](https://kt.academy/article/ak-observable-vetoable) --- property delegation для наблюдения
-- [Wikipedia: Lapsed Listener Problem](https://en.wikipedia.org/wiki/Lapsed_listener_problem) --- memory leaks в Observer pattern
-
----
-
-*Проверено: 2026-02-19*
+This shape ties collection to the Fragment’s **view** lifecycle, not just the Fragment object, and cancels/restarts the collecting block as the lifecycle crosses the requested state. It does not make the upstream source durable or cancel a separately launched application-scope producer. Lifecycle, state ownership, and producer scope are three different decisions.
+
+In Compose, `collectAsStateWithLifecycle()` converts a Flow to Compose `State` while collecting at an active lifecycle state. `mutableStateOf` is an observable Compose state holder; writes schedule recomposition for composables that read the state. Compose’s snapshot/runtime behavior is a framework contract, not simply the same callback list as GoF Observer. Use Compose state APIs and their lifecycle integration rather than hand-written view listeners when the goal is to render Compose UI.
+
+## A problem-led selection guide
+
+The decision table below is a compact selection guide; it is organized around delivery requirements rather than pattern names.
+
+The guide is not a mapping from each problem to one mandatory library. A simple function can be right for one listener. A single source may expose state to one client and events to another. Decide the contract first, then choose a mechanism that makes its lifetime and delivery behavior visible.
+
+| Need | Starting point | Questions to answer |
+|---|---|---|
+| One synchronous reaction | Function parameter or callback | Which thread invokes it? Can it throw? How does it detach? |
+| One property’s assignment hook | `Delegates.observable`/`vetoable` | Does every assignment trigger it? Is synchronous side effect acceptable? |
+| Cold asynchronous values | `Flow` | Does each collector restart work? Where do upstream operators run? |
+| Current state for many readers | `StateFlow` | Who owns mutation? Can intermediate values be conflated? |
+| Broadcast events | `SharedFlow` | Replay, active-subscriber buffering, no-subscriber behavior, and overflow? |
+| Callback API with repeated values | `callbackFlow` | How is registration undone? What does failed `trySend` mean? |
+| Callback API with one result | `suspendCancellableCoroutine` | How is the request cancelled, and what races can occur? |
+| Compose rendering | Compose `State` or lifecycle-aware Flow collection | Which composables read the value? Which lifecycle starts collection? |
+| Work that cannot be lost | Persistent queue, database transaction/outbox, or durable workflow | What is persisted, acknowledged, retried, and deduplicated? |
+
+## Common failure modes and counterexamples
+
+- **Assuming Flow cancels when a screen stops.** Cancellation follows the owning coroutine and scope. Use a lifecycle-aware collector for UI; separately decide whether the producer should keep running.
+- **Calling `StateFlow` an event bus.** It represents current state, suppresses equal updates, and can conflate intermediate values. It is usually wrong for a log where every event matters.
+- **Sending a one-shot event through `SharedFlow(replay = 0)` and assuming it waits for a collector.** Without subscribers it is not retained. Buffer and replay are not persistence.
+- **Treating `extraBufferCapacity` as guaranteed delivery.** A buffer policy handles a bounded lag condition; it does not survive process death or acknowledge that work was processed.
+- **Forgetting unregistration in a callback bridge.** `awaitClose` gives a place to remove the callback; it cannot invent the API’s cleanup method or resolve its concurrency bugs.
+- **Discarding `trySend` failure.** A closed collector or full channel can make delivery fail. Choose whether to drop, retry, log, close, or signal upstream.
+- **Running a slow callback inside a property setter.** Observer handlers are synchronous; hidden I/O in a setter couples mutation latency to a listener.
+- **Assuming callback order is unspecified or guaranteed without checking the collection.** A set, list, broker, and flow API have different order contracts. If order matters, define and test it.
+- **Building an event bus for one caller.** If one use case directly invokes one function, an observer registry may add avoidable state and cleanup.
+
+## Exercises
+
+1. Extend the direct observer example with a listener that removes itself during notification. State whether it still receives the in-progress notification and explain why.
+2. Add a callback that throws. Decide whether later listeners should run and implement/report the chosen error policy.
+3. Change the `StateFlow` example so a slow collector pauses after value `1` while the producer writes `2`, `3`, and `4`. Observe which values arrive, then explain why this is appropriate for some state but not an event log.
+4. Configure a `SharedFlow` with one replayed value. Show what a new subscriber receives, and explain why that still does not provide durable processing.
+5. Adapt a fake callback API that can emit concurrently with cancellation. Define what cleanup is guaranteed by the provider and how the bridge handles a failed send.
+6. Draw the owner graph for a ViewModel, screen collector, and application-scope producer. Which cancellation should stop each one?
+
+## Review questions
+
+1. Is this a direct observer relationship or brokered publish/subscribe? Which component owns routing?
+2. Does the consumer need current state, each event, a query, or durable work?
+3. Is the producer’s value changed before listeners run? What happens if one observer throws or re-enters the source?
+4. Who closes the subscription, collector job, channel, and underlying resource?
+5. Does a new collector see a current value or only future emissions? Which values can be conflated, buffered, replayed, or lost?
+6. Which dispatcher invokes work, and who is responsible for moving expensive operations?
+7. What is the exact lifetime: property, screen view, ViewModel, application, or persisted process-independent work?
+8. Which counterexample would prove a direct function or constructor is simpler than an observer abstraction?
+
+## Key ideas
+
+- Observer names a subscription relationship, not a universal delivery protocol. Direct Observer and brokered publish/subscribe have different ownership boundaries.
+- Property delegates, callbacks, cold flows, hot state/event flows, and Compose snapshot state are related tools with different contracts—not a fixed evolutionary ladder.
+- `StateFlow` is current state with equality conflation; a slow collector can skip intermediate updates. `SharedFlow` is broadcast with explicit replay/buffering; a zero-replay value can be lost when nobody subscribes.
+- Cancellation follows scope ownership. Lifecycle collection, source lifetime, and durable work are separate concerns.
+- `callbackFlow` needs cleanup in `awaitClose`, and producers should handle `trySend` failure. A bridge does not remove the source API’s threading or cancellation rules.
+- Write down replay, ordering, overflow, failure, thread/context, and lifecycle semantics before calling an observer mechanism reliable.
+
+## Further reading in this vault
+
+- [[design-patterns-overview]] — locate Observer among behavioral patterns and distinguish event flow from object state.
+- [[strategy-pattern]] — vary a policy selected by a caller rather than notify consumers of a change.
+- [[state-pattern]] — make valid state transitions explicit.
+- [[kotlin-flow]] — deeper Flow, StateFlow, SharedFlow, and coroutine operators.
+- [[android-state-management]] — Android state holders and UI lifecycle decisions.
+- [[android-mvvm-deep-dive]] and [[android-mvi-deep-dive]] — state/event boundaries in application architecture.
+
+## References
+
+### Primary language, library, and platform documentation
+
+- Kotlin documentation: [delegated properties](https://kotlinlang.org/docs/delegated-properties.html), for `observable`, `vetoable`, and delegate behavior.
+- `kotlinx.coroutines` API: [`Flow`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-flow/), [`StateFlow`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-state-flow/), [`SharedFlow`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-shared-flow/), [`callbackFlow`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/callback-flow.html), [`suspendCancellableCoroutine`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/suspend-cancellable-coroutine.html), and [`flowOn`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/flow-on.html). These sources support their documented operator, replay, conflation, cancellation, context, and callback contracts.
+- Android Developers: [StateFlow and SharedFlow](https://developer.android.com/kotlin/flow/stateflow-and-sharedflow), [coroutines and lifecycle](https://developer.android.com/topic/libraries/architecture/coroutines), and [Compose state](https://developer.android.com/develop/ui/compose/state). These guides support Android collection and Compose behavior; they do not make Flow itself lifecycle-aware.
+
+### Further reading
+
+- Gamma, Helm, Johnson, and Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), for the classic Observer participants; the book text was not retrieved for this review.
+- Eugster et al., “The Many Faces of Publish/Subscribe” (2003), and Bainomugisha et al., “A Survey on Reactive Programming” (2013), are further reading for broader models; their full texts were not retrieved here and no empirical or historical claim is attributed to them.
+
+*Technical and editorial review: 2026-11-06.*

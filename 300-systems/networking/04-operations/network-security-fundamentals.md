@@ -1,7 +1,9 @@
 ---
 title: "Network Security Fundamentals"
 created: 2025-01-15
-modified: 2026-07-25
+modified: 2026-10-30
+type: concept
+status: published
 tags:
   - topic/networking
   - topic/security
@@ -11,905 +13,209 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[network-dns-tls]]"
-  - "[[network-cloud-modern]]"
-  - "[[authentication-authorization]]"
+  - "../02-protocols/network-dns-tls.md"
+  - "../03-infrastructure/network-cloud-modern.md"
+  - "../../security/authentication-authorization.md"
+  - "../03-infrastructure/os-networking.md"
+  - "network-observability.md"
+  - "../../architecture/architecture-rate-limiting.md"
 prerequisites:
-  - "[[network-fundamentals-for-developers]]"
-  - "[[security-fundamentals]]"
-status: published
-reading_time: 42
-difficulty: 4
+  - "../01-fundamentals/network-fundamentals-for-developers.md"
+  - "../../security/security-fundamentals.md"
+reading_time: 45
+difficulty: 5
+lang: en
 ---
 
 # Network Security Fundamentals
 
-> Безопасность **канала и периметра**: как трафик фильтруется, как выдерживается DDoS, как устроен Zero Trust на уровне сети и почему внутренняя сеть — не безопасная зона.
+A service accepts connections only from its private network and requires a client certificate. Can every peer on that network use every operation? Does a successful TLS connection establish that the requested hostname, application route, and user permissions are correct? These questions concern different controls. Combining them into one “trusted connection” hides the boundary where an unauthorized request can still be accepted.
 
-**Границы материала.** Общая дисциплина ИБ — CIA Triad, Керкгоффс, Defense in Depth, least privilege, риск-менеджмент, compliance — живёт в [[security-fundamentals]] и здесь не пересказывается. Механика DNSSEC, DoH/DoT, TLS-handshake и цепочек сертификатов — в [[network-dns-tls]]; конфигурация HTTPS и pinning — в [[security-https-tls]]; уязвимости уровня приложения (OWASP Top 10, SQLi, XSS, CSRF) — в [[web-security-owasp]].
+This chapter follows a request through reachability, cryptographic peer verification, HTTP authority, and resource authorization. Its runnable exercise creates a temporary CA and several peers, then demonstrates different outcomes under the same network and TLS settings. A second exercise shows how validating an initial URL can still permit an unwanted destination after a redirect. Both use only their own loopback listeners and temporary material.
 
----
+Use [Security Fundamentals](../../security/security-fundamentals.md) for the broader security discipline, [Network Dns Tls](../02-protocols/network-dns-tls.md) for protocol and certificate mechanics, and [Authentication Authorization](../../security/authentication-authorization.md) for application identity and permissions. [Security Https Tls](../../security/security-https-tls.md) develops HTTPS configuration, while [Web Security Owasp](../../security/web-security-owasp.md) covers application attack classes. Here the goal is to connect the controls at those boundaries without treating a network location or a successful handshake as a complete access decision.
 
-## Prerequisites
+## 1. State the threat and the property being protected
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Сетевые основы** | Понимание IP, TCP, HTTP | [[network-fundamentals-for-developers]] |
-| **Основы ИБ** | CIA, defense in depth, least privilege | [[security-fundamentals]] |
-| **TLS/HTTPS** | Основы шифрования канала | [[network-dns-tls]] |
-| **Облачные сети** | Security Groups, VPC | [[network-cloud-modern]] |
+A useful starting assumption is that an on-path adversary can observe, alter, replay, or drop messages. Cryptographic protocols then need explicit assumptions about keys, algorithms, and authenticated identities. This kind of channel model helps explain why encryption without peer verification is insufficient: it can protect a connection to the wrong peer just as effectively as a connection to the intended one.
 
-### Терминология для новичков
+The model also has boundaries. It does not make a compromised endpoint trustworthy, prevent an authorized peer from abusing its privileges, or create bandwidth during a denial-of-service attack. “The transport is encrypted” is a narrower statement than “this operation is safe.” Dolev and Yao's 1983 *On the Security of Public Key Protocols* is a foundational formal-protocol reference; the [publication record](https://api.crossref.org/works/10.1109/TIT.1983.1056650) identifies that work. Treat the assumptions of any formal analysis separately from evidence about an implementation or deployment.
 
-> 💡 **Network Security** = защита данных при передаче по сети. Кто-то может подслушать, подменить или заблокировать — от этого защищаемся.
+| Threat or failure | Relevant controls | What those controls still need |
+|---|---|---|
+| An observer or on-path impersonator | Authenticated encryption, appropriate trust roots and name verification | Correct endpoint/key handling and deployment identity |
+| An unapproved caller that can reach a listener | Peer or user authentication and resource authorization | Explicit permissions for the requested operation |
+| A compromised permitted workload | Narrow privileges, segmentation, egress policy and monitoring | An appropriate compromise/revocation response |
+| Resource exhaustion | Admission limits, bounded work, capacity and upstream mitigation | Coverage at the resource being exhausted |
 
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **Firewall** | Фильтр трафика по правилам | **Охранник на входе** — кого пускать |
-| **DDoS** | Distributed Denial of Service | **Толпа блокирует вход** — никто не пройдёт |
-| **Zero Trust** | Не доверяй никому | **Проверяй каждого** — даже "своих" |
-| **Микросегментация** | Изоляция сервисов друг от друга | **Отсеки на корабле** — пробоина не топит судно |
-| **mTLS** | Взаимная TLS-аутентификация | **Оба показывают удостоверение** |
-| **VPN** | Защищённый туннель | **Труба внутри трубы** — никто не видит что внутри |
-| **IDS/IPS** | Обнаружение/предотвращение вторжений | **Сигнализация** — кричит при взломе |
-| **Lateral movement** | Перемещение атакующего внутри сети | **Вор ходит по этажам после взлома двери** |
-| **Spoofing** | Подмена источника | **Поддельное удостоверение** |
+Attack-surface reduction remains useful. A management interface that is unreachable from an unneeded network removes that path for those callers. It does not remove every attack against the host, its dependencies, or the services that remain reachable. Hiding a port or route can reduce noise, but it does not replace authentication and authorization once the endpoint is found.
 
----
+## 2. Follow the independent access decisions
 
-## Теоретическая основа: модель угроз Долева-Яо
+Reachability asks whether packets and connections can reach a service. TLS verification asks whether the cryptographic peer meets the configured identity and trust policy. HTTP authority selects the intended application endpoint. Authorization asks whether the identified principal may perform an operation on a resource. A reverse proxy can terminate one connection and create another, so the peer identity on each hop also needs to be understood.
 
-> **Модель (Dolev & Yao, 1983):** Атакующий может **перехватывать, модифицировать, удалять и создавать** любые сообщения в канале связи. Единственное ограничение — он не может сломать криптографические примитивы (шифрование, подпись) без знания ключа.
-
-Это стандартная модель для анализа сетевых протоколов (TLS, SSH, OAuth), и именно из неё вытекает вся эта заметка: **канал полностью контролируется противником**. Отсюда — шифрование по умолчанию, аутентификация каждого хопа и отказ от идеи «внутренняя сеть безопасна».
-
-Соседние формализмы — принцип Керкгоффса, совершенная секретность Шеннона, восемь принципов защиты Saltzer & Schroeder — разобраны в [[security-fundamentals]]; сетевые практики ниже на них опираются.
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: Zero Trust как аэропорт
-
-**Старая модель "Castle & Moat" — офис с пропуском:**
-```
-┌─────────────────────────────────────────────────────┐
-│                    ОФИС                             │
-│                                                     │
-│  Охранник на входе:                                 │
-│  "Покажи пропуск" → "Ок, проходи"                  │
-│                                                     │
-│  ВНУТРИ:                                            │
-│  ┌─────────────────────────────────────────────┐    │
-│  │  Бухгалтерия    Серверная    Кабинет CEO   │    │
-│  │     🚪             🚪            🚪          │    │
-│  │   ОТКРЫТО       ОТКРЫТО       ОТКРЫТО       │    │
-│  │                                             │    │
-│  │  "Ты уже внутри, значит СВОЙ"              │    │
-│  └─────────────────────────────────────────────┘    │
-│                                                     │
-│  Проблема: если кто-то украл пропуск — ВСЁ открыто  │
-└─────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    C[Client can reach listener] --> T{TLS trust, name and peer proof valid?}
+    T -->|No| E[Reject before an application request]
+    T -->|Yes| H{HTTP authority accepted?}
+    H -->|No| R[Reject request routing]
+    H -->|Yes| P{Principal allowed for this operation?}
+    P -->|No| F[TLS is established; access is forbidden]
+    P -->|Yes| A[Perform permitted operation]
 ```
 
-**Zero Trust — как аэропорт:**
-```
-┌─────────────────────────────────────────────────────┐
-│                   АЭРОПОРТ                          │
-│                                                     │
-│  Вход в здание:                                     │
-│  "Покажи паспорт + билет"                          │
-│       │                                             │
-│       ▼                                             │
-│  Регистрация на рейс:                               │
-│  "Снова паспорт + билет + багаж на сканер"         │
-│       │                                             │
-│       ▼                                             │
-│  Зона досмотра:                                     │
-│  "Снова паспорт + через рамку + сумки на рентген"  │
-│       │                                             │
-│       ▼                                             │
-│  Посадка на самолёт:                                │
-│  "Снова паспорт + посадочный + сверка с базой"     │
-│                                                     │
-│  КАЖДЫЙ ШАГ — ПРОВЕРКА. ДАЖЕ ЕСЛИ ТЫ УЖЕ ВНУТРИ.   │
-└─────────────────────────────────────────────────────┘
-```
+The [controlled trust exercise](../examples/network_trust_contract.py) uses a server certificate for `lesson.test`, client certificates with explicit purposes, and an application grant for one peer. Its private CA is loaded only into the relevant contexts. The client connects to the actual allocated loopback address while preserving the intended TLS server name and HTTP authority; there is no external DNS lookup or system trust-store change.
 
-**Принцип:** "Never trust, always verify" — проверяй каждый запрос.
+| Controlled request | Observed result | Boundary demonstrated |
+|---|---|---|
+| Trusted, granted peer A | TLS 1.3 and HTTP 200 | All declared checks pass for this operation |
+| Peer B, signed by the same trusted CA | TLS 1.3 and HTTP 403 | CA membership does not grant resource permission |
+| Peer A with the wrong HTTP authority | HTTP 421 after TLS | Server-name verification does not force the request's Host value |
+| Peer A with duplicate Host fields | HTTP 400 | HTTP/1.1 authority syntax is separately enforced |
+| Missing client certificate | No application request accepted | The service requires cryptographic client proof |
+| Different client issuer or wrong client-certificate purpose | No application request accepted | Issuer trust and certificate purpose matter |
+| Wrong server trust root or expected hostname | No application request accepted | Client-side server verification matters too |
 
----
+The 421 outcome is the fixture's declared routing policy. The duplicate-Host rejection also reflects HTTP/1.1's requirement to reject invalid Host multiplicity. These outcomes do not prescribe every framework's error mapping; they expose distinct checks. The fixture does not infer that a client API must always raise at exactly the same line: TLS 1.3 alerts can be observed during later I/O even when a client-side wrapping call returned. [HTTP semantics](https://www.rfc-editor.org/rfc/rfc9110.html), [HTTP/1.1 message syntax](https://www.rfc-editor.org/rfc/rfc9112.html), [Python SSL behavior](https://docs.python.org/3/library/ssl.html).
 
-### Аналогия 2: DDoS как толпа, блокирующая вход
+A copied public certificate is also different from possession of its matching private key. The fixture rejects a mismatched certificate/key pair locally before connecting. The TLS protocol's authentication then requires the appropriate cryptographic proof; a subject name written in a certificate is not an application permission database. [TLS 1.3 specification](https://www.rfc-editor.org/rfc/rfc8446.html), [OpenSSL certificate reference](https://docs.openssl.org/4.0/man1/openssl-x509/).
 
-**Обычный магазин:**
-```
-       🚶 🚶 🚶       Покупатели
-         │ │ │
-         ▼ ▼ ▼
-    ┌───────────┐
-    │   ДВЕРЬ   │    Все проходят
-    └───────────┘
-         │
-         ▼
-    ┌───────────┐
-    │  МАГАЗИН  │    Работает нормально
-    └───────────┘
-```
+### Permission can change while a channel remains established
 
-**DDoS атака:**
-```
-    🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶  Тысячи "посетителей"
-    🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶🚶  (ботнет)
-         │ │ │ │ │ │ │ │ │
-         ▼ ▼ ▼ ▼ ▼ ▼ ▼ ▼ ▼
-    ╔═══════════════════════════╗
-    ║     ДВЕРЬ ЗАБЛОКИРОВАНА   ║  Никто не может войти!
-    ╚═══════════════════════════╝
-                │
-                ▼
-    ┌─────────────────────┐
-    │  МАГАЗИН НЕДОСТУПЕН │
-    │  (Availability = 0) │
-    └─────────────────────┘
+The exercise opens one authenticated peer-A connection, performs an allowed request, removes its application grant, and performs another request on that same connection. The outcomes change from 200 to 403 without another TLS handshake. Restoring the explicit grant restores access on a subsequent request.
 
-    Настоящие покупатели не могут попасть внутрь.
+This is application authorization reevaluation, not a CRL, OCSP, or PKI-revocation implementation. It demonstrates why an established channel cannot represent an irrevocable permission. Real systems need a clear contract for credential expiration, cached decisions, connection lifetime, streaming operations, and revoked grants. A service mesh can help manage identities and certificates, while resource-specific authorization and lifecycle policy remain explicit responsibilities.
+
+The fixture identifies its peers with a short-lived certificate-fingerprint allowlist to keep this decision visible. Production workload identity needs an issuance and rotation model appropriate to its trust domain. SPIFFE, for example, defines workload identities and their trust context; presenting a recognized identity still does not decide every application action. [SPIFFE concepts](https://spiffe.io/docs/latest/spiffe-about/spiffe-concepts/).
+
+## 3. Choose TLS policy with the right axes in view
+
+Use current TLS recommendations and verify the peer through the intended identity. TLS 1.0 and 1.1 are deprecated. Modern deployments generally prioritize TLS 1.3 and configure any necessary TLS 1.2 compatibility with appropriate algorithms and policy. Do not copy a broad legacy protocol/cipher list to make a failing client connect. First identify the client's actual capabilities and the reason the handshake failed. [Current TLS recommendations, RFC 9325](https://www.rfc-editor.org/rfc/rfc9325.html), [TLS 1.0/1.1 deprecation](https://www.rfc-editor.org/rfc/rfc8996.html).
+
+The fixture deliberately restricts its connections to TLS 1.3 so that its observations have one declared protocol context. This is an exercise configuration, not a universal compatibility policy. It keeps server-name checking and trust verification enabled. Disabling verification to accept a private CA removes the identity check instead of configuring that CA correctly.
+
+Key agreement, certificate signatures, and symmetric protection have different roles. A TLS 1.3 cipher-suite name describes the symmetric protection/hash combination; it does not by itself identify the negotiated key-exchange group or the certificate's signature algorithm. Forward-secrecy and replay properties also depend on the handshake mode and use of resumption or early data. In particular, early-data replay requires application-level consideration; TLS does not turn a repeated payment or tool action into an idempotent operation. Continue with [Network Dns Tls](../02-protocols/network-dns-tls.md) and [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md).
+
+### Current hybrid key agreement
+
+The current standard for the tested post-quantum/traditional hybrid groups is **RFC 10024, published in August 2026**. It specifies `X25519MLKEM768`, `SecP256r1MLKEM768`, and `SecP384r1MLKEM1024` for TLS 1.3. ML-KEM itself is specified by NIST FIPS 203; the TLS integration and the algorithm specification are separate references. [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html), [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final).
+
+The actual OpenSSL client in the exercise is constrained to `X25519MLKEM768`, completes verified mutual TLS, and receives the authorized HTTP response. Its output records:
+
+| Negotiated or configured element | Observed value |
+|---|---|
+| Protocol | TLS 1.3 |
+| Key agreement group | `X25519MLKEM768` |
+| Cipher suite | `TLS_AES_256_GCM_SHA384` |
+| Peer signature type | `rsa_pss_rsae_sha256` |
+| Peer-name verification | `lesson.test`, successful |
+
+```mermaid
+flowchart LR
+    T[TLS connection] --> K[Key agreement: hybrid ECDHE and ML-KEM]
+    T --> S[Certificate proof: RSA in this fixture]
+    T --> C[Record protection: negotiated cipher suite]
+    T --> P[Application permission: separate policy decision]
 ```
 
-**Три типа "толпы":**
-```
-┌─────────────────────────────────────────────────────┐
-│  VOLUMETRIC (L3-4)                                  │
-│  ══════════════════                                 │
-│  Просто МНОГО трафика — забить канал                │
-│  Как: 100000 человек стоят у входа                  │
-│  Пример: UDP flood, DNS amplification               │
-├─────────────────────────────────────────────────────┤
-│  PROTOCOL (L3-4)                                    │
-│  ═══════════════                                    │
-│  Эксплуатация особенностей протоколов               │
-│  Как: Каждый стучит в дверь, но не входит (SYN)     │
-│  Пример: SYN flood — тысячи "полуоткрытых" соединений│
-├─────────────────────────────────────────────────────┤
-│  APPLICATION (L7)                                   │
-│  ═════════════════                                  │
-│  Запросы, которые дорого обрабатывать              │
-│  Как: Каждый спрашивает "покажите ВСЕ товары"      │
-│  Пример: HTTP flood с тяжёлыми запросами к API     │
-└─────────────────────────────────────────────────────┘
-```
+The hybrid group does not transform the generated RSA certificate into a post-quantum signature, grant the peer a business permission, or establish that a cryptographic module is FIPS-validated. Read the actual selected group and signature, rather than treating “TLS 1.3” or “AES-256” as a complete description. The tested tools are OpenSSL CLI 4.0.3 and Python's OpenSSL 3.6.4 library. [OpenSSL group configuration](https://docs.openssl.org/4.0/man3/SSL_CTX_set1_curves/), [ML-KEM provider documentation](https://docs.openssl.org/4.0/man7/EVP_KEM-ML-KEM/), [s_client reference](https://docs.openssl.org/4.0/man1/openssl-s_client/).
 
----
+## 4. Treat zero trust as an access architecture
 
-### Аналогия 3: Firewall как охранник с чек-листом
+NIST's zero-trust architecture removes implicit trust based solely on network location or asset ownership. It still requires explicit trust anchors, authenticated identities, policy, and enforcement. A private address, VPN connection, or certificate issued by a shared CA cannot supply every one of those decisions. [NIST SP 800-207](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-207.pdf).
 
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│     ИНТЕРНЕТ           FIREWALL            ВАШ     │
-│    (снаружи)          (охранник)          СЕРВЕР   │
-│                                                     │
-│      🌐  ──────►   ┌─────────────┐  ──────►  🖥️    │
-│                    │ ЧЕК-ЛИСТ:   │                  │
-│                    │             │                  │
-│                    │ ✅ Порт 443 │ HTTPS — пускаем  │
-│                    │ ✅ Порт 80  │ HTTP — пускаем   │
-│                    │ ❌ Порт 22  │ SSH — НЕ пускаем │
-│                    │ ❌ Всё остальное│               │
-│                    └─────────────┘                  │
-│                                                     │
-└─────────────────────────────────────────────────────┘
+NIST describes logical components including a policy engine that makes access decisions, a policy administrator that carries them into the access path, and policy enforcement points that enforce the resulting decisions. A product can combine components, but the responsibilities still need to exist. The local fixture's changing grant is a small demonstration of a policy decision reaching an enforcement point; it is not a deployment of the whole architecture.
+
+CISA's five pillars belong to its own Zero Trust Maturity Model. They organize work across **identity, devices, networks, applications/workloads, and data**. CISA's documented version 2.0 also includes cross-cutting capabilities. These are useful planning dimensions, rather than NIST SP 800-207's list of logical components. [CISA maturity model](https://www.cisa.gov/resources-tools/resources/zero-trust-maturity-model).
+
+For cloud-native applications, connect workload identity to service and resource policy. Distinguish a human user's authentication from the identity of the service carrying that user's request. A backend receiving a proxy's mTLS connection sees that hop's peer; any forwarded user assertion needs its own trusted provenance. Do not authorize a user merely because an incoming header claims an identity. [NIST SP 800-207A](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-207A.pdf), [Authentication Authorization](../../security/authentication-authorization.md).
+
+A mesh's authentication mode and authorization policy are likewise distinct. Istio documents peer authentication and workload identity alongside authorization controls. Enabling strict mTLS does not supply every workload's resource/action policy. Certificate issuance, rotation, compromise response, and existing connections must be understood in the selected deployment rather than assumed to be solved by a product name. [Istio security concepts](https://istio.io/latest/docs/concepts/security/), [HTTP authorization example](https://istio.io/latest/docs/tasks/security/authorization/authz-http/).
+
+## 5. Control where a service can send requests
+
+Server-side request forgery exploits a server's ability to make requests with reachability or privileges unavailable to the caller. A URL is therefore a request to use a capability, not merely a string to parse. Decide which destinations, protocols, ports, methods, and credentials the feature is supposed to use. Parsing a URL successfully does not make that use appropriate. [OWASP SSRF prevention](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html).
+
+The redirect exercise allocates two local HTTP origins. Here an origin means scheme, hostname, and port; it is not a caller-supplied identity header. The policy permits only the first origin. An initial-only validator approves a URL there, but the ordinary redirect-following client then reaches the second origin. That second destination is another fixture server, not a private service being probed.
+
+The guarded client validates the initial destination and each redirect destination before the next request. It blocks the cross-origin redirect without increasing the second server's hit count, permits an allowed same-origin redirect, and bounds a same-origin redirect loop. It also rejects an unlisted port, user-info URL, non-HTTP scheme, and hostname alias before client I/O. [URI structure](https://www.rfc-editor.org/rfc/rfc3986.html), [urllib redirect handlers](https://docs.python.org/3/library/urllib.request.html).
+
+```mermaid
+flowchart TD
+    U[Requested URL] --> V[Validate initial destination and request policy]
+    V --> A[Request allowed origin]
+    A --> D{Redirect returned?}
+    D -->|No| R[Return fixture response]
+    D -->|Yes| N[Check hop limit and validate next destination]
+    N -->|Allowed| A
+    N -->|Denied| B[Stop before contacting the forbidden origin]
 ```
 
-**Что firewall умеет:**
-```
-✅ Блокировать по порту (закрыть SSH извне)
-✅ Блокировать по IP (заблокировать подозрительные адреса)
-✅ Ограничивать частоту (rate limiting)
-✅ Логировать попытки (видеть кто стучится)
-```
-
-**Что firewall НЕ умеет:**
-```
-❌ Проверять содержимое зашифрованного трафика
-❌ Понимать, что запрос к /api/users — это SQL injection
-❌ Защищать от атак на открытые порты (для этого WAF)
-❌ Защищать от атакующего, который УЖЕ внутри
-```
-
----
-
-## Часть 2: Почему это сложно — четыре сетевые ошибки
-
-### Ошибка 1: Security by obscurity
-
-**СИМПТОМ:**
-```
-"Мы спрятали admin-панель по адресу /admin-xyz123-secret
- Никто не найдёт!"
-
-"Мы используем нестандартный порт 2222 для SSH.
- Атакующие не догадаются!"
-
-"Наш API не документирован — никто не узнает endpoints."
-```
-
-**ПОЧЕМУ ЭТО НЕ РАБОТАЕТ:**
-```
-Атакующие используют автоматические сканеры:
-
-$ nmap -p 1-65535 target.com    # Найдёт ВСЕ открытые порты
-$ dirb http://target.com        # Перебор директорий
-$ nuclei -u target.com          # Автоматический поиск уязвимостей
-
-Результат за минуты:
-- Порт 2222 → SSH обнаружен
-- /admin-xyz123-secret → Admin panel found
-- /api/v1/internal/users → Hidden API endpoint
-```
-
-**РЕШЕНИЕ:**
-```
-Принцип Керкгоффса (см. security-fundamentals): безопасность
-системы должна зависеть ТОЛЬКО от секретности ключа.
-
-✅ Предполагай, что атакующий ЗНАЕТ структуру системы
-✅ Защищай endpoints аутентификацией, а не скрытием
-✅ Используй firewall для ограничения доступа к admin
-✅ Реальная защита: MFA + rate limiting + WAF
-```
-
----
-
-### Ошибка 2: Доверие внутренней сети
-
-**СИМПТОМ:**
-```
-"Это ВНУТРЕННИЙ сервис, зачем ему аутентификация?"
-"Redis/MongoDB без пароля — он же не смотрит наружу!"
-"Микросервисы общаются внутри VPC — всё безопасно."
-```
-
-**ПОЧЕМУ ЭТО ОПАСНО:**
-```
-Сценарий атаки (lateral movement):
-
-1. Атакующий находит уязвимость в публичном API
-   └── SSRF или RCE в веб-приложении
-
-2. Получает доступ к внутренней сети
-   └── Теперь он "внутри периметра"
-
-3. Сканирует внутреннюю сеть
-   └── Находит Redis без пароля на 6379
-
-4. Использует Redis для дальнейшей атаки
-   └── Данные, credentials, RCE через Lua scripts
-
-Вся защита периметра — бесполезна.
-```
-
-**РЕШЕНИЕ:**
-```
-┌─────────────────────────────────────────────────────┐
-│  ZERO TRUST ВНУТРИ СЕТИ                             │
-├─────────────────────────────────────────────────────┤
-│                                                     │
-│  ✅ Аутентификация между микросервисами (mTLS)      │
-│  ✅ Network policies (allow только нужное)          │
-│  ✅ Пароли на Redis, MongoDB, Elasticsearch         │
-│  ✅ Сегментация: DB не видит frontend напрямую      │
-│  ✅ Audit logs внутреннего трафика                  │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
-
----
-
-### Ошибка 3: Отключение проверки сертификатов
-
-**СИМПТОМ:**
-```python
-# "Сертификат самоподписанный, так быстрее"
-requests.get(url, verify=False)
-
-# "В тестовом окружении работает"
-ssl_context.check_hostname = False
-ssl_context.verify_mode = ssl.CERT_NONE
-
-# curl без проверки
-curl -k https://api.example.com
-```
-
-**ПОЧЕМУ ЭТО ОПАСНО:**
-```
-Без проверки сертификата:
-
-    Клиент                 Атакующий                Сервер
-       │                      │                        │
-       │──── HTTPS запрос ───►│                        │
-       │                      │──── HTTPS запрос ──────│
-       │                      │◄─── Ответ ─────────────│
-       │◄── "Ответ" ──────────│                        │
-       │    (изменённый)                               │
-
-Man-in-the-Middle:
-- Атакующий видит ВСЮ информацию
-- Может подменить ответы
-- verify=False отключает ЕДИНСТВЕННУЮ защиту
-```
-
-**РЕШЕНИЕ:**
-```python
-# НИКОГДА verify=False в production
-
-# Если самоподписанный сертификат — добавь в trust store
-requests.get(url, verify='/path/to/ca-bundle.crt')
-
-# Для тестов — используй mkcert для локальных сертификатов
-# mkcert localhost 127.0.0.1 ::1
-
-# Если "не работает с verify=True" — ИСПРАВЬ СЕРТИФИКАТ:
-# - Обнови корневые CA
-# - Проверь цепочку сертификатов
-# - Убедись, что hostname совпадает
-```
-
----
-
-### Ошибка 4: Устаревшие версии TLS
-
-**СИМПТОМ:**
-```nginx
-# "Для совместимости со старыми клиентами"
-ssl_protocols SSLv3 TLSv1 TLSv1.1 TLSv1.2 TLSv1.3;
-
-# "Нужна поддержка IE6"
-ssl_ciphers ALL:!aNULL;
-```
-
-**ПОЧЕМУ ЭТО ОПАСНО:**
-```
-┌─────────────────────────────────────────────────────┐
-│  ПРОТОКОЛ       │  СТАТУС         │  УЯЗВИМОСТИ    │
-├─────────────────────────────────────────────────────┤
-│  SSL 2.0        │  ☠️ МЁРТВ        │  Всё сломано   │
-│  SSL 3.0        │  ☠️ МЁРТВ        │  POODLE        │
-│  TLS 1.0        │  ⚠️ DEPRECATED   │  BEAST, CRIME  │
-│  TLS 1.1        │  ⚠️ DEPRECATED   │  Слабые cipher │
-│  TLS 1.2        │  ✅ Минимум      │  Безопасен*    │
-│  TLS 1.3        │  ✅ Рекомендуем  │  Только PFS    │
-└─────────────────────────────────────────────────────┘
-
-* TLS 1.2 безопасен с правильными cipher suites
-```
-
-**РЕШЕНИЕ:** `ssl_protocols TLSv1.2 TLSv1.3;` плюс современный набор cipher suites. Готовый конфиг nginx и порядок выката HSTS — в [[security-https-tls]]; почему TLS 1.3 устроен именно так — в [[network-dns-tls]].
-
-> Прикладные ошибки, которые часто идут в одном списке с сетевыми — секреты в коде, логирование паролей и токенов, отсутствие security headers — разобраны в [[security-fundamentals]] (раздел «Для разработчиков») и [[web-security-owasp]].
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Blast Radius (радиус поражения)
-
-```
-Вопрос: "Если ЭТО взломают — что будет затронуто?"
-
-┌─────────────────────────────────────────────────────┐
-│  ОДИН КЛЮЧ НА ВСЁ (плохо)                           │
-│                                                     │
-│         API_KEY="master-key-123"                    │
-│              │                                      │
-│    ┌─────────┼─────────┬─────────┐                  │
-│    ▼         ▼         ▼         ▼                  │
-│  [DB]     [S3]    [Payment]  [Email]                │
-│                                                     │
-│  Blast radius: 100% системы                         │
-├─────────────────────────────────────────────────────┤
-│  РАЗДЕЛЁННЫЕ КЛЮЧИ (хорошо)                         │
-│                                                     │
-│  DB_KEY     S3_KEY    PAYMENT_KEY   EMAIL_KEY       │
-│    │          │           │            │            │
-│    ▼          ▼           ▼            ▼            │
-│  [DB]       [S3]     [Payment]     [Email]          │
-│                                                     │
-│  Blast radius: только один сервис                   │
-└─────────────────────────────────────────────────────┘
-```
-
-Сетевой эквивалент того же вопроса — микросегментация: «какие хосты увидит атакующий, оказавшись на этом поде?»
-
----
-
-### Модель 2: Assume Breach (предполагай взлом)
-
-```
-┌─────────────────────────────────────────────────────┐
-│  СТАРОЕ МЫШЛЕНИЕ:                                   │
-│  "Мы построили стену. Атакующий НЕ ПРОНИКНЕТ."      │
-│                                                     │
-│  Результат: когда проникает — хаос                  │
-├─────────────────────────────────────────────────────┤
-│  ASSUME BREACH:                                     │
-│  "Атакующий УЖЕ ВНУТРИ. Что теперь?"               │
-│                                                     │
-│  Действия:                                          │
-│  1. Сегментация — ограничить lateral movement       │
-│  2. Мониторинг — обнаружить аномальное поведение    │
-│  3. Шифрование — данные бесполезны без ключа        │
-│  4. Аудит — знать что произошло                     │
-│  5. Incident response — план реагирования           │
-│                                                     │
-│  Метрики:                                           │
-│  • MTTD (Mean Time to Detect) — время до обнаружения│
-│  • MTTR (Mean Time to Respond) — время реагирования │
-│                                                     │
-│  Цель: минимизировать ущерб, даже если взломали     │
-└─────────────────────────────────────────────────────┘
-```
-
-Именно эта модель, а не «крепкий периметр», порождает Zero Trust — весь следующий раздел является её инженерным воплощением.
-
----
-
-## SSRF: почему внутренняя сеть достижима снаружи
-
-SSRF (Server-Side Request Forgery) — вектор, в котором сетевая топология важнее кода: атакующий заставляет **ваш** сервер сходить туда, куда сам не дотянется.
-
-```
-Атакующий → Ваш сервер → Внутренний сервис (metadata API, Redis, DB)
-```
-
-**Пример (AWS):**
-```bash
-# Получение credentials через metadata-сервис
-curl http://169.254.169.254/latest/meta-data/iam/security-credentials/
-```
-
-**Защита на сетевом уровне:**
-- Whitelist разрешённых исходящих URL/хостов
-- Network segmentation — приложение не должно достигать metadata-эндпоинта
-- IMDSv2 в AWS (требует токен, не отвечает на простой GET)
-- Egress-фильтрация: исходящий трафик по умолчанию тоже deny
+The fixture uses an exact numeric loopback origin and GET requests to isolate that control flow. A production fetch feature also needs to address DNS resolution and rebinding, IPv4/IPv6 representations, connection/proxy behavior, redirect method changes, credential forwarding, response-size limits, and an overall work budget. Validating one resolved address and then letting a different component resolve the name again can lose the intended destination constraint. Preserve the intended HTTPS identity while controlling the destination actually used.
 
-Остальные векторы (фишинг, компрометация учётных данных, supply chain) — это ландшафт угроз организации, он разобран в [[security-fundamentals]].
-
----
-
-## DDoS: типы и защита
-
-### Почему DDoS так эффективен
-
-**Асимметрия атаки.** Атакующему нужно мало ресурсов для создания огромной нагрузки. DNS Amplification позволяет превратить 1 запрос в 50 ответов к жертве. Ботнет из тысяч заражённых устройств генерирует терабиты трафика. Защищающемуся нужно обрабатывать весь этот трафик — или иметь механизм фильтрации.
-
-**Эволюция DDoS:**
-- **2000-е:** Простые flood атаки, достаточно было большого канала
-- **2010-е:** Application-layer атаки (Slowloris), требовали умной фильтрации
-- **2020-е:** Смешанные multi-vector атаки, IoT ботнеты (Mirai), атаки на API
-
-**Почему это важно для разработчиков:** даже если у вас Cloudflare впереди, application-layer DDoS может пройти. Ваш код должен уметь gracefully degrade под нагрузкой, а не падать полностью.
-
-### Три категории DDoS
-
-| Тип | Уровень | Примеры | Цель |
-|-----|---------|---------|------|
-| **Volumetric** | L3-4 | UDP flood, ICMP flood, DNS amplification | Забить канал |
-| **Protocol** | L3-4 | SYN flood, Ping of Death, Smurf | Исчерпать ресурсы стека |
-| **Application** | L7 | HTTP flood, Slowloris, DNS query flood | Исчерпать ресурсы приложения |
-
-### DNS Amplification
-
-```
-1. Атакующий → DNS-сервер: "Дай ВСЮ зону для domain.com"
-   (IP отправителя подменён на IP жертвы)
-
-2. DNS-сервер → Жертва: Ответ 50x больше запроса
-
-Amplification factor: до 50x
-```
-
-Защита со стороны резолвера (RRL, ограничение рекурсии) — в [[network-dns-tls]].
-
-### Slowloris
-
-Держит тысячи соединений открытыми, отправляя данные очень медленно.
-
-```python
-# Концепция Slowloris
-while True:
-    sock.send(b"X-a: b\r\n")  # Частичный HTTP header
-    time.sleep(10)            # Никогда не заканчивается
-```
-
-Ключ к защите — таймауты на чтение заголовков (`client_header_timeout`) и лимит соединений с одного адреса, а не rate limiting по запросам: запросов-то мало.
-
-### Стратегии защиты
-
-**1. Rate Limiting:**
-```nginx
-# Nginx: 10 запросов/сек с burst 20
-limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
-
-location /api/ {
-    limit_req zone=api burst=20 nodelay;
-}
-```
-
-**2. SYN Cookies:**
-```bash
-# Включить SYN cookies (защита от SYN flood)
-sysctl -w net.ipv4.tcp_syncookies=1
-```
-
-**3. Cloud-based DDoS protection:**
-- Cloudflare, AWS Shield, Akamai
-- Anycast: трафик распределяется по глобальной сети
-- Scrubbing centers: фильтрация вредоносного трафика
-
-**4. Failover и capacity planning:**
-- CDN с геораспределением
-- Auto-scaling при повышенной нагрузке
-
----
-
-## Zero Trust Architecture
-
-### История: почему периметр больше не работает
-
-**Классическая модель "castle and moat"** предполагала чёткую границу: всё внутри защищено, всё снаружи — враждебно. Это работало, когда:
-- Все сотрудники сидели в офисе
-- Все серверы стояли в собственном датацентре
-- VPN был единственным способом удалённого доступа
-
-**Что изменилось:**
-- **Cloud:** Данные и сервисы распределены по AWS, Azure, GCP
-- **Remote work:** Сотрудники работают отовсюду, на личных устройствах
-- **SaaS:** Корпоративные данные в Slack, Google Workspace, Salesforce
-- **Взломы:** Атакующий внутри периметра может перемещаться свободно
-
-**Результат:** Периметра больше нет. Каждый сервис, каждый пользователь, каждый запрос — потенциально враждебный.
-
-### Принцип: Never Trust, Always Verify
-
-```
-Традиционно:           Zero Trust:
-┌──────────────┐       ┌──────────────┐
-│   Trusted    │       │   Verify     │
-│   Network    │       │   Every      │
-│   ┌──────┐   │       │   ┌──────┐   │
-│   │Users │   │       │   │Users │←── Auth каждый запрос
-│   └──────┘   │       │   └──────┘   │
-│              │       │              │
-│   ┌──────┐   │       │   ┌──────┐   │
-│   │Apps  │   │       │   │Apps  │←── Auth + Encrypt
-│   └──────┘   │       │   └──────┘   │
-└──────────────┘       └──────────────┘
-```
-
-### 5 Pillars of Zero Trust (CISA / NIST SP 800-207)
-
-| Pillar | Что защищаем | Как |
-|--------|-------------|-----|
-| **Identity** | Пользователи, сервисы | MFA, SSO, conditional access |
-| **Devices** | Endpoints | MDM, compliance checks |
-| **Networks** | Трафик | Microsegmentation, encryption |
-| **Applications/Workloads** | Сервисы | API security, least privilege |
-| **Data** | Информация | Classification, DLP, encryption |
-
-### Ключевые компоненты
-
-**1. Identity-based access:**
-```rego
-# Пример политики (OPA/Rego стиль)
-allow {
-    input.user.mfa_verified == true
-    input.device.compliant == true
-    input.request.resource in user_allowed_resources
-}
-```
-
-**2. Microsegmentation:**
-```
-Вместо одной большой сети:
-[All services] ←→ [All services]
-
-Изолированные сегменты:
-[Web] ←→ [API] ←→ [DB]
-  ↑         ↑        ↑
- Policies  Policies  Policies
-```
-
-**3. Continuous validation:**
-- Проверка при каждом запросе, не только при логине
-- Session timeout + re-authentication
-- Behavioral analytics
-
-### Mutual TLS (mTLS) — транспорт Zero Trust
-
-Стандартный TLS: клиент проверяет сервер. **mTLS:** обе стороны проверяют друг друга.
-
-```
-Client                           Server
-   │                                │
-   │←── Server Certificate ────────│
-   │─── Client Certificate ────────→│
-   │                                │
-   ════════ Обе стороны аутентифицированы ════════
-```
-
-**Когда использовать:**
-- Microservices (service mesh — Istio, Linkerd)
-- API между организациями
-- Zero Trust сети
-
-Главная сложность mTLS — не сам протокол, а жизненный цикл сертификатов: их нужно выдавать каждому поду, ротировать без даунтайма и отзывать при компрометации. Именно это и берёт на себя service mesh.
-
-### С чего начать
-
-1. **Identity** — внедрить SSO + MFA
-2. **Inventory** — знать все устройства и сервисы
-3. **Microsegmentation** — начать с критичных систем
-4. **Monitoring** — логировать все access attempts
-
----
-
-## Firewall: iptables vs nftables
-
-### Зачем разработчику понимать firewall
-
-**Firewall — не только для sysadmin.** Если ваше приложение не работает в production, первый вопрос: «порт открыт?». Если вы деплоите в cloud, вы настраиваете Security Groups. Если у вас Docker или Kubernetes — там свои network policies.
-
-**Типичные проблемы, которые решает firewall:**
-- **Уменьшение attack surface:** Нет открытого порта — нет атаки
-- **Network segmentation:** База данных не должна быть доступна из интернета
-- **Rate limiting:** Защита от brute-force на уровне сети
-- **Logging:** Видеть попытки подключения к закрытым портам
-
-**Чего firewall НЕ делает:**
-- Не защищает от атак на открытые порты (для этого WAF, application security)
-- Не защищает от атак изнутри (lateral movement)
-- Не проверяет содержимое зашифрованного трафика
-
-### nftables — современный стандарт
-
-> **nftables заменил iptables** как дефолтный firewall в Debian/Ubuntu.
-
-| Аспект | iptables | nftables |
-|--------|----------|----------|
-| Синтаксис | Отдельные команды (iptables, ip6tables) | Единый nft |
-| Производительность | Медленнее при большом количестве правил | Оптимизирован |
-| Атомарные обновления | Нет | Да |
-| Sets и Maps | Ограничено | Нативная поддержка |
-
-### Базовая конфигурация nftables
+Egress policy adds a separate boundary. Restrict a workload to the destinations and services it needs, and keep its credentials narrow enough that a redirected or compromised workload has less authority. Cloud metadata APIs deserve service-specific controls as well: AWS documents IMDSv2's session-oriented protection and configuration. Metadata hardening complements fixing the fetcher's control flow; blocking one address string is not a complete SSRF defense. [EC2 metadata controls](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-service.html), [Network Cloud Modern](../03-infrastructure/network-cloud-modern.md).
+
+## 6. Use segmentation and stateful filtering deliberately
+
+A firewall can reduce reachability at external and internal boundaries. Properly placed policy can limit lateral movement; saying that firewalls cannot protect an internal network ignores segmentation's purpose. The remaining application path still needs identity and authorization. A permitted TCP connection is compatible with the fixture's HTTP 403, and an unreachable service may still depend on a compromised upstream component.
+
+Understand the actual policy path. Host input, forwarding, container/Pod networking, and a cloud security policy can have different enforcement points. A rule attached to one hook does not describe every path through the system. Connection tracking adds state, but an `established` classification is not a fresh business authorization. [Os Networking](../03-infrastructure/os-networking.md), [Network Docker Deep Dive](../03-infrastructure/network-docker-deep-dive.md), and [Network Kubernetes Deep Dive](../03-infrastructure/network-kubernetes-deep-dive.md) develop those packet and lifecycle boundaries.
+
+For Linux, distinguish a command frontend from its backend. An `iptables` command can use an nftables compatibility backend; a table comparing all iptables behavior against nftables as if they were entirely separate implementations can mislead. Nftables provides native sets, maps, and transactional updates, but performance depends on the actual rules and traffic. Avoid a universal faster/slower claim. [Nftables manual](https://netfilter.org/projects/nftables/manpage.html).
+
+A valid transaction can still install the wrong policy. Syntax validation, atomic application, service reachability, and a tested rollback are different checks. The existing owned Linux exercise linked from [Os Networking](../03-infrastructure/os-networking.md) demonstrates check-only versus applied policy, atomic failure, namespace scope, and the fact that an early accept can still encounter a later drop. This chapter reuses that evidence rather than applying a new host ruleset. [Chain and hook behavior](https://wiki.nftables.org/wiki-nftables/index.php/Configuring_chains), [connection-tracking matches](https://wiki.nftables.org/wiki-nftables/index.php/Matching_connection_tracking_stateful_metainformation).
+
+Design default-deny policy around the flows and control traffic the system actually needs. Preserve the management recovery path, test both existing and fresh connections, and account for loopback, DNS, routing, neighbor discovery, and required ICMP behavior. Dropping all ICMP can break functions such as path-MTU discovery. A generic `flush ruleset` example can remove policy owned by a host, container runtime, or another operator; use a separately owned namespace or a reviewed change to the responsible policy system when learning or deploying.
+
+## 7. Protect the resource an attack can exhaust
+
+Denial of service targets available resources. The important question is where the work or traffic becomes expensive and which component can reject it before the bottleneck. Authentication and encryption can protect message properties while the link, handshake processing, or application queue is already saturated. [Internet denial-of-service considerations](https://www.rfc-editor.org/rfc/rfc4732.html).
+
+| Resource or mechanism | Example failure | Controls aligned with that boundary |
+|---|---|---|
+| Upstream bandwidth or packet processing | Traffic exhausts capacity before useful application work | Upstream filtering/scrubbing, appropriate edge capacity and routing controls |
+| Connection or handshake state | Many incomplete or expensive connection attempts | Stack/backlog protections, connection admission, bounded handshake work |
+| Request parsing and slow input | Connections occupy resources while headers or bodies arrive slowly | Appropriate read/work deadlines, connection limits, bounded buffering |
+| Application or dependency work | Accepted requests exhaust workers, pools, or database capacity | Admission, per-principal budgets, bounded queues and degraded service policy |
+
+A packet filter on the origin cannot restore a transit link that is saturated before traffic reaches it. Managed edge and DDoS services can move filtering upstream, but their coverage depends on the deployed path and whether callers can bypass that path to reach the origin. Application-layer work still needs its own limits. [Cloudflare DDoS documentation](https://developers.cloudflare.com/ddos-protection/), [AWS DDoS overview](https://docs.aws.amazon.com/waf/latest/developerguide/ddos-overview.html).
+
+### Reflection and amplification
+
+UDP reflection can direct responses toward a victim when the request's source address is spoofed. Amplification compares response bytes with query bytes; it is not a rule that one request generates fifty separate replies. DNS responses vary with the question, data, protocol limits, and server policy. An ANY query is also different from an authorized zone transfer, and modern minimal-ANY behavior changes assumptions in old examples. [Reducing DNS reflection](https://www.rfc-editor.org/rfc/rfc5358.html), [minimal ANY responses](https://www.rfc-editor.org/rfc/rfc8482.html).
+
+Prevent unnecessary open recursion and apply appropriate authoritative/recursive server policy. Source-address validation at the relevant network boundary reduces spoofing opportunities, while resolver restrictions and response policy reduce a reflector's usefulness. These controls belong at different participants in the path. [BCP 38](https://www.rfc-editor.org/rfc/rfc2827.html), [Network Dns Tls](../02-protocols/network-dns-tls.md). No amplification traffic is generated by the exercise.
+
+### Slow work, rate limits, and overload
+
+A request counter can stay low while a small number of slow connections occupy resources. Rate limits applied after complete headers do not necessarily bound header-read work. A timeout between reads also differs from an overall operation deadline. Choose limits for the relevant stage and legitimate client population, then assess the effect on completed useful work.
+
+Nginx documents request-rate and connection-limit modules separately. Their keys and request-counting semantics matter. An IP-based limit can group many legitimate callers behind NAT, while a distributed attacker can use many IPs. A forwarded client address also needs a trusted proxy path; an arbitrary incoming header is not a reliable principal. [Request limits](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html), [connection limits](https://nginx.org/en/docs/http/ngx_http_limit_conn_module.html), [Architecture Rate Limiting](../../architecture/architecture-rate-limiting.md).
+
+SYN cookies address a specific handshake-state pressure mechanism. They do not add bandwidth or fix expensive authenticated requests, and kernel documentation warns against treating them as a substitute for handling legitimate connection load. Read the installed kernel's settings and workload rather than applying a global sysctl mutation as a first response. Autoscaling and retries likewise need budgets; accepting unlimited work can increase cost and prolong dependency exhaustion. [Linux TCP settings](https://docs.kernel.org/networking/ip-sysctl.html), [SRE overload guidance](https://sre.google/sre-book/handling-overload/), [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md).
+
+## 8. Interpret scans and detection as observations
+
+A scanner's port state depends on the probe method, location, timing, and responses. Open, closed, filtered, and open-or-filtered have different meanings. A TCP-range scan does not discover every UDP service, and silence can reflect filtering or missing responses rather than a uniquely identified state. Finding an open transport endpoint also does not establish application authorization. [Nmap port-state definitions](https://nmap.org/book/man-port-scanning-basics.html).
+
+An IDS observes traffic and produces detections under its rules and visibility. An inline IPS can enforce decisions on the path it handles. Neither label establishes complete coverage or absence of false positives. Encryption, fragmentation/reassembly behavior, unsupported protocols, missing capture points, and event loss affect what the sensor can analyze. Test the selected deployment's observation and enforcement path using controlled traffic instead of treating a successful evasion demonstration or a quiet dashboard as a security verdict. [Suricata IPS documentation](https://docs.suricata.io/en/latest/ips/).
+
+Logging and detection also consume resources. Record bounded, useful context about the decision point, principal or source evidence, action, and result. Avoid private keys, tokens, or uncontrolled payloads in security telemetry. An unbounded log per dropped packet can become another overload path. [Network Observability](network-observability.md) connects collection health, missing data, cardinality, and actual target state.
+
+## 9. Reproduce the gates and explain their differences
+
+The [single-file exercise](../examples/network_trust_contract.py) requires Python's SSL support and an explicit OpenSSL CLI. The recorded environment is Python 3.14.4, its OpenSSL 3.6.4 library, and OpenSSL CLI 4.0.3. It creates both test CAs, all leaf material, the TLS service, and two redirect origins itself. TLS contexts use explicit trust and verification settings; private key/certificate/serial files remain temporary, and no ambient key-log destination is used.
+
+From this chapter's directory:
 
 ```bash
-#!/usr/sbin/nft -f
-# /etc/nftables.conf
-
-flush ruleset
-
-table inet filter {
-    chain input {
-        type filter hook input priority 0; policy drop;
-
-        # Разрешить established/related
-        ct state established,related accept
-
-        # Loopback
-        iif lo accept
-
-        # ICMP (ping)
-        ip protocol icmp accept
-        ip6 nexthdr icmpv6 accept
-
-        # SSH (только из trusted network)
-        tcp dport 22 ip saddr 10.0.0.0/8 accept
-
-        # HTTP/HTTPS
-        tcp dport { 80, 443 } accept
-
-        # Логировать dropped
-        log prefix "nftables drop: " counter drop
-    }
-
-    chain forward {
-        type filter hook forward priority 0; policy drop;
-    }
-
-    chain output {
-        type filter hook output priority 0; policy accept;
-    }
-}
+: "${OPENSSL_BIN:?Set the absolute installed OpenSSL executable}"
+python3 ../examples/network_trust_contract.py --openssl "$OPENSSL_BIN"
 ```
 
-### Best Practices
+The [execution record](../../../900-system/_audits/network-trust-checks-2026-10-30.json) records **26 checks** across TLS/trust/purpose, HTTP authority, changing authorization, hybrid negotiation, and redirect/input-policy cases. They are not 26 external scans or a production security certification. The hybrid portion runs only when the installed CLI advertises the group; unsupported capability is recorded without being counted as a successful check. Firewall, service mesh, metadata, IDS, and DDoS guidance is primary-source reviewed and linked to earlier scoped exercises where applicable.
 
-1. **Default deny** — начинай с `policy drop`
-2. **Whitelist approach** — разрешай только нужное
-3. **Логирование** — отслеживай заблокированное
-4. **Rate limiting** — защита от brute-force
+For a deeper reading route, use the NIST access-architecture publications alongside Ross Anderson's [*Security Engineering* author archive](https://www.cl.cam.ac.uk/archive/rja14/book.html). The archive identifies the third edition and links edition material; its availability statements should not be stretched into a claim that every edition or chapter was read here. Formal protocol analysis, a systems-security textbook, and implementation documentation contribute different kinds of evidence.
 
-```bash
-# Rate limiting для SSH (max 3 подключения в минуту)
-tcp dport 22 ct state new limit rate 3/minute accept
-```
-
-**Страховка от самоблокировки.** Правило, закрывающее собственный SSH, — классика жанра. Перед применением ставьте отложенный откат (`echo 'nft -f /etc/nftables.conf.bak' | at now + 5 minutes`), держите out-of-band доступ (облачная консоль, serial) и храните ruleset в системе контроля версий.
-
----
-
-## Port Scanning & IDS/IPS
-
-### Обнаружение port scanning
-
-**Инструменты:**
-- **Snort** — open-source IDS/IPS
-- **Suricata** — современная альтернатива Snort
-- **fail2ban** — блокировка по логам
-- **CrowdSec** — коллаборативная репутация IP
-
-**fail2ban для SSH:**
-```ini
-# /etc/fail2ban/jail.local
-[sshd]
-enabled = true
-port = ssh
-filter = sshd
-logpath = /var/log/auth.log
-maxretry = 3
-bantime = 3600
-```
-
-### Ограничения reactive blocking
-
-> Атакующие легко обходят блокировку по IP (proxy, Tor).
-> Блокировка может попасть по легитимным пользователям (shared IP, NAT).
-
-**Лучший подход:**
-1. **Proactive scanning** — найди уязвимости раньше атакующих
-2. **Закрой ненужные порты** — нет порта = нет атаки
-3. **Мониторинг** — знай о подозрительной активности
-
-### Nmap-флаги для обхода IDS
-
-| Флаг | Что делает | Защита |
-|------|-----------|--------|
-| `-T0` | Очень медленный скан | Correlation over time |
-| `-f` | Фрагментация пакетов | Deep packet inspection |
-| `-D` | Decoys (ложные IP) | Анализ паттернов |
-| `--data-length` | Добавляет случайные данные | Signature-based detection |
-
-**Вывод:** нельзя полагаться только на IDS — нужна defense in depth.
-
----
-
-## Чек-лист сетевой безопасности
-
-### Периметр и трафик
-- [ ] Firewall с default deny (входящий **и** исходящий)
-- [ ] Network segmentation, БД недоступна из интернета
-- [ ] Только TLS 1.2+ на всех слушающих сокетах
-- [ ] DDoS protection: CDN/anycast + rate limiting + таймауты на заголовки
-- [ ] Egress-фильтрация и IMDSv2 против SSRF
-
-### Внутренняя сеть
-- [ ] mTLS или токены между сервисами — никакого «доверия по IP»
-- [ ] Пароли на Redis/MongoDB/Elasticsearch
-- [ ] Network policies в Kubernetes (default deny между namespace)
-- [ ] Разделённые ключи по сервисам (blast radius)
-
-### Наблюдаемость
-- [ ] IDS/IPS или хотя бы fail2ban на SSH
-- [ ] Логи заблокированного трафика
-- [ ] Алерты на аномалии внутреннего трафика
-- [ ] Ruleset firewall в version control + план отката
-
----
-
-## Связь с другими темами
-
-[[security-fundamentals]] — общая дисциплина ИБ: CIA Triad, Керкгоффс, Defense in Depth, least privilege, типы контролей, риск-менеджмент, compliance. Этот материал — её сетевая проекция: те же принципы, приложенные к каналу и периметру.
-
-[[network-dns-tls]] — DNS и TLS являются первой линией сетевой безопасности. DNS-атаки (spoofing, hijacking) подрывают целостность маршрутизации, TLS защищает конфиденциальность в транзите. Здесь — «зачем» и «на каком уровне защищать», там — «как работают DNSSEC, DoH/DoT и certificate chains».
-
-[[security-https-tls]] — прикладная настройка HTTPS: nginx, security headers, HSTS, certificate pinning.
-
-[[web-security-owasp]] — уязвимости уровня приложения (SQLi, XSS, CSRF, broken access control), которые firewall принципиально не видит.
-
-[[network-cloud-modern]] — VPC, Security Groups, WAF: реализация всего перечисленного в облаке.
-
-[[authentication-authorization]] — TLS обеспечивает confidentiality канала, а OAuth/JWT — identity: кто именно стучится в дверь.
-
-[[network-docker-deep-dive]] — контейнерные сети строятся на тех же примитивах: namespaces, nftables, минимум открытых портов.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- **Dolev, D. & Yao, A. (1983). "On the Security of Public Key Protocols." IEEE Transactions on Information Theory.** — формальная модель угроз для анализа сетевых протоколов.
-
-### Стандарты и практические руководства
-
-| # | Источник | Тип | Ключевой вклад |
-|---|----------|-----|----------------|
-| 1 | [NIST SP 800-207 Zero Trust Architecture](https://nvlpubs.nist.gov/nistpubs/specialpublications/NIST.SP.800-207.pdf) | Standard | ZTA framework, компоненты и модели развёртывания |
-| 2 | [CISA Zero Trust Maturity Model](https://www.cisa.gov/zero-trust-maturity-model) | Framework | 5 pillars и уровни зрелости |
-| 3 | [nftables Wiki](https://wiki.nftables.org/) | Docs | Синтаксис, sets/maps, миграция с iptables |
-| 4 | [Cloudflare Learning: DDoS](https://www.cloudflare.com/learning/ddos/what-is-a-ddos-attack/) | Reference | Классификация атак и методов митигации |
-
-### Книги
-
-- **Kurose J., Ross K. (2021). Computer Networking: A Top-Down Approach, 8th Edition.** — академический фундамент: шифрование, подписи, PKI, firewall, IDS
-- **Tanenbaum A., Wetherall D. (2011). Computer Networks, 5th Edition.** — security на каждом уровне OSI
-- **Comer D. (2015). Internetworking with TCP/IP, Volume 1, 6th Edition.** — firewall, NAT, VPN на уровне IP-стека
-
----
-
-## Проверь себя
-
-> [!question]- Разработчик добавил в код `requests.get(url, verify=False)` чтобы "быстро починить" ошибку с TLS-сертификатом. Почему это опасно и каков правильный подход?
-> `verify=False` отключает проверку TLS-сертификата, что делает соединение уязвимым для Man-in-the-Middle атаки: атакующий может перехватить трафик, подставить свой сертификат, и клиент не заметит разницу. Все данные (включая пароли, токены, персональные данные) передаются "в открытую" для посредника. Правильный подход: 1) Диагностировать ошибку: `openssl s_client -connect host:443 -showcerts`. 2) Если incomplete chain — попросить admin добавить intermediate cert. 3) Если self-signed (dev) — добавить CA cert в trust store: `requests.get(url, verify='/path/to/ca-cert.pem')`. 4) Никогда не отключать verify в production.
-
-> [!question]- Компания использует подход "все в одной сети доверия" — все сервисы общаются без аутентификации во внутренней сети. Какие риски это несёт и какой подход рекомендуется?
-> Риски: 1) Lateral movement — если атакующий скомпрометирует один сервис, он получает доступ ко всем остальным без препятствий. 2) Insider threat — недобросовестный сотрудник имеет доступ ко всему. 3) Blast radius — компрометация одного компонента = компрометация всей системы. Рекомендуемый подход — Zero Trust: 1) Каждый сервис аутентифицирует каждый запрос (mTLS, JWT). 2) Network segmentation (VPC, Network Policies). 3) Principle of Least Privilege — доступ только к необходимым ресурсам. 4) Мониторинг внутреннего трафика.
-
-> [!question]- На сервере настроен firewall с policy DROP, открыты порты 22, 80, 443. Администратор случайно заблокировал порт 22 при обновлении правил. Как предотвратить такую ситуацию?
-> 1) Перед применением правил создавать отложенный откат: `at now + 5 minutes` с командой восстановления предыдущего ruleset. 2) Использовать nftables с атомарными обновлениями — все правила применяются одной транзакцией или не применяются вовсе. 3) Тестировать через механизм с автооткатом по таймауту (`iptables-apply` и аналоги). 4) Иметь out-of-band доступ (IPMI, serial console, облачная консоль). 5) Хранить firewall rules как IaC под version control.
-
-> [!question]- Чем отличается DDoS на уровне L3/L4 от DDoS на уровне L7? Какие инструменты защиты применяются для каждого?
-> L3/L4 DDoS (volumetric/protocol): SYN flood, UDP flood, ICMP flood — цель перегрузить пропускную способность или исчерпать ресурсы (SYN table). Защита: upstream filtering (ISP/CDN), SYN cookies, rate limiting, blackhole routing, anycast. L7 DDoS (application): HTTP flood, Slowloris, API abuse — цель перегрузить application logic при относительно малом трафике. Защита: WAF, rate limiting по IP/session, таймауты на чтение заголовков, CAPTCHA, challenge-response. L7 атаки сложнее обнаружить, потому что каждый запрос выглядит легитимным.
-
-> [!question]- Приложение в AWS уязвимо к SSRF. Атакующий уже умеет заставить сервер делать произвольные HTTP-запросы. Какие сетевые меры ограничат ущерб?
-> Сетевой уровень отвечает за то, *куда* сервер вообще может дотянуться. Меры: 1) egress-фильтрация — исходящий трафик по умолчанию deny, разрешены только известные хосты; 2) блокировка `169.254.169.254` на уровне сети/пода; 3) IMDSv2, требующий PUT-запрос за токеном — простой GET из SSRF уже не сработает; 4) сегментация, при которой из веб-слоя не видны Redis/БД/админ-интерфейсы; 5) роли с минимальными правами, чтобы утёкшие credentials давали мало. Ни одна из мер не чинит сам баг в коде — она ограничивает blast radius.
-
----
-
-## Ключевые карточки
-
-Модель угроз Долева-Яо
-?
-Атакующий полностью контролирует канал: может перехватывать, изменять, удалять и создавать сообщения, но не может сломать криптографию без ключа. Все сетевые протоколы безопасности (TLS, SSH, OAuth) проектируются исходя из этого допущения.
-
-Zero Trust
-?
-Принцип "никому не доверяй, всегда проверяй". Каждый запрос аутентифицируется и авторизуется независимо от источника (внутренняя сеть или внешняя). Реализация: mTLS, микросегментация, least privilege, continuous verification. Стандарт — NIST SP 800-207.
-
-mTLS (Mutual TLS)
-?
-Двусторонняя TLS-аутентификация: не только клиент проверяет сервер, но и сервер проверяет клиента. Используется в service mesh (Istio), API между организациями, Zero Trust архитектурах. Основная сложность — не протокол, а жизненный цикл сертификатов: выдача, ротация, отзыв.
-
-nftables vs iptables
-?
-nftables — современная замена iptables в Linux. Преимущества: единый синтаксис (вместо iptables/ip6tables), атомарные обновления правил, нативная поддержка sets и maps, лучшая производительность при большом количестве правил.
-
-DDoS защита
-?
-L3/L4: upstream filtering, SYN cookies, rate limiting, anycast. L7: WAF, rate limiting по session, таймауты на заголовки (против Slowloris), CAPTCHA. Комбинация CDN (Cloudflare, AWS Shield) + application-level protection. Одним методом не закрывается.
-
-Blast radius
-?
-Объём системы, затронутый компрометацией одного компонента. Уменьшается разделением ключей по сервисам, микросегментацией сети и минимальными правами. Вопрос-проверка: «если взломают ЭТО — что ещё окажется доступно?»
-
-SSRF и сетевые меры
-?
-Атакующий заставляет ваш сервер обращаться к внутренним ресурсам (metadata API, Redis, БД). Сетевые меры: egress deny-by-default, блокировка 169.254.169.254, IMDSv2, сегментация. Они не чинят баг, но ограничивают ущерб.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Общая база ИБ | [[security-fundamentals]] | CIA, defense in depth, least privilege, риски, compliance |
-| DNS и TLS подробнее | [[network-dns-tls]] | DNSSEC, DoH/DoT, certificate chains, 0-RTT |
-| Настройка HTTPS | [[security-https-tls]] | nginx, HSTS, security headers, certificate pinning |
-| Облачная безопасность | [[network-cloud-modern]] | VPC, Security Groups, WAF |
-| Аутентификация | [[authentication-authorization]] | OAuth, JWT, session management |
-| Docker security | [[network-docker-deep-dive]] | Контейнерная изоляция сети |
-| Мониторинг атак | [[network-observability]] | IDS логи, аномалии в трафике |
-| Обзор раздела | [[networking-overview]] | Карта всех материалов по сетям |
+Explain why peer B can complete TLS but receive 403, why removing peer A's grant affects a request on an existing connection, and why a negotiated hybrid group does not change its RSA certificate signature. Then explain why an initial URL allowlist can fail at a redirect and why a local firewall cannot recover an already saturated upstream link. Continue through [Network Performance Optimization](network-performance-optimization.md) and [Network Latency Optimization](network-latency-optimization.md) with those resource and identity boundaries in place; linked chapters retain their own review status.

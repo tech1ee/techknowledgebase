@@ -1,11 +1,13 @@
 ---
-title: "Databases: карта раздела"
+title: "Databases: A Learning Map from Records to Reliable Systems"
 created: 2025-12-22
-modified: 2025-12-22
+modified: 2026-10-29
+technical_review: 2026-10-28
 type: moc
 status: published
 area: databases
 confidence: high
+lang: en
 tags:
   - topic/databases
   - sql
@@ -13,853 +15,157 @@ tags:
   - type/moc
   - level/beginner
 related:
-  - "[[database-design-optimization]]"
-  - "[[databases-sql-fundamentals]]"
-  - "[[databases-nosql-comparison]]"
-  - "[[databases-transactions-acid]]"
-  - "[[databases-replication-sharding]]"
-  - "[[databases-backup-recovery]]"
-  - "[[databases-monitoring-security]]"
-reading_time: 19
+  - "database-design-optimization.md"
+  - "databases-sql-fundamentals.md"
+  - "databases-nosql-comparison.md"
+  - "databases-transactions-acid.md"
+  - "databases-replication-sharding.md"
+  - "databases-backup-recovery.md"
+  - "databases-monitoring-security.md"
+reading_time: 17
 difficulty: 3
 ---
 
-# Databases: карта раздела
+# Databases: A Learning Map from Records to Reliable Systems
 
-> Базы данных — фундамент любого приложения. Правильный выбор БД и понимание её внутренностей определяют производительность, масштабируемость и надёжность системы.
+A program can put an order in a file. The harder questions appear when two requests try to buy the last item, the process stops between changes, or a customer retries after receiving no response. A database management system supplies mechanisms for representing data, enforcing selected rules, executing queries, and coordinating changes. The application must still choose the right rules and understand what a successful operation actually guarantees.
 
----
+This map follows one example: an inventory service accepts reservations and later exposes them through a catalogue or search view. We begin with records and constraints, then add transactions, query plans, distribution, recovery, and authorization. The purpose is to build a connected understanding of the system before choosing a product. You do not need to memorize every database command to begin, but later stages depend on understanding the earlier guarantees.
 
-## Теоретические основы
+## Begin with facts, identities, and relationships
 
-> **База данных** — организованная коллекция данных с контролируемым доступом, обеспечивающая целостность, параллельность и устойчивость к сбоям. **СУБД (DBMS)** — системное ПО, управляющее базой данных через стандартизированный язык запросов.
+A **database** is an organized collection of data. A **DBMS** is software that manages access to it; SQL is one possible query language, not a requirement for all DBMSs. An **RDBMS** is a DBMS based on the relational model. The distinction is about the model and supported mechanisms, rather than “a simple DBMS cannot connect records but a smart RDBMS can.”
 
-### Фундаментальные модели данных
+In the inventory example, a product has an identity, a tenant, and a remaining quantity. A reservation has its own operation identity and refers to that product. The tenant is part of the reference because product `p` in one organization must not silently refer to product `p` in another. A primary or unique key expresses identity; a foreign key expresses a permitted reference. A `CHECK` constraint can reject a negative quantity.
 
-| Модель | Автор | Год | Принцип |
-|--------|-------|-----|---------|
-| **Реляционная** | E.F. Codd (IBM) | 1970 | Данные = таблицы (relations), запросы = реляционная алгебра |
-| **Иерархическая** | IMS (IBM) | 1966 | Дерево записей (parent-child) |
-| **Сетевая** | CODASYL | 1969 | Граф записей (many-to-many) |
-| **Документная** | — | 2000-е | Полуструктурированные документы (JSON/BSON) |
-| **Key-Value** | — | 2000-е | Хеш-таблица: key → value |
-| **Графовая** | — | 2000-е | Узлы + рёбра + свойства |
+These constraints protect the facts actually encoded in the schema. They do not infer every business rule. A foreign key will not decide whether the caller may reserve the product, whether a payment succeeded, or whether a reservation was intentionally cancelled. A nullable foreign-key column can also have different behavior from a required relationship, so `NOT NULL` and the reference constraint solve different parts of the problem.
 
-### CAP-теорема (Brewer, 2000; Gilbert & Lynch, 2002)
+There are three useful design views. **Conceptual design** identifies the business entities, relationships, and rules. **Logical design** represents them in a chosen data model with identities and constraints. **Physical design** chooses storage, indexes, partitioning, and deployment details. Moving between these views is normal: discovering a hot tenant can change physical placement without changing what an order means.
 
-В распределённой системе при сетевом разделении приходится выбирать между consistency и availability — partition tolerance не опция, а данность. Формальные определения, доказательство и уточнения Brewer (2012) — в [[databases-fundamentals-complete]]; раскладка конкретных СУБД — в [[databases-nosql-comparison]].
+Start with [Databases Fundamentals Complete](databases-fundamentals-complete.md) for these definitions and [Databases Sql Fundamentals](databases-sql-fundamentals.md) for queries. Then use [Database Design Optimization](database-design-optimization.md) to connect schema rules to actual plans and workloads. A syntax example is easier to remember when you know which invariant it protects.
 
-> **См. также**: [[databases-sql-fundamentals]] — SQL, [[databases-nosql-comparison]] — NoSQL, [[databases-replication-sharding]] — масштабирование
+## Follow a reservation through a transaction
 
----
+Suppose three items remain. A reservation of one item needs both a debit and a durable record of the operation. If the debit succeeds but receipt creation fails, the database must not leave that partial change committed. If the client retries a successful request after losing the response, the service must recognize the same operation rather than reserve a second item.
 
-## TL;DR
-
-- **SQL (PostgreSQL, MySQL)** — транзакции, связи, сложные запросы, ACID
-- **NoSQL (MongoDB, Redis, Cassandra)** — гибкая схема, горизонтальное масштабирование, специализированные задачи
-- **Polyglot Persistence** — используй разные БД для разных задач в одном проекте
-- **Знать обязательно:** индексы, транзакции, репликация, бэкапы
-
----
-
-## Часть 1: Интуиция без кода
-
-> Прежде чем погружаться в SQL и архитектуру — давайте поймём саму суть баз данных через знакомые образы.
-
-### Аналогия 1: Библиотека — идеальная метафора базы данных
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        БИБЛИОТЕКА (Database)                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐ │
-│   │  ХУДОЖЕСТВЕННАЯ │  │     НАУЧНАЯ     │  │   СПРАВОЧНАЯ    │ │
-│   │    ЛИТЕРАТУРА   │  │   ЛИТЕРАТУРА    │  │   ЛИТЕРАТУРА    │ │
-│   │    (Table 1)    │  │    (Table 2)    │  │    (Table 3)    │ │
-│   ├─────────────────┤  ├─────────────────┤  ├─────────────────┤ │
-│   │ 📖 Книга 1      │  │ 📕 Книга А      │  │ 📘 Книга X      │ │
-│   │ 📖 Книга 2      │  │ 📕 Книга Б      │  │ 📘 Книга Y      │ │
-│   │ 📖 Книга 3      │  │ 📕 Книга В      │  │ 📘 Книга Z      │ │
-│   │   (Records)     │  │   (Records)     │  │   (Records)     │ │
-│   └─────────────────┘  └─────────────────┘  └─────────────────┘ │
-│                                                                  │
-│   Каждая книга имеет: Автор, Название, ISBN, Год                │
-│                        ↑                                         │
-│                    (Fields/Columns)                              │
-│                                                                  │
-│   ┌─────────────────────────────────────────────────────────────┤
-│   │        БИБЛИОТЕКАРЬ (DBMS)                                  │
-│   │   • Знает где какая книга                                   │
-│   │   • Ведёт каталог (индексы)                                 │
-│   │   • Следит за выдачей (транзакции)                          │
-│   │   • Не даёт взять одну книгу двоим (блокировки)             │
-│   └─────────────────────────────────────────────────────────────┘
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Ключевой инсайт:** DBMS = библиотекарь. Вы не роетесь сами на полках — вы говорите "найди мне книги Толстого", и система знает, как это сделать максимально быстро.
-
-### Аналогия 2: Банкомат — почему ACID критичен
-
-```
-Сценарий: У вас 1000₽, вы переводите 500₽ другу
-
-БЕЗ ACID (катастрофа):
-┌────────────┐     ┌────────────┐
-│ Ваш счёт   │     │ Счёт друга │
-│   1000₽    │     │    0₽      │
-└─────┬──────┘     └────────────┘
-      │
-      ▼ Шаг 1: Списание 500₽
-┌────────────┐     ┌────────────┐
-│ Ваш счёт   │     │ Счёт друга │
-│    500₽    │     │    0₽      │
-└────────────┘     └────────────┘
-      │
-      ▼ 💥 СБОЙ СИСТЕМЫ! Шаг 2 не выполнен!
-
-Результат: 500₽ исчезли из мира. Вы потеряли, друг не получил.
-
-С ACID (безопасно):
-┌────────────┐     ┌────────────┐
-│ Ваш счёт   │     │ Счёт друга │
-│   1000₽    │     │    0₽      │
-└─────┬──────┘     └────────────┘
-      │
-      ▼ НАЧАЛО ТРАНЗАКЦИИ
-      │ Шаг 1: Списание 500₽
-      │ 💥 СБОЙ!
-      │
-      ▼ ROLLBACK — всё вернулось назад
-┌────────────┐     ┌────────────┐
-│ Ваш счёт   │     │ Счёт друга │
-│   1000₽    │     │    0₽      │  ← Деньги на месте!
-└────────────┘     └────────────┘
-```
-
-**Ключевой инсайт:** ACID — это гарантия "всё или ничего". Деньги либо переводятся полностью, либо не переводятся вообще. Середины нет.
-
-### Аналогия 3: Картотечный шкаф vs Умная библиотека (DBMS vs RDBMS)
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              КАРТОТЕЧНЫЙ ШКАФ (простая DBMS)                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐          │
-│   │ Папка А  │ │ Папка Б  │ │ Папка В  │ │ Папка Г  │          │
-│   │ ────────── │ ────────── │ ────────── │ ────────── │          │
-│   │ Документы │ │ Документы │ │ Документы │ │ Документы │          │
-│   │ внутри    │ │ внутри    │ │ внутри    │ │ внутри    │          │
-│   └──────────┘ └──────────┘ └──────────┘ └──────────┘          │
-│                                                                  │
-│   ❌ Папки не связаны между собой                               │
-│   ❌ Нужно вручную искать связи                                 │
-│   ❌ Дублирование данных                                        │
-└─────────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────────┐
-│              УМНАЯ БИБЛИОТЕКА (RDBMS)                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌──────────┐    FK    ┌──────────┐    FK    ┌──────────┐     │
-│   │ Клиенты  │◄────────►│  Заказы  │◄────────►│ Товары   │     │
-│   ├──────────┤          ├──────────┤          ├──────────┤     │
-│   │ id: 1    │          │ client:1 │          │ id: 100  │     │
-│   │ Иван     │          │ item:100 │          │ iPhone   │     │
-│   └──────────┘          └──────────┘          └──────────┘     │
-│                                                                  │
-│   ✅ Связи через Foreign Keys                                   │
-│   ✅ Один запрос = данные из всех таблиц                        │
-│   ✅ Нет дублирования: клиент хранится один раз                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Аналогия 4: Ресторан с разной посудой — Polyglot Persistence
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    РЕСТОРАН (Ваше приложение)                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   🍜 СУП подают в ТАРЕЛКЕ        →  PostgreSQL для заказов      │
-│      (структурированные данные)     (транзакции, связи)         │
-│                                                                  │
-│   🍣 СУШИ на ДЕРЕВЯННОЙ ДОСКЕ    →  MongoDB для каталога        │
-│      (гибкая презентация)           (гибкая схема товаров)      │
-│                                                                  │
-│   🥤 НАПИТКИ в СТАКАНАХ          →  Redis для сессий            │
-│      (быстрый доступ)               (key-value, TTL)            │
-│                                                                  │
-│   🍰 ТОРТ на ЭТАЖЕРКЕ            →  Elasticsearch для поиска    │
-│      (многоуровневая структура)     (full-text search)          │
-│                                                                  │
-│   🎂 МОРОЖЕНОЕ в КРЕМАНКЕ        →  ClickHouse для аналитики    │
-│      (специальный формат)           (колоночное хранение)       │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-
-Правило: "Не ешь суп вилкой, не режь стейк ложкой"
-         = "Используй правильную БД для каждой задачи"
-```
-
-### Аналогия 5: CAP-теорема — Выбери два из трёх
-
-```
-Представьте распределённую сеть банкоматов в шторм:
-
-┌─────────────────────────────────────────────────────────────────┐
-│                         СЕТЬ БАНКОМАТОВ                          │
-│                                                                  │
-│   🏧 Банкомат А                     🏧 Банкомат Б               │
-│   (Москва)                          (Питер)                      │
-│       │                                 │                        │
-│       │         ⚡ ШТОРМ! ⚡            │                        │
-│       │      Связь оборвалась          │                        │
-│       └─────────── ✗ ──────────────────┘                        │
-│                                                                  │
-│   Баланс: 1000₽        ?           Баланс: ???                  │
-└─────────────────────────────────────────────────────────────────┘
-
-ВЫБОР 1: Consistency (согласованность)
-─────────────────────────────────────
-"Извините, банкоматы временно не работают"
-✅ Данные точные   ❌ Сервис недоступен
-
-ВЫБОР 2: Availability (доступность)
-─────────────────────────────────────
-"Выдаём деньги, но баланс может быть неточным"
-❌ Риск овердрафта  ✅ Сервис работает
-
-В реальности: Банки выбирают доступность с лимитами
-→ "Можете снять до 5000₽ без связи с центром"
-```
-
-**Ключевой инсайт:** В распределённых системах сетевые сбои неизбежны (Partition). Когда они случаются — выбирай между Consistency и Availability.
-
----
-
-## Часть 2: Почему это сложно — типичные ошибки
-
-### Ошибка 1: "NoSQL = Web Scale"
-
-**СИМПТОМ:** "Мы растём, нужен MongoDB/Cassandra для масштабирования!"
-
-```
-Реальность большинства проектов:
-
-┌─────────────────────────────────────────────────────────────────┐
-│                    ВАШ "ВЫСОКОНАГРУЖЕННЫЙ" ПРОЕКТ               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Данные: ~1 GB              Google: ~15,000 PB                 │
-│   Запросов: ~100/сек         Google: ~100,000,000/сек           │
-│                                                                  │
-│   ┌──────────────────────────────────────────────────────────┐  │
-│   │░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░│  │
-│   │░                                                        █│  │
-│   │░  ← Вы                                          Google →█│  │
-│   └──────────────────────────────────────────────────────────┘  │
-│                                                                  │
-│   PostgreSQL легко справляется с нагрузкой в 10,000+ RPS        │
-│   на одном сервере с правильными индексами и пулом соединений   │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-- Для 95% приложений PostgreSQL + кэширование = оптимальный выбор
-- NoSQL выбирай по характеру данных (граф? документы?), не по масштабу
-- Помни: "Google проектирует БД для проблем, которых у тебя нет"
-
-### Ошибка 2: Забытые индексы
-
-**СИМПТОМ:** "Запрос работал быстро, а потом начал тормозить"
-
-```
-Таблица users: 1,000,000 строк
-
-БЕЗ ИНДЕКСА:
-SELECT * FROM users WHERE email = 'ivan@mail.ru'
-
-┌────────────────────────────────────────────────────────────┐
-│  Сканирование: 1,000,000 строк                             │
-│  Время: 3-5 секунд 🐌                                      │
-│                                                             │
-│  [████████████████████████████████████████████████] 100%   │
-│   Проверяем КАЖДУЮ строку... есть совпадение? нет? дальше  │
-└────────────────────────────────────────────────────────────┘
-
-С ИНДЕКСОМ (B-Tree):
-CREATE INDEX idx_email ON users(email);
-
-┌────────────────────────────────────────────────────────────┐
-│  Поиск по индексу: ~20 операций (log₂ 1,000,000)          │
-│  Время: 1-5 мс 🚀                                          │
-│                                                             │
-│  ivan@mail.ru → [индекс] → строка #847,291                 │
-│  Прямой доступ без сканирования!                           │
-└────────────────────────────────────────────────────────────┘
-
-Разница: 1000x быстрее!
-```
-
-**РЕШЕНИЕ:**
-- Индексы на колонки в WHERE, JOIN, ORDER BY
-- Используй EXPLAIN ANALYZE для проверки
-- Но не переусердствуй: каждый индекс замедляет INSERT/UPDATE
-
-### Ошибка 3: Игнорирование Foreign Keys
-
-**СИМПТОМ:** "Данные как-то рассинхронизировались..."
-
-```
-БЕЗ FOREIGN KEY:
-
-orders:                          users:
-┌────┬──────────┐               ┌────┬─────────┐
-│ id │ user_id  │               │ id │ name    │
-├────┼──────────┤               ├────┼─────────┤
-│ 1  │ 100      │               │ 1  │ Иван    │
-│ 2  │ 200      │  ← user 200   │ 2  │ Пётр    │
-│ 3  │ 999      │  ← ПРИЗРАК!   └────┴─────────┘
-└────┴──────────┘    не существует!
-
-Результат: "битые" заказы, невалидные отчёты, баги
-
-С FOREIGN KEY:
-
-CREATE TABLE orders (
-    id SERIAL PRIMARY KEY,
-    user_id INT REFERENCES users(id) ON DELETE CASCADE
-);
-
-INSERT INTO orders (user_id) VALUES (999);
--- ERROR: foreign key constraint violation
--- БД не даст создать "сиротский" заказ!
-```
-
-**РЕШЕНИЕ:**
-- Всегда добавляй FK для связей между таблицами
-- ON DELETE CASCADE / SET NULL — определи поведение при удалении
-- FK = самодокументирующаяся схема
-
-### Ошибка 4: Выбор NoSQL "потому что модно"
-
-**СИМПТОМ:** "Все говорят MongoDB хорош, возьмём его!"
-
-```
-Типичный e-commerce проект:
-
-┌─────────────────────────────────────────────────────────────────┐
-│   ТРЕБОВАНИЯ:                                                    │
-│   • Заказы (транзакции, платежи) → нужен ACID                   │
-│   • Связи: пользователь → заказы → товары → отзывы              │
-│   • Сложные отчёты с агрегациями                                │
-│   • Целостность данных критична                                 │
-└─────────────────────────────────────────────────────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│         НЕПРАВИЛЬНЫЙ ВЫБОР:          │
-│              MongoDB                 │
-│                                      │
-│  ❌ Нет настоящих транзакций*        │
-│  ❌ JOIN через $lookup = медленно   │
-│  ❌ Дублирование данных             │
-│  ❌ Нет FK — риск рассинхронизации  │
-└──────────────────────────────────────┘
-                    │
-                    ▼
-┌──────────────────────────────────────┐
-│         ПРАВИЛЬНЫЙ ВЫБОР:            │
-│           PostgreSQL                 │
-│                                      │
-│  ✅ Полный ACID                      │
-│  ✅ Мощные JOIN                      │
-│  ✅ JSONB если нужна гибкость        │
-│  ✅ 30+ лет проверенной надёжности   │
-└──────────────────────────────────────┘
-
-* MongoDB добавил транзакции в v4.0, но они медленнее и сложнее
-```
-
-**РЕШЕНИЕ:**
-- Вопрос не "SQL или NoSQL?", а "Какие у меня данные?"
-- Начинай с PostgreSQL — он покрывает 95% случаев
-- NoSQL — когда PostgreSQL объективно не подходит
-
-### Ошибка 5: Преждевременная оптимизация
-
-**СИМПТОМ:** "Сразу сделаем шардинг на 10 серверов!"
-
-```
-День 1 проекта:
-
-Архитектор: "Нам нужен кластер из 10 шардов,
-            репликация master-master,
-            отдельный сервер для аналитики..."
-
-┌────────────────────────────────────────────────────────────────┐
-│                      РЕАЛЬНОСТЬ                                 │
-├────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Через год:                                                    │
-│   • Пользователей: 1,000                                        │
-│   • Данных: 500 MB                                              │
-│   • RPS: 10                                                     │
-│                                                                 │
-│   Всё это легко работает на:                                    │
-│   • Один PostgreSQL                                             │
-│   • 2 GB RAM                                                    │
-│   • $20/месяц сервер                                            │
-│                                                                 │
-│   Потрачено на "архитектуру":                                   │
-│   • 3 месяца разработки                                         │
-│   • $500/месяц на инфраструктуру                                │
-│   • Бесконечные баги синхронизации                              │
-└────────────────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-- Проектируй для текущего масштаба + 10x запас
-- Вертикальное масштабирование дешевле горизонтального
-- Шардинг — когда один сервер объективно не справляется
-
-### Ошибка 6: Неявное преобразование типов
-
-**СИМПТОМ:** "Индекс есть, но запрос всё равно медленный"
+The [runnable SQLite exercise](examples/reservation_intro_lab.py) implements that local boundary. It uses an integer quantity, a tenant-scoped operation key, a conditional stock update, and an explicit transaction. A stored receipt includes the original product and quantity, so reusing the key for another intent is rejected. This is a complete local example, not an external payment or a distributed reservation protocol.
 
 ```sql
--- Таблица с VARCHAR полем
-CREATE TABLE users (
-    id SERIAL PRIMARY KEY,
-    phone VARCHAR(20)  -- строка!
+CREATE TABLE inventory (
+    tenant TEXT NOT NULL,
+    product TEXT NOT NULL,
+    remaining INTEGER NOT NULL CHECK (remaining >= 0),
+    PRIMARY KEY (tenant, product)
 );
-CREATE INDEX idx_phone ON users(phone);
-
--- Ошибка: передаём число вместо строки
-SELECT * FROM users WHERE phone = 79001234567;
-                                   ↑
-                              Число, не строка!
-
-┌────────────────────────────────────────────────────────────────┐
-│                   ЧТО ПРОИСХОДИТ:                               │
-├────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   БД конвертирует ВСЕ значения phone в числа для сравнения     │
-│   → Индекс становится бесполезен                               │
-│   → Full Table Scan                                             │
-│                                                                 │
-│   EXPLAIN: Seq Scan on users (cost=0.00..2541.00 rows=1000000) │
-│            ↑ Индекс не используется!                           │
-└────────────────────────────────────────────────────────────────┘
-
-ПРАВИЛЬНО:
-SELECT * FROM users WHERE phone = '79001234567';
-                                   ↑
-                              Строка в кавычках!
+CREATE TABLE reservations (
+    tenant TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    product TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    PRIMARY KEY (tenant, operation),
+    FOREIGN KEY (tenant, product) REFERENCES inventory (tenant, product)
+);
 ```
 
-**РЕШЕНИЕ:**
-- Всегда передавай параметры правильного типа
-- Используй prepared statements
-- EXPLAIN ANALYZE — твой лучший друг
+The executable first enables and checks SQLite foreign-key enforcement on its own connections. This matters because a schema declaration and runtime enforcement are distinct in SQLite. The [official foreign-key documentation](https://sqlite.org/foreignkeys.html) explains that requirement. Other engines have different defaults and configuration boundaries; do not copy a SQLite assumption into PostgreSQL or reverse it.
 
----
+The update at the center of the transaction is:
 
-## Часть 3: Ментальные модели
-
-### Модель 1: Три уровня проектирования БД
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    УРОВНИ ДИЗАЙНА БАЗЫ ДАННЫХ                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   1. КОНЦЕПТУАЛЬНЫЙ (Что хранить?)                              │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  🎨 Художественный набросок                              │   │
-│   │                                                          │   │
-│   │  [Клиент] ──покупает──► [Товар]                         │   │
-│   │      │                      │                            │   │
-│   │      └──────┬───────────────┘                            │   │
-│   │             ▼                                            │   │
-│   │         [Заказ]                                          │   │
-│   │                                                          │   │
-│   │  • Сущности и связи                                      │   │
-│   │  • Без технических деталей                               │   │
-│   │  • Понятен бизнесу                                       │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   2. ЛОГИЧЕСКИЙ (Как структурировать?)                          │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  📐 Архитектурный чертёж                                │   │
-│   │                                                          │   │
-│   │  customers(id PK, name, email)                          │   │
-│   │       │                                                  │   │
-│   │       │ 1:N                                              │   │
-│   │       ▼                                                  │   │
-│   │  orders(id PK, customer_id FK, total, status)           │   │
-│   │       │                                                  │   │
-│   │       │ N:M                                              │   │
-│   │       ▼                                                  │   │
-│   │  order_items(order_id FK, product_id FK, qty)           │   │
-│   │                                                          │   │
-│   │  • Таблицы, колонки, типы                               │   │
-│   │  • Primary/Foreign Keys                                  │   │
-│   │  • Нормализация                                          │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                           │                                      │
-│                           ▼                                      │
-│   3. ФИЗИЧЕСКИЙ (Где и как хранить?)                            │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  🔧 Строительство                                        │   │
-│   │                                                          │   │
-│   │  • Какой движок: PostgreSQL, MySQL?                     │   │
-│   │  • Индексы: B-Tree, Hash, GIN?                          │   │
-│   │  • Партиционирование по дате?                           │   │
-│   │  • Tablespace на SSD?                                    │   │
-│   │  • Репликация, шардинг?                                  │   │
-│   └─────────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────────┘
+```sql
+UPDATE inventory
+SET remaining = remaining - :quantity
+WHERE tenant = :tenant AND product = :product
+  AND remaining >= :quantity;
 ```
 
-### Модель 2: Дерево решений "SQL или NoSQL?"
+The application must check whether a row changed before creating the receipt. A valid SQL statement that updates zero rows is not a successful reservation. The exercise uses `BEGIN IMMEDIATE` to acquire SQLite's writer transaction before its receipt check and debit; it is not an instruction to use that syntax in every engine.
 
-```
-                        ┌────────────────────────┐
-                        │ Какие у тебя данные?   │
-                        └───────────┬────────────┘
-                                    │
-              ┌─────────────────────┼─────────────────────┐
-              │                     │                     │
-              ▼                     ▼                     ▼
-    ┌─────────────────┐   ┌─────────────────┐   ┌─────────────────┐
-    │  Структуриро-   │   │  Полуструктури- │   │  Графовые       │
-    │  ванные, связи  │   │  рованные/      │   │  (связи важнее  │
-    │  между сущностями│   │  документы     │   │  данных)        │
-    └────────┬────────┘   └────────┬────────┘   └────────┬────────┘
-             │                     │                     │
-             ▼                     ▼                     ▼
-    ┌─────────────────┐   ┌─────────────────┐   ┌─────────────────┐
-    │ Нужны транзакции│   │ Схема меняется  │   │    Neo4j        │
-    │ и консистентность?│  │ часто?          │   │    ArangoDB     │
-    └────────┬────────┘   └────────┬────────┘   └─────────────────┘
-             │                     │
-      ┌──────┴──────┐       ┌──────┴──────┐
-      │ Да          │ Нет   │ Да          │ Нет
-      ▼             ▼       ▼             ▼
-┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐
-│PostgreSQL│  │Может всё │  │ MongoDB  │  │PostgreSQL│
-│  MySQL   │  │ ещё SQL? │  │ CouchDB  │  │  + JSONB │
-│          │  │ (JSONB)  │  │          │  │          │
-└──────────┘  └──────────┘  └──────────┘  └──────────┘
+Run the complete exercise with:
 
-                    │
-                    ▼
-        ┌─────────────────────┐
-        │ Нужен МАСШТАБ       │
-        │ записи (100K+ WPS)? │
-        └──────────┬──────────┘
-                   │
-            ┌──────┴──────┐
-            │ Да          │ Нет
-            ▼             ▼
-      ┌──────────┐  ┌──────────────────┐
-      │Cassandra │  │ Не усложняй,     │
-      │ScyllaDB  │  │ PostgreSQL хватит│
-      │DynamoDB  │  └──────────────────┘
-      └──────────┘
+```sh
+python3 300-systems/databases/examples/reservation_intro_lab.py
 ```
 
-### Модель 3: ACID vs BASE — спектр компромиссов
+Its **13 actual checks** cover a normal reservation, a repeated operation, changed intent, overselling, failure between debit and receipt, constraint refusal, concurrent candidates, tenant isolation, reopening, and identifier conversion. Eight concurrent attempts claim exactly the two remaining items after the initial reservation. Reopening observes committed rows; this is not a power-loss or replicated-durability test.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    СПЕКТР КОНСИСТЕНТНОСТИ                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ACID                                              BASE          │
-│  ◄──────────────────────────────────────────────────────────►   │
-│                                                                  │
-│  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐          │
-│  │   Банки     │    │  E-commerce │    │   Соцсети   │          │
-│  │   Биржи     │    │   Стримы    │    │   Метрики   │          │
-│  │  Платежи    │    │   Игры      │    │    Логи     │          │
-│  └─────────────┘    └─────────────┘    └─────────────┘          │
-│        │                  │                  │                   │
-│        ▼                  ▼                  ▼                   │
-│  "Лучше недоступен,  "Баланс между"   "Лучше неточно,           │
-│   чем неправильный"                   чем недоступно"           │
-│                                                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ACID:                           BASE:                          │
-│  • Atomicity   (всё или ничего)  • Basically Available          │
-│  • Consistency (правила)         • Soft state                   │
-│  • Isolation   (изоляция)        • Eventually consistent        │
-│  • Durability  (сохранность)                                    │
-│                                                                  │
-│  Цена: производительность        Цена: сложность логики         │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+**Atomicity** is the all-or-nothing transaction boundary illustrated by the injected failure. **Consistency** in ACID concerns preservation of the encoded rules, not the same definition as CAP consistency. **Isolation** determines how concurrent transactions can interact; not every isolation level behaves as if transactions ran serially. **Durability** concerns acknowledged state surviving the failures covered by the actual configuration and storage assumptions. Read [Databases Transactions Acid](databases-transactions-acid.md) before treating “ACID” as proof of the entire application workflow.
 
-### Модель 4: Вопросы для выбора БД
+The transaction does not include an external payment provider. If the provider charges successfully and the local process stops, rolling back SQLite cannot refund the provider. [Distributed Transactions 2Pc Saga](../architecture/distributed-transactions-2pc-saga.md) and [Event Driven Architecture](../architecture/event-driven-architecture.md) explain uncertain outcomes, stable operation identities, recovery journals, and transactional outboxes. This is where a local database lesson becomes a backend-systems lesson.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│           5 ВОПРОСОВ ПЕРЕД ВЫБОРОМ БАЗЫ ДАННЫХ                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  1. ЧТО ХРАНИШЬ?                                                │
-│     ├─ Структурированные данные со связями → SQL                │
-│     ├─ Документы с переменной структурой → Document DB          │
-│     ├─ Ключ-значение для кэша/сессий → Redis                    │
-│     ├─ Временные ряды (метрики) → InfluxDB/TimescaleDB          │
-│     └─ Связи между сущностями важнее данных → Graph DB          │
-│                                                                  │
-│  2. КАК ЗАПРАШИВАЕШЬ?                                           │
-│     ├─ Сложные JOIN, агрегации, отчёты → SQL                    │
-│     ├─ Поиск по ключу → Key-Value                               │
-│     ├─ Полнотекстовый поиск → Elasticsearch                     │
-│     └─ Обход графа (друзья друзей) → Graph DB                   │
-│                                                                  │
-│  3. СКОЛЬКО ДАННЫХ?                                             │
-│     ├─ < 100 GB → Один сервер PostgreSQL хватит                 │
-│     ├─ 100 GB - 1 TB → Репликация + партиционирование           │
-│     └─ > 1 TB → Шардинг или специализированные БД               │
-│                                                                  │
-│  4. КАК ЧАСТО МЕНЯЮТСЯ?                                         │
-│     ├─ Read-heavy (95% чтение) → Кэширование + реплики          │
-│     ├─ Write-heavy (много записи) → Cassandra / ScyllaDB        │
-│     └─ Balanced → PostgreSQL справится                          │
-│                                                                  │
-│  5. ЧТО КРИТИЧНО?                                               │
-│     ├─ Консистентность (банки) → ACID, PostgreSQL               │
-│     ├─ Доступность (соцсети) → BASE, репликация                 │
-│     └─ Скорость (кэш) → Redis in-memory                         │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
+## Ask useful queries before adding indexes
+
+An index is an additional access structure. It can reduce the work needed to locate or order matching records, while consuming storage and adding maintenance work. A B-tree is a high-fanout tree, not a binary tree that necessarily requires exactly `log2(row_count)` disk operations. An index lookup can still read many matching entries and table pages, and a sequential scan can be the sensible plan for a query returning much of a table.
+
+Begin with the query's meaning: which rows, which columns, what order, how many results, and which tenant? Then inspect the plan and measure with representative data. PostgreSQL's [EXPLAIN guide](https://www.postgresql.org/docs/current/using-explain.html) separates estimated costs from actual execution measurements. `EXPLAIN ANALYZE` executes the statement; testing a mutation requires the appropriate rollback and side-effect precautions. [Database Design Optimization](database-design-optimization.md) develops selectivity, composite keys, pagination, covering access, and workload diagnosis.
+
+The old universal comparison of “one million rows takes seconds without an index and milliseconds with one” omitted row width, cache state, selectivity, storage, and concurrency. No row-count threshold establishes either latency. A tiny result can still wait behind locks or an exhausted connection pool; an indexed query can still do a costly join or fetch large values.
+
+Types are part of meaning as well as performance. The exercise stores both `00123` and `123` as text identifiers. Text equality distinguishes them, while casting the column to an integer makes them compare as the same numeric value. That is a semantic change before it is an index question. An implicit mismatch can produce an error, a conversion, or an index-compatible expression depending on the engine and types. Prepared statements separate values from SQL text, but do not automatically prove that the chosen parameter type expresses the intended identifier.
+
+## Choose a model for the operations it must support
+
+Relational tables, documents, key/value collections, wide-column partitions, and property graphs offer different ways to represent and access data. The categories overlap in deployed products. A relational engine can store and index JSON; a document database can validate a schema and execute multi-document transactions. SQL syntax does not imply a single server, and the absence of SQL does not imply infinite horizontal capacity.
+
+| Need to investigate | Model or mechanism to examine | Counterexample to a shortcut |
+|---|---|---|
+| Shared identities and cross-record constraints | Relational keys, transactions, and joins | A transaction does not include arbitrary remote effects |
+| An aggregate usually loaded and changed together | Embedded document or relational JSON | Variable fields still need compatibility and validation rules |
+| Direct lookup, counters, ordered sets | Key/value and specialized data structures | Fast access does not establish persistence or failover guarantees |
+| Bounded per-device time ranges | Partitioned/time-series or wide-column design | One unbounded device partition can become a hotspot |
+| Repeated relationship traversal | Graph model and query plan | A highly connected traversal can still expand enormously |
+| Relevance search or aggregate reporting | Search index or analytical layout | Derived results may lag the authoritative record |
+
+[Databases Nosql Comparison](databases-nosql-comparison.md) turns this into a selection process with explicit invariants and failure scenarios. [Sql Databases Complete](sql-databases-complete.md) and [Nosql Databases Complete](nosql-databases-complete.md) provide the engine route; their own review status remains separate from this map. [Aiml Databases Complete](aiml-databases-complete.md) and [Vector Databases Guide](../../400-ai-ml/02-core-skills/vector-databases-guide.md) connect to retrieval workloads. A vector similarity result is a candidate for application processing, not an independent authorization decision.
+
+An embedded engine such as SQLite avoids a separate database server and can fit local, mobile, or application-owned storage well beyond a disposable prototype. Its write-concurrency and deployment model still matter. [SQLite's appropriate-use guide](https://sqlite.org/whentouse.html) explains why suitability follows the workload and connection topology rather than a universal file-size cutoff. [Mobile Databases Complete](mobile-databases-complete.md) develops local persistence, while [Cloud Databases Complete](cloud-databases-complete.md) addresses service-managed alternatives.
+
+## Scale the bottleneck and define the failure behavior
+
+A slow request might spend time waiting for a connection, waiting for a lock, executing a poor plan, transferring results, or waiting on another service. Measure those components before adding infrastructure. A larger machine, better query, bounded pool, cache, replica, partitioning, or sharding addresses different causes. There is no mandatory ladder in which every application must first add partitions and only later add replication.
+
+Replication can improve read capacity and support failover, but a replica may lag and copy accidental deletion. Partitioning can improve pruning or retention on one server without distributing work across machines. Sharding distributes ownership and introduces routing, skew, rebalancing, and cross-shard coordination. [Database Internals Complete](database-internals-complete.md) explains the storage beneath these choices; [Databases Replication Sharding](databases-replication-sharding.md) explains their visibility and ownership contracts.
+
+```mermaid
+flowchart LR
+    A[Observe request and workload] --> B[Identify waiting or work]
+    B --> C[Choose a targeted change]
+    C --> D[Measure correctness and resource use]
+    D --> E[Inject the relevant failure]
+    E --> F[Keep evidence and recovery plan]
+    F --> A
 ```
 
-### Модель 5: Пирамида масштабирования
+For a distributed operation, state whether a reader may observe stale data and what happens when replicas cannot communicate. CAP's consistency concerns a single-copy/linearizable behavior under its model, and availability has a precise response requirement. CAP is not a permanent ranking of SQL versus NoSQL products or a rule that “CA means one region.” [Distributed Systems Cap Consistency](../architecture/distributed-systems-cap-consistency.md) supplies the definitions and counterexamples; [Distributed Systems Quorum Conflicts](../architecture/distributed-systems-quorum-conflicts.md) explains why intersecting quorums alone do not establish every desired guarantee.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ПИРАМИДА МАСШТАБИРОВАНИЯ БД                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│                          ▲                                       │
-│                         ╱ ╲        Уровень 5: ШАРДИНГ           │
-│                        ╱   ╲       • Горизонтальное разделение   │
-│                       ╱     ╲      • Распределённые транзакции   │
-│                      ╱ HARD  ╲     • CockroachDB, Vitess         │
-│                     ╱─────────╲    💰💰💰💰💰 Очень дорого      │
-│                    ╱           ╲                                 │
-│                   ╱             ╲   Уровень 4: РЕПЛИКАЦИЯ        │
-│                  ╱               ╲  • Master + Read Replicas     │
-│                 ╱    MEDIUM       ╲ • Асинхронная репликация     │
-│                ╱───────────────────╲ 💰💰💰 Средне               │
-│               ╱                     ╲                            │
-│              ╱                       ╲ Уровень 3: ПАРТИЦИИ       │
-│             ╱                         ╲• По дате, региону        │
-│            ╱          EASY             ╲• Архивирование старых   │
-│           ╱─────────────────────────────╲ 💰💰 Недорого          │
-│          ╱                               ╲                       │
-│         ╱                                 ╲ Уровень 2: ОПТИМИЗАЦИЯ│
-│        ╱                                   ╲• Индексы, EXPLAIN   │
-│       ╱             FREE / EASY             ╲• Connection pool   │
-│      ╱───────────────────────────────────────╲• Кэширование      │
-│     ╱                                         ╲ 💰 Дёшево        │
-│    ╱                                           ╲                 │
-│   ╱                                             ╲Уровень 1:      │
-│  ╱              НАЧНИ ЗДЕСЬ                      ╲ВЕРТИКАЛЬНОЕ   │
-│ ╱─────────────────────────────────────────────────╲ МАСШТАБИРОВАНИЕ│
-│╱  • Больше RAM, CPU, SSD на одном сервере          ╲💰 Почти бесплатно│
-│                                                                  │
-│  ПРАВИЛО: Поднимайся на следующий уровень только когда          │
-│           текущий исчерпан. 95% проектов живут на уровнях 1-2.   │
-└─────────────────────────────────────────────────────────────────┘
-```
+A stale catalogue description may be acceptable for a bounded interval. A stale permission decision can expose private data. A system can use different mechanisms for these operations within the same product. The question is which outcome the application permits during a failure, not whether a logo sits at one corner of a CAP triangle.
 
----
+## Learn operations as part of database correctness
 
-## Где что лежит
+A successful write can still leave the business exposed if nobody can restore the database. Define recovery point and recovery time objectives, take appropriate backups, preserve required logs and keys, and perform a restoration exercise. A replica, a backup, and a tested restore are different artifacts. [Databases Backup Recovery](databases-backup-recovery.md) connects logical exports, physical backups, incremental chains, and point-in-time recovery through executed examples.
 
-Каталог зоны, полный список материалов и рекомендованный путь изучения — в [[databases-moc]]. Здесь дальше только ориентировка: ключевые концепции, порядки величин и связи с другими разделами.
+Authorization belongs at every data boundary. Use scoped application identities, parameter binding, tenant-aware keys and predicates, and the actual database privilege model. A query containing `WHERE tenant = ?` is only as trustworthy as the source of that parameter and the code paths that enforce it. [Databases Monitoring Security](databases-monitoring-security.md) and [Auth Authorization Models](../security/auth-authorization-models.md) explain restricted roles, row policies, mutable context, and application enforcement.
 
-| Вопрос | Куда идти |
-|--------|-----------|
-| Что такое БД, ACID, CAP, нормализация | [[databases-fundamentals-complete]] |
-| Язык SQL: JOIN, подзапросы, CTE, оконные функции | [[databases-sql-fundamentals]] |
-| PostgreSQL / MySQL / SQLite как движки | [[sql-databases-complete]] |
-| Классы NoSQL-хранилищ и их модели данных | [[nosql-databases-complete]] |
-| Выбор конкретной NoSQL-СУБД | [[databases-nosql-comparison]] |
-| Транзакции, изоляция, MVCC | [[databases-transactions-acid]] |
-| Индексы, EXPLAIN, N+1 | [[database-design-optimization]] |
-| Внутренности: B-Tree, WAL, buffer pool | [[database-internals-complete]] |
-| Репликация и шардинг | [[databases-replication-sharding]] |
-| Бэкапы и восстановление | [[databases-backup-recovery]] |
-| Мониторинг и безопасность | [[databases-monitoring-security]] |
+Operational tools have specific roles. `psql` is a PostgreSQL client, `pg_stat_statements` aggregates statement observations, and a connection pool manages a bounded resource. A high-availability controller requires a failover and fencing design; a dashboard does not supply one. Migration systems such as Flyway, Liquibase, Alembic, and golang-migrate can track changes, but compatibility, locking, backfill, and rollback behavior belong to the migration itself. Choose tooling with the application's language and deployment workflow rather than a blanket “enterprise” label.
 
-## Ключевые концепции
+Managed services move parts of patching, backup, capacity, or failover operation to a provider under a contract. They do not remove schema decisions, application authorization, query behavior, restore testing, or cost analysis. Include compute, storage, indexes, I/O, replicas, backups, network transfer, observability, and operating effort in a stated scenario. Avoid treating a dated instance price as a universal cost for an application.
 
-| Концепция | Что это | Почему важно |
-|-----------|---------|--------------|
-| **ACID** | Atomicity, Consistency, Isolation, Durability | Гарантии целостности данных в транзакциях |
-| **CAP теорема** | Consistency, Availability, Partition tolerance — выбери 2 | Понимание компромиссов в распределённых системах |
-| **Индексы** | Структуры для быстрого поиска O(log n) | Разница между 5 секунд и 5 мс на запрос |
-| **Репликация** | Копирование данных на несколько серверов | Отказоустойчивость и масштабирование чтения |
-| **Шардинг** | Горизонтальное разделение данных | Масштабирование записи и хранения |
-| **WAL** | Write-Ahead Log — журнал изменений | Point-in-time recovery, репликация |
+## Follow a path with observable learning outcomes
 
----
+| Stage | Read next | Demonstrate understanding |
+|---|---|---|
+| Represent facts | [Databases Fundamentals Complete](databases-fundamentals-complete.md), [Databases Sql Fundamentals](databases-sql-fundamentals.md) | Explain keys and constraints, then query a reproducible fixture |
+| Preserve local invariants | [Databases Transactions Acid](databases-transactions-acid.md) | Produce a concurrency counterexample and identify the needed isolation/constraint |
+| Explain the work | [Database Internals Complete](database-internals-complete.md), [Database Design Optimization](database-design-optimization.md) | Read a plan and connect it to storage and workload |
+| Extend across nodes | [Databases Replication Sharding](databases-replication-sharding.md), [Architecture Distributed Systems](../architecture/architecture-distributed-systems.md) | State visibility, ownership, failure, and retry assumptions |
+| Recover and protect | [Databases Backup Recovery](databases-backup-recovery.md), [Databases Monitoring Security](databases-monitoring-security.md) | Restore data and prove an unauthorized operation is refused |
+| Select deliberately | [Databases Nosql Comparison](databases-nosql-comparison.md) | Compare candidates against the same operations and acceptance tests |
 
-## Числа, которые нужно знать
+This map and the linked fundamentals, SQL, transaction, storage, design, replication, recovery, and monitoring/security chapters have substantive English reviews dated in their frontmatter. The SQL, NoSQL, mobile persistence, cloud database, and AI-specific database chapters also have substantive reviews. The broader backend route continues through the whole-vault review. A navigable link is not a claim that its target has already been reviewed.
 
-| Метрика | Значение | Контекст |
-|---------|----------|----------|
-| Index lookup | 1-5 ms | B-Tree по 1M строк |
-| Full table scan | 1-5 sec | Без индекса на 1M строк |
-| Connection overhead | 20-50 ms | Создание нового соединения |
-| Connection pool | 0.1-1 ms | Получение из пула (HikariCP) |
-| SSD random read | 0.1 ms | Влияет на index scan |
-| HDD random read | 10 ms | 100x медленнее SSD |
-| Network latency (same DC) | 0.5-1 ms | БД в том же датацентре |
-| Network latency (cross-region) | 50-150 ms | Geo-distributed setup |
+For the roots, study Codd's relational model as a separation of logical relationships from access paths, then transaction and distributed-systems sources at their actual guarantee boundaries. Martin Kleppmann's [Designing Data-Intensive Applications](https://dataintensive.net/) connects models, storage, replication, and integration; read it to compare assumptions rather than memorize product rankings. Current PostgreSQL, SQLite, and other engine documentation supplies the implementation details that historical books cannot establish.
 
----
-
-## SQL vs NoSQL: где смотреть выбор
-
-Decision tree и сравнительная таблица живут в [[databases-moc]] (быстрый выбор типа) и в [[databases-nosql-comparison]] (выбор конкретной СУБД, polyglot persistence). Дублировать их здесь нет смысла — один вопрос, один ответ.
-
-## Связи с другими разделами
-
-- [[architecture-overview]] — архитектурные паттерны с БД (CQRS, Event Sourcing)
-- [[cloud-overview]] — managed databases (RDS, Cloud SQL, DynamoDB)
-- [[devops-overview]] — деплой БД, бэкапы в K8s
-- [[security-overview]] — защита данных, encryption, compliance
-
----
-
-## Инструменты
-
-### PostgreSQL экосистема
-- **psql** — CLI клиент
-- **pgAdmin** — GUI администрирование
-- **pg_stat_statements** — статистика запросов
-- **pgBouncer** — connection pooling
-- **Patroni** — HA кластер
-
-### Мониторинг
-- **Grafana + Prometheus** — метрики
-- **pganalyze** — анализ производительности
-- **Datadog** — APM интеграция
-
-### Миграции
-- **Flyway** — Java/Kotlin стек
-- **Liquibase** — enterprise
-- **Alembic** — Python
-- **golang-migrate** — Go
-
----
-
-## Источники
-
-### Теоретические основы
-- Codd E.F. (1970). *A Relational Model of Data for Large Shared Data Banks*. — Основополагающая работа реляционной модели
-- Brewer E. (2000). *Towards Robust Distributed Systems* (CAP theorem). — Keynote PODC 2000
-- Abadi D. (2012). *Consistency Tradeoffs in Modern Distributed Database System Design* (PACELC). — IEEE Computer
-- Date C.J. (2003). *An Introduction to Database Systems*. — Классический учебник по теории БД
-
-### Практические руководства
-- [PostgreSQL Documentation](https://www.postgresql.org/docs/) — официальная документация
-- [Use The Index, Luke](https://use-the-index-luke.com/) — индексы от А до Я
-- Kleppmann M. (2017). *Designing Data-Intensive Applications*. — библия распределённых систем
-- [High Performance MySQL](https://www.oreilly.com/library/view/high-performance-mysql/9781492080503/) — O'Reilly
-
----
-
-## Проверь себя
-
-> [!question]- Почему PostgreSQL с JSONB может заменить MongoDB в большинстве случаев? В каких сценариях MongoDB всё-таки лучше?
-> PostgreSQL с JSONB даёт гибкую схему (как MongoDB) плюс ACID-транзакции, мощные JOIN и 30+ лет надёжности. Индексы GIN на JSONB обеспечивают быстрый поиск внутри JSON-документов. MongoDB лучше, когда: (1) схема действительно меняется очень часто и непредсказуемо, (2) нужна встроенная горизонтальная масштабируемость из коробки (шардинг в MongoDB проще настроить), (3) данные естественно представляются вложенными документами без связей между сущностями. Но для e-commerce, финтеха и большинства CRUD-приложений PostgreSQL — объективно лучший выбор.
-
-> [!question]- Индекс ускоряет чтение в 1000 раз, но имеет цену. Почему нельзя создать индекс на каждую колонку?
-> Каждый индекс — это отдельная структура данных (обычно B-Tree), которая обновляется при каждой INSERT, UPDATE и DELETE операции. Чем больше индексов — тем медленнее запись. Также индексы занимают место на диске и в RAM. Для таблицы с 10 колонками и индексом на каждую: INSERT замедлится в 5-10 раз, потому что БД должна обновить 10 деревьев. Правило: индексы на колонки из WHERE, JOIN, ORDER BY, и только те, которые реально используются. EXPLAIN ANALYZE покажет, какие индексы работают, а какие — балласт.
-
-> [!question]- CAP-теорема утверждает "выбери два из трёх". Почему на практике выбор всегда между C и A (а не включает P)?
-> Partition tolerance (P) — не опция, а факт жизни. В распределённой системе сетевые сбои неизбежны: кабели рвутся, маршрутизаторы падают, пакеты теряются. Если вы не выбираете P — у вас одна машина (не распределённая система). Поэтому реальный выбор: CP (при сбое сети — отказать в обслуживании, но данные точные, как банки) или AP (при сбое сети — продолжить работу, но данные могут быть устаревшими, как соцсети). Это напрямую связано с выбором БД: PostgreSQL — CP, Cassandra — AP. Подробнее в [[databases-replication-sharding]].
-
-> [!question]- Как связана пирамида масштабирования БД с облачными managed-сервисами? На каком уровне пирамиды облако помогает больше всего?
-> Облако (см. [[cloud-overview]]) упрощает все уровни, но наибольший эффект — на уровнях 1-3. Вертикальное масштабирование: в облаке за 5 минут увеличиваете RAM/CPU (вместо покупки нового сервера). Оптимизация: managed-сервисы (RDS, Cloud SQL) уже настроены с connection pooling и мониторингом. Партиционирование: автоматическое. Репликация: read replicas создаются в один клик. Шардинг: это единственный уровень, где облако не избавляет от сложности — CockroachDB, Vitess, DynamoDB решают это, но добавляют архитектурную сложность.
-
-> [!question]- Почему неявное преобразование типов в SQL-запросе убивает производительность, даже если есть индекс?
-> Когда тип параметра в WHERE не совпадает с типом колонки (например, число vs VARCHAR), БД вынуждена конвертировать каждое значение в колонке для сравнения. Это означает full table scan — индекс игнорируется, потому что B-Tree построен для оригинального типа данных. Prepared statements решают проблему, потому что драйвер БД автоматически передаёт параметры правильного типа. EXPLAIN ANALYZE покажет Seq Scan вместо Index Scan — это сигнал проблемы.
-
----
-
-## Ключевые карточки
-
-Что такое ACID и зачем он нужен?
-?
-ACID — гарантии транзакций: Atomicity (всё или ничего), Consistency (данные валидны), Isolation (транзакции не мешают друг другу), Durability (данные сохранены после commit). Критичен для финансовых операций, платежей — без ACID деньги могут "исчезнуть" при сбое.
-
-Чем ACID отличается от BASE?
-?
-ACID — строгая консистентность, "лучше недоступен, чем неправильный" (банки, биржи). BASE — Basically Available, Soft state, Eventually consistent — "лучше неточно, чем недоступно" (соцсети, метрики). ACID жертвует производительностью, BASE — сложностью логики.
-
-Что такое CAP-теорема?
-?
-В распределённой системе можно гарантировать только 2 из 3: Consistency (согласованность), Availability (доступность), Partition tolerance (устойчивость к сбоям сети). P неизбежна, поэтому реальный выбор — между C и A.
-
-Как работает индекс B-Tree и какой прирост он даёт?
-?
-B-Tree — дерево поиска, где нахождение записи требует O(log n) операций. Для 1 миллиона строк: без индекса — полный перебор (1M операций, 3-5 сек), с индексом — ~20 операций (1-5 мс). Разница в 1000 раз.
-
-Когда выбирать SQL, а когда NoSQL?
-?
-SQL (PostgreSQL): структурированные данные со связями, транзакции, сложные JOIN и отчёты. NoSQL: MongoDB — гибкая/частоменяющаяся схема, Redis — кэш/сессии (key-value), Cassandra — огромные объёмы записи, Neo4j — графовые данные. По умолчанию — начинай с PostgreSQL.
-
-Что такое Polyglot Persistence?
-?
-Использование разных баз данных для разных задач в одном проекте. Пример: PostgreSQL для заказов (ACID), Redis для сессий (скорость), Elasticsearch для поиска (full-text), ClickHouse для аналитики (колоночное хранение). Правило: "используй правильную БД для каждой задачи".
-
-Что такое Foreign Key и почему его нельзя игнорировать?
-?
-Foreign Key (FK) — ограничение, гарантирующее, что значение в колонке существует в связанной таблице. Без FK можно создать "сиротские" записи (заказ на несуществующего пользователя), что приводит к битым данным. FK = самодокументирующаяся схема + целостность данных.
-
-Три уровня проектирования базы данных?
-?
-1) Концептуальный — сущности и связи (ER-диаграмма), понятен бизнесу. 2) Логический — таблицы, колонки, PK/FK, нормализация. 3) Физический — выбор движка, типы индексов, партиционирование, размещение на дисках.
-
-Пирамида масштабирования — с чего начать?
-?
-Снизу вверх: 1) Вертикальное масштабирование (больше RAM/CPU). 2) Оптимизация (индексы, EXPLAIN, connection pool). 3) Партиционирование. 4) Репликация (master + read replicas). 5) Шардинг. 95% проектов живут на уровнях 1-2.
-
-Почему "начни с PostgreSQL" — хороший совет?
-?
-PostgreSQL покрывает ~95% случаев: полный ACID, мощные JOIN, JSONB для гибкой схемы, 10,000+ RPS на одном сервере с правильными индексами. Выбирай NoSQL только когда PostgreSQL объективно не подходит (граф, 100K+ WPS, key-value кэш).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[databases-sql-fundamentals]] | Основы SQL: синтаксис, JOIN, подзапросы, CTE, оконные функции |
-| Углубиться | [[database-design-optimization]] | Индексы, EXPLAIN, N+1, нормализация — оптимизация на практике |
-| Углубиться | [[databases-transactions-acid]] | ACID, уровни изоляции, deadlocks — как работают транзакции изнутри |
-| Смежная тема | [[cloud-overview]] | Managed databases в облаке: RDS, Cloud SQL, DynamoDB |
-| Смежная тема | [[devops-overview]] | Деплой, бэкапы и мониторинг баз данных в production |
-| Смежная тема | [[databases-replication-sharding]] | Масштабирование: репликация, шардинг, CAP-теорема на практике |
-| Обзор | [[databases-nosql-comparison]] | MongoDB, Redis, Cassandra — когда SQL не подходит |
-
----
-
-*Создано: 2025-12-22*
-*Обновлено: 2026-01-09 — добавлены педагогические секции (5 аналогий: библиотека, банкомат/ACID, картотека vs RDBMS, ресторан/polyglot, CAP-банкоматы; 6 типичных ошибок с решениями; 5 ментальных моделей: три уровня дизайна, дерево решений SQL/NoSQL, ACID vs BASE спектр, 5 вопросов выбора, пирамида масштабирования)*
+1. Why does checking “stock is available” before a later independent update permit overselling? Identify the transaction boundary in the exercise.
+2. Why can a perfectly valid foreign key still leave an authorization bug? Include the source of the tenant identity.
+3. A replica is healthy but a table was accidentally deleted. Explain which recovery artifact is missing and why another copy alone is insufficient.
+4. A text-to-integer conversion makes two product codes equal. Explain why a faster plan would not fix the wrong result.
+5. A search view lags a successful write. Specify a user-visible freshness rule and an authoritative fallback before choosing another database.

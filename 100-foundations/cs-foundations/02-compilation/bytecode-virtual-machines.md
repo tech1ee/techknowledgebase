@@ -1,9 +1,11 @@
 ---
-title: "Bytecode и виртуальные машины: как код исполняется без железа"
+title: "Bytecode and virtual machines: execution models, verification and runtime boundaries"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 20
+area: cs-foundations
+confidence: high
+reading_time: 32
 difficulty: 5
 status: published
 tags:
@@ -16,669 +18,178 @@ related:
   - "[[interpretation-jit]]"
 prerequisites:
   - "[[compilation-pipeline]]"
+  - "[[memory-model-fundamentals]]"
 ---
 
-# Bytecode и виртуальные машины: как код исполняется без железа
+# Bytecode and virtual machines: execution models, verification and runtime boundaries
 
-> **TL;DR:** Bytecode — промежуточный код между исходником и машинным кодом. Виртуальная машина (VM) исполняет bytecode, скрывая детали железа. JVM использует stack-based архитектуру, Dalvik был register-based, WASM — stack-based с sandbox security. Для KMP критично: Kotlin компилирует в JVM bytecode (Android), DEX (через Android toolchain), LLVM IR (iOS), JavaScript и WASM (Web) — все это разные форматы исполнения.
+Bytecode describes operations for an execution model rather than directly naming a physical processor's instructions. A runtime can interpret it, compile it to machine code, or combine those strategies. The processor still executes machine instructions; the virtual machine supplies a portable contract between a program representation and its implementation.
 
----
+That contract includes more than arithmetic. It can specify types, calls, class loading, exceptions, memory access and interaction with host services. A program can satisfy the bytecode verifier and still divide by zero, loop indefinitely or call a host function with file access. Verification, runtime checks and authority are separate parts of the explanation.
 
-## Теоретические основы
+Read [[compilation-pipeline]] first to understand how a compiler produces a target representation, and [[memory-model-fundamentals]] for storage and lifetime. This chapter follows one expression through a typed operand stack, then examines actual JVM class files, Android's DEX/ART route and current WebAssembly contracts. The retained examples include a [small verified stack machine](examples/typed_stack_vm.py), a [JVM runner](examples/check_jvm_bytecode.py) and [native WebAssembly checks](examples/check_wasm_contracts.cjs).
 
-### Формальное определение
+## A process VM specifies a program model
 
-> **Виртуальная машина (Process VM)** — программная эмуляция вычислительной машины с собственным набором инструкций (ISA), которая исполняет программы, скомпилированные в промежуточное представление (bytecode).
+The JVM is an abstract machine with specified instructions and runtime behavior. A concrete JVM implementation supplies the interpreter, compiler, collector and platform integration needed on a particular host. This is a process-level execution environment, distinct from the system virtualization described in [[os-virtualization]], where a guest operating system sees virtual hardware.
 
-> **Bytecode** — набор инструкций для виртуальной машины, более высокоуровневый, чем машинный код, но более низкоуровневый, чем исходный язык. Каждая инструкция = opcode (1 байт, отсюда "byte-code") + операнды.
+The [JVM runtime model](https://docs.oracle.com/javase/specs/jvms/se27/html/jvms-2.html) defines frames, local variables, operand stacks, the heap and other runtime areas. It deliberately leaves implementation choices open. An operand stack is part of the abstract execution model; it does not require every abstract push to become a physical stack-memory write. A JIT may keep values in registers or eliminate operations altogether.
 
-### Историческая атрибуция
+Bytecode is also not one universal file format. A JVM `.class` file contains a version, constant pool, declarations and attributes as well as method code. WebAssembly has its own module structure and typed instruction language. DEX uses another encoding and register model. A native executable can depend on runtime libraries and a collector without being a JVM-style bytecode program.
 
-| Событие | Автор/Организация | Год | Вклад |
-|---------|-------------------|-----|-------|
-| **p-code machine** | Wirth, N. (ETH Zürich) | 1970 | Первый практический bytecode для Pascal — портируемость |
-| **Smalltalk VM** | Xerox PARC | 1980 | Первая VM с GC и dynamic dispatch |
-| **JVM** | Gosling, J. (Sun) | 1995 | "Write Once, Run Anywhere" — Java bytecode |
-| **CLR** | Microsoft | 2002 | Common Language Runtime — multi-language VM (.NET) |
-| **Dalvik** | Bornstein, D. (Google) | 2007 | Register-based VM для Android |
-| **ART** | Google | 2014 | Замена Dalvik: AOT + JIT гибрид |
-| **WebAssembly** | W3C (Mozilla, Google, MS, Apple) | 2017 | Portable binary для Web — "assembly of the web" |
+## Follow an operand stack one instruction at a time
 
-### Архитектура VM: Stack-based vs Register-based
+For integer inputs `a`, `b` and `c`, a conceptual JVM-style sequence is `load a`, `load b`, `load c`, `multiply`, `add`, `return`. Each arithmetic instruction consumes its operands from the current frame's operand stack and pushes its result. For `a = 2`, `b = 3`, `c = 4`, the progression is:
 
-| Свойство | Stack-based (JVM, WASM) | Register-based (Dalvik, Lua) |
-|----------|------------------------|-------------------------------|
-| **Модель** | Операнды на стеке, `push/pop` | Операнды в виртуальных регистрах |
-| **Инструкция `a + b`** | `load a; load b; add` (3 ops) | `add r1, r2, r3` (1 op) |
-| **Кол-во инструкций** | Больше (+47%, Shi et al. 2008) | Меньше |
-| **Размер инструкции** | 1-3 байта (compact) | 2-6 байт (operands encoded) |
-| **Простота реализации** | Проще (нет register allocation) | Сложнее |
-| **Производительность interp.** | Ниже (больше dispatch) | Выше (меньше dispatch) |
+| Operation | Stack after the operation | What has been established |
+|---|---|---|
+| Load `a` | `[2]` | The first operand is available. |
+| Load `b` | `[2, 3]` | The left operand of multiplication is available. |
+| Load `c` | `[2, 3, 4]` | Both multiplication operands are available. |
+| Multiply | `[2, 12]` | Multiplication consumes 3 and 4. |
+| Add | `[14]` | Addition consumes 2 and 12. |
+| Return | Result 14 leaves the frame | The caller receives the method result. |
 
-> **Теорема (Shi et al., 2008):** Register-based bytecode требует на 47% меньше инструкций, чем stack-based, но размер bytecode файла на 25% больше. Для интерпретации register-based быстрее; для JIT разница нивелируется.
+The [JVM instruction specification](https://docs.oracle.com/javase/specs/jvms/se27/html/jvms-6.html) gives each instruction its own operand, stack and exceptional behavior. Integer addition wraps at its defined width; integer division by zero raises an exception. A successful type check is not a prediction that no exception will occur.
 
-### Уровни абстракции: от исходника до железа
+JVM local-variable slots are different from the operand stack. A method loads values from slots and stores results back when needed; the source variable name does not have to survive. Some values occupy two abstract slots, and debug metadata may connect slots or instruction offsets to source locations. An ordinary Java stack trace often shows source lines when metadata is available, rather than exposing raw bytecode offsets as its primary presentation.
 
-```
-Source Code    →  Kotlin, Java, Swift, C#
-      ↓ (frontend)
-    AST/IR     →  Kotlin IR, Roslyn IR
-      ↓ (codegen)
-   Bytecode    →  JVM bytecode, DEX, CIL, WASM    ← VM исполняет ЭТО
-      ↓ (VM: interpret/JIT/AOT)
- Machine Code  →  x86, ARM64, RISC-V               ← CPU исполняет ЭТО
-```
+A register VM names its operands explicitly. The same calculation might be written as `mul t0, b, c`, then `add t1, a, t0`, then `return t1`. Those are virtual registers or temporary values, not a promise that `t0` is a particular ARM register. The contrast concerns the instruction model; input loading, encoding width and the implementation's later optimizations affect any comparison.
 
----
+## Stack versus registers is a design tradeoff
 
-## Зачем это знать
+Stack instructions can encode common operations compactly because operands are implicit. Register instructions name explicit sources and destinations, so one operation may need fewer interpreter dispatches. Actual performance depends on instruction selection, encoding, decoding, dispatch, specialization, caches, the workload and whether native compilation takes over.
 
-Каждое Android-приложение работает внутри виртуальной машины. Каждая Java-программа на сервере — внутри JVM. Каждая веб-страница, использующая WebAssembly — через WASM-runtime. Виртуальные машины и bytecode — невидимая инфраструктура, на которой держится большая часть современного программного обеспечения.
+Yunhe Shi, Kevin Casey, M. Anton Ertl and David Gregg studied this tradeoff in *Virtual machine showdown*. Its [2008 publication record](https://api.crossref.org/works/10.1145/1328195.1328197) is checked here. A benchmark result from a particular experiment is not a theorem that all register VMs execute a fixed percentage fewer instructions or always run faster. Once native compilation transforms the program, comparing only source bytecode counts becomes even less informative.
 
-Для разработчика понимание VM — это не академическое знание, а практический инструмент. Когда приложение "тормозит при первом запуске" — это warmup виртуальной машины. Когда stack trace показывает непонятные имена — это внутренние имена bytecode. Когда одно и то же KMP-приложение ведёт себя по-разному на Android и iOS — разница в runtime: ART против native binary.
+Likewise, the name bytecode does not fix every instruction's size. JVM instructions begin with an opcode byte, but operands, prefixes and aligned switch encodings affect the total length. Other formats have their own rules. Nor does a stack VM avoid all allocation decisions: its native backend still manages physical registers and spills, while an interpreter implements its own runtime storage.
 
----
+Robert Nystrom's [virtual-machine chapter](https://craftinginterpreters.com/a-virtual-machine.html) is a useful implementation route because it makes dispatch, stack effects and debugging visible in code. The smaller machine retained here focuses on verification boundaries rather than implementing a complete dynamic language.
 
-## Prerequisites
+## Verify every reachable stack path before choosing one
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Compilation Pipeline** | Понять откуда берётся bytecode | [[compilation-pipeline]] |
-| **Stack vs Heap** | Понять работу operand stack | [[memory-model-fundamentals]] |
+The teaching verifier records the abstract stack types arriving at each instruction. It checks instruction shapes and jump targets, propagates stack effects, and requires compatible incoming types and heights at joins. Arithmetic needs integers, a conditional branch consumes a boolean, and a return requires exactly one integer in this language.
 
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Bytecode** | Инструкции для виртуальной машины | Нотные знаки для музыканта |
-| **Virtual Machine** | Программа, исполняющая bytecode | Музыкант, играющий по нотам |
-| **Opcode** | Код операции в bytecode | Одна нота |
-| **Operand Stack** | Стек для вычислений в VM | Стопка тарелок |
-| **Class Loading** | Загрузка кода в JVM | Открыть книгу на нужной странице |
-| **JIT** | Just-In-Time компиляция | Перевод на лету |
-| **AOT** | Ahead-Of-Time компиляция | Заранее подготовленный перевод |
-| **DEX** | Dalvik Executable формат | Android-специфичный bytecode |
-
----
-
-## ЧТО такое виртуальная машина и ЗАЧЕМ нужен слой абстракции
-
-### Фундаментальная проблема: один код — много платформ
-
-Представь себе писателя, который хочет, чтобы его книгу читали во всём мире. У него два варианта: написать отдельный перевод для каждой страны (100+ переводов!) или создать некий "универсальный язык", который местные переводчики в каждой стране понимают и могут перевести на свой язык. Второй вариант — это идея виртуальной машины.
-
-В начале 90-х каждая программа компилировалась под конкретную платформу. Хочешь поддержать Windows, Mac и UNIX? Компилируй три раза, поддерживай три версии, борись с тремя наборами багов. Каждый процессор (x86, SPARC, PowerPC, MIPS) понимал свой набор инструкций. Программа для одного процессора была бессмыслицей для другого — как текст на китайском для человека, знающего только русский.
-
-### Историческая справка: от p-code до JVM
-
-Идея виртуальной машины старше, чем многие думают. Она не начинается с Java.
-
-**1966: BCPL и O-code.** Мартин Ричардс создал язык BCPL с промежуточным кодом O-code. Компилятор генерировал O-code, который интерпретировался на целевой машине. Идея портативности через промежуточный код была рождена.
-
-**1970: Pascal и P-code.** Никлаус Вирт разработал P-code (pseudo-code) для Pascal. P-code machine — виртуальный компьютер с простым набором инструкций. Компилятор Pascal генерировал P-code, который можно было перенести на любую машину, написав только интерпретатор P-code. Это позволило Pascal распространиться на десятки платформ.
-
-**1983: Smalltalk и высокоуровневый bytecode.** Smalltalk-80 использовал bytecode с виртуальной машиной. Именно здесь появилась идея inline caching для оптимизации dynamic dispatch. Smalltalk VM стала прародительницей многих современных техник.
-
-**1991: Sun Microsystems и проект Green.** Джеймс Гослинг работал над языком Oak для "интерактивного телевидения" — set-top boxes разных производителей. Проблема: каждый box имел свой процессор. Писать отдельный код под каждый — невозможно. Нужен был единый промежуточный формат.
-
-**1995: Java и "Write Once, Run Anywhere".** Проект Oak превратился в Java. Маркетинговый слоган "Write Once, Run Anywhere" описывал суть идеи: компилятор производит bytecode, а JVM на каждой платформе исполняет его. Один .class файл работал на Windows, Mac, Linux, Solaris — без перекомпиляции.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ЭВОЛЮЦИЯ ВИРТУАЛЬНЫХ МАШИН                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   1966  BCPL O-code ── первый промежуточный код                │
-│   1970  Pascal P-code ── портативность через интерпретацию     │
-│   1983  Smalltalk VM ── inline caching, GC                     │
-│   1995  Java JVM ── "Write Once, Run Anywhere"                 │
-│   2000  .NET CLR ── multi-language VM                          │
-│   2008  Dalvik VM ── register-based для мобильных              │
-│   2014  ART ── AOT+JIT гибрид для Android                     │
-│   2017  WebAssembly ── bytecode для браузера                   │
-│                                                                 │
-│   Каждое поколение решало проблему предыдущего:                │
-│   переносимость → производительность → безопасность            │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A[Validate encoding and targets; seed entry state] --> Q{Worklist empty?}
+    Q -->|Yes| I[Verified]
+    Q -->|No| C[Check next instruction and stack effects]
+    C -->|Invalid| R[Reject]
+    C -->|Return| Q
+    C -->|Successors| D{Incoming stack state}
+    D -->|New: record and enqueue| Q
+    D -->|Already compatible| Q
+    D -->|Conflicting join| R
 ```
 
-### ПОЧЕМУ промежуточный слой, а не прямая компиляция
+A branch condition known to be true at runtime does not excuse a malformed alternative path in this verifier. Both reachable control-flow successors are checked. The worklist terminates because each instruction receives one compatible abstract state or causes rejection; this finite analysis is different from running every possible program execution.
 
-Скептики всегда спрашивали: "Зачем промежуточный слой? Он же замедляет!" И скептики были частично правы — ранние VM были медленнее native-кода в 10-50 раз. Но промежуточный слой давал три преимущества, которые перевесили потерю скорости:
+The following example has two paths that both arrive at instruction 5 with one integer. Run the complete Python example from this chapter's `examples` directory:
 
-**Портативность.** Один bytecode работает везде, где есть VM. Для FORTRAN-программ 1980-х нужна была перекомпиляция для каждого нового сервера. Для Java-программ — только наличие JVM.
+```python
+from typed_stack_vm import execute, verify
 
-**Безопасность.** VM может проверять bytecode перед исполнением: не обращается ли он к запрещённой памяти? Не пытается ли обойти систему типов? Это невозможно с native-кодом — процессор исполняет любые инструкции без проверки.
-
-**Динамическая оптимизация.** Парадоксально, но промежуточный слой может сделать код *быстрее* native-компиляции. JIT-компилятор в VM видит реальные данные и оптимизирует код под них. AOT-компилятор работает "вслепую" — он не знает, какие ветки кода будут выполняться чаще.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    "WRITE ONCE, RUN ANYWHERE"                   │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   БЕЗ BYTECODE:                                                 │
-│   Source → Windows .exe                                         │
-│   Source → Mac binary                                           │
-│   Source → Linux binary                                         │
-│   Source → SPARC binary                                         │
-│   = 4 компиляции, 4 поддержки                                   │
-│                                                                 │
-│   С BYTECODE:                                                   │
-│   Source → Bytecode (.class)                                    │
-│              ↓                                                  │
-│         ┌────┴────────────────────────────┐                     │
-│         ↓           ↓          ↓          ↓                     │
-│     JVM Win    JVM Mac    JVM Linux   JVM SPARC                 │
-│   = 1 компиляция, VM на каждой платформе                        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+code = [
+    ("bool", True), ("jfalse", 4),
+    ("int", 20), ("jump", 5),
+    ("int", 5), ("ret", None),
+]
+assert verify(code)[5] == ("int",)
+assert execute(code)[0] == 20
+code[0] = ("bool", False)
+assert execute(code)[0] == 5
 ```
 
-Мы поняли, зачем нужна виртуальная машина. Теперь разберёмся, как она устроена внутри — и почему существуют два принципиально разных подхода к её архитектуре.
+If one branch instead supplies a boolean, the program is rejected because the joined state or required return type is incompatible. An instruction trying to add with only one operand is rejected for underflow. Neither rejection depends on letting a host-language list access fail accidentally during execution.
 
----
+Verification does not prove termination. The one-instruction program `[("jump", 0)]` has a consistent empty stack forever and passes this analysis. The executor therefore has a separate instruction budget and raises `TimeoutError` when the owned run exhausts it. That budget is a teaching mechanism, not a CPU-time, memory, I/O or hostile-code isolation guarantee. The teaching machine also uses mathematical integers rather than fixed-width JVM or Wasm arithmetic. JVM and Wasm verification are much richer than this deliberately small analysis.
 
-## Stack-based vs Register-based: две архитектуры VM
+## Inspect the JVM artifact instead of guessing its instructions
 
-### Суть различия
-
-Любая VM — это программа, которая притворяется компьютером. У неё есть набор инструкций (opcodes), память для данных, и способ хранить промежуточные результаты вычислений. Разница — в том, *где* хранятся эти промежуточные результаты.
-
-**Stack-based VM** хранит операнды на стеке — воображаемой "стопке тарелок". Каждая операция берёт операнды с вершины стека и кладёт результат обратно. Инструкции не указывают, *откуда* брать данные — всегда с вершины стека.
-
-**Register-based VM** хранит операнды в виртуальных регистрах — пронумерованных "ячейках". Каждая инструкция явно указывает, какие регистры использовать.
-
-### Аналогия: калькулятор vs тетрадка
-
-Представь, что ты вычисляешь `2 + 3 * 4`.
-
-**Stack-based (калькулятор с обратной польской записью):** У тебя есть калькулятор с кнопками PUSH и POP. Ты нажимаешь: PUSH 3, PUSH 4, MUL (калькулятор забирает два верхних числа, умножает, кладёт результат), PUSH 2, ADD. На дисплее — 14. Ты не говоришь калькулятору *где* хранить числа — он сам знает: на стеке.
-
-**Register-based (тетрадка с ячейками):** У тебя тетрадка с пронумерованными ячейками. Ты пишешь: "в ячейку A положить 3, в ячейку B положить 4, в ячейку C записать A * B, в ячейку D записать 2 + C". Каждая инструкция явно говорит, какие ячейки использовать.
-
-### Пошаговое исполнение: как JVM вычисляет `2 + 3 * 4`
-
-Рассмотрим, как стековая JVM выполняет выражение `2 + 3 * 4` пошагово. Bytecode-инструкции берут данные со стека и кладут результат обратно. Стек растёт вверх — последний положенный элемент оказывается на вершине.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│        ПОШАГОВОЕ ИСПОЛНЕНИЕ НА STACK-BASED JVM                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Выражение: 2 + 3 * 4                                         │
-│   Порядок: сначала 3 * 4 = 12, потом 2 + 12 = 14              │
-│                                                                 │
-│   Шаг 1: iconst_3   "Положить 3 на стек"                      │
-│          Стек: [ 3 ]                                            │
-│          Стек был пуст. Теперь на вершине — число 3.            │
-│                                                                 │
-│   Шаг 2: iconst_4   "Положить 4 на стек"                      │
-│          Стек: [ 3, 4 ]                                         │
-│          Число 4 легло поверх тройки. Вершина = 4.              │
-│                                                                 │
-│   Шаг 3: imul       "Умножить два верхних элемента"            │
-│          VM забирает 4 (вершина) и 3 (под ней).                │
-│          Вычисляет: 3 * 4 = 12.                                 │
-│          Кладёт 12 на стек.                                     │
-│          Стек: [ 12 ]                                           │
-│                                                                 │
-│   Шаг 4: iconst_2   "Положить 2 на стек"                      │
-│          Стек: [ 12, 2 ]                                        │
-│                                                                 │
-│   Шаг 5: iadd       "Сложить два верхних элемента"             │
-│          VM забирает 2 (вершина) и 12 (под ней).               │
-│          Вычисляет: 12 + 2 = 14.                                │
-│          Кладёт 14 на стек.                                     │
-│          Стек: [ 14 ]                                           │
-│                                                                 │
-│   Результат на вершине стека: 14                                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-Обрати внимание: ни одна инструкция не указывает *где* хранить данные. Всё идёт через стек. Инструкция `imul` не говорит "умножить регистр R1 на R2" — она говорит "умножить два верхних элемента стека". Это делает каждую инструкцию короткой (1 байт для opcode), но количество инструкций больше (нужны push/pop).
-
-### Как то же выражение работает на register-based VM
-
-На register-based VM (как Dalvik) каждая инструкция явно указывает номера регистров:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│        ПОШАГОВОЕ ИСПОЛНЕНИЕ НА REGISTER-BASED VM               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Выражение: 2 + 3 * 4                                         │
-│                                                                 │
-│   Шаг 1: const v0, 3     "В регистр v0 записать 3"            │
-│          v0 = 3                                                 │
-│                                                                 │
-│   Шаг 2: const v1, 4     "В регистр v1 записать 4"            │
-│          v0 = 3, v1 = 4                                         │
-│                                                                 │
-│   Шаг 3: mul v2, v0, v1  "v2 = v0 * v1"                       │
-│          v0 = 3, v1 = 4, v2 = 12                                │
-│                                                                 │
-│   Шаг 4: const v3, 2     "В регистр v3 записать 2"            │
-│          v0 = 3, v1 = 4, v2 = 12, v3 = 2                       │
-│                                                                 │
-│   Шаг 5: add v4, v3, v2  "v4 = v3 + v2"                       │
-│          v4 = 14                                                │
-│                                                                 │
-│   Результат в регистре v4: 14                                   │
-│                                                                 │
-│   5 инструкций, но каждая длиннее (содержит адреса регистров)  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Сравнение подходов
-
-| Критерий | Stack-based (JVM) | Register-based (Dalvik) |
-|----------|-------------------|------------------------|
-| **Размер bytecode** | Компактный (инструкции 1-3 байта) | Больше (адреса регистров в каждой инструкции) |
-| **Количество инструкций** | Больше (нужны push/pop) | Меньше (прямой доступ к регистрам) |
-| **Простота реализации** | Проще (не нужен register allocator) | Сложнее (нужно управлять регистрами) |
-| **Скорость интерпретации** | Медленнее (dispatch overhead) | Быстрее (меньше инструкций) |
-| **После JIT** | Разница минимальна | Разница минимальна |
-
-> **Ключевая идея:** Stack-based VM компактнее, register-based — быстрее при интерпретации. После JIT-компиляции обе архитектуры дают примерно одинаковую производительность, потому что JIT переводит bytecode в native-код, игнорируя виртуальные стеки и регистры.
-
-### ПОЧЕМУ Dalvik выбрал register-based: решение Google
-
-В 2005-2007 годах Дэн Борнштейн в Google проектировал Dalvik VM для Android. Выбор register-based архитектуры был осознанным решением, продиктованным спецификой мобильных устройств того времени.
-
-**Проблема:** мобильные процессоры 2007 года (ARM11, ~400 MHz) были слабы для JIT-компиляции. Dalvik должен был работать преимущественно в режиме интерпретации.
-
-**Решение:** register-based архитектура генерирует меньше инструкций — на 47% меньше, по исследованию Shi et al. (2008). Для интерпретатора каждая инструкция — это dispatch (определение, что делать), а dispatch — самая дорогая операция. Меньше инструкций = меньше dispatch'ей = быстрее.
-
-**Почему не JVM format?** Google не мог просто взять JVM bytecode — Sun (позже Oracle) владела лицензией. Создание собственного формата (DEX) также имело юридические причины. Но техническое обоснование было реальным: DEX лучше подходил для мобильных ограничений.
-
-**Дополнительный аргумент:** register-based bytecode ближе к реальным ARM-регистрам. Маппинг "виртуальный регистр → физический регистр" проще, чем "стековая операция → регистровая инструкция".
-
-С Android 5.0 (2014) Google заменил Dalvik на ART, добавив AOT-компиляцию. С Android 7.0 — гибрид AOT+JIT. Архитектура bytecode (register-based) осталась, но способ исполнения радикально изменился.
-
-Мы разобрались в архитектурах VM. Теперь погрузимся в конкретику — как устроена JVM, главная виртуальная машина экосистемы Kotlin.
-
----
-
-## КАК работает JVM
-
-### Жизненный цикл класса
-
-Когда программа использует класс, JVM проходит через три этапа:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    JVM CLASS LIFECYCLE                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   1. LOADING (загрузка)                                         │
-│      ClassLoader находит .class файл                            │
-│      Читает bytecode в память                                   │
-│      Создаёт объект Class                                       │
-│                                                                 │
-│   2. LINKING (связывание)                                       │
-│      ├── Verification: проверка bytecode на корректность        │
-│      ├── Preparation: выделение памяти для static полей         │
-│      └── Resolution: разрешение символьных ссылок               │
-│                                                                 │
-│   3. INITIALIZATION (инициализация)                             │
-│      Выполнение static блоков и инициализаторов                 │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-Аналогия: представь библиотеку. Loading — найти книгу на полке и достать её. Linking — проверить, что страницы не повреждены, что все ссылки на другие книги существуют. Initialization — открыть книгу на нужной главе и подготовить закладки.
-
-Важная деталь: JVM загружает классы *лениво* (lazy loading). Класс не загружается, пока он реально не понадобится. Это ускоряет старт приложения — не нужно загружать все 10000 классов при запуске.
-
-### ClassLoader иерархия
-
-JVM имеет три встроенных загрузчика:
-
-**Bootstrap ClassLoader** — загружает java.lang.*, java.util.* и другие core классы. Написан на native коде, не виден из Java. Это "фундамент" — без него JVM не может работать.
-
-**Platform ClassLoader** — загружает расширения платформы. Раньше назывался Extension ClassLoader.
-
-**Application ClassLoader** — загружает классы приложения из classpath. Это "ваш" код.
-
-Загрузчики работают по принципу делегирования: при запросе класса сначала спрашивают родителя. Если родитель не находит — пробуют сами. Это обеспечивает безопасность: никто не может подменить java.lang.String своей версией, потому что Bootstrap ClassLoader всегда загрузит настоящую.
-
-```
-                Bootstrap (java.*)
-                    ↑
-              Platform (extensions)
-                    ↑
-             Application (your code)
-                    ↑
-            Custom ClassLoaders
-```
-
-Зачем нужны custom ClassLoader'ы? Например, сервер приложений (Tomcat, Jetty) использует отдельный ClassLoader для каждого веб-приложения. Это позволяет двум приложениям использовать разные версии одной библиотеки без конфликта — каждый ClassLoader "видит" только свою версию.
-
-### Bytecode Verification — почему VM не доверяет коду
-
-JVM не доверяет bytecode слепо. Перед исполнением проверяет:
-
-- **Формат корректен** — magic number (`CAFEBABE`), version, structure
-- **Типы совместимы** — нельзя сложить int и String
-- **Stack не переполняется** — защита от underflow/overflow
-- **Доступ легален** — private поля недоступны извне
-
-Зачем это нужно? Bytecode может быть создан вручную, с ошибками или злым умыслом. Компилятор не генерирует плохой код, но hex-редактор — может. Вредоносный bytecode мог бы, например, читать произвольную память или вызывать private-методы — верификатор это предотвращает.
-
-Аналогия: аэропортовый контроль безопасности. Авиакомпания (компилятор) не отправит пассажира с оружием. Но пассажир мог пронести что-то мимо авиакомпании. Поэтому аэропорт (VM) проверяет каждого сам.
-
-Это принципиальное отличие VM от native-исполнения: native binary исполняется процессором без проверок. Процессор не знает, "правильный" это код или нет — он просто выполняет инструкции. VM добавляет слой безопасности.
-
-### Исполнение bytecode
-
-После верификации JVM исполняет код. Два режима:
-
-**Interpretation** — читает и выполняет инструкции по одной. Медленно, но сразу готов. Каждая инструкция: fetch (прочитать), decode (определить тип), execute (выполнить). На каждую операцию — десятки машинных инструкций overhead.
-
-**JIT Compilation** — компилирует bytecode в native код. Быстро после прогрева, но требует время на компиляцию. JIT-компилятор (C1 и C2 в HotSpot) анализирует, какие методы вызываются часто, и компилирует их в native-код.
-
-Современные JVM используют tiered compilation: сначала интерпретируют, затем компилируют "тёплые" методы с базовыми оптимизациями (C1), а "горячие" — с агрессивными оптимизациями (C2). Подробнее об этом — в [[interpretation-jit]].
-
----
-
-## Android: Dalvik → ART
-
-### DEX формат
-
-Android не использует .class файлы напрямую. Toolchain конвертирует их в DEX (Dalvik Executable):
-
-```
-.java → javac → .class → dx/d8 → .dex → APK
-```
-
-Почему не использовать .class напрямую? DEX оптимизирован для мобильных устройств:
-
-**Объединение классов.** В JVM каждый класс — отдельный .class файл. В Android приложении тысячи классов — тысячи файлов = тысячи обращений к файловой системе. DEX объединяет классы в один файл, уменьшая overhead.
-
-**Дедупликация констант.** Если 50 классов используют строку "Hello" — в .class файлах она хранится 50 раз. В DEX — один раз в общем constant pool.
-
-**Register-based инструкции.** Меньше инструкций = быстрее интерпретация на слабых мобильных процессорах.
-
-### Dalvik VM (2008-2014)
-
-Первый Android runtime. Register-based VM с JIT компиляцией:
-
-- Trace-based JIT — компилирует горячие участки кода (traces), а не целые методы
-- Остальное интерпретирует
-- Проблема: JIT при каждом запуске приложения. Выключил телефон — все оптимизации потеряны
-
-Trace-based JIT был хорошим решением для слабых процессоров: он компилировал только самые горячие пути исполнения, экономя память. Но пользователи замечали: приложение "тормозит" первые секунды, потом разгоняется. Каждый запуск — заново.
-
-### ART (Android Runtime): революция Android 5.0
-
-С Android 5.0 (2014) Google заменил Dalvik на ART. Ключевое изменение — AOT-компиляция при установке.
-
-**AOT компиляция (Android 5.0-6.0):** При установке приложения утилита `dex2oat` компилирует весь DEX в native код. Результат сохраняется в .odex/.oat файл. При запуске — никакой компиляции, сразу native-код.
-
-**Преимущества:**
-- Быстрый холодный старт (код уже скомпилирован)
-- Меньше battery drain (нет JIT при работе)
-- Лучшее garbage collection (concurrent GC вместо stop-the-world)
-
-**Проблема:** полная AOT-компиляция увеличивала время установки (минуты для больших приложений) и размер на диске (native-код больше bytecode).
-
-**Гибрид AOT+JIT (Android 7.0+):** Google нашёл баланс. При установке — минимальная AOT-компиляция (или никакая). При работе — JIT компилирует горячие методы. Профиль горячего кода сохраняется. При зарядке ночью — AOT-компиляция по профилю. Каждый следующий запуск — быстрее предыдущего.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    DALVIK vs ART                                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   DALVIK (до Android 5.0):                                      │
-│   ┌───────┐     ┌────────────┐     ┌────────────┐               │
-│   │  DEX  │ ──▶ │Interpreter │ ──▶ │ JIT (hot)  │               │
-│   └───────┘     └────────────┘     └────────────┘               │
-│   При каждом запуске. Оптимизации не сохраняются.               │
-│                                                                 │
-│   ART (Android 5.0-6.0):                                        │
-│   ┌───────┐     ┌────────────┐     ┌────────────┐               │
-│   │  DEX  │ ──▶ │  dex2oat   │ ──▶ │ .odex/.oat │               │
-│   └───────┘     └────────────┘     └────────────┘               │
-│   При установке. Долгая установка, быстрый запуск.             │
-│                                                                 │
-│   ART (Android 7.0+):                                           │
-│   ┌───────┐     ┌────────────┐     ┌────────────┐               │
-│   │  DEX  │ ──▶ │JIT + Profile│──▶ │ AOT ночью  │               │
-│   └───────┘     └────────────┘     └────────────┘               │
-│   Гибрид. Учится при использовании, оптимизирует при зарядке.  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-Аналогия: Dalvik — повар, который каждое утро заново учит рецепт из книги. ART 5.0 — повар, который заранее выучил все рецепты наизусть (долгая подготовка, но быстрая работа). ART 7.0+ — повар, который учит рецепты по мере готовки, а вечером записывает самые частые в блокнот.
-
----
-
-## WebAssembly (WASM)
-
-### Зачем нужен WASM
-
-JavaScript был единственным языком в браузере. Он хорош для UI, но медленный для вычислений. Игры, видео-редакторы, CAD — всё тормозило. Предшественник WASM — asm.js — показал, что оптимизированный подмножество JavaScript может быть быстрым, но оставался текстовым форматом с ограничениями.
-
-WebAssembly (2017) — низкоуровневый bytecode для браузера. Это не замена JavaScript, а дополнение: вычислительно тяжёлые задачи на WASM, UI и DOM-манипуляции — на JavaScript.
-
-### Архитектура WASM
-
-Stack-based VM с linear memory. Выбор stack-based был обоснован: компактный bytecode быстрее передаётся по сети (каждый байт на счету в вебе), а JIT-компиляция нивелирует overhead стековых операций.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    WASM АРХИТЕКТУРА                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ┌────────────────────────────────────────────────────┐        │
-│   │                    WASM Module                      │        │
-│   ├────────────────────────────────────────────────────┤        │
-│   │  Functions (code)                                  │        │
-│   │  Linear Memory (heap — непрерывный массив байтов)  │        │
-│   │  Tables (function pointers)                        │        │
-│   │  Globals                                           │        │
-│   └────────────────────────────────────────────────────┘        │
-│                            ↓                                    │
-│   ┌────────────────────────────────────────────────────┐        │
-│   │              WASM Runtime (браузер)                 │        │
-│   │  ─────────────────────────────────────────────     │        │
-│   │  Sandboxed execution                               │        │
-│   │  No direct access to DOM/APIs                      │        │
-│   │  Memory isolated from host                         │        │
-│   └────────────────────────────────────────────────────┘        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Security модель: почему WASM безопаснее
-
-WASM был спроектирован с безопасностью как первоприоритетной целью. В отличие от JVM, которая добавляла безопасность постепенно, WASM строил её с нуля:
-
-- **Memory sandbox** — WASM не может читать память браузера. Linear memory — изолированный массив байтов, WASM видит только его.
-- **Нет raw pointers** к host системе. Указатели внутри linear memory — это просто индексы массива, не настоящие адреса памяти.
-- **Детерминистичное исполнение** — одинаковый результат везде. Нет undefined behavior, нет uninitialized memory reads.
-- **Формальная верификация** спецификации — WASM spec написана на математическом языке и формально доказана корректной.
-
-### WASM 3.0 (2025)
-
-Новая версия добавила критически важные возможности:
-- **Garbage Collection** — managed memory для языков с GC (Kotlin, Java, Dart)
-- **64-bit memory** — до 16 экзабайт вместо 4GB
-- **Tail calls** — для функциональных языков
-- **Exception handling** — try/catch на уровне WASM
-
-WasmGC особенно важен для Kotlin: без него Kotlin/Wasm должен был нести свой GC внутри WASM-модуля (увеличивая размер). С WasmGC — GC предоставляется runtime'ом браузера.
-
-### Kotlin/Wasm
-
-С декабря 2024 все major браузеры поддерживают WasmGC. Compose Multiplatform работает на Kotlin/Wasm с производительностью, приближающейся к JVM.
-
----
-
-## Kotlin и разные bytecode
-
-KMP использует разные backend'ы компилятора. Один и тот же Kotlin-код трансформируется в принципиально разные форматы — каждый оптимизирован под свой runtime.
-
-| Target | Формат | VM/Runtime | Особенности |
-|--------|--------|------------|-------------|
-| **JVM** | .class (JVM bytecode) | JVM | Полный доступ к Java |
-| **Android** | .dex | ART | Через Android toolchain |
-| **Native** | Binary (через LLVM) | Нет VM | AOT, прямое исполнение |
-| **JS** | .js | JS Engine | Interop с JavaScript |
-| **Wasm** | .wasm | WASM Runtime | Browser sandbox |
-
-Это означает, что один и тот же `fun greet() = "Hello"` превращается в stack-based инструкции для JVM, register-based для Android DEX, native-код через LLVM для iOS, и stack-based WASM-инструкции для браузера. Четыре совершенно разных представления одной функции.
-
-### Как смотреть bytecode
-
-Следующие команды позволяют заглянуть "под капот" компилятора и увидеть, что именно генерируется для JVM. Это полезно для отладки производительности и понимания, как Kotlin-конструкции отображаются на bytecode.
+The retained [Java subject](examples/BytecodeSubject.java) defines `score(a, b, c)`, a constant-only method, a conditional method and string concatenation. From `examples`, compile and inspect it with an installed JDK:
 
 ```bash
-# Скомпилировать Kotlin файл в JVM bytecode
-kotlinc Main.kt -include-runtime -d Main.jar
-
-# Посмотреть bytecode в человекочитаемом виде
-javap -c -p MainKt
+javac --release 17 BytecodeSubject.java
+javap -c -v BytecodeSubject
 ```
 
-Каждая строка вывода `javap` — одна bytecode-инструкция. Инструкции начинающиеся на `i` работают с `int` (iconst, iload, iadd), на `a` — с references (aload, astore, areturn), на `d` — с double.
+The [javap manual](https://docs.oracle.com/en/java/javase/27/docs/specs/man/javap.html) explains disassembly and verbose output. Lines in a verbose dump include method descriptors, constant-pool entries and attributes as well as instructions. An instruction's numeric prefix is an offset within that method's code, not a source line or a global address.
 
-Для просмотра Kotlin IR (промежуточного представления до генерации bytecode):
+The local Java 17 run emits class-file major version 61, and `score` contains integer multiply and add instructions. The constant expression `2 + 3 * 4` is already emitted as 14, so disassembling that method does not demonstrate runtime multiplication. The emitted string concatenation uses `invokedynamic` with `StringConcatFactory`; another source construct, compiler or target version can produce a different sequence.
+
+The [class-file specification](https://docs.oracle.com/javase/specs/jvms/se27/html/jvms-4.html) defines formats, instruction constraints, stack maps and verification rules. A compatible version is required in addition to the necessary APIs and dependencies. A class file compiled for a newer release does not become runnable on an older JVM merely because both machines understand Java source. `--release` is useful for targeting a supported platform contract, while library and native dependencies still need their own compatibility checks.
+
+The fixture runner locates `score`'s actual `Code` attribute and changes its declared `max_stack` to zero in a temporary copy. A separate JVM child refuses the class with `VerifyError`. Another copy has a damaged magic number and is refused with `ClassFormatError`. These are distinct failures: recognizing a container's format is earlier than establishing valid method execution.
+
+## Loading, linking and initialization are distinct events
+
+The [JVM loading specification](https://docs.oracle.com/javase/specs/jvms/se27/html/jvms-5.html) distinguishes finding and defining a class, linking it into the runtime and initializing it. Linking includes verification and preparation, with symbolic resolution allowed to occur under the specification's eager or lazy rules. Preparation is not simply “execute every static initializer.”
+
+Initialization executes the required class initialization procedure, including applicable static field initializers and static initialization code. A runtime may load a class before the program actively initializes it. In the lab, `Class.forName(name, false, loader)` obtains the class without incrementing its initialization counter; initializing lookup increments it once, and repeating that lookup does not rerun the initializer.
+
+```mermaid
+flowchart LR
+    A[Class bytes and requested name] --> B[Load and define class]
+    B --> C[Verify and prepare]
+    C --> D[Initialize when required]
+    D --> E[Use initialized class]
+    C -. Symbolic resolution may occur under specified timing rules .-> F[Resolve referenced types and members]
+    E -. Later reference can require resolution .-> F
+```
+
+A class loader also contributes to type identity. Two independently defining loaders can define classes with the same binary name from identical bytes, yet those classes are different runtime types. The lab instantiates one copy and demonstrates that casting it to the other fails with `ClassCastException`. Matching a printed name is not sufficient to establish assignability.
+
+The current [ClassLoader API](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/ClassLoader.html) explains delegation and the bootstrap, platform and system/application roles. The older extension-loader terminology does not describe the current default JDK hierarchy. Applications and frameworks can introduce other loaders; the lab's direct-definition helper is a controlled identity fixture, not a recommended production plugin loader.
+
+## Verification does not decide resource authority
+
+A verifier can establish properties of instructions, stack states and type use under the runtime contract. Runtime checks can then detect a particular array access outside bounds or integer division by zero. Neither layer establishes that an operation is allowed by the application's business rules or that a loaded program should have network and filesystem access.
+
+This distinction is particularly important when reading historical Java security descriptions. [JEP 486](https://openjdk.org/jeps/486) permanently disables the Security Manager in JDK 24 and does not provide a replacement Java sandbox. Do not propose loading arbitrary verified classes into an application process as sufficient isolation. The local fixture uses Java 17 only for owned sample code and corrupt copies, with separate child processes for expected failures; it makes no claim about safe execution of hostile programs.
+
+The same principle applies to native interfaces, unsafe runtime bugs and exposed host services. A type-safe execution model supplies useful guarantees within its contract. It does not erase the trust boundary of everything connected to it.
+
+## Android uses DEX and ART, not a desktop JVM unchanged
+
+Android's toolchain transforms JVM class-file inputs into DEX using tools such as [D8](https://developer.android.com/tools/d8). The resulting artifact belongs to the [DEX instruction model](https://source.android.com/docs/core/runtime/dalvik-bytecode), which uses virtual registers. DEX registers are per-method abstract storage; they are not direct allocations of physical ARM registers.
+
+[ART](https://source.android.com/docs/core/runtime) succeeded Dalvik as Android's managed runtime. Its [JIT documentation](https://source.android.com/docs/core/runtime/jit-compiler) describes interpretation, JIT, profiles and ahead-of-time compilation working together. The route taken depends on compiled artifacts, profiles, compilation filters and system behavior; it is not “the whole application is always AOT” or “every method is JIT-compiled on first call.”
+
+A slow first launch does not identify one cause. Class initialization, dependency setup, disk reads, database migration, network requests, rendering and compilation can all contribute. Subsequent launches need not become monotonically faster, and background compilation is not guaranteed to occur at one universal overnight schedule. Inspect traces and profiles before attributing the observed delay to bytecode execution.
+
+For Kotlin Multiplatform, distinguish the Android/JVM compiler output from the Android packaging and runtime stages. Also keep execution model separate from coroutine scheduling: using a continuation does not imply creating one native thread per coroutine or bypassing the relevant runtime's lifetime and synchronization rules.
+
+## WebAssembly separates module validation from host integration
+
+The live [WebAssembly core specification](https://webassembly.github.io/spec/core/) identifies release 3.0, with the retrieved draft dated October 28, 2026. The [overview](https://webassembly.github.io/spec/core/intro/overview.html) describes a portable low-level instruction format. Its [validation rules](https://webassembly.github.io/spec/core/valid/instructions.html) establish typed instruction behavior; the [execution rules](https://webassembly.github.io/spec/core/exec/instructions.html) define effects and traps. A live draft's feature set and a deployed engine's support are separate facts.
+
+Wasm uses typed stack instructions and structured control flow, with local variables and explicit module imports and exports. Linear-memory accesses are bounds checked against the selected memory. A trap prevents an access outside that memory, but code compiled from a memory-unsafe source language can still corrupt its own objects within the permitted linear memory. Bounds checks on a memory region do not reconstruct all source-level object lifetimes.
+
+The [module structure](https://webassembly.github.io/spec/core/syntax/modules.html) makes imports explicit. An embedding supplies their implementations when instantiating the module. A host function can grant access to a file, service or other capability, so validation alone cannot establish the consequences of calling it. A browser embedding, a standalone runtime and a WASI environment provide different integrations; Wasm is not limited to browsers or automatically entitled to every host service.
+
+The retained Node check exercises actual core Wasm without third-party packages. A hand-encoded module computes the same three-integer expression. Replacing an integer multiply with a floating-point multiply causes validation and compilation refusal. Another module successfully loads four bytes ending at a 64 KiB memory boundary, then traps on a four-byte load crossing that boundary. A third module validates with a declared import, fails instantiation without its implementation, and successfully calls an explicitly provided host function. That function returns an owned number; the test accesses no real secret, file or network service.
+
+## Check Kotlin/Wasm's required features and actual deployment
+
+The current [Kotlin/Wasm overview](https://kotlinlang.org/docs/wasm-overview.html) labels Kotlin/Wasm Beta and distinguishes browser and WASI use cases. Its performance charts report particular benchmarks and browser environments, rather than proving that every application matches JVM speed. Runtime feature support, JavaScript interop, startup, bundle size and application behavior need separate evaluation.
+
+The [configuration guide](https://kotlinlang.org/docs/wasm-configuration.html) identifies WasmGC and exception-handling requirements and gives browser-specific support information, including Safari 18.2 or later for the documented default path. “All major browsers support it” is too imprecise for a deployment decision: a supported engine family still has versions, operating-system constraints and feature combinations. Check the required set for the compiler and target you actually ship.
+
+WasmGC provides managed reference types and runtime support useful to languages such as Kotlin; it does not mean every Wasm module uses tracing GC or that linear memory disappears. Core-spec release names, the [feature roadmap](https://webassembly.org/features/), compiler maturity and individual engine support describe different layers. The Node fixtures here execute core arithmetic, memory and import contracts; they do not execute Kotlin/Wasm, WasmGC, a browser UI or a WASI application.
+
+## Run the examples and connect the next layer
+
+From this chapter's directory, run the following with Python 3, an installed JDK supporting release 17, and Node with the standard WebAssembly API:
 
 ```bash
-# Показать IR-форму, которую видит backend компилятора
-kotlinc -Xprint-ir Main.kt
+python3 -m unittest discover -s examples -p test_typed_stack_vm.py -v
+python3 examples/check_jvm_bytecode.py
+node examples/check_wasm_contracts.cjs
 ```
 
-IR показывает, как компилятор "понял" ваш код после всех трансформаций frontend'а — desugaring лямбд, inline-функций, smart casts.
+The model suite counts named verification and execution cases, including a structurally valid nonterminating loop stopped by an instruction budget. JVM evidence uses the actual installed Java 17 tools with `-Xverify:all -Xint`; it is not a JDK 27 or JIT benchmark. Native Wasm evidence uses the installed Node runtime. The [chapter record](../../../900-system/_audits/bytecode-vm-checks-2026-10-30.json) separates these runs, source versions, expected refusals and inspected diagrams.
 
----
+Before continuing, explain why each of these statements needs correction: “a class with the right name is the same type,” “a verified loop terminates,” “valid Wasm can instantiate without its required imports,” and “slow startup proves that interpretation is the bottleneck.” Each mistake crosses a different boundary established in this chapter.
 
-## Распространённые заблуждения
-
-| Миф | Реальность | Почему так думают |
-|-----|------------|-------------------|
-| JVM всегда медленнее native | С JIT может быть быстрее — runtime-оптимизации под реальные данные | Ранние JVM (1995-2000) действительно были медленными |
-| WASM только для браузера | Standalone runtimes (Wasmtime, Wasmer) работают везде | WASM родился в браузере, но вышел за его пределы |
-| Bytecode = медленно | JIT компилирует в native код. Производительность сопоставима | Интерпретация bytecode действительно медленная, но JIT это исправляет |
-| Register VM всегда быстрее stack VM | С JIT разница минимальна. Преимущество register-based — только в интерпретации | При интерпретации register-based действительно быстрее |
-| JVM bytecode и WASM — одно и то же | Совершенно разные форматы с разными целями и security-моделями | Оба являются bytecode для VM |
-
----
-
-## Подводные камни
-
-### Когда понимание VM критически важно
-
-**Debugging:**
-- Stack trace показывает bytecode offsets — понимание bytecode помогает читать stack traces
-- Memory profilers работают на уровне VM — VisualVM, MAT показывают JVM-специфичные метрики
-- `OutOfMemoryError` на JVM — не та же проблема, что memory issues на Native
-
-**Performance:**
-- JIT warmup time — первые запуски медленнее. Для serverless и CLI это проблема
-- Method inlining зависит от bytecode-размера метода — слишком большие методы JVM не инлайнит
-- Escape analysis работает на уровне VM — если объект "убегает" из метода, он не может быть аллоцирован на стеке
-
-**KMP специфика:**
-- Разные VM = разное поведение. Например: integer overflow на JVM — wraparound, на Native — тоже, но на JS — другое поведение для больших чисел
-- Interop с native требует понимания границ VM — передача данных между Kotlin/Native и Swift идёт через специальный мост
-- Coroutines работают по-разному: на JVM — через ContinuationInterceptor, на Native — через native threading
-
----
-
-## Связь с другими темами
-
-**[[compilation-pipeline]]** — предшествующая тема. Pipeline показывает, как код превращается в bytecode. Backend компилятора генерирует bytecode как выходной формат. Понимание pipeline объясняет, почему bytecode выглядит так, а не иначе: каждая конструкция языка (if, for, lambda) проходит через все этапы и превращается в последовательность bytecode-инструкций. Рекомендуется прочитать перед этой статьёй.
-
-**[[native-compilation-llvm]]** — альтернативный подход. Вместо bytecode + VM — native binary через LLVM. Kotlin/Native идёт этим путём для iOS. Сравнение подходов помогает понять, почему для одних задач лучше VM (серверы, Android), для других — native (iOS, CLI). Рекомендуется как следующий шаг.
-
-**[[interpretation-jit]]** — глубокое погружение в то, как VM исполняет bytecode. Эта статья объясняет *что* такое bytecode и VM, interpretation-jit объясняет *как* VM превращает bytecode в быстрый native-код через JIT-компиляцию. Рекомендуется после native-compilation-llvm.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Wirth, N. (1971). "The Design of a Pascal Compiler" — Software P&E; p-code machine — первый практический bytecode
-- Shi, Y. et al. (2008). "Virtual Machine Showdown: Stack vs. Registers" — VEE; сравнение архитектур (+47% инструкций у stack)
-- Smith, J. & Nair, R. (2005). *Virtual Machines: Versatile Platforms for Systems and Processes* — фундаментальная книга о VM
-- Lindholm, T. et al. (2014). *JVM Specification (Java SE 8)* — официальная спецификация bytecode
-
-### Практические руководства
-- Nystrom, R. (2021). *Crafting Interpreters* — практическое создание bytecode VM с нуля
-- [AOSP: Android Runtime](https://source.android.com/docs/core/runtime) — гибридная AOT+JIT модель ART
-- [JetBrains: Kotlin/Wasm](https://kotlinlang.org/docs/wasm-overview.html) — Kotlin + WebAssembly
-
----
-
-## Проверь себя
-
-> [!question]- Android-приложение тормозит при первом запуске, но потом работает плавно. Как архитектура ART (Android 7.0+) объясняет это поведение?
-> ART 7.0+ использует гибридную модель AOT+JIT. При первом запуске код интерпретируется и JIT-компилируется по мере обнаружения горячих методов — отсюда начальные тормоза. JIT собирает профиль горячего кода и сохраняет его. При зарядке ночью происходит AOT-компиляция по профилю. Каждый следующий запуск быстрее предыдущего, потому что горячий код уже скомпилирован в native.
-
-> [!question]- Почему Google выбрал register-based архитектуру для Dalvik VM вместо stack-based, как в JVM?
-> Register-based архитектура генерирует на 47% меньше инструкций (Shi et al., 2008). Для мобильных процессоров 2007 года (~400 MHz ARM11) JIT-компиляция была слишком тяжёлой, и Dalvik работал преимущественно в режиме интерпретации. При интерпретации каждая инструкция — это dispatch (самая дорогая операция). Меньше инструкций = меньше dispatch'ей = быстрее. Кроме того, register-based bytecode ближе к реальным ARM-регистрам.
-
-> [!question]- Один и тот же Kotlin-код ведёт себя по-разному на Android и iOS. Какие различия на уровне VM/runtime могут это объяснять?
-> На Android код исполняется через ART (bytecode -> JIT/AOT native), на iOS — через Kotlin/Native (AOT via LLVM, нет VM). Различия: (1) integer overflow для больших чисел может отличаться, (2) coroutines работают через ContinuationInterceptor на JVM и через native threading на Native, (3) memory management — GC на ART vs tracing GC на K/N, (4) interop границы разные — JNI на Android vs Objective-C bridge на iOS.
-
----
-
-## Ключевые карточки
-
-Чем отличается stack-based VM от register-based VM?
-?
-Stack-based VM (JVM) хранит операнды на стеке — инструкции берут данные с вершины стека. Register-based VM (Dalvik) хранит операнды в виртуальных регистрах — каждая инструкция явно указывает номера регистров. Stack-based компактнее (инструкции 1-3 байта), register-based быстрее при интерпретации (меньше инструкций). После JIT разница минимальна.
-
----
-
-Что такое Bytecode Verification в JVM и зачем она нужна?
-?
-JVM проверяет bytecode перед исполнением: корректность формата (magic number CAFEBABE), совместимость типов, отсутствие переполнения стека, легальность доступа (private/public). Нужна потому, что bytecode может быть создан вручную или злонамеренно модифицирован — верификатор предотвращает чтение произвольной памяти и обход системы типов.
-
----
-
-Какие три этапа проходит класс в JVM при загрузке?
-?
-1) Loading — ClassLoader находит .class файл и читает bytecode в память. 2) Linking — verification (проверка корректности), preparation (выделение памяти для static полей), resolution (разрешение символьных ссылок). 3) Initialization — выполнение static блоков и инициализаторов. Загрузка ленивая — класс загружается только при реальной необходимости.
-
----
-
-Чем DEX формат отличается от .class и зачем он нужен?
-?
-DEX (Dalvik Executable) оптимизирован для мобильных устройств: объединяет тысячи классов в один файл (меньше обращений к ФС), дедуплицирует константы (строка "Hello" хранится один раз вместо 50), использует register-based инструкции (быстрее интерпретация). Toolchain: .java -> .class -> d8 -> .dex -> APK.
-
----
-
-Что такое WasmGC и почему он важен для Kotlin/Wasm?
-?
-WasmGC — расширение WebAssembly, добавляющее garbage collection на уровне runtime браузера. Без WasmGC Kotlin/Wasm должен был нести свой GC внутри WASM-модуля, увеличивая его размер. С WasmGC — GC предоставляется браузером. С декабря 2024 все major браузеры поддерживают WasmGC, и Compose Multiplatform работает на Kotlin/Wasm.
-
----
-
-В какие форматы bytecode компилируется один Kotlin-файл в KMP?
-?
-JVM bytecode (.class) для JVM/серверов, DEX (через Android toolchain) для Android, Native binary (через LLVM) для iOS/macOS, JavaScript (.js) для Web, WebAssembly (.wasm) для браузеров. Один и тот же fun greet() = "Hello" превращается в 4-5 совершенно разных представлений.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[native-compilation-llvm]] | Понять альтернативу VM — AOT-компиляцию через LLVM для iOS |
-| Углубиться | [[interpretation-jit]] | Разобраться, как VM превращает bytecode в быстрый native-код через JIT |
-| Смежная тема | [[compilation-pipeline]] | Вернуться к общей картине — откуда берётся bytecode |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Read [[interpretation-jit]] for dispatch, profiling and native compilation during execution. Read [[native-compilation-llvm]] for the native route and its ABI/linking obligations. Use [[garbage-collection-explained]] to connect managed runtime roots to object lifetime, and return to [[cs-foundations-overview]] for the full learning path.

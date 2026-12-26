@@ -20,8 +20,8 @@ related:
   - "[[ios-performance-profiling]]"
   - "[[android-performance-profiling]]"
   - "[[performance-optimization]]"
+modified: 2026-12-26
 ---
-
 # Cross-Platform: Profiling Tools Comparison
 
 Сравнение инструментов профилирования iOS (Instruments) и Android (Android Studio Profiler) для выявления узких мест производительности.

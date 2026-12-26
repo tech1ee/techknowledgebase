@@ -1,10 +1,10 @@
 ---
-title: "Графы (Graphs)"
+title: Graphs
 created: 2025-12-29
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
-difficulty: intermediate
+difficulty: 5
 confidence: high
 cs-foundations:
   - graph-representations
@@ -37,1820 +37,292 @@ related:
   - "[[graph-algorithms]]"
   - "[[union-find-pattern]]"
   - "[[shortest-paths]]"
-
-reading_time: 72
-difficulty: 5
+aliases:
+  - Графы (Graphs)
+reading_time: 40
 ---
 
-# Графы (Graphs)
+# Graphs
 
----
+A graph models relationships between objects. A transit network asks which stations are reachable; a build system asks which prerequisites must finish before a task; a road network asks which route has the lowest total cost. These applications share vertices and edges, but their edge meanings determine which algorithms are valid.
 
-## Теоретические основы
+Begin with [[arrays-strings]], [[hash-tables]], [[stacks-queues]] and [[recursion-fundamentals]]. This chapter establishes representations, traversal invariants and the contracts behind connectivity, cycles, ordering and shortest paths. Continue with [[graph-algorithms]] for a broader algorithm treatment. Complete companion implementations are available in [Python](../examples/graph_models.py), [Kotlin](../examples/GraphAlgorithms.kt) and [Java](../examples/GraphJava.java).
 
-> **Граф** — математическая структура G = (V, E), где V — конечное множество вершин (vertices), E — множество рёбер (edges), каждое из которых соединяет пару вершин. Граф формализует понятие "связь между объектами".
+## Specify the graph before choosing its storage
 
-### Формальное определение и классификация
+Write a finite graph as `G = (V, E)`. Vertices represent entities; edges represent the relationship being modeled. A simple undirected graph has at most one edge for each pair of distinct vertices, so its edge set can be defined as unordered pairs. A directed edge is an ordered pair: permission to travel from `u` to `v` does not imply permission to travel back.
 
-Для неориентированного графа: E ⊆ {{u, v} | u, v ∈ V, u ≠ v}. Для ориентированного (directed): E ⊆ {(u, v) | u, v ∈ V}. Основные типы:
+A multigraph permits parallel edges between the same endpoints. A self-loop joins a vertex to itself. These require an edge identity beyond the endpoint pair. Two flights between the same airports may have different departure times, prices and cancellation rules; collapsing them into one Boolean connection loses information.
 
-| Тип графа | Определение | Пример |
-|-----------|------------|--------|
-| Неориентированный | Ребро {u, v} = {v, u} | Социальная сеть (дружба) |
-| Ориентированный (directed) | Ребро (u, v) ≠ (v, u) | Подписки в Twitter |
-| Взвешенный (weighted) | w: E → R, каждому ребру сопоставлен вес | Карта дорог с расстояниями |
-| DAG (directed acyclic) | Ориентированный без циклов | Зависимости сборки, расписание |
-| Двудольный (bipartite) | V = V₁ ∪ V₂, рёбра только между V₁ и V₂ | Задачи о назначениях |
-| Полный (complete) | Ребро между каждой парой вершин, |E| = n(n-1)/2 | Турнирная таблица |
+A weight assigns a value to an edge. Distance, latency, price and risk are different objectives, and their composition rules need justification. Ordinary shortest paths add edge weights; multiplying independent probabilities requires a different formulation or a suitable transformation. A route with fewer edges is not necessarily cheaper.
 
-### Представления графа
+| Concept | Meaning and boundary |
+| --- | --- |
+| Adjacent vertices | Joined by an edge; direction determines which way traversal is allowed |
+| Incident edge | Has the vertex as an endpoint |
+| Degree | Undirected incident-edge count; a self-loop contributes two |
+| In-degree / out-degree | Directed incoming / outgoing edge count |
+| Walk | Sequence of vertices connected by permitted edges, possibly with repetition |
+| Simple path | Walk with no repeated vertices |
+| Cycle | Closed walk with no repeated vertices except its endpoints; loops and parallel pairs count in the companion multigraph |
+| Connected component | Maximal mutually connected region of an undirected graph |
+| Strong component | Maximal mutually reachable region of a directed graph |
+| DAG | Directed graph with no directed cycle |
+| Bipartite graph | Vertices admit two groups, with every edge crossing between groups |
 
-| Представление | Память | Проверка ребра | Обход соседей | Когда использовать |
-|---------------|--------|---------------|---------------|-------------------|
-| Adjacency list | O(V + E) | O(degree(v)) | O(degree(v)) | Разреженные графы (E << V²) |
-| Adjacency matrix | O(V²) | O(1) | O(V) | Плотные графы, быстрая проверка ребра |
-| Edge list | O(E) | O(E) | O(E) | Алгоритмы Крускала, Беллмана-Форда |
+Terminology varies between books, particularly “path” versus “walk,” so inspect a source’s definitions. An undirected tree is a connected acyclic graph. Choosing a root gives each non-root vertex one parent; an unrooted tree has no privileged parent direction. A nonempty finite undirected graph is a tree when any two of connectedness, acyclicity and `|E| = |V| - 1` hold. A forest can have several tree components.
 
-### Фундаментальные обходы
+A complete simple undirected graph on `n` vertices has `n(n - 1)/2` edges. A complete loop-free directed graph has `n(n - 1)` arcs. These counts do not describe arbitrary multigraphs, where parallel-edge multiplicity can grow independently of `n`. [Sedgewick and Wayne’s undirected-graph chapter](https://algs4.cs.princeton.edu/41graph/) supplies definitions and the representation/traversal foundation.
 
-- **BFS (Breadth-First Search)** — обход в ширину, очередь, находит кратчайший путь в невзвешенном графе, O(V + E)
-- **DFS (Depth-First Search)** — обход в глубину, стек/рекурсия, обнаружение циклов, топологическая сортировка, компоненты связности, O(V + E)
+## Representations expose different operations
 
-### Хронология ключевых результатов
+A graph is the mathematical relationship, not one particular data structure. An edge list, adjacency list and adjacency matrix can represent the same graph. Choose according to the operations that the application repeatedly performs.
 
-| Год | Результат | Значение |
-|-----|-----------|----------|
-| 1736 | Эйлер, задача о кёнигсбергских мостах | Рождение теории графов |
-| 1956 | Дейкстра, алгоритм кратчайших путей | O((V + E) log V) для неотрицательных весов |
-| 1962 | Форд-Фалкерсон, максимальный поток | Основа сетевых алгоритмов |
-| 1972 | Тарьян, алгоритм SCC | Сильно связные компоненты за O(V + E) |
+An adjacency list stores one row per vertex. The row contains outgoing neighbors, optionally with weights and edge IDs. Reading the row reference can take constant time, but enumerating `d` neighbors takes `Theta(d)` time: returning a container and consuming all its contents are different operations. For undirected graphs, store both incidences of each edge. An undirected self-loop therefore appears twice in its row under the companion convention.
 
-**Связанные темы:** [[graph-algorithms]] (BFS, DFS, Dijkstra), [[shortest-paths]] (алгоритмы кратчайших путей), [[union-find-pattern]] (компоненты связности), [[topological-sort-pattern]] (топологическая сортировка)
-
----
-
-## TL;DR
-
-Граф — структура данных для представления связей между объектами. Состоит из вершин (nodes/vertices) и рёбер (edges). Используй **adjacency list** для большинства задач (O(V+E) память), **adjacency matrix** для плотных графов или быстрой проверки рёбер (O(1)). BFS находит кратчайший путь в невзвешенном графе, DFS — для поиска циклов и топологической сортировки. Сложность обходов: O(V+E).
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: Карта метро
-
-Представь схему метро в большом городе:
-
-```
-                    [Киевская]
-                        │
-     [Арбатская]───[Смоленская]───[Парк Культуры]
-          │             │               │
-     [Площадь      [Кропоткинская]  [Фрунзенская]
-      Революции]        │
-          │        [Октябрьская]
-     [Китай-город]
+```mermaid
+flowchart LR
+  G["Directed edges: 0 to 1; 0 to 2; 1 to 2"] --> E["Edge list: (0,1), (0,2), (1,2)"]
+  G --> L["Adjacency: 0:[1,2]; 1:[2]; 2:[]"]
+  G --> M["Matrix rows: 011 / 001 / 000"]
 ```
 
-**Станции = вершины (nodes).** Каждая станция — это точка на схеме.
+A Boolean matrix stores whether each ordered pair is adjacent. For an undirected graph it is symmetric. A weighted matrix needs a separate absence value, such as `None`, because zero can be a valid weight. If parallel edges are collapsed to their minimum weight, that is an explicit aggregation policy: it preserves ordinary minimum-distance choices but loses multiplicity, degree and individual edge identity. The companion matrix conversion performs exactly this aggregation and leaves the diagonal absent unless a real self-loop exists. A shortest-path distance matrix separately initializes each diagonal distance to zero.
 
-**Переходы = рёбра (edges).** Линия между станциями — возможность перейти.
+| Representation | Space including vertices | Test an edge | Enumerate outgoing neighbors |
+| --- | --- | --- | --- |
+| Array of adjacency lists | `Theta(V + E)` | `O(out-degree)` scan | `Theta(out-degree)` |
+| Adjacency hash sets | `Theta(V + E)` | Expected `O(1)` | `Theta(out-degree)`; duplicates need a policy |
+| Adjacency matrix | `Theta(V²)` cells | `O(1)` cell access | `Theta(V)` row scan |
+| Edge list plus vertex registry | `Theta(V + E)` | `O(E)` scan | `O(E)` scan |
 
-**Вопрос:** Как добраться от Арбатской до Фрунзенской?
+Appending a list incidence is amortized constant time without duplicate checks; deleting one requires locating it. Sets change the membership and multiplicity contract. Sorted neighbor arrays enable binary-search membership but make middle insertion costly. Compressed sparse row storage groups neighbors in contiguous arrays with offsets; [Boost’s CSR documentation](https://www.boost.org/doc/libs/1_85_0/libs/graph/doc/compressed_sparse_row.html) describes a compact representation whose topology is suited to construction followed by traversal, rather than arbitrary edge mutation.
 
-**Ответ:** Арбатская → Смоленская → Парк Культуры → Фрунзенская (3 пересадки).
+Memory estimates must name the storage unit. A million-by-million matrix has `10^12` cells, which is about one terabyte at one byte per cell and one eighth of that if perfectly bit-packed, before metadata. Lists holding hundreds of millions of boxed references can also be enormous. Density alone does not select a universally best representation; measure adjacency access, membership frequency, update rate, locality and actual object overhead.
 
-**Это и есть граф** — структура, которая хранит "что с чем связано".
+The companions register vertices `0 .. n-1` independently of edges, so isolated vertices survive. They copy input edges, retain insertion order and prevent callers from mutating the stored adjacency. Python supports exact integer weights; Kotlin uses immutable `BigInteger` weights. Directedness is fixed at construction. Every vertex argument is validated, including a shortest-path query whose start equals its end. An empty graph cannot have source vertex zero.
 
-### Аналогия 2: Социальная сеть
+## Breadth-first search: discover each layer once
 
-```
-           Аня
-          /   \
-       Боря   Вика
-        |       |
-      Гриша───Даша───Женя
-                      |
-                    Захар
-```
+For unit-cost edges, breadth-first search assigns the source distance zero and explores with a FIFO queue. When an undiscovered neighbor `v` is first reached from `u`, assign `distance[v] = distance[u] + 1`, record `parent[v] = u`, and enqueue it. Marking at discovery ensures that each vertex enters the queue once.
 
-- **Люди = вершины**
-- **Дружба = рёбра**
-- Аня дружит с Борей и Викой
-- Боря НЕ дружит с Викой напрямую (нет ребра)
-
-**Типичные вопросы о графе-соцсети:**
-- Сколько друзей у Даши? → 3 (Вика, Гриша, Женя)
-- Как Аня может узнать Захара? → Через друзей друзей
-- Есть ли "группа друзей" где все знают всех? → Гриша-Даша-Женя? Нет, Гриша и Женя не связаны.
-
-### Аналогия 3: GPS-навигатор
-
-```
-          A ──5км── B ──3км── C
-          │         │         │
-         4км       2км       6км
-          │         │         │
-          D ──7км── E ──1км── F
+```mermaid
+flowchart LR
+  subgraph D0["Distance 0"]
+    A["0: source"]
+  end
+  subgraph D1["Distance 1"]
+    B["1"]
+    C["2"]
+  end
+  subgraph D2["Distance 2"]
+    D["3: discovered from 1"]
+  end
+  A --> B
+  A --> C
+  B --> D
+  C --> D
+  X["4: unreachable"]
 ```
 
-Это **взвешенный граф** — рёбра имеют "стоимость" (расстояние).
-
-**Вопрос:** Кратчайший путь от A до F?
-- A → B → C → F = 5 + 3 + 6 = 14 км
-- A → B → E → F = 5 + 2 + 1 = 8 км ← **Оптимально!**
-- A → D → E → F = 4 + 7 + 1 = 12 км
-
-**Именно так работает Google Maps** — ищет кратчайший путь по графу дорог.
-
-### Почему граф — не просто "список связей"?
-
-```
-❌ НАИВНЫЙ ПОДХОД: Список пар
-связи = [(A,B), (B,C), (A,D), (D,E), ...]
-
-Проблема: чтобы найти всех соседей A,
-нужно просмотреть ВСЕ пары — O(E)
-
-✅ ГРАФ: Каждая вершина "знает" своих соседей
-A → [B, D]
-B → [A, C, E]
-D → [A, E]
-
-Соседи A? → Мгновенно: [B, D] — O(1)
-```
-
-### Граф vs Дерево
-
-```
-ДЕРЕВО:                         ГРАФ:
-У каждого узла                 Связи могут быть
-ОДИН родитель                  ЛЮБЫЕ
-
-       A                          A───B
-      / \                        / \ /
-     B   C                      C───D───E
-    / \                              \|/
-   D   E                              F
-
-- Нет циклов                   - Могут быть циклы
-- Один путь между              - Много путей между
-  любыми двумя узлами           двумя вершинами
-- Иерархическая структура      - Сетевая структура
-```
-
-**Важно:** Дерево — это частный случай графа (связный граф без циклов).
-
----
-
-## Часть 2: Почему графы сложные (типичные ошибки)
-
-### Ошибка 1: Забыли отметить вершину как посещённую
-
-> **Факт:** Это самая частая ошибка при работе с графами (источник: [YouCademy](https://youcademy.org/common-mistakes-in-graph-dfs/)).
-
-```
-ПРОБЛЕМА: Бесконечный цикл
-
-Граф:  A ─── B
-       │     │
-       C ─── D
-
-Обход без visited:
-A → B → D → C → A → B → D → C → A → ...
-(бесконечно!)
-
-Почему? Граф содержит цикл A-B-D-C-A.
-Без отслеживания посещённых вершин мы ходим по кругу.
-```
-
-**Правило:** Всегда отмечай вершину как посещённую СРАЗУ при добавлении в очередь/стек.
-
-### Ошибка 2: Отметили visited ПОСЛЕ извлечения из очереди
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│ ❌ НЕПРАВИЛЬНО: visited после извлечения                        │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Граф: A → B                                                    │
-│         ↓   ↓                                                    │
-│         C → D                                                    │
-│                                                                  │
-│   Шаг 1: очередь = [A], visited = {}                             │
-│   Шаг 2: извлекли A, visited = {A}, добавили B и C               │
-│          очередь = [B, C]                                        │
-│   Шаг 3: извлекли B, visited = {A,B}, добавили D                 │
-│          очередь = [C, D]                                        │
-│   Шаг 4: извлекли C, visited = {A,B,C}, добавили D               │
-│          очередь = [D, D]  ← D ДОБАВЛЕН ДВАЖДЫ!                  │
-│                                                                  │
-│   РЕЗУЛЬТАТ: D обработается 2 раза = неэффективно или ошибка    │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────────────────────────────────────────────┐
-│ ✅ ПРАВИЛЬНО: visited ПРИ добавлении в очередь                  │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   Шаг 1: очередь = [A], visited = {A}  ← сразу!                  │
-│   Шаг 2: извлекли A, добавили B и C, visited = {A,B,C}           │
-│          очередь = [B, C]                                        │
-│   Шаг 3: извлекли B, D не в visited, добавили D                  │
-│          очередь = [C, D], visited = {A,B,C,D}                   │
-│   Шаг 4: извлекли C, D уже в visited → пропускаем                │
-│          очередь = [D]                                           │
-│   Шаг 5: извлекли D                                              │
-│                                                                  │
-│   РЕЗУЛЬТАТ: D обработан ровно 1 раз ✓                          │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Ошибка 3: Перепутали BFS и DFS для кратчайшего пути
-
-> **Факт:** "Using DFS when shortest path is needed will not work. If we use DFS then we will travel down a path till we don't find the target. But once we have found it we are not sure if it is at the shortest distance." — [GeeksforGeeks](https://www.geeksforgeeks.org/dsa/when-to-use-dfs-or-bfs-to-solve-a-graph-problem/)
-
-```
-Граф:   A ─── B ─── C ─── D
-        │                 │
-        └─────────────────┘
-
-Кратчайший путь A → D?
-Ответ: A → D (1 ребро)
-
-DFS может найти: A → B → C → D (3 ребра) — первый найденный путь!
-BFS найдёт:      A → D (1 ребро) — гарантированно кратчайший!
-
-ПОЧЕМУ?
-BFS обходит "волнами" по уровням:
-  Уровень 0: A
-  Уровень 1: B, D  ← D найден на уровне 1!
-
-DFS идёт "вглубь" по первому попавшемуся пути:
-  A → B → C → D  ← нашёл, но длинный путь
-```
-
-### Ошибка 4: Не обработали несвязный граф
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│ НЕСВЯЗНЫЙ ГРАФ: два "острова"                                    │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│      A ─── B         E ─── F                                     │
-│      │     │         │                                           │
-│      C ─── D         G                                           │
-│                                                                  │
-│   Компонента 1        Компонента 2                               │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-
-❌ ОШИБКА: bfs(start=A) → посетит только {A,B,C,D}
-           E, F, G — НЕ ПОСЕЩЕНЫ!
-
-✅ РЕШЕНИЕ: запустить обход от КАЖДОЙ непосещённой вершины:
-
-for (vertex in all_vertices):
-    if (vertex not in visited):
-        bfs(vertex)  // новая компонента!
-```
-
-### Ошибка 5: Неправильное направление рёбер
-
-```
-ОРИЕНТИРОВАННЫЙ vs НЕОРИЕНТИРОВАННЫЙ
-
-Задача: "Курс A требует прохождения курса B"
-        A зависит от B
-
-❌ НЕПРАВИЛЬНО: A → B  (A указывает на B)
-   Это значит: "от A можно перейти к B"
-   Но по смыслу: "B должен быть ДО A"!
-
-✅ ПРАВИЛЬНО: B → A  (B указывает на A)
-   Это значит: "B ведёт к A" = "сначала B, потом A"
-
-Топологическая сортировка даст: B, A (правильный порядок)
-```
-
-### Ошибка 6: StackOverflow при рекурсивном DFS
-
-```
-Глубокий граф: 0 → 1 → 2 → ... → 50000
-
-Рекурсивный DFS:
-dfs(0) вызывает
-  dfs(1) вызывает
-    dfs(2) вызывает
-      ...
-        dfs(50000)
-
-⚠️ РЕЗУЛЬТАТ: StackOverflowError!
-   Системный стек вызовов ограничен (~1-10 MB)
-
-✅ РЕШЕНИЕ: Итеративный DFS с явным стеком
-   Явный стек использует heap, который гораздо больше
-```
-
-### Ошибка 7: Adjacency List vs Matrix — неправильный выбор
-
-| Граф | Неправильный выбор | Правильный выбор |
-|------|-------------------|------------------|
-| Соцсеть: 1M пользователей, ~500 друзей каждый | Matrix: 10^12 ячеек = 1 TB памяти! | List: ~500M связей = умеренно |
-| Полный граф 100 вершин (все связаны со всеми) | List: много дублирования | Matrix: 10K ячеек, быстрая проверка |
-
-**Правило:**
-- **E << V²** (разреженный) → Adjacency List
-- **E ≈ V²** (плотный) → Adjacency Matrix
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Волна (для BFS)
-
-> "Breadth‑First Search spreads through the graph like waves, reaching nearby nodes first, then expanding outwards — layer by layer." — [Jake Tae](https://jaketae.github.io/study/bfs-dfs/)
-
-```
-Брось камень в воду — волны расходятся кругами:
-
-                    Уровень 0 (старт)
-                          │
-          ┌───────────────┼───────────────┐
-          │               │               │
-        Уровень 1       Уровень 1       Уровень 1
-          │               │               │
-     ┌────┴────┐     ┌────┴────┐         ...
-  Уровень 2  Уровень 2  ...
-
-
-Пример: поиск кратчайшего пути от A до E
-
-        A ─── B ─── C
-        │     │
-        D ─── E
-
-Волна 0: [A]           ← камень упал
-Волна 1: [B, D]        ← первый круг волны
-Волна 2: [C, E]        ← второй круг, E найден!
-
-Кратчайший путь до E = 2 ребра (нашли на волне 2)
-```
-
-**Когда использовать "волну":**
-- Кратчайший путь в невзвешенном графе
-- Обход по уровням (например, друзья друзей)
-- Поиск ближайшего объекта
-
-### Модель 2: Исследователь лабиринта (для DFS)
-
-> "You pick a path and follow it until you hit a dead end, then you backtrack and try another route. This natural, intuitive approach is the essence of Depth-First Search." — [Medium](https://medium.com/swlh/solving-mazes-with-depth-first-search-e315771317ae)
-
-```
-Представь: ты в лабиринте с фонариком
-
-        START
-          │
-    ┌─────┼─────┐
-    │     │     │
-    ▼     ▼     ▼
-   [A]   [B]   [C]
-    │     │
-    ▼     ▼
-   ТУПИК [D]───[E]
-              │
-              ▼
-            ВЫХОД
-
-Стратегия DFS:
-1. Иди ВГЛУБЬ по первому пути → A → тупик
-2. ВЕРНИСЬ (backtrack) → попробуй B → D → E → Выход!
-
-DFS не гарантирует кратчайший путь,
-но ТОЧНО найдёт выход (если он есть).
-```
-
-**Когда использовать "исследователя":**
-- Поиск ЛЮБОГО пути (не обязательно кратчайшего)
-- Обнаружение циклов
-- Backtracking-задачи (судоку, N-queens)
-- Топологическая сортировка
-
-### Модель 3: Очередь в банке (для понимания BFS)
-
-```
-BFS = строгая очередь: кто первый пришёл, первым обслужили
-
-Очередь клиентов:     [A] → [B] → [C] → ...
-
-1. Вызываем A (первого в очереди)
-2. A приводит друзей (соседей): D, E
-3. D и E встают В КОНЕЦ очереди
-4. Вызываем B (следующего в очереди)
-5. ...
-
-Порядок обслуживания: A, B, C, D, E, ...
-
-Это гарантирует: сначала все "близкие" (уровень 1),
-потом "далёкие" (уровень 2), и т.д.
-```
-
-### Модель 4: Стопка тарелок (для понимания DFS)
-
-```
-DFS = стопка тарелок: последняя положенная — первая взятая
-
-Стопка:      [E]  ← верх (последний добавленный)
-             [D]
-             [C]
-             [B]
-             [A]  ← низ (первый добавленный)
-
-1. Берём E (верхнюю тарелку)
-2. E добавляет соседей F, G на верх стопки
-3. Берём G (новую верхнюю)
-4. ...
-
-Это приводит к "глубокому" исследованию:
-A → B → C → D → E → G → ... → backtrack → F → ...
-```
-
-### Модель 5: Карта и маркер (для построения графа)
-
-```
-Строим граф зависимостей курсов:
-
-Курсы: Алгебра, Матанализ, Физика, Программирование
-Зависимости:
-  - Матанализ требует Алгебру
-  - Физика требует Матанализ
-  - Программирование требует Алгебру
-
-Как нарисовать граф?
-1. Напиши каждый курс как точку (вершину)
-2. Проведи стрелку от prerequisite к курсу
-
-        [Алгебра]
-           │ \
-           ▼  \
-     [Матанализ] ▼
-           │   [Программирование]
-           ▼
-       [Физика]
-
-Топологическая сортировка:
-Алгебра → Матанализ → Физика → Программирование
-                    ↘ Программирование
-
-(можно начать Программирование после Алгебры,
-не дожидаясь Матанализа и Физики)
-```
-
-### Сравнение BFS и DFS
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    BFS vs DFS: ВЫБОР                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ИСПОЛЬЗУЙ BFS КОГДА:               ИСПОЛЬЗУЙ DFS КОГДА:       │
-│   ─────────────────────              ─────────────────────      │
-│   • Нужен КРАТЧАЙШИЙ путь            • Нужен ЛЮБОЙ путь         │
-│   • Обход по уровням                 • Поиск циклов             │
-│   • Ближайший объект                 • Топологическая сорт.     │
-│   • Граф широкий и неглубокий        • Граф глубокий            │
-│                                                                 │
-│   СТРУКТУРА ДАННЫХ:                  СТРУКТУРА ДАННЫХ:          │
-│   Очередь (Queue, FIFO)              Стек (Stack, LIFO)         │
-│                                      или рекурсия               │
-│                                                                 │
-│   АНАЛОГИЯ:                          АНАЛОГИЯ:                  │
-│   Волна от камня в воде              Исследователь лабиринта    │
-│   Очередь в банке                    Стопка тарелок             │
-│                                                                 │
-│   ПАМЯТЬ:                            ПАМЯТЬ:                    │
-│   O(ширина графа)                    O(глубина графа)           │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Зачем это нужно?
-
-### Мотивирующая проблема
-
-**Задача: Карта метро**
-
-Представь, что ты разрабатываешь приложение навигации по метро. У тебя есть:
-- 200 станций
-- 300 переходов между станциями
-- Пользователь хочет найти кратчайший путь от станции A до станции B
-
-**Как хранить эту информацию?**
-
-```
-Вариант 1: Список переходов
-[(Пушкинская, Тверская), (Тверская, Чеховская), ...]
-→ Проблема: чтобы найти все соседние станции, нужно просмотреть весь список
-
-Вариант 2: Матрица 200×200
-matrix[i][j] = 1 если есть переход
-→ Проблема: 40,000 ячеек, но только 300 реальных переходов (99.25% пустых)
-
-Вариант 3: Граф — список соседей для каждой станции
-Пушкинская → [Тверская, Чеховская]
-Тверская → [Пушкинская, Маяковская]
-→ Эффективно: храним только реальные связи
-```
-
-### Где используются графы?
-
-| Область | Вершины | Рёбра | Пример |
-|---------|---------|-------|--------|
-| Соцсети | Пользователи | Дружба/подписки | Facebook, Instagram |
-| Карты | Локации | Дороги | Google Maps, Яндекс.Карты |
-| Интернет | Страницы | Ссылки | PageRank Google |
-| Зависимости | Модули/задачи | Требования | npm, gradle, make |
-| Биология | Белки | Взаимодействия | Исследования генома |
-| Электросети | Узлы | Провода | Энергосистемы |
-
-**Факт:** Google использовал алгоритм PageRank (основанный на графах) для ранжирования страниц. Это сделало их поиск революционно лучше конкурентов в 1998 году.
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь карту города LEGO:
-- **Домики** — это вершины (каждый домик имеет номер)
-- **Дорожки** между домиками — это рёбра
-- Некоторые дорожки — **односторонние** (можно ехать только в одну сторону)
-- Некоторые дорожки **длиннее** других (это веса)
-
-```
-    [1]----[2]
-     |    / |
-     |   /  |
-     |  /   |
-    [3]----[4]
-
-Домики 1,2,3,4 соединены дорожками.
-Из домика 1 можно дойти до любого другого.
-```
-
-### Формальное определение
-
-**Граф G = (V, E)** — это:
-- **V** (Vertices) — конечное множество вершин
-- **E** (Edges) — множество рёбер, где каждое ребро e ∈ E соединяет две вершины
-
-**Типы графов:**
-
-```
-НЕОРИЕНТИРОВАННЫЙ              ОРИЕНТИРОВАННЫЙ (Directed)
-    1 ─── 2                        1 ──→ 2
-    │     │                        ↑     │
-    │     │                        │     ↓
-    3 ─── 4                        3 ←── 4
-
-Ребро (1,2) = ребро (2,1)      Ребро (1,2) ≠ ребро (2,1)
-
-
-ВЗВЕШЕННЫЙ                      НЕВЗВЕШЕННЫЙ
-    1 ──5── 2                      1 ─── 2
-    │       │                      │     │
-    3       7                      │     │
-    │       │                      │     │
-    3 ──2── 4                      3 ─── 4
-
-Рёбра имеют вес (стоимость)    Все рёбра равнозначны
-```
-
-**Свойства графа:**
-
-| Свойство | Описание |
-|----------|----------|
-| Связный (Connected) | Есть путь между любыми двумя вершинами |
-| Ациклический (Acyclic) | Нет циклов |
-| DAG | Directed Acyclic Graph — ориентированный ациклический граф |
-| Степень вершины (Degree) | Количество рёбер, инцидентных вершине |
-| Плотный (Dense) | E ≈ V² — много рёбер |
-| Разреженный (Sparse) | E << V² — мало рёбер |
-
----
-
-## Терминология
-
-| Термин | Английский | Определение | Пример |
-|--------|------------|-------------|--------|
-| Вершина | Vertex/Node | Узел графа | Станция метро |
-| Ребро | Edge | Связь между вершинами | Переход между станциями |
-| Смежные | Adjacent | Вершины, соединённые ребром | Соседние станции |
-| Инцидентные | Incident | Ребро и его концевые вершины | Переход и его станции |
-| Степень | Degree | Количество рёбер вершины | Сколько пересадок |
-| Путь | Path | Последовательность вершин через рёбра | Маршрут от A до B |
-| Цикл | Cycle | Путь, начинающийся и заканчивающийся в одной вершине | Кольцевая линия |
-| Компонента связности | Connected Component | Максимальный связный подграф | Отдельная ветка метро |
-| DAG | DAG | Directed Acyclic Graph | Граф зависимостей |
-| Взвешенный граф | Weighted Graph | Граф с весами на рёбрах | Карта с расстояниями |
-| Петля | Self-loop | Ребро из вершины в себя | Ссылка страницы на себя |
-
----
-
-## Как это работает?
-
-### Представление 1: Adjacency List (Список смежности)
-
-Каждая вершина хранит список своих соседей.
-
-```
-Граф:
-    0 ─── 1
-    │   / │
-    │  /  │
-    │ /   │
-    2 ─── 3
-
-Adjacency List:
-┌───────┬──────────────┐
-│ Вершина │ Соседи      │
-├───────┼──────────────┤
-│   0   │ [1, 2]       │
-│   1   │ [0, 2, 3]    │
-│   2   │ [0, 1, 3]    │
-│   3   │ [1, 2]       │
-└───────┴──────────────┘
-
-В памяти (HashMap/Array):
-graph[0] → LinkedList [1, 2]
-graph[1] → LinkedList [0, 2, 3]
-graph[2] → LinkedList [0, 1, 3]
-graph[3] → LinkedList [1, 2]
-```
-
-**Для взвешенного графа:**
-```
-graph[0] → [(1, 5), (2, 3)]  // (сосед, вес)
-graph[1] → [(0, 5), (2, 2), (3, 7)]
-```
-
-### Представление 2: Adjacency Matrix (Матрица смежности)
-
-2D массив где `matrix[i][j] = 1` означает наличие ребра.
-
-```
-Тот же граф:
-    0 ─── 1
-    │   / │
-    │  /  │
-    │ /   │
-    2 ─── 3
-
-Adjacency Matrix:
-        0   1   2   3
-      ┌───┬───┬───┬───┐
-    0 │ 0 │ 1 │ 1 │ 0 │
-      ├───┼───┼───┼───┤
-    1 │ 1 │ 0 │ 1 │ 1 │
-      ├───┼───┼───┼───┤
-    2 │ 1 │ 1 │ 0 │ 1 │
-      ├───┼───┼───┼───┤
-    3 │ 0 │ 1 │ 1 │ 0 │
-      └───┴───┴───┴───┘
-
-matrix[i][j] = 1 ⟺ есть ребро (i, j)
-Для неориентированного графа: matrix симметрична
-```
-
-**Для взвешенного графа:**
-```
-        0   1   2   3
-      ┌───┬───┬───┬───┐
-    0 │ 0 │ 5 │ 3 │ ∞ │
-      ├───┼───┼───┼───┤
-    1 │ 5 │ 0 │ 2 │ 7 │
-      ...
-
-matrix[i][j] = вес ребра (или ∞ если нет ребра)
-```
-
-### Когда что использовать?
-
-```
-                     ВЫБОР ПРЕДСТАВЛЕНИЯ
-                            │
-              ┌─────────────┴─────────────┐
-              │                           │
-        E близко к V²?              E << V²?
-        (Плотный граф)           (Разреженный)
-              │                           │
-              ▼                           ▼
-      ADJACENCY MATRIX              ADJACENCY LIST
-
-      ✓ O(1) проверка ребра         ✓ O(V+E) память
-      ✓ Простая реализация          ✓ Быстрый обход соседей
-      ✗ O(V²) память                ✗ O(degree) проверка ребра
-
-      Floyd-Warshall                 BFS/DFS
-      Мелкие графы                   Социальные сети
-      Dense networks                 Web crawling
-```
-
----
-
-## BFS (Breadth-First Search) — Поиск в ширину
-
-### Визуализация
-
-```
-Начинаем с вершины 0, ищем все достижимые вершины:
-
-      0 ─── 1 ─── 4
-      │     │
-      2 ─── 3 ─── 5
-
-Уровень 0: [0]          ← Стартовая вершина
-Уровень 1: [1, 2]       ← Соседи 0
-Уровень 2: [3, 4]       ← Соседи 1 и 2 (не посещённые)
-Уровень 3: [5]          ← Соседи 3 (не посещённые)
-
-BFS исследует граф "волнами" — сначала все на расстоянии 1,
-потом все на расстоянии 2, и т.д.
-```
-
-### Алгоритм
-
-```
-BFS(start):
-    1. Создать очередь, добавить start
-    2. Пометить start как посещённый
-    3. Пока очередь не пуста:
-        a. Извлечь вершину v из очереди
-        b. Для каждого соседа u вершины v:
-           - Если u не посещён:
-             * Пометить u как посещённый
-             * Добавить u в очередь
-```
-
-### Свойства BFS
-
-- **Находит кратчайший путь** в невзвешенном графе
-- **Использует очередь (Queue)** — FIFO
-- **Время:** O(V + E)
-- **Память:** O(V) для visited + O(V) для очереди
-
----
-
-## DFS (Depth-First Search) — Поиск в глубину
-
-### Визуализация
-
-```
-Начинаем с вершины 0:
-
-      0 ─── 1 ─── 4
-      │     │
-      2 ─── 3 ─── 5
-
-DFS идёт "вглубь" до тупика, затем возвращается:
-
-Шаг 1: 0 → 1 → 3 → 2 (тупик, 0 уже посещён)
-Шаг 2: Возврат к 3 → 5 (тупик)
-Шаг 3: Возврат к 1 → 4 (тупик)
-Шаг 4: Возврат к 0 (все посещены)
-
-Порядок посещения: 0, 1, 3, 2, 5, 4
-```
-
-### Алгоритм (рекурсивный)
-
-```
-DFS(v, visited):
-    1. Пометить v как посещённый
-    2. Обработать v
-    3. Для каждого соседа u вершины v:
-       - Если u не посещён:
-         * DFS(u, visited)
-```
-
-### Свойства DFS
-
-- **Не гарантирует кратчайший путь**
-- **Использует стек** (явный или рекурсия)
-- **Время:** O(V + E)
-- **Память:** O(V) для visited + O(V) для стека
-
-### BFS vs DFS
-
-| Аспект | BFS | DFS |
-|--------|-----|-----|
-| Структура данных | Очередь (Queue) | Стек (Stack/рекурсия) |
-| Порядок обхода | По уровням | Вглубь |
-| Кратчайший путь | Да (невзвешенный) | Нет |
-| Память | O(ширина) | O(глубина) |
-| Применение | Кратчайший путь, уровни | Циклы, топ. сортировка |
-
----
-
-## Сложность операций
-
-### Adjacency List vs Matrix
-
-| Операция | Adjacency List | Adjacency Matrix |
-|----------|---------------|------------------|
-| Память | O(V + E) | O(V²) |
-| Добавить ребро | O(1) | O(1) |
-| Удалить ребро | O(degree) | O(1) |
-| Проверить ребро | O(degree) | O(1) |
-| Найти всех соседей | O(degree) | O(V) |
-| Обход всего графа | O(V + E) | O(V²) |
-
-### Алгоритмы
-
-| Алгоритм | Время | Память | Применение |
-|----------|-------|--------|------------|
-| BFS | O(V + E) | O(V) | Кратчайший путь (невзвешенный) |
-| DFS | O(V + E) | O(V) | Циклы, связность, топ. сортировка |
-| Топологическая сортировка | O(V + E) | O(V) | Зависимости, планирование |
-| Dijkstra | O(E log V) | O(V) | Кратчайший путь (положительные веса) |
-| Bellman-Ford | O(V × E) | O(V) | Кратчайший путь (любые веса) |
-| Floyd-Warshall | O(V³) | O(V²) | Все пары кратчайших путей |
-| Union-Find | ≈ O(1) | O(V) | Связность, циклы |
-| Kruskal (MST) | O(E log E) | O(V) | Минимальное остовное дерево |
-| Prim (MST) | O(E log V) | O(V) | Минимальное остовное дерево |
-
----
-
-## Реализация
-
-### Kotlin — Adjacency List
-
-```kotlin
-/**
- * Граф на основе списка смежности
- *
- * WHY adjacency list: Большинство реальных графов разреженные.
- * Социальная сеть с 1M пользователей: матрица = 10^12 ячеек,
- * но реальных связей ~1000 на пользователя = 10^9.
- */
-class Graph(private val n: Int) {
-    // WHY MutableList: динамическое добавление соседей
-    private val adj: Array<MutableList<Int>> = Array(n) { mutableListOf() }
-
-    /**
-     * Добавляет ребро в неориентированный граф
-     * WHY обе стороны: u-v означает и v-u
-     */
-    fun addEdge(u: Int, v: Int) {
-        adj[u].add(v)
-        adj[v].add(u)
-    }
-
-    /**
-     * Добавляет ребро в ориентированный граф
-     * WHY только одна сторона: направление имеет значение
-     */
-    fun addDirectedEdge(from: Int, to: Int) {
-        adj[from].add(to)
-    }
-
-    /**
-     * BFS — поиск в ширину
-     *
-     * WHY очередь: FIFO гарантирует обход по уровням
-     * WHY visited сразу при добавлении в очередь:
-     *     избегаем дублирования в очереди
-     */
-    fun bfs(start: Int): List<Int> {
-        val result = mutableListOf<Int>()
-        val visited = BooleanArray(n)
-        val queue: Queue<Int> = LinkedList()
-
-        queue.offer(start)
-        visited[start] = true  // WHY здесь: предотвращает повторное добавление
-
-        while (queue.isNotEmpty()) {
-            val node = queue.poll()
-            result.add(node)
-
-            for (neighbor in adj[node]) {
-                if (!visited[neighbor]) {
-                    visited[neighbor] = true  // WHY до добавления: критично!
-                    queue.offer(neighbor)
-                }
-            }
-        }
-        return result
-    }
-
-    /**
-     * DFS — рекурсивный поиск в глубину
-     *
-     * WHY рекурсия: естественно выражает "иди вглубь, потом вернись"
-     * RISK: StackOverflow на глубоких графах (>10000 уровней)
-     */
-    fun dfsRecursive(start: Int): List<Int> {
-        val result = mutableListOf<Int>()
-        val visited = BooleanArray(n)
-
-        fun dfs(node: Int) {
-            visited[node] = true
-            result.add(node)
-
-            for (neighbor in adj[node]) {
-                if (!visited[neighbor]) {
-                    dfs(neighbor)
-                }
-            }
-        }
-
-        dfs(start)
-        return result
-    }
-
-    /**
-     * DFS — итеративный (безопасный для больших графов)
-     *
-     * WHY явный стек: избегаем stack overflow
-     * WHY проверка visited после pop: вершина могла быть добавлена несколько раз
-     */
-    fun dfsIterative(start: Int): List<Int> {
-        val result = mutableListOf<Int>()
-        val visited = BooleanArray(n)
-        val stack = ArrayDeque<Int>()
-
-        stack.push(start)
-
-        while (stack.isNotEmpty()) {
-            val node = stack.pop()
-
-            // WHY проверка здесь: вершина могла быть добавлена несколько раз
-            if (visited[node]) continue
-
-            visited[node] = true
-            result.add(node)
-
-            // WHY reverse: чтобы порядок совпадал с рекурсивным DFS
-            for (neighbor in adj[node].reversed()) {
-                if (!visited[neighbor]) {
-                    stack.push(neighbor)
-                }
-            }
-        }
-        return result
-    }
-
-    /**
-     * BFS для поиска кратчайшего пути
-     *
-     * WHY BFS а не DFS: BFS гарантирует минимальное количество рёбер
-     * WHY parent map: восстановление пути от end к start
-     */
-    fun shortestPath(start: Int, end: Int): List<Int>? {
-        if (start == end) return listOf(start)
-
-        val visited = BooleanArray(n)
-        val parent = IntArray(n) { -1 }
-        val queue: Queue<Int> = LinkedList()
-
-        queue.offer(start)
-        visited[start] = true
-
-        while (queue.isNotEmpty()) {
-            val node = queue.poll()
-
-            for (neighbor in adj[node]) {
-                if (!visited[neighbor]) {
-                    visited[neighbor] = true
-                    parent[neighbor] = node
-
-                    // WHY раннее завершение: нашли цель
-                    if (neighbor == end) {
-                        return reconstructPath(parent, start, end)
-                    }
-
-                    queue.offer(neighbor)
-                }
-            }
-        }
-
-        return null  // Путь не найден
-    }
-
-    private fun reconstructPath(parent: IntArray, start: Int, end: Int): List<Int> {
-        val path = mutableListOf<Int>()
-        var current = end
-
-        while (current != -1) {
-            path.add(current)
-            current = parent[current]
-        }
-
-        return path.reversed()  // WHY reverse: строили от end к start
-    }
-
-    /**
-     * Проверка на наличие цикла в неориентированном графе
-     *
-     * WHY parent tracking: ребро к родителю не считается циклом
-     */
-    fun hasCycleUndirected(): Boolean {
-        val visited = BooleanArray(n)
-
-        // WHY цикл по всем вершинам: граф может быть несвязным
-        for (i in 0 until n) {
-            if (!visited[i]) {
-                if (dfsCycleUndirected(i, -1, visited)) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private fun dfsCycleUndirected(node: Int, parent: Int, visited: BooleanArray): Boolean {
-        visited[node] = true
-
-        for (neighbor in adj[node]) {
-            if (!visited[neighbor]) {
-                if (dfsCycleUndirected(neighbor, node, visited)) {
-                    return true
-                }
-            } else if (neighbor != parent) {
-                // WHY neighbor != parent: нашли посещённую вершину, которая не родитель = цикл
-                return true
-            }
-        }
-        return false
-    }
-
-    /**
-     * Количество компонент связности
-     *
-     * WHY: определяет сколько "островов" в графе
-     */
-    fun countConnectedComponents(): Int {
-        val visited = BooleanArray(n)
-        var count = 0
-
-        for (i in 0 until n) {
-            if (!visited[i]) {
-                dfsMarkComponent(i, visited)
-                count++
-            }
-        }
-        return count
-    }
-
-    private fun dfsMarkComponent(node: Int, visited: BooleanArray) {
-        visited[node] = true
-        for (neighbor in adj[node]) {
-            if (!visited[neighbor]) {
-                dfsMarkComponent(neighbor, visited)
-            }
-        }
-    }
-}
-```
-
-### Kotlin — Взвешенный граф
-
-```kotlin
-/**
- * Взвешенный граф для алгоритмов кратчайшего пути
- */
-class WeightedGraph(private val n: Int) {
-    // WHY Pair: храним (сосед, вес) вместо просто соседа
-    private val adj: Array<MutableList<Pair<Int, Int>>> = Array(n) { mutableListOf() }
-
-    fun addEdge(u: Int, v: Int, weight: Int) {
-        adj[u].add(v to weight)
-        adj[v].add(u to weight)
-    }
-
-    fun addDirectedEdge(from: Int, to: Int, weight: Int) {
-        adj[from].add(to to weight)
-    }
-
-    /**
-     * Алгоритм Дейкстры — кратчайший путь от одной вершины
-     *
-     * WHY PriorityQueue: всегда берём вершину с минимальным расстоянием
-     * WHY только положительные веса: отрицательные ломают жадный подход
-     *
-     * Time: O(E log V) с PriorityQueue
-     */
-    fun dijkstra(start: Int): IntArray {
-        val dist = IntArray(n) { Int.MAX_VALUE }
-        dist[start] = 0
-
-        // WHY PriorityQueue по расстоянию: жадно берём ближайшую вершину
-        val pq = PriorityQueue<Pair<Int, Int>>(compareBy { it.second })
-        pq.offer(start to 0)
-
-        while (pq.isNotEmpty()) {
-            val (node, d) = pq.poll()
-
-            // WHY эта проверка: вершина могла быть обновлена после добавления в очередь
-            if (d > dist[node]) continue
-
-            for ((neighbor, weight) in adj[node]) {
-                val newDist = dist[node] + weight
-
-                if (newDist < dist[neighbor]) {
-                    dist[neighbor] = newDist
-                    pq.offer(neighbor to newDist)
-                }
-            }
-        }
-
-        return dist
-    }
-}
-```
-
-### Kotlin — Топологическая сортировка
-
-```kotlin
-/**
- * Топологическая сортировка для DAG (Directed Acyclic Graph)
- *
- * WHY: упорядочивает вершины так, что все зависимости идут перед зависимыми
- * Пример: порядок компиляции модулей, расписание курсов
- */
-class TopologicalSort(private val n: Int) {
-    private val adj: Array<MutableList<Int>> = Array(n) { mutableListOf() }
-
-    fun addEdge(from: Int, to: Int) {
-        adj[from].add(to)
-    }
-
-    /**
-     * Топологическая сортировка через DFS
-     *
-     * WHY post-order + reverse: вершина добавляется после всех её зависимостей
-     * Возвращает null если есть цикл
-     */
-    fun topologicalSort(): List<Int>? {
-        val visited = BooleanArray(n)
-        // onStack отслеживает вершины в ТЕКУЩЕМ пути DFS
-        // Это нужно для обнаружения циклов!
-        // visited = "вершина когда-либо посещалась"
-        // onStack = "вершина в текущей цепочке рекурсии"
-        val onStack = BooleanArray(n)
-        val result = ArrayDeque<Int>()
-
-        fun dfs(node: Int): Boolean {
-            visited[node] = true
-            // Помечаем: вершина сейчас в текущем пути DFS
-            onStack[node] = true
-
-            for (neighbor in adj[node]) {
-                if (onStack[neighbor]) {
-                    // Если сосед уже в текущем пути — это back edge!
-                    // Back edge означает цикл в графе.
-                    // В DAG (directed acyclic graph) не должно быть back edges.
-                    return false
-                }
-                if (!visited[neighbor]) {
-                    if (!dfs(neighbor)) return false
-                }
-            }
-
-            onStack[node] = false
-            // addFirst: добавляем в НАЧАЛО результата
-            // Топ-сорт строится "с конца" — сначала добавляются
-            // вершины без исходящих рёбер (листья)
-            result.addFirst(node)
-            return true
-        }
-
-        for (i in 0 until n) {
-            if (!visited[i]) {
-                if (!dfs(i)) return null  // Цикл обнаружен
-            }
-        }
-
-        return result.toList()
-    }
-
-    /**
-     * Алгоритм Кана — топологическая сортировка через BFS
-     *
-     * WHY in-degree: вершина без входящих рёбер может быть обработана первой
-     * WHY BFS: обрабатываем "готовые" вершины по мере появления
-     */
-    fun kahnTopologicalSort(): List<Int>? {
-        val inDegree = IntArray(n)
-
-        // Считаем входящие степени
-        for (u in 0 until n) {
-            for (v in adj[u]) {
-                inDegree[v]++
-            }
-        }
-
-        // WHY очередь: все вершины с inDegree=0 можно обработать в любом порядке
-        val queue: Queue<Int> = LinkedList()
-        for (i in 0 until n) {
-            if (inDegree[i] == 0) {
-                queue.offer(i)
-            }
-        }
-
-        val result = mutableListOf<Int>()
-
-        while (queue.isNotEmpty()) {
-            val node = queue.poll()
-            result.add(node)
-
-            for (neighbor in adj[node]) {
-                inDegree[neighbor]--
-                if (inDegree[neighbor] == 0) {
-                    // Все "зависимости" этой вершины обработаны!
-                    // inDegree == 0 означает: все входящие рёбра "удалены"
-                    // Теперь вершину можно добавить в результат
-                    queue.offer(neighbor)
-                }
-            }
-        }
-
-        // Проверка на цикл: если обработали не все вершины — есть цикл
-        // При наличии цикла inDegree никогда не станет 0 для вершин в цикле
-        return if (result.size == n) result else null
-    }
-}
-```
-
-### Java — Adjacency List
-
-```java
-/**
- * Граф на основе списка смежности (Java версия)
- */
-public class Graph {
-    private final int n;
-    private final List<List<Integer>> adj;
-
-    public Graph(int n) {
-        this.n = n;
-        this.adj = new ArrayList<>();
-        for (int i = 0; i < n; i++) {
-            adj.add(new ArrayList<>());
-        }
-    }
-
-    public void addEdge(int u, int v) {
-        adj.get(u).add(v);
-        adj.get(v).add(u);
-    }
-
-    /**
-     * BFS с поиском кратчайшего пути
-     */
-    public List<Integer> bfs(int start) {
-        List<Integer> result = new ArrayList<>();
-        boolean[] visited = new boolean[n];
-        Queue<Integer> queue = new LinkedList<>();
-
-        queue.offer(start);
-        visited[start] = true;
-
-        while (!queue.isEmpty()) {
-            int node = queue.poll();
-            result.add(node);
-
-            for (int neighbor : adj.get(node)) {
-                if (!visited[neighbor]) {
-                    visited[neighbor] = true;
-                    queue.offer(neighbor);
-                }
-            }
-        }
-
-        return result;
-    }
-
-    /**
-     * DFS рекурсивный
-     */
-    public List<Integer> dfs(int start) {
-        List<Integer> result = new ArrayList<>();
-        boolean[] visited = new boolean[n];
-        dfsHelper(start, visited, result);
-        return result;
-    }
-
-    private void dfsHelper(int node, boolean[] visited, List<Integer> result) {
-        visited[node] = true;
-        result.add(node);
-
-        for (int neighbor : adj.get(node)) {
-            if (!visited[neighbor]) {
-                dfsHelper(neighbor, visited, result);
-            }
-        }
-    }
-}
-```
-
-### Python — Компактная реализация
+In this diamond, both `1` and `2` lead to `3`. The first discovery reserves `3`; the second edge does not enqueue it again. FIFO processing ensures that all vertices at distance `k` are processed before those at distance `k + 1`. If a shorter route to a newly discovered vertex existed, its predecessor would have belonged to an earlier layer and would already have discovered it. This proves minimum edge counts.
 
 ```python
-from collections import deque, defaultdict
-from typing import List, Optional, Set
+from collections import deque
 
-class Graph:
-    """
-    Граф на основе списка смежности (Python версия)
-    WHY defaultdict: автоматически создаёт пустой список для новой вершины
-    """
-    def __init__(self):
-        self.adj = defaultdict(list)
+def bfs(adjacency, start):
+    # Preconditions: registered integer vertices; every neighbor is valid.
+    distance = [None] * len(adjacency)
+    parent = [None] * len(adjacency)
+    distance[start] = 0
+    queue = deque([start])
+    while queue:
+        u = queue.popleft()
+        for v in adjacency[u]:
+            if distance[v] is None:
+                distance[v] = distance[u] + 1
+                parent[v] = u
+                queue.append(v)
+    return distance, parent
 
-    def add_edge(self, u: int, v: int) -> None:
-        self.adj[u].append(v)
-        self.adj[v].append(u)
-
-    def add_directed_edge(self, from_node: int, to_node: int) -> None:
-        self.adj[from_node].append(to_node)
-
-    def bfs(self, start: int) -> List[int]:
-        """BFS — поиск в ширину"""
-        result = []
-        visited = {start}
-        queue = deque([start])
-
-        while queue:
-            node = queue.popleft()
-            result.append(node)
-
-            for neighbor in self.adj[node]:
-                if neighbor not in visited:
-                    visited.add(neighbor)
-                    queue.append(neighbor)
-
-        return result
-
-    def dfs(self, start: int) -> List[int]:
-        """DFS — рекурсивный поиск в глубину"""
-        result = []
-        visited = set()
-
-        def dfs_helper(node: int) -> None:
-            visited.add(node)
-            result.append(node)
-
-            for neighbor in self.adj[node]:
-                if neighbor not in visited:
-                    dfs_helper(neighbor)
-
-        dfs_helper(start)
-        return result
-
-    def shortest_path(self, start: int, end: int) -> Optional[List[int]]:
-        """Кратчайший путь через BFS"""
-        if start == end:
-            return [start]
-
-        visited = {start}
-        parent = {start: None}
-        queue = deque([start])
-
-        while queue:
-            node = queue.popleft()
-
-            for neighbor in self.adj[node]:
-                if neighbor not in visited:
-                    visited.add(neighbor)
-                    parent[neighbor] = node
-
-                    if neighbor == end:
-                        # Восстанавливаем путь
-                        path = []
-                        current = end
-                        while current is not None:
-                            path.append(current)
-                            current = parent[current]
-                        return path[::-1]
-
-                    queue.append(neighbor)
-
-        return None  # Путь не найден
+adjacency = [[1, 2], [3], [3], [], []]
+distance, parent = bfs(adjacency, 0)
+assert distance == [0, 1, 1, 2, None]
+assert parent[3] == 1
 ```
 
----
+Use a real deque: removing index zero from an array-backed list shifts its suffix. [Python’s deque documentation](https://docs.python.org/3/library/collections.html#collections.deque) describes efficient end operations. The Kotlin implementation uses `addLast` and `removeFirst`; the Java version uses `ArrayDeque` explicitly.
 
-## Распространённые ошибки
+A reconstructed path follows parent links backward from the target and then reverses that sequence. Return absence when the target is unreachable, and return `[source]` for a valid source-to-itself query. Multiple shortest paths may exist; input neighbor order controls the chosen parent but not the minimum distance. [Princeton’s BFS source](https://algs4.cs.princeton.edu/41graph/BreadthFirstPaths.java.html) makes discovery, distance and predecessor state explicit.
 
-### 1. Забыли отметить вершину как посещённую
+Marking only when removing a queued vertex is not universally incorrect. A carefully designed variant can skip repeated entries and remain correct, but it can enqueue duplicates and complicate parent and space bounds. The discovery-time formulation gives a simpler one-entry-per-vertex invariant. Calling the alternative inherently invalid hides the actual reason for the choice.
+
+With adjacency lists, traversal work is proportional to reachable vertices and incidences; allocating full-size state arrays adds `O(V)` initialization. A whole-graph traversal is `O(V + E)`. With a matrix, scanning full rows costs up to `O(V²)`. BFS has `O(V)` auxiliary state and may retain a wide frontier; counting queue width alone omits visited, distance and parent arrays.
 
 ```kotlin
-// НЕПРАВИЛЬНО: бесконечный цикл в графе с циклами
-fun bfsBroken(start: Int) {
-    val queue: Queue<Int> = LinkedList()
-    queue.offer(start)
+import graphintro.*
 
-    while (queue.isNotEmpty()) {
-        val node = queue.poll()
-        println(node)
-
-        for (neighbor in adj[node]) {
-            queue.offer(neighbor)  // BUG: добавляем одни и те же вершины
-        }
-    }
+fun main() {
+    val g = Graph(5, listOf(Edge(0, 1), Edge(0, 2), Edge(1, 3), Edge(2, 3)), true)
+    check(g.bfs(0).distance.contentEquals(intArrayOf(0, 1, 1, 2, -1)))
+    check(g.shortestPath(0, 3) == listOf(0, 1, 3))
+    check(g.shortestPath(0, 4) == null)
+    check(g.shortestPath(4, 4) == listOf(4))
 }
+```
 
-// ПРАВИЛЬНО: отмечаем ДО добавления в очередь
-fun bfsCorrect(start: Int) {
-    val visited = mutableSetOf<Int>()
-    val queue: Queue<Int> = LinkedList()
+## Depth-first search: remember where a call will resume
 
-    queue.offer(start)
-    visited.add(start)  // ВАЖНО: сразу отмечаем
+Depth-first search explores one undiscovered neighbor, completes that descendant’s exploration, then resumes the current vertex’s remaining neighbors. A recursive implementation naturally stores the resume position on its call stack. The following small example shows both discovery and completion order.
 
-    while (queue.isNotEmpty()) {
-        val node = queue.poll()
-        println(node)
+```python
+adjacency = [[1, 2], [3], [3], []]
+seen, preorder, postorder = set(), [], []
+def visit(u):
+    seen.add(u)
+    preorder.append(u)
+    for v in adjacency[u]:
+        if v not in seen:
+            visit(v)
+    postorder.append(u)
+visit(0)
+assert preorder == [0, 1, 3, 2]
+assert postorder == [3, 1, 2, 0]
+```
 
-        for (neighbor in adj[node]) {
-            if (neighbor !in visited) {
-                visited.add(neighbor)  // ВАЖНО: до добавления в очередь
-                queue.offer(neighbor)
-            }
-        }
+An explicit stack of frames can reproduce these orders without recursive calls. Each frame stores a vertex and the next neighbor to examine. Push a child frame when descending; pop the current frame only after its neighbor sequence is exhausted. The companion Python uses iterators, while Kotlin and Java store a neighbor index. This makes the continuation visible and supports deep chains without relying on a fixed runtime recursion limit.
+
+A simpler stack of pending vertices can correctly compute reachability, but its order and pending-space bound depend on when vertices are marked and how neighbors are pushed. Pushing all neighbors with deferred marking can accumulate `O(E)` pending entries, including duplicates. Reversing neighbors alone does not establish every desired recursive discovery/finish invariant. Frame DFS uses at most one active frame per discovered path vertex, plus `O(V)` visited state. A recursive depth threshold such as “10,000 is safe” has no portable basis.
+
+DFS finds a path if one exists in the finite reachable subgraph, but its first path need not be shortest. In edges `A-B`, `B-C`, `C-D` and `A-D`, a DFS that explores `B` first can reach `D` after three edges even though the direct edge has length one. BFS chooses a minimum edge count under the unit-cost contract.
+
+```java
+import java.util.Arrays;
+import java.util.List;
+
+public class GraphExample {
+    public static void main(String[] args) {
+        GraphJava g = new GraphJava(5, new int[][]{{0,1},{0,2},{1,3},{2,3}});
+        if (!Arrays.equals(g.distances(0), new int[]{0,1,1,2,-1})
+                || !g.dfs(0).equals(List.of(0,1,3,2)))
+            throw new AssertionError("BFS distances and DFS frame order");
     }
 }
 ```
 
-### 2. Не обработали несвязный граф
+## Connectivity and cycle detection
+
+One traversal visits only vertices reachable from its source. To label every undirected component, iterate over the entire registered vertex set and start another traversal whenever an unlabeled vertex is found. Each traversal assigns one component ID, including singleton isolated vertices. Precomputed labels answer subsequent static connectivity queries in constant time; rerunning a full traversal for every pair is unnecessary.
+
+For directed graphs, ordinary reachability is asymmetric. Weak connectivity ignores direction, while strong connectivity requires paths both ways. Repeated outgoing traversals do not automatically produce strongly connected components. [Princeton’s directed-graph chapter](https://algs4.cs.princeton.edu/42digraph/) explains the distinction and leads to dedicated SCC algorithms.
+
+For an undirected simple graph, DFS can ignore the edge leading back to its parent. A visited neighbor reached by another edge reveals a cycle. In a multigraph, track the **parent edge ID**, not merely the parent vertex. Two distinct edges between `u` and `v` form a two-edge cycle; ignoring every incidence to the parent would miss it. A self-loop is a one-edge cycle. [Princeton’s cycle implementation](https://algs4.cs.princeton.edu/41graph/Cycle.java.html) also treats parallel edges specially.
+
+Directed cycle detection instead uses three states: undiscovered, active and finished. An edge to an active ancestor closes a directed cycle; an edge to a finished vertex may simply connect two branches. In `0→1`, `0→2`, `1→2`, the graph is acyclic even though the last edge can encounter a previously visited vertex.
+
+```mermaid
+flowchart LR
+  W["Undiscovered"] -->|"enter DFS frame"| G["Active on current path"]
+  G -->|"all neighbors completed"| B["Finished"]
+  U["Current vertex examines neighbor"] -->|"neighbor active"| C["Directed cycle"]
+  U -->|"neighbor finished"| S["No cycle proved by this edge"]
+```
+
+The active state must correspond to the current DFS continuation, not every vertex waiting somewhere in a generic work stack. A large explicit pending set is not itself a recursion path. Frame-based DFS makes this distinction reliable.
+
+## Topological ordering and dependency direction
+
+A topological order lists every directed edge’s source before its target. It exists exactly when the graph is a DAG. For scheduling, choose `prerequisite → dependent`; an in-degree-zero task has no unfinished predecessors and can run first. A graph that instead stores `dependent → prerequisite` is a valid model too, but the required processing order must be interpreted accordingly. Direction is a modeling convention, not an intrinsic truth about the word “depends.”
+
+DFS builds a topological order by reversing completion order after verifying that no active-state back edge exists. Along a DAG edge `u→v`, either `v` finishes during `u`’s exploration or has already finished, so reverse completion places `u` before `v`.
+
+Kahn’s algorithm counts incoming incidences, puts all zero-in-degree vertices in a ready queue, emits one, and subtracts each outgoing incidence from its target’s remaining count. Parallel edges must be counted and removed consistently. If fewer than `V` vertices are emitted, a cycle prevents completion. Vertices left over can include descendants blocked by a cycle, so the residual set is not exactly the set of vertices belonging to cycles.
+
+Neither method promises a unique order. A FIFO ready queue gives an insertion-dependent valid answer; a priority queue can select the smallest ready label at additional cost. Kahn’s readiness queue is not a shortest-distance BFS frontier. [The complete Princeton indegree implementation](https://algs4.cs.princeton.edu/42digraph/TopologicalX.java.html) shows this dependency-removal invariant.
+
+```python
+from graph_models import Graph
+
+courses = Graph(4, [(0, 1), (0, 2), (1, 3)], directed=True)
+for order in [courses.topological(), courses.dfs_topological()]:
+    assert len(order) == 4
+    positions = {v: i for i, v in enumerate(order)}
+    assert all(positions[u] < positions[v] for u, v, _ in courses.edges)
+assert Graph(2, [(0, 1), (1, 0)], directed=True).topological() is None
+assert Graph(2, [(0, 1), (0, 1)]).undirected_cycle()
+assert Graph(4, [(0, 1)]).components()[0] == 3
+```
+
+## Weighted paths: choose an algorithm with the right proof
+
+BFS minimizes edge count. If a direct edge costs `10` while a two-edge route costs `1 + 1`, the fewest-edge route costs more. For nonnegative edge weights, Dijkstra’s algorithm repeatedly selects the smallest tentative distance and relaxes outgoing edges. Nonnegativity ensures that reaching an unprocessed vertex through another unprocessed region cannot improve an already-minimal extracted distance.
+
+Zero weights are allowed. Negative edges invalidate the greedy finalization argument: a later route may decrease a previously finalized distance. Reject negative weights explicitly rather than hoping that a particular example happens to work. The companions validate every stored edge, including currently unreachable ones, to keep the graph-level contract stable between sources.
+
+A lazy binary heap inserts a new `(distance, vertex)` entry after each successful improvement. When an old entry is removed, compare it with the current best distance and skip it if stale. [Python heapq](https://docs.python.org/3/library/heapq.html) supplies the heap operations; the integer vertex label provides a deterministic tie-breaker. Arbitrary payload objects may require a separate sequence number so equal priorities do not compare unorderable payloads.
+
+The lazy heap can retain `O(E)` entries. Its general multigraph bound is `O(V + E log(E + 1))` work and `O(V + E)` auxiliary storage, apart from integer bit costs; an indexed decrease-key heap has different bounds. Do not copy an `O(V)` heap-space claim from an indexed implementation onto a lazy one. Kotlin’s exact distances use `BigInteger`, Python’s integers grow, and unreachable distance is `null`/`None`. This avoids both overflowing path sums and confusing a legitimate maximum value with an infinity sentinel.
 
 ```kotlin
-// НЕПРАВИЛЬНО: обходим только одну компоненту
-fun traverseBroken(graph: List<List<Int>>) {
-    val visited = BooleanArray(graph.size)
-    dfs(0, visited, graph)  // Начинаем только с 0
-}
+import graphintro.*
+import java.math.BigInteger
 
-// ПРАВИЛЬНО: запускаем DFS от каждой непосещённой вершины
-fun traverseCorrect(graph: List<List<Int>>) {
-    val visited = BooleanArray(graph.size)
-
-    for (i in graph.indices) {
-        if (!visited[i]) {
-            dfs(i, visited, graph)  // Новая компонента
-        }
-    }
+fun main() {
+    val huge = BigInteger.ONE.shiftLeft(100)
+    val g = Graph(4, listOf(Edge(0, 1, huge), Edge(1, 2, huge)), true)
+    check(g.dijkstra(0) == listOf(BigInteger.ZERO, huge, huge * BigInteger.TWO, null))
+    val parallel = Graph(2, listOf(Edge(0, 1), Edge(0, 1)))
+    check(parallel.undirectedCycle())
 }
 ```
 
-### 3. Перепутали направление рёбер
+[Princeton’s shortest-path chapter](https://algs4.cs.princeton.edu/44sp/) develops relaxation and algorithm selection. Its [Dijkstra implementation](https://algs4.cs.princeton.edu/44sp/DijkstraSP.java.html) uses an indexed priority queue and a different numeric representation; it is a source reference, not the code executed by the companion checks.
 
-```kotlin
-// НЕПРАВИЛЬНО: для ориентированного графа добавили обратное ребро
-fun buildGraphBroken(edges: List<Pair<Int, Int>>): List<MutableList<Int>> {
-    val graph = List(n) { mutableListOf<Int>() }
+| Problem contract | Algorithm and main bound | Qualification |
+| --- | --- | --- |
+| Minimum edge count | BFS, `O(V + E)` | Adjacency lists and unit edge costs |
+| Nonnegative weighted source paths | Dijkstra | Bound depends on priority queue and arithmetic |
+| Negative edges | Bellman–Ford, `O(VE)` standard relaxation bound | Detect source-reachable negative cycles; no finite optimum for affected targets |
+| Weighted DAG | Relax in topological order, `O(V + E)` | Negative weights are allowed because no cycle exists |
+| All pairs | Floyd–Warshall, `O(V³)` time / `O(V²)` state | Requires negative-cycle handling and safe absence arithmetic |
+| Minimum spanning forest | Kruskal or Prim | Undirected total connection cost, not shortest routes from a source |
+| Repeated undirected connectivity after insertions | Disjoint-set union | Amortized inverse-Ackermann operations; ordinary DSU does not support arbitrary deletions |
 
-    for ((u, v) in edges) {
-        graph[u].add(v)
-        graph[v].add(u)  // BUG: это для неориентированного графа!
-    }
+A reachable negative cycle does not make every target’s distance unbounded: it affects targets reachable from that cycle. An unreachable negative cycle cannot alter source distances. Bellman–Ford and Floyd–Warshall need to report or propagate the appropriate condition rather than returning a finite number as if an optimum existed.
 
-    return graph
-}
+A minimum spanning tree minimizes the total weight needed to connect vertices; it need not preserve any source’s shortest routes. Kruskal sorts edges and joins different components, commonly costing `O(E log E)` plus union-find work; Prim grows a tree across its minimum crossing edge, with bounds dependent on heap or dense-matrix storage. Disconnected graphs produce a spanning forest. [Princeton’s MST chapter](https://algs4.cs.princeton.edu/43mst/) supplies the cut/cycle reasoning. Network flow adds capacities and conservation constraints; [the max-flow exercises](https://algs4.cs.princeton.edu/64maxflow/) connect that optimization model to edge-disjoint and vertex-disjoint paths. These algorithms deserve their own proofs rather than being interchangeable uses of a generic traversal.
 
-// ПРАВИЛЬНО: уважаем направление
-fun buildDirectedGraph(edges: List<Pair<Int, Int>>): List<MutableList<Int>> {
-    val graph = List(n) { mutableListOf<Int>() }
+```python
+from graph_models import Graph
 
-    for ((u, v) in edges) {
-        graph[u].add(v)  // Только в одну сторону
-    }
-
-    return graph
-}
+g = Graph(4, [(0, 1, 10), (0, 2, 1), (2, 1, 1)], directed=True)
+assert g.shortest_path(0, 1) == [0, 1]  # Minimum hops, not minimum weight.
+assert g.dijkstra(0) == [0, 2, 1, None]
+zero = Graph(2, [(0, 1, 9), (0, 1, 0)], directed=True)
+assert zero.matrix() == [[None, 0], [None, None]]
+assert zero.dijkstra(0) == [0, 0]
 ```
 
-### 4. BFS: отметили visited после извлечения из очереди
+## From stored edges to real systems
 
-```kotlin
-// НЕПРАВИЛЬНО: вершина может быть добавлена несколько раз
-fun bfsBroken(start: Int) {
-    val visited = mutableSetOf<Int>()
-    val queue: Queue<Int> = LinkedList()
-    queue.offer(start)
+A grid is an implicit graph: coordinates are vertices, permitted moves generate neighbors, and obstacles remove vertices or edges. Four-direction and eight-direction movement have different connectivity and distance contracts. Word transformations similarly generate implicit neighbors; constructing every pairwise edge can dominate the traversal itself.
 
-    while (queue.isNotEmpty()) {
-        val node = queue.poll()
-        if (node in visited) continue  // Поздно проверять!
-        visited.add(node)  // BUG: слишком поздно
+Multi-source BFS initializes all valid sources at distance zero and propagates their shared frontier. This finds the distance to the nearest source under equal edge costs, as in simultaneous infection or nearest-facility problems. Bipartite testing colors each component with alternating colors and rejects any edge joining equal colors; odd cycles and self-loops provide counterexamples. Graph cloning needs an original-to-copy identity map before descending so cycles and shared neighbors stay shared.
 
-        for (neighbor in adj[node]) {
-            if (neighbor !in visited) {
-                queue.offer(neighbor)  // Может добавиться несколько раз
-            }
-        }
-    }
-}
+Dependency graphs appear in compilers, package managers, deployments and agent workflows. A cycle can indicate a mistaken dependency, a legitimate feedback loop requiring explicit iteration, or a modeling boundary that needs changing. A DAG alone does not schedule scarce workers, model failures or guarantee that an external action is idempotent.
 
-// ПРАВИЛЬНО: отмечаем при добавлении в очередь
-fun bfsCorrect(start: Int) {
-    val visited = mutableSetOf(start)  // Сразу отмечаем start
-    val queue: Queue<Int> = LinkedList()
-    queue.offer(start)
+Graph storage also appears in recommendation systems, relational join models, graph databases and knowledge-base links. A hyperlink edge means “references,” which need not mean “requires prior understanding.” Learning paths should therefore distinguish prerequisite direction from an associative cross-link. PageRank is a historical example of ranking through a link graph and a random-surfer model; [Brin and Page’s search-engine paper](https://snap.stanford.edu/class/cs224w-readings/Brin98Anatomy.pdf) gives the original context without establishing how any current search product ranks every query.
 
-    while (queue.isNotEmpty()) {
-        val node = queue.poll()
+For a production graph, specify identity, edge provenance, snapshot versus concurrent mutation, duplicate policy, ordering and access control. A traversal over a changing graph may observe no single coherent version. Immutable local adjacency snapshots help stabilize the algorithm input, but they do not solve distributed consistency or authorization.
 
-        for (neighbor in adj[node]) {
-            if (neighbor !in visited) {
-                visited.add(neighbor)  // ДО добавления в очередь
-                queue.offer(neighbor)
-            }
-        }
-    }
-}
-```
+## Practice and deeper reading
 
-### 5. Использовали рекурсивный DFS на большом графе
+Start with reachability and path reconstruction. Trace the diamond by hand, verify that every discovered vertex enters the BFS queue once, and compare a DFS first path with a BFS shortest path. Then add an isolated vertex, a self-loop and two parallel edges. Explain how each changes degree, reachability and cycle behavior.
 
-```kotlin
-// ОПАСНО: может вызвать StackOverflowError
-fun dfsBroken(node: Int, visited: MutableSet<Int>) {
-    visited.add(node)
-    for (neighbor in adj[node]) {
-        if (neighbor !in visited) {
-            dfsBroken(neighbor, visited)  // Глубокая рекурсия!
-        }
-    }
-}
+For topological ordering, validate every edge against the returned positions rather than requiring one particular ordering. Add a cycle with an outgoing edge to an otherwise acyclic vertex and explain why that descendant is blocked without belonging to the cycle. For Dijkstra, compare the implementation against exhaustive small-graph distances, then test zero edges, stale heap entries, unreachable vertices, negative-edge rejection and sums larger than signed `Long`.
 
-// БЕЗОПАСНО: итеративный DFS с явным стеком
-fun dfsIterative(start: Int): Set<Int> {
-    val visited = mutableSetOf<Int>()
-    val stack = ArrayDeque<Int>()
-    stack.push(start)
+Practice problems can be organized by the model they teach: Flood Fill, Number of Islands, Number of Provinces, Keys and Rooms and Find if Path Exists develop connectivity; Town Judge develops degree reasoning; Course Schedule and Course Schedule II develop cycle/order contracts; Clone Graph develops identity preservation; Is Graph Bipartite develops coloring; Network Delay Time develops weighted relaxation; Rotting Oranges develops multi-source layers; Shortest Path in Binary Matrix and Word Ladder develop implicit graphs. Alien Dictionary adds ordering inference, Reconstruct Itinerary needs Eulerian traversal, and Critical Connections requires bridge reasoning. Follow [[dfs-bfs-patterns]], [[topological-sort-pattern]], [[union-find-pattern]], [[shortest-paths]], [[minimum-spanning-tree]] and [[graph-advanced]] as those prerequisites become secure.
 
-    while (stack.isNotEmpty()) {
-        val node = stack.pop()
-        if (node in visited) continue
-        visited.add(node)
+Run the [complete graph checks](../examples/check_graphs.py) from the vault root with `python3 100-foundations/cs-fundamentals/examples/check_graphs.py`. Bounded exhaustive graph families use independent Floyd–Warshall, permutation, forest-edge and recursive-order references. These samples support concrete implementation contracts; they are not performance benchmarks or executions of every advanced algorithm mentioned here.
 
-        for (neighbor in adj[node]) {
-            if (neighbor !in visited) {
-                stack.push(neighbor)
-            }
-        }
-    }
-
-    return visited
-}
-```
-
----
-
-## Когда использовать?
-
-### Выбор представления графа
-
-```
-                    ТВОЙ ГРАФ
-                        │
-        ┌───────────────┼───────────────┐
-        │               │               │
-   E близко к V²?   E << V²?      Часто проверяешь
-   (> V²/2 рёбер)  (мало рёбер)   наличие ребра?
-        │               │               │
-        ▼               ▼               ▼
-  ADJACENCY MATRIX  ADJACENCY LIST  ADJACENCY MATRIX
-                                   (или HashSet в list)
-```
-
-### Выбор алгоритма обхода
-
-| Задача | Алгоритм | Почему |
-|--------|----------|--------|
-| Кратчайший путь (невзвешенный) | BFS | Обходит по уровням |
-| Кратчайший путь (взвешенный, ≥0) | Dijkstra | Жадно берёт минимум |
-| Кратчайший путь (отриц. веса) | Bellman-Ford | Обрабатывает отрицательные |
-| Все пары кратчайших путей | Floyd-Warshall | Оптимально для плотных |
-| Обнаружение цикла | DFS | Отслеживает back edges |
-| Топологическая сортировка | DFS или Kahn | Зависимости |
-| Связность | DFS/BFS/Union-Find | Любой подходит |
-| Компоненты связности | DFS | Простая реализация |
-| Минимальное остовное дерево | Kruskal/Prim | Kruskal для разреженных |
-
-### Сравнение с другими структурами
-
-| Структура | Преимущества | Недостатки | Когда использовать |
-|-----------|-------------|------------|-------------------|
-| Граф | Произвольные связи | Сложнее деревьев | Сети, зависимости |
-| Дерево | Иерархия, нет циклов | Только один путь | Файловая система, DOM |
-| Список | Линейный доступ | Нет связей между элементами | Последовательности |
-| Hash Map | O(1) lookup | Нет связей | Ключ-значение |
-
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **Q:** Почему BFS гарантирует кратчайший путь в невзвешенном графе, а DFS — нет?
-
-   **A:** BFS обходит граф "волнами" — сначала все вершины на расстоянии 1, потом на расстоянии 2, и т.д. Когда BFS достигает вершины, это происходит по кратчайшему пути. DFS идёт вглубь и может найти длинный путь первым.
-
-2. **Q:** Когда использовать итеративный DFS вместо рекурсивного?
-
-   **A:** Когда граф может быть очень глубоким (>10000 вершин в цепочке). Рекурсия использует системный стек, который ограничен (~1-10 MB). Явный стек использует heap, который значительно больше.
-
-3. **Q:** Как определить, является ли граф деревом?
-
-   **A:** Граф с V вершинами — дерево тогда и только тогда, когда:
-   - Он связен (одна компонента связности)
-   - Имеет ровно V-1 рёбер
-   - Не содержит циклов (любые 2 условия из 3 достаточны)
-
-4. **Q:** Почему для Dijkstra нельзя использовать отрицательные веса?
-
-   **A:** Dijkstra — жадный алгоритм. Он помечает вершину как "обработанную" после нахождения минимального пути к ней. С отрицательными весами может оказаться, что есть более короткий путь через уже обработанную вершину.
-
-5. **Q:** В чём разница между связным и сильно связным графом?
-
-   **A:** Связный — для неориентированных графов (есть путь между любыми вершинами). Сильно связный — для ориентированных (есть путь в обе стороны между любыми вершинами).
-
-### LeetCode задачи
-
-#### Easy
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 733 | [Flood Fill](https://leetcode.com/problems/flood-fill/) | BFS/DFS от стартовой точки |
-| 997 | [Find the Town Judge](https://leetcode.com/problems/find-the-town-judge/) | In-degree = N-1, Out-degree = 0 |
-| 1971 | [Find if Path Exists](https://leetcode.com/problems/find-if-path-exists-in-graph/) | BFS/DFS или Union-Find |
-
-#### Medium
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 200 | [Number of Islands](https://leetcode.com/problems/number-of-islands/) | Подсчёт компонент через DFS/BFS |
-| 207 | [Course Schedule](https://leetcode.com/problems/course-schedule/) | Cycle detection в directed graph |
-| 210 | [Course Schedule II](https://leetcode.com/problems/course-schedule-ii/) | Топологическая сортировка |
-| 133 | [Clone Graph](https://leetcode.com/problems/clone-graph/) | BFS/DFS + HashMap для копий |
-| 547 | [Number of Provinces](https://leetcode.com/problems/number-of-provinces/) | Connected components |
-| 785 | [Is Graph Bipartite?](https://leetcode.com/problems/is-graph-bipartite/) | BFS с 2-раскраской |
-| 743 | [Network Delay Time](https://leetcode.com/problems/network-delay-time/) | Dijkstra |
-| 994 | [Rotting Oranges](https://leetcode.com/problems/rotting-oranges/) | Multi-source BFS |
-| 841 | [Keys and Rooms](https://leetcode.com/problems/keys-and-rooms/) | DFS reachability |
-| 1091 | [Shortest Path in Binary Matrix](https://leetcode.com/problems/shortest-path-in-binary-matrix/) | BFS с 8 направлениями |
-
-#### Hard
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 127 | [Word Ladder](https://leetcode.com/problems/word-ladder/) | BFS на implicit graph |
-| 269 | [Alien Dictionary](https://leetcode.com/problems/alien-dictionary/) | Topological sort |
-| 332 | [Reconstruct Itinerary](https://leetcode.com/problems/reconstruct-itinerary/) | Hierholzer (Eulerian path) |
-| 1192 | [Critical Connections](https://leetcode.com/problems/critical-connections-in-a-network/) | Tarjan (bridges) |
-
----
-
-## Связанные темы
-
-### Prerequisites (нужно знать перед графами)
-
-- arrays — основа для представления графа
-- [[hash-tables]] — HashMap для adjacency list
-- queues — для BFS
-- stacks — для итеративного DFS
-- recursion — для рекурсивного DFS
-
-### Что изучать после графов
-
-- [[trees-binary]] — частный случай графа (связный ациклический)
-- [[union-find-pattern]] — эффективная проверка связности
-- [[dfs-bfs-patterns]] — паттерны решения задач
-- [[topological-sort-pattern]] — упорядочивание зависимостей
-- [[shortest-paths]] — Dijkstra, Bellman-Ford подробно
-- [[minimum-spanning-tree]] — Kruskal, Prim
-- [[graph-advanced]] — SCCs, bridges, articulation points
-
-### Алгоритмы, основанные на графах
-
-- Shortest path: Dijkstra, Bellman-Ford, Floyd-Warshall
-- MST: Kruskal, Prim
-- Connectivity: Union-Find, Tarjan (SCCs)
-- Flow: Ford-Fulkerson, Edmonds-Karp
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Adjacency matrix лучше" | Matrix O(V²) память. **Adjacency list** O(V+E) — лучше для sparse графов |
-| "DFS и BFS дают одинаковый результат" | DFS не даёт **shortest path**. BFS гарантирует shortest в unweighted |
-| "Directed и undirected — почти одинаково" | **Разная семантика**: cycle detection, SCCs только для directed. Edge добавляется дважды для undirected |
-| "Union-Find = DFS для компонент" | Union-Find **амортизированно O(α(n)) ≈ O(1)**. DFS — O(V+E) каждый запрос |
-| "Dijkstra работает с отрицательными весами" | **Нет!** Для отрицательных весов нужен Bellman-Ford. Dijkstra может дать неправильный ответ |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в Graphs |
-|--------------|---------------------|
-| **Graph Representation** | Adjacency List O(V+E), Adjacency Matrix O(V²), Edge List O(E) |
-| **Graph Traversal** | DFS (глубина), BFS (ширина). Основа всех graph алгоритмов |
-| **Connectivity** | Union-Find для dynamic connectivity. DFS/BFS для static |
-| **Shortest Path** | BFS (unweighted), Dijkstra (non-negative), Bellman-Ford (any weights) |
-| **Topological Sort** | DFS postorder reverse. Только для DAG. Dependency resolution |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Euler, L. (1736). "Solutio problematis ad geometriam situs pertinentis."** — Задача о кёнигсбергских мостах: рождение теории графов как математической дисциплины.
-- **Cormen, T. et al. (2009). "Introduction to Algorithms (CLRS)."** — Главы 22-26: формальные определения графов, BFS/DFS с доказательствами корректности, алгоритмы кратчайших путей (Dijkstra, Bellman-Ford), MST (Kruskal, Prim), потоки в сетях.
-- **Diestel, R. (2017). "Graph Theory", 5th Ed. Springer.** — Фундаментальный учебник по теории графов: связность, планарность, раскраски, экстремальная теория графов.
-- **Tarjan, R. (1972). "Depth-First Search and Linear Graph Algorithms."** SIAM J. Computing. — Классическая работа: DFS-деревья, классификация рёбер, сильно связные компоненты за O(V + E).
-
-### Практические руководства
-- [Tech Interview Handbook — Graph](https://www.techinterviewhandbook.org/algorithms/graph/) — cheatsheet для интервью
-- [GeeksforGeeks — Graph Representations](https://www.geeksforgeeks.org/dsa/graph-and-its-representations/) — tutorial по представлениям
-- [CP-Algorithms — Disjoint Set Union](https://cp-algorithms.com/data_structures/disjoint_set_union.html) — DSU для компонент связности
-- [USACO Guide — Graph Traversal](https://usaco.guide/silver/graph-traversal) — структурированное обучение
-- [Kodeco — Graphs in Kotlin](https://www.kodeco.com/books/data-structures-algorithms-in-kotlin/v1.0/chapters/19-graphs) — реализация на Kotlin
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему BFS находит кратчайший путь в невзвешенном графе, а DFS -- нет?
-> BFS обходит вершины по уровням (расстоянию от старта): сначала все на расстоянии 1, потом 2 и т.д. Первое посещение вершины гарантирует кратчайший путь. DFS идёт вглубь, может найти длинный путь раньше короткого, без гарантий оптимальности.
-
-> [!question]- Тебе дан граф из 100000 вершин и 200000 рёбер. Adjacency list или adjacency matrix -- что выбрать?
-> Adjacency list: O(V+E) = 300000 памяти. Adjacency matrix: O(V^2) = 10^10 памяти -- не влезет. Для разреженных графов (E << V^2) всегда выбираем adjacency list. Matrix оправдана только для плотных графов или когда нужна O(1) проверка ребра.
-
-> [!question]- Как обнаружить цикл в направленном графе с помощью DFS?
-> Используем три цвета: белый (не посещён), серый (в обработке), чёрный (завершён). Если DFS встречает серую вершину -- найден цикл (back edge). Серая вершина означает, что мы ещё в процессе обхода её поддерева, и возврат к ней образует цикл.
-
-> [!question]- В каких реальных системах графы используются как основная модель данных?
-> Социальные сети (дружба, подписки), навигация (карты, GPS), компиляторы (граф зависимостей), сети (маршрутизация пакетов), рекомендательные системы, базы данных (Neo4j), package managers (npm, gradle).
-
----
-
-## Ключевые карточки
-
-Какие два основных способа представления графа?
-?
-Adjacency List: массив списков соседей. O(V+E) память, эффективен для разреженных графов. Adjacency Matrix: матрица V*V. O(V^2) память, O(1) проверка ребра, для плотных графов.
-
-Чем DFS отличается от BFS?
-?
-DFS (стек/рекурсия): идёт вглубь, находит циклы, топологическую сортировку, компоненты связности. BFS (очередь): обходит по уровням, находит кратчайший путь в невзвешенном графе. Оба O(V+E).
-
-Что такое топологическая сортировка?
-?
-Линейный порядок вершин DAG (направленного ациклического графа): для каждого ребра u->v, u стоит перед v. Реализуется через DFS (обратный postorder) или алгоритм Кана (BFS с in-degree). Применение: порядок сборки, расписание.
-
-Как найти компоненты связности?
-?
-Для неориентированного графа: запускаем DFS/BFS из каждой непосещённой вершины, каждый запуск -- новая компонента. Для ориентированного (SCC): алгоритм Косарайю (два DFS) или Тарьяна (один DFS).
-
-Какие типы графов существуют?
-?
-Направленный/ненаправленный, взвешенный/невзвешенный, циклический/ациклический (DAG), связный/несвязный, полный, двудольный (bipartite). Каждый тип имеет свои алгоритмы и свойства.
-
-Что такое back edge и зачем он нужен?
-?
-Back edge -- ребро от потомка к предку в DFS-дереве. Наличие back edge в направленном графе означает цикл. В ненаправленном графе любое ребро к посещённому узлу (кроме родителя) образует цикл.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-
-|-------------|------|-------|
-
-| Следующий шаг | [[algorithms/graph-algorithms]] | Алгоритмы на графах: BFS, DFS, Dijkstra |
-
-| Углубиться | [[algorithms/graph-advanced]] | Продвинутые графовые алгоритмы |
-
-| Смежная тема | [[patterns/topological-sort-pattern]] | Паттерн топологической сортировки |
-
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-
-*Обновлено: 2026-01-06 — добавлены педагогические секции (интуиция графов, типичные ошибки BFS/DFS, 5 ментальных моделей)*
-
----
-
-[[trees-binary|← Binary Trees]] | [[cs-fundamentals-overview|CS Fundamentals MOC]] | [[heaps-priority-queues|Heaps →]]
+For foundational study, Robert Sedgewick and Kevin Wayne’s *Algorithms*, fourth edition, connects the linked authored explanations to full implementations. Cormen, Leiserson, Rivest and Stein’s *Introduction to Algorithms* develops proofs across traversal, shortest paths, spanning trees and flows. Reinhard Diestel’s [author site](https://diestel-graph-theory.com/) identifies *Graph Theory*, sixth edition (2025), for deeper mathematical work. The bibliographic records for [Dijkstra’s 1959 paper](https://api.crossref.org/works/10.1007/BF01386390) and [Tarjan’s 1972 paper](https://api.crossref.org/works/10.1137/0201010) identify historical roots; metadata and abstracts do not substitute for reading the full papers. Continue to [[graph-algorithms]] after the representation and traversal invariants are clear.

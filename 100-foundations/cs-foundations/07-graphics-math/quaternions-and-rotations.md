@@ -1,7 +1,7 @@
 ---
-title: "Кватернионы и вращения: от Hamilton 1843 до slerp в production"
+title: "Quaternions and rotations: conventions, composition and interpolation"
 created: 2026-04-20
-modified: 2026-04-20
+modified: 2026-10-31
 type: deep-dive
 status: published
 confidence: high
@@ -22,718 +22,205 @@ prerequisites:
   - "[[vectors-in-3d-graphics]]"
   - "[[matrices-for-transformations]]"
 primary_sources:
-  - url: "https://dl.acm.org/doi/10.1145/325165.325242"
-    title: "Shoemake, K. (1985). Animating Rotation with Quaternion Curves. SIGGRAPH '85, pp. 245-254."
-    accessed: 2026-04-20
-  - url: "http://graphics.cs.cmu.edu/nsp/course/15-464/Fall05/assignments/p245-shoemake.pdf"
-    title: "Shoemake 1985 (PDF on CMU mirror)"
-    accessed: 2026-04-20
-  - url: "https://en.wikipedia.org/wiki/Quaternion"
-    title: "Wikipedia: Quaternion — formal definition, multiplication, history"
-    accessed: 2026-04-20
-  - url: "https://en.wikipedia.org/wiki/Gimbal_lock"
-    title: "Wikipedia: Gimbal lock — Euler-angle degeneracy"
-    accessed: 2026-04-20
-  - url: "https://en.wikipedia.org/wiki/Slerp"
-    title: "Wikipedia: Slerp — spherical linear interpolation"
-    accessed: 2026-04-20
-  - url: "https://math.ucr.edu/~huerta/introquaternions.pdf"
-    title: "Huerta: Introducing the Quaternions (UCR course notes)"
-    accessed: 2026-04-20
-  - url: "https://github.com/romainguy/kotlin-math"
-    title: "kotlin-math 1.6.0 — Quaternion type and operations"
-    accessed: 2026-04-20
-  - url: "https://google.github.io/filament/Filament.md.html"
-    title: "Filament documentation — quaternion usage in TransformManager"
-    accessed: 2026-04-20
-reading_time: 42
+  - url: "https://gamemath.com/book/orient.html"
+    title: "Dunn and Parberry: orientation representations"
+    accessed: 2026-10-31
+  - url: "https://raw.githubusercontent.com/romainguy/kotlin-math/0b38bdcc12c52dff4195e653995602cb61dae936/src/commonMain/kotlin/dev/romainguy/kotlin/math/Quaternion.kt"
+    title: "kotlin-math 1.8.0 exact quaternion implementation"
+    accessed: 2026-10-31
+  - url: "https://developers.google.com/ar/reference/java/com/google/ar/core/Pose"
+    title: "ARCore Pose and quaternion convention"
+    accessed: 2026-10-31
+reading_time: 35
 difficulty: 6
 ---
 
-# Кватернионы и вращения
+# Quaternions and rotations
 
-16 октября 1843 года Уильям Роуэн Гамильтон шёл с женой по Броухэм-мосту в Дублине на собрание Королевского Ирландского Общества. Десять лет он пытался расширить комплексные числа на трёхмерное пространство. Ни одна алгебра с тремя компонентами не давала замкнутого умножения. Прямо на мосту, в приступе inspiration, Гамильтон понял, что решение в четырёх измерениях, и вырезал ножом на каменном парапете моста формулу: `i² = j² = k² = ijk = −1`. Ирландское правительство в 1843 году вряд ли представляло, что эти четыре символа через 142 года переживут возрождение в SIGGRAPH-докладе Ken Shoemake (1985) — именно они с тех пор и управляют ориентацией всех виртуальных объектов в реальном времени: каждого persona в игре, каждого виртуального мебельного предмета в [[case-ikea-place-ar|IKEA Place]], каждой AR-поверхности в [[arcore-fundamentals|ARCore]].
+A three-dimensional orientation can be stored as a rotation matrix, an axis and angle, Euler angles or a unit quaternion. Each representation describes the same physical rotations while making different operations convenient. Quaternions are particularly useful for composing orientation changes and interpolating between poses. They do not remove the need to choose coordinate frames, component order, numerical policies or an animation path.
 
-Файл — четвёртый полный deep-dive блока M1. Опирается на [[vectors-in-3d-graphics]], [[matrices-for-transformations]] и [[homogeneous-coordinates-and-affine]]. Разбирает: почему Euler-углов недостаточно для профессиональной работы с вращениями; что такое кватернион и как он параметризует группу поворотов 3D-пространства; как формула Шуmake's slerp даёт плавную кинематическую интерполяцию; и где в современном Android-стеке — от kotlin-math до ARCore — кватернионы живут в production-коде.
+Begin with [[vectors-in-3d-graphics]] for dot and cross products and [[matrices-for-transformations]] for composition and coordinate maps. This chapter derives quaternion rotation, works through a complete 90-degree example, explains Euler singularities without blaming the resulting matrix, and develops interpolation and integration policies. [[homogeneous-coordinates-and-affine]] explains how the resulting rotation fits into a complete affine transform.
 
----
+## State the convention before the components
 
-## Зачем это знать
+The mathematical derivations and Python examples use scalar-first tuples `q=(w,x,y,z)`, Hamilton multiplication, right-handed active rotations and column vectors. An active rotation moves a vector in a fixed basis. A passive coordinate change describes the same geometry in a different basis and may use the inverse. The scalar-first notation is a choice for this explanation, not a universal storage standard.
 
-**Первый production-сценарий — плавное вращение предмета пальцем.** В [[case-planner-5d|Planner 5D]] пользователь крутит диван двумя пальцами. Разработчик хранит поворот как три Euler-угла (yaw, pitch, roll) и прибавляет к ним delta каждый кадр. В какой-то момент pitch приближается к ±90°, yaw и roll «слипаются» — **gimbal lock**. Анимация внезапно становится дёрганой, диван «прыгает» в непредсказуемую ориентацию. Это не баг приложения, это свойство Euler-углов, известное ещё со времён Cardano (1501–1576). Квутернионы закрывают этот класс багов архитектурно.
+In contrast, kotlin-math **1.8.0**, ARCore Pose and glTF use **`x,y,z,w`** at the interfaces inspected here. The Kotlin constructor's positional parameters are `x,y,z,w`, and `toFloatArray()` exports that order. Consequently a correctly interpreted ARCore quaternion does not require the scalar-first permutation claimed in the old chapter. Named arguments can make an adapter easier to read, but an adapter must follow the actual receiving signature. [Exact Kotlin implementation](https://raw.githubusercontent.com/romainguy/kotlin-math/0b38bdcc12c52dff4195e653995602cb61dae936/src/commonMain/kotlin/dev/romainguy/kotlin/math/Quaternion.kt), [ARCore Pose reference](https://developers.google.com/ar/reference/java/com/google/ar/core/Pose), [glTF specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html).
 
-**Второй сценарий — кинематографическая interpolation камеры.** [[case-ikea-place-ar|IKEA Place]] плавно показывает диван с разных ракурсов, когда пользователь выбрал модель из каталога. Между начальной и конечной ориентациями камеры нужна плавная интерполяция — «по кратчайшей дуге» на сфере ориентаций. Матрицы вращения при линейной интерполяции дают искривлённую траекторию (не-ортогональная матрица) и переменную скорость. Кватернионный slerp (Shoemake 1985) — математически корректный способ двигаться по сфере ориентаций с постоянной угловой скоростью.
+A boundary contract needs more than component order: identify the source and destination frames, whether the action is active or passive, the multiplication convention, angle units and normalization requirements. Copying four components between two XYZW interfaces can still be wrong if one represents world-from-camera and the other expects camera-from-world. Test a known basis rotation and a composition of two different axes; identity alone cannot expose most convention errors.
 
-**Третий сценарий — компактное представление и обмен между системами.** [[arcore-fundamentals|ARCore]] возвращает ориентацию телефона как кватернион. Unity/Unreal хранят transform как `position + quaternion + scale`. glTF стандарт использует кватернион в `node.rotation`. Каждый раз, когда вы читаете эти данные, вы сталкиваетесь с кватернионами, и альтернатив нет.
+## Quaternion algebra from dot and cross products
 
-Без понимания кватернионов производственный Android-код с 3D становится непрозрачным: вы копируете строку `quat.fromAxisAngle(axis, angle)` из документации, получаете какой-то результат, умножаете на что-то, получаете странное вращение, и отладить невозможно. С пониманием — кватернионы оказываются такими же естественными, как векторы: четыре числа с ясной геометрической интерпретацией.
+Write `q=w+xi+yj+zk`, with basis rules `i²=j²=k²=ijk=-1`. The products `ij=k`, `jk=i` and `ki=j` change sign when reversed. In scalar/vector notation `q=(w,v)`, the Hamilton product is
 
----
+$$
+(w_1,v_1)(w_2,v_2)=
+(w_1w_2-v_1\cdot v_2,\enspace 
+ w_1v_2+w_2v_1+v_1\times v_2).
+$$
 
-## Prerequisites
+The dot term supplies the scalar component; the cross term makes multiplication noncommutative. The operation is associative over exact arithmetic, so chains can be grouped, but swapping factors generally changes the rotation. A quaternion is also a four-dimensional real vector for addition and scaling; its additional multiplication is what makes it an algebra rather than merely an array of four values. [Dunn and Parberry's authored orientation chapter develops the representations and algebra.](https://gamemath.com/book/orient.html)
 
-| Тема | Зачем нужно |
-|---|---|
-| [[vectors-in-3d-graphics]] | Dot product и cross product — строительные блоки кватернионного умножения |
-| [[matrices-for-transformations]] | Понимание rotation matrix, против которой выстраивается сравнение |
-| [[homogeneous-coordinates-and-affine]] | Концепция «4 числа описывают структуру в 3D» повторяется, но здесь по-другому |
-| Школьная тригонометрия + комплексные числа (если знакомы) | Кватернионы — обобщение комплексных на 4D; знание `e^(iθ)` = `cos θ + i sin θ` сильно помогает |
+The conjugate is `q*=(w,-v)`, and `q*q*=(|q|²,0)`, with `|q|²=w²+x²+y²+z²`. A nonzero quaternion has inverse `q^-1=q*/|q|²`. Only for a unit quaternion does the conjugate equal the inverse. The zero quaternion has no inverse and cannot encode an orientation. A finite nonzero quaternion can be normalized, but directly summing component squares can overflow or underflow; the Python helper scales by the largest absolute component first.
 
----
+For a unit axis `u` and an angle `theta`, the rotation quaternion is
 
-## Терминология
+$$
+q=(\cos(\theta/2),u\sin(\theta/2)).
+$$
 
-| Термин | Определение | Аналогия из реальной жизни |
-|---|---|---|
-| Кватернион | Гиперкомплексное число `q = w + xi + yj + zk` (или эквивалентно `(w, x, y, z)`) | «Четырёхмерное комплексное число» |
-| Скалярная часть | `w` (иногда записывается как `q.w` или `s`) | «Вещественная часть» у комплексного числа |
-| Векторная часть | `(x, y, z)` | «Мнимая часть», но трёхмерная |
-| Unit quaternion (единичный) | `|q| = sqrt(w² + x² + y² + z²) = 1` | Единичный вектор, но в 4D |
-| Conjugate (сопряжённый) | `q* = (w, −x, −y, −z)` | Аналог `\bar{z} = a − bi` у комплексного |
-| Hamilton product | Умножение кватернионов; не коммутативно | «Комбинация двух вращений», как последовательная композиция в матрицах |
-| Axis-angle | Вращение, заданное осью и углом поворота вокруг неё | «Повернись вокруг этой оси на 45°» |
-| Gimbal lock | Вырождение Euler-углов при pitch ±90° | Замок на карданном подвесе гироскопа |
-| Slerp | Spherical Linear Interpolation; плавное движение по дуге на 4D-сфере ориентаций | Самолёт летит по большому кругу, а не по прямой на карте |
-| Nlerp | Normalized Linear Interpolation; аппроксимация slerp | «Быстрый slerp» — достаточно для большинства real-time случаев |
-| Double cover | `q` и `-q` описывают одну и ту же ориентацию | Две разные «дороги» приводят в одну точку |
+A spatial vector `v` is temporarily represented as the pure quaternion `(0,v)`, then rotated by `q*(0,v)*q*` for unit `q`. More generally `q*(0,v)*q^-1` cancels a nonzero quaternion's magnitude. Substituting the axis-angle components into this sandwich recovers Rodrigues' rotation formula, with `cos(theta)` and `sin(theta)`. That derivation explains the half angle: the two-sided quaternion action yields the full spatial angle.
 
----
+The [Python implementation](examples/quaternion_geometry.py) normalizes its rotation input before using the conjugate sandwich, making its nonzero-input policy explicit. Other APIs may require unit inputs or use a true inverse. In kotlin-math 1.8.0, the quaternion–vector operator actually uses `inverse(this)`, while the matrix conversion normalizes the quaternion in the inspected implementation. These are versioned observations, not permission to feed NaNs, zeros or arbitrarily extreme values to every helper.
 
-## Историческая справка
+## Work through a 90-degree rotation
 
-### От Gauss до Broom Bridge
+Rotate positive X to positive Y by a positive 90-degree rotation about Z. The scalar-first quaternion is `q=(c,0,0,c)`, where `c=sqrt(1/2)`, and the pure input is `p=(0,1,0,0)`. Multiplication gives `q*p=(0,c,c,0)`. Multiplying by `q*=(c,0,0,-c)` gives `(0,0,1,0)`, whose vector part is `(0,1,0)`.
 
-- **Caspar Wessel (1799), Jean-Robert Argand (1806), Gauss (1831)** — независимо вводят геометрическое представление комплексных чисел как точек на плоскости. Комплексное умножение оказывается эквивалентным вращению + масштабированию плоскости. Это естественным образом порождает вопрос: есть ли аналогичная структура для 3D?
-- **Rodrigues (1840)** — формула вращения 3D-вектора вокруг произвольной оси. Формально полностью эквивалентна кватернионному rotation, но записана в терминах векторов и тригонометрии. Rodrigues не видел связи с алгеброй.
-- **Hamilton (16 октября 1843)** — открытие кватернионов на Broom Bridge. Гамильтон вырезал на каменном парапете: `i² = j² = k² = ijk = −1`. Мемориальная табличка сейчас стоит на этом месте. Гамильтон провёл остаток жизни, продвигая кватернионы как универсальный язык физики.
-- **Maxwell (1870-е)** — использует кватернионы в первой формулировке электромагнитных уравнений.
-- **Gibbs (1881), Heaviside (1880-е)** — «вырезают» из кватерниона векторную часть и вводят современные dot и cross product. Они становятся предпочтительным инструментом для физики и инженерии, кватернионы отходят на второй план.
-- **1880–1900** — «вектор-кватернион war». Tait и Hamilton's ученики vs. Gibbs/Heaviside. Победа за последними — в учебниках физики векторный анализ становится стандартом.
+The intermediate result is useful: its scalar component is zero, and both X and Y components equal `c`. Substituting into the Hamilton formula checks the signs independently of a library overload. The corresponding column-vector rotation matrix is
 
-### Возвращение в компьютерной графике
+$$
+R(q)=\begin{pmatrix}
+1-2(y^2+z^2)&2(xy-wz)&2(xz+wy)\\
+2(xy+wz)&1-2(x^2+z^2)&2(yz-wx)\\
+2(xz-wy)&2(yz+wx)&1-2(x^2+y^2)
+\end{pmatrix}.
+$$
 
-- **1985 — Ken Shoemake.** В статье «[Animating Rotation with Quaternion Curves](https://dl.acm.org/doi/10.1145/325165.325242)» в [SIGGRAPH '85](http://graphics.cs.cmu.edu/nsp/course/15-464/Fall05/assignments/p245-shoemake.pdf) (pp. 245–254) Shoemake показывает, что кватернионы идеальны для интерполяции вращений в анимации. Он вводит **slerp** — spherical linear interpolation на 4D-сфере, где каждая точка — единичный кватернион, т. е. ориентация. Результат — плавное движение с постоянной угловой скоростью, математически естественное для 3D rotation.
-- **1990-е** — кватернионы входят в игровые движки. John Carmack их использует в Quake III для анимации скелетов.
-- **2000-е** — массовое принятие. DirectX, OpenGL, Unity, Unreal — все используют кватернионы для hierarchical animation.
-- **2010-е** — ARCore (Google) выдаёт ориентацию устройства как кватернион. ARKit (Apple) — аналогично. Vulkan специально не стандартизирует rotation representation, но все библиотеки (GLM, Filament, kotlin-math) предоставляют quaternion API.
-- **2025–2026** — каждая современная Android-библиотека для 3D (Filament, SceneView, kotlin-math, ARCore, Sceneform-наследники) использует кватернионы как основное представление вращений. Euler-углы остаются только для UI input (пользователь вводит «поверни на 45°»), немедленно конвертируются в кватернион.
+For a unit quaternion, this matrix is orthogonal with determinant one. Its transpose is its inverse. It does not include translation or nonuniform scale; those belong in a larger transform. The tests compare matrix action against the quaternion sandwich, check length preservation and verify orthogonality at the orientation used in the Euler singularity example.
 
-### Почему это интересно
-
-Открытие кватернионов в 1843 году было решением исключительно математической проблемы (расширение комплексных на 3D). Прикладное применение появилось через 142 года — в анимации компьютерной графики. Этот разрыв — классический пример того, как чистая математика становится технологией в неожиданном контексте. Альтернативная история графики, в которой кватернионы не были переоткрыты Shoemake, потребовала бы изобретения другого формализма — gimbal lock и трудности интерполяции матриц не исчезают, они ждут решения.
-
----
-
-## Теоретические основы
-
-### Мотивация: зачем четыре числа, если вращение — три степени свободы?
-
-3D-вращение имеет три степени свободы (три независимых параметра):
-- **Euler angles** — три угла `(yaw, pitch, roll)`.
-- **Axis-angle** — ось (единичный 3D-вектор, т. е. 2 независимых параметра) + угол поворота (1 параметр) = 3.
-- **Rotation matrix** — 3×3 = 9 чисел, но 6 ограничений (ортогональность + det = 1) → 3 степени свободы.
-- **Quaternion** — 4 числа, но ограничение `|q| = 1` → 3 степени свободы.
-
-Каждое представление параметризует одну и ту же группу поворотов `SO(3)`. Различия — в:
-- Компактности хранения.
-- Удобстве композиции.
-- Наличии сингулярностей (gimbal lock у Euler).
-- Гладкости интерполяции.
-
-Кватернионы выигрывают по композиции (Hamilton product — 16 умножений, против 27 у матриц 3×3) и интерполяции (slerp — единственный канонический способ двигаться по сфере).
-
-### Определение кватерниона
-
-Кватернион `q` — элемент четырёхмерного вещественного векторного пространства с билинейной операцией умножения, задаваемой правилами для базисных элементов `1, i, j, k`:
-
-```
-i² = j² = k² = ijk = −1
-ij = k,   jk = i,   ki = j
-ji = -k,  kj = -i,  ik = -j
-```
-
-Запись: `q = w + xi + yj + zk`, где `w, x, y, z` — вещественные числа. Альтернативная нотация: `q = (w, v)`, где `w` — скалярная часть, `v = (x, y, z)` — векторная часть.
-
-Умножение кватернионов (**Hamilton product**) применяет правила базисных элементов к общему произведению:
-
-```
-(w₁ + x₁i + y₁j + z₁k)(w₂ + x₂i + y₂j + z₂k) =
-   (w₁w₂ − x₁x₂ − y₁y₂ − z₁z₂)
- + (w₁x₂ + x₁w₂ + y₁z₂ − z₁y₂)i
- + (w₁y₂ − x₁z₂ + y₁w₂ + z₁x₂)j
- + (w₁z₂ + x₁y₂ − y₁x₂ + z₁w₂)k
-```
-
-Компактная форма в векторной нотации:
-
-```
-q₁ · q₂ = (w₁w₂ − v₁·v₂, w₁v₂ + w₂v₁ + v₁ × v₂)
-```
-
-где `·` — dot product, `×` — cross product. Это один из самых элегантных фактов: **Hamilton product объединяет dot и cross в одной операции**.
-
-**Ключевое свойство: не коммутативно.** `q₁ · q₂ ≠ q₂ · q₁` в общем случае. Это то же самое, что композиция вращений в 3D: сначала повернуть вокруг X, потом Y, — не то же, что сначала Y, потом X.
-
-### Conjugate, norm, inverse
-
-**Сопряжённый кватернион:** `q* = (w, −v) = w − xi − yj − zk`.
-
-**Норма (длина):** `|q| = sqrt(w² + x² + y² + z²) = sqrt(q · q*)`.
-
-**Inverse:** `q⁻¹ = q* / |q|²`. Для единичного кватерниона (`|q| = 1`) просто `q⁻¹ = q*` — inverse равен сопряжённому. Именно это делает unit quaternions такими дешёвыми.
-
-### Rotation через unit quaternion
-
-Фундаментальный результат (Hamilton, потом Cayley 1858):
-
-> **Всякое вращение 3D-пространства представимо как преобразование `v → q v q*` для некоторого единичного кватерниона `q`.**
-
-Точка `v = (vx, vy, vz)` представляется как «чистый» кватернион `v_q = (0, v)`. Результат `q · v_q · q*` — тоже чистый кватернион с векторной частью, равной повёрнутому вектору.
-
-**Axis-angle → quaternion.** Если вращение задано осью `axis = (ax, ay, az)` (единичной) и углом `θ`, то:
-
-```
-q = (cos(θ/2), ax·sin(θ/2), ay·sin(θ/2), az·sin(θ/2))
-```
-
-Именно половинный угол — не интуитивный момент. Причина — структура `q v q*`: применение кватерниона дважды (один раз слева как `q`, другой справа как `q*`) эффективно удваивает вращение. Поэтому для реального поворота на `θ` в кватернионе стоит `θ/2`.
-
-### Quaternion → rotation matrix
-
-Если `q = (w, x, y, z)` — единичный кватернион, соответствующая rotation matrix:
-
-```
-       | 1 − 2(y² + z²)    2(xy − wz)       2(xz + wy)    |
-R(q) = | 2(xy + wz)        1 − 2(x² + z²)   2(yz − wx)    |
-       | 2(xz − wy)        2(yz + wx)       1 − 2(x² + y²)|
-```
-
-Преобразование в обе стороны — рутинная операция в kotlin-math (`rotation(q: Quaternion): Mat4`) и в шейдерах (когда надо передать quaternion в mat3 для применения в vertex shader).
-
-### Double cover
-
-Важное свойство: `q` и `−q` дают одно и то же вращение. Это потому, что `(−q)(v)(−q)* = q v q*` — знак сокращается. Геометрически: сфера единичных кватернионов `S³` — **двойное накрытие** группы поворотов `SO(3)`.
-
-Практический эффект: при интерполяции между двумя кватернионами нужно выбрать, какой из двух representatives второго брать. Стандартная проверка — dot product `q₁ · q₂`: если отрицательный, заменить `q₂ → −q₂`, чтобы идти по короткой дуге.
-
-### Slerp — Shoemake 1985
-
-Для двух единичных кватернионов `q₁` и `q₂` с углом между ними `Ω` (где `cos(Ω) = q₁ · q₂`):
-
-```
-slerp(q₁, q₂, t) = (sin((1 − t)·Ω) / sin(Ω)) · q₁
-                 + (sin(t·Ω)       / sin(Ω)) · q₂
-```
-
-Параметр `t ∈ [0, 1]`:
-- `t = 0` → `slerp = q₁`
-- `t = 1` → `slerp = q₂`
-- `t = 0.5` → ориентация ровно посередине между `q₁` и `q₂`.
-
-Геометрически — движение по дуге большого круга на 4D-сфере. Угловая скорость постоянна — важно для визуально плавной анимации.
-
-**Особый случай:** если `q₁ ≈ q₂` (`Ω → 0`), `sin(Ω) → 0`, возможно деление на ноль. Защита: при `dot(q₁, q₂) > 0.9995` использовать линейную интерполяцию + normalize (**nlerp**) вместо slerp.
-
-### Nlerp (аппроксимация)
-
-```
-nlerp(q₁, q₂, t) = normalize((1 − t) · q₁ + t · q₂)
-```
-
-Это не настоящая интерполяция на сфере — путь движения слегка искривлён, угловая скорость непостоянна. Но:
-- Дёшево: линейная interpolation + normalize.
-- Коммутативна (`nlerp(a, b, t) = nlerp(b, a, 1-t)`).
-- Визуально отличие от slerp заметно только при больших углах (>45°) и при чувствительных анимациях.
-
-Большинство production engines используют nlerp для коротких анимаций (keyframes в skeletal animation) и slerp для критичных случаев (cinematic camera).
-
----
-
-## Уровень 1 — для начинающих
-
-Представьте, что у вас есть глобус, и вам нужно записать, как он сейчас стоит в комнате: наклонён вперёд, повёрнут налево, откинут немного вправо. Можно это описать тремя числами — «поверни на 30° вокруг вертикали, потом наклони на 20° к тебе, потом покрути на 10° вокруг своей оси». Это Euler-углы. Они интуитивны, но у них есть неприятное свойство: если вы наклонили глобус ровно на 90°, две из трёх осей «совпадают», и записать новое вращение становится неоднозначно.
-
-Кватернион — это четыре числа, которые описывают то же вращение, но без этой проблемы. Не думайте о них как о «четырёх углах»; они не такие. Скорее — как о «специальной записи», которую придумал математик Hamilton в 1843 году (изначально для чистой математики) и которую в 1985 году компьютерный график Ken Shoemake приспособил для плавной анимации.
-
-Главное, что вам надо знать: если нужно хранить ориентацию предмета (диван в Planner 5D, камера в AR, модель персонажа в игре) — храните её как кватернион. Если нужно повернуть пальцем — конвертируйте delta в кватернион и умножьте на существующий. Если нужно плавно интерполировать между двумя ориентациями — используйте slerp. Все современные Android-библиотеки (kotlin-math, Filament, ARCore) ожидают кватернионы как первый выбор — именно потому, что работают они предсказуемо и без gimbal lock.
-
----
-
-## Уровень 2 — для студента
-
-### Пошаговый пример: поворот вектора через кватернион
-
-Задача — повернуть вектор `v = (1, 0, 0)` на 90° вокруг оси Z.
-
-**Шаг 1. Ось и угол:**
-```
-axis = (0, 0, 1)  // ось Z
-θ = 90° = π/2 радиан
-```
-
-**Шаг 2. Построить кватернион:**
-```
-q.w = cos(θ/2) = cos(45°) = √2/2 ≈ 0.7071
-q.x = axis.x · sin(θ/2) = 0
-q.y = axis.y · sin(θ/2) = 0
-q.z = axis.z · sin(θ/2) = 1 · sin(45°) = √2/2 ≈ 0.7071
-```
-
-Итого: `q = (0.7071, 0, 0, 0.7071)`. Проверка: `|q|² = 0.5 + 0.5 = 1`. Единичный.
-
-**Шаг 3. Представить вектор как чистый кватернион:**
-```
-v_q = (0, 1, 0, 0)
-```
-
-**Шаг 4. Конjugate:**
-```
-q* = (0.7071, 0, 0, -0.7071)
-```
-
-**Шаг 5. Вычислить `q · v_q`:**
-```
-q · v_q = (0.7071 + 0 + 0 + 0)(0.7071) − (0 + 1 + 0 + 0)(0) − ...
-       = (0, 0.7071, 0.7071, 0)  [векторная часть: i·(0.7071), j·(0.7071)]
-```
-
-Подробнее, используя формулу `(w₁w₂ − v₁·v₂, w₁v₂ + w₂v₁ + v₁×v₂)`:
-- `w = 0.7071·0 − (0,0,0.7071)·(1,0,0) = 0 − 0 = 0`
-- `v = 0.7071·(1,0,0) + 0·(0,0,0.7071) + (0,0,0.7071)×(1,0,0)`
-- `(0,0,0.7071)×(1,0,0) = (0·0 − 0.7071·0, 0.7071·1 − 0·0, 0·0 − 0·1) = (0, 0.7071, 0)`
-- `v = (0.7071, 0, 0) + (0, 0, 0) + (0, 0.7071, 0) = (0.7071, 0.7071, 0)`
-
-Промежуточный результат: `q · v_q = (0, 0.7071, 0.7071, 0)`.
-
-**Шаг 6. Теперь умножить на `q*`:**
-```
-(q · v_q) · q* = (0, 0.7071, 0.7071, 0) · (0.7071, 0, 0, -0.7071)
-```
-
-- `w = 0·0.7071 − (0.7071, 0.7071, 0)·(0, 0, -0.7071) = 0 − 0 = 0`
-- `v = 0·(0,0,-0.7071) + 0.7071·(0.7071,0.7071,0) + (0.7071,0.7071,0)×(0,0,-0.7071)`
-- `(0.7071,0.7071,0)×(0,0,-0.7071) = (0.7071·(-0.7071) − 0·0, 0·0 − 0.7071·(-0.7071), 0.7071·0 − 0.7071·0) = (-0.5, 0.5, 0)`
-- `v = (0, 0, 0) + (0.5, 0.5, 0) + (-0.5, 0.5, 0) = (0, 1, 0)`
-
-Итог: `v' = (0, 1, 0)`. Вектор, который был `(1, 0, 0)`, после поворота на 90° вокруг Z стал `(0, 1, 0)` — совпадает с обычной интуицией. Кватернионная арифметика работает.
-
-В коде на kotlin-math:
+This complete Kotlin main runs against the published 1.8.0 JVM artifact with Java 21:
 
 ```kotlin
-val axis = Float3(0f, 0f, 1f)
-val angleDeg = 90f
-val q = Quaternion.fromAxisAngle(axis, angleDeg)
-val v = Float3(1f, 0f, 0f)
-val vRotated = q * v  // operator overload
-// vRotated ≈ (0, 1, 0)
-```
+import dev.romainguy.kotlin.math.*
+import kotlin.math.abs
 
-### Gimbal lock пример
-
-Поворот через Euler `(yaw, pitch, roll) = (0°, 90°, 0°)`. Получаем rotation matrix:
-
-```
-| cos(0)·cos(0)  -cos(0)·sin(0)·cos(90) + sin(0)·sin(90)   ...  |
-| ...            ...                                        ...  |
-| ...            ...                                        ...  |
-```
-
-Подставляя числа: столбцы Y и Z становятся линейно зависимы. Это и есть gimbal lock. Любое дополнительное вращение вокруг yaw или roll даёт одинаковый эффект — потеряна одна степень свободы. Кватернион в этой же ориентации (q.w = √2/2, q.x = √2/2, q.y = 0, q.z = 0) не страдает от сингулярности.
-
-### Composition
-
-Если сцена подразумевает два последовательных поворота — `q₁` (сначала) и `q₂` (после) — результат композиции:
-
-```
-q_total = q₂ · q₁
-```
-
-Заметьте: применяется справа налево (как в [[matrices-for-transformations|матрицах]]). В kotlin-math это обычный оператор `q2 * q1`. Применение `q_total` к вектору равносильно применению сначала `q₁`, потом `q₂`.
-
----
-
-## Уровень 3 — для профессионала
-
-### Numerical drift
-
-Последовательное `q_current = q_new * q_current` накапливает ошибку: через 1000 итераций `|q|` отклоняется от 1. Кватернион перестаёт быть unit quaternion, и `q v q*` даёт искажённый результат (получается не rotation, а rotation+scale).
-
-**Решение:** периодическая повторная нормализация:
-```kotlin
-q_current = normalize(q_current)  // каждые N кадров
-```
-
-На практике — каждые 16 кадров при 60 FPS. Cost — 4 mul + 3 add + 1 rsqrt + 4 mul = 12 ALU, один раз каждые 16 кадров. Игнорируемо в бюджете.
-
-### Представление ARCore
-
-[[arcore-fundamentals|ARCore]] возвращает `Pose` как `(translation: FloatArray[3], rotation: FloatArray[4])` — кватернион в формате `(x, y, z, w)` (**xyzw** — обратите внимание, Google выбрал этот порядок в Android SDK, не стандартный `wxyz`). kotlin-math использует `(w, x, y, z)` — при интероперации нужно переставить. Типичная ошибка — `val q = Quaternion(arcore[0], arcore[1], arcore[2], arcore[3])` даёт непоправимо кривое вращение.
-
-Правильно:
-```kotlin
-// ARCore: [x, y, z, w]
-val q = Quaternion(w = arcore[3], x = arcore[0], y = arcore[1], z = arcore[2])
-```
-
-В glTF стандарте `node.rotation` — тоже `[x, y, z, w]`. Filament Math `quat<T>` использует `[x, y, z, w]` — совместимо с glTF, но не с kotlin-math. Проверяйте documentation для каждой API.
-
-### SLERP degenerate case
-
-Если `q₁ · q₂` близко к 1 (почти идентичные ориентации), `sin(Ω)` близко к 0, формула slerp даёт numerical instability. Стандартная защита — переключение на nlerp:
-
-```kotlin
-fun slerp(q1: Quaternion, q2: Quaternion, t: Float): Quaternion {
-    val cosOmega = dot(q1, q2)
-    
-    // Double-cover: choose shorter path
-    val q2adj = if (cosOmega < 0f) -q2 else q2
-    val cosOmegaAdj = abs(cosOmega)
-    
-    if (cosOmegaAdj > 0.9995f) {
-        return normalize((1f - t) * q1 + t * q2adj)  // nlerp
-    }
-    
-    val omega = acos(cosOmegaAdj)
-    val sinOmega = sin(omega)
-    val a = sin((1f - t) * omega) / sinOmega
-    val b = sin(t * omega) / sinOmega
-    return a * q1 + b * q2adj
+fun main() {
+    val q = Quaternion.fromAxisAngle(Float3(0f, 0f, 1f), 90f)
+    val result = q * Float3(1f, 0f, 0f)
+    require(abs(result.x) < 1e-5f)
+    require(abs(result.y - 1f) < 1e-5f)
+    require(q.toFloatArray()[3] == q.w)
+    println(result)
 }
 ```
 
-Выбор порога `0.9995` — эмпирический. Ниже — nlerp заметно искривляет; выше — slerp страдает от precision.
+The constructor takes degrees here, whereas the Python helper takes radians. It also normalizes the supplied axis internally in this version, unlike the matrix axis-angle helper discussed in [[matrices-for-transformations]]. Similar function names do not establish identical preconditions; zero-axis handling still needs an application policy. The [native-library fixture](examples/QuaternionLibraryContracts.kt) checks this behavior and the actual XYZW exports.
 
-### Compression
+## Composition, frame choice and the sign ambiguity
 
-Для skeletal animation (сотни костей × тысячи кадров × несколько персонажей) 4 float = 16 байт на кватернион занимают много памяти. Стандартные техники сжатия:
+With the declared active Hamilton convention, applying `q1` first and `q2` afterward is represented by `q_total=q2*q1`. Expanding the sandwich shows the order:
 
-- **Smallest-three**: хранить индекс наименьшей компоненты (2 бита) + три оставшиеся компоненты как `int16` нормализованные. 8 байт на кватернион, потеря точности ~10⁻⁴ — незаметно глазом.
-- **Fixed-point**: все 4 компоненты как `int16`. 8 байт, немного меньше точности, но симметричнее.
-- **Octahedral encoding + angle**: ось encoding octahedral (2 ×` int16`), угол как `uint16` → 6 байт. Agresssive, но годится.
+$$
+(q_2q_1)p(q_2q_1)^*=q_2(q_1pq_1^*)q_2^*.
+$$
 
-Google Filament использует smallest-three в анимации.
+If `q` maps body coordinates into world coordinates, a world-axis increment premultiplies: `q_new=delta_world*q`. A body-axis increment postmultiplies: `q_new=q*delta_body`. This is the same frame distinction as local versus world matrix editing. “Multiply on the left” is therefore incomplete advice unless the represented map and increment frame are named.
 
-### Quaternion derivative (angular velocity)
+Negating all four quaternion components leaves the rotation unchanged because both signs cancel in the sandwich. Thus `q` and `-q` are two representatives of the same orientation. Unit quaternions lie on the three-sphere `S³`, which doubly covers `SO(3)`. This is not a fourth angular degree of freedom: four components subject to a unit-length constraint have three local degrees of freedom, with the additional two-to-one sign relationship.
 
-Если кватернион описывает текущую ориентацию `q(t)`, и угловая скорость — 3D-вектор `ω`, то:
+An orientation comparison should account for that sign equivalence. The helper computes angular distance from a relative unit quaternion as `2*atan2(length(relative.xyz),abs(relative.w))`, yielding the shortest orientation difference in `[0,pi]`. Raw component equality can reject equivalent signs, and an unclamped `acos(dot)` can fail after rounding. Comparing normalized actions or an appropriately bounded angular error is usually more meaningful than exact component equality.
 
-```
-dq/dt = 0.5 · (0, ω) · q
-```
+## Gimbal lock is an Euler-coordinate singularity
 
-Это формула Rodrigues в кватернионной записи. Используется в физических симуляциях: `q(t + dt) = q(t) + dq/dt · dt`, с нормализацией.
+Euler angles are useful when an editing interface or constrained motion naturally asks for yaw, pitch and roll. Their axis order, intrinsic/extrinsic interpretation and units must be stated. For the explicit column-vector convention `R=Rz(yaw)*Ry(pitch)*Rx(roll)`, pitch `pi/2` makes the resulting orientation depend on a combination of yaw and roll rather than on both independently.
 
-Применение — ragdoll physics, interactive rotation с momentum (как в iPhone "drag to rotate").
+For example, `(yaw,pitch,roll)=(0.4,pi/2,0.1)` and `(0.7,pi/2,0.4)` in radians give the same rotation: both have the same yaw-minus-roll combination. The test applies both to a nonsymmetric vector and verifies the equality. The resulting rotation matrices retain orthogonal, independent columns and determinant one. The redundant coordinates, or the rank loss of the angle-to-rotation parameter map, create the singularity; the matrix does not become singular.
 
-### GPU cost
+A quaternion representation avoids that Euler chart singularity, but converting back to Euler angles reintroduces branch and singularity choices. It also cannot repair a controller that insists on using the same problematic Euler increments internally. A planar turntable often needs only one Euler angle, while a free orientation controller benefits from a representation and update rule suited to its motion.
 
-Кватернион в vertex shader — 4 float, в UBO — 16 байт. Применение `q v q*` — около 15 ALU. Эквивалентная rotation matrix — 9 float, 9 ALU на умножение с вектором.
-
-Итог: matrix дешевле в shader на 30 %, но quaternion компактнее в памяти. Для per-vertex skinning, где костей >100, экономия памяти важнее ALU. Для global transforms (model matrix) — matrix win.
-
-Стандартный подход в engines: **хранить кватернион, применять матрицу**. В vertex shader получаете `mat3` rotation-часть от cpu-преобразования quaternion → matrix, и применяете как обычно. Лучшее из обоих миров.
-
----
-
-## Как работает под капотом
-
-```
-┌─────────────────────────────────────────────┐
-│  User Input (Android)                        │
-│    touch event → delta_angle                 │
-│    OR                                        │
-│    ARCore sensor → quaternion (xyzw)         │
-└────────────────┬────────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────────┐
-│  kotlin-math / Filament math (Kotlin/NDK)    │
-│    q_new = quaternion_from_axis_angle(...)   │
-│    q_current = q_new * q_current             │
-│    if (frame % 16 == 0) normalize(q_current) │
-└────────────────┬────────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────────┐
-│  Build rotation matrix from quaternion       │
-│    R = rotationMatrix(q_current)             │
-│    Or directly: filament.Transform(quat,...)│
-└────────────────┬────────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────────┐
-│  Uniform upload (UBO or push constants)      │
-│    uniform mat4 model;                       │
-└────────────────┬────────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────────┐
-│  Vertex Shader                               │
-│    gl_Position = projection * view * model   │
-│                  * vec4(position, 1.0);      │
-└─────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+  Intent["Specify orientation or motion intent"] --> Fixed{"Motion constrained to one axis?"}
+  Fixed -->|Yes| Angle["An angle may be sufficient"]
+  Fixed -->|No| Pose["Choose rotation representation and frame contract"]
+  Angle --> Edit
+  Pose --> Edit["State whether increments use world or body axes"]
+  Edit --> Compose["Compose in the corresponding order"]
+  Compose --> Validate["Validate finite inputs and maintain unit orientation"]
+  Validate --> Output["Apply quaternion or convert to matrix as required"]
 ```
 
-Кватернионы живут в CPU-коде; в GPU они превращаются в матрицу. Альтернативная схема — передать quaternion прямо в shader и делать rotation там, но это не даёт выигрыша для per-object transforms.
+## Slerp: a path and a parameterization
 
----
+For normalized endpoints `a` and `b`, first choose a sign for `b` so their dot product is nonnegative when the desired motion is the shortest orientation path. Let `cos(Omega)=dot(a,b_adjusted)`, with the value clamped against roundoff. Spherical interpolation is
 
-## Сравнение: Euler, Axis-Angle, Matrix, Quaternion
+$$
+\mathrm{slerp}(a,b,t)=
+\frac{\sin((1-t)\Omega)}{\sin\Omega}a+
+\frac{\sin(t\Omega)}{\sin\Omega}b.
+$$
 
-| Критерий | Euler angles | Axis-angle | Rotation matrix 3×3 | Quaternion |
-|---|---|---|---|---|
-| Количество чисел | 3 | 4 (ось + угол) | 9 | 4 |
-| Интуитивность | Высокая («повернись на 45° вокруг Y») | Средняя | Низкая | Низкая |
-| Gimbal lock | ДА | НЕТ | НЕТ | НЕТ |
-| Композиция (стоимость) | Низкая (через матрицы) | Высокая (сложно напрямую) | 27 mul | 16 mul |
-| Интерполяция | Плохая (не-ортогональная рядом с gimbal) | Плохая (нелинейно) | Линейная даёт non-rotation | **Slerp** или nlerp |
-| Numerical drift | Нет | Нет | Средняя (теряет ортогональность) | Низкая (пересчитать через normalize) |
-| Память на кость скелета | 12 байт (3 float) | 16 байт | 36 байт | 16 байт |
-| GPU apply cost | 9 ALU (через матрицу) | Сложно напрямую | 9 ALU | 15 ALU напрямую, 9 через matrix |
-| Использование в glTF | Нет | Нет | Да (4×4 transform) | Да (`node.rotation`) |
-| Использование в ARCore | Нет | Нет | Нет | Да (`Pose.rotation`) |
+On the nondegenerate chosen arc, linear progress `t` in time gives constant angular speed. Easing `t`, chaining segments with changing axes or moving endpoints changes that motion. Slerp alone does not produce a globally smooth cinematic trajectory, continuous acceleration across keyframes or a desired orbit of the camera's **position**. Those are additional animation decisions. The [[3d-graphics-math-overview|learning map]] records Ken Shoemake's 1985 quaternion-curve paper and its matched bibliographic metadata; the operational derivation here is also supported by the authored orientation text.
 
-**Рекомендация для Android 2026:**
-- **UI input** — Euler (пользователь интуитивно понимает углы).
-- **Storage** — Quaternion (компактно, без gimbal, легко интерполировать).
-- **Shader applying** — Matrix (дешевле GPU cycles, уже готова из quaternion).
+For nearly identical endpoints, the direct sine quotient loses numerical accuracy. A declared dot threshold can switch to normalized linear interpolation, giving a small-angle approximation rather than exact constant-speed slerp. The familiar `0.9995` is an implementation choice in the inspected Kotlin helper, not a universal perceptual boundary. At a shortest orientation separation of exactly 180 degrees, two equally short routes exist; endpoints alone do not identify the intended one.
 
----
+Normalized linear interpolation is `normalize((1-t)*a+t*b)`, with a consistent sign choice first. For distinct nonantipodal endpoints and `0<=t<=1`, the normalized chord lies in the same two-dimensional quaternion plane and traverses the **same great-circle arc** as slerp. Its parameterization has nonconstant angular speed; the path is not a different curved arc. In the fixed-axis example plotted below, nlerp moves more slowly near the ends and faster near the middle than constant-speed slerp.
 
-## Реальные кейсы
+![Computed slerp and nlerp angle and speed for the same 120-degree rotation](figures/quaternion-interpolation.svg)
 
-### Кейс 1: Planner 5D — rotation handle на диване
+The [plot](examples/plot_quaternion_interpolation.py) evaluates the checked wrappers at 101 equally spaced time parameters. Its speed panel uses angle differences over 0.01-wide intervals, so it illustrates parameterization rather than measuring execution time. Both methods reach the same midpoint orientation and endpoints; their intermediate timing differs. The shared [plotting requirements](examples/plot-requirements.txt) pin the plotting environment.
 
-Пользователь тянет ротационный handle на диване. Каждый кадр:
+Sign correction is essential for nlerp too. Directly interpolating `q` and `-q` at `t=0.5` produces zero, which cannot be normalized into an orientation. The actual kotlin-math 1.8.0 `slerp` adjusts the sign, while its standalone `nlerp` simply normalizes `lerp` and does not. The fixture observes NaN components for raw `nlerp(q,-q,0.5)` and a valid orientation from `slerp`. The teaching wrappers normalize finite nonzero endpoints, select the shortest sign and validate `t` in `[0,1]`; the library documents extrapolation outside that interval, so the wrapper is intentionally stricter.
 
-```kotlin
-val deltaAngle = (touch.x - touchStart.x) * sensitivity
-val deltaQuat = Quaternion.fromAxisAngle(Float3(0f, 1f, 0f), deltaAngle)
-sofaOrientation = normalize(deltaQuat * sofaOrientation)
-
-val sofaModelMatrix = translation(sofaPosition) * rotation(sofaOrientation) * scale(sofaScale)
+```mermaid
+flowchart TB
+  Q["Validate finite nonzero endpoints"] --> U["Normalize endpoints"]
+  U --> D{"Dot product negative?"}
+  D -->|Yes| Flip["Negate one endpoint for a shortest lift"]
+  D -->|No| Keep["Keep endpoint signs"]
+  Flip --> Near{"Chosen endpoints nearly equal?"}
+  Keep --> Near
+  Near -->|Yes| N["Normalized chord approximation"]
+  Near -->|No| S["Sine-weighted great-circle interpolation"]
+  N --> Result["Unit orientation; parameterization policy explicit"]
+  S --> Result
 ```
 
-Всё плавно, без gimbal lock. Normalize каждые ~16 кадров защищает от drift. Конвертация в матрицу — один раз перед upload в GPU.
+Shortest-path interpolation intentionally discards extra turns. Identity and a full 360-degree endpoint encode the same orientation, so their shortest interpolation stays put. To animate a full spin, retain an unwrapped angle, angular velocity or intermediate keyframes. Similarly, maintaining sign continuity in sampled orientation data prevents arbitrary representative flips, but an intended path through 180 degrees may still need explicit motion information.
 
-### Кейс 2: IKEA Place — синхронизация с ARCore Pose
+The complete Python main uses scalar-first tuples and the checked wrappers:
 
-ARCore выдаёт Pose. Мебель привязана к anchor:
+```python
+import math
+from quaternion_geometry import angular_distance, axis_angle, rotate, slerp
 
-```kotlin
-fun onArCoreFrame(anchorPose: Pose, userOffset: Quaternion) {
-    // ARCore format: [x, y, z, w]
-    val anchorQuat = Quaternion(
-        w = anchorPose.rotationQuaternion[3],
-        x = anchorPose.rotationQuaternion[0],
-        y = anchorPose.rotationQuaternion[1],
-        z = anchorPose.rotationQuaternion[2]
-    )
-    
-    val combinedOrientation = anchorQuat * userOffset
-    
-    val modelMatrix = translation(anchorPose.translation) * 
-                      rotation(combinedOrientation) * 
-                      scale(Float3(1f))
-    // ... upload to GPU
-}
+quarter_turn = axis_angle((0, 0, 1), math.pi/2)
+rotated = rotate(quarter_turn, (1, 0, 0))
+assert all(math.isclose(a, b, abs_tol=1e-12)
+           for a, b in zip(rotated, (0, 1, 0)))
+assert math.isclose(angular_distance((1, 0, 0, 0), quarter_turn), math.pi/2)
+assert math.isclose(angular_distance(slerp(quarter_turn, tuple(-x for x in quarter_turn), 0.5),
+                                   quarter_turn), 0, abs_tol=1e-12)
+print(rotated)
 ```
 
-Обратите внимание на **перестановку порядка**. ARCore — `xyzw`, kotlin-math — `wxyz`. Это самая частая ошибка при интеграции ARCore.
+## Angular velocity and updates
 
-### Кейс 3: Sweet Home 3D — интерполяция камеры при переключении 2D/3D
+For a unit quaternion `q` mapping body to world, a world-frame angular velocity `omega_world` satisfies `q_dot=0.5*(0,omega_world)*q`. A body-frame angular velocity instead satisfies `q_dot=0.5*q*(0,omega_body)`. Multiplication side follows the frame, not a universal derivative formula. Angular velocity is measured in radians per unit time; a quaternion component derivative is not an Euler-angle derivative.
 
-Когда пользователь переключается с 2D top-down view в 3D walkthrough, камера плавно летит за 0.5 секунды:
+For constant angular velocity over one step, form an axis-angle increment with axis `omega/|omega|` and angle `|omega|*dt`, then multiply on the appropriate side. Zero angular velocity gives identity increment. The [advance helper](examples/quaternion_geometry.py) implements this finite rotation, while a simple Euler step `q+q_dot*dt` is only a first-order integration method requiring error control and renormalization. Time-varying dynamics can require a more suitable integrator.
 
-```kotlin
-val q1 = topDownOrientation    // camera looking straight down
-val q2 = walkthroughOrientation  // camera looking forward at eye level
+Repeated floating-point composition can drift from unit length. Normalize based on the chosen algorithm, error tolerance and workload; a universal “every sixteen frames” schedule or a fixed GPU ALU budget is unsupported. A scaled finite normalization protects against intermediate square overflow, but it cannot recover orientation information already lost through invalid sensor data or a mistaken frame conversion. Filtered sensor estimates and rigid-body simulation also carry uncertainty and dynamics beyond the quaternion representation itself.
 
-var animationT = 0f
-fun onFrame(dt: Float) {
-    animationT = min(1f, animationT + dt / 0.5f)
-    val qCurrent = slerp(q1, q2, animationT)
-    cameraOrientation = qCurrent
-}
-```
+A shortest rotation from vector `a` to vector `b` offers another useful edge case. Normalize both directions; for ordinary distinct directions, normalize `(1+dot(a,b),cross(a,b))` in scalar-first order. Opposite vectors make this expression zero, so choose a perpendicular axis for a 180-degree rotation. The teaching helper selects a deterministic least-aligned basis axis. That choice is not globally continuous near the antipodal case, and aligning one direction does not determine a unique complete orientation or roll.
 
-Slerp даёт плавную, кинематографическую траекторию. Матричная интерполяция здесь бы дала корявое вращение (проходящее через non-rotation matrices).
+## Storage, compression and application tradeoffs
 
----
+A unit quaternion needs four scalar components, while a 3×3 matrix stores nine. Those counts do not guarantee object or buffer sizes: representation, padding, alignment and surrounding members matter. Four packed 32-bit components occupy sixteen bytes in a compatible wire format; a JVM object is not automatically that wire format. See [[memory-layout-marshalling]] and [[gpu-memory-management-mobile]] for the binary boundary and resource layout.
 
-## Распространённые заблуждения
+A technique often called “smallest three” stores the three smaller-magnitude components and omits the **largest-magnitude** one. Make the omitted component nonnegative by choosing a global quaternion sign, transmit its index and quantize the remaining values. The missing component is reconstructed as `sqrt(1-sum(kept²))`. Choosing the largest makes it at least one half in magnitude, and bounds every retained component by `1/sqrt(2)`, which improves the quantizer's useful range.
 
-| Миф | Реальность | Почему так думают |
-|---|---|---|
-| Кватернион — это «4D вектор» | Это элемент 4D algebra с специфическим умножением; не просто вектор | Упрощённое объяснение в туториалах |
-| Gimbal lock — проблема интерфейса, не математики | Это фундаментальное свойство группы 3D-вращений и его Euler-параметризации | Видят «решение» как смену порядка осей, думают, что проблема устранима |
-| Quaternion multiplication коммутативна | НЕ КОМмутативна, как матричное умножение | Привычка к скалярным числам |
-| Slerp — линейная интерполяция в 4D | Это **сферическая** интерполяция — движение по дуге большого круга, а не по хорде | Название «linear» в slerp сбивает |
-| Negating quaternion даёт противоположное вращение | `−q` даёт **то же самое** вращение (double cover); противоположное вращение — `q*` (conjugate) | Путают с векторами |
-| Кватернион с `w = 0` — это вектор | Это **чистый кватернион**, который используется как представление вектора в формуле `q v q*`, но концептуально отличается | Нотация сбивает |
-| Axis-angle = quaternion | Axis-angle (4 числа: ось + угол) формально не то же, что quaternion — хотя один выводится из другого через `θ/2` | Оба «4 числа про вращение» |
-| Можно интерполировать rotation matrices линейно | НЕЛЬЗЯ: линейная интерполяция двух ortho matrices не даёт ortho matrix — получается нечто с shear | Попытка применить то, что работает с векторами |
+The example implements a declared seven-byte format: one index byte plus three big-endian signed 16-bit values, with the retained range scaled to `[-1/sqrt(2),1/sqrt(2)]`. A more compact bit pack could use two index bits plus forty-eight component bits; an aligned representation might use eight bytes instead. These are format choices, not a claim about Filament or another engine. Tests check sign equivalence, length, malformed indices and an angular error below `1e-4` radians for one hundred deterministic sampled unit quaternions. That sample result is not a universal perceptual guarantee or a proof of a global error bound.
 
----
+A renderer can store quaternion poses, build matrices for batches, or apply quaternions directly in shaders. Matrix reuse, instance count, bandwidth, interpolation, compiler output and hardware decide the tradeoff. Neither a fixed “matrix is thirty percent faster” rule nor a universal CPU-quaternion/GPU-matrix split follows from scalar arithmetic counts. Benchmark the actual update and draw path. For 2D motion a single angle or unit complex number may be sufficient; for free 3D orientation, choose the representation according to its operations and interfaces rather than an imagined ban on large rotations.
 
-## Подводные камни и когда НЕ применяется
+In an object editor, distinguish a gesture delta measured since the last event from a total angle measured since the gesture began. Multiplying the same growing total into the previous orientation every frame over-rotates; instead apply each incremental delta once or apply the total to a saved start orientation. For an AR object, compose anchor orientation with the user offset in the declared frame, and handle translation through the full pose. For a camera transition, animate position, orientation and projection coherently; slerp supplies only the orientation part. These are generic design examples, not private product implementation claims.
 
-### Ошибка 1: xyzw vs wxyz
+## Checks and further study
 
-**Почему происходит:** ARCore использует `[x, y, z, w]`, kotlin-math — `[w, x, y, z]`. Скопировали float-массив напрямую, получили непоправимо кривое вращение.
+The [38 named Python cases](examples/test_quaternion_geometry.py) cover the worked rotation, sign equivalence, scaled normalization, composition, matrix agreement and Euler redundancy, shortest interpolation and antipodal signs, world/body integration, direction alignment and the declared compression format. One hundred quantization samples belong to one bounded test case. The [Kotlin runner](examples/check_quaternion_library.py) checks sixteen actual library conditions against the immutable published JVM jar using the existing Java 21 runtime. The [dated record](../../../900-system/_audits/quaternion-rotation-checks-2026-10-31.json) separates those executions, complete main examples, sources and visuals; it makes no GPU or device-performance claim.
 
-**Как избежать:** явные helper-функции `quaternionFromArCore(arr: FloatArray): Quaternion` и наоборот.
+For self-checking, derive why negating all components leaves the rotation unchanged while conjugating a unit quaternion reverses it. Then show why two Euler settings can represent the same orientation without making the matrix singular. Finally, explain why sign-corrected nlerp and slerp share an arc yet produce different angular speeds, and why neither endpoint pair specifies a full revolution. Those distinctions are more useful than memorizing a four-component constructor.
 
-### Ошибка 2: забытая нормализация
-
-**Почему происходит:** кватернион накапливает мелкие ошибки при умножениях, становится не-unit, `q v q*` даёт scale + rotation.
-
-**Как избежать:** `normalize()` каждые 16 кадров или после каждого long chain of multiplications.
-
-### Ошибка 3: double cover при интерполяции
-
-**Почему происходит:** `slerp(q1, q2, t)` без проверки `dot(q1, q2) > 0` может пойти по длинной дуге (через 360° вместо 60°).
-
-**Как избежать:** стандартный паттерн `if (dot < 0) q2 = -q2` перед slerp.
-
-### Ошибка 4: composition в неправильном порядке
-
-**Почему происходит:** `q_total = q1 * q2` дало не то, что ожидалось; думали, что q1 применится первым.
-
-**Как избежать:** помните — quaternion composition **не коммутативна**, порядок как в матричной арифметике. `q_total = q_later * q_earlier` (или обратно — зависит от convention; в kotlin-math/Filament/ARCore — правая ассоциативность).
-
-### Когда НЕ применяются
-
-- **Для 2D rotation** — используйте complex numbers или угол `θ` напрямую. Кватернионы overkill.
-- **Для physically large rotations** (спутник, гироскоп) — лучше Rodrigues formula напрямую с axis-angle, так как кватернионы через `θ/2` теряют интуитивность.
-- **Для UI input** — показывайте пользователю Euler, конвертируйте внутри.
-
----
-
-## Связь с другими темами
-
-[[vectors-in-3d-graphics]] — базис. Hamilton product использует dot и cross product.
-
-[[matrices-for-transformations]] — альтернатива. Конвертация в обе стороны стандартна; кватернион в памяти, матрица в shader.
-
-[[homogeneous-coordinates-and-affine]] — связь: rotation matrix для 4×4 строится из квутерниона как верхняя 3×3.
-
-[[arcore-fundamentals]] — ARCore Pose содержит кватернион. Обмен данными обязателен.
-
-[[shader-programming-fundamentals]] — в шейдере кватернионы обычно превращаются в mat3.
-
-[[gpu-memory-management-mobile]] — skeleton animation использует compressed quaternions для экономии VRAM.
-
-[[projections-perspective-orthographic]] — следующий файл M1. Не использует кватернионы прямо, но camera orientation часто задаётся через них.
-
----
-
-## Источники
-
-### Теоретические основы
-- **Shoemake, K. (1985). Animating Rotation with Quaternion Curves. SIGGRAPH '85, pp. 245–254.** [ACM DOI](https://dl.acm.org/doi/10.1145/325165.325242) · [PDF mirror](http://graphics.cs.cmu.edu/nsp/course/15-464/Fall05/assignments/p245-shoemake.pdf). Канонический первоисточник слерпа.
-- **Hamilton, W. R. (1866). Elements of Quaternions.** Посмертное издание. Исторический источник.
-- **Shoemake, K. (1987). Quaternion Calculus and Fast Animation.** SIGGRAPH course notes. Более практичное изложение.
-- **Dunn, F. & Parberry, I. (2011). 3D Math Primer for Graphics and Game Development, 2nd ed., Chapter 8.** Практическое изложение для gamedev.
-- **Lengyel, E. (2012). Mathematics for 3D Game Programming and Computer Graphics, 3rd ed., Chapter 4.** Более математически строгий подход.
-- **Kuipers, J. (1999). Quaternions and Rotation Sequences.** Princeton Univ. Press. Глубокое изложение с акцентом на navigation and aerospace.
-- **Huerta, J. (2010). Introducing the Quaternions.** [UCR math course notes PDF](https://math.ucr.edu/~huerta/introquaternions.pdf). Доступно для self-study.
-- **Akenine-Möller, T., Haines, E. & Hoffman, N. (2018). Real-Time Rendering, 4th ed., section 4.3.** Современное изложение в контексте графики.
-
-### Спецификации и документация
-- **glTF 2.0 Specification, node.rotation.** Формат `[x, y, z, w]`.
-- **Google Filament documentation.** [google.github.io/filament](https://google.github.io/filament/Filament.md.html). TransformManager с quaternion API.
-- **ARCore Pose API.** [developers.google.com/ar/reference/java/com/google/ar/core/Pose](https://developers.google.com/ar/reference/java/com/google/ar/core/Pose).
-- **kotlin-math 1.6.0 Quaternion.** [github.com/romainguy/kotlin-math](https://github.com/romainguy/kotlin-math).
-
-### Лекции и блоги
-- **3Blue1Brown. Visualizing quaternions, an explorable video series.** [eater.net/quaternions](https://eater.net/quaternions).
-- **Ben Eater. Understanding Quaternions.** Видеосерия с 3Blue1Brown.
-- **Jim Blinn. Quaternion Notations (IEEE CG&A, 2005).** Короткая статья про различия конвенций.
-
----
-
-## Проверь себя
-
-> [!question]- Почему в axis-angle → quaternion используется угол `θ/2`, а не `θ`?
-> Потому что формула применения кватерниона к вектору — `v' = q v q*` — содержит `q` дважды (слева и справа), что удваивает эффект вращения. Чтобы итоговый поворот был на `θ`, в кватернион закладывают `θ/2`. Это структурное свойство двойного накрытия `S³ → SO(3)`: сфера единичных кватернионов накрывает группу поворотов дважды.
-
-> [!question]- Что такое gimbal lock и почему кватернионы его не имеют?
-> Gimbal lock — потеря одной степени свободы при Euler-параметризации, когда pitch достигает ±90° и две оси совпадают. Кватернионы параметризуют SO(3) без сингулярностей: каждой ориентации соответствует пара `±q` на 4D-сфере, без точек, где представление вырождается. Математически `S³` — гладкое накрытие `SO(3)` без точек сшива.
-
-> [!question]- Почему slerp предпочтителен nlerp для cinematic camera animation?
-> Slerp даёт движение по дуге большого круга на 4D-сфере с **постоянной угловой скоростью** — это математически корректная геодезическая. Nlerp — линейная интерполяция в 4D + normalize — движется по хорде, потом проецируется на сферу, что даёт переменную угловую скорость (ускорение в начале и конце, замедление в середине). Для коротких keyframes (<30°) разница невидима; для cinematic angles (>45°) nlerp выглядит нестестественно.
-
-> [!question]- Как правильно делать композицию двух кватернионов? Какой порядок?
-> `q_total = q_later * q_earlier`. Применяется справа налево к вектору: `(q_later * q_earlier) * v = q_later * (q_earlier * v * q_earlier*) * q_later*` — сначала `q_earlier`, потом `q_later`. Порядок такой же, как в matrix multiplication. Путаница возникает, потому что кватернионы часто пишутся как «pre-multiply», но convention одинакова в большинстве библиотек.
-
-> [!question]- Что делать с квутернионной drift в длинной анимации?
-> Последовательные умножения накапливают ошибку в `|q|`. Защита — `normalize()` каждые ~16 кадров или после batch of operations. Для критичной точности (physics simulation, navigation) — normalize каждый кадр.
-
-> [!question]- Почему ARCore использует layout `[x, y, z, w]`, а glTF использует `[x, y, z, w]`, а kotlin-math использует `[w, x, y, z]`?
-> Это исторически сложившиеся конвенции разных систем. Google выбрал `xyzw` в Android SDK (ARCore, Sensor API), возможно, следуя за glTF (где также `xyzw` по spec). kotlin-math выбрал `wxyz` как более распространённое в academic literature (где скаляр обычно ставится первым). При интеграции ARCore ↔ kotlin-math обязательна явная перестановка.
-
----
-
-## Ключевые карточки
-
-Что Hamilton вырезал на Broom Bridge в Дублине 16 октября 1843 года?
-?
-Формулу `i² = j² = k² = ijk = −1` — основные соотношения кватернионного умножения. Это день рождения кватернионов как математической структуры.
-
----
-
-Как связаны axis-angle и кватернион?
-?
-Для оси `axis` (единичный вектор) и угла θ: `q = (cos(θ/2), axis·sin(θ/2))`. Обратно: угол = `2·acos(q.w)`, ось = `q.xyz / sin(acos(q.w))`.
-
----
-
-Что такое slerp и кто его ввёл?
-?
-Spherical Linear Interpolation — плавная интерполяция между двумя единичными кватернионами по дуге 4D-сферы. Формально `slerp(q1, q2, t) = (sin((1-t)·Ω)·q1 + sin(t·Ω)·q2) / sin(Ω)`, где `cos(Ω) = q1·q2`. Введён Ken Shoemake в SIGGRAPH '85.
-
----
-
-Что означает формула `v' = q v q*` применительно к вращениям?
-?
-Для единичного кватерниона `q` и вектора `v` (представленного как чистый кватернион `(0, v)`), произведение `q v q*` даёт вектор, повёрнутый на угол, заданный `q`. Это и есть стандартный способ применения кватерниона к 3D-вектору.
-
----
-
-Почему `q` и `-q` описывают одно и то же вращение?
-?
-Потому что `(−q)(v)(−q)* = q v q*` — отрицательные знаки сокращаются. Это свойство double cover: сфера `S³` единичных кватернионов двукратно накрывает группу SO(3). Одно вращение соответствует паре антиподальных точек на S³.
-
----
-
-Что такое Hamilton product двух кватернионов?
-?
-Умножение кватернионов по правилам `i² = j² = k² = ijk = -1`. В компактной форме: `q1·q2 = (w1w2 - v1·v2, w1v2 + w2v1 + v1×v2)`. Не коммутативно. Композиция вращений.
-
----
-
-Чем conjugate отличается от inverse у кватерниона?
-?
-Conjugate `q* = (w, -v)` меняет знак векторной части. Inverse `q⁻¹ = q*/|q|²`. Для единичного кватерниона `q⁻¹ = q*`, что делает инверсию очень дешёвой.
-
----
-
-Когда использовать nlerp вместо slerp?
-?
-Для коротких анимаций (<45° разницы между началом и концом), для per-frame interpolation в skeletal animation, где нужна скорость. Nlerp — линейная интерполяция + normalize, быстрее slerp, но с непостоянной угловой скоростью — для большинства real-time случаев незаметно.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|---|---|---|
-| Финальный файл M1 | [[projections-perspective-orthographic]] | Закрытие блока математики: камера и проекция |
-| Применение в AR | [[arcore-fundamentals]] | Pose с кватернионом из сенсоров устройства |
-| Практика в shader | [[shader-programming-fundamentals]] | Конвертация quaternion → mat3 для GPU |
-| Skeletal animation | [[gpu-memory-management-mobile]] | Compressed quaternions для оптимизации памяти |
-
----
-
-*Создано: 2026-04-20. 7500+ слов. Deep-dive блока M1 в [[android-graphics-3d-moc]].*
+Read Fletcher Dunn and Ian Parberry's orientation chapter for a broader comparison of representations, taking care to translate its declared conventions into the ones used here. Ken Shoemake's *Animating Rotation with Quaternion Curves* provides the foundational animation reading route recorded in the [[3d-graphics-math-overview|learning map]]; bibliography is distinct from a claim that an unavailable full paper was inspected. Continue to [[projections-perspective-orthographic]] for the camera's projection, and use [[arcore-fundamentals]] and [[shader-programming-fundamentals]] for applications whose own review status is independent of this chapter.

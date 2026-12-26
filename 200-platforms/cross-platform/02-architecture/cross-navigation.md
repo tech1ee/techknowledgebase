@@ -20,8 +20,8 @@ related:
   - "[[android-navigation]]"
   - "[[ios-navigation]]"
   - "[[kmp-navigation]]"
+modified: 2026-12-26
 ---
-
 # Кросс-платформенная навигация: NavigationStack vs Navigation Component
 
 ## TL;DR

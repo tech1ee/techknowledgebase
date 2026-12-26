@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, tech-lead]
 teaches:
   - tuckman stages
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 9
 difficulty: 5
 ---
-
 # Динамика команды
 
 > **TL;DR:** Команда — не статичная структура, а динамическая система. Google's Project Aristotle: #1 фактор эффективности — psychological safety. Conflict — normal и necessary, но нужно конструктивно. Tuckman: forming → storming → norming → performing. Каждая стадия требует разного leadership.

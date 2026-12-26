@@ -1,9 +1,11 @@
 ---
-title: "Synchronization Primitives: mutex, semaphore и другие"
+title: "Synchronization primitives: invariants, ownership and progress"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 24
+area: cs-foundations
+confidence: high
+reading_time: 36
 difficulty: 7
 status: published
 tags:
@@ -11,8 +13,8 @@ tags:
   - type/deep-dive
   - level/advanced
 related:
+  - "[[os-synchronization]]"
   - "[[processes-threads-fundamentals]]"
-  - "[[concurrency-vs-parallelism]]"
   - "[[async-models-overview]]"
 prerequisites:
   - "[[processes-threads-fundamentals]]"
@@ -20,753 +22,240 @@ prerequisites:
   - "[[memory-model-fundamentals]]"
 ---
 
-# Synchronization Primitives: mutex, semaphore и другие
+# Synchronization primitives: invariants, ownership and progress
 
-> **TL;DR:** Примитивы синхронизации координируют доступ к shared resources. Mutex — механизм блокировки (один владелец). Semaphore — механизм сигнализации (счётчик). Deadlock возникает при 4 условиях Coffman: mutual exclusion + hold and wait + no preemption + circular wait. Лучшая синхронизация — её отсутствие: immutable data, message passing, thread confinement.
+A synchronization primitive makes a particular coordination promise. A mutex excludes competing critical sections. A semaphore accounts for permits. An atomic operation changes one abstract value indivisibly. A condition wait coordinates a predicate with a lock, while a channel combines a message protocol with waiting and buffering. None can choose the right application invariant for you.
 
----
+Start with a transfer between two in-memory balances. If their sum must stay constant, protecting each integer independently does not make the transfer atomic. If cancellation arrives after the debit but before the credit, releasing a lock makes the data accessible again without repairing the sum. Correctness requires defining the transaction boundary, the failure policy and every reader's access protocol together.
 
-## Теоретические основы: формальный базис синхронизации
+[[os-synchronization]] develops OS locks, condition predicates, publication, bounded queues and shutdown. This chapter follows those contracts into Kotlin coroutines and JVM atomics, with links to [[jvm-memory-model]] for Java ordering. Read [[concurrency-vs-parallelism]] first: a logical race can occur through suspension on one carrier, even without simultaneous machine instructions.
 
-### Проблема взаимного исключения: формальная постановка
+The [complete Kotlin lab](examples/SynchronizationContracts.kt) and [local runner](examples/check_runtime_sync.py) make the counterexamples observable with gates and owned workers. They use Kotlin 2.4.21, kotlinx.coroutines 1.11.0 and Java 17. Current Java 27 documentation is cited for API semantics; this is not a claim that Java 27 was executed.
 
-> **Определение (Dijkstra, 1965):** Проблема взаимного исключения (mutual exclusion) — обеспечить, что в **критической секции** (critical section) в любой момент находится не более одного процесса, при этом выполняются:
-> 1. **Safety (Mutual Exclusion):** ¬(in_CS(P₁) ∧ in_CS(P₂)) — два процесса не могут быть в CS одновременно
-> 2. **Liveness (Progress):** Если CS свободна и есть желающие войти — один из них войдёт за конечное время
-> 3. **Fairness (Bounded Waiting):** Каждый ожидающий процесс войдёт в CS за конечное число шагов
+## Define the invariant before choosing the primitive
 
-Дейкстра решил эту задачу для N процессов с помощью **семафоров** (1965), но первое решение без специальных инструкций — **алгоритм Деккера** (1962-1965), обобщённый в **алгоритм Петерсона** (1981) — элегантное 2-процессное решение.
+An **invariant** states what must hold whenever another participant is allowed to observe a protected object. During an update, internal fields can temporarily violate it if the access protocol prevents observers from entering and the operation restores the invariant before release. A public method that reads without participating in that protocol breaks the reasoning, even if all writers lock correctly.
 
-### Условия Коффмана: необходимые условия deadlock
+A **data race** has a language-specific definition involving conflicting accesses and missing required synchronization. A **logical race** is broader: the result violates a requirement because independently valid steps interleave. Java atomic reads and writes can be individually well-defined while a read–compute–write sequence loses an update. Database check-then-write and duplicate-request races have the same shape across different boundaries.
 
-> **Теорема (Coffman, Elphick, Shoshani, 1971):** Deadlock возможен тогда и только тогда, когда выполнены **все четыре условия одновременно:**
+Suppose two operations each increment an `AtomicInteger` by reading it and later setting the old value plus one. Both operations can read zero before either writes, so each later stores one and loses the other operation's increment. The lab forces both reads to finish before either write, making the final value of one reproducible. Each access is atomic, but only `incrementAndGet()` supplies the needed indivisible read–modify–write operation in this example, as specified by the [AtomicInteger contract](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/atomic/AtomicInteger.html).
 
-| # | Условие | Формально | Разрушение |
-|---|---------|-----------|------------|
-| 1 | **Mutual Exclusion** | ∃ ресурс, доступный только одному процессу | Сделать ресурс разделяемым (read-only, CAS) |
-| 2 | **Hold and Wait** | Процесс удерживает ресурс и ждёт другой | Захватывать все ресурсы атомарно |
-| 3 | **No Preemption** | Ресурс нельзя отнять принудительно | Разрешить preemption (tryLock + rollback) |
-| 4 | **Circular Wait** | P₁→P₂→...→Pₙ→P₁ цикл ожидания | **Lock ordering** — всегда захватывать в одном порядке |
-
-На практике самый распространённый способ предотвращения — устранение **Circular Wait** через **тотальное упорядочивание** ресурсов.
-
-### Иерархия консенсуса Херлихи
-
-> **Теорема (Herlihy, 1991):** Каждый объект синхронизации имеет **consensus number** — максимальное число процессов, для которых он может решить задачу консенсуса wait-free.
-
-| Consensus Number | Объекты | Следствие |
-|-----------------|---------|-----------|
-| **1** | Atomic read/write регистры | Невозможно решить консенсус даже для 2 процессов |
-| **2** | Test-and-Set, Swap, FIFO Queue | Решает консенсус для 2, но не для 3+ |
-| **∞** | **Compare-and-Swap (CAS)**, LL/SC | Решает консенсус для любого числа процессов |
-
-Это фундаментальный результат: **CAS — универсальный примитив**, из которого можно построить любой lock-free объект. Именно поэтому `AtomicInteger.compareAndSet()` — основа всех lock-free структур в JVM.
-
-### Linearizability: формальная корректность
-
-> **Определение (Herlihy & Wing, 1990):** Конкурентный объект **линеаризуем** (linearizable), если каждое его выполнение эквивалентно некоторому последовательному выполнению, в котором каждая операция "происходит мгновенно" в некоторый момент между своим вызовом и возвратом.
-
-Linearizability — **золотой стандарт** корректности concurrent объектов. Это composable свойство: если A и B линеаризуемы, то A∪B тоже линеаризуем.
-
-### Связи
-
-- [[concurrency-fundamentals]] — базовые модели конкурентности
-- [[memory-model-fundamentals]] — видимость данных между потоками
-- [[jvm-memory-model]] — Java Memory Model и happens-before
-- [[databases-transactions-acid]] — аналогия: serializability ≈ linearizability для транзакций
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Процессы и потоки** | Что синхронизируем | [[processes-threads-fundamentals]] |
-| **Concurrency vs Parallelism** | Когда нужна синхронизация | [[concurrency-vs-parallelism]] |
-| **Memory Model** | Видимость данных между потоками | [[memory-model-fundamentals]] |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **Mutex** | Блокировка с владельцем | Ключ от туалета в кофейне |
-| **Semaphore** | Счётчик доступных ресурсов | Счётчик свободных мест на парковке |
-| **Monitor** | Mutex + condition variables | Комната ожидания с дверным замком и звонком |
-| **Critical Section** | Код, работающий с shared data | Кабинка банкомата |
-| **Deadlock** | Взаимная блокировка | Два человека в узком коридоре |
-| **Race Condition** | Результат зависит от порядка | Два кассира обновляют баланс |
-| **Spinlock** | Блокировка с активным ожиданием | Стоять у двери и дёргать ручку каждую секунду |
-| **Priority Inversion** | Низкоприоритетная задача блокирует высокоприоритетную | Стажёр занял единственный принтер, директор ждёт |
-
----
-
-## ПОЧЕМУ нужна синхронизация: история одного бага
-
-### Race condition как история
-
-Представь банковское приложение. У клиента на счёте 1000 рублей. Его жена одновременно оплачивает покупку на 800 рублей с телефона, а он снимает 800 рублей в банкомате. Оба устройства отправляют запрос серверу одновременно.
-
-**Что должно произойти:** Первая операция проходит (баланс = 200), вторая отклоняется ("недостаточно средств").
-
-**Что может произойти без синхронизации:**
-
-Шаг 1: Поток A (банкомат) читает баланс: 1000.
-Шаг 2: Поток B (телефон) читает баланс: 1000. (Поток A ещё не записал новый баланс!)
-Шаг 3: Поток A вычисляет 1000 - 800 = 200, записывает баланс = 200.
-Шаг 4: Поток B вычисляет 1000 - 800 = 200, записывает баланс = 200.
-
-Результат: оба сняли по 800 рублей, а на счёте осталось 200 вместо -600. Банк потерял 600 рублей. Это **race condition** — результат зависит от непредсказуемого порядка выполнения потоков.
-
-Эта история — не абстракция. В 2012 году подобный баг в системе Knight Capital Group привёл к потере $440 миллионов за 45 минут. Race condition в торговом алгоритме отправлял дублированные заказы на биржу.
-
-### Формальное определение проблемы
-
-Race condition возникает, когда выполнены **все три условия**:
-1. Два или более потоков обращаются к одним данным
-2. Хотя бы один поток **пишет** (если все только читают — проблемы нет)
-3. Нет механизма **упорядочивания** доступа
-
-Устрани любое из трёх — race condition исчезнет. Синхронизация устраняет третье условие. Immutable data устраняет второе. Thread confinement устраняет первое.
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    RACE CONDITION                           │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Thread A              Thread B                            │
-│   ────────              ────────                            │
-│   read counter = 0                                          │
-│                         read counter = 0                    │
-│   add 1 → 1                                                 │
-│                         add 1 → 1                           │
-│   write counter = 1                                         │
-│                         write counter = 1                   │
-│                                                             │
-│   Результат: counter = 1 (потерян один increment!)         │
-│                                                             │
-│   ПРОБЛЕМА: read-modify-write не атомарна                  │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+sequenceDiagram
+    participant A as Operation A
+    participant X as Atomic counter
+    participant B as Operation B
+    A->>X: get returns 0
+    B->>X: get returns 0
+    Note over A,B: Owned gate holds both operations after reading
+    A->>X: set 1
+    B->>X: set 1
+    Note over X: Final value 1 loses one logical increment
 ```
 
-### Историческая справка: Дейкстра и THE System
+Two atomic balances still do not form one atomic pair. After a debit from 100 to 70 and before a credit from 100 to 130, an observer can see a total of 170. A mutex around the full operation and all observations is one solution. Another is publishing an immutable pair through one atomic reference, provided the update, validation and retries all operate on that single snapshot. This does not make a separate database write or payment atomic with the snapshot.
 
-**1962-1963:** Эдсгер Дейкстра разрабатывал операционную систему для компьютера Electrologica X8 в Технологическом университете Эйндховена (THE — Technische Hogeschool Eindhoven). Это была одна из первых ОС, построенных с нуля для многозадачности.
+**Safety** means a prohibited event does not occur, such as two owners entering the same critical section. **Progress** concerns completion under stated scheduling and failure assumptions. **Starvation freedom** requires that an eligible participant eventually succeeds; **bounded waiting** imposes a stronger bound in the chosen model. Mutual exclusion alone provides neither. A permanently suspended lock holder can satisfy exclusion while preventing everyone else from progressing.
 
-Проблема: на одном процессоре выполняются несколько программ. Каждая хочет использовать принтер, терминал, диск. Без координации — хаос: два процесса могут одновременно начать печатать, и на бумаге получится смесь двух документов.
+## A mutex protects a protocol, not merely a line of code
 
-**Решение Дейкстры — семафор (1965).** Простой счётчик с двумя атомарными операциями:
-- **P** (probeer te verlagen — "попробовать уменьшить", нидерландский) — уменьшить счётчик или ждать
-- **V** (vrijgave — "освобождение") — увеличить счётчик
+A mutex is effective when all accesses that must agree use the same lock, the protected storage remains alive, and the owner releases it only after restoring the invariant. A private lock reduces interference from unrelated callers. One coarse lock can be a clear and correct starting point; splitting it should follow an identified contention problem and an explicit new ownership scheme.
 
-Терминология взята из **железнодорожных семафоров**: поезд ждёт зелёного сигнала, чтобы занять участок пути. Семафор гарантирует, что на одном участке путей будет только один поезд — иначе столкновение.
+JVM monitors used by `synchronized` are reentrant and associated with Java thread ownership. A contending acquisition blocks that Java thread. This is not an unconditional statement that an OS carrier must remain pinned in every modern JVM configuration; [[processes-threads-fundamentals]] explains the virtual-thread release boundaries. A short non-suspending synchronized helper can also be called from a suspend function. The enclosing function's modifier does not decide the helper's semantics.
 
-**1968:** Публикация в Communications of the ACM. Эта статья стала фундаментом для всех современных примитивов синхронизации.
+Kotlin's [coroutine Mutex](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-mutex/) is non-reentrant. Calling `lock()` again while already holding it does not become safe because execution is on the same thread or in the same coroutine. Without a diagnostic owner token, a nested acquisition can wait on its own release. A non-null token is compared by identity and detects an attempted acquisition with that same token.
 
-> **Ключевая идея:** Синхронизация — это не "добавочная опция". Это **необходимость**, вытекающая из shared mutable state. Если несколько потоков пишут в общую память без координации — программа сломана, даже если "обычно работает".
+These tokens are a debugging aid, not an automatically inferred coroutine identity or a security boundary. [Unlock](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-mutex/unlock.html) refuses an unlocked mutex or a mismatching token. The API does not enforce the universal rule “only the physical thread that locked it may unlock it.” That rule belongs to particular thread-owned mutex APIs and cannot be transferred to every object named Mutex.
 
-Мы разобрали, почему синхронизация необходима. Теперь — какие инструменты для неё существуют.
+On the JVM, an unlock of this coroutine mutex happens-before a subsequent successful acquisition of the same mutex. A failed `tryLock()` has no such memory effect. The [Java memory model](https://docs.oracle.com/javase/specs/jls/se27/html/jls-17.html) likewise defines ordering relationships rather than requiring a literal cache flush to a single main-memory location. `volatile` reads and writes have specified atomicity and ordering, but `counter++` remains a compound operation.
 
----
+## Suspension retains ownership; cancellation needs cleanup
 
-## ЧТО такое Mutex
+Waiting for a held coroutine mutex can suspend the caller, allowing its carrier to run something else. Once acquired, the mutex remains held across suspension inside its action. This preserves exclusion but can make the critical section long. A suspending network request under a global cache mutex can block unrelated cache users for the request's entire lifetime. A mutex changes ownership rules; it does not make slow work fast.
 
-### Определение и суть
+Use [withLock](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/with-lock.html) so normal return, failure and cancellation release an acquired mutex. The [lock acquisition contract](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-mutex/lock.html) is cancellable while waiting and includes prompt cancellation handling if ownership was obtained during the suspended acquisition. An immediately successful acquisition is not a general cancellation checkpoint for a tight loop.
 
-Mutex (Mutual Exclusion) — примитив синхронизации, гарантирующий, что только один поток может находиться в критической секции в любой момент времени. Это самый базовый инструмент синхронизации, и его имя буквально означает "взаимное исключение" — если один поток "внутри", все остальные исключены.
-
-**Ключевое свойство: владение (ownership).** Только тот поток, который заблокировал (lock) mutex, может его разблокировать (unlock). Это не просто формальность — это фундаментальная гарантия, которая позволяет реализовать **priority inheritance** (об этом ниже, в истории Mars Pathfinder).
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                         MUTEX                               │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Thread A                    Thread B                      │
-│   ────────                    ────────                      │
-│   lock()   ✓                  lock() → ждёт...              │
-│   [critical section]                 ↓                      │
-│   unlock()                    [теперь владеет]              │
-│                               [critical section]            │
-│                               unlock()                      │
-│                                                             │
-│   Только ОДИН поток внутри critical section                │
-│   Только ВЛАДЕЛЕЦ может unlock                             │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    Q[Wait for mutex] -->|acquired| H[Hold mutex]
+    Q -->|cancelled while waiting| N[No critical-section entry]
+    H --> S[Suspend inside action]
+    S -->|resume| H
+    H -->|return or throw or cancellation| F[withLock finally releases]
+    F --> R[Next owner may enter]
 ```
 
-### Аналогия: ключ от туалета в кофейне
-
-В кофейне один туалет и один ключ. Хочешь зайти — берёшь ключ с крючка. Если ключа нет — ждёшь у двери. Вышел — повесил ключ обратно.
-
-Критически важно: **только ты** можешь вернуть ключ. Нельзя попросить друга повесить ключ за тебя. Это свойство ownership — и оно предотвращает путаницу: если кто угодно мог бы "отпирать" mutex, программа быстро потеряла бы контроль.
-
-### КОГДА использовать mutex
-
-Mutex — правильный выбор, когда нужно **защитить shared data** от одновременного доступа. Классические случаи:
-- Обновление разделяемого счётчика
-- Модификация структуры данных (HashMap, List)
-- Чтение-модификация-запись (read-modify-write) последовательность
-
-Mutex **не** подходит для сигнализации между потоками ("событие произошло, действуй") — для этого есть semaphore и condition variables.
-
-### Использование в Kotlin/Java
-
-Следующий пример показывает два способа обеспечить mutual exclusion в Kotlin: JVM-уровня (synchronized) и корутинного (Mutex). Разница — в том, что первый блокирует поток ОС, а второй только приостанавливает корутину.
+The following complete example can run with the same Kotlin and coroutine dependencies as the lab. It deliberately cancels a holder while the action is suspended, joins its cleanup, and confirms a later owner can acquire the mutex. The timeout bounds a failed demonstration; it is not a latency guarantee for real systems.
 
 ```kotlin
-// Java-style: synchronized блокирует ПОТОК ОС
-val lock = Any()
-fun increment() {
-    synchronized(lock) {
-        counter++  // Только один поток здесь — гарантировано
-    }
-}
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-// Kotlin coroutines: Mutex приостанавливает КОРУТИНУ, не поток
-val mutex = Mutex()
-suspend fun incrementSafe() {
-    mutex.withLock {
-        counter++  // Только одна корутина здесь — поток свободен для других
+fun main() = runBlocking {
+    withTimeout(5_000) {
+        val mutex = Mutex()
+        val entered = CompletableDeferred<Unit>()
+        val holder = launch(start = CoroutineStart.UNDISPATCHED) {
+            mutex.withLock {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        entered.await()
+        check(mutex.isLocked)
+        holder.cancelAndJoin()
+        check(!mutex.isLocked)
+        mutex.withLock { println("ownership available after cleanup") }
     }
 }
 ```
 
-**Критическое отличие:** `synchronized` блокирует поток ОС (blocking) — пока один поток в critical section, другие потоки ОС ждут, потребляя ресурсы. `Mutex.withLock` приостанавливает корутину (suspending) — поток ОС освобождается и может выполнять другие корутины.
+Releasing ownership is only resource cleanup. It does not roll back mutations already made. If a debit must not remain alone, either compute and validate the replacement before publishing it in a short non-suspending commit, or define compensation and persistence behavior appropriate to the operation. Do not wrap arbitrary remote work in a large non-cancellable region to imitate a transaction. [[databases-transactions-acid]] explains the stronger guarantees a database can provide inside its own boundary.
 
----
+The lab also holds a mutex across a forced suspension between two field changes. An observer using the same mutex cannot see that intermediate state and sees the completed pair after release. This is evidence about cooperating accesses. It cannot protect a reader that bypasses the lock or make an externally visible side effect reversible.
 
-## ЧТО такое Semaphore
+## A semaphore accounts for capacity over a lifetime
 
-### Определение и суть
+A semaphore represents available permits. Acquiring one reduces availability or waits; releasing returns one and can admit a waiter. A permit normally spans the full resource lifetime, including suspension, rather than just the short code segment that starts an operation. Four suspended requests can overlap through a dispatcher view limited to one executing segment; two permits still cap their admitted lifetimes at two. The runnable comparison is in [[concurrency-vs-parallelism]].
 
-Semaphore — счётчик, контролирующий доступ к ресурсу. В отличие от mutex, semaphore может разрешать **нескольким** потокам работать одновременно (до N), и **не имеет понятия владения** — любой поток может вызвать release().
+[Kotlin Semaphore](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-semaphore/) does not track an owner like a thread-owned mutex. It does track its capacity contract. In kotlinx.coroutines 1.11.0, `Semaphore(0)` is invalid. To start with zero available permits, construct a positive capacity with all permits initially acquired, such as `Semaphore(1, acquiredPermits = 1)`. The [factory signature](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-semaphore.html) distinguishes capacity from initial acquisition.
 
-Две атомарные операции:
-- **acquire/wait/P** — уменьшить счётчик. Если счётчик > 0, уменьшаем и проходим. Если = 0, ждём.
-- **release/signal/V** — увеличить счётчик. Если кто-то ждёт, разбудить одного.
+[Acquire](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-semaphore/acquire.html) processes suspended acquirers in FIFO order and supports prompt cancellation. [Release](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-semaphore/release.html) rejects over-release. FIFO for the known wait queue does not promise a scheduler deadline, equal CPU time or bounded completion when a holder never releases. The lab establishes the queue order explicitly before testing the handoff.
 
-Аналогия: **парковка на 3 места**. Табло показывает "3 свободных места". Машина заехала — табло показывает "2". Ещё одна — "1". Третья — "0". Четвёртая приехала — видит "0", стоит и ждёт. Когда одна машина уезжает — табло снова "1", и ждущая машина заезжает.
+[withPermit](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/with-permit.html) brackets acquisition and release. A cancelled waiter must not steal a permit, and a cancelled holder must return its permit after the action's cleanup. The lab checks these separately, including retention across suspension and rejection of an extra release. The semaphore does not close a socket, refund a remote charge or decide whether an interrupted operation is safe to retry.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    SEMAPHORE (count = 3)                    │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Начальное состояние: count = 3 (3 места на парковке)     │
-│                                                             │
-│   Thread A: acquire() → count = 2 ✓  (заехала)             │
-│   Thread B: acquire() → count = 1 ✓  (заехала)             │
-│   Thread C: acquire() → count = 0 ✓  (заехала)             │
-│   Thread D: acquire() → ЖДЁТ (count = 0, мест нет)        │
-│                                                             │
-│   Thread A: release() → count = 1 (уехала)                 │
-│   Thread D: просыпается → count = 0 ✓ (заехала)           │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+A binary semaphore can enforce exclusion if every participant follows a suitable protocol, but it is not interchangeable with every mutex. Ownership, reentrancy, fairness, cancellation, maximum count and priority inheritance are API-specific. A mutex is not guaranteed to implement priority inheritance merely because it has an owner; a semaphore's absence of ownership does not excuse incorrect permit accounting.
 
-### КОГДА использовать semaphore
+## Wait for a predicate or communicate a message
 
-Semaphore — правильный выбор для двух сценариев:
+A monitor combines protected state with operations that wait for conditions on that state. Java [Condition](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/locks/Condition.html) associates waiting with a particular lock: waiting atomically releases that lock and suspends, then reacquires it before continuing. The waiter rechecks the predicate in a loop. A notification is not the predicate, and spurious wakeups are permitted. The complete native queue in [[os-synchronization]] demonstrates the analogous protocol.
 
-**1. Ограничение concurrency.** Допустим, API позволяет не более 10 одновременных запросов. Semaphore(10) — идеальный инструмент: каждый запрос делает acquire() перед вызовом API и release() после.
+Simply adding `Mutex` to `Channel` does not automatically reproduce a monitor's atomic check–release–wait relationship. Likewise, two item/space semaphores around an unprotected mutable buffer do not make its insertion and removal operations safe. A correct queue must coordinate both its storage invariant and its wakeup/accounting protocol, including failure between reservation and publication.
 
-**2. Сигнализация между потоками.** Producer создал элемент → release(). Consumer хочет элемент → acquire(). Семафор считает количество доступных элементов.
-
-### Binary Semaphore vs Mutex: в чём разница
-
-Binary semaphore (count = 1) **похож** на mutex, но это разные вещи. Разница фундаментальна:
-
-| Аспект | Mutex | Binary Semaphore |
-|--------|-------|------------------|
-| **Владение** | Только владелец может unlock | Любой может release |
-| **Priority inheritance** | Да (ОС поднимает приоритет владельца) | Нет |
-| **Назначение** | Защита ресурса | Сигнализация |
-| **Рекурсивный вход** | Возможен (recursive mutex) | Нет |
-
-Mutex — это **замок с ключом**: только ты отпираешь то, что запер. Semaphore — это **контролёр**: он считает, сколько людей внутри, но не помнит, кто конкретно. Если ты путаешь mutex и semaphore — прочитай классическую статью "Mutexes and Semaphores Demystified" от Barr Group, которая расставляет всё по местам.
-
-### Паттерн: Producer-Consumer
-
-Одно из канонических применений семафора — координация producer и consumer. Два семафора: один считает доступные элементы, другой — свободные места в буфере.
-
-Следующий пример демонстрирует паттерн producer-consumer с двумя семафорами: один отслеживает наличие элементов для потребления, другой — наличие свободного места для производства.
+For ordinary coroutine producer–consumer code, a bounded [Channel](https://kotlinlang.org/docs/channels.html) often supplies the needed message and backpressure abstraction directly. This complete example owns its producer, closes normally after sending, drains buffered items and joins the producer. Run it with the same dependencies as the preceding example.
 
 ```kotlin
-val itemsAvailable = Semaphore(0)  // Изначально нет элементов
-val spaceAvailable = Semaphore(10) // Буфер на 10 элементов
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 
-// Producer: создаёт элемент и сигнализирует consumer'у
-suspend fun produce(item: Item) {
-    spaceAvailable.acquire()  // Ждём свободное место в буфере
-    buffer.add(item)          // Кладём элемент
-    itemsAvailable.release()  // Сигнал: "есть новый элемент!"
-}
-
-// Consumer: ждёт элемент и сигнализирует producer'у
-suspend fun consume(): Item {
-    itemsAvailable.acquire()  // Ждём элемент
-    val item = buffer.remove() // Забираем
-    spaceAvailable.release()  // Сигнал: "место освободилось!"
-    return item
-}
-```
-
-Здесь семафоры работают как **сигнальные механизмы**: producer сообщает "элемент готов", consumer сообщает "место свободно". Это невозможно сделать с mutex — mutex не умеет "ждать события".
-
----
-
-## Monitor: mutex + condition variables
-
-### Определение
-
-Monitor — высокоуровневый примитив, предложенный Тони Хоаром (1974) и Пером Бринч Хансеном (1973). Monitor объединяет mutex и condition variables в единую конструкцию: mutex защищает данные, condition variables позволяют потокам **ждать** конкретных условий.
-
-Аналогия: **комната ожидания у врача**. Дверь в кабинет — mutex (только один пациент внутри). Но пациент может оказаться внутри и обнаружить, что ему нужны результаты анализов, которых ещё нет. Он **выходит** из кабинета (release mutex), **садится в комнату ожидания** (condition wait) и ждёт, пока медсестра не объявит "результаты готовы" (condition signal). Тогда он снова заходит в кабинет (re-acquire mutex).
-
-### КОГДА использовать monitor
-
-Monitor — правильный выбор, когда поток должен не просто захватить ресурс, а **ждать определённого состояния** этого ресурса. Например: consumer ждёт, пока буфер не станет непустым. Не "проверь и повтори", а "жди, пока не будет условие".
-
-В Java/Kotlin `synchronized` + `wait()/notify()` — это monitor. В Kotlin coroutines эквивалент — `Mutex` + `Channel` или `Mutex` + бизнес-логика с suspend.
-
-Мы разобрали три основных примитива: mutex для защиты, semaphore для сигнализации, monitor для ожидания условий. Но что происходит, когда эти инструменты используются неправильно?
-
----
-
-## Deadlock: взаимная блокировка
-
-### ЧТО такое deadlock
-
-Deadlock — ситуация, когда два или более потоков **бесконечно** ждут друг друга. Каждый держит ресурс, нужный другому, и ни один не может продвинуться. Система "замораживается" — не crashed, не работает, просто стоит.
-
-Аналогия: **два грузовика на узком мосту**. Каждый заехал с одной стороны и не может развернуться. Каждый ждёт, что другой сдаст назад. Никто не сдаёт — оба стоят навсегда.
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        DEADLOCK                             │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Thread A                    Thread B                      │
-│   ────────                    ────────                      │
-│   lock(mutex1) ✓             lock(mutex2) ✓                │
-│   lock(mutex2) → ждёт B      lock(mutex1) → ждёт A         │
-│       ↓                           ↓                         │
-│   ∞ ЖДЁТ                     ∞ ЖДЁТ                        │
-│                                                             │
-│   Кольцевое ожидание: A → B → A                            │
-│   Ни один не может продвинуться                            │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Четыре условия Coffman (1971): КАЖДОЕ объяснено
-
-В 1971 году Эдвард Коффман, Майкл Элфик и Мелвин Шошани опубликовали статью "System Deadlocks" в ACM Computing Surveys, где сформулировали четыре **необходимых и достаточных** условия deadlock. Deadlock возникает **только если все четыре** выполнены одновременно.
-
-**1. Mutual Exclusion (взаимное исключение).**
-Ресурс не может быть разделён — только один поток может владеть им в один момент. Это принтер (нельзя печатать двум документам одновременно), файл в exclusive mode, mutex.
-
-*Почему это условие:* Если ресурс можно разделить (как read-only данные), нет необходимости ждать — нет блокировки. Deadlock невозможен без блокировки.
-
-**2. Hold and Wait (удержание и ожидание).**
-Поток держит хотя бы один ресурс И ждёт другого. Thread A заблокировал mutex1 и теперь хочет mutex2. Он **не отпускает** mutex1 пока ждёт.
-
-*Аналогия:* Ты сидишь за столом с вилкой в руке и ждёшь нож. Но вилку не кладёшь — вдруг кто-то заберёт. Если бы ты положил вилку ("заберу позже") — deadlock стал бы невозможен.
-
-**3. No Preemption (невозможность отбора).**
-Ресурс нельзя отобрать силой — только поток-владелец может его освободить добровольно. Операционная система не может "забрать" mutex у потока, как может забрать CPU (preemption).
-
-*Почему это опасно:* Если бы ОС могла отобрать mutex — deadlock исчез бы, но появилась бы другая проблема: данные, защищённые mutex, могут оказаться в inconsistent state (частично записанная транзакция).
-
-**4. Circular Wait (кольцевое ожидание).**
-Существует цепочка потоков: Thread A ждёт ресурс Thread B, Thread B ждёт ресурс Thread C, ..., Thread N ждёт ресурс Thread A. Замкнутый цикл.
-
-*Это ключевое условие:* Первые три условия создают **возможность** deadlock. Четвёртое — **реализует** его. Без цикла потоки могут ждать, но в конце концов кто-то получит ресурс и двинется дальше.
-
-> **Ключевая идея:** Нарушь **любое одно** из четырёх условий — deadlock невозможен. Это даёт четыре стратегии предотвращения.
-
-### Стратегии предотвращения
-
-**1. Нарушить Circular Wait: Lock Ordering.**
-Пронумеруй все mutex'ы и всегда захватывай в порядке возрастания номеров. Если все потоки захватывают lock(1) перед lock(2), цикл A→B→A невозможен: оба попытаются сначала взять lock(1), и один дождётся.
-
-Следующий пример показывает, как lock ordering предотвращает deadlock: оба потока захватывают locks в одном и том же порядке (a, затем b).
-
-```kotlin
-// ПЛОХО: разный порядок → deadlock возможен
-// Thread A: lock(a), lock(b)
-// Thread B: lock(b), lock(a)
-
-// ХОРОШО: одинаковый порядок везде → deadlock невозможен
-// Thread A: lock(a), lock(b)
-// Thread B: lock(a), lock(b)  ← тот же порядок!
-```
-
-Это самая простая и эффективная стратегия. Один порядок — нет цикла — нет deadlock.
-
-**2. Нарушить No Preemption: Try-Lock с Timeout.**
-Если не можешь захватить lock за разумное время — откатись и попробуй снова. Это позволяет "разорвать" ожидание.
-
-Ниже — пример с tryLock и timeout: если mutex не удалось захватить за 1 секунду, поток не продолжает ждать, а откатывается.
-
-```kotlin
-if (mutex.tryLock(timeout = 1.seconds)) {
-    try {
-        // работа с защищёнными данными
-    } finally {
-        mutex.unlock()  // ВСЕГДА освобождай в finally!
-    }
-} else {
-    // Не удалось захватить за 1 секунду — откатываемся
-    // Можно повторить, залогировать, вернуть ошибку
-}
-```
-
-Timeout превращает "бесконечное ожидание" в "ограниченное ожидание". Deadlock всё ещё может произойти, но он разрешится через timeout.
-
-**3. Нарушить Hold and Wait: захватывай всё или ничего.**
-Захватывай все нужные ресурсы атомарно. Если не можешь получить все — отпусти все и попробуй заново.
-
-Следующий пример демонстрирует стратегию "всё или ничего" для банковского перевода: оба аккаунта блокируются в одном порядке (по ID), предотвращая deadlock.
-
-```kotlin
-fun transferMoney(from: Account, to: Account, amount: Int) {
-    // Захватываем оба lock'а в определённом порядке (по ID)
-    val (first, second) = if (from.id < to.id)
-        from to to else to to from
-
-    synchronized(first) {
-        synchronized(second) {
-            from.balance -= amount  // Оба lock'а захвачены
-            to.balance += amount    // Операция атомарна
+fun main() = runBlocking {
+    withTimeout(5_000) {
+        val messages = Channel<Int>(capacity = 1)
+        try {
+            val producer = launch {
+                try {
+                    for (value in 1..3) messages.send(value)
+                } finally {
+                    messages.close()
+                }
+            }
+            val received = mutableListOf<Int>()
+            for (value in messages) received += value
+            producer.join()
+            check(received == listOf(1, 2, 3))
+            println(received)
+        } finally {
+            messages.cancel()
         }
     }
 }
 ```
 
-Заметь: здесь применяются **обе** стратегии одновременно — и lock ordering (по ID), и "всё или ничего" (оба lock'а захватываются вместе). Это типичный подход для банковских переводов.
+Normal close allows buffered values to drain and rejects new sends. Cancellation is a separate failure/cleanup operation. The full lab forces a second send to suspend behind capacity one, receives the first item, closes, drains the second, then tests send rejection. Sending an object reference also does not deep-copy it or prohibit the sender from mutating it afterward. Ownership of mutable payloads remains part of the application protocol.
 
----
+## Atomic snapshots, StateFlow and retryable transformations
 
-## Mars Pathfinder: реальная история priority inversion
+[AtomicReference](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/atomic/AtomicReference.html) can publish one immutable state object. A compare-and-set operation checks the expected reference and conditionally replaces it; a stale expected reference fails. The operation's result and memory effects are defined by its API. Do not assume every source-level CAS maps to one particular machine instruction across every target and runtime.
 
-### Контекст
+A CAS update loop reads a snapshot, computes a candidate, and retries if another operation changed the expected state. The transformation can run several times. It should not send an email, issue a payment or append an irrevocable audit event merely because the candidate was computed. Even a successful local CAS does not atomically commit an external effect.
 
-4 июля 1997 года NASA посадила аппарат Mars Pathfinder на Марс. Миссия стоила $265 миллионов. Через несколько дней после посадки аппарат начал **перезагружаться** — раз за разом, теряя научные данные.
+[MutableStateFlow.update](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/update.html) explicitly permits repeated evaluation of its transformation under concurrent updates. The lab pauses one transformation on an owned worker, commits another update, and releases the first. Its transform runs twice while its logical increment commits once. This tests a real retry, rather than hoping random contention happens during a short benchmark.
 
-### Что произошло
+Use a pure transformation such as `state.update { old -> old.copy(name = nextName) }` over a suitably immutable value. A mutable list stored inside that value is not made safe by the outer flow. [StateFlow](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-state-flow/) uses equality-based conflation, and a slow collector can skip intermediate states. It is a state holder, not a durable event log guaranteeing delivery of every transition. Its current implementation notes also describe an internal lock; “atomic API” does not mean “wholly lock-free implementation.”
 
-Бортовой компьютер работал на реальном-временном ОС VxWorks. Три задачи с разными приоритетами:
+## Deadlock requires analyzing the dependency graph
 
-1. **High priority:** Bus management task (управление шиной данных, критически важно)
-2. **Medium priority:** Communication task (передача данных на Землю)
-3. **Low priority:** Meteorological task (сбор метеоданных)
+For the classical resource model, the Coffman conditions identify mutual exclusion, holding while waiting, resources that cannot simply be taken away, and circular waiting. They describe the ingredients for deadlock under that model. Their presence as general system capabilities does not prove that the current execution is deadlocked. With multiple resource instances, a cycle in a resource-allocation graph alone also need not prove deadlock.
 
-Задачи high и low использовали общий **mutex** для доступа к шине данных.
+A stable total lock order prevents cycles among acquisitions that all follow that order. Give distinct accounts a stable, unique rank, handle a same-account transfer explicitly, and acquire lower before higher. Nested acquisition still holds one lock while waiting for the next; it does not become an atomic “acquire everything at once” operation. The order also does not protect against waiting on an unrelated channel or pool dependency while holding a lock.
 
-### Что пошло не так: Priority Inversion
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    PRIORITY INVERSION                       │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Time →                                                    │
-│                                                             │
-│   LOW prio:  ████[lock]████████████████████[unlock]██       │
-│   MED prio:       ↑ preempts LOW ████████████████           │
-│   HIGH prio:           ↑ needs lock → ЖДЁТ LOW!            │
-│                                                             │
-│   Что происходит:                                          │
-│   1. LOW захватывает mutex                                 │
-│   2. MEDIUM вытесняет LOW (у MED приоритет выше)          │
-│   3. HIGH просыпается, хочет mutex — ждёт LOW             │
-│   4. LOW не может работать — MEDIUM забирает CPU!          │
-│   5. HIGH ждёт LOW, LOW ждёт CPU, MED занимает CPU        │
-│                                                             │
-│   Результат: HIGH (самый важный) заблокирован              │
-│   MEDIUM-приоритетной задачей через LOW                    │
-│                                                             │
-│   Watchdog timer: "HIGH не работает → ПЕРЕЗАГРУЗКА!"       │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A[Task A holds lock 1] -->|waits for lock 2| B[Task B holds lock 2]
+    B -->|waits for lock 1| A
+    O[Shared total order: lock 1 before lock 2] --> P[Competing tasks first contend for lock 1]
+    P --> Q[No cycle made from these ordered acquisitions]
 ```
 
-**Priority inversion:** Высокоприоритетная задача (HIGH) заблокирована **низко**приоритетной (LOW), потому что **средне**приоритетная (MEDIUM) вытесняет LOW и не даёт ей освободить mutex. HIGH фактически "унаследовала" приоритет LOW. Watchdog timer видел, что HIGH не работает, и перезагружал аппарат.
+[Kotlin tryLock](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-mutex/try-lock.html) is an immediate attempt with an optional owner token; it has no `timeout` parameter. A cancellable acquisition can be enclosed in a timeout with correct ownership cleanup, but a timeout is a bounded waiting policy, not automatic rollback or forced resource preemption. Repeated symmetric retries can still livelock, starve or duplicate an effect already sent elsewhere.
 
-### Решение: Priority Inheritance
+Deadlock can involve one task reacquiring a non-reentrant lock, two tasks exchanging channel messages, or a pool worker waiting for a child queued on its occupied pool. [[processes-threads-fundamentals]] supplies a controlled pool snapshot with an external release. Treat sockets, permits, callbacks and executor capacity as possible graph edges alongside explicit mutexes. Do not call a subsystem deadlock proof a proof about the entire application.
 
-Инженеры JPL (Jet Propulsion Laboratory) удалённо обновили ПО на Марсе (!) и включили **priority inheritance** — механизм, который автоматически поднимает приоритет потока-владельца mutex до уровня самого приоритетного ждущего потока.
+## Scheduling changes the cost of waiting
 
-С priority inheritance: когда HIGH ждёт mutex, который держит LOW — ОС временно поднимает приоритет LOW до HIGH. Теперь MEDIUM не может вытеснить LOW. LOW быстро завершает работу, отпускает mutex, и HIGH получает его.
+Priority inversion occurs when a higher-priority task waits for a resource held by a lower-priority task whose execution can be delayed by other work. Priority inheritance temporarily raises an owner's effective priority under a supporting protocol. It does not shorten the critical section or solve unrelated dependency cycles. [[os-scheduling]] and [[os-synchronization]] explain the OS mechanisms and their limits.
 
-**Именно поэтому mutex имеет concept of ownership, а semaphore — нет.** Priority inheritance возможен только при владении: ОС знает, **кто** держит mutex, и может поднять **его** приоритет. У semaphore нет владельца — ОС не знает, чей приоритет повышать.
+Michael B. Jones's [1997 Pathfinder account](https://www.cs.cornell.edu/courses/cs614/1999sp/papers/pathfinder.html), reporting David Wilner's conference explanation, describes an information-bus mutex, intervening medium-priority communication work, watchdog resets and enabling the VxWorks mutex's priority-inheritance option. This is a useful documented account, not a justification for assigning every financial outage to a race or claiming that every mutex automatically boosts priorities.
 
----
+A spinlock actively retries while a blocking lock can park a waiter. Neither is universally faster. Critical-section duration, holder scheduling, contention, preemption, cache traffic and runtime policy determine the cost. On a preemptive single-core system, a spinning thread can eventually be preempted so the holder runs; claiming it is logically impossible for the holder to run is wrong. Spinning can still waste its time slice and become disastrous under unsuitable priority or non-preemptible conditions.
 
-## Spinlock: активное ожидание
+A reader–writer lock admits compatible readers while excluding writers, but bookkeeping and scheduling can outweigh its benefit. [ReentrantReadWriteLock](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/locks/ReentrantReadWriteLock.html) documents fairness choices and permits write-to-read downgrading, while a reader cannot directly upgrade to its write lock. Read-heavy frequency alone is insufficient evidence of a speedup. Compare realistic workloads, including writer latency, before adding complexity.
 
-### Как работает
+## Linearizability, progress and the limits of CAS
 
-Spinlock — это mutex, который не усыпляет поток при ожидании, а "крутится" в цикле, постоянно проверяя: "свободен ли lock?".
+**Linearizability** means an object's concurrent operations can be explained by a legal sequential history that respects the real-time order of non-overlapping completed operations. Each operation appears to take effect at a point between invocation and response. [Herlihy and Wing's paper](https://cs.brown.edu/~mph/HerlihyW90/p463-herlihy.pdf) develops the definition and its locality property: independently linearizable objects compose into a linearizable system of those objects.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│               SPINLOCK vs BLOCKING MUTEX                    │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   SPINLOCK (busy-waiting):                                  │
-│   while (lock != 0) { }  ← CPU крутится вхолостую          │
-│   lock = 1;                                                 │
-│                                                             │
-│   BLOCKING MUTEX (sleeping):                                │
-│   if (lock != 0) {                                          │
-│       save_state();                                         │
-│       sleep();   ← Поток засыпает, CPU свободен            │
-│   }                                                         │
-│   lock = 1;                                                 │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+That locality does not turn a client sequence of several operations into one atomic operation. Reading two individually linearizable balances can still observe different moments. Database serializability concerns transaction histories; strict serializability adds real-time constraints. These are related specifications with different units of operation, not interchangeable words for “thread-safe.” Follow [[databases-transactions-acid]] for transaction boundaries.
 
-### Когда spinlock оправдан
+A **lock-free** algorithm guarantees system-wide progress in its stated model even if an individual operation repeatedly loses. A **wait-free** algorithm additionally bounds each operation's own steps under its model. A **blocking** algorithm may depend on another participant's progress. These are properties of algorithms and operations, not labels bestowed by using an atomic variable. A lock-free update does not guarantee a wall-clock deadline when its executing thread is not scheduled.
 
-| Сценарий | Spinlock | Mutex |
-|----------|----------|-------|
-| Очень короткий critical section (нс) | Быстрее (нет overhead на sleep/wake) | Overhead context switch > время ожидания |
-| Длинный critical section | CPU waste | Правильный выбор |
-| Single-core | Бесполезен (некому отпустить lock!) | Единственный вариант |
-| Kernel code | Часто единственный вариант (нельзя спать) | Зависит |
+[Herlihy's Wait-Free Synchronization](https://cs.brown.edu/~mph/Herlihy91/p124-herlihy.pdf) compares the consensus power of abstract shared objects in an asynchronous model with process failures. The consensus number is the largest number of participants for which objects of that type, with atomic registers, can solve wait-free consensus. It is not the number of threads a hardware instruction can run efficiently.
 
-На single-core spinlock **бесполезен**: если ты крутишься в цикле, ожидая что другой поток отпустит lock — другой поток не может работать, потому что ты занимаешь единственное ядро.
+| Abstract object type | Consensus number in the classical hierarchy | Meaning |
+|---|---|---|
+| Read/write registers | 1 | Insufficient for deterministic wait-free consensus between two participants in this model. |
+| Test-and-set, swap and standard FIFO queue objects | 2 | Stronger than registers, but insufficient for arbitrary larger consensus. |
+| Compare-and-swap | Unbounded | Supports universal constructions for any fixed finite participant count under the model. |
 
-Matklad (Алексей Кладов) в статье "Mutexes Are Faster Than Spinlocks" показывает бенчмарки: под высокой нагрузкой **mutex обычно быстрее spinlock**. Scheduler не знает, что поток "крутится впустую", и отдаёт ему полный time slice.
+A universal construction establishes computability under assumptions; it does not provide a practical, allocation-free, bounded-memory implementation for every application. Lock-free linked structures also need safe memory reclamation and protection against problems such as ABA, where a value changes away and back while a stale observer assumes nothing changed. [[memory-safety-ownership]] explains why lifetime safety remains a separate obligation.
 
----
+Use mature concurrent collections according to their individual contracts. [ConcurrentHashMap](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/ConcurrentHashMap.html) supports concurrent access and retrievals that generally do not block, but describing the whole implementation and all operations as lock-free is incorrect. Its aggregate observations and multi-step client actions also require their own reasoning. Performance and progress claims should name the operation, runtime and workload.
 
-## Lock-free подход: ИДЕЯ
+## Choose by the obligation you need to satisfy
 
-### Зачем lock-free
+| Obligation | Useful starting point | Boundary to check |
+|---|---|---|
+| Publish a fixed snapshot | Immutable data with safe publication | Reachable mutable objects and publication ordering. |
+| Update one counter | An appropriate atomic read–modify–write | Compound conditions, overflow and external effects. |
+| Preserve a multi-field invariant | A private mutex or one immutable atomic snapshot | Every observer follows the protocol; failure restores the invariant. |
+| Bound admitted resource lifetimes | Semaphore around the full lifetime | Cancellation, cleanup, release balance and local versus fleet scope. |
+| Transfer messages with backpressure | Bounded channel with an owner | Payload ownership, close/drain/cancel behavior and consumer failure. |
+| Wait for protected state | Condition predicate plus its associated lock | Atomic release/wait, rechecking and shutdown. |
+| Publish current UI state | Immutable StateFlow value with pure update | Conflation, repeated transform and absence of event durability. |
 
-Все проблемы синхронизации — deadlock, priority inversion, convoying (потоки выстраиваются в очередь за lock'ом) — вытекают из одного: **блокировки**. Что если можно обойтись без них?
+Confinement can simplify mutation when all accesses stay within the chosen boundary. However, a coroutine dispatcher view with execution parallelism one permits interleaving across suspension; it is not automatically a transaction boundary. Message passing likewise moves the coordination obligation into a protocol. Choose the simplest mechanism that expresses the actual invariant, then measure and refine it.
 
-Lock-free (неблокирующая) синхронизация — это подход, при котором потоки **никогда** не блокируются. Вместо lock/unlock используются **атомарные операции процессора**: Compare-And-Swap (CAS), Load-Linked/Store-Conditional (LL/SC).
+## Evidence, further study and questions
 
-### Идея CAS (Compare-And-Swap)
+The local runner passes **41 native Kotlin/JVM conditions**: controlled atomic lost updates, incomplete multi-field observations, immutable-reference CAS, owner-token refusals, mutex waiting and cleanup, suspension-protected observations, semaphore capacity/cancellation/FIFO, channel backpressure/draining and a forced StateFlow retry. All owned scopes join, channel resources close or cancel, and the two-worker executor terminates. Existing compiler/dependency jars remain unchanged. The two complete chapter examples compile and run separately; their overlapping checks are not new cases. See the [execution record](../../../900-system/_audits/runtime-synchronization-checks-2026-10-30.json).
 
-CAS — атомарная инструкция процессора, которая делает три вещи за одну неделимую операцию:
-1. Читает текущее значение переменной
-2. Сравнивает с ожидаемым значением
-3. Если совпадает — записывает новое значение. Если нет — ничего не делает
+The gates establish the interleavings claimed by these examples. They do not enumerate all schedules, benchmark throughput, execute a custom memory-reclamation algorithm, or validate Native/JS/Wasm behavior. The [OS synchronization lab](../../operating-systems/examples/synchronization_queue_lab.c) provides a separate native queue/publication exercise rather than being counted again here.
 
-Аналогия: ты хочешь заменить лампочку. Ты помнишь, что стояла лампочка 60W. Подходишь: если стоит 60W — меняешь на 100W. Если кто-то уже поменял (стоит не 60W) — ты понимаешь, что ситуация изменилась, и действуешь по-другому (читаешь новое значение и пытаешься снова).
+For historical roots, read Dijkstra's [Cooperating Sequential Processes, EWD 123](https://www.cs.utexas.edu/~EWD/transcriptions/EWD01xx/EWD123.html), especially its mutual-exclusion development, semaphore primitives and bounded buffer. It credits Dekker's early solution. Peterson's later *Myths About the Mutual Exclusion Problem* is identified by its [1981 publication record](https://api.crossref.org/works/10.1016/0020-0190%2881%2990106-X); that metadata is not a read-through of its proof. Do not copy historical register pseudocode into a modern language without specifying its memory model.
 
-### Lock-free vs Lock-based: компромиссы
+Coffman, Elphick and Shoshani's *System Deadlocks* is verified here through its [1971 bibliographic record](https://api.crossref.org/works/10.1145/356586.356588). The Herlihy and Herlihy–Wing papers above are the primary routes into universality and linearizability; selected definitions, hierarchy and locality sections were checked. For a longer textbook path, Maurice Herlihy and Nir Shavit's [*The Art of Multiprocessor Programming*](https://cs.brown.edu/~mph/) and M. Ben-Ari's [*Principles of Concurrent and Distributed Programming*](https://raw.githubusercontent.com/motib/concurrent-distributed/master/README.md) develop algorithms and proof techniques beyond these examples. Check the author and edition when obtaining a book; no claim of complete book review is made here.
 
-Lock-free подход исключает deadlock и priority inversion. Но он **сложнее** в реализации и понимании. Herlihy в своей эпохальной статье "Wait-Free Synchronization" (1991) доказал, что **любой** алгоритм, реализуемый с lock'ами, может быть реализован без них (с использованием CAS). Но доказательство существования не означает простоту реализации.
+> [!question]- Why can two atomic get/set increments produce one?
+> Each access is indivisible, but the combined operation is not. Both operations can read the same old value before either writes. Use an atomic read–modify–write or protect the whole sequence.
 
-На практике: используй готовые lock-free структуры данных (ConcurrentHashMap, AtomicInteger), но не пиши свои, если ты не эксперт. Lock-free код — один из самых сложных для написания и верификации.
+> [!question]- Does withLock make an interrupted transfer safe?
+> It releases acquired ownership but does not restore a debit already made. Define a commit boundary or recovery protocol so the invariant holds before other participants observe the object.
 
----
+> [!question]- Does a StateFlow update lambda run exactly once?
+> No. Concurrent modification can cause repeated evaluation. Keep transformations pure, and handle external effects with their own durable protocol.
 
-## Kotlin: практические инструменты синхронизации
+> [!question]- Why does a total lock order not prove the whole service deadlock-free?
+> It rules out cycles formed by compliant ordered acquisitions. Channel waits, pool capacity, callbacks, reentry and other resources can add dependencies outside that proof.
 
-### Иерархия выбора: от простого к сложному
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│              ВЫБОР ИНСТРУМЕНТА СИНХРОНИЗАЦИИ                │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   1. Избегать shared state (ЛУЧШИЙ вариант)                │
-│      └── Immutable data, message passing (Channels)        │
-│                                                             │
-│   2. Thread confinement                                    │
-│      └── Dispatchers.Default.limitedParallelism(1)         │
-│                                                             │
-│   3. Atomic operations                                     │
-│      └── AtomicInteger, AtomicReference                    │
-│                                                             │
-│   4. Lock-free structures                                  │
-│      └── ConcurrentHashMap, ConcurrentLinkedQueue          │
-│                                                             │
-│   5. Fine-grained locking (ПОСЛЕДНИЙ вариант)              │
-│      └── Mutex (coroutines), synchronized (blocking)       │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-Каждый шаг вниз по иерархии увеличивает сложность и вероятность ошибки. Если можешь обойтись immutable data — обходись. Если нужен mutable shared state — начинай с atomic. Mutex — последнее средство.
-
-### synchronized vs Mutex
-
-Следующий пример показывает, когда использовать JVM synchronized (для blocking кода) и Kotlin Mutex (для suspend-функций). Не смешивай: synchronized в suspend-функции заблокирует поток ОС.
-
-```kotlin
-// JVM blocking — для кода без suspend-вызовов
-fun updateBlocking() {
-    synchronized(lock) {
-        Thread.sleep(100)  // Блокирует ПОТОК ОС — другие потоки ждут
-        counter++
-    }
-}
-
-// Coroutines suspending — для suspend-функций
-suspend fun updateSuspending() {
-    mutex.withLock {
-        delay(100)   // Приостанавливает КОРУТИНУ — поток свободен
-        counter++
-    }
-}
-```
-
-**Важно:** Никогда не используй `synchronized` внутри suspend-функции с другими suspend-вызовами — это заблокирует поток ОС на время всего блока, включая suspend-точки. Потоки dispatcher'а заблокированы — другие корутины не могут работать.
-
-### StateFlow для UI State
-
-Следующий пример демонстрирует thread-safe обновление UI state без ручной синхронизации: `MutableStateFlow.update` — атомарная операция.
-
-```kotlin
-class ViewModel {
-    private val _state = MutableStateFlow(UiState())
-    val state: StateFlow<UiState> = _state.asStateFlow()
-
-    fun updateName(name: String) {
-        _state.update { currentState ->
-            currentState.copy(name = name)  // Атомарное обновление
-        }
-    }
-}
-```
-
-`MutableStateFlow.update` использует CAS (Compare-And-Swap) внутри — если два потока вызовут update одновременно, один из них увидит, что значение изменилось, и повторит операцию. Внешняя синхронизация не нужна.
-
----
-
-## Распространённые заблуждения
-
-### Миф 1: "volatile решает все проблемы синхронизации"
-
-**Реальность:** `volatile` в Java/Kotlin гарантирует **visibility** (изменения видны другим потокам) и **ordering** (нет reordering вокруг volatile), но **не atomicity**. `counter++` с volatile counter по-прежнему не атомарен — это три операции (read, add, write), и между ними другой поток может вклиниться.
-
-### Миф 2: "Чем больше locks, тем безопаснее"
-
-**Реальность:** Избыточная синхронизация создаёт две проблемы. Первая — deadlock: чем больше lock'ов, тем больше возможностей для circular wait. Вторая — convoying: потоки выстраиваются в очередь за lock'ом, и программа фактически становится однопоточной. Лучшая синхронизация — её отсутствие (immutable data, thread confinement).
-
-### Миф 3: "Deadlock легко отловить в тестах"
-
-**Реальность:** Deadlock — это **heisenbug** (баг, который исчезает при наблюдении). Он зависит от конкретного timing: какой поток получил time slice, в какой момент произошёл context switch. В тестах timing может отличаться от production, и deadlock никогда не проявится. Инструменты статического анализа (ThreadSanitizer, FindBugs) лучше тестов для поиска deadlock'ов.
-
-### Миф 4: "Если программа работает корректно 1000 раз — в ней нет race conditions"
-
-**Реальность:** Race condition может проявляться при конкретной комбинации: определённая нагрузка, определённый timing, определённое количество ядер. Программа может "работать" месяцами и упасть один раз — в самый неподходящий момент. Ben-Ari в "Principles of Concurrent Programming" подчёркивает: корректность concurrent программы нужно **доказывать**, а не тестировать.
-
----
-
-## Подводные камни
-
-### Когда НЕ синхронизировать
-
-**Immutable data:** Если данные не меняются после создания — синхронизация не нужна. Несколько потоков могут безопасно читать одни и те же данные.
-
-**Thread-local data:** Если каждый поток работает со своей копией — конфликтов нет.
-
-### Распространённые ошибки
-
-| Ошибка | Последствие | Решение |
-|--------|-------------|---------|
-| Забыть unlock | Вечная блокировка | `withLock { }`, `try-finally` |
-| Lock на разные объекты | Race condition (false safety) | Один lock для одних данных |
-| Nested locks в разном порядке | Deadlock | Lock ordering |
-| synchronized в suspend | Thread blocked | Использовать Mutex |
-| Coarse-grained lock | Плохая производительность | Fine-grained или lock-free |
-| Lock на public объект | Другой код может взять тот же lock | Private lock object |
-
----
-
-## Связь с другими темами
-
-**[[processes-threads-fundamentals]]** — чтобы понять, зачем нужна синхронизация, нужно разобраться, что такое потоки и shared memory. Потоки делят heap и data segment — это источник race conditions. Текущая статья — продолжение.
-
-**[[concurrency-vs-parallelism]]** — синхронизация нужна при concurrency (несколько потоков работают с общими данными). Тип задачи (CPU-bound vs IO-bound) определяет инструменты: для IO-bound часто хватает channels вместо mutex.
-
-**[[async-models-overview]]** — альтернативы lock-based синхронизации: channels (share by communicating), actors (isolated state), reactive streams (immutable events). Каждая модель предлагает свой подход к проблеме shared state.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- **Dijkstra, E. (1965). "Cooperating Sequential Processes."** — Оригинальная работа о семафорах. Формальная постановка проблемы взаимного исключения. Исторический документ, заложивший основы
-- **Coffman, E.G., Elphick, M., Shoshani, A. (1971). "System Deadlocks." ACM Computing Surveys.** — Четыре необходимых условия deadlock. Фундаментальная, короткая, ясная
-- **Herlihy, M. (1991). "Wait-Free Synchronization." ACM TOPLAS.** — Consensus hierarchy: доказательство, что CAS — универсальный примитив. Turing Award 2012
-- **Herlihy, M. & Wing, J. (1990). "Linearizability: A Correctness Condition for Concurrent Objects." ACM TOPLAS.** — Формальное определение linearizability как золотого стандарта корректности
-- **Peterson, G.L. (1981). "Myths About the Mutual Exclusion Problem." IPL.** — Элегантный 2-процессный алгоритм взаимного исключения без специальных инструкций
-
-### Практические руководства
-
-- **Herlihy, M. & Shavit, N. (2012). The Art of Multiprocessor Programming.** — Лучший учебник: от теории (linearizability, consensus) до практики (lock-free queues, skip lists)
-- **Ben-Ari, M. (2006). Principles of Concurrent and Distributed Programming.** — Академический подход с формальными моделями
-- **Jones, M.B. (1997). What Really Happened on Mars (report).** — Баг Mars Pathfinder с priority inversion — ошибка синхронизации за $265 млн
-
----
-
-## Проверь себя
-
-> [!question]- Два потока пытаются захватить два мьютекса (A и B) в разном порядке. Почему возникает deadlock и как его предотвратить?
-> Deadlock возникает при circular wait: поток 1 захватил A и ждёт B, поток 2 захватил B и ждёт A. Ни один не может продвинуться. Предотвращение: (1) Lock ordering — всегда захватывать мьютексы в одном порядке (сначала A, потом B). (2) tryLock с timeout — отпустить все захваченные, если не удалось захватить следующий. (3) Избегать вложенных блокировок. (4) Использовать lock-free структуры данных (atomic operations).
-
-> [!question]- Почему volatile в Java/Kotlin не заменяет mutex для операции counter++?
-> volatile гарантирует visibility (все потоки видят актуальное значение) и запрещает reordering, но не обеспечивает atomicity составных операций. counter++ — это три операции: read, increment, write. Между read и write другой поток может прочитать старое значение. Результат: lost updates. Для атомарного инкремента нужен AtomicInteger.incrementAndGet() или mutex. volatile подходит только для простых read/write флагов.
-
-> [!question]- На Mars Pathfinder произошёл сбой из-за priority inversion. Что это такое и как решается?
-> Priority inversion: высокоприоритетный поток блокируется ожиданием mutex'а, который удерживает низкоприоритетный поток. Средний поток вытесняет низкоприоритетный, косвенно блокируя высокоприоритетный. На Mars Pathfinder: высокоприоритетная задача (bus management) ждала mutex от низкоприоритетной (meteo data), которую вытесняла средняя. Решение: priority inheritance — временно поднять приоритет владельца mutex'а до уровня ожидающего потока.
-
----
-
-## Ключевые карточки
-
-Чем mutex отличается от semaphore?
-?
-Mutex (mutual exclusion) — бинарный: один поток владеет, только он может освободить. Semaphore — счётчик: позволяет N потокам одновременно (N определяется при создании). Бинарный семафор похож на mutex, но любой поток может сделать signal (release). Mutex имеет ownership, semaphore — нет. Mutex предназначен для защиты critical section, semaphore — для ограничения количества одновременных доступов.
-
----
-
-Какие четыре условия необходимы для deadlock (условия Коффмана)?
-?
-1) Mutual exclusion — ресурс может быть захвачен только одним потоком. 2) Hold and wait — поток удерживает ресурс и ждёт другой. 3) No preemption — ресурс нельзя отобрать. 4) Circular wait — цепочка потоков, каждый ждёт ресурс следующего. Для deadlock нужны все четыре одновременно. Устранение любого предотвращает deadlock.
-
----
-
-Что такое CAS (Compare-And-Swap) и зачем он нужен?
-?
-CAS — атомарная операция процессора: "если значение == expected, заменить на new, иначе вернуть текущее". Выполняется за одну hardware-инструкцию (CMPXCHG на x86). Основа lock-free алгоритмов: вместо mutex'а поток пытается CAS в цикле. Без блокировок, без deadlock'ов, но возможен livelock (бесконечные повторы при высокой конкуренции).
-
----
-
-Что делает volatile в Java/Kotlin (JVM)?
-?
-volatile гарантирует: (1) Visibility — запись одного потока видна всем другим (flush cache -> main memory). (2) Ordering — запрещает компилятору и процессору переупорядочивать операции с volatile переменной. НЕ гарантирует atomicity составных операций (i++ — не атомарна). Подходит для флагов и simple read/write.
-
----
-
-Чем ReadWriteLock лучше обычного mutex?
-?
-ReadWriteLock разделяет доступ: множество reader'ов могут работать одновременно (shared lock), writer получает эксклюзивный доступ. При преобладании чтений (read-heavy workload) — значительный выигрыш по сравнению с mutex, который блокирует все операции. Пример: кэш, который часто читается и редко обновляется.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[async-models-overview]] | Понять модели async-программирования от callbacks до coroutines |
-| Углубиться | [[kotlin-coroutines]] | Как Kotlin coroutines решают проблемы синхронизации |
-| Смежная тема | [[concurrency-vs-parallelism]] | Вернуться к концептуальной разнице concurrency и parallelism |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Continue to [[async-models-overview]] to connect these local coordination contracts with task lifetimes, cancellation and stream backpressure. Return to [[os-synchronization]] for predicate waits and native publication, [[concurrency-vs-parallelism]] for dispatcher/resource limits, and [[cs-foundations-overview]] for the remaining learning route.

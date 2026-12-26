@@ -25,8 +25,8 @@ cs-foundations:
 status: published
 reading_time: 38
 difficulty: 5
+type: concept
 ---
-
 # kotlinx библиотеки в Kotlin Multiplatform
 
 > **TL;DR:** kotlinx — официальные библиотеки от JetBrains для KMP. serialization (JSON, Protobuf, CBOR) с compile-time safety. datetime (Instant, LocalDateTime, TimeZone) — кросс-платформенная работа с датами. coroutines (Flow, StateFlow, Dispatchers) — асинхронный код. io (Buffer, Source, Sink) — низкоуровневые IO операции на базе Okio. atomicfu → мигрирует в stdlib (Kotlin 2.1+).

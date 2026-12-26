@@ -1,10 +1,11 @@
 ---
-title: "Search Systems: Elasticsearch, Full-Text Search, Relevance"
+title: "Search Systems: Analysis, Ranking, and Reliable Indexes"
 created: 2025-12-22
-modified: 2026-01-02
+modified: 2026-10-29
+technical_review: 2026-10-29
 type: concept
 status: published
-confidence: high
+lang: en
 tags:
   - topic/architecture
   - search
@@ -14,726 +15,122 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[architecture-overview]]"
-  - "[[databases-overview]]"
-  - "[[caching-strategies]]"
-  - "[[ai-ml-overview-v2]]"
+  - "architecture-overview.md"
+  - "../databases/databases-overview.md"
+  - "caching-strategies.md"
+  - "../../400-ai-ml/01-foundations/ai-ml-overview-v2.md"
 prerequisites:
-  - "[[api-design]]"
-  - "[[caching-strategies]]"
-reading_time: 45
+  - "api-design.md"
+  - "../databases/databases-fundamentals-complete.md"
+  - "caching-strategies.md"
 difficulty: 6
 ---
 
-# Search Systems: Elasticsearch, Full-Text Search, Relevance
+# Search Systems: Analysis, Ranking, and Reliable Indexes
 
-> Поиск — не просто WHERE LIKE '%query%'. Это инвертированные индексы, анализаторы, relevance scoring. Netflix запускает 150+ кластеров Elasticsearch. SQL LIKE в 6-39 раз медленнее full-text search.
+A search system turns an information need into eligible candidates and then orders those candidates. A customer looking for running shoes may want a broad category, a specific model, or an exact stock-keeping unit. Those requests need different matching rules even when they use the same search box. The system must also keep unpublished, deleted, and foreign-tenant products out of results, counts, suggestions, and snippets.
 
----
+This chapter follows a product catalog from source records to ranked results. It develops inverted indexes, text analysis, BM25, mappings, queries, facets, distributed execution, indexing visibility, and pagination. Read [Databases Fundamentals Complete](../databases/databases-fundamentals-complete.md) for source records and transactions, [Api Design](api-design.md) for request boundaries, and [Caching Strategies](caching-strategies.md) for retained result validity. [Aiml Databases Complete](../databases/aiml-databases-complete.md) extends this route into vector indexes and generation management.
 
-## Теоретические основы
+> **Review and executable scope:**
+> Reviewed October 29, 2026. The linked exercises execute SQLite FTS5, source/index triggers, WAL snapshots, and a separate declared BM25/ranking model. Elasticsearch examples are current source-reviewed JSON illustrations, not a claim that an Elasticsearch cluster was run. A local lexical engine can verify mechanisms without proving distributed-service or semantic-relevance behavior.
 
-> **Information Retrieval (IR)** — область CS, изучающая поиск неструктурированной информации (обычно текста) в больших коллекциях. Формализована Джерардом Салтоном (Cornell, 1960-е), создателем SMART — первой автоматической IR-системы.
+## Decide what “matching” means
 
-### Формальная модель поиска
+A substring predicate asks whether a sequence of characters occurs in a value. A token query asks whether analyzed terms occur, possibly in particular positions. An exact identifier query asks whether a structured field equals a specified value. A semantic retriever compares learned representations. These are different operations; changing from one to another can change the result even if execution takes the same time.
 
-Задача полнотекстового поиска:
-- **Дано**: коллекция документов D = {d₁, d₂, ..., dₙ} и запрос q
-- **Найти**: ранжированный список документов R ⊂ D, отсортированных по релевантности score(dᵢ, q)
+`LIKE '%run%'` may match `running`, `brunch`, and other strings containing those characters. A stemmed token query for `run` may match `running` while excluding `brunch`. Neither behavior is automatically more correct: a code-search request and a natural-language catalog request can prefer different semantics. An analyzer does not infer every synonym, product relationship, or intent merely because it tokenizes text.
 
-Три фундаментальных модели IR:
+SQL is not limited to substring scans. [PostgreSQL full-text search](https://www.postgresql.org/docs/current/textsearch.html) provides text-search representations and queries, while [pg_trgm](https://www.postgresql.org/docs/current/pgtrgm.html) supports indexed similarity and applicable `LIKE`/regular-expression searches. [SQLite FTS5](https://www.sqlite.org/fts5.html) provides another real full-text engine. Whether a separate search service helps depends on capabilities, workload, and operational separation, not a universal claim that SQL is dozens of times slower.
 
-| Модель | Автор | Принцип | Пример |
-|--------|-------|---------|--------|
-| **Boolean** | — (1950-е) | Документ релевантен или нет (AND/OR/NOT) | SQL LIKE, regex |
-| **Vector Space** | Salton (1975) | Документ и запрос — векторы в пространстве терминов, similarity = cos(θ) | TF-IDF |
-| **Probabilistic** | Robertson & Spärck Jones (1976) | P(relevant\|document, query) — вероятность релевантности | BM25, Language Models |
+Define the search contract before benchmarking it. Record language and punctuation rules, required structured restrictions, phrase behavior, typo handling, ranking objective, source freshness, and response shape. A fast query that finds a different population is not an equivalent-performance comparison. Keep an exact SKU lookup available when the user supplied an exact SKU, rather than force every identifier through a linguistic analyzer.
 
-### Ключевые формулы
+## From documents to an inverted index
 
-**TF-IDF** (Term Frequency × Inverse Document Frequency):
-```
-tf-idf(t, d, D) = tf(t, d) × log(|D| / df(t))
-```
-- tf(t, d) — частота терма t в документе d
-- df(t) — число документов, содержащих t
-- Интуиция: слово важно, если часто в документе, но редко в коллекции
+A forward view maps a document to its terms. An **inverted index** maps a term to a postings list of matching document identities. Depending on the index configuration, postings can also carry term frequencies, positions, and offsets. Frequencies support scoring, positions support phrase/proximity queries, and offsets can help identify source spans for presentation.
 
-**BM25** (Robertson & Zaragoza, 2009):
-```
-BM25(q, d) = Σ IDF(qᵢ) × [tf(qᵢ, d) × (k₁ + 1)] / [tf(qᵢ, d) + k₁ × (1 - b + b × |d|/avgdl)]
-```
-- k₁ ≈ 1.2 — насыщение term frequency
-- b ≈ 0.75 — нормализация по длине документа
-- BM25 — стандарт де-факто в Elasticsearch/Lucene (заменил TF-IDF в v5.0)
+For example, after simple lowercasing, `quick fox` and `quick rabbit` produce `quick → {1,2}`, `fox → {1}`, and `rabbit → {2}`. An AND query intersects postings; an OR query forms a union. Ranking adds more work after identifying potential matches. Phrase search needs ordering/position information: a document containing both `running` and `shoes` need not contain the phrase `running shoes`.
 
-### Метрики качества поиска
+Do not summarize all this as constant-time search. Term lookup, postings traversal, phrase verification, filtering, score computation, top-k selection, and distributed coordination each contribute. A common term can have a very long postings list. Frequent phrases, broad expansions, and aggregations can require substantial work even though an inverted index avoids a naive character scan of every document.
 
-| Метрика | Формула | Что измеряет |
-|---------|---------|-------------|
-| **Precision** | \|relevant ∩ retrieved\| / \|retrieved\| | Доля релевантных среди найденных |
-| **Recall** | \|relevant ∩ retrieved\| / \|relevant\| | Доля найденных среди всех релевантных |
-| **F1** | 2 × P × R / (P + R) | Гармоническое среднее P и R |
-| **NDCG** | DCG / IDCG | Качество ранжирования (позиция важна) |
-
-### Историческая хронология
-
-| Год | Событие | Значение |
-|-----|---------|----------|
-| 1945 | Bush — Memex | Концепция гипертекстового поиска |
-| 1960 | Salton — SMART | Первая автоматическая IR-система |
-| 1975 | Salton — Vector Space Model | TF-IDF, cosine similarity |
-| 1976 | Robertson & Spärck Jones | Probabilistic IR → путь к BM25 |
-| 1999 | Lucene (Doug Cutting) | Open source full-text search library |
-| 2004 | Solr | Enterprise search на основе Lucene |
-| 2010 | Elasticsearch (Shay Banon) | Distributed search + JSON API |
-| 2021 | OpenSearch (AWS fork) | Open source форк Elasticsearch |
-
-> **См. также**: [[databases-overview]] — SQL vs NoSQL, [[caching-strategies]] — кэширование результатов поиска, [[ai-ml-overview-v2]] — vector search и semantic retrieval
-
----
-
-
-
-Прежде чем изучать поисковые системы, убедитесь, что понимаете:
-
-- **SQL базы данных** — как работают индексы и запросы → [[databases-overview]]
-- **JSON** — Elasticsearch использует JSON для документов и запросов
-- **REST API** — все операции через HTTP запросы
-- **Распределённые системы** (для продвинутого уровня) — шардирование, репликация
-
----
-
-## Почему SQL LIKE недостаточно
-
-### Главная аналогия: Указатель в книге
-
-Представьте, что вам нужно найти все страницы в книге, где упоминается слово "elasticsearch":
-
-```
-СПОСОБ 1: SQL LIKE (читаем всю книгу)
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  📖 Книга на 1000 страниц                                            │
-│                                                                     │
-│  SELECT * FROM pages WHERE content LIKE '%elasticsearch%'           │
-│                                                                     │
-│  Что происходит:                                                    │
-│  1. Открываем страницу 1 → читаем ВЕСЬ текст → ищем слово          │
-│  2. Открываем страницу 2 → читаем ВЕСЬ текст → ищем слово          │
-│  3. ...                                                             │
-│  1000. Открываем страницу 1000 → читаем ВЕСЬ текст → ищем слово    │
-│                                                                     │
-│  Время: O(n × m) где n = страниц, m = средняя длина страницы       │
-│  Для миллиона страниц = ОЧЕНЬ МЕДЛЕННО 🐌                          │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-
-СПОСОБ 2: Inverted Index (смотрим в указатель)
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  📖 Книга на 1000 страниц + 📑 Алфавитный указатель в конце          │
-│                                                                     │
-│  Указатель:                                                         │
-│  ───────────────────────────────────────────                        │
-│  database ............... 15, 42, 89, 156                           │
-│  elasticsearch .......... 23, 45, 67, 234, 567, 890  ← НАШЛИ!       │
-│  index .................. 12, 34, 56, 78                            │
-│  ...                                                                │
-│                                                                     │
-│  Что происходит:                                                    │
-│  1. Открываем указатель на букву "E" → находим "elasticsearch"     │
-│  2. Видим страницы: 23, 45, 67, 234, 567, 890                       │
-│  3. Готово!                                                         │
-│                                                                     │
-│  Время: O(log n) для поиска + O(k) где k = количество результатов  │
-│  Для миллиона страниц = МГНОВЕННО ⚡                                │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    S[Source records and permissions] --> A[Field mapping and text analysis]
+    A --> P[Terms, postings, positions]
+    Q[Query and verified scope] --> C[Eligible candidates]
+    P --> C
+    C --> R[Ranking and deterministic ordering]
+    R --> V[Current-source validation and safe snippets]
+    V --> U[Results, facets, and next-page state]
 ```
 
-### Реальные цифры: SQL LIKE vs Full-Text Search
+The index remains derived state unless the application deliberately makes it authoritative under a documented write/recovery contract. An acknowledged search-index write does not automatically update a separate product database, and a database commit does not automatically update an external index. [Event Driven Architecture](event-driven-architecture.md) connects source changes, durable intent, replay, and derived projections.
 
-| Метрика | SQL LIKE | Elasticsearch |
-|---------|----------|---------------|
-| 1 млн записей | 2-5 секунд | 5-50 мс |
-| 100 млн записей | 30-60+ секунд | 50-200 мс |
-| Разница | Baseline | **6-39x быстрее** |
+## Text analysis is a schema decision
 
-**Почему такая разница?**
+Elasticsearch's [analysis documentation](https://www.elastic.co/docs/manage-data/data-store/text-analysis) describes character processing, tokenization, and token filters. A tokenizer does more than split on spaces: punctuation, Unicode boundaries, and language-specific conventions matter. Lowercasing, stop-word removal, stemming, and synonyms change the terms the system can match.
 
-| Проблема SQL LIKE | Как решает Elasticsearch |
-|-------------------|--------------------------|
-| Сканирует каждую строку | Ищет в индексе за O(1) |
-| Нет понимания языка | Анализаторы, стемминг, синонимы |
-| Нет ранжирования | BM25 сортирует по релевантности |
-| Плохо масштабируется | Распределённый по кластеру |
-| `%fox%` ≠ `foxes` | "fox" найдёт и "foxes", и "foxy" |
+Use a small inspection corpus before a large import. Test `running`, `run`, an exact error code such as `E-104`, accented names, hyphenated product names, and identifiers such as `C++`. An analyzer useful for English prose can erase meaningful distinctions in programming-language names or SKUs. A stemmer maps selected word forms; it is not a general semantic interpreter and need not merge every related word.
 
-### Реальный пример: Почему "туфли" не находит "туфля"
+Index-time and search-time analysis must be intentionally compatible, but they need not be identical. A field can specify a separate search analyzer. [Synonym graph processing](https://www.elastic.co/docs/reference/text-analysis/analysis-synonym-graph-tokenfilter) is particularly relevant for multiword alternatives. Expanding every synonym indiscriminately can broaden candidates or alter phrase behavior; test directed versus equivalent substitutions against real queries. A changed index-time analyzer generally requires an appropriately rebuilt index for existing documents.
 
-```sql
--- SQL LIKE: точное совпадение подстроки
-SELECT * FROM products WHERE name LIKE '%туфли%';
+In Elasticsearch, a [`text` field](https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/text) serves analyzed text use cases. A [`keyword` field](https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/keyword) serves single-value term use cases such as identifiers, filters, sorting, and buckets, with its configured normalization and limits. A multi-field can expose both analyzed and structured forms of one value. “Keyword always stores every byte untouched” overlooks optional normalization and mapping settings.
 
--- Найдёт:  "Красные туфли Nike"
--- НЕ найдёт: "Туфля кожаная" (единственное число)
--- НЕ найдёт: "Обувь классическая" (синоним)
--- НЕ найдёт: "тУфЛи" если без LOWER()
-```
+## BM25: explain the score without calling it a probability
 
-```json
-// Elasticsearch: понимает язык
-{
-  "query": {
-    "match": {
-      "name": "туфли"
-    }
-  }
+Term-frequency/inverse-document-frequency models increase the influence of terms that are informative about a document. BM25 adds saturating term frequency and a configurable length effect. A common teaching convention writes one term's contribution as:
+
+$$
+\mathrm{IDF}(t)\enspace \frac{f(t,d)(k_1+1)}{f(t,d)+k_1(1-b+b|d|/\mathrm{avgdl})},
+\qquad
+\mathrm{IDF}(t)=\log\left(1+\frac{N-\mathrm{df}(t)+0.5}{\mathrm{df}(t)+0.5}\right).
+$$
+
+Here `f` is the term frequency, `df` the number of documents containing the term, and `avgdl` the average document length under the model's analysis/statistics convention. Increasing frequency has diminishing benefit rather than making a repeated word linearly more relevant. With a nonzero length-normalization parameter `b`, the same frequency in a longer document can receive less weight. This is a scoring preference, not proof that a short document is always a better answer.
+
+The [current Lucene BM25 implementation](https://raw.githubusercontent.com/apache/lucene/main/lucene/core/src/java/org/apache/lucene/search/similarities/BM25Similarity.java) is the primary reference for its actual scoring convention. Do not expect a rounded textbook calculation to reproduce engine values exactly: constants, field statistics, norms, boosts, and implementation choices matter. Scores from different queries, index generations, or independently configured engines are not calibrated relevance probabilities.
+
+The [ranking model](examples/search_ranking_lab.py) deliberately uses the formula above, an ASCII lowercase tokenizer without stemming, and deduplicated query terms. It makes those choices inspectable rather than claiming Lucene parity. This worked query gives the shortest document containing both requested terms the highest score under that model:
+
+```python
+from sys import path
+path.insert(0, "300-systems/architecture/examples")
+from search_ranking_lab import rank
+
+documents = {
+    "a": "the quick brown fox jumps",
+    "b": "quick brown rabbits jump over lazy cats today",
+    "c": "the fox is quick and smart",
 }
-
-// Найдёт ВСЁ:
-// - "Красные туфли Nike" (точное совпадение)
-// - "Туфля кожаная" (стемминг: туфля → туфл)
-// - "Классические туфельки" (однокоренное)
-// И отсортирует по релевантности!
+assert [identity for identity, score in rank(documents, "quick fox")] == ["a", "c", "b"]
 ```
 
-### Компании, которые перешли на Elasticsearch
+SQLite FTS5's `bm25()` returns a convention in which smaller values rank first; the runtime fixture checks that behavior. Blindly sorting every backend score descending can therefore invert results. An adapter must describe its quantity, direction, and normalization before another component uses a threshold or combines it with a vector score.
 
-**Netflix:**
-- **150+ кластеров** Elasticsearch
-- **3,500 серверов**
-- Используют для: поиска контента, customer support, обнаружения ошибок
-- Latency поиска: миллисекунды
+## Design the mapping and request together
 
-**Spotify:**
-- Индексирует **100+ миллионов** треков, подкастов, плейлистов
-- Elasticsearch + AI для понимания запросов
-- Транскрибирует подкасты для поиска по словам
-
-**Stack Overflow:**
-- Весь поиск по 23+ миллионам вопросов
-- Full-text search с пониманием кода
-
-**LinkedIn, GitHub, Uber, Slack** — все используют Elasticsearch или его форки.
-
----
-
-## Терминология (с аналогиями)
-
-| Термин | Значение | Аналогия |
-|--------|----------|----------|
-| **Document** | Единица данных (JSON объект) | Страница в книге |
-| **Index** | Коллекция документов | Сама книга |
-| **Inverted Index** | Индекс: слово → документы | Алфавитный указатель в конце книги |
-| **Analyzer** | Pipeline обработки текста | Редактор, исправляющий текст |
-| **Tokenizer** | Разбивает текст на слова | Разделитель на слова по пробелам |
-| **Token Filter** | Преобразует слова (lowercase, стемминг) | Корректор: "Running" → "run" |
-| **TF-IDF** | Term Frequency × Inverse Doc Frequency | Редкие слова важнее частых |
-| **BM25** | Улучшенный TF-IDF (default в ES) | Умный калькулятор релевантности |
-| **Shard** | Часть индекса (для распределения) | Том энциклопедии (А-К, Л-Я) |
-| **Replica** | Копия шарда | Запасная копия тома |
-| **Aggregation** | Аналитика по результатам | "Сколько книг по годам?" |
-| **Query DSL** | Язык запросов Elasticsearch | SQL для поисковых систем |
-
-### Ключевые метрики
-
-| Метрика | Хорошее значение | Плохое значение |
-|---------|------------------|-----------------|
-| Search latency P99 | < 100 мс | > 500 мс |
-| Indexing throughput | 10,000+ docs/sec | < 1,000 docs/sec |
-| Hit rate (если кэш) | > 80% | < 50% |
-| Shard size | 10-50 GB | > 100 GB или < 1 GB |
-
----
-
-## Inverted Index: Как это работает
-
-### Шаг за шагом
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                    СОЗДАНИЕ INVERTED INDEX                              │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ШАГ 1: Имеем 3 документа                                               │
-│  ─────────────────────────                                              │
-│                                                                         │
-│  Doc 1: "The quick brown fox jumps over the lazy dog"                  │
-│  Doc 2: "Quick brown rabbits jump over lazy cats"                      │
-│  Doc 3: "The fox is quick and smart"                                   │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ШАГ 2: Анализ текста (tokenization + normalization)                   │
-│  ───────────────────────────────────────────────────                   │
-│                                                                         │
-│  Doc 1: [the, quick, brown, fox, jump, over, the, lazi, dog]           │
-│         └─ lowercase ─┘  └─ stemming: jumps→jump, lazy→lazi ─┘         │
-│                                                                         │
-│  Doc 2: [quick, brown, rabbit, jump, over, lazi, cat]                  │
-│                                                                         │
-│  Doc 3: [the, fox, is, quick, and, smart]                              │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ШАГ 3: Строим inverted index                                          │
-│  ────────────────────────────                                          │
-│                                                                         │
-│  ОБЫЧНЫЙ индекс (forward):     INVERTED индекс:                        │
-│  Doc ID → Слова                 Слово → Doc IDs                        │
-│                                                                         │
-│  1 → [quick, brown, fox...]    brown  → [1, 2]                         │
-│  2 → [quick, brown, rabbit...] cat    → [2]                            │
-│  3 → [fox, quick, smart...]    dog    → [1]                            │
-│                                 fox    → [1, 3]    ← Поиск "fox"       │
-│                                 jump   → [1, 2]                         │
-│                                 lazi   → [1, 2]                         │
-│                                 quick  → [1, 2, 3]                      │
-│                                 rabbit → [2]                            │
-│                                 smart  → [3]                            │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ШАГ 4: Поиск "fox"                                                    │
-│  ──────────────────                                                    │
-│                                                                         │
-│  1. Ищем "fox" в индексе → Находим: [1, 3]                             │
-│  2. Время поиска: O(1) — один lookup!                                  │
-│  3. Возвращаем документы 1 и 3                                         │
-│                                                                         │
-│  БЕЗ индекса:                                                          │
-│  1. Читаем Doc 1 полностью → ищем "fox" → нашли                        │
-│  2. Читаем Doc 2 полностью → ищем "fox" → не нашли                     │
-│  3. Читаем Doc 3 полностью → ищем "fox" → нашли                        │
-│  4. Время: O(n × m) — читаем ВСЁ                                       │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-### Дополнительные данные в индексе
-
-Inverted index хранит не только Doc IDs, но и:
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│  Term     │ Doc IDs  │ Positions           │ Term Frequency            │
-│  ─────────┼──────────┼─────────────────────┼───────────────────────────│
-│  quick    │ [1,2,3]  │ [1:1, 2:0, 3:3]     │ [1:1, 2:1, 3:1]          │
-│           │          │  ↑                   │  ↑                       │
-│           │          │  Doc 1, позиция 1    │  Doc 1, встречается 1 раз│
-│           │          │                      │                          │
-│  fox      │ [1, 3]   │ [1:3, 3:1]          │ [1:1, 3:1]               │
-│           │          │  ↑                   │                          │
-│           │          │  Doc 1, позиция 3    │                          │
-└─────────────────────────────────────────────────────────────────────────┘
-
-Зачем это нужно:
-
-• Positions — для phrase queries: "quick fox" (слова рядом)
-• Term Frequency — для scoring: чем чаще слово, тем релевантнее
-• Document Frequency — сколько документов содержат слово
-                       (редкие слова важнее)
-```
-
----
-
-## Text Analysis Pipeline
-
-Прежде чем попасть в индекс, текст проходит обработку:
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                     PIPELINE АНАЛИЗА ТЕКСТА                             │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  Входной текст:                                                         │
-│  "The Quick Brown Fox's jumping over lazy dogs!!!"                     │
-│                                                                         │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │  ЭТАП 1: CHARACTER FILTERS                                        │  │
-│  │                                                                   │  │
-│  │  Что делает:                                                      │  │
-│  │  • Удаляет HTML теги (<b>text</b> → text)                         │  │
-│  │  • Заменяет символы (& → and)                                     │  │
-│  │  • Удаляет специальные символы                                    │  │
-│  │                                                                   │  │
-│  │  Результат:                                                       │  │
-│  │  "The Quick Brown Fox's jumping over lazy dogs"                   │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-│                               ↓                                         │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │  ЭТАП 2: TOKENIZER                                                │  │
-│  │                                                                   │  │
-│  │  Что делает:                                                      │  │
-│  │  • Разбивает текст на отдельные токены (обычно слова)             │  │
-│  │  • Разные токенайзеры: по пробелам, по пунктуации, для URL        │  │
-│  │                                                                   │  │
-│  │  Результат:                                                       │  │
-│  │  ["The", "Quick", "Brown", "Fox's", "jumping", "over",           │  │
-│  │   "lazy", "dogs"]                                                 │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-│                               ↓                                         │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │  ЭТАП 3: TOKEN FILTERS (применяются последовательно)              │  │
-│  │                                                                   │  │
-│  │  a) Lowercase Filter                                              │  │
-│  │     ["the", "quick", "brown", "fox's", "jumping", ...]           │  │
-│  │                                                                   │  │
-│  │  b) Stopwords Filter (удаляем "the", "is", "and", ...)           │  │
-│  │     ["quick", "brown", "fox's", "jumping", "lazy", "dogs"]       │  │
-│  │                                                                   │  │
-│  │  c) Stemming/Lemmatization (приводим к корню)                     │  │
-│  │     "jumping" → "jump"                                            │  │
-│  │     "dogs" → "dog"                                                │  │
-│  │     "fox's" → "fox"                                               │  │
-│  │     "lazy" → "lazi" (Porter stemmer)                              │  │
-│  │                                                                   │  │
-│  │     ["quick", "brown", "fox", "jump", "lazi", "dog"]             │  │
-│  │                                                                   │  │
-│  │  d) Synonyms Filter (опционально)                                 │  │
-│  │     "quick" → ["quick", "fast", "rapid"]                          │  │
-│  │                                                                   │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-│                               ↓                                         │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │  ФИНАЛЬНЫЕ ТОКЕНЫ (идут в inverted index):                        │  │
-│  │                                                                   │  │
-│  │  ["quick", "brown", "fox", "jump", "lazi", "dog"]                │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-│                                                                         │
-│  ВАЖНО: Тот же анализатор применяется к поисковому запросу!            │
-│  Поэтому запрос "jumping" тоже станет "jump" и найдёт документ.        │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## BM25: Как считается релевантность
-
-BM25 (Best Matching 25) — алгоритм ранжирования по умолчанию в Elasticsearch.
-
-### Интуиция: Что делает слово "важным"?
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                    ИНТУИЦИЯ BM25                                        │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ФАКТОР 1: Term Frequency (TF) — частота слова в документе             │
-│  ─────────────────────────────────────────────────────────              │
-│                                                                         │
-│  Документ A: "dog dog dog dog dog"   → TF("dog") = 5                   │
-│  Документ B: "dog"                    → TF("dog") = 1                   │
-│                                                                         │
-│  Документ A релевантнее? Не совсем...                                  │
-│                                                                         │
-│  Проблема: Если слово встречается 100 раз vs 200 раз —                 │
-│           документ НЕ в 2 раза релевантнее.                            │
-│           После какого-то момента важность "насыщается".               │
-│                                                                         │
-│  BM25 решение: TF / (TF + k1) — чем больше TF, тем меньше прирост      │
-│                                                                         │
-│  TF=1:   1/(1+1.2) = 0.45                                              │
-│  TF=5:   5/(5+1.2) = 0.81                                              │
-│  TF=100: 100/(100+1.2) = 0.99  ← Почти не растёт после TF=10           │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ФАКТОР 2: Inverse Document Frequency (IDF) — редкость слова           │
-│  ───────────────────────────────────────────────────────────           │
-│                                                                         │
-│  Коллекция: 10,000 документов                                          │
-│                                                                         │
-│  Слово "the" встречается в 9,500 документах → IDF очень низкий        │
-│  Слово "elasticsearch" встречается в 50 документах → IDF высокий      │
-│                                                                         │
-│  Почему: Редкие слова БОЛЬШЕ говорят о теме документа.                 │
-│          "the" ничего не значит, "elasticsearch" — очень специфично.   │
-│                                                                         │
-│  IDF = log((N - n + 0.5) / (n + 0.5) + 1)                              │
-│  где N = всего документов, n = документов со словом                    │
-│                                                                         │
-│  IDF("the"):           log((10000 - 9500 + 0.5)/(9500 + 0.5) + 1) ≈ 0.05│
-│  IDF("elasticsearch"): log((10000 - 50 + 0.5)/(50 + 0.5) + 1) ≈ 5.3    │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  ФАКТОР 3: Document Length — длина документа                           │
-│  ───────────────────────────────────────────                           │
-│                                                                         │
-│  Документ A: 100 слов, "dog" встречается 5 раз → 5%                    │
-│  Документ B: 1000 слов, "dog" встречается 5 раз → 0.5%                 │
-│                                                                         │
-│  Документ A релевантнее! Слово занимает бОльшую часть.                 │
-│                                                                         │
-│  BM25 нормализует по средней длине документов:                         │
-│  dl/avgdl — если документ длиннее среднего, его score уменьшается     │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-### BM25: Пошаговый расчёт на примере
-
-```
-ЗАДАЧА: Поиск "quick fox" в 3 документах
-
-Документы:
-Doc 1: "The quick brown fox jumps" (5 слов)
-Doc 2: "Quick brown rabbits jump over lazy cats today" (8 слов)
-Doc 3: "The fox is quick and smart" (6 слов)
-
-Параметры BM25 (по умолчанию):
-k1 = 1.2 (saturation)
-b = 0.75 (length normalization)
-avgdl = (5 + 8 + 6) / 3 = 6.33
-
-────────────────────────────────────────────────────────────
-ШАГ 1: Считаем IDF для каждого слова запроса
-────────────────────────────────────────────────────────────
-
-N = 3 (всего документов)
-
-"quick": встречается в docs [1, 2, 3] → n = 3
-IDF("quick") = log((3 - 3 + 0.5) / (3 + 0.5) + 1)
-             = log(0.5 / 3.5 + 1)
-             = log(1.14)
-             = 0.13
-
-"fox": встречается в docs [1, 3] → n = 2
-IDF("fox") = log((3 - 2 + 0.5) / (2 + 0.5) + 1)
-           = log(1.5 / 2.5 + 1)
-           = log(1.6)
-           = 0.47
-
-────────────────────────────────────────────────────────────
-ШАГ 2: Считаем score для каждого документа
-────────────────────────────────────────────────────────────
-
-Формула для каждого term:
-score(term) = IDF × (TF × (k1 + 1)) / (TF + k1 × (1 - b + b × dl/avgdl))
-
---- Doc 1: "The quick brown fox jumps" (dl = 5) ---
-
-TF("quick") = 1, TF("fox") = 1
-
-score("quick", Doc1) = 0.13 × (1 × 2.2) / (1 + 1.2 × (1 - 0.75 + 0.75 × 5/6.33))
-                     = 0.13 × 2.2 / (1 + 1.2 × (0.25 + 0.59))
-                     = 0.13 × 2.2 / (1 + 1.01)
-                     = 0.13 × 2.2 / 2.01
-                     = 0.14
-
-score("fox", Doc1)   = 0.47 × 2.2 / 2.01
-                     = 0.51
-
-TOTAL Doc1 = 0.14 + 0.51 = 0.65
-
---- Doc 2: "Quick brown rabbits..." (dl = 8) ---
-
-TF("quick") = 1, TF("fox") = 0
-
-score("quick", Doc2) = 0.13 × 2.2 / (1 + 1.2 × (0.25 + 0.75 × 8/6.33))
-                     = 0.13 × 2.2 / (1 + 1.2 × (0.25 + 0.95))
-                     = 0.13 × 2.2 / 2.44
-                     = 0.12
-
-score("fox", Doc2)   = 0 (слова нет)
-
-TOTAL Doc2 = 0.12
-
---- Doc 3: "The fox is quick and smart" (dl = 6) ---
-
-TF("quick") = 1, TF("fox") = 1
-
-score("quick", Doc3) = 0.13 × 2.2 / (1 + 1.2 × (0.25 + 0.75 × 6/6.33))
-                     = 0.13 × 2.2 / (1 + 1.2 × 0.96)
-                     = 0.13 × 2.2 / 2.15
-                     = 0.13
-
-score("fox", Doc3)   = 0.47 × 2.2 / 2.15
-                     = 0.48
-
-TOTAL Doc3 = 0.13 + 0.48 = 0.61
-
-────────────────────────────────────────────────────────────
-РЕЗУЛЬТАТ (отсортировано по релевантности):
-────────────────────────────────────────────────────────────
-
-1. Doc 1: score = 0.65 ✓ (короче + оба слова)
-2. Doc 3: score = 0.61   (оба слова, но чуть длиннее)
-3. Doc 2: score = 0.12   (только "quick", нет "fox")
-```
-
----
-
-## Elasticsearch Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                    ELASTICSEARCH CLUSTER                                │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  Кластер = группа узлов (nodes), работающих вместе                     │
-│                                                                         │
-│  ┌───────────────────────────────────────────────────────────────────┐  │
-│  │                                                                   │  │
-│  │  ┌─────────────┐   ┌─────────────┐   ┌─────────────┐              │  │
-│  │  │   Node 1    │   │   Node 2    │   │   Node 3    │              │  │
-│  │  │   (Master)  │   │   (Data)    │   │   (Data)    │              │  │
-│  │  │             │   │             │   │             │              │  │
-│  │  │ ┌─────────┐ │   │ ┌─────────┐ │   │ ┌─────────┐ │              │  │
-│  │  │ │ Shard 0 │ │   │ │ Shard 1 │ │   │ │ Shard 2 │ │  Primary    │  │
-│  │  │ │ PRIMARY │ │   │ │ PRIMARY │ │   │ │ PRIMARY │ │  Shards     │  │
-│  │  │ └─────────┘ │   │ └─────────┘ │   │ └─────────┘ │              │  │
-│  │  │             │   │             │   │             │              │  │
-│  │  │ ┌─────────┐ │   │ ┌─────────┐ │   │ ┌─────────┐ │              │  │
-│  │  │ │ Shard 1 │ │   │ │ Shard 2 │ │   │ │ Shard 0 │ │  Replica    │  │
-│  │  │ │ REPLICA │ │   │ │ REPLICA │ │   │ │ REPLICA │ │  Shards     │  │
-│  │  │ └─────────┘ │   │ └─────────┘ │   │ └─────────┘ │              │  │
-│  │  └─────────────┘   └─────────────┘   └─────────────┘              │  │
-│  │                                                                   │  │
-│  │  Index: "products"                                                │  │
-│  │  • 3 primary shards (данные разделены на 3 части)                │  │
-│  │  • 1 replica на каждый primary (для отказоустойчивости)          │  │
-│  │                                                                   │  │
-│  └───────────────────────────────────────────────────────────────────┘  │
-│                                                                         │
-│  РОЛИ УЗЛОВ:                                                           │
-│  • Master — управляет кластером (создание индексов, распределение)     │
-│  • Data — хранит данные и выполняет запросы                            │
-│  • Coordinating — маршрутизирует запросы, агрегирует результаты        │
-│  • Ingest — предобработка документов перед индексацией                 │
-│                                                                         │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  FLOW ПОИСКОВОГО ЗАПРОСА (Scatter-Gather):                             │
-│                                                                         │
-│  1. Клиент → любой узел (coordinating node)                            │
-│  2. Coordinating → рассылает запрос на ВСЕ shards (scatter)            │
-│  3. Каждый shard ищет локально, возвращает top N результатов           │
-│  4. Coordinating собирает, сортирует, возвращает финальный top N       │
-│                                                                         │
-│  ┌─────────┐      ┌─────────┐                                          │
-│  │ Client  │─────▶│ Node 1  │                                          │
-│  └─────────┘      └────┬────┘                                          │
-│                        │ scatter                                       │
-│              ┌─────────┼─────────┐                                     │
-│              ▼         ▼         ▼                                     │
-│         ┌────────┐┌────────┐┌────────┐                                 │
-│         │Shard 0 ││Shard 1 ││Shard 2 │                                 │
-│         │ top 10 ││ top 10 ││ top 10 │                                 │
-│         └────┬───┘└────┬───┘└────┬───┘                                 │
-│              └─────────┼─────────┘ gather                              │
-│                        ▼                                               │
-│                   Final top 10                                         │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Elasticsearch: Практика
-
-### Создание индекса с маппингом
+The following Elasticsearch mapping is an illustration of an English catalog schema. It uses integer minor currency units and a currency field so a price filter has defined units. A separate keyword `doc_id` supplies a sortable logical identity; it is not the restricted metadata `_id` field. The JSON is parseable as written; creating it requires an authorized compatible cluster and an explicit index-creation request.
 
 ```json
-// PUT /products — создаём индекс "products"
-//
-// Каждая строка объяснена ниже
-
-PUT /products
 {
-  "settings": {
-    // Сколько шардов для распределения данных
-    // Правило: 1 shard = 10-50 GB данных
-    // НЕЛЬЗЯ изменить после создания!
-    "number_of_shards": 3,
-
-    // Сколько копий каждого шарда
-    // 1 replica = каждый шард дублируется на другом узле
-    "number_of_replicas": 1,
-
-    // Настройка анализаторов
-    "analysis": {
-      "analyzer": {
-        // Создаём кастомный анализатор для русского языка
-        "russian_custom": {
-          "type": "custom",
-          "tokenizer": "standard",
-          "filter": [
-            "lowercase",        // КОШКА → кошка
-            "russian_stop",     // Удалить "и", "в", "на"
-            "russian_stemmer"   // кошки → кошк
-          ]
-        }
-      },
-      "filter": {
-        "russian_stop": {
-          "type": "stop",
-          "stopwords": "_russian_"
-        },
-        "russian_stemmer": {
-          "type": "stemmer",
-          "language": "russian"
-        }
-      }
-    }
-  },
-
-  // Маппинг — схема документа (какие поля, какие типы)
   "mappings": {
+    "dynamic": "strict",
     "properties": {
-
-      // TEXT — для полнотекстового поиска
-      // Анализируется, разбивается на токены
-      "name": {
+      "doc_id": { "type": "keyword" },
+      "tenant_id": { "type": "keyword" },
+      "visibility": { "type": "keyword" },
+      "sku": { "type": "keyword" },
+      "title": {
         "type": "text",
-        "analyzer": "russian_custom",
-        // Дополнительное поле для exact match и сортировки
-        "fields": {
-          "keyword": { "type": "keyword" }
-        }
+        "analyzer": "english",
+        "fields": { "raw": { "type": "keyword" } }
       },
-
-      "description": {
-        "type": "text",
-        "analyzer": "russian_custom"
-      },
-
-      // KEYWORD — для точного совпадения, фильтров, агрегаций
-      // НЕ анализируется, хранится as-is
-      "category": {
-        "type": "keyword"
-      },
-
-      "brand": {
-        "type": "keyword"
-      },
-
-      // Числовые типы
-      "price": {
-        "type": "float"
-      },
-
-      "rating": {
-        "type": "float"
-      },
-
-      // Дата
-      "created_at": {
-        "type": "date"
-      },
-
-      // Массив keyword (теги)
-      "tags": {
-        "type": "keyword"
-      },
-
-      // Вложенный объект
+      "body": { "type": "text", "analyzer": "english" },
+      "price_minor": { "type": "long" },
+      "currency": { "type": "keyword" },
+      "updated_at": { "type": "date" },
       "attributes": {
-        "type": "nested",  // Для сложных вложенных запросов
+        "type": "nested",
         "properties": {
           "name": { "type": "keyword" },
           "value": { "type": "keyword" }
@@ -744,807 +141,164 @@ PUT /products
 }
 ```
 
-### TEXT vs KEYWORD: Когда что использовать
+Nested data needs an explicit relationship scope. If one product has `{name: color, value: blue}` and `{name: size, value: medium}`, an independent test for any name `color` and any value `medium` can combine different objects. A [nested mapping/query](https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/nested) preserves the within-object relationship when that is the intended contract. Flat object arrays, parent/child designs, and denormalized documents have different query and update costs.
 
-| Тип | Когда использовать | Примеры |
-|-----|-------------------|---------|
-| **text** | Полнотекстовый поиск | Название, описание, статьи |
-| **keyword** | Точное совпадение, фильтры | Категория, статус, email, ID |
-| **text + keyword** | И то, и другое | Название (поиск + сортировка) |
+A `match` query analyzes text; a `term` query addresses indexed terms directly and is commonly appropriate for exact keyword fields. Use structured filters for verified tenant scope, publication state, currency, ranges, and other eligibility rules. Use scoring clauses when they contribute to ordering. A title boost expresses a ranking preference; it does not guarantee that every title match outranks every body match.
 
-```json
-// Пример: поле "title" для поиска И сортировки
-"title": {
-  "type": "text",        // Для match запросов
-  "fields": {
-    "keyword": {
-      "type": "keyword"  // Для сортировки и aggregations
-    }
-  }
-}
+The [`bool` query reference](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-bool-query) distinguishes `must`, `filter`, `should`, and `must_not`. A `should` clause is not always required: when `must` or `filter` clauses are present, its default minimum can be zero. Set `minimum_should_match` when the business contract requires those alternatives. Omitting it can turn an intended matching condition into only an optional score boost.
 
-// Использование:
-// Поиск:     { "match": { "title": "running shoes" } }
-// Сортировка: { "sort": [{ "title.keyword": "asc" }] }
+Filter context avoids relevance scoring for its clauses and may allow useful caching, but does not guarantee that every filter is cached or that every request becomes faster. Cardinality, query shape, reuse, planner decisions, and resource pressure matter. Apply mandatory scope at candidate selection, not by discarding foreign results after a global top-k. Reuse the same policy for counts, facets, suggestions, exports, and document fetches.
+
+## Distributed execution, facets, and partial results
+
+An Elasticsearch index can be divided into primary shards with replica copies. Nodes can have different roles for cluster management, data, ingest, and coordinating work. A request typically fans out to selected shard copies and gathers local results into a response; routing and other mechanisms can restrict the participating shards. It is misleading to describe every search as contacting every copy of every shard.
+
+Fan-out introduces memory, network, merge, and tail-latency costs. More shards can distribute storage and execution, but also increase coordination and recovery overhead. More replicas can provide additional read capacity or resilience under a suitable placement, yet cannot eliminate a hot query, a saturated coordinator, or the cost of every replica update. Replicas also do not replace independent backups or a tested source-to-index rebuild.
+
+[Shard-sizing guidance](https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards) is a starting point for experiments, not a formula that turns every thirty gigabytes into one required shard. Consider document count, field count, mappings, query fan-out, update load, recovery time, and hardware. Primary shard settings are not an arbitrary live resize knob, but supported [split](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-indices-split), [shrink](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-indices-shrink), and reindex workflows can change the target layout under their conditions. “Shard count can never change” omits those workflows.
+
+Facets summarize a population. Specify whether a category count uses all authorized matches, the current filters, or the current filters except the category's own selection. A price histogram is not meaningful if its values mix currencies. A facet computed outside the tenant or permission predicate can reveal information even when individual result documents are hidden.
+
+A distributed [`terms` aggregation](https://www.elastic.co/docs/reference/aggregations/search-aggregations-bucket-terms-aggregation) may return approximate bucket counts under its documented collection/truncation behavior. Increasing a returned bucket count is not proof of exactness, and sub-aggregations can inherit error. Inspect completeness, error information, and the response's shard/timeout status before presenting a count as an exact business total. Search analytics and an accounting report may need different source and completeness contracts.
+
+## Acknowledgement, refresh, and source change ordering
+
+Elasticsearch is a near-real-time search system. Its [refresh documentation](https://www.elastic.co/docs/manage-data/data-store/near-real-time-search) describes making recent operations available to search by opening searchable segments. A successful index acknowledgement is not the same event as query visibility, and refresh is not a synonym for a durable commit in every storage system. Configure the freshness behavior required by the workflow rather than force an expensive refresh after every individual document.
+
+For a read-after-write workflow, the relevant API refresh option or a documented visibility protocol may be appropriate. A wait-for-refresh operation still needs an application deadline, error handling, and a clear interpretation of an ambiguous response. An observed count is not enough to prove that one particular source revision was indexed correctly.
+
+[Bulk indexing](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-bulk) amortizes request overhead but has per-item outcomes. A transport-level success does not make every item successful. Use bounded batches, inspect item errors, retain stable source identities and revisions, and retry only with the correct intent and conflict policy. A failed mapping or malformed record should not silently disappear from a supposedly complete rebuild.
+
+A source outbox/change log makes committed update intent replayable. Late old updates must not overwrite a newer source revision or resurrect a deletion. Preserve version/tombstone state and an authoritative permission policy. The lifecycle exercises in [Aiml Databases Complete](../databases/aiml-databases-complete.md) develop this race independently of a particular search service. A query cache also needs the relevant source/index generation and identity scope, as explained in [Caching Strategies](caching-strategies.md).
+
+```mermaid
+sequenceDiagram
+    participant D as Source database
+    participant W as Index worker
+    participant I as Search index
+    participant Q as Reader
+    D->>D: Commit revision and durable change intent
+    D->>W: Deliver revision under replay contract
+    W->>I: Version-aware index update
+    I-->>W: Operation acknowledgement
+    Note over I,Q: Search visibility is a separate boundary
+    Q->>I: Query eligible searchable generation
+    I-->>Q: Candidates with source identities
+    Q->>D: Validate current access and revision as required
 ```
 
-### Базовые запросы
+## Pagination needs both an order and a stable view
+
+Offset pagination asks the engine to find and discard earlier hits; large offsets can increase work and consume resources across shards. Keyset-style continuation avoids treating every deep page as a fresh large offset, but `search_after` alone does not freeze the corpus. Inserts, deletes, changed scores, and unstable ties can otherwise duplicate or skip results between pages.
+
+The [Elasticsearch pagination guide](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results) describes using a point in time (PIT) with a stable sort. PIT requests add an implicit `_shard_doc` tie-breaker. Preserve the complete returned sort array, the unchanged query/sort contract, and the appropriate current PIT identifier for subsequent requests. Do not invent a cursor by copying only the score and document ID when another returned sort value participates.
+
+The metadata [`_id` field](https://www.elastic.co/docs/reference/elasticsearch/mapping-reference/mapping-id-field) is restricted from sorting and aggregations. Use a suitable doc-values-enabled field for an explicit logical identifier, or the documented PIT tie-breaker behavior. Application cursors should also be bound to the authorized query/scope, sort, and snapshot; an opaque token is not itself an authorization decision.
+
+After creating a suitable PIT, the first search body could have this shape. The application supplies the verified scope and actual PIT ID; this is a source-reviewed illustration rather than an executed Elasticsearch request:
 
 ```json
-// =============================================================
-// 1. MATCH — полнотекстовый поиск
-// =============================================================
-// Ищет документы, содержащие слова из запроса
-// Слова анализируются тем же анализатором, что и при индексации
-
-GET /products/_search
 {
-  "query": {
-    "match": {
-      "description": "удобные беговые кроссовки"
-      // Результат: документы с любым из этих слов
-      // Чем больше слов совпало, тем выше score
-    }
-  }
-}
-
-// =============================================================
-// 2. MULTI_MATCH — поиск по нескольким полям
-// =============================================================
-
-GET /products/_search
-{
-  "query": {
-    "multi_match": {
-      "query": "nike кроссовки",
-      "fields": [
-        "name^3",        // ^3 = boost в 3 раза (название важнее)
-        "description",   // boost = 1 (по умолчанию)
-        "brand^2"        // ^2 = boost в 2 раза
-      ],
-      "type": "best_fields"  // Выбирает лучшее совпадение из полей
-    }
-  }
-}
-
-// =============================================================
-// 3. BOOL — комбинация условий
-// =============================================================
-// must = AND (обязательно)
-// should = OR (желательно, повышает score)
-// must_not = NOT (исключить)
-// filter = AND без влияния на score (быстрее, кэшируется)
-
-GET /products/_search
-{
+  "pit": { "id": "<pit-id>", "keep_alive": "1m" },
+  "size": 20,
+  "_source": ["doc_id", "title", "sku", "price_minor", "currency"],
   "query": {
     "bool": {
-      // Обязательные условия (влияют на score)
       "must": [
-        { "match": { "description": "кроссовки беговые" } }
+        { "multi_match": { "query": "running shoes", "fields": ["title^3", "body"] } }
       ],
-
-      // Фильтры — НЕ влияют на score, кэшируются
       "filter": [
-        { "term": { "category": "footwear" } },  // Точное совпадение
-        { "range": { "price": { "lte": 10000 } } }  // Цена <= 10000
-      ],
-
-      // Желательные условия (повышают score если совпали)
-      "should": [
-        { "term": { "tags": "sale" } },  // Бонус если на распродаже
-        { "range": { "rating": { "gte": 4.5 } } }  // Бонус если рейтинг высокий
-      ],
-      "minimum_should_match": 0,  // should не обязательны
-
-      // Исключить
-      "must_not": [
-        { "term": { "brand": "fake_brand" } }
+        { "term": { "tenant_id": "tenant-a" } },
+        { "term": { "visibility": "published" } },
+        { "term": { "currency": "USD" } },
+        { "range": { "price_minor": { "lte": 10000 } } }
       ]
     }
-  }
-}
-
-// =============================================================
-// 4. FUZZY — поиск с опечатками
-// =============================================================
-
-GET /products/_search
-{
-  "query": {
-    "fuzzy": {
-      "name": {
-        "value": "кросовки",  // Опечатка! (должно быть "кроссовки")
-        "fuzziness": "AUTO"   // AUTO = 1-2 символа в зависимости от длины
-        // Для слов 3-5 символов: 1 ошибка
-        // Для слов 6+ символов: 2 ошибки
-      }
-    }
-  }
-}
-
-// =============================================================
-// 5. PHRASE — поиск точной фразы
-// =============================================================
-
-GET /products/_search
-{
-  "query": {
-    "match_phrase": {
-      "description": "беговые кроссовки nike"
-      // Слова должны идти ИМЕННО в таком порядке и рядом друг с другом
-    }
-  }
-}
-
-// С допуском на расстояние между словами
-GET /products/_search
-{
-  "query": {
-    "match_phrase": {
-      "description": {
-        "query": "беговые nike",
-        "slop": 2  // Между словами может быть до 2 других слов
-      }
-    }
-  }
-}
-```
-
-### Aggregations (Аналитика)
-
-```json
-// =============================================================
-// AGGREGATIONS — группировка и статистика
-// =============================================================
-
-GET /products/_search
-{
-  "size": 0,  // Не возвращать документы, только агрегации
-
-  "query": {
-    "match": { "category": "electronics" }
   },
-
-  "aggs": {
-    // 1. TERMS — группировка по значениям (для faceted search)
-    "brands": {
-      "terms": {
-        "field": "brand",  // Должен быть keyword!
-        "size": 10         // Top 10 брендов
-      }
-    },
-
-    // 2. RANGE — группировка по диапазонам
-    "price_ranges": {
-      "range": {
-        "field": "price",
-        "ranges": [
-          { "key": "budget", "to": 5000 },
-          { "key": "mid", "from": 5000, "to": 15000 },
-          { "key": "premium", "from": 15000, "to": 50000 },
-          { "key": "luxury", "from": 50000 }
-        ]
-      }
-    },
-
-    // 3. STATS — статистика по числовому полю
-    "price_stats": {
-      "stats": { "field": "price" }
-      // Вернёт: count, min, max, avg, sum
-    },
-
-    // 4. NESTED AGGREGATION — агрегация внутри агрегации
-    "categories_with_avg_price": {
-      "terms": { "field": "category" },
-      "aggs": {
-        "avg_price": {
-          "avg": { "field": "price" }
-        },
-        "top_rated": {
-          "top_hits": {
-            "size": 3,
-            "sort": [{ "rating": "desc" }]
-          }
-        }
-      }
-    }
-  }
-}
-
-// Результат:
-{
-  "aggregations": {
-    "brands": {
-      "buckets": [
-        { "key": "Apple", "doc_count": 150 },
-        { "key": "Samsung", "doc_count": 120 },
-        { "key": "Xiaomi", "doc_count": 90 }
-      ]
-    },
-    "price_ranges": {
-      "buckets": [
-        { "key": "budget", "doc_count": 500 },
-        { "key": "mid", "doc_count": 300 },
-        { "key": "premium", "doc_count": 150 },
-        { "key": "luxury", "doc_count": 50 }
-      ]
-    },
-    "price_stats": {
-      "count": 1000,
-      "min": 990.0,
-      "max": 199990.0,
-      "avg": 25500.0,
-      "sum": 25500000.0
-    }
-  }
+  "sort": [{ "_score": "desc" }, { "doc_id": "asc" }]
 }
 ```
 
----
+A PIT gives a stable search view under its contract; it does not make previously visible content safe after a new permission revocation. Decide whether current authoritative access/revision checks must reject a hit even if that means fewer results on a retained snapshot. Filtering hits afterwards does not repair counts or suggestions computed over revoked content; those surfaces need the corresponding current-policy decision. Protect and release snapshot resources, impose continuation lifetimes, and distinguish an expired snapshot from “no more matches.”
 
-## Python Client
+The [fixed-ranking pagination model](examples/search_ranking_lab.py) isolates the ordering problem. It captures a supplied immutable ranking, advances after an exact last-row tuple, and rejects a tuple absent from that ranking. This is not a network-safe signed cursor or an Elasticsearch PIT implementation. It gives a small oracle for tests without pretending to simulate a distributed index.
+
+## Typo handling, autocomplete, snippets, and semantic retrieval
+
+[Fuzzy term queries](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-fuzzy-query) use a defined edit-distance expansion rather than general intent recognition. Expansion limits and prefix choices affect cost and recall. Autocomplete can use purpose-built prefix/edge-ngram/completion structures, each with ingestion and memory costs. An unrestricted leading wildcard or broad expansion is not an inexpensive replacement for a designed suggestion index.
+
+Suggestions can leak private names or document titles even if the main search route is scoped correctly. Apply the relevant authorization and lifecycle rules to them as well. Test identifier lookups, misspellings, empty queries, short prefixes, and unsupported syntax separately; these query families can have different relevance and resource objectives.
+
+[Highlighting](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/highlighting) identifies presentation fragments; it is not proof that every highlighted term satisfied the complete Boolean condition. Snippet text remains untrusted source content. Escape or sanitize it under a deliberate rendering policy rather than concatenate raw source and markup into a page. The SQLite fixture demonstrates a snippet that contains both match markers and a raw `<img>` tag; adding markers did not sanitize the original bytes.
+
+Dense retrieval can add candidates with similar learned representations when lexical overlap is weak. It can also miss exact codes or retrieve a plausible but wrong topic. A text filter over dense candidates is different from retrieving a ranked lexical branch and fusing the branches. [Vector Databases Guide](../../400-ai-ml/02-core-skills/vector-databases-guide.md) and [Aiml Databases Complete](../databases/aiml-databases-complete.md) explain exact/ANN baselines, eligible candidate selection, reciprocal-rank fusion, and generation identity.
+
+Reranking can improve ordering within the supplied candidate set but cannot recover evidence excluded from all branches. Do not promise that hybrid search always wins or that vector search “understands meaning” without error. Evaluate language, identifier, paraphrase, stale-source, and no-answer cases under the same access policy. [Rag Advanced Techniques](../../400-ai-ml/02-core-skills/rag-advanced-techniques.md) connects those experiments to downstream evidence and answers.
+
+## Run a real lexical engine before trusting an abstraction
+
+The [SQLite FTS5 fixture](examples/sqlite_search_contract.py) creates an external-content index over a catalog table, with insert/update/delete triggers and a `porter unicode61` tokenizer. It executes stemming, phrase positions, Boolean matching, exact SKU lookup, quoted user phrases, tenant filtering before ranking limits, facet population, weighted BM25 order, and snippet extraction. Its tokenizer differs deliberately from the ASCII ranking model and from an Elasticsearch `english` analyzer; their outputs are not assumed identical.
+
+The same fixture updates source rows and postings in one SQLite transaction, verifies rollback, and holds a WAL reader snapshot across a committed writer update. A new reader sees the committed source/index state while the existing snapshot retains its earlier view. This is actual SQLite snapshot behavior, not a demonstration of Elasticsearch refresh or PIT internals.
+
+It also deliberately removes derived postings while leaving the source row intact. An external-content FTS row count can still equal the source count even though a matching query misses the document. A rebuild restores the postings from the source. This counterexample is useful well beyond SQLite: counts alone do not prove that the searchable content, fields, revision, or access metadata are correct.
+
+Run `python3 300-systems/architecture/examples/sqlite_search_contract.py` from the vault root for **19 actual engine checks**. The fixture creates private temporary files, closes its connections, and removes its data. The [18 ranking/model tests](examples/test_search_ranking_lab.py) run with `python3 -m unittest discover -s 300-systems/architecture/examples -p 'test_search_ranking_lab.py'`. No search cluster, embedding provider, or external account is required for these exercises.
+
+## Evaluate relevance and operate the whole path
+
+Construct a query set with judged relevant documents, graded usefulness where appropriate, exact known-item queries, spelling variations, ambiguous queries, language cases, stale documents, and empty eligible populations. Record the corpus snapshot, analysis/mapping, query configuration, eligibility policy, and index generation. Query latency and relevance are only comparable when those conditions are known.
+
+Precision measures the relevant share of retrieved results; recall measures the retrieved share of the relevant reference population. Ranking metrics add position sensitivity. An NDCG convention can use gain `(2^grade - 1)` discounted by `log2(rank + 1)`, normalized by the ideal ranking under the same labels and cutoff. Other gain conventions exist, so state yours. Unjudged is not necessarily irrelevant in the world; treating it as zero is an evaluation convention that can bias an incomplete test set.
 
 ```python
-from elasticsearch import Elasticsearch
-from typing import List, Dict, Optional
-import logging
+from sys import path
+path.insert(0, "300-systems/architecture/examples")
+from search_ranking_lab import ndcg
 
-# =============================================================
-# ELASTICSEARCH SEARCH SERVICE
-# Полный пример с комментариями
-# =============================================================
-
-class ProductSearchService:
-    """
-    Сервис поиска продуктов через Elasticsearch.
-
-    Пример использования:
-        search = ProductSearchService(["http://localhost:9200"])
-        results = search.search_products(
-            query="беговые кроссовки",
-            filters={"category": "footwear", "price_max": 10000},
-            page=1,
-            size=20
-        )
-    """
-
-    def __init__(self, hosts: List[str]):
-        """
-        Инициализация клиента.
-
-        Args:
-            hosts: Список URL'ов узлов Elasticsearch
-                   Пример: ["http://localhost:9200", "http://node2:9200"]
-        """
-        self.es = Elasticsearch(
-            hosts,
-            # Настройки таймаутов
-            timeout=30,
-            max_retries=3,
-            retry_on_timeout=True
-        )
-        self.logger = logging.getLogger(__name__)
-
-    def search_products(
-        self,
-        query: str,
-        filters: Optional[Dict] = None,
-        page: int = 1,
-        size: int = 20,
-        sort_by: str = "_score"  # По релевантности по умолчанию
-    ) -> Dict:
-        """
-        Поиск продуктов с фильтрами, пагинацией и facets.
-
-        Args:
-            query: Поисковый запрос пользователя
-            filters: Словарь фильтров
-                     {"category": "footwear", "price_min": 1000, "price_max": 10000}
-            page: Номер страницы (начиная с 1)
-            size: Количество результатов на странице
-            sort_by: Поле для сортировки
-
-        Returns:
-            {
-                "total": 150,
-                "results": [...],
-                "facets": {...}
-            }
-        """
-
-        # ШАГ 1: Строим основной поисковый запрос
-        # multi_match ищет по нескольким полям с разными весами
-        must_clause = [{
-            "multi_match": {
-                "query": query,
-                "fields": [
-                    "name^3",        # Название в 3 раза важнее
-                    "description",   # Описание
-                    "brand^2",       # Бренд в 2 раза важнее
-                    "tags"           # Теги
-                ],
-                "type": "best_fields",  # Выбираем лучшее совпадение
-                "fuzziness": "AUTO",    # Толерантность к опечаткам
-                "prefix_length": 2      # Первые 2 буквы должны совпадать точно
-            }
-        }]
-
-        # ШАГ 2: Строим фильтры (НЕ влияют на score, кэшируются)
-        filter_clauses = []
-
-        if filters:
-            # Фильтр по категории (точное совпадение)
-            if "category" in filters:
-                filter_clauses.append({
-                    "term": {"category": filters["category"]}
-                })
-
-            # Фильтр по цене (диапазон)
-            if "price_min" in filters or "price_max" in filters:
-                price_range = {}
-                if "price_min" in filters:
-                    price_range["gte"] = filters["price_min"]  # >=
-                if "price_max" in filters:
-                    price_range["lte"] = filters["price_max"]  # <=
-                filter_clauses.append({"range": {"price": price_range}})
-
-            # Фильтр по брендам (несколько значений)
-            if "brands" in filters and filters["brands"]:
-                filter_clauses.append({
-                    "terms": {"brand": filters["brands"]}  # IN (brand1, brand2)
-                })
-
-            # Фильтр по рейтингу
-            if "min_rating" in filters:
-                filter_clauses.append({
-                    "range": {"rating": {"gte": filters["min_rating"]}}
-                })
-
-        # ШАГ 3: Собираем финальный запрос
-        body = {
-            "query": {
-                "bool": {
-                    "must": must_clause,
-                    "filter": filter_clauses
-                }
-            },
-
-            # Пагинация
-            "from": (page - 1) * size,  # Offset
-            "size": size,
-
-            # Подсветка найденных слов
-            "highlight": {
-                "fields": {
-                    "name": {},
-                    "description": {
-                        "fragment_size": 150,  # Длина фрагмента
-                        "number_of_fragments": 3  # Сколько фрагментов
-                    }
-                },
-                "pre_tags": ["<mark>"],   # Тег начала подсветки
-                "post_tags": ["</mark>"]  # Тег конца подсветки
-            },
-
-            # Агрегации для faceted search (фильтры слева)
-            "aggs": {
-                "categories": {
-                    "terms": {"field": "category", "size": 20}
-                },
-                "brands": {
-                    "terms": {"field": "brand", "size": 30}
-                },
-                "price_stats": {
-                    "stats": {"field": "price"}
-                },
-                "price_ranges": {
-                    "range": {
-                        "field": "price",
-                        "ranges": [
-                            {"key": "До 5000", "to": 5000},
-                            {"key": "5000-15000", "from": 5000, "to": 15000},
-                            {"key": "15000-50000", "from": 15000, "to": 50000},
-                            {"key": "50000+", "from": 50000}
-                        ]
-                    }
-                }
-            }
-        }
-
-        # Сортировка
-        if sort_by != "_score":
-            body["sort"] = [{sort_by: {"order": "desc"}}]
-
-        # ШАГ 4: Выполняем запрос
-        try:
-            response = self.es.search(index="products", body=body)
-        except Exception as e:
-            self.logger.error(f"Elasticsearch error: {e}")
-            raise
-
-        # ШАГ 5: Форматируем ответ
-        return {
-            "total": response["hits"]["total"]["value"],
-            "results": [
-                {
-                    "id": hit["_id"],
-                    "score": hit["_score"],
-                    **hit["_source"],
-                    "highlights": hit.get("highlight", {})
-                }
-                for hit in response["hits"]["hits"]
-            ],
-            "facets": {
-                "categories": response["aggregations"]["categories"]["buckets"],
-                "brands": response["aggregations"]["brands"]["buckets"],
-                "price": response["aggregations"]["price_stats"],
-                "price_ranges": response["aggregations"]["price_ranges"]["buckets"]
-            }
-        }
-
-    def autocomplete(self, prefix: str, size: int = 10) -> List[str]:
-        """
-        Автодополнение для поисковой строки.
-
-        Args:
-            prefix: Что пользователь уже набрал
-            size: Сколько подсказок вернуть
-
-        Returns:
-            ["кроссовки nike", "кроссовки adidas", ...]
-        """
-
-        body = {
-            "suggest": {
-                "product_suggest": {
-                    "prefix": prefix,
-                    "completion": {
-                        "field": "name_suggest",  # Специальное поле типа completion
-                        "size": size,
-                        "skip_duplicates": True,
-                        "fuzzy": {
-                            "fuzziness": "AUTO"  # Толерантность к опечаткам
-                        }
-                    }
-                }
-            }
-        }
-
-        response = self.es.search(index="products", body=body)
-
-        suggestions = response["suggest"]["product_suggest"][0]["options"]
-        return [s["text"] for s in suggestions]
-
-    def index_product(self, product: Dict) -> str:
-        """
-        Индексация одного продукта.
-
-        Args:
-            product: Данные продукта
-
-        Returns:
-            ID документа в Elasticsearch
-        """
-        response = self.es.index(
-            index="products",
-            id=product.get("id"),  # Можно задать свой ID
-            body=product,
-            refresh="wait_for"  # Ждать пока документ станет searchable
-        )
-        return response["_id"]
-
-    def bulk_index(self, products: List[Dict]) -> tuple:
-        """
-        Массовая индексация продуктов.
-        Значительно быстрее чем по одному!
-
-        Args:
-            products: Список продуктов
-
-        Returns:
-            (success_count, error_list)
-        """
-        from elasticsearch.helpers import bulk
-
-        # Формируем actions для bulk API
-        actions = [
-            {
-                "_index": "products",
-                "_id": p.get("id"),
-                "_source": p
-            }
-            for p in products
-        ]
-
-        success, errors = bulk(
-            self.es,
-            actions,
-            chunk_size=1000,  # Отправлять по 1000 документов
-            request_timeout=60
-        )
-
-        return success, errors
+labels = {"exact-answer": 3, "background": 1}
+assert ndcg(["exact-answer", "background"], labels, 2) == 1.0
+assert ndcg(["background", "exact-answer"], labels, 2) < 1.0
 ```
 
----
+A graded relevance score does not establish current permission, source freshness, or factual entailment. Keep those as separate acceptance dimensions. [Ai Evaluation Foundations](../../400-ai-ml/01-foundations/ai-evaluation-foundations.md) develops the evaluation contract, while [Ai Observability Monitoring](../../400-ai-ml/05-production/ai-observability-monitoring.md) explains how to retain stage and outcome evidence without logging private passages indiscriminately.
 
-## Vector Search (Semantic Search)
+Operational measurements should include indexing/backlog lag, rejected and retried items, refresh/visibility behavior, query and end-to-end tail latency, fan-out, resource pressure, partial-result rates, empty eligible responses, and recovery/rebuild time. Expensive aggregations, sorting, large source fields, broad expansions, and over-sharding deserve profiling before an architectural rewrite. Source filtering can reduce response work but is not a document-authorization mechanism.
 
-Обычный поиск (BM25) ищет по ключевым словам. Vector search понимает СМЫСЛ.
+Separate a schema/index migration from an application release. Build a new generation, replay/catch up source changes, verify mappings, search results and access rules, then use a documented [alias operation](https://www.elastic.co/docs/manage-data/data-store/aliases) where appropriate to change routing. The alias does not simultaneously update another database, query encoder, cache, or client. Keep a compatible rollback/reconciliation plan and preserve deletion/revocation state across generations.
 
-```
-Проблема BM25:
-  Запрос: "недорогой ноутбук"
-  Документ: "бюджетный лэптоп за 30000 рублей"
+Elasticsearch and [OpenSearch](https://opensearch.org/about.html) are distinct evolving projects. Assess the intended release, deployment, client/API compatibility, license, and required features rather than assume a fork relationship makes every current interface interchangeable. A familiar Python wrapper can hide transport details but not partial bulk failures, unsupported mappings, refresh semantics, or a missing authorization predicate.
 
-  BM25 НЕ найдёт! Нет общих слов.
+## Foundations, connections, and questions
 
-Vector Search:
-  "недорогой ноутбук" → вектор [0.2, 0.5, 0.1, ...]
-  "бюджетный лэптоп"  → вектор [0.2, 0.5, 0.1, ...]
+Manning, Raghavan, and Schütze's *Introduction to Information Retrieval* (2008) develops the classical vocabulary from postings and evaluation through probabilistic models. Its [publisher record](https://www.cambridge.org/core/product/identifier/9780511809071/type/book) provides a stable reading entry point. Robertson and Zaragoza's *The Probabilistic Relevance Framework: BM25 and Beyond* (2009) develops the probabilistic model family; Gerard Salton's work supplies historical roots for vector-space retrieval. Read these foundations alongside current engine documentation rather than treat an implementation's present scoring convention as the only possible IR model.
 
-  Векторы ПОХОЖИ → документ найден!
-```
+Continue with [Databases Replication Sharding](../databases/databases-replication-sharding.md) and [Architecture Distributed Systems](architecture-distributed-systems.md) for fan-out, replicas, and failure behavior; [Database Design Optimization](../databases/database-design-optimization.md) for typed schemas and query plans; and [Caching Strategies](caching-strategies.md) for query/result cache identity. [Architecture Overview](architecture-overview.md) connects this to the wider architecture route. The practical search question is how the entire system produces a useful, authorized, current result under its measured resource budget.
 
-### Настройка Vector Search
+<details>
+<summary>Why can an index contain a document while a query still misses it?</summary>
 
-```json
-// Создаём индекс с поддержкой векторов
-PUT /products_semantic
-{
-  "mappings": {
-    "properties": {
-      "name": { "type": "text" },
-      "description": { "type": "text" },
+Check analysis, field mapping, candidate restrictions, revision, searchable visibility, and postings integrity. The SQLite external-content example even retains a matching row count after its postings are deliberately removed.
 
-      // Поле для векторов (embeddings)
-      "embedding": {
-        "type": "dense_vector",
-        "dims": 384,           // Размерность вектора (зависит от модели)
-        "index": true,         // Индексировать для быстрого поиска
-        "similarity": "cosine" // Метрика сходства
-        // Варианты: cosine, dot_product, l2_norm
-      }
-    }
-  }
-}
+</details>
 
-// KNN поиск (K Nearest Neighbors)
-GET /products_semantic/_search
-{
-  "knn": {
-    "field": "embedding",
-    "query_vector": [0.1, 0.2, ...],  // Вектор запроса (от ML модели)
-    "k": 10,                           // Вернуть 10 ближайших
-    "num_candidates": 100              // Рассмотреть 100 кандидатов
-  }
-}
+<details>
+<summary>Does a `should` clause always require at least one listed alternative?</summary>
 
-// HYBRID SEARCH: BM25 + Vector (лучший результат!)
-GET /products_semantic/_search
-{
-  // Текстовый поиск
-  "query": {
-    "match": {
-      "description": "удобные беговые кроссовки"
-    }
-  },
+No. Its effective minimum depends on the containing Boolean query and explicit settings. A query with mandatory filters can leave those alternatives optional unless the request sets the required minimum.
 
-  // Семантический поиск
-  "knn": {
-    "field": "embedding",
-    "query_vector": [0.1, 0.2, ...],
-    "k": 10,
-    "num_candidates": 100,
-    "boost": 0.5  // Вес семантического поиска
-  }
-}
-```
+</details>
 
----
+<details>
+<summary>Does stable pagination make a revoked document safe to return?</summary>
 
-## Оптимизация производительности
+Stable ordering and snapshot consistency are separate from current access authority. A retained snapshot can contain content whose eligibility changed. Apply the workflow's required current-policy check.
 
-| Оптимизация | Описание | Когда применять |
-|------------|----------|-----------------|
-| **Размер shard** | 10-50 GB на shard | При создании индекса |
-| **Replicas** | Больше реплик = больше read throughput | Read-heavy нагрузка |
-| **Refresh interval** | Увеличить до 30s+ | Write-heavy (логи) |
-| **Bulk indexing** | Пакетная индексация | Загрузка данных |
-| **Filter context** | Использовать filter вместо must | Для точных совпадений |
-| **Doc values** | Для aggregations и sorting | По умолчанию включено |
-| **Source filtering** | Запрашивать только нужные поля | Большие документы |
+</details>
 
-```json
-// Пример: оптимизированный запрос
-GET /products/_search
-{
-  // Запрашиваем только нужные поля (не весь _source)
-  "_source": ["name", "price", "category"],
+<details>
+<summary>Can a perfect BM25 arithmetic test certify search relevance?</summary>
 
-  "query": {
-    "bool": {
-      // must влияет на score
-      "must": [
-        { "match": { "name": "кроссовки" } }
-      ],
-      // filter НЕ влияет на score, кэшируется
-      "filter": [
-        { "term": { "category": "footwear" } },
-        { "range": { "price": { "lte": 10000 } } }
-      ]
-    }
-  },
+It verifies a declared scoring model. Relevance still needs domain judgments, query-family evaluation, analysis tests, and appropriate evidence/freshness/access checks.
 
-  // Pagination через search_after (не offset!)
-  // Для глубокой пагинации
-  "size": 20,
-  "sort": [
-    { "_score": "desc" },
-    { "_id": "asc" }  // Tie-breaker
-  ],
-  "search_after": [0.95, "product_12345"]  // Значения из предыдущей страницы
-}
-```
-
----
-
-## Распространённые ошибки
-
-| Ошибка | Почему плохо | Как правильно |
-|--------|--------------|---------------|
-| Over-sharding | Overhead, медленные запросы | 10-50 GB на shard |
-| Маппинг без типов | Dynamic mapping угадывает неправильно | Явный маппинг |
-| text для ID | Анализируется, занимает место | keyword для ID |
-| Игнорирование analyzers | "туфли" ≠ "туфля" | Настроить под язык |
-| Deep pagination (offset) | from: 10000 очень медленно | search_after |
-| Нет реплик | Потеря данных при падении | Минимум 1 replica |
-
----
-
-## Actionable: Чеклист внедрения
-
-```
-□ Определить требования
-  ├── Какие данные индексируем?
-  ├── Какой язык(и)?
-  ├── Ожидаемый объём данных?
-  └── Требования к latency?
-
-□ Спроектировать маппинг
-  ├── Определить поля и типы
-  ├── text vs keyword для каждого поля
-  ├── Настроить анализаторы под язык
-  └── Добавить поля для автодополнения
-
-□ Рассчитать shards
-  ├── Ожидаемый объём / 30 GB = количество shards
-  └── Минимум 1 replica
-
-□ Реализовать индексацию
-  ├── Bulk API для массовой загрузки
-  ├── Инкрементальное обновление
-  └── Синхронизация с primary database
-
-□ Реализовать поиск
-  ├── multi_match для основного поиска
-  ├── Фильтры через filter context
-  ├── Aggregations для facets
-  └── Highlight для подсветки
-
-□ Мониторинг
-  ├── Search latency
-  ├── Indexing rate
-  ├── Cluster health
-  └── JVM heap usage
-```
-
----
-
-## Связи
-
-- [[architecture-overview]] — обзор архитектуры
-- [[databases-overview]] — сравнение с databases
-- [[caching-strategies]] — кэширование результатов поиска
-- [[ai-ml-overview-v2]] — embeddings для vector search
-
----
-
-## Источники
-
-### Теоретические основы
-- **Salton G. (1968). Automatic Information Organization and Retrieval. McGraw-Hill.** — основоположник Information Retrieval, создатель SMART-системы и Vector Space Model
-- **Robertson S.E., Spärck Jones K. (1976). Relevance Weighting of Search Terms. JASIST.** — основа probabilistic IR → путь к BM25
-- **Robertson S.E., Zaragoza H. (2009). The Probabilistic Relevance Framework: BM25 and Beyond. Foundations and Trends in IR.** — полное изложение BM25 и его вариантов
-- **Manning C.D., Raghavan P., Schütze H. (2008). Introduction to Information Retrieval. Cambridge.** — каноническая книга по IR (свободно доступна онлайн)
-
-### Практические руководства
-
-| # | Источник | Тип | Достоверность | Вклад |
-|---|----------|-----|---------------|-------|
-| 1 | [Elasticsearch Documentation](https://www.elastic.co/guide/en/elasticsearch/reference/current/) | Документация | 0.95 | Official reference |
-| 2 | [Elastic Blog: From the Bottom Up](https://www.elastic.co/blog/found-elasticsearch-from-the-bottom-up) | Статья | 0.90 | Inverted index internals |
-| 3 | [BM25 Algorithm - Elastic](https://www.elastic.co/blog/practical-bm25-part-2-the-bm25-algorithm-and-its-variables) | Статья | 0.95 | BM25 параметры |
-| 4 | [Netflix Tech Blog: Studio Search](https://netflixtechblog.com/how-netflix-content-engineering-makes-a-federated-graph-searchable-5c0c1c7d7eaf) | Статья | 0.90 | Real-world Netflix architecture |
-| 5 | [Okapi BM25 - Wikipedia](https://en.wikipedia.org/wiki/Okapi_BM25) | Энциклопедия | 0.85 | BM25 формула |
-| 6 | [TF-IDF and BM25 for RAG](https://www.ai-bites.net/tf-idf-and-bm25-for-rag-a-complete-guide/) | Статья | 0.85 | TF-IDF vs BM25 сравнение |
-| 7 | [Inverted Index - GeeksforGeeks](https://www.geeksforgeeks.org/dbms/inverted-index/) | Статья | 0.80 | Базовые концепции |
-| 8 | [OpenSearch Project](https://opensearch.org/) | Документация | 0.90 | Open source fork |
-| 9 | [Relevant Search - Manning](https://www.manning.com/books/relevant-search) | Книга | 0.95 | Relevance engineering |
-| 10 | [Full-Text Search vs LIKE](https://learnsql.com/blog/full-text-search-in-sql/) | Статья | 0.80 | Performance comparison |
-
----
-
-**Последняя верификация**: 2026-01-02
-**Уровень достоверности**: high
-
----
-
-*Проверено: 2026-01-09*
-
----
-
-## Проверь себя
-
-> [!question]- Почему в Elasticsearch фильтры (filter context) работают быстрее, чем must, хотя оба отсеивают документы?
-> Filter context не вычисляет relevance score для каждого документа — он работает бинарно (да/нет). Это позволяет Elasticsearch кэшировать результаты фильтров в виде bitset. При повторном запросе с тем же фильтром (например, `category: "footwear"`) ES не пересчитывает результат, а берёт из кэша. Must же каждый раз пересчитывает BM25 score. Поэтому правило: всё, что не влияет на порядок результатов (точные совпадения, диапазоны), — выносим в filter.
-
-> [!question]- Интернет-магазин с 50 млн товаров получает жалобы: поиск "кроссовки для бега" не находит товары с описанием "беговая обувь". Как бы вы решили эту проблему, если BM25 и анализаторы уже настроены?
-> Это ограничение keyword-based поиска (BM25): "кроссовки" и "обувь" — разные токены. Решения по нарастающей: (1) добавить synonym filter в анализатор (`кроссовки => обувь, кеды`); (2) внедрить vector search (semantic search) через dense_vector поле с embeddings от языковой модели — вектора "кроссовки для бега" и "беговая обувь" будут близки в пространстве; (3) гибридный поиск (BM25 + KNN), где BM25 ловит точные совпадения, а vector search — семантическую близость. Вариант 3 даёт лучший результат на практике.
-
-> [!question]- Как связаны inverted index в Elasticsearch и индексы в RAG-системах (Retrieval-Augmented Generation)? В чём принципиальное различие подходов к поиску?
-> И inverted index, и vector store в RAG решают одну задачу — быстрый поиск релевантных документов. Inverted index ищет по точным токенам (лексический поиск): "кошка" найдёт только документы с этим словом. Vector store в RAG хранит embeddings и ищет по семантической близости: "кошка" найдёт и "домашний питомец". Современные системы комбинируют оба подхода: Elasticsearch поддерживает dense_vector для KNN-поиска, а RAG-пайплайны часто используют hybrid retrieval (BM25 + embeddings). Ключевое различие: BM25 — статистический алгоритм на основе частоты слов, vector search — поиск в пространстве значений, созданном нейросетью.
-
-> [!question]- Команда запустила Elasticsearch-кластер с 30 шардами для индекса размером 15 ГБ. Поиск работает медленнее ожидаемого. Оцените архитектурное решение и предложите исправление.
-> Over-sharding: 15 ГБ / 30 шардов = 0.5 ГБ на шард, что далеко ниже рекомендуемых 10-50 ГБ. Каждый шард — это отдельный Lucene-индекс с накладными расходами на файловые дескрипторы, память, thread pool. При scatter-gather запрос уходит на все 30 шардов, coordinating node собирает 30 ответов — overhead координации превышает выигрыш от параллелизма. Решение: пересоздать индекс с 1-2 primary shards (15 ГБ укладывается в один шард). Количество шардов нельзя изменить после создания — потребуется reindex.
-
----
-
-## Ключевые карточки
-
-Inverted index — что это и какую задачу решает?
-?
-Структура данных, которая сопоставляет каждое уникальное слово (term) со списком документов, содержащих это слово. Позволяет искать за O(1) вместо полного сканирования O(n*m), как делает SQL LIKE.
-
-Какие три фактора учитывает BM25 при расчёте релевантности?
-?
-Term Frequency (частота слова в документе, с насыщением), Inverse Document Frequency (редкие слова важнее частых) и Document Length normalization (короткие документы с тем же количеством совпадений релевантнее длинных).
-
-Чем отличаются типы полей text и keyword в Elasticsearch?
-?
-Text проходит через анализатор (tokenization, lowercase, stemming) и используется для полнотекстового поиска. Keyword хранится as-is без анализа и используется для точных совпадений, фильтров, сортировки и агрегаций.
-
-Что такое scatter-gather и как работает поиск в кластере Elasticsearch?
-?
-Coordinating node рассылает запрос на все шарды (scatter), каждый шард возвращает свой локальный top-N, затем coordinating node объединяет результаты и возвращает финальный top-N клиенту (gather).
-
-Почему filter context быстрее must в bool-запросе Elasticsearch?
-?
-Filter не вычисляет relevance score (работает бинарно: да/нет), что позволяет кэшировать результаты в виде bitset. При повторных запросах с тем же фильтром результат берётся из кэша без пересчёта.
-
-В чём преимущество hybrid search (BM25 + vector) над каждым подходом по отдельности?
-?
-BM25 точно находит документы с конкретными ключевыми словами, а vector search находит семантически похожие документы без совпадения слов. Комбинация покрывает оба сценария: "кроссовки Nike" (точное совпадение) и "недорогой ноутбук" → "бюджетный лэптоп" (семантика).
-
-Какой рекомендуемый размер шарда в Elasticsearch и почему?
-?
-10-50 ГБ на шард. Слишком маленькие шарды (<1 ГБ) создают overhead координации и расходуют ресурсы на каждый Lucene-индекс. Слишком большие (>100 ГБ) замедляют recovery и перебалансировку кластера.
-
-Какие три этапа проходит текст в Text Analysis Pipeline перед попаданием в inverted index?
-?
-Character filters (очистка HTML, замена символов), tokenizer (разбиение на токены/слова), token filters (lowercase, удаление стоп-слов, стемминг, синонимы). Тот же pipeline применяется к поисковому запросу для согласованности.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[caching-strategies]] | Кэширование результатов поиска критично для production-нагрузок |
-| Глубже в тему | [[databases-replication-sharding]] | Понять шардирование и репликацию на уровне баз данных — те же принципы в ES |
-| Смежная тема | [[embeddings-complete-guide]] | Разобраться в embeddings, которые стоят за vector search в Elasticsearch |
-| Кросс-домен | [[rag-advanced-techniques]] | RAG использует те же принципы retrieval (BM25 + vector) для AI-приложений |
-| Кросс-домен | [[vector-databases-guide]] | Специализированные vector DB (Pinecone, Weaviate) vs встроенный KNN в ES |
-| Практика | [[architecture-distributed-systems]] | Elasticsearch — распределённая система; понять CAP, consensus, partition tolerance |
-| Обзор | [[architecture-overview]] | Вернуться к общей карте архитектурных тем |
+</details>

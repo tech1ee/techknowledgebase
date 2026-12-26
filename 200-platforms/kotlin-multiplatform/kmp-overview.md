@@ -20,8 +20,8 @@ cs-foundations:
 status: published
 reading_time: 11
 difficulty: 3
+type: overview
 ---
-
 # Kotlin Multiplatform: полный гайд
 
 > **TL;DR:** KMP — пишите бизнес-логику один раз, компилируйте в Android (JVM), iOS (Native), Web (JS/Wasm), Desktop. UI остаётся нативным: Compose для Android, SwiftUI для iOS. 60-80% кода можно вынести в common. KMP Stable с 2023, Compose Multiplatform iOS Stable с 2024. 20,000+ компаний в production включая Netflix, McDonald's, Google Docs iOS.

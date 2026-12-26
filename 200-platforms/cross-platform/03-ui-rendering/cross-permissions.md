@@ -19,8 +19,8 @@ related:
   - "[[android-permissions-security]]"
   - "[[ios-permissions-security]]"
   - "[[security-fundamentals]]"
+modified: 2026-12-26
 ---
-
 # Cross-Platform: Permissions — Privacy Manifest vs Runtime Permissions
 
 ## TL;DR

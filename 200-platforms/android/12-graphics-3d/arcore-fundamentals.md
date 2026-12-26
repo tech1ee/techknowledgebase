@@ -144,7 +144,7 @@ val matrix = FloatArray(16)
 pose.toMatrix(matrix, 0)  // column-major 4x4
 ```
 
-Import в kotlin-math: remember xyzw vs wxyz different (см. quaternions-and-rotations#Representation ARCore).
+ARCore and kotlin-math 1.8.0 both use XYZW quaternion components at these interfaces; verify frame direction and normalization when adapting poses. See [[quaternions-and-rotations#State the convention before the components|the component and frame contract]].
 
 ### Trackable
 

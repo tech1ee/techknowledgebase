@@ -180,4 +180,4 @@ tags:
 
 ### Мета
 
-- [ ] [[learning-path]] — оригинальный учебный план по CS Fundamentals ⏱ 9m
+- [ ] [[100-foundations/cs-fundamentals/_meta/learning-path]] — оригинальный учебный план по CS Fundamentals ⏱ 9m

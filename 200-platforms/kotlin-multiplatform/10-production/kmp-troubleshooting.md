@@ -29,8 +29,8 @@ cs-foundations:
 status: published
 reading_time: 30
 difficulty: 7
+type: concept
 ---
-
 # KMP Troubleshooting
 
 > **TL;DR:** Главные проблемы 2025-2026: Xcode 16 linker (exit code 138 → `-ld_classic`), AGP 9 миграция (`com.android.kotlin.multiplatform.library`), CrashKiOS crash on launch с dynamic frameworks. Expect/actual: default implementations только через interfaces. Memory: freeze() deprecated, new memory manager default. iOS: default arguments не работают через ObjC bridge, используй explicit overloads.

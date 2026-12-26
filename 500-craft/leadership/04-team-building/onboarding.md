@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: beginner
 target-role: [em, tech-lead, hr]
 teaches:
   - 30-60-90 day plan
@@ -21,7 +20,6 @@ related:
 reading_time: 6
 difficulty: 3
 ---
-
 # Онбординг инженеров
 
 > **TL;DR:** Первые 90 дней определяют успех найма. Structured onboarding: +62% productivity, -50% time to first contribution. Цель: время до первого meaningful contribution. Buddy + manager + documentation. Not "sink or swim" — это дорого и cruel.

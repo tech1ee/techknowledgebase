@@ -16,9 +16,9 @@ prerequisites:
   - "[[kmp-testing-strategies]]"
   - "[[kmp-project-structure]]"
 related:
-  - [kmp-gradle-deep-dive]]
+  - "[[kmp-gradle-deep-dive]]"
   - "[[kmp-publishing]]"
-  - "[[kmp-testing-strategies]"
+  - "[[kmp-testing-strategies]]"
 cs-foundations:
   - continuous-integration
   - pipeline-architecture
@@ -27,8 +27,8 @@ cs-foundations:
 status: published
 reading_time: 26
 difficulty: 6
+type: concept
 ---
-
 # KMP CI/CD
 
 > **TL;DR:** GitHub Actions — основной CI для KMP. iOS билды требуют macOS runner ($0.08/min vs $0.008/min Linux). Кэшируй ~/.konan и Gradle. Используй `allTests` для тестов всех платформ. Fastlane для iOS signing и App Store Connect. Отдельные jobs для Android и iOS. GitHub secrets для сертификатов и ключей. KMMBridge для XCFramework через SPM.

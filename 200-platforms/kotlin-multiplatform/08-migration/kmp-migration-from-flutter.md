@@ -15,9 +15,9 @@ prerequisites:
   - "[[kmp-getting-started]]"
   - "[[kmp-architecture-patterns]]"
 related:
-  - [kmp-migration-from-native]]
+  - "[[kmp-migration-from-native]]"
   - "[[kmp-migration-from-rn]]"
-  - "[[kmp-getting-started]"
+  - "[[kmp-getting-started]]"
 cs-foundations:
   - rewrite-vs-refactor
   - architecture-migration
@@ -26,8 +26,8 @@ cs-foundations:
 status: published
 reading_time: 23
 difficulty: 5
+type: concept
 ---
-
 # Миграция с Flutter на KMP
 
 > **TL;DR:** Flutter → KMP требует полную перезапись: Dart → Kotlin (shared logic) + нативный UI (или Compose MP). Причины миграции: нативный UI/UX, интеграция с существующими Kotlin/Swift кодбазами, постепенное внедрение. Миграция сложнее чем с native, но дает 100% нативную производительность. Netflix, VMware, Philips используют KMP. Flutter лучше для MVP и единого UI.

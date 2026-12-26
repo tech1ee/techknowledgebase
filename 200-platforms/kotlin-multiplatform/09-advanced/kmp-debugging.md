@@ -28,8 +28,8 @@ cs-foundations:
 status: published
 reading_time: 32
 difficulty: 7
+type: concept
 ---
-
 # KMP Debugging
 
 > **TL;DR:** LLDB для iOS (xcode-kotlin plugin обязателен!), Android Studio Debugger для Android. Breakpoints работают, expression evaluation — нет. Crash reporting: CrashKiOS + Firebase Crashlytics с отдельной загрузкой dSYM. Kotlin исключения плохо пробрасываются в Swift — используй Result types вместо throw. KDoctor для проверки setup.

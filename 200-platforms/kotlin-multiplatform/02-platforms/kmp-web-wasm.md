@@ -29,8 +29,8 @@ cs-foundations:
 status: published
 reading_time: 34
 difficulty: 5
+type: concept
 ---
-
 # KMP Web/Wasm
 
 > **TL;DR:** Kotlin/Wasm (Beta) компилирует Kotlin в WebAssembly. С декабря 2024 все major browsers поддерживают WasmGC. Compose Multiplatform Web (Beta с сентября 2025) использует Canvas rendering — ~3x быстрее JS в UI scenarios. Kotlin/JS лучше для business logic sharing, Kotlin/Wasm — для shared UI. webMain source set объединяет js и wasmJs targets. Compatibility mode: Wasm для современных browsers, JS fallback для старых.

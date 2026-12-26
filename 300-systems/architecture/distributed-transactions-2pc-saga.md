@@ -1,7 +1,7 @@
 ---
-title: "Распределённые транзакции: 2PC и Saga"
+title: "Distributed Transactions: Commitment, Sagas, and Recovery"
 created: 2026-07-25
-modified: 2026-07-25
+modified: 2026-10-28
 type: concept
 status: published
 confidence: high
@@ -14,379 +14,247 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[architecture-distributed-systems]]"
-  - "[[distributed-systems-consensus]]"
-  - "[[databases-transactions-acid]]"
-  - "[[event-driven-architecture]]"
+  - "architecture-distributed-systems.md"
+  - "distributed-systems-consensus.md"
+  - "../databases/databases-transactions-acid.md"
+  - "event-driven-architecture.md"
 prerequisites:
-  - "[[architecture-distributed-systems]]"
-  - "[[databases-transactions-acid]]"
-reading_time: 15
+  - "architecture-distributed-systems.md"
+  - "../databases/databases-transactions-acid.md"
+reading_time: 23
 difficulty: 7
+reviewed: 2026-10-28
+lang: en
 ---
 
-# Распределённые транзакции: 2PC и Saga
+# Distributed transactions: commitment, sagas, and recovery
 
-> Атомарность через границу сервиса не бесплатна. 2PC платит блокировками, Saga — сложностью компенсаций. Третьего варианта, где платить не надо, не существует.
+An order reserves stock, charges a customer, and asks a warehouse to fulfill it. The warehouse rejects the request. Returning an error to the customer does not release the stock or return the money. Worse, a payment timeout might mean the charge succeeded and its response was lost. Recovery depends on what actually happened, which decisions are durable, and which actions the business permits next.
 
----
+**Atomic commitment** coordinates whether several transactional participants commit or abort one distributed transaction. A **saga** coordinates a business workflow whose local transactions commit separately, with subsequent actions to compensate for an unsuccessful partial execution. Neither term alone specifies isolation, retry safety, or how an operator discovers unresolved work.
 
-## TL;DR
+Read [Databases Transactions Acid](../databases/databases-transactions-acid.md) for local transactions and [Distributed Systems Consensus](distributed-systems-consensus.md) for agreement and persistence assumptions. This chapter adds a real PostgreSQL prepared-transaction exercise and a separately persisted saga journal/participant lab. The latter is a teaching simulation of inventory, payment, and fulfillment commands; it does not call a payment provider or ship anything.
 
-- **2PC:** атомарность ценой блокировок и координатора как single point of failure. Годится внутри одной инфраструктуры, на коротких транзакциях
-- **Saga (Garcia-Molina & Salem, 1987):** цепочка локальных транзакций с компенсациями. Атомарность → eventual consistency
-- **Choreography** — события между сервисами, просто до 3-4 шагов; **Orchestration** — центральный координатор, обязателен на 5+
-- Каждый шаг Saga должен быть **идемпотентным**, каждая компенсация — тоже. Это не деталь, а условие работоспособности
+## Two-phase commit makes a durable decision
 
----
+![Double-entry payment ledger with idempotency lock, transactional outbox, CDC relay, idempotent consumer, and fencing token protection](../figures/outbox-saga-idempotency-flow.png)
 
-## Терминология
+In two-phase commit, a transaction manager coordinates resource managers that support the protocol. Each participant executes its local work and is asked to **prepare**. Voting yes means it has durably retained enough state to commit later and will not independently discard that promise. A participant that cannot prepare votes no or aborts before making the promise. Preparation is not a successful global commit.
 
-| Термин | Значение |
-|--------|----------|
-| **2PC** | Two-Phase Commit — атомарный протокол через координатора |
-| **Coordinator** | Узел, принимающий решение commit/abort в 2PC |
-| **In-doubt transaction** | Участник ответил READY, но решения не получил — заблокирован |
-| **Saga** | Последовательность локальных транзакций с компенсациями |
-| **Compensating transaction** | Операция, семантически отменяющая уже закоммиченный шаг |
-| **Semantic rollback** | Отмена эффекта, а не состояния — возврат денег, а не «как будто не платил» |
+The coordinator may decide commit only after every required participant has prepared. It records its decision durably before telling participants to act on it. Participants then commit or abort according to that decision and acknowledge completion. Retransmission and recovery use the same transaction identity. A production protocol also defines when decision records can safely be forgotten; dropping a record too early can strand a participant that missed the message.
 
----
-
-## Two-Phase Commit (2PC)
-
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                        TWO-PHASE COMMIT (2PC)                               │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  PHASE 1: PREPARE                                                          │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                                                                      │   │
-│  │               ┌──────────────┐                                      │   │
-│  │               │ Coordinator  │                                      │   │
-│  │               └──────┬───────┘                                      │   │
-│  │                      │ PREPARE?                                     │   │
-│  │           ┌──────────┼──────────┐                                   │   │
-│  │           ▼          ▼          ▼                                   │   │
-│  │    ┌──────────┐ ┌──────────┐ ┌──────────┐                          │   │
-│  │    │ Node A   │ │ Node B   │ │ Node C   │                          │   │
-│  │    │ READY ✓  │ │ READY ✓  │ │ READY ✓  │                          │   │
-│  │    └──────────┘ └──────────┘ └──────────┘                          │   │
-│  │                                                                      │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  PHASE 2: COMMIT (if all ready)                                           │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                                                                      │   │
-│  │               ┌──────────────┐                                      │   │
-│  │               │ Coordinator  │                                      │   │
-│  │               └──────┬───────┘                                      │   │
-│  │                      │ COMMIT!                                      │   │
-│  │           ┌──────────┼──────────┐                                   │   │
-│  │           ▼          ▼          ▼                                   │   │
-│  │    ┌──────────┐ ┌──────────┐ ┌──────────┐                          │   │
-│  │    │ Node A   │ │ Node B   │ │ Node C   │                          │   │
-│  │    │ COMMITTED│ │ COMMITTED│ │ COMMITTED│                          │   │
-│  │    └──────────┘ └──────────┘ └──────────┘                          │   │
-│  │                                                                      │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  ⚠️ PROBLEMS:                                                              │
-│  • Blocking: Если coordinator падает после PREPARE — все ждут            │
-│  • Single point of failure                                                │
-│  • High latency (multiple round trips)                                    │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+sequenceDiagram
+    participant C as Coordinator
+    participant A as Inventory database
+    participant B as Billing database
+    C->>A: Prepare transaction T
+    C->>B: Prepare transaction T
+    Note over A,B: Each persists prepared state<br/>before voting yes
+    A-->>C: Prepared
+    B-->>C: Prepared
+    Note over C: Persist COMMIT decision
+    C->>A: Commit T
+    C->>B: Commit T
+    A-->>C: Committed
+    B-->>C: Committed
 ```
 
-### Почему 2PC — не консенсус
+The diagram omits recovery messages, storage delays, and final record cleanup. “Two phases” is not a promise of exactly two network round trips, and a coordinator process is not the only component whose failure matters.
 
-Частая путаница. 2PC требует согласия **всех** участников, а не большинства, и не переживает отказ координатора: участники, ответившие READY, остались с удержанными блокировками и не имеют права принять решение сами (in-doubt transaction). Консенсус-протоколы (Paxos/Raft) работают на кворуме и переизбирают лидера — 2PC этого не умеет.
+### The uncertain interval is after the promise
 
-Отсюда практические ограничения:
+Suppose every participant has voted yes and the coordinator becomes unreachable. A participant that has not learned the outcome is **in doubt**. It cannot safely abort merely because a timer expired: the coordinator might already have recorded commit and informed another participant. It cannot safely commit merely because its own preparation succeeded: another participant might have voted no.
 
-- Держите транзакции **короткими** — блокировки живут весь протокол
-- Координатор должен иметь **durable log** и восстанавливаться, иначе in-doubt висят до ручного вмешательства
-- 3PC добавляет фазу pre-commit и снимает блокировку, но ломается при network partition — на практике почти не используется
-- Разумная область применения: несколько БД внутри одной инфраструктуры, XA-транзакции, транзакционная запись в БД + брокер
+If another participant or a recovered decision log provides authoritative evidence, the outcome can be learned. The difficult case is when the available information cannot distinguish commit from abort. A prepared participant then retains its obligation and relevant resources until the decision becomes available. In PostgreSQL this includes locks; not every query is necessarily blocked, because ordinary MVCC reads can still observe an earlier committed version.
 
-Для микросервисов через сеть с независимыми командами и SLA — обычно нет.
+Before a participant votes yes, it has more freedom to abort. After it learns a durable decision, it can finish even if the coordinator disappears again. Thus “the coordinator crashed, so all nodes wait” misses the phase and evidence that determine the actual behavior. Forcibly resolving different prepared participants in contradictory ways can violate atomic commitment rather than repair it.
 
----
+### Atomicity, isolation, and consensus are related but distinct
 
-## Saga Pattern
+Two-phase commit coordinates the final commit/abort outcome. It does not by itself make arbitrary reads across participants observe one globally isolated transaction. Isolation comes from additional locking, timestamp, snapshot, or concurrency-control rules. A system can implement distributed ACID transactions by combining those mechanisms; ACID is not restricted to one machine.
 
-> **Определение (Garcia-Molina & Salem, 1987):** **Saga** — последовательность локальных транзакций T₁, T₂, …, Tₙ, где каждая Tᵢ имеет компенсирующую транзакцию Cᵢ. При сбое на шаге k выполняются Cₖ₋₁, …, C₁.
+Coordinator state can be replicated, and transaction managers can recover. A single unreplicated coordinator is a failure-sensitive design choice, not a requirement that every distributed transaction depend permanently on one process. Gray and Lamport's [*Consensus on Transaction Commit*](https://arxiv.org/abs/cs/0408036) connects the subjects directly: Paxos Commit uses consensus to make commit coordination fault tolerant. The accessible preprint explains classic two-phase commit as a special case of its construction.
 
-Saga — альтернатива 2PC для **long-lived transactions**, где удержание блокировок неприемлемо. Trade-off: atomicity → eventual consistency + compensation.
+The votes have different meanings. Every resource manager must be prepared for the whole transaction to commit; a majority of replicated coordinators can preserve and agree on the relevant decisions. A majority of resource managers agreeing to commit cannot authorize ignoring an unprepared participant. Replicating coordination also cannot force an unavailable business participant to perform arbitrary work.
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                          SAGA PATTERN                                       │
-├────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  HAPPY PATH (все успешно)                                                  │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                                                                      │   │
-│  │    T1              T2              T3              T4               │   │
-│  │  ┌─────┐         ┌─────┐         ┌─────┐         ┌─────┐           │   │
-│  │  │Order│  ──▶    │Pay  │  ──▶    │Ship │  ──▶    │Email│           │   │
-│  │  │Create│        │ment │         │     │         │     │           │   │
-│  │  └──┬──┘         └──┬──┘         └──┬──┘         └──┬──┘           │   │
-│  │     │ ✓             │ ✓             │ ✓             │ ✓            │   │
-│  │                                                                      │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  COMPENSATION (T3 fails)                                                   │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                                                                      │   │
-│  │    T1              T2              T3                               │   │
-│  │  ┌─────┐         ┌─────┐         ┌─────┐                           │   │
-│  │  │Order│  ──▶    │Pay  │  ──▶    │Ship │ ✗ FAIL                   │   │
-│  │  │Create│        │ment │         │     │                           │   │
-│  │  └──┬──┘         └──┬──┘         └─────┘                           │   │
-│  │     │               │                │                              │   │
-│  │     │               │                │ trigger compensation         │   │
-│  │     │               │                ▼                              │   │
-│  │     │            ┌─────┐         ┌─────┐                           │   │
-│  │     │     ◀──    │Refund│  ◀──   │     │                           │   │
-│  │     │            │ C2   │        │     │                           │   │
-│  │     │            └─────┘         └─────┘                           │   │
-│  │     ▼                                                               │   │
-│  │  ┌─────┐                                                            │   │
-│  │  │Cancel│                                                           │   │
-│  │  │Order │                                                           │   │
-│  │  │ C1   │                                                           │   │
-│  │  └─────┘                                                            │   │
-│  │                                                                      │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  Types:                                                                    │
-│  • Choreography: Events между сервисами                                   │
-│  • Orchestration: Центральный orchestrator                                │
-│                                                                             │
-└────────────────────────────────────────────────────────────────────────────┘
+Three-phase commit adds an intermediate state under stronger timing/failure assumptions. It should not be presented as removing blocking under arbitrary asynchronous partitions. The practical choice is to understand the implemented protocol and its assumptions, not to infer that adding a phase makes failure uncertainty disappear.
+
+## Observe prepared state in PostgreSQL
+
+PostgreSQL's [PREPARE TRANSACTION documentation](https://www.postgresql.org/docs/current/sql-prepare-transaction.html) describes durable prepared state, resolution from another session, and retained locks. It warns that leaving transactions prepared can also interfere with vacuum and transaction-ID maintenance. This is operational state that must have an owner and a recovery procedure.
+
+The [isolated exercise](examples/prepared_transaction_lab.py) creates its own temporary PostgreSQL cluster with a private Unix socket and `max_prepared_transactions=10`. It opens no TCP listener and never connects to a default database. Install the PostgreSQL server/client executables on your development machine, make `initdb`, `pg_ctl`, and `psql` available on `PATH`, and run from the vault root:
+
+```sh
+python3 300-systems/architecture/examples/prepared_transaction_lab.py
 ```
 
-### Компенсация — не rollback
+The tested engine is PostgreSQL 17.11. The script creates an account with balance 100 and performs the following transaction in one connection:
 
-Компенсация **семантическая**, а не техническая. База откатывает состояние; Saga отменяет эффект, который уже стал видимым внешнему миру:
+```sql
+BEGIN;
+UPDATE account SET balance = 75 WHERE id = 1;
+PREPARE TRANSACTION 'lesson-commit';
+```
 
-- Списали деньги → компенсация не «как будто не списывали», а возврат отдельной проводкой
-- Отправили письмо → компенсация — письмо об отмене; развидеть отправленное нельзя
-- Зарезервировали склад → освободили резерв
+That connection exits. A new connection still finds `lesson-commit` in `pg_prepared_xacts`, while an ordinary read sees the old committed balance of 100. A conflicting `SELECT ... FOR UPDATE NOWAIT` fails with SQLSTATE `55P03`. The script stops and restarts its own server, verifies that the prepared transaction remains, then resolves it from another connection:
 
-Отсюда классы шагов, которые в Saga нужно упорядочивать осознанно:
+```sql
+COMMIT PREPARED 'lesson-commit';
+```
 
-| Класс шага | Свойство | Где ставить |
-|------------|----------|-------------|
-| **Compensatable** | Можно отменить | В начале цепочки |
-| **Pivot** | Точка невозврата: после него откат невозможен | Ровно один, в середине |
-| **Retriable** | Не может провалиться окончательно, только повторяться | После pivot |
+The balance becomes 75. A second prepared update is rolled back with `ROLLBACK PREPARED`, leaving 75 unchanged. The lab verifies that no prepared transactions remain and stops its private server. Six checks cover disconnection, MVCC visibility, conflicting locks, restart persistence, commit, and rollback. This exercises one PostgreSQL participant, not a complete multi-database transaction manager.
 
-Правило: всё компенсируемое — до pivot, всё гарантированно-успешное — после. Тогда после pivot цепочка идёт только вперёд.
+In an actual deployment, inspect [the prepared-transactions view](https://www.postgresql.org/docs/current/view-pg-prepared-xacts.html), decision logs, transaction ages, and ownership together. An operator must establish the global outcome before manually issuing a resolution command. A low timeout cannot safely replace that evidence.
 
-### Choreography vs Orchestration
+## Sagas expose intermediate business states
 
-| | Choreography | Orchestration |
-|---|---|---|
-| Управление | Каждый сервис слушает события и реагирует | Центральный координатор вызывает шаги |
-| Связность | Низкая между сервисами | Координатор знает всех |
-| Отладка | Тяжело: поток размазан по логам | Легко: один state machine |
-| Оптимум | 3-4 шага | 5+ шагов |
-| Риск | Циклические зависимости событий | Координатор становится God-object |
+Garcia-Molina and Salem's [1987 Sagas paper](https://www.cs.cornell.edu/andru/cs711/2002fa/reading/sagas.pdf) addresses long-lived transactions by decomposing work into transactions that can interleave with other work. If a sequence cannot complete, compensating transactions amend its partial execution. Modern service-oriented sagas apply that idea across independently committing owners.
 
-Инструменты для orchestration: Temporal, AWS Step Functions, Camunda/Zeebe, Netflix Conductor. Все они решают одну задачу — **durable execution**: сохранить прогресс саги так, чтобы перезапуск координатора не терял состояние.
+An order may reserve stock in one local transaction and commit a charge in another service; if fulfillment later fails, recovery can require both a refund and reservation release. Each completed step has been visible to someone, so compensation is a new business action. A refund creates a distinct accounting event; a cancellation message does not make a recipient forget the original email. Compensation must preserve intervening legitimate work rather than restore an old whole-row snapshot over newer data.
 
-### Обязательные условия работоспособности
+The workflow therefore needs explicit states such as `payment_pending`, `awaiting_fulfillment`, `refund_pending`, `cancelled`, and `needs_attention`. “Eventual consistency” alone does not say which state will eventually be reached, under what assumptions, or by what deadline. A saga may remain unresolved if a provider disappears, a refund is rejected, or recovery authority is unavailable.
 
-1. **Идемпотентность каждого шага** — retry неизбежен, повторный вызов не должен удваивать эффект. Ключ идемпотентности передаётся снаружи, а не генерируется внутри
-2. **Идемпотентность каждой компенсации** — по той же причине
-3. **Durable состояние саги** — иначе падение координатора теряет незавершённые цепочки
-4. **Обработка провала компенсации** — это не редкий случай, а гарантированный. Нужны retry с backoff, dead-letter и алерт на ручное вмешательство
-5. **Видимость промежуточных состояний** — UI должен уметь показать «заказ обрабатывается», потому что atomicity больше нет
+Sagas also do not provide automatic isolation. Another workflow can observe or act on a reservation, and a reservation itself can prevent others from buying stock for a long time. Local database locks may be short-lived while semantic claims on resources persist. Techniques such as version checks, reservation expiry, conditional transitions, and explicit pending states protect particular invariants; they must be designed with compensation and race conditions in mind.
 
-### Saga Implementation
+### Order steps by business reversibility
+
+A **compensatable** step has a defined recovery action. A **pivot** is a chosen point after which the workflow aims to finish forward instead of undoing earlier business work. A **retryable** step is designed so repetition can safely pursue completion. These are useful design categories, not a theorem that every workflow has exactly one pivot in its middle or that every later operation must eventually succeed regardless of external conditions.
+
+Reserve before charging when the business prefers avoiding refunds for unavailable stock. Authorization-before-capture can be another design when the provider supports it and the timing rules fit. Sending a final confirmation before the order is actually accepted creates a communication problem that may require a correction message. The appropriate position of payment depends on whether the operation authorizes, captures, settles, or refunds money.
+
+Reverse-order compensation is natural for a simple dependency chain: undo payment before releasing the reservation if the domain requires that order. More complex workflows can require a different compensation order or independent recovery branches. Microsoft's [compensating-transaction guidance](https://learn.microsoft.com/en-us/azure/architecture/patterns/compensating-transaction) explicitly discusses that distinction and the possibility of failed compensation and manual intervention.
+
+## Recover the gap between an effect and its acknowledgement
+
+An orchestrator cannot make an external service call atomic with its own journal update merely by putting `await` inside a `try` block. The participant can commit, the reply can be lost, and the orchestrator can still believe the step is pending. An in-memory list of completed steps loses even more information on restart.
+
+The recovery boundary is the participant's operation identity. A durable receipt binds that identity to the intended request and result; the receipt and effect commit together at the participant. Repeating the same command returns its existing result. Reusing the identity for a different amount is rejected. The orchestrator durably records its intended workflow and repeats the same identity after uncertainty. This is the same effect/receipt principle used by [Api Modern Patterns](api-modern-patterns.md) and [Event Driven Architecture](event-driven-architecture.md).
+
+```mermaid
+flowchart TD
+    P[Pending step with stable identity] --> C[Call participant]
+    C -->|Accepted| J[Record progress]
+    C -->|Definitively rejected| U[Schedule compensation]
+    C -->|Unknown outcome| R[Retry or reconcile same identity]
+    R --> C
+    J --> N[Next step or completed]
+    U --> K[Run durable compensation]
+    K -->|Accepted| D[Next compensation or cancelled]
+    K -->|Unresolved after retry budget| A[Needs attention]
+    A --> O[Reconcile and authorize recovery]
+    O --> K
+```
+
+An idempotency key only helps if the participant actually enforces it over the relevant scope and retention period. If a provider has forgotten the key, blind replay can duplicate an old effect. Querying by a durable provider reference or reconciling against a ledger may be necessary. A lookup returning “not found” is also not proof of absence unless the lookup's consistency and coverage support that conclusion.
+
+### Run the durable recovery lab
+
+The [saga model](examples/saga_recovery_lab.py) uses two SQLite files. One holds the workflow journal. The other is a mock participant implementing separately committed reserve, charge, fulfill, refund, and release commands. Each participant command atomically stores its receipt with its effect. The two files share no transaction; the acknowledgement gap is intentional.
+
+From the vault root, run its ten tests:
+
+```sh
+python3 -m unittest discover -s 300-systems/architecture/examples -p 'test_saga_recovery_lab.py' -v
+```
+
+For an interactive experiment, change into `300-systems/architecture/examples`:
 
 ```python
-# ✅ Orchestration-based Saga
-from enum import Enum
-from dataclasses import dataclass
-from typing import List, Callable
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from saga_recovery_lab import Participant, Saga, LostAcknowledgement
 
-class StepStatus(Enum):
-    PENDING = "pending"
-    COMPLETED = "completed"
-    FAILED = "failed"
-    COMPENSATED = "compensated"
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    participant = Participant(root / 'effects.sqlite')
+    saga = Saga(root / 'journal.sqlite', participant)
+    saga.start('order-1', 1200)  # Integer minor currency units.
+    saga.tick('order-1')        # Reserve the single available unit.
+    try:
+        saga.tick('order-1', lose_ack=True)  # Charge commits, then reply is lost.
+    except LostAcknowledgement:
+        pass
+    assert participant.snapshot('order-1')['charged'] == 1
+    assert saga.state('order-1')['position'] == 1  # Journal still says charge.
 
-@dataclass
-class SagaStep:
-    name: str
-    execute: Callable
-    compensate: Callable
-    status: StepStatus = StepStatus.PENDING
-
-class SagaOrchestrator:
-    def __init__(self, steps: List[SagaStep]):
-        self.steps = steps
-        self.completed_steps = []
-
-    async def execute(self, context: dict) -> bool:
-        """Execute saga with compensation on failure."""
-        try:
-            for step in self.steps:
-                print(f"Executing: {step.name}")
-                await step.execute(context)
-                step.status = StepStatus.COMPLETED
-                self.completed_steps.append(step)
-
-            return True
-
-        except Exception as e:
-            print(f"Saga failed at {step.name}: {e}")
-            await self._compensate(context)
-            return False
-
-    async def _compensate(self, context: dict):
-        """Execute compensations in reverse order."""
-        for step in reversed(self.completed_steps):
-            try:
-                print(f"Compensating: {step.name}")
-                await step.compensate(context)
-                step.status = StepStatus.COMPENSATED
-            except Exception as e:
-                print(f"Compensation failed for {step.name}: {e}")
-                # Log and alert — manual intervention needed
-
-# Usage example
-async def create_order(ctx):
-    ctx["order_id"] = await order_service.create(ctx["items"])
-
-async def cancel_order(ctx):
-    await order_service.cancel(ctx["order_id"])
-
-async def process_payment(ctx):
-    ctx["payment_id"] = await payment_service.charge(
-        ctx["order_id"], ctx["amount"]
-    )
-
-async def refund_payment(ctx):
-    await payment_service.refund(ctx["payment_id"])
-
-async def reserve_inventory(ctx):
-    await inventory_service.reserve(ctx["order_id"], ctx["items"])
-
-async def release_inventory(ctx):
-    await inventory_service.release(ctx["order_id"])
-
-# Create saga
-order_saga = SagaOrchestrator([
-    SagaStep("create_order", create_order, cancel_order),
-    SagaStep("process_payment", process_payment, refund_payment),
-    SagaStep("reserve_inventory", reserve_inventory, release_inventory),
-])
-
-# Execute
-result = await order_saga.execute({
-    "items": [{"id": 1, "qty": 2}],
-    "amount": 100.00
-})
+    recovered = Saga(root / 'journal.sqlite', Participant(root / 'effects.sqlite'))
+    recovered.tick('order-1')  # Reuses the participant's charge receipt.
+    assert recovered.tick('order-1') == 'completed'
 ```
 
-> ⚠️ Учебная реализация: состояние держится в памяти. В проде между шагами состояние саги персистится (БД или движок durable execution), иначе перезапуск процесса теряет незавершённые цепочки — ровно тот отказ, ради которого 2PC и отвергли.
+The tests also resume the charge case in a separate Python process. A definitive fulfillment rejection starts compensation; the lab refunds before releasing stock. Losing the refund acknowledgement and retrying does not create a second receipt. If compensation remains unavailable through the attempt budget, the journal persists `needs_attention` and stops automatic advancement. After investigation, an explicit recovery method retries the same pending command. It cannot override a definitive rejection receipt by pretending the earlier decision never happened.
 
----
+An injected SQL failure proves that the participant's receipt and effect roll back together. Changed-intent retries, invalid amounts, stock exhaustion, terminal replay, and unknown outcomes have separate assertions. An unknown outcome stays in the forward/reconciliation path; it is not silently converted into a business rejection.
 
-## 2PC vs Saga: выбор
+The lab assumes one runner per saga and a fixed workflow definition. It has no network transport, scheduler, backoff timer, authentication, multi-worker lease protocol, schema migration, reservation-expiry policy, or real payment integration. Its mock participant co-locates several domain commands to keep the effect boundary inspectable; each call still commits separately. Production systems need all the missing ownership and recovery decisions, including how an old workflow resumes after code changes. The example demonstrates durable recovery mechanics without claiming that a loop over callbacks is a workflow platform.
 
-| Критерий | 2PC | Saga |
-|----------|-----|------|
-| Гарантия | Atomicity | Eventual consistency |
-| Блокировки | Держатся весь протокол | Только внутри шага |
-| Отказ координатора | Все участники заблокированы | Сага возобновляется |
-| Длительность | Секунды | Минуты, часы, дни |
-| Промежуточные состояния | Невидимы | Видимы клиентам |
-| Сложность кода | Низкая | Высокая (компенсации + идемпотентность) |
-| Область | Несколько БД в одной инфраструктуре | Микросервисы через сеть |
+## Choose orchestration or choreography by ownership and recovery
 
-Перед выбором любого из двух стоит проверить третий вариант: **не пересматривать ли границы сервисов**. Если операция постоянно требует атомарности через два сервиса, часто это признак, что граница проведена неправильно и данные должны жить в одном агрегате.
+In **orchestration**, a component stores the workflow state and explicitly requests steps. This can make progress, deadlines, compensation, and operator intervention easier to locate. It can also accumulate business decisions that belong to participants. Keep each owner responsible for validating its own transition; an orchestrator's instruction is not authority to bypass inventory or payment rules.
 
----
+In **choreography**, participants react to events and publish resulting facts. The workflow is distributed across handlers and contracts. This can suit independent reactions, but someone must still define completion, correlate events, detect cycles, and own recovery. Event transport does not eliminate coordination; it changes where the coordination logic lives.
 
-## Связи
+Step count alone does not justify choosing choreography for four steps and orchestration for five. A three-step workflow with long deadlines and manual recovery can benefit from orchestration. A larger set of independent notification consumers may not need one global saga at all. Examine dependency structure, who changes the process, and who diagnoses a stranded instance.
 
-- [[architecture-distributed-systems]] — хаб темы
-- [[databases-transactions-acid]] — ACID как локальные транзакции vs распределённые
-- [[distributed-systems-consensus]] — почему 2PC не консенсус
-- [[distributed-systems-cap-consistency]] — eventual consistency, которую покупает Saga
-- [[event-driven-architecture]] — choreography-саги строятся на событиях
-- [[microservices-vs-monolith]] — границы сервисов определяют, нужна ли Saga вообще
+For either approach, committing state and publishing the next message is another dual-write boundary. A transactional outbox can preserve the obligation to publish, with consumers prepared for duplicates. A lost acknowledgement does not become safe because the call travels through a broker. See [Event Driven Architecture](event-driven-architecture.md) for the outbox and durable inbox exercises.
 
----
+## Read workflow-engine guarantees at the effect boundary
 
-## Источники
+The following capabilities were checked against primary documentation on October 28, 2026. They describe different execution models; adopting an engine does not define a domain's compensation policy.
 
-- **Garcia-Molina, H. & Salem, K. (1987). "Sagas." SIGMOD.** — оригинальная статья
-- **Gray, J. & Reuter, A. (1993). "Transaction Processing: Concepts and Techniques."** — 2PC и его отказы
-- **Richardson, C. (2018). "Microservices Patterns."** — Chapter 4: Saga, классы шагов (compensatable/pivot/retriable)
-- **Kleppmann, M. (2017). "Designing Data-Intensive Applications."** — Chapter 9: distributed transactions
-- [Saga Pattern](https://microservices.io/patterns/data/saga.html)
-- [Temporal](https://temporal.io/) — durable execution для orchestration-саг
+| Tool | Relevant documented behavior | What the application must still decide |
+|---|---|---|
+| Temporal | Activities can execute again; maintainers recommend idempotent activity behavior. | Stable external identities, retry policies, activity granularity, and business recovery. |
+| AWS Step Functions | Standard workflows document exactly-once workflow execution, with explicitly configured retries; asynchronous Express uses at-least-once execution, synchronous Express at-most-once. | Which workflow type fits, and what task retries or external ambiguous outcomes mean for effects. |
+| Camunda job workers | Jobs can be reassigned after activation timeout; current documentation also offers opt-in activation lease tokens. | Idempotent external work and whether the effect resource enforces its own ownership boundary. |
+| Conductor OSS | The maintained project continues the original Netflix Conductor lineage, with Orkes identified as its primary maintainer. | Task contracts, persistence configuration, workers, operational recovery, and product-specific retry behavior. |
 
----
+Temporal's [activity definition](https://docs.temporal.io/activity-definition) explains repetition and idempotency. AWS's [workflow-type comparison](https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html) scopes its execution guarantees; do not translate an engine's exactly-once state-transition claim into an unsupported guarantee about a payment provider.
 
-*Проверено: 2026-07-25*
+Camunda's [job-worker documentation](https://docs.camunda.io/docs/components/concepts/job-workers/) describes `withLease` and `jobLeaseToken`: for leased jobs, completion/failure commands must carry the matching activation token, and superseded activations are rejected. This protects interaction with the engine. It does not retroactively undo an external effect already performed by a stale worker. The same documentation describes migration behavior for jobs that have opted into leasing, so mixed worker configurations need attention. [Conductor's project documentation](https://conductor-oss.github.io/conductor/) establishes the current project identity; the historical “Netflix Conductor” name alone is not a maintenance-status check.
 
----
+## Operate unfinished work as an obligation
 
-## Проверь себя
+Record the saga identity, business operation identity, participant reference, workflow version, current state, attempts, and the next recovery action. Measure age in pending and compensating states, not just request latency. A dead-letter queue is a place to preserve an unresolved message, not a certificate that the business process was cancelled.
 
-> [!question]- Coordinator в 2PC упал после отправки PREPARE, но до COMMIT. Все ноды ответили READY. Что происходит и почему Saga решает эту проблему иначе?
-> **2PC:** все ноды заблокированы (holding locks), ждут решения координатора. Не могут ни commit, ни rollback — не знают решение (in-doubt transaction). Блокировка длится, пока координатор не восстановится из durable log. Single point of failure. **Saga:** нет координатора-блокировщика в этом смысле. Каждый шаг — самостоятельная локальная транзакция, закоммиченная сразу. Если шаг N+1 падает, выполняются компенсации Cₙ, …, C₁. Нет глобальных локов, нет блокировки чужих данных. Trade-off: eventual consistency вместо atomicity, обязательная идемпотентность каждого шага и видимые промежуточные состояния.
+Use bounded retries with backoff and jitter for transient failures, with deadlines and an escalation owner. A permanent rejection, expired authorization, invalid destination, or revoked credential can require a new business decision. Do not repeatedly retry a stale lease token after the engine has authoritatively rejected that activation. Separate transport uncertainty, business rejection, and operator intervention in both telemetry and the user-facing status.
 
-> [!question]- В саге «создать заказ → списать деньги → зарезервировать склад → отправить письмо» какой шаг pivot и почему порядок важен?
-> Pivot — списание денег (точнее, момент, после которого откат нежелателен бизнесово) либо отправка письма (после которого откат невозможен технически). Правило: **compensatable шаги — до pivot, retriable — после**. Отправка письма компенсируется только другим письмом, то есть по-настоящему не откатывается — значит, она обязана быть последней и retriable (повторять до успеха). Если поставить письмо перед резервом склада, провал резерва заставит слать клиенту «извините, отмена» после уже отправленного подтверждения — худший пользовательский исход, чем задержка. Порядок шагов в саге — не деталь реализации, а часть контракта.
+For an AI agent, the same rules apply to paid tool calls and external actions. Cancelling model generation or timing out an RPC does not cancel a charge, reservation, or queued job already committed elsewhere. A durable tool receipt and workflow state make recovery possible; an LLM's statement that it “rolled back” is not evidence of a compensating effect. Connect this chapter to [Ai Service Boundaries](../../400-ai-ml/05-production/ai-service-boundaries.md) and [Agent Production Deployment](../../400-ai-ml/04-agents/agent-production-deployment.md).
 
-> [!question]- Компенсация «вернуть деньги» упала — платёжный шлюз недоступен. Что должна сделать система?
-> Считать это штатным сценарием, а не багом. Требуется: 1) retry с экспоненциальным backoff — большинство таких отказов транзиентны; 2) персистентное состояние саги, чтобы retry пережил перезапуск сервиса; 3) идемпотентность компенсации по ключу — иначе повтор вернёт деньги дважды; 4) dead-letter + алерт после исчерпания попыток — деньги клиента не могут висеть молча; 5) ручная процедура разбора. Главная ошибка — считать компенсацию гарантированно успешной: она такой же сетевой вызов, как и основной шаг, и падает по тем же причинам.
+## Choose the boundary before the protocol
 
-> [!question]- Команда постоянно пишет саги для операций, затрагивающих сервисы Orders и Inventory. Что это может означать?
-> Что граница между сервисами проведена неверно. Saga — цена за распределённость; если два сервиса связаны почти в каждой бизнес-операции, они по факту один агрегат, искусственно разрезанный. Дешевле объединить их (одна БД, локальная ACID-транзакция), чем платить компенсациями, идемпотентностью и eventual consistency за границу, которая не даёт независимости ни в деплое, ни в масштабировании. Прежде чем выбирать между 2PC и Saga, стоит проверить третий вариант — не нужна ли транзакция через границу вовсе.
+If stock and order invariants can reasonably live under one transactional owner, a local transaction may be the clearest design. Repeated coordination is evidence to examine the boundary, not proof that two services must always be merged. Separate ownership, geography, external providers, and organizational constraints can justify a distributed workflow even when it costs more to recover.
 
----
+Use atomic commitment when the participating resources support the required protocol and the application needs an atomic outcome with an operationally acceptable recovery model. Use a saga when separately visible local commits and domain-defined recovery are acceptable. Neither choice comes with a universal duration threshold, effortless debugging, or automatic global isolation.
 
-## Ключевые карточки
+<details>
+<summary>Every participant voted prepared, then the coordinator disappeared. May a participant abort after thirty seconds?</summary>
 
-2PC vs Saga — ключевые различия?
-?
-2PC: блокирующий, координатор-SPOF, strong consistency, все участники ждут. Saga: неблокирующий, каждый шаг коммитится локально, eventual consistency, компенсирующие транзакции при ошибке. 2PC — для нескольких БД в одной инфраструктуре. Saga — для микросервисов через сеть.
+Not merely because the timer elapsed. Another participant may already have learned a durable commit decision. Recover authoritative outcome evidence or follow the implemented termination protocol; independently guessing can break atomic commitment.
 
-Почему 2PC — не консенсус?
-?
-2PC требует согласия ВСЕХ участников (не большинства) и не переживает отказ координатора: участники в состоянии READY заблокированы и не могут решить сами. Paxos/Raft работают на кворуме и переизбирают лидера.
+</details>
 
-Choreography vs Orchestration Saga?
-?
-Choreography: каждый сервис слушает события и реагирует (decentralized), проще для 3-4 шагов, но поток размазан по логам. Orchestration: центральный координатор ведёт state machine, лучше для 5+ шагов, проще отладка, риск God-object.
+<details>
+<summary>A charge request timed out. Should the saga immediately refund and release stock?</summary>
 
-Три класса шагов в Saga?
-?
-Compensatable (можно отменить — ставить в начало), Pivot (точка невозврата — ровно один, в середине), Retriable (не может провалиться окончательно — после pivot). После pivot цепочка идёт только вперёд.
+First resolve or safely retry the same charge identity. The charge may have succeeded, failed, or still be running. Compensation based on a guessed outcome can race the original action or lose the ability to identify the correct effect.
 
-Что обязано быть идемпотентным в Saga?
-?
-И шаги, и компенсации. Retry неизбежен на обеих сторонах: повторный вызов шага не должен удваивать эффект, повторная компенсация — возвращать деньги дважды. Ключ идемпотентности передаётся снаружи, а не генерируется внутри шага.
+</details>
 
----
+<details>
+<summary>The refund service is unavailable and the retry budget expires. Is the order cancelled?</summary>
 
-## Куда дальше
+Only if the domain's cancellation contract is already satisfied. Otherwise persist an unresolved compensation state, expose the appropriate customer status, and assign recovery. Logging an exception or dead-lettering a message does not return the money.
 
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Основа | [[databases-transactions-acid]] | ACID-гарантии, которых лишаешься в distributed |
-| События | [[event-driven-architecture]] | Choreography-саги строятся на событиях |
-| Границы | [[microservices-vs-monolith]] | Часто Saga не нужна — нужна другая граница сервиса |
-| Устойчивость | [[architecture-resilience-patterns]] | Retry и backoff для шагов и компенсаций |
-| Обзор | [[architecture-distributed-systems]] | Карта темы |
+</details>
+
+<details>
+<summary>Does a workflow engine's activation lease prevent a stale worker from writing to every external system?</summary>
+
+No. It governs the boundary that validates the token. An external resource needs conditional updates, durable operation identities, fencing, or another mechanism appropriate to its own contract.
+
+</details>
+
+For deeper study, follow Gray and Reuter's *Transaction Processing: Concepts and Techniques* (1993) for transaction machinery, the original Sagas paper for decomposition and compensation, and Chris Richardson's *Microservices Patterns* (2018), chapter 4, for service workflows. Kleppmann's *Designing Data-Intensive Applications* (2017), chapter 9, connects commitment and coordination. Continue into [Architecture Resilience Patterns](architecture-resilience-patterns.md) for retry scheduling and overload, [Microservices Vs Monolith](microservices-vs-monolith.md) for ownership boundaries, and [Architecture Distributed Systems](architecture-distributed-systems.md) for the surrounding learning route.

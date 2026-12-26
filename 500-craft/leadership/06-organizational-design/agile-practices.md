@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: beginner
 target-role: [em, tech-lead, scrum-master]
 teaches:
   - scrum vs kanban
@@ -21,7 +20,6 @@ related:
 reading_time: 5
 difficulty: 4
 ---
-
 # Agile практики
 
 > **TL;DR:** Agile — mindset, не framework. Scrum и Kanban — implementations. Scrum: sprints, ceremonies, roles. Kanban: flow, WIP limits, visualize. Оба работают. Проблема: "cargo cult agile" — ceremonies без понимания why. Ретроспективы — самая ценная практика.

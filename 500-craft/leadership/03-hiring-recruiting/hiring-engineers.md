@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, tech-lead, hr]
 teaches:
   - hiring philosophy
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 26
 difficulty: 5
 ---
-
 # Как нанимать инженеров: Полный гайд
 
 > **TL;DR:** Hiring — самое важное решение, которое принимает менеджер. Плохой найм стоит 1.5-2x годовой зарплаты и демотивирует команду. Хороший найм — multiplier. Ключ: чёткие criteria ДО интервью, structured процесс, hire for trajectory не только current skills.

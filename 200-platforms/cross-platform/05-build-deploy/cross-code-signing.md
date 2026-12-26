@@ -19,8 +19,8 @@ related:
   - "[[ios-code-signing]]"
   - "[[android-apk-aab]]"
   - "[[security-cryptography-fundamentals]]"
+modified: 2026-12-26
 ---
-
 # Code Signing: iOS vs Android
 
 ## TL;DR

@@ -1,7 +1,11 @@
 ---
-title: "Docker Networking Deep Dive"
+title: "Docker Networking: Endpoint Identity, Publication, Isolation, and Recovery"
 created: 2025-01-15
-modified: 2026-02-13
+modified: 2026-10-30
+technical_review: 2026-10-30
+type: deep-dive
+status: published
+lang: en
 tags:
   - topic/networking
   - topic/docker
@@ -11,1577 +15,254 @@ tags:
   - type/deep-dive
   - level/advanced
 related:
-  - [network-kubernetes-deep-dive]]
-  - "[[network-ip-routing]]"
-  - "[[network-transport-layer]"
+  - "os-networking.md"
+  - "network-kubernetes-deep-dive.md"
+  - "../01-fundamentals/network-ip-routing.md"
+  - "../01-fundamentals/network-transport-layer.md"
+  - "network-cloud-modern.md"
 prerequisites:
-  - "[[network-ip-routing]]"
-  - "[[network-transport-layer]]"
-  - "[[docker-for-developers]]"
-status: published
-reading_time: 79
+  - "../01-fundamentals/network-ip-routing.md"
+  - "../01-fundamentals/network-transport-layer.md"
+  - "../../devops/docker-for-developers.md"
+  - "os-networking.md"
 difficulty: 7
 ---
 
-# Docker Networking Deep Dive
+# Docker Networking: Endpoint Identity, Publication, Isolation, and Recovery
 
----
+A browser reaches `localhost:8080`, but a container cannot reach the API using that same address. Two services exchange requests without any published ports, yet a third service cannot connect even when given the destination's IP. After replacement, the API's name still resolves but a pooled connection remains broken. Each result is consistent once the endpoint, network namespace, route, policy and connection lifetime are named separately.
 
-## Теоретические основы
+Docker networking composes operating-system mechanisms and daemon-managed configuration. It does not replace the transport and trust contracts in [Network Transport Layer](../01-fundamentals/network-transport-layer.md) and [Network Dns Tls](../02-protocols/network-dns-tls.md). An attached network establishes a possible path; a published port adds an exposure path; neither authenticates an application caller. This chapter follows those paths from one Linux host to Compose and multi-host designs, with an actual local fixture for the distinctions that are easy to mistake.
 
-> **Linux bridge** — программный L2-коммутатор в ядре Linux, реализующий функции аппаратного Ethernet-коммутатора (learning MAC-адресов, forwarding кадров, STP). Docker использует bridge `docker0` как default network driver. Формально: bridge — это net_device в ядре с собственной CAM-таблицей.
+Read [Docker For Developers](../../devops/docker-for-developers.md) for image and container lifetimes and [Os Networking](os-networking.md) for descriptors, namespaces, bridge primitives and Netfilter ordering. Here you will learn to identify which localhost a process uses, explain publication without confusing it with listening, handle service replacement without static-IP assumptions, and choose a network model by its required semantics. Current documentation was checked on October 30, 2026. The owned native experiment uses Engine **27.4.0** and Compose **2.39.1**; newer backend behavior is explicitly source-reviewed rather than attributed to that older engine.
 
-### Формальная модель контейнерной сети
+## Start with the endpoint that actually exists
 
-| Компонент | Абстракция ядра | Функция в Docker | Аналог |
-|-----------|----------------|------------------|--------|
-| Network Namespace | `clone(CLONE_NEWNET)` | Изолированный сетевой стек контейнера | Виртуальная машина |
-| veth pair | Виртуальный Ethernet-кабель | Связь namespace контейнера с bridge | Патч-корд |
-| Linux bridge (`docker0`) | Программный L2-коммутатор | Коммутация трафика между контейнерами | Ethernet-свитч |
-| iptables NAT | Netfilter DNAT/SNAT | Port mapping (`-p`), выход в интернет | Аппаратный NAT-роутер |
+Consider an API process listening on TCP port 8080 inside a normal Linux bridge container. It owns a socket in that container's network namespace. Binding to `127.0.0.1` makes the listener local to that stack. Binding to `0.0.0.0` covers its IPv4 interfaces, including the bridge-facing interface, but does not automatically publish anything on the host. The process's binding and the daemon's port mapping are different configurations applied at different boundaries.
 
-### Сетевые драйверы Docker: формальная модель
+A peer container on the same user-defined bridge can normally reach the destination's bridge address and listening container port, subject to policy and the chosen network configuration. The peer does not need to use a host port first. By contrast, `127.0.0.1:8080` from that peer refers to the peer's own loopback stack. If the API is in a different namespace, it is not reached by wishing that localhost meant “my application's other service.”
 
-- **bridge** — Linux bridge + veth + iptables NAT. Контейнеры получают IP из CIDR-диапазона bridge-подсети (по умолчанию 172.17.0.0/16). DNAT обеспечивает port mapping, SNAT (MASQUERADE) — выход в интернет
-- **host** — контейнер использует network namespace хоста напрямую. Нет изоляции, нет NAT overhead. Подходит для latency-sensitive приложений
-- **macvlan** — контейнер получает собственный MAC-адрес в физической сети хоста (802.1Q sub-interface). Нет NAT, контейнер выглядит как физическое устройство
-- **overlay** — VXLAN-инкапсуляция (UDP порт 4789) для multi-host networking в Docker Swarm. Обеспечивает L2-связность контейнеров на разных хостах
-
-### Путь пакета: контейнер -> интернет
-
-1. Приложение вызывает `send()` -> socket в namespace контейнера
-2. Пакет проходит через `eth0` контейнера (veth-пара) -> `vethXXX` на хосте
-3. Bridge `docker0` выполняет L2-forwarding
-4. iptables POSTROUTING: MASQUERADE (SNAT) подменяет source IP на IP хоста
-5. Пакет уходит через физический интерфейс хоста
-
-> **Network Namespace** (Linux, 2006) — механизм изоляции ядра, предоставляющий контейнеру собственный сетевой стек: интерфейсы, routing table, iptables rules, /proc/net. Ключевой системный вызов: `clone()` с флагом `CLONE_NEWNET` или `unshare(CLONE_NEWNET)`.
-
-**См. также:** [[os-networking]] (Linux networking примитивы), [[network-ip-routing]] (NAT и subnetting), [[network-kubernetes-deep-dive]] (CNI поверх Docker networking)
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Linux basics** | Docker построен на Linux namespaces | Linux fundamentals |
-| **IP-адресация** | Понимание подсетей, NAT | [[network-ip-routing]] |
-| **Docker basics** | Что такое контейнер, образ | Docker getting started |
-
-### Для кого этот материал
-
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок** | ⚠️ С подготовкой | Сначала Docker basics |
-| **Intermediate** | ✅ Да | Основная аудитория |
-| **Advanced** | ✅ Да | Custom networks, overlay |
-
-### Терминология для новичков
-
-> 💡 **Docker Networking** = как контейнеры "видят" друг друга и внешний мир. Контейнер изолирован, но ему нужна сеть.
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **Network Namespace** | Изолированный сетевой стек | **Своя квартира** — свои розетки, свой Wi-Fi |
-| **Bridge** | Виртуальный коммутатор | **Общий коридор** — соединяет квартиры |
-| **veth pair** | Виртуальный кабель между namespaces | **Труба между квартирами** |
-| **docker0** | Дефолтный bridge | **Стандартный коридор** — для всех контейнеров |
-| **Host network** | Контейнер использует сеть хоста | **Жить с хозяином** — общая сеть |
-| **Overlay** | Сеть между несколькими хостами | **Межгородская связь** |
-| **Port mapping** | -p 8080:80 — проброс порта | **Переадресация звонка** — звонят на 8080, попадают на 80 |
-| **ICC** | Inter-Container Communication | **Разговор между соседями** |
-| **iptables** | Firewall правила Linux | **Охранник здания** — что пропускать |
-| **IPAM** | IP Address Management | **Администратор адресов** — кому какой IP |
-
----
-
-## Часть 1: Интуиция без кода — Как думать о Docker networking
-
-> **Цель:** Понять, как контейнеры общаются друг с другом и с внешним миром, через метафоры из реальной жизни. Docker networking — не магия, а комбинация понятных Linux-примитивов.
-
-### Аналогия 1: Контейнеры как квартиры в жилом комплексе
-
-```
-ЖИЛОЙ КОМПЛЕКС = DOCKER HOST:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐              │
-│  │  Квартира 1 │  │  Квартира 2 │  │  Квартира 3 │              │
-│  │  (Container)│  │  (Container)│  │  (Container)│              │
-│  │             │  │             │  │             │              │
-│  │  Своя сеть  │  │  Своя сеть  │  │  Своя сеть  │              │
-│  │  Свой IP    │  │  Свой IP    │  │  Свой IP    │              │
-│  │  Свой порт  │  │  Свой порт  │  │  Свой порт  │              │
-│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘              │
-│         │                │                │                     │
-│         └────────────────┼────────────────┘                     │
-│                          │                                      │
-│               ┌──────────┴──────────┐                           │
-│               │   Общий коридор     │                           │
-│               │   (Bridge docker0)  │                           │
-│               └──────────┬──────────┘                           │
-│                          │                                      │
-│               ┌──────────┴──────────┐                           │
-│               │      Ресепшен       │                           │
-│               │   (NAT + iptables)  │                           │
-│               │   Переадресация     │                           │
-│               └──────────┬──────────┘                           │
-│                          │                                      │
-│                     ┌────┴────┐                                  │
-│                     │ Улица   │ (Внешняя сеть)                   │
-│                     └─────────┘                                  │
-│                                                                 │
-│  КВАРТИРА = NETWORK NAMESPACE                                   │
-│  • Своя электропроводка (сетевой стек)                         │
-│  • Свой домофон (IP-адрес)                                      │
-│  • Свой почтовый ящик (порты)                                   │
-│                                                                 │
-│  КОРИДОР = BRIDGE                                               │
-│  • Соединяет квартиры                                           │
-│  • Жители могут общаться                                        │
-│  • Изолирован от улицы                                          │
-│                                                                 │
-│  РЕСЕПШЕН = NAT/iptables                                        │
-│  • "Звонок для квартиры 3" → переадресовывает                   │
-│  • -p 8080:80 = "Звонки на 8080 передавать в кв. 3 на 80"       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    C[Peer on the same bridge] -->|container port 8080| A[API bridge interface]
+    H[Client using Docker host address] -->|published host port| P[Daemon managed forwarding path]
+    P --> A
+    A --> L[API listener bound to bridge interface or wildcard]
+    X[Peer localhost] --> Y[Peer own loopback stack]
 ```
 
-**Почему это важно:** Контейнер изолирован как квартира — у него своя сеть, свои порты, свой IP. Чтобы квартиры общались, нужен коридор (bridge). Чтобы гости с улицы попали в квартиру, нужен ресепшен (NAT).
+The [networking overview](https://docs.docker.com/engine/network/) and [bridge driver guide](https://docs.docker.com/engine/network/drivers/bridge/) distinguish container connectivity, discovery and host publication. The fixture confirms them with a small HTTP server returning an explicit identity. A peer reaches its unpublished port by network alias. A second server bound only to its own loopback answers local requests but refuses a peer's bridge-address connection. These are actual endpoint observations, not an inferred security score.
 
-### Аналогия 2: Veth pair как телефонная трубка
+Image metadata adds another separate layer. Dockerfile [`EXPOSE`](https://docs.docker.com/reference/dockerfile/#expose) describes intended ports; it does not create a listener, authenticate traffic or publish a host binding. The fixture image exposes 8080, but inspection shows an empty host port-binding configuration until publication is requested. Its server happens to listen because the image's command starts it. A different image can expose a port while its process is failed, configured elsewhere or not listening at all.
 
-```
-VETH PAIR = ТЕЛЕФОННАЯ ТРУБКА С ДВУМЯ КОНЦАМИ:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│   Контейнер                            Хост                     │
-│   (Квартира)                           (Коридор)                │
-│                                                                 │
-│   ┌─────────────┐                  ┌─────────────┐              │
-│   │             │                  │             │              │
-│   │   eth0      │ ═══════════════  │   veth123   │              │
-│   │   (трубка)  │   телефонный    │   (трубка)  │              │
-│   │             │      провод      │             │              │
-│   └─────────────┘                  └──────┬──────┘              │
-│                                           │                     │
-│                                    ┌──────┴──────┐              │
-│                                    │   docker0   │              │
-│                                    │  (коммутатор)│              │
-│                                    └─────────────┘              │
-│                                                                 │
-│  КАК ЭТО РАБОТАЕТ:                                              │
-│                                                                 │
-│  1. Docker создаёт пару виртуальных интерфейсов                 │
-│  2. Один конец (eth0) помещается В контейнер                    │
-│  3. Другой конец (vethXXX) остаётся НА хосте                    │
-│  4. Хостовый конец подключается к bridge                        │
-│                                                                 │
-│  Пакет, отправленный в eth0 контейнера,                         │
-│  мгновенно появляется на vethXXX хоста — и наоборот.            │
-│                                                                 │
-│  КАК УВИДЕТЬ:                                                   │
-│  $ docker exec container cat /sys/class/net/eth0/iflink         │
-│  42  # ← номер интерфейса на хосте                              │
-│                                                                 │
-│  $ ip link | grep "42:"                                         │
-│  42: veth12ab34@if41: ...  # ← это другой конец пары            │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+## What a bridge network composes
+
+For an ordinary Linux bridge endpoint, Docker typically creates an interface in the container namespace and connects its peer into a Linux bridge on the daemon host. A [`veth` pair](https://man7.org/linux/man-pages/man4/veth.4.html) links two virtual interfaces; the [Linux bridge](https://docs.kernel.org/networking/bridge.html) forwards Ethernet frames among attached ports according to its configuration and forwarding database. IP addresses, routes, DNS behavior and filtering are additional pieces. A bridge does not by itself know which application request a user is authorized to make.
+
+Do not treat the familiar name `docker0` as a universal architecture. It commonly identifies the default bridge on Linux. User-defined bridges have their own daemon-managed interfaces and names, and their subnets come from configuration or address allocation. `172.17.0.0/16` is a common default, not a law or a subnet to assume in scripts. A physical NIC does not have to be an Ethernet port enslaved to the Docker bridge for routed container traffic to leave the host. Inspect the actual namespace, bridge attachment, gateway and route.
+
+Same-bridge traffic and outbound traffic need different explanations. A direct peer exchange can stay on virtual links and bridge forwarding without a host-port translation. Traffic to a destination outside the subnet can pass through the bridge's gateway, routing and forwarding policy, with source masquerading under a typical NAT configuration. Published ingress introduces its own destination-forwarding path. Rootless networking, Docker Desktop, gateway modes and daemon options can change the implementation. “Bridge always means every packet traverses NAT” is therefore inaccurate.
+
+A user-defined bridge gives the application an explicit network resource with scoped endpoints, aliases and options. Containers can be [connected to a network](https://docs.docker.com/reference/cli/docker/network/connect/) or disconnected during their lifetime. One container can have endpoints on multiple networks. The fixture attaches a second bridge to the server, confirms a peer on that bridge can reach its new alias, then disconnects it and checks the endpoint disappears. Changing attachment is a runtime topology change, not merely changing a name in a document.
+
+IPAM allocates addresses from configured pools. Subnet overlap with a VPN, local network, another Docker network or cloud route can select an unintended path or prevent configuration. Static addresses require a suitable configured subnet and remain a lifecycle obligation. A requested static endpoint address requires a user-configured subnet rather than only an automatically allocated address pool. The fixture declares its private front subnet so it can hold a retired address during replacement; this is a controlled address-lifetime experiment, not a recommendation to hardcode application addresses.
+
+## Default bridge DNS and user-defined service discovery
+
+“The default bridge has no DNS” merges two questions. Containers can still have resolver configuration for ordinary DNS lookups. What the default bridge lacks is the user-defined bridge's automatic container-name discovery model, apart from legacy linking behavior. The [bridge guide](https://docs.docker.com/engine/network/drivers/bridge/) recommends user-defined bridges for their discovery and isolation properties. It does not claim that every default-bridge container is incapable of resolving any Internet name.
+
+On custom networks, Docker provides an embedded DNS service, conventionally visible as `127.0.0.11` in the container's resolver configuration. That address belongs to the container's networking environment; it is not a public resolver endpoint to configure on arbitrary machines. The [network overview](https://docs.docker.com/engine/network/) documents how embedded resolution and forwarding work. The fixture observes that resolver address on its custom-network client and a different resolver configuration on its default-bridge client. It uses private aliases only and does not send public DNS queries.
+
+A network alias is scoped to its network. It is useful to give clients a service-oriented name instead of coupling them to a particular generated container name. Multiple containers can share an alias in supported configurations, so a returned address set should not be mistaken for unique application identity. Nor does multiple-address DNS prove fair per-request balancing: clients choose addresses, cache results, retry differently and often reuse established connections. TLS service identity and application authorization still need explicit design.
+
+A stable name and a stable connection are different lifetimes. The [Compose networking guide](https://docs.docker.com/compose/how-tos/networking/) explains replacement: a new container can obtain a different address while retaining its service name. Clients must detect broken old connections, re-resolve when appropriate, and reconnect. DNS does not move a live TCP stream to another container. It also does not make retrying an ambiguous payment or write safe; [Api Design](../../architecture/api-design.md) and [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md) explain the higher-level repeatability and deadline contracts.
+
+```mermaid
+flowchart LR
+    N[Stable service name] --> O[Original endpoint]
+    O --> D[Container removed]
+    D --> R[Replacement endpoint with a different address]
+    N -->|fresh lookup| R
+    C[Old connection or cached address] --> F[Detect failure or expiration]
+    F --> B[Apply bounded reconnect and operation retry policy]
+    B -->|new lookup and connection| R
 ```
 
-**Почему это важно:** Veth pair — это "волшебный кабель", соединяющий изолированные миры. Без понимания этого невозможно отлаживать проблемы связности между контейнерами.
+The exercise makes address replacement deterministic rather than hoping an allocator chooses a new IP. It removes the first service, gives the old address to a non-listening holder, and creates a new container under the same network alias. A fresh lookup returns the new address, a new request returns the second service identity, and a connection attempt to the retired address does not reach the replacement. This proves name-to-current-endpoint discovery under the fixture. It does not validate every language's DNS cache, database pool or retry implementation.
 
-### Аналогия 3: Типы сетей как типы зданий
+`extra_hosts` and static hosts-file entries are different from live service discovery. They can be useful for a deliberately stable endpoint but do not acquire automatic replacement behavior by resembling a hostname. A custom DNS server also needs an actual reachable address, route, configuration and lifecycle; putting a service's friendly name into a field that expects DNS server IP addresses does not bootstrap that system. Additional caching should follow an observed resolver bottleneck and a defined invalidation policy, rather than a universal TTL claim about the embedded resolver.
 
-```
-ТИП DOCKER СЕТИ = ТИП ЗДАНИЯ:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│  🏢 BRIDGE = ЖИЛОЙ КОМПЛЕКС                                     │
-│  ─────────────────────────────────────────────────────────────  │
-│  • Каждая квартира изолирована                                  │
-│  • Общий коридор для соседей                                    │
-│  • Ресепшен для гостей (NAT)                                    │
-│  • Подходит для: большинства приложений                         │
-│                                                                 │
-│  🏠 HOST = ЖИТЬ С ХОЗЯИНОМ                                      │
-│  ─────────────────────────────────────────────────────────────  │
-│  • Нет своей квартиры — делишь дом с хозяином                   │
-│  • Прямой доступ ко всем комнатам (портам)                      │
-│  • Нет изоляции — конфликты за розетки                          │
-│  • Подходит для: latency-critical (load balancers)              │
-│                                                                 │
-│  🚫 NONE = БУНКЕР                                               │
-│  ─────────────────────────────────────────────────────────────  │
-│  • Полная изоляция — ни окон, ни дверей                         │
-│  • Только loopback (сам с собой)                                │
-│  • Подходит для: batch jobs, security-critical                  │
-│                                                                 │
-│  🌐 OVERLAY = ТЕЛЕПОРТ МЕЖДУ ГОРОДАМИ                           │
-│  ─────────────────────────────────────────────────────────────  │
-│  • Квартиры в разных зданиях (хостах)                           │
-│  • Соединены туннелем (VXLAN)                                   │
-│  • "Соседи" на разных континентах                               │
-│  • Подходит для: Swarm, распределённые системы                  │
-│                                                                 │
-│  📡 MACVLAN = ОТДЕЛЬНЫЙ ДОМ В ПОСЁЛКЕ                           │
-│  ─────────────────────────────────────────────────────────────  │
-│  • Свой адрес на улице (MAC в LAN)                              │
-│  • Виден как физическое устройство                              │
-│  • Не может общаться с "управляющей компанией" (хостом)         │
-│  • Подходит для: legacy apps, прямой LAN доступ                 │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+## Publication creates a host-facing path
+
+`-p 127.0.0.1:18080:8080/tcp` describes a host address, host port, container port and transport protocol. It does not tell the application inside the container to listen on 8080; the process must already do that on a reachable interface. TCP and UDP mappings are distinct. Omitting the host address commonly binds on all host addresses, so a convenient development mapping can widen exposure. The [port-publishing reference](https://docs.docker.com/engine/network/port-publishing/) is the primary source for defaults, address families and gateway-mode differences.
+
+The fixture asks Docker to allocate an available host port while explicitly binding VM-host loopback. Inspection records the resulting host IP and port. A host-network client reaches that endpoint and receives the published server identity; a normal peer's request to its own localhost at that number fails. The two clients are using different loopback stacks. An attempted second publication of the same host TCP binding fails, demonstrating why several replicas cannot all claim one fixed host address/port without another dispatch mechanism.
+
+Version matters to exposure claims. Docker's current docs explicitly warn that in releases **older than 28.0.0**, hosts on the same L2 segment could reach ports published to localhost. The native fixture uses **27.4.0**, inside an owned disposable VM, and checks local binding and reachability only. It does not certify external isolation on that old version, attempt a LAN exploit or validate a current engine's fix. Choose a supported deployment version and verify the real ingress path; a successful local curl cannot establish who else can connect.
+
+Publishing is also distinct from routing to container addresses. Current Docker [gateway modes](https://docs.docker.com/engine/network/port-publishing/) include `nat`, `nat-unprotected`, `routed` and `isolated` with documented differences. Routed mode can preserve direct addressing without NAT while still applying port filtering. `nat-unprotected` permits broader direct-routed access for compatibility. Host address/port fields do not have identical meaning across modes and address families. These modes are current documentation review here, not a claim that the older fixture engine implements every current behavior.
+
+IPv6 needs its own address, route, binding and policy review. A dual-stack listener, a container's IPv6 address and an IPv6 host publication are not interchangeable facts. Docker documents circumstances in which a host IPv6 publication maps to an IPv4-only container through the userland proxy. Inspect the actual address-family behavior rather than declaring “IPv6 is protected because the IPv4 rule is correct.” The fixture is explicitly IPv4; it makes no dual-stack reachability claim.
+
+## Network separation is a topology tool
+
+A common Compose topology has a frontend network shared by edge and API services, plus a backend network shared by API and storage. A frontend-only process lacks direct attachment to the backend. That reduces accidental direct paths, but it does not mean the API authenticates frontend requests or that storage authenticates API requests. A dual-attached API also has an application path to backend data; an unintended proxy or vulnerable handler can carry requests across that boundary.
+
+```mermaid
+flowchart LR
+    E[Edge fixture] --- F[Front bridge]
+    F --- A[API fixture]
+    A --- B[Internal back bridge]
+    B --- S[Store fixture]
+    E -. no direct back attachment .-> X[Direct backend path absent in tested topology]
 ```
 
-**Почему это важно:** Выбор неправильного типа сети — частая причина проблем. Bridge для development, host для performance, overlay для multi-host, macvlan для legacy.
-
-### Аналогия 4: Port mapping как переадресация звонков
-
-```
-PORT MAPPING = ПЕРЕАДРЕСАЦИЯ В КОЛЛ-ЦЕНТРЕ:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│   ВНЕШНИЙ МИР                              КОНТЕЙНЕР            │
-│                                                                 │
-│   "Позвоните на 8080"                      nginx на :80         │
-│          │                                       ▲              │
-│          ▼                                       │              │
-│   ┌─────────────────────────────────────────────────────┐       │
-│   │                     DOCKER HOST                      │       │
-│   │                                                     │       │
-│   │   iptables NAT PREROUTING:                          │       │
-│   │   "Если dst port = 8080 → переписать на 172.17.0.2:80"     │
-│   │                                                     │       │
-│   │   docker run -p 8080:80 nginx                       │       │
-│   │              ─────┬─────                            │       │
-│   │                   │                                 │       │
-│   │        Host:8080 → Container:80                     │       │
-│   │                                                     │       │
-│   └─────────────────────────────────────────────────────┘       │
-│                                                                 │
-│  ВАРИАНТЫ MAPPING:                                              │
-│                                                                 │
-│  -p 8080:80             → 0.0.0.0:8080 → container:80           │
-│  ⚠️ Доступен всем! Даже из интернета!                           │
-│                                                                 │
-│  -p 127.0.0.1:8080:80   → только localhost:8080                 │
-│  ✅ Безопасно — только с этой машины                            │
-│                                                                 │
-│  -p 192.168.1.5:8080:80 → только с этого IP                     │
-│  ✅ Контроль — доступ из конкретной сети                        │
-│                                                                 │
-│  -P (uppercase)         → случайный порт на хосте               │
-│  Удобно для разработки, неудобно для production                 │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Почему это важно:** `-p 80:80` делает порт доступным ВСЕМУ миру, а не только localhost. Это частая причина security-инцидентов. Всегда указывайте IP при необходимости.
-
-### Аналогия 5: Docker Compose сеть как офисное здание с этажами
-
-```
-DOCKER COMPOSE = ОФИСНОЕ ЗДАНИЕ:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│   docker-compose.yml создаёт здание с этажами:                  │
-│                                                                 │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  FRONTEND NETWORK (7 этаж)                              │   │
-│   │  ┌─────────┐        ┌─────────┐                         │   │
-│   │  │  nginx  │◄──────►│   web   │   Видят друг друга      │   │
-│   │  └─────────┘        └────┬────┘                         │   │
-│   └──────────────────────────│──────────────────────────────┘   │
-│                              │ web в обеих сетях                │
-│   ┌──────────────────────────│──────────────────────────────┐   │
-│   │  BACKEND NETWORK (подвал)│                              │   │
-│   │                     ┌────┴────┐        ┌─────────┐      │   │
-│   │                     │   web   │◄──────►│  mysql  │      │   │
-│   │                     └─────────┘        └─────────┘      │   │
-│   │   internal: true — нет выхода в интернет!               │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│   РЕЗУЛЬТАТ:                                                    │
-│   • nginx видит web ✓                                           │
-│   • web видит nginx и mysql ✓                                   │
-│   • nginx НЕ видит mysql ✗ (разные этажи)                       │
-│   • mysql НЕ видит интернет ✗ (internal)                        │
-│                                                                 │
-│   DNS ВНУТРИ СЕТИ:                                              │
-│   web$ ping mysql     # работает! DNS = имя сервиса             │
-│   web$ ping nginx     # работает!                               │
-│   mysql$ ping nginx   # НЕ работает — разные сети               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Почему это важно:** Docker Compose автоматически создаёт изолированные сети. Понимание этого позволяет строить безопасную архитектуру: база данных не видит интернет, frontend не видит базу напрямую.
-
----
-
-## Часть 2: Почему это сложно — Типичные ошибки в Docker networking
-
-> **Цель:** Научиться распознавать и избегать ловушек, в которые попадают даже опытные разработчики. Сетевые проблемы в Docker — одни из самых сложных для отладки.
-
-### Ошибка 1: Ожидание DNS в default bridge
-
-**СИМПТОМ:**
-```bash
-$ docker run -d --name db postgres
-$ docker run -it --name app alpine ping db
-ping: bad address 'db'
-
-"DNS не работает в Docker! Баг!"
-```
-
-**РЕШЕНИЕ:**
-```bash
-# Default bridge НЕ ИМЕЕТ DNS service discovery!
-# Это by design — legacy behavior
-
-# Правильно: создать user-defined bridge
-$ docker network create myapp
-$ docker run -d --name db --network myapp postgres
-$ docker run -it --name app --network myapp alpine ping db
-PING db (172.20.0.2): 56 data bytes
-64 bytes from 172.20.0.2: seq=0 ttl=64 time=0.089 ms
-# Работает! ✓
-```
-
-**Правило:** Никогда не используйте default bridge для production. Всегда создавайте user-defined network.
-
-### Ошибка 2: Published port доступен из интернета
-
-**СИМПТОМ:**
-```bash
-$ docker run -d -p 3306:3306 mysql
-# "MySQL запущен, всё безопасно"
-
-# Через час:
-$ docker logs mysql
-# [Warning] Access denied for user 'root'@'203.0.113.42'
-# Кто-то из интернета ломится в базу!
-```
-
-**РЕШЕНИЕ:**
-```bash
-# -p 3306:3306 слушает на 0.0.0.0 — весь мир!
-
-# Правильно: bind к localhost
-$ docker run -d -p 127.0.0.1:3306:3306 mysql
-
-# Или использовать internal network
-$ docker network create --internal dbnet
-$ docker run -d --network dbnet mysql
-# Теперь MySQL недоступен снаружи вообще
-```
-
-**Правило:** Всегда указывайте IP в `-p` для sensitive сервисов. `127.0.0.1:PORT:PORT` — ваш друг.
-
-### Ошибка 3: UFW не защищает Docker порты
-
-**СИМПТОМ:**
-```bash
-$ sudo ufw enable
-$ sudo ufw default deny incoming
-$ sudo ufw status
-Status: active
-Default: deny (incoming)
-
-$ docker run -d -p 80:80 nginx
-# "UFW включен, порт защищён"
-
-$ curl http://server-ip:80
-# Nginx отвечает! UFW не помог!
-```
-
-**РЕШЕНИЕ:**
-```bash
-# Docker добавляет правила в iptables nat table
-# UFW работает в filter table — они не пересекаются!
-
-# Вариант 1: Использовать DOCKER-USER chain
-$ sudo iptables -I DOCKER-USER -i eth0 ! -s 10.0.0.0/8 -j DROP
-
-# Вариант 2: Отключить iptables management в Docker
-# /etc/docker/daemon.json
-{
-  "iptables": false
-}
-# ⚠️ Теперь NAT не работает автоматически!
-
-# Вариант 3: Использовать ufw-docker plugin
-$ sudo wget -O /usr/local/bin/ufw-docker \
-    https://github.com/chaifeng/ufw-docker/raw/master/ufw-docker
-$ sudo ufw-docker allow nginx 80/tcp
-```
-
-**Правило:** UFW + Docker = ложное чувство безопасности. Всегда проверяйте `iptables -L -n -v` и используйте DOCKER-USER chain.
-
-### Ошибка 4: Хардкодинг IP контейнера
-
-**СИМПТОМ:**
-```python
-# config.py
-DATABASE_URL = "postgresql://172.17.0.5:5432/mydb"
-
-# После docker restart:
-$ docker start db
-# Контейнер получил новый IP: 172.17.0.8
-# Приложение: "Connection refused"
-```
-
-**РЕШЕНИЕ:**
-```python
-# НИКОГДА не хардкодьте IP контейнеров!
-
-# Правильно: использовать DNS имена
-DATABASE_URL = "postgresql://db:5432/mydb"
-# "db" = имя контейнера или сервиса в Compose
-
-# Ещё лучше: environment variables
-DATABASE_URL = os.getenv("DATABASE_URL")
-```
+The following is the exact Compose file exercised by the native runner. All three services run the same tiny HTTP fixture with different returned identities; `store` is not a database or an authenticated service. The explicit DNS override sends unknown names to a non-listening local address rather than forwarding public lookups. Embedded service discovery still supplies the names needed within each custom network. No host ports are published.
 
 ```yaml
-# docker-compose.yml
 services:
-  app:
+  edge:
+    image: ${LESSON_IMAGE:?set an already built local fixture image}
     environment:
-      - DATABASE_URL=postgresql://db:5432/mydb
-  db:
-    image: postgres
-```
-
-**Правило:** IP контейнера эфемерен. Используйте DNS имена (имя сервиса) — они стабильны.
-
-### Ошибка 5: Масштабирование с фиксированным портом
-
-**СИМПТОМ:**
-```yaml
-# docker-compose.yml
-services:
-  web:
-    image: nginx
-    ports:
-      - "80:80"
-    deploy:
-      replicas: 3
-
-$ docker compose up -d --scale web=3
-# Error: port 80 is already in use
-# Все 3 реплики пытаются занять один порт!
-```
-
-**РЕШЕНИЕ:**
-```yaml
-# Вариант 1: Диапазон портов
-services:
-  web:
-    ports:
-      - "80-82:80"  # web_1:80, web_2:81, web_3:82
-
-# Вариант 2: Load balancer перед репликами
-services:
-  nginx:
-    image: nginx
-    ports:
-      - "80:80"
-    # nginx.conf: upstream web { server web:8080; }
-
-  web:
-    image: myapp
-    expose:
-      - "8080"  # expose, не ports!
-    deploy:
-      replicas: 3
-
-# Вариант 3: Docker Swarm Routing Mesh
-$ docker service create --replicas 3 --publish 80:80 nginx
-# Swarm сам раскидает трафик
-```
-
-**Правило:** При масштабировании сервиса порты конфликтуют. Используйте load balancer или Swarm Routing Mesh.
-
-### Ошибка 6: Macvlan контейнер не видит хост
-
-**СИМПТОМ:**
-```bash
-$ docker network create -d macvlan \
-    --subnet=192.168.1.0/24 \
-    --gateway=192.168.1.1 \
-    -o parent=eth0 mymacvlan
-
-$ docker run --network mymacvlan --ip 192.168.1.100 alpine
-$ ping 192.168.1.1    # gateway — работает ✓
-$ ping 192.168.1.50   # хост — НЕ работает ✗
-
-"Баг в macvlan!"
-```
-
-**РЕШЕНИЕ:**
-```bash
-# Это НЕ баг — ограничение Linux kernel!
-# Трафик между macvlan и parent interface заблокирован.
-
-# Решение: создать macvlan subinterface на хосте
-$ ip link add macvlan0 link eth0 type macvlan mode bridge
-$ ip addr add 192.168.1.200/32 dev macvlan0
-$ ip link set macvlan0 up
-$ ip route add 192.168.1.100/32 dev macvlan0
-
-# Теперь хост может общаться с контейнером через 192.168.1.200
-```
-
-**Правило:** Macvlan изолирует контейнер от хоста. Если нужна связь — создайте дополнительный интерфейс на хосте.
-
----
-
-## Часть 3: Ментальные модели для Docker networking
-
-> **Цель:** Сформировать устойчивые паттерны мышления, которые помогут быстро диагностировать проблемы и выбирать правильные решения.
-
-### Модель 1: "Матрёшка изоляции"
-
-```
-УРОВНИ ИЗОЛЯЦИИ КАК МАТРЁШКА:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│   ВНЕШНИЙ МИР                                                   │
-│   ┌─────────────────────────────────────────────────────────┐   │
-│   │  HOST (физический/виртуальный сервер)                   │   │
-│   │  ┌─────────────────────────────────────────────────┐    │   │
-│   │  │  DOCKER NETWORK (bridge/overlay)                │    │   │
-│   │  │  ┌─────────────────────────────────────────┐    │    │   │
-│   │  │  │  NETWORK NAMESPACE (контейнер)          │    │    │   │
-│   │  │  │  ┌─────────────────────────────────┐    │    │    │   │
-│   │  │  │  │  ПРОЦЕСС (приложение)           │    │    │    │   │
-│   │  │  │  │                                 │    │    │    │   │
-│   │  │  │  │  bind 0.0.0.0:80                │    │    │    │   │
-│   │  │  │  └─────────────────────────────────┘    │    │    │   │
-│   │  │  └─────────────────────────────────────────┘    │    │   │
-│   │  └─────────────────────────────────────────────────┘    │   │
-│   └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  ЧТОБЫ ЗАПРОС ДОШЁЛ ДО ПРИЛОЖЕНИЯ, НУЖНО:                       │
-│                                                                 │
-│  1. Пройти firewall хоста (iptables/ufw)                        │
-│  2. Пройти Docker network (NAT/routing)                         │
-│  3. Войти в namespace контейнера (veth pair)                    │
-│  4. Дойти до процесса (bind address/port)                       │
-│                                                                 │
-│  ОТЛАДКА = найти на каком уровне блокировка                     │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Применение:** При проблемах со связностью идите снаружи внутрь: сначала проверьте host firewall, потом Docker network, потом namespace, потом процесс.
-
-### Модель 2: "Дерево выбора сетевого драйвера"
-
-```
-КАКОЙ ДРАЙВЕР ВЫБРАТЬ?
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│              Несколько хостов?                                  │
-│                    │                                            │
-│         ┌────YES───┴───NO────┐                                  │
-│         ▼                    ▼                                  │
-│     OVERLAY            Нужна изоляция?                          │
-│                              │                                  │
-│                    ┌───YES───┴───NO────┐                        │
-│                    ▼                   ▼                        │
-│              BRIDGE            Нужен прямой LAN?                │
-│        (user-defined)                  │                        │
-│                              ┌───YES───┴───NO────┐              │
-│                              ▼                   ▼              │
-│                         MACVLAN             HOST                │
-│                                    (latency-critical)           │
-│                                                                 │
-│  ─────────────────────────────────────────────────────────────  │
-│                                                                 │
-│  СЦЕНАРИЙ              ДРАЙВЕР        ПРИЧИНА                   │
-│  ─────────────────────────────────────────────────────────────  │
-│  Development           bridge         Изоляция, DNS, просто     │
-│  Production            bridge         + internal для DB         │
-│  Load Balancer         host           Минимум latency           │
-│  Swarm/K8s             overlay        Multi-host                │
-│  Legacy VoIP app       macvlan        Нужен "физический" IP     │
-│  Batch job без сети    none           Полная изоляция           │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Применение:** Начните с вопроса "несколько хостов?" — это сразу определяет overlay vs остальные. Потом изоляция vs performance.
-
-### Модель 3: "Пакет как турист с визой"
-
-```
-ПУТЬ ПАКЕТА = ТУРИСТ ПРОХОДИТ КОНТРОЛЬ:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│   ВХОДЯЩИЙ ПАКЕТ (запрос к -p 8080:80):                         │
-│                                                                 │
-│   ┌──────────────┐                                              │
-│   │ Пакет с dst  │                                              │
-│   │ host:8080    │                                              │
-│   └──────┬───────┘                                              │
-│          ▼                                                      │
-│   ┌──────────────────────────────────────┐                      │
-│   │ 1. PREROUTING (nat table)            │                      │
-│   │    "Куда вы направляетесь?"          │                      │
-│   │    DNAT: 8080 → 172.17.0.2:80        │                      │
-│   │    (Переписываем destination)        │                      │
-│   └──────────────┬───────────────────────┘                      │
-│                  ▼                                              │
-│   ┌──────────────────────────────────────┐                      │
-│   │ 2. FORWARD (filter table)            │                      │
-│   │    "Есть ли у вас разрешение?"       │                      │
-│   │    DOCKER-USER → DOCKER chain        │                      │
-│   │    (Проверка правил firewall)        │                      │
-│   └──────────────┬───────────────────────┘                      │
-│                  ▼                                              │
-│   ┌──────────────────────────────────────┐                      │
-│   │ 3. docker0 bridge                    │                      │
-│   │    "Передаём в нужную квартиру"      │                      │
-│   │    (Маршрутизация по MAC)            │                      │
-│   └──────────────┬───────────────────────┘                      │
-│                  ▼                                              │
-│   ┌──────────────────────────────────────┐                      │
-│   │ 4. veth pair → контейнер             │                      │
-│   │    "Добро пожаловать!"               │                      │
-│   │    Пакет доставлен процессу          │                      │
-│   └──────────────────────────────────────┘                      │
-│                                                                 │
-│   ИСХОДЯЩИЙ ПАКЕТ (ответ контейнера):                           │
-│                                                                 │
-│   eth0 контейнера → veth → docker0 → POSTROUTING (SNAT/MASQ)    │
-│   (src: 172.17.0.2 → src: host_ip)                              │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Применение:** Если пакет не доходит — он застрял на одном из "контролей". Проверяйте каждый: PREROUTING (dnat), FORWARD (firewall), bridge (routing), veth (namespace).
-
-### Модель 4: "DNS как телефонная книга"
-
-```
-DNS В DOCKER = ИЕРАРХИЯ СПРАВОЧНИКОВ:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│   КОНТЕЙНЕР СПРАШИВАЕТ: "Какой IP у mysql?"                     │
-│          │                                                      │
-│          ▼                                                      │
-│   ┌──────────────────────────────────────────────────────┐      │
-│   │ 1. EMBEDDED DNS (127.0.0.11)                         │      │
-│   │    Docker's internal DNS server                       │      │
-│   │                                                      │      │
-│   │    Знает:                                            │      │
-│   │    • Имена контейнеров в той же сети                 │      │
-│   │    • Алиасы (--network-alias)                        │      │
-│   │    • Имена сервисов в Compose                        │      │
-│   │                                                      │      │
-│   │    mysql → 172.20.0.5 ✓                              │      │
-│   └──────────────────────────────────────────────────────┘      │
-│                                                                 │
-│   ЕСЛИ НЕ НАЙДЕНО (external domain):                            │
-│          │                                                      │
-│          ▼                                                      │
-│   ┌──────────────────────────────────────────────────────┐      │
-│   │ 2. HOST DNS (/etc/resolv.conf хоста)                 │      │
-│   │    Или --dns при запуске контейнера                  │      │
-│   │                                                      │      │
-│   │    google.com → 142.250.x.x ✓                        │      │
-│   └──────────────────────────────────────────────────────┘      │
-│                                                                 │
-│   ВАЖНО:                                                        │
-│   • Default bridge НЕ использует embedded DNS!                  │
-│   • Только user-defined networks получают DNS discovery         │
-│   • /etc/resolv.conf в контейнере: nameserver 127.0.0.11        │
-│                                                                 │
-│   ОТЛАДКА DNS:                                                  │
-│   $ docker exec container cat /etc/resolv.conf                  │
-│   $ docker exec container nslookup mysql                        │
-│   $ docker exec container dig mysql                             │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Применение:** Если DNS не работает — проверьте: 1) user-defined network? 2) /etc/resolv.conf показывает 127.0.0.11? 3) контейнеры в одной сети?
-
-### Модель 5: "Три уровня troubleshooting"
-
-```
-ОТЛАДКА DOCKER NETWORKING — ТРИ УРОВНЯ:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│  УРОВЕНЬ 1: DOCKER CLI (начать здесь)                           │
-│  ─────────────────────────────────────────────────────────────  │
-│                                                                 │
-│  docker network ls              # Какие сети есть?              │
-│  docker network inspect mynet   # Кто в сети? Какие IP?         │
-│  docker inspect container       # Сети контейнера               │
-│  docker port container          # Port mapping                  │
-│  docker logs container          # Ошибки приложения             │
-│                                                                 │
-│  УРОВЕНЬ 2: NETSHOOT (если CLI не помог)                        │
-│  ─────────────────────────────────────────────────────────────  │
-│                                                                 │
-│  # Запуск в namespace проблемного контейнера                    │
-│  docker run -it --network container:problem nicolaka/netshoot   │
-│                                                                 │
-│  # Внутри netshoot:                                             │
-│  ip addr                        # Интерфейсы и IP               │
-│  ip route                       # Маршруты                      │
-│  ss -tulnp                      # Слушающие порты               │
-│  nslookup mysql                 # DNS                           │
-│  ping other_container           # Connectivity                  │
-│  curl http://api:8080           # HTTP                          │
-│  tcpdump -i any port 80         # Packet capture                │
-│                                                                 │
-│  УРОВЕНЬ 3: HOST LEVEL (если проблема в хосте)                  │
-│  ─────────────────────────────────────────────────────────────  │
-│                                                                 │
-│  bridge link show               # veth подключены к bridge?     │
-│  ip netns list                  # Namespaces                    │
-│  iptables -t nat -L -n          # NAT правила                   │
-│  iptables -t filter -L DOCKER-USER  # Firewall                  │
-│  tcpdump -i docker0             # Трафик на bridge              │
-│  tcpdump -i vethXXX             # Трафик конкретного контейнера │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Применение:** Идите по уровням: сначала простые docker commands, потом netshoot внутри контейнера, только потом спускайтесь на host level для iptables/bridge/veth.
-
----
-
-## Почему это важно
-
-Docker изолирует приложения, но изоляция без понимания сети приводит к **"работает локально, не работает в production"**. Сетевые проблемы — одни из самых сложных для диагностики в контейнерах.
-
-### Типичные проблемы
-
-| Проблема | Причина | Результат |
-|----------|---------|-----------|
-| Контейнеры не видят друг друга | Разные сети | Service discovery не работает |
-| Порт уже занят | Конфликт маппинга | Контейнер не стартует |
-| Медленная сеть | NAT overhead | Latency в 2-3x выше |
-| Firewall блокирует | Docker + iptables конфликт | Сервис недоступен извне |
-
-### Зачем разбираться глубже
-
-- **Отладка:** Понимание того, как трафик идёт через veth → bridge → iptables
-- **Безопасность:** Изоляция сетей, контроль ICC
-- **Performance:** Выбор правильного драйвера (host vs bridge)
-- **Масштабирование:** Overlay для multi-host, swarm
-
----
-
-## Linux Networking Primitives
-
-### Зачем понимать низкий уровень
-
-**Docker — это не магия, а комбинация Linux технологий.** Когда что-то ломается, вы не можете сказать "это Docker". Нужно понимать, какой именно примитив сломался:
-- Контейнер не видит сеть? → Network namespace
-- Контейнеры не могут общаться? → Bridge или veth
-- Порт недоступен снаружи? → iptables NAT
-
-**Аналогия:** Представьте Docker как конструктор LEGO. Если знаете детали (namespaces, veth, bridge) — можете собрать что угодно и починить любую проблему. Если только кнопки в UI — застрянете при первой нестандартной ситуации.
-
-Docker networking построен на примитивах Linux ядра. Понимание этих основ — ключ к отладке.
-
-### Network Namespaces
-
-**Network namespace** — изолированный экземпляр сетевого стека:
-- Свои сетевые интерфейсы
-- Своя таблица маршрутизации
-- Свои iptables правила
-
-```bash
-# Создать namespace
-ip netns add red
-ip netns add blue
-
-# Выполнить команду в namespace
-ip netns exec red ip addr
-
-# Список namespaces
-ip netns list
-```
-
-**Каждый Docker контейнер = отдельный network namespace.**
-
-### Veth Pairs (Virtual Ethernet)
-
-**Veth pair** — виртуальный сетевой кабель с двумя концами:
-
-```
-┌──────────────────┐         ┌──────────────────┐
-│   Namespace A    │         │   Namespace B    │
-│                  │         │                  │
-│    ┌──────┐      │ veth    │      ┌──────┐   │
-│    │veth0 │◄────────────────────►│veth1 │   │
-│    └──────┘      │  pair   │      └──────┘   │
-└──────────────────┘         └──────────────────┘
-```
-
-Пакет, отправленный в один конец, мгновенно появляется на другом.
-
-```bash
-# Создать veth pair
-ip link add veth0 type veth peer name veth1
-
-# Переместить один конец в namespace
-ip link set veth1 netns red
-
-# Назначить IP
-ip addr add 10.0.0.1/24 dev veth0
-ip netns exec red ip addr add 10.0.0.2/24 dev veth1
-
-# Поднять интерфейсы
-ip link set veth0 up
-ip netns exec red ip link set veth1 up
-```
-
-### Linux Bridge
-
-Для соединения **более двух** namespaces нужен **bridge** — виртуальный сетевой свитч:
-
-```
-┌─────────────────────────────────────────────┐
-│                   Host                       │
-│                                             │
-│    ┌─────────┐     ┌─────────┐              │
-│    │Container│     │Container│              │
-│    │   A     │     │   B     │              │
-│    └────┬────┘     └────┬────┘              │
-│         │veth          │veth                │
-│         │              │                    │
-│    ┌────┴──────────────┴────┐               │
-│    │       docker0          │               │
-│    │     (Linux Bridge)     │               │
-│    └───────────┬────────────┘               │
-│                │                            │
-│         ┌──────┴──────┐                     │
-│         │   eth0      │                     │
-│         └─────────────┘                     │
-└─────────────────────────────────────────────┘
-```
-
-```bash
-# Просмотр bridge и подключённых интерфейсов
-bridge link show
-brctl show  # deprecated, но иногда удобнее
-```
-
----
-
-## Docker Network Drivers
-
-### Почему много драйверов
-
-**Нет универсального решения для networking.** Разные сценарии требуют разных trade-offs:
-- **Безопасность vs Performance:** Изоляция требует NAT, NAT добавляет latency
-- **Single host vs Multi-host:** Локальный bridge не работает между серверами
-- **Простота vs Контроль:** Default bridge прост, но ограничен
-
-**Правило выбора:**
-1. **Development/Testing:** bridge (default) — работает из коробки
-2. **Production single host:** user-defined bridge — DNS discovery, изоляция
-3. **Latency-critical:** host — нет сетевого overhead
-4. **Распределённые системы:** overlay — контейнеры на разных хостах
-5. **Legacy интеграция:** macvlan — когда нужен "физический" IP в LAN
-
-### Обзор драйверов
-
-| Driver | Изоляция | Performance | Use Case |
-|--------|----------|-------------|----------|
-| **bridge** | Высокая | Средняя (NAT) | По умолчанию, single host |
-| **host** | Нет | Максимальная | Latency-critical apps |
-| **none** | Полная | N/A | Security, custom networking |
-| **overlay** | Высокая | Средняя | Multi-host, Swarm |
-| **macvlan** | Высокая | Высокая | Legacy apps, прямой LAN доступ |
-| **ipvlan** | Высокая | Высокая | Как macvlan, но без MAC |
-
-### Bridge Network (Default)
-
-```bash
-# Просмотр сетей
-docker network ls
-
-# Инспекция default bridge
-docker network inspect bridge
-```
-
-**Default bridge (docker0):**
-- Автоматически создаётся
-- Нет DNS service discovery!
-- Контейнеры общаются по IP
-
-**User-defined bridge:**
-- DNS service discovery работает
-- Изоляция от других сетей
-- Рекомендуется всегда использовать
-
-```bash
-# Создать пользовательскую сеть
-docker network create mynet
-
-# Запустить контейнер в сети
-docker run -d --name web --network mynet nginx
-
-# Контейнеры в mynet могут обращаться по имени
-docker run --network mynet alpine ping web
-```
-
-### Host Network
-
-**Контейнер использует сетевой стек хоста напрямую.**
-
-```bash
-docker run --network host nginx
-# Nginx слушает на host:80 без port mapping
-```
-
-**Преимущества:**
-- Нет NAT overhead
-- Минимальная latency
-- Доступ ко всем портам хоста
-
-**Недостатки:**
-- Нет изоляции
-- Конфликты портов
-- Только Linux (не работает на Mac/Windows)
-
-**Use case:** Load balancers (HAProxy, Nginx), latency-sensitive apps
-
-### Overlay Network
-
-Соединяет контейнеры **на разных хостах**:
-
-```
-┌─────────────────┐         ┌─────────────────┐
-│     Host A      │ VXLAN   │     Host B      │
-│                 │ tunnel  │                 │
-│  ┌───────────┐  │         │  ┌───────────┐  │
-│  │Container 1│◄────────────►│Container 2│  │
-│  └───────────┘  │ Overlay │  └───────────┘  │
-│                 │ Network │                 │
-└─────────────────┘         └─────────────────┘
-```
-
-```bash
-# Для overlay нужен Swarm mode
-docker swarm init
-
-# Создать overlay сеть
-docker network create -d overlay myoverlay
-
-# Контейнеры на разных нодах могут общаться
-```
-
-### Macvlan Network
-
-**Каждый контейнер получает свой MAC-адрес** и появляется как физическое устройство в LAN.
-
-```bash
-docker network create -d macvlan \
-    --subnet=192.168.1.0/24 \
-    --gateway=192.168.1.1 \
-    -o parent=eth0 \
-    mymacvlan
-
-docker run --network mymacvlan \
-    --ip=192.168.1.100 \
-    nginx
-```
-
-**Важно:**
-- Требует promiscuous mode на родительском интерфейсе
-- Контейнер НЕ может общаться с хостом напрямую (ограничение ядра)
-- Для общения с хостом нужен отдельный bridge
-
----
-
-## Docker Compose Networking
-
-### Автоматическая сеть
-
-Docker Compose создаёт сеть `<project>_default`:
-
-```yaml
-# docker-compose.yml
-services:
-  web:
-    image: nginx
-    ports:
-      - "80:80"
-
+      LESSON_ID: edge
+    networks: [front]
+    dns: [127.0.0.1]
   api:
-    image: myapi
-    depends_on:
-      - db
-
-  db:
-    image: postgres
-```
-
-Все сервисы автоматически:
-- В одной сети `myproject_default`
-- Доступны по имени сервиса (web, api, db)
-- DNS разрешает имена
-
-### Кастомные сети
-
-```yaml
-services:
-  web:
-    image: nginx
-    networks:
-      - frontend
-
-  api:
-    image: myapi
-    networks:
-      - frontend
-      - backend
-
-  db:
-    image: postgres
-    networks:
-      - backend
-
+    image: ${LESSON_IMAGE:?set an already built local fixture image}
+    environment:
+      LESSON_ID: api
+    networks: [front, back]
+    dns: [127.0.0.1]
+  store:
+    image: ${LESSON_IMAGE:?set an already built local fixture image}
+    environment:
+      LESSON_ID: store-fixture
+    networks: [back]
+    dns: [127.0.0.1]
 networks:
-  frontend:
-    driver: bridge
-  backend:
-    driver: bridge
-    internal: true  # Нет доступа к интернету
+  front: {}
+  back:
+    internal: true
 ```
 
-**Изоляция:** db доступен только из api, web не может достучаться до db.
+The runner parses this file through Compose, starts the project from an already built local image, waits for each fixture's actual listener, and checks real HTTP paths. Edge reaches API by service name; API reaches store by service name; edge cannot directly connect to the tested store address. All remain unpublished on the host. This is a tested topology, not a production authorization policy or a high-availability demonstration.
 
-### DNS и Service Discovery
+An [`internal` network](https://docs.docker.com/reference/compose-file/networks/) restricts external connectivity; it does not disable peer communication. The fixture confirms same-network requests still succeed and the internal-only client has no IPv4 default route. A Docker-host-network process can nevertheless reach the internal bridge endpoint in this tested configuration. Current gateway-mode documentation also describes host/bridge reachability and the stronger `isolated` mode's differences. “Internal means inaccessible to the host” is not a defensible general rule.
 
-```yaml
-services:
-  api:
-    image: myapi
-    networks:
-      default:
-        aliases:
-          - api.internal
-          - backend-api
-```
+A container attached to both an internal and an external network has the capabilities of that combined topology. Its presence does not automatically convert it into an IP router for every peer, but an application can deliberately or accidentally relay traffic. Model the required paths and control application credentials, binding, forwarding and proxy behavior. A diagram that says “database only reachable from API” must also state host access, publication, shared networks and application relay assumptions.
+
+Compose [service options](https://docs.docker.com/reference/compose-file/services/) distinguish creation order, health conditions, network mode and publication. Basic `depends_on` ordering is not an application readiness guarantee; supported health conditions require a meaningful health check and do not solve later dependency failure. The fixture's explicit listener waits belong to test setup, not to a claim that Compose continually certifies application health. Likewise, scaling a service requires appropriate dispatch, state and binding behavior; a fixed `container_name` or fixed host port can constrain the design.
+
+An [`external` network](https://docs.docker.com/reference/compose-file/networks/) is owned outside that Compose project's creation lifecycle. It does not mean “connected to the public Internet.” Reusing one can intentionally connect projects, but it also joins their discovery and reachability domain. Explicit network names and aliases can collide across projects. Track who may attach containers, who owns deletion and whether project cleanup should remove the network. The runner creates and removes only its uniquely named project and resources.
+
+## Host, shared-container and none modes
+
+A normal bridge container has a distinct network namespace, but “each container always has its own namespace” is false. `--network container:<target>` shares the target's stack. The fixture compares namespace inodes and reaches the target's loopback-only listener from a second container sharing that namespace. The containers still have separate identities and other configured isolation mechanisms. Some network options, including separate DNS configuration, conflict with sharing that existing stack; the runner does not pass incompatible options to the shared-network container.
+
+Linux [`host` mode](https://docs.docker.com/engine/network/drivers/host/) uses the daemon host's network stack. It removes the normal container network-namespace separation and host-port translation step; it does not remove every mount, process, user or security boundary. A service can collide with another host listener, and published-port flags are discarded in host mode. Avoid calling it “no isolation” without specifying the network dimension, or “zero overhead” without a measured workload and comparison.
+
+The platform claim also needs updating. Docker documents host networking on Linux Engine and an opt-in feature for Docker Desktop **4.34 and later**. Desktop's feature operates at TCP/UDP layer 4 and has limitations distinct from native Linux interface sharing; it is not support for every lower-layer protocol or Windows-container configuration. This chapter's VM is a Colima-hosted Linux Engine, not a tested Docker Desktop feature. Local native observations do not validate a different desktop product's forwarding implementation.
+
+The [`none` driver](https://docs.docker.com/engine/network/drivers/none/) gives the container no ordinary external network attachment. The fixture observes only loopback in its interface list. That is a useful controlled starting point for offline tasks or explicitly managed networking, not complete process isolation or a promise that a privileged process with other resources can never communicate. Files, inherited resources, mounted sockets, capabilities and shared host facilities remain separate design questions. A container with the Docker daemon socket is not confined by a friendly network label.
+
+Rootless Docker changes the privilege and networking architecture. Its [official guide](https://docs.docker.com/engine/security/rootless/) explains that the daemon and containers run through user-namespace mechanisms, in contrast with merely remapping container users while a rootful daemon persists. Supported ports, drivers and forwarding behavior depend on that environment. Rootless reduces particular privilege risks; it does not prove that a compromised container has no useful host access or credentials. No rootless daemon is installed or tested by this chapter's fixture.
+
+## Network permissions and application credentials
+
+Attaching an endpoint is a permission granted by the daemon's management plane. A user able to create containers, join sensitive networks or share another container's stack can alter the intended topology. Protecting that management authority is part of the network design; a diagram's separation assumes the operator and controller permissions preserve it. Application authentication and authorization remain necessary when a caller can reach a listening port.
+
+Ordinary TCP clients and the fixture's high-port HTTP listener do not need unrestricted network administration. The runner drops all container capabilities for its application fixtures; it does not give them NET_ADMIN to make a failed route disappear. Changing interfaces, inspecting privileged packet data and making ordinary application calls are different operations. Scope a diagnostic tool to what it needs, and remember that a mounted daemon socket grants a different kind of authority than the container's packet capabilities alone.
+
+Network policy also does not prevent credential disclosure through logs, images, process environment or overbroad file access. Compose [service secret grants](https://docs.docker.com/reference/compose-file/services/) control which services receive a configured secret file. They do not establish application key rotation, protect an already compromised authorized process, or automatically turn a local source file into an encrypted secret store. Grant credentials by service responsibility, verify how the application consumes them, and distinguish standalone Compose delivery from a Swarm-managed secret lifecycle. The networking fixture uses no real secrets and demonstrates no secret-store guarantees.
+
+TLS identity, request authorization and least-privilege data access complete boundaries that a bridge cannot supply. A backend network with no public publication can still contain an unauthorized peer or a compromised dual-attached service. [Auth Api Service Patterns](../../security/auth-api-service-patterns.md), [Auth Authorization Models](../../security/auth-authorization-models.md) and [Databases Monitoring Security](../../databases/databases-monitoring-security.md) develop those checks. Use the reachability matrix as one input to that design, then test the application decisions separately.
+
+## Multi-host and physical-network drivers
+
+Choose a [driver](https://docs.docker.com/engine/network/drivers/) by connectivity and operational requirements. A single-host bridge is a sensible model for local peers; it is not a multi-host control plane. Host mode shares network resources. Macvlan and ipvlan integrate with an underlay in different ways. An overlay adds cross-host encapsulation and membership. None provides an authenticated application session merely by selecting it.
+
+Docker's [`overlay` driver](https://docs.docker.com/engine/network/drivers/overlay/) uses Swarm membership even when connecting standalone containers across daemon hosts. An attachable overlay allows standalone containers as well as services to join. Hosts require working underlay reachability and the documented control, discovery and datapath communication: commonly TCP 2377, TCP/UDP 7946 and UDP 4789, with documented configurability. Opening those ports to arbitrary untrusted sources is not the goal; they belong to the cluster communication design. This chapter does not initialize a Swarm or contact another host.
+
+Overlay encapsulation and encryption are separate properties. The docs describe explicitly enabling encrypted overlay application traffic through IPsec and list platform limitations, including Windows-container constraints. Swarm's control-plane protection does not imply that every overlay application's payload is encrypted by default. Encapsulation also consumes path MTU and CPU resources. A fixed MTU of 1450 or a universal 10–15% throughput penalty is not appropriate for every underlay, IP family, encryption choice and path. Measure the full encapsulation stack and path-MTU behavior described in [Network Ip Routing](../01-fundamentals/network-ip-routing.md).
+
+[Swarm ingress routing mesh](https://docs.docker.com/engine/swarm/ingress/) is another layer above network attachment: a published service port can be accepted on cluster nodes and routed to a task, while host-mode service publication has different placement and binding requirements. DNS service discovery, a virtual service address, client connection reuse and ingress load distribution are related but independent mechanisms. A one-host bridge HTTP check cannot establish multi-node failover, encryption, fair balancing or readiness convergence.
+
+[`macvlan`](https://docs.docker.com/engine/network/drivers/macvlan/) assigns endpoints distinct MAC identities under a chosen parent, making them appear on an appropriate physical network. The underlay must permit the address and MAC behavior; many cloud environments restrict it. MAC-table and IP address capacity, VLAN configuration and operator ownership matter. A VLAN subinterface is one supported mode, not a requirement that every macvlan endpoint use 802.1Q tagging. Docker documents Linux-only and rootless/platform restrictions.
+
+A macvlan container normally cannot communicate directly with the parent host through that parent interface, a kernel behavior described in the driver docs. A deliberately configured host-side macvlan endpoint or additional bridge attachment can supply another path. Treat that as a designed topology with addresses and policy, not a reason to add random privileged interfaces to a shared machine. [`ipvlan`](https://docs.docker.com/engine/network/drivers/ipvlan/) offers L2/L3-oriented modes with different routing behavior and shared parent MAC use; “no MAC address” is not an accurate explanation of Ethernet transmission.
+
+These driver families are documented here to preserve the architectural breadth. The local experiment does not configure physical underlay interfaces, macvlan, ipvlan, Swarm, overlay encryption or remote hosts. Before selecting them, establish required reachability, underlay support, ownership, version support and a failure/recovery plan. A universal performance ranking is not a substitute for that analysis.
+
+## Docker-managed firewall rules have an owner and backend
+
+Docker [creates firewall rules](https://docs.docker.com/engine/network/packet-filtering-firewalls/) to implement bridge isolation, port publication and related forwarding behavior. Editing its generated chains directly can conflict with daemon expectations and later reconciliation. The relevant path is often forwarding after destination translation rather than an ordinary host INPUT path. This explains why a UFW rule covering host input may not enforce the intended policy for a published container port; the exact backend and packet path matter more than saying “Docker bypasses all firewalls.”
+
+For the [iptables backend](https://docs.docker.com/engine/network/firewall-iptables/), Docker provides the `DOCKER-USER` integration chain for applicable forwarded traffic. By that point destination translation may already have occurred, so matching a current container destination and matching the original host destination are different tasks. Conntrack can expose original tuple information with its own costs. Current docs also describe earlier raw-table filtering that can prevent a packet from reaching DOCKER-USER at all. An ACCEPT there is not a universal override for every earlier or later policy decision. Revisit [Os Networking](os-networking.md) for chain and hook ordering.
+
+Current [native nftables documentation](https://docs.docker.com/engine/network/firewall-nftables/) says support introduced in **Engine 29.0.0** is experimental. It describes `ip docker-bridges` and `ip6 docker-bridges` tables owned by Docker, while warning their internals may change. There is no equivalent native `DOCKER-USER` chain; user policy belongs in separate tables/base chains with appropriate hooks and priorities. Swarm overlay rules have not migrated to this backend, so the documented implementation cannot be enabled in Swarm mode. These are current source-backed capabilities and limits, not native results from the fixture's 27.4.0 daemon.
+
+Backend migration is not just a configuration-string change. Docker's docs distinguish whether the backend enables IP forwarding itself and describe how an existing iptables FORWARD DROP can still affect traffic accepted by nftables. Rule ownership, forwarding configuration, mixed backends and recovery access need review together. A tested nftables batch's atomic installation does not establish compatibility with a daemon's desired state. Do not modify a shared host's daemon backend as an incidental troubleshooting experiment.
+
+Disabling Docker's firewall management is not a general UFW fix. The [firewall guide](https://docs.docker.com/engine/network/packet-filtering-firewalls/) warns that disabling automatic rules without a complete replacement can break masquerading and expose bridge ports through unintended paths. Host networking changes the exposure model again rather than restoring the missing policy automatically. Diagnose and design the policy at its actual forwarding path; retain explicit application authentication even when network restrictions are correct. The native fixture observes Docker-managed behavior but never edits daemon firewall policy.
+
+## A reproducible local exercise
+
+The [fixture image](../examples/docker-network-lab/Dockerfile) starts a small [HTTP identity server](../examples/docker-network-lab/app.py). It has no application credentials, external dependencies or database. The [runner](../examples/docker_network_contract.py) requires a separately owned `colima-tech-dockernet-*` context, builds no hidden trust in the active context, and operates on unique resource names. Build the image in that disposable VM, then pass its actual local tag. The Compose fixture uses the same image and does not pull application images during execution.
 
 ```bash
-# Внутри контейнера
-nslookup api        # Работает
-nslookup api.internal  # Тоже работает (alias)
-
-# DNS сервер Docker
-cat /etc/resolv.conf
-# nameserver 127.0.0.11  # Embedded DNS
+# Prerequisite: an explicitly owned disposable Linux Docker VM/context.
+# The image must already be built from examples/docker-network-lab in that VM.
+python3 300-systems/networking/examples/docker_network_contract.py \
+  --context "$LESSON_DOCKER_CONTEXT" \
+  --image "$LESSON_IMAGE"
 ```
 
-### Scaling и DNS Round-Robin
+The native checks cover unpublished same-network access, embedded resolver configuration, private loopback binding, shared and separate namespace identities, none/internal/host modes, bridge attachment changes, publication and port conflict, deterministic endpoint replacement, and an actual Compose front/back topology. The [execution record](../../../900-system/_audits/docker-network-checks-2026-10-30.json) keeps named assertions, observations, versions and cleanup. These checks test endpoint contracts; they do not use the HTTP fixture to certify a production ingress policy or performance claim.
 
-```bash
-docker compose up -d --scale api=3
+Cleanup stops the owned Compose project, removes the exact containers and networks it created, and verifies none of those uniquely named resources remain. The outer owner then removes the disposable VM/profile/context/workspace. It does not run global prune, remove the default daemon's networks, flush host rules or stop another session's resources. That ownership discipline is part of a reusable networking experiment, not incidental administrative detail.
 
-# nslookup вернёт 3 IP
-docker compose exec web nslookup api
-# Server:    127.0.0.11
-# Address 1: 172.18.0.2 api_1
-# Address 2: 172.18.0.3 api_2
-# Address 3: 172.18.0.4 api_3
-```
+## Diagnose by following one path
 
-Docker выполняет **DNS round-robin** между репликами.
+Start by writing the caller, destination, protocol and execution environment. “Host” can mean the physical machine, the Linux VM running Docker, a Desktop forwarding process or a host-network container. A diagnostic sidecar sharing a target's network namespace sees that target's network stack, but not automatically the same mount namespace, files, environment or process identity. A tool working in one context does not establish that the application uses the same resolver, proxy settings, trust store or credentials.
 
----
+Inspect the process listener and binding first, then network membership and service-name resolution from the actual client context. Resolve to the intended network's endpoint, inspect the selected route, and distinguish connection refusal from timeout. For published traffic, inspect host IP/port/protocol bindings and the relevant forwarding path. Follow with TLS identity, HTTP behavior, application authorization and downstream state. A successful ping, a returned DNS address and an open TCP connection each answer a narrower question than successful service operation.
 
-## Docker и Firewall (iptables/nftables)
+Read-only commands such as container/network inspection and namespace-local socket or route inspection are useful because they show actual runtime state. Packet capture requires choosing the interface and layer; offloads, tunnels and encryption affect what is visible. A debug image has its own provenance and tools, and adding capabilities should follow the needed operation rather than a reflexive privileged run. Use a minimal owned fixture when a production trace cannot distinguish hypotheses safely.
 
-### Как Docker управляет iptables
+Performance work starts with a representative request population and resource observations. Compare bridge and host paths only when their exposure and policy semantics are acceptable for the comparison. Measure latency distributions, completed throughput, CPU and drops under stated packet sizes, connection reuse and payloads. DNS cache hit rate, retransmission counts, connection churn, conntrack pressure, MTU errors and application queueing can explain different bottlenecks. No fixed microsecond difference or percentage improvement applies universally.
 
-Docker автоматически создаёт iptables правила:
+Cost analysis needs the same path discipline. Count bytes, encapsulation, replication and connections at named boundaries, then apply the actual platform's current billing rules. Container interface bytes alone do not tell you the cost of a managed gateway, cross-zone path or external egress; encrypted and encapsulated traffic can change the byte population. [Network Cloud Modern](network-cloud-modern.md), [Performance Optimization](../../architecture/performance-optimization.md) and [Ai Cost Optimization](../../../400-ai-ml/05-production/ai-cost-optimization.md) connect path measurement to deployment constraints and useful completed work. This chapter makes no cloud-price forecast from its local fixture.
 
-```bash
-# Просмотр Docker-правил
-iptables -t nat -L -n -v | grep DOCKER
-iptables -t filter -L -n -v | grep DOCKER
-```
+## Check your explanation before choosing a driver
 
-**Ключевые chains:**
-- `DOCKER` — NAT для port mapping
-- `DOCKER-USER` — ваши кастомные правила
-- `DOCKER-ISOLATION-*` — изоляция между сетями
+<details>
+<summary>Two containers share a user-defined bridge. Must they publish ports to call each other?</summary>
 
-### Port Mapping внутри
+No. They normally use the destination's container port and network-scoped name or address. A listener and applicable policy are still required. Publication adds a host-facing path and can widen exposure.
 
-```
-External Request: host:8080
-        ↓
-    PREROUTING (nat table)
-        ↓ DNAT → 172.17.0.2:80
-    FORWARD chain
-        ↓
-    Container: 172.17.0.2:80
-```
+</details>
 
-### Добавление своих правил
+<details>
+<summary>A service name now resolves to the replacement container. Why does an existing pooled connection still fail?</summary>
 
-> **Важно:** Не добавляй правила в `DOCKER` chain — Docker перезапишет!
+DNS lookup and connection lifetime are separate. Detect and discard the broken connection, refresh resolution as appropriate, and reconnect within a bounded deadline. Retry the application operation only under its own repeatability contract.
 
-```bash
-# Правильно: используй DOCKER-USER
-iptables -I DOCKER-USER -s 10.0.0.0/8 -j DROP  # Блокировать внутреннюю сеть
+</details>
 
-# Для match по оригинальному порту используй conntrack
-iptables -I DOCKER-USER -m conntrack \
-    --ctorigdstport 8080 -j ACCEPT
-```
+<details>
+<summary>Does an internal backend network mean only the API can ever reach the store?</summary>
 
-### Docker с nftables (Docker 29.0+)
+Not without further assumptions. Attached peers can communicate; host access, gateway mode, publication, dual attachment and application relays matter. The fixture tests one topology and demonstrates host access rather than claiming complete authorization.
 
-```json
-// /etc/docker/daemon.json
-{
-  "firewall-backend": "nftables"
-}
-```
+</details>
 
-```bash
-# Просмотр nftables правил Docker
-nft list table ip docker-bridges
-```
+<details>
+<summary>Does the current native nftables backend contain a DOCKER-USER chain?</summary>
 
-**Статус:** Экспериментальный (2024). Для production пока рекомендуется iptables.
+The current Docker docs describe no such chain. User policy uses separate tables/base chains with appropriate hooks and priorities. Backend migration, forwarding settings and pre-existing iptables policy need review together.
 
-### UFW и Docker — конфликт!
+</details>
 
-> Docker обходит UFW, так как работает в nat table.
+Extend the fixture by adding a bounded client connection pool, then replace the server and observe which failures occur before and after fresh resolution. Give writes stable operation identities and inject response loss after a fake durable effect before allowing retries. Those exercises connect endpoint recovery to [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md) and [Distributed Transactions 2Pc Saga](../../architecture/distributed-transactions-2pc-saga.md), where a working network path is only one part of correctness.
 
-**Решения:**
-1. Отключить iptables в Docker + host networking
-2. Использовать `DOCKER-USER` chain
-3. UFW + ufw-docker plugin
-
----
-
-## Troubleshooting
-
-### Базовые команды
-
-```bash
-# Список сетей
-docker network ls
-
-# Детали сети
-docker network inspect mynet
-
-# Какие сети у контейнера
-docker inspect --format='{{json .NetworkSettings.Networks}}' container_name
-
-# IP контейнера
-docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' container_name
-```
-
-### Netshoot — Swiss Army Knife
-
-```bash
-# Запустить в network namespace проблемного контейнера
-docker run -it --network container:problem_container \
-    nicolaka/netshoot
-
-# Внутри доступны: tcpdump, nmap, netstat, dig, curl, iperf...
-```
-
-### Типичные проблемы
-
-#### Контейнеры не видят друг друга
-
-```bash
-# 1. Проверить сети
-docker network inspect mynet
-# Оба контейнера в списке?
-
-# 2. Проверить DNS
-docker exec container1 nslookup container2
-
-# 3. Проверить connectivity
-docker exec container1 ping container2
-```
-
-#### Порт недоступен снаружи
-
-```bash
-# 1. Порт слушает?
-docker exec container ss -tlnp | grep :80
-
-# 2. Port mapping правильный?
-docker port container
-
-# 3. iptables правила
-iptables -t nat -L DOCKER -n -v
-
-# 4. Firewall на хосте
-firewall-cmd --list-all  # или ufw status
-```
-
-#### DNS не работает
-
-```bash
-# Проверить resolv.conf в контейнере
-docker exec container cat /etc/resolv.conf
-# Должен быть 127.0.0.11
-
-# Проверить embedded DNS
-docker exec container nslookup google.com
-docker exec container nslookup other_container_name
-```
-
-### Tcpdump в контейнере
-
-```bash
-# Через netshoot
-docker run --rm -it --network container:target nicolaka/netshoot \
-    tcpdump -i any -n port 80
-
-# Или на хосте (смотрим veth)
-# Найти veth контейнера
-docker exec container cat /sys/class/net/eth0/iflink
-# На хосте найти по этому номеру
-ip link | grep <number>:
-# Sniff
-tcpdump -i veth... -n
-```
-
----
-
-## Security Best Practices
-
-### Network Isolation
-
-```bash
-# Отключить ICC (Inter-Container Communication) глобально
-dockerd --icc=false
-
-# Или создать изолированную сеть
-docker network create --internal myinternal
-# Контейнеры в internal сети не имеют доступа к интернету
-```
-
-### Не использовать default bridge
-
-```bash
-# Плохо
-docker run nginx
-
-# Хорошо
-docker network create myapp
-docker run --network myapp nginx
-```
-
-### Ограничить capabilities
-
-```bash
-docker run --cap-drop=ALL --cap-add=NET_BIND_SERVICE nginx
-```
-
-### Rootless Docker
-
-```bash
-# Установить rootless mode
-dockerd-rootless-setuptool.sh install
-
-# Запуск от обычного пользователя
-# Даже если контейнер взломан, нет root на хосте
-```
-
-### Secrets — не в ENV
-
-```yaml
-# Плохо
-services:
-  db:
-    environment:
-      - POSTGRES_PASSWORD=secret123
-
-# Хорошо (Docker Swarm)
-services:
-  db:
-    secrets:
-      - db_password
-
-secrets:
-  db_password:
-    file: ./secret.txt
-```
-
-### Мониторинг сети
-
-- **Falco** — runtime security monitoring
-- **Cilium** — eBPF-based networking + security
-- **Tetragon** — eBPF observability
-
----
-
-## Performance Considerations
-
-### Bridge vs Host Latency
-
-| Scenario | Bridge | Host |
-|----------|--------|------|
-| HTTP request (same host) | ~50μs overhead | ~5μs |
-| High throughput (iperf3) | 10-20% slower | Native |
-
-**Вывод:** Для latency-critical приложений используй `--network host`.
-
-### Overlay Network Overhead
-
-Overlay добавляет:
-- VXLAN encapsulation
-- Encryption (если включено)
-- ~10-15% throughput penalty
-
-**Оптимизация:**
-```bash
-# MTU для VXLAN
-docker network create -d overlay \
-    --opt com.docker.network.driver.mtu=1450 \
-    myoverlay
-```
-
-### DNS Caching
-
-Docker embedded DNS не кэширует долго. Для высоконагруженных систем:
-
-```yaml
-services:
-  dnsmasq:
-    image: jpillora/dnsmasq
-    restart: always
-    cap_add:
-      - NET_ADMIN
-
-  app:
-    dns: dnsmasq
-```
-
----
-
-## Подводные камни
-
-### 1. Default bridge не имеет DNS
-
-**Ошибка:** Запуск без `--network`, ожидание DNS discovery.
-
-```bash
-# Не работает
-docker run alpine ping mycontainer
-
-# Работает
-docker network create mynet
-docker run --network mynet alpine ping mycontainer
-```
-
-### 2. Published port = доступен всем
-
-```bash
-docker run -p 80:80 nginx  # Слушает на 0.0.0.0!
-```
-
-**Решение:**
-```bash
-docker run -p 127.0.0.1:80:80 nginx  # Только localhost
-```
-
-### 3. UFW не защищает Docker порты
-
-Docker добавляет правила в nat table, UFW проверяет filter table.
-
-**Решение:** Используй `DOCKER-USER` chain или внешний firewall.
-
-### 4. Container IP меняется при рестарте
-
-**Ошибка:** Хардкодинг IP контейнера.
-
-```python
-# Плохо
-DB_HOST = "172.17.0.5"
-
-# Хорошо
-DB_HOST = "db"  # Используй DNS имя сервиса
-```
-
-### 5. Macvlan: контейнер не видит хост
-
-Это ограничение Linux kernel.
-
-**Решение:** Создай дополнительный bridge для host-container traffic.
-
-### 6. Port conflict при scale
-
-```yaml
-services:
-  web:
-    ports:
-      - "80:80"
-    deploy:
-      replicas: 3  # Конфликт! Все пытаются занять 80
-```
-
-**Решение:** Используй ranges или load balancer:
-```yaml
-ports:
-  - "80-82:80"  # Для 3 реплик
-```
-
-### 7. DNS TTL и container restarts
-
-При рестарте контейнер получает новый IP. Другие контейнеры могут кэшировать старый IP.
-
-**Решение:** Короткий DNS TTL или service mesh.
-
----
-
-## Чек-лист
-
-### Перед production
-
-- [ ] Используется user-defined network (не default bridge)
-- [ ] Sensitive ports bound to localhost
-- [ ] Internal networks для backend сервисов
-- [ ] ICC отключён или ограничен
-- [ ] DOCKER-USER правила настроены
-- [ ] Secrets не в environment variables
-- [ ] Rootless mode или minimal capabilities
-
-### При troubleshooting
-
-- [ ] `docker network inspect` — контейнеры в одной сети?
-- [ ] `docker exec ... nslookup` — DNS работает?
-- [ ] `docker port` — mapping корректный?
-- [ ] `iptables -L -n` — правила не блокируют?
-- [ ] `netshoot` для глубокого анализа
-
----
-
-## Связанные материалы
-
-- [[network-kubernetes-deep-dive]] — K8s networking, CNI plugins
-- [[network-security-fundamentals]] — Firewall, Zero Trust
-- [[network-troubleshooting-advanced]] — Tcpdump, диагностика
-- [[network-tools-reference]] — CLI инструменты
-- [[os-networking]] — Linux networking stack
-
----
-
-## Источники
-
-### Теоретические основы
-- Biederman E. (2006). Multiple Instances of the Global Linux Namespaces — Linux Kernel Documentation (основа network namespaces)
-- Kerrisk M. (2013). "Namespaces in operation" — LWN.net (серия статей о Linux namespaces)
-- RFC 7348 (2014). VXLAN: A Framework for Overlaying Virtualized Layer 2 Networks — основа overlay driver
-
-### Практические руководства
-
-| # | Источник | Тип | Ключевой вклад |
-|---|----------|-----|----------------|
-| 1 | [Docker Network Drivers](https://docs.docker.com/engine/network/drivers/) | Docs | Official drivers reference |
-| 2 | [Docker with nftables](https://docs.docker.com/engine/network/firewall-nftables/) | Docs | nftables integration |
-| 3 | [Docker Compose Networking](https://docs.docker.com/compose/how-tos/networking/) | Docs | Compose networks |
-| 4 | [OWASP Docker Security](https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html) | Cheatsheet | Security best practices |
-| 5 | [Netshoot](https://github.com/nicolaka/netshoot) | GitHub | Troubleshooting container |
-| 6 | [Network Namespaces Explained](https://medium.com/@amazingandyyy/introduction-to-network-namespaces-and-virtual-ethernet-veth-devices-304e0c02d084) | Blog | Linux primitives |
-| 7 | [Container Networking Deep Dive](https://dev.to/polarbit/how-docker-container-networking-works-mimic-it-using-linux-network-namespaces-9mj) | Blog | veth, bridge internals |
-| 8 | [Docker Bridge vs Macvlan](https://kenbinlab.com/docker-networking-tutorial-bridge-none-host-ipvlan-macvlan-overlay/) | Tutorial | Driver comparison |
-| 9 | [Spacelift Docker Networking](https://spacelift.io/blog/docker-networking) | Blog | Practical examples |
-| 10 | [Docker Security Best Practices](https://betterstack.com/community/guides/scaling-docker/docker-security-best-practices/) | Guide | 2024 security |
-| 11 | [nftables with Docker](https://dzx.fr/blog/nftables-docker-drop-policy/) | Blog | Firewall integration |
-| 12 | [Lumigo Docker Debugging](https://lumigo.io/container-monitoring/docker-debugging-common-scenarios-and-7-practical-tips/) | Blog | Troubleshooting tips |
-| 13 | [VMware Container Networking](https://blogs.vmware.com/tanzu/blog-a-container-is-a-linux-namespace-and-networking-basics/) | Blog | Namespace fundamentals |
-| 14 | [Docker DNS Service Discovery](https://www.compilenrun.com/docs/devops/docker/docker-networking/docker-dns/) | Docs | Embedded DNS |
-| 15 | [Cisco Docker Security](https://blogs.cisco.com/security/strengthening-docker-security-best-practices-for-resilient-containers) | Blog | Enterprise security |
-
----
-
-## Связь с другими темами
-
-**[[network-kubernetes-deep-dive]]** — Kubernetes networking строится поверх концепций Docker networking, но добавляет абстракции более высокого уровня: Services, Ingress, Network Policies и CNI-плагины. Понимание Docker-примитивов (network namespaces, veth pairs, bridges) является обязательным для диагностики сетевых проблем в Kubernetes, поскольку каждый Pod по сути работает в Docker-like сетевом пространстве. Рекомендуется сначала глубоко понять Docker networking, затем переходить к Kubernetes.
-
-**[[network-ip-routing]]** — Docker networking использует IP-маршрутизацию на уровне хоста: bridge-сети создают виртуальные подсети с собственными CIDR, NAT обеспечивает выход контейнеров в интернет, а iptables/nftables правила управляют маршрутизацией между сетями. Без понимания IP-адресации, subnetting и NAT невозможно диагностировать проблемы с connectivity контейнеров или проектировать сложные multi-host сетевые топологии.
-
-**[[network-transport-layer]]** — TCP/UDP-соединения между контейнерами проходят через виртуальные сетевые интерфейсы, и понимание транспортного уровня необходимо для диагностики проблем с port mapping, connection timeouts и DNS-резолюцией. Docker-прокси по умолчанию работает в userspace, что влияет на производительность TCP-соединений, а знание TCP-handshake помогает отличить сетевые проблемы от проблем приложения при отладке контейнеров.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- **Tanenbaum, Wetherall (2011).** *Computer Networks.* — фундаментальное описание сетевых принципов, включая виртуальные сети и изоляцию, что даёт теоретическую базу для понимания container networking.
-- **Kurose, Ross (2021).** *Computer Networking: A Top-Down Approach.* — современный учебник с покрытием NAT, DHCP и DNS — всех протоколов, которые Docker использует для создания изолированных сетевых сред.
-
-### Практические руководства
-- **Peterson, Davie (2011).** *Computer Networks: A Systems Approach.* — системный взгляд на сетевую архитектуру, включая виртуализацию и software-defined networking, которые лежат в основе контейнерных сетей.
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему контейнеры в default bridge network не могут обращаться друг к другу по имени, а в user-defined bridge --- могут?
-> Default bridge не имеет встроенного DNS-резолвера для контейнеров. User-defined bridge запускает embedded DNS (127.0.0.11), который резолвит имена контейнеров в IP-адреса. Это основная причина использовать docker-compose (создаёт user-defined network) вместо ручного запуска в default bridge.
-
-> [!question]- UFW настроен блокировать порт 8080, но контейнер с -p 8080:80 доступен извне. Почему?
-> Docker добавляет свои правила в iptables PREROUTING/FORWARD до UFW. UFW работает с INPUT chain, а Docker маршрутизирует трафик через FORWARD, минуя UFW. Решение: использовать DOCKER-USER chain для кастомных правил или настраивать iptables напрямую, а не полагаться на UFW.
-
-> [!question]- Когда стоит использовать host network mode вместо bridge?
-> Host mode убирает сетевую изоляцию: контейнер использует сетевой стек хоста напрямую. Преимущество --- нет NAT overhead, максимальная производительность. Используют для: высоконагруженных сервисов (latency-sensitive), сетевых утилит (tcpdump), когда нужен доступ к реальному IP клиента. Минус --- нет port isolation между контейнерами.
-
----
-
-## Ключевые карточки
-
-Какие сетевые драйверы Docker существует и когда какой использовать?
-?
-bridge (default) --- изолированная сеть, NAT наружу. host --- без изоляции, максимальная производительность. none --- без сети. overlay --- multi-host (Docker Swarm). macvlan --- контейнер получает реальный MAC/IP в физической сети. ipvlan --- L3 аналог macvlan.
-
-Что такое veth pair?
-?
-veth (virtual ethernet) pair --- виртуальный "кабель" между двумя network namespaces. Один конец в namespace контейнера (eth0), другой подключен к bridge на хосте (docker0). Все пакеты из контейнера проходят через veth в bridge, затем через NAT наружу.
-
-Как работает port mapping (-p) в Docker?
-?
--p 8080:80 создаёт iptables DNAT правило: трафик на хост:8080 перенаправляется на IP контейнера:80. Docker добавляет правила в nat/PREROUTING и filter/FORWARD. Контейнер не знает о маппинге --- он слушает свой порт 80 в своём namespace.
-
-Как работает DNS в Docker Compose?
-?
-Docker Compose создаёт user-defined bridge с embedded DNS (127.0.0.11). Каждый сервис резолвится по имени из docker-compose.yml. Запрос "db" -> DNS -> IP контейнера db. При scale > 1 DNS возвращает round-robin IP всех реплик.
-
-Что такое macvlan и когда его использовать?
-?
-macvlan даёт контейнеру реальный MAC-адрес и IP в физической сети хоста. Контейнер выглядит как обычное устройство в LAN. Нет NAT, нет port mapping. Используют для: legacy-приложений, требующих реальный IP, DHCP-серверов. Ограничение: контейнер не может общаться с хостом без bridge sub-interface.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[network-kubernetes-deep-dive]] | CNI, Services, Network Policies в K8s |
-| Углубиться | [[os-networking]] | Linux networking primitives под Docker |
-| Смежная тема | [[docker-for-developers]] | Docker basics: образы, volumes, compose |
-| Обзор | [[networking-overview]] | Вернуться к карте раздела |
-
----
-
-*Последнее обновление: 2026-01-09 --- Добавлены педагогические секции: 5 аналогий (контейнеры, veth, типы сетей, port mapping, Docker Compose), 6 типичных ошибок с СИМПТОМ/РЕШЕНИЕ, 5 ментальных моделей*
+Continue to [Network Kubernetes Deep Dive](network-kubernetes-deep-dive.md) for Pod network identity, Services, endpoints and policy implementations. Kubernetes networking is not simply a Docker bridge with another name: the [current runtime documentation](https://kubernetes.io/docs/setup/production-environment/container-runtimes/) describes CRI runtimes and the removal of built-in dockershim in Kubernetes 1.24. [Network Cloud Modern](network-cloud-modern.md) adds underlay/provider ownership; [Network Observability](../04-operations/network-observability.md) and [Network Troubleshooting Advanced](../04-operations/network-troubleshooting-advanced.md) develop the evidence needed to distinguish those layers. Their editorial review status remains independent in [Networking Overview](../01-fundamentals/networking-overview.md).

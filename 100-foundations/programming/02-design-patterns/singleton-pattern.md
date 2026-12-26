@@ -1,7 +1,9 @@
 ---
-title: "Singleton: объект в единственном экземпляре"
+title: "Singleton: Scope, Shared State, and Kotlin Objects"
+aliases:
+  - "Singleton: объект в единственном экземпляре"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: concept
 tags:
   - topic/programming
@@ -15,763 +17,260 @@ related:
   - "[[android-dependency-injection]]"
 ---
 
-# Singleton: объект в единственном экземпляре
+# Singleton: Scope, Shared State, and Kotlin Objects
 
-Singleton --- самый простой паттерн GoF и одновременно самый спорный. В Java для потокобезопасного singleton нужно 15-20 строк кода с `volatile`, `synchronized` и double-checked locking. В Kotlin: `object AppConfig { ... }` --- одна строка, компилятор гарантирует потокобезопасность и ленивую инициализацию. Но простота создания не делает Singleton хорошей идеей --- глобальное состояние остаётся глобальным состоянием, даже если оно обёрнуто в красивое ключевое слово. Разберёмся, когда `object` --- правильный выбор, а когда лучше использовать DI.
+A Singleton is a creational design pattern for restricting a type to one instance within a chosen scope and providing a way to reach it. Kotlin’s `object` declaration makes a singleton-shaped object concise, and Kotlin documents its initialization as thread-safe and performed on first access. That guarantee concerns creation. It does not make mutable fields safe, make the object process-wide, or make every dependency a good global.
 
----
+The practical question is not simply “Should this class be a singleton?” First name the scope: one object declaration per loaded class, one instance in a dependency-injection component, one per request, or one shared resource across processes? Those are different contracts. Then ask whether callers should reach the value globally or receive it explicitly. [[design-patterns-overview]] gives the broader pattern-selection method; [[factory-pattern]] explains the related construction boundary.
 
-## Теоретические основы
+## Prerequisites and vocabulary
 
-> **Singleton** — порождающий паттерн, гарантирующий, что класс имеет только один экземпляр, и предоставляющий глобальную точку доступа к нему (GoF, 1994).
+This chapter assumes familiarity with classes, properties, constructors, and interfaces. A **singleton instance** is one object within some defined scope. **Global access** means that unrelated code can reach it without receiving a reference through a constructor or function. **Singleton scope** in a dependency-injection container means that the container reuses a binding within the lifetime of a particular component or scope. A singleton-scoped service can still be passed explicitly to its consumers.
 
-### Формальный инвариант
+Do not use “one per application” without stating what application means. On the JVM, an object declaration is initialized within the runtime’s class-loading model. Separate processes do not share a heap, and separately loaded copies can have separate static state. A Kotlin `object` is not a cross-process service, distributed lock, durable store, or cluster-wide singleton.
 
-```
-∀ t₁, t₂ ∈ Thread, ∀ вызов getInstance():
-  getInstance(t₁) === getInstance(t₂)  (одна и та же ссылка)
-```
+## What Kotlin `object` does—and does not—promise
 
-Три гарантии:
-1. **Единственность**: ровно один экземпляр
-2. **Потокобезопасность**: корректная инициализация при конкурентном доступе
-3. **Ленивость** (опционально): создание при первом обращении, не при загрузке класса
-
-### Почему Singleton спорный
-
-Singleton — **единственный** паттерн GoF, который все 4 автора позже назвали проблемным:
-
-| Критика | Суть | Следствие |
-|---------|------|----------|
-| **Глобальное состояние** | Singleton = глобальная переменная в объектной обёртке | Скрытые зависимости, непредсказуемость |
-| **Тестируемость** | Нельзя подменить mock-ом без инструментов | Затрудняет unit-тестирование |
-| **Concurrency** | Shared mutable state — источник data races | Требует синхронизации |
-| **Lifecycle** | Живёт всё время работы программы | Удерживает ресурсы, утечки в Android |
-
-Gamma (2009): «I'm in favor of dropping Singleton. Its use is almost always a design smell.»
-
-> **См. также**: [[design-patterns-overview]] — каталог паттернов, [[factory-pattern]] — альтернатива через DI, [[dependency-injection-fundamentals]] — DI как замена Singleton
-
----
-
-## Проблема
-
-Иногда нужен **ровно один экземпляр** объекта на всё приложение:
-
-- Пул подключений к базе данных
-- Менеджер конфигурации
-- Логгер
-- Кэш в памяти
-
-Без контроля создания каждый модуль может создать свой экземпляр --- и данные рассинхронизируются, ресурсы утекут, логи разъедутся по разным файлам.
-
-```
-Без Singleton:
-
-Module A: val db = DatabasePool()    ← свой пул, 10 соединений
-Module B: val db = DatabasePool()    ← ещё пул, ещё 10 соединений
-Module C: val db = DatabasePool()    ← и ещё 10
-
-Итого: 30 соединений вместо 10 → база падает
-```
-
----
-
-## Классические реализации (до Kotlin)
-
-### Java: Double-Checked Locking
+An object declaration defines a type and its reusable instance together:
 
 ```kotlin
-// Как это выглядело в Java (переведено в Kotlin-синтаксис для сравнения)
-class DatabasePool private constructor() {
-    companion object {
-        @Volatile
-        private var instance: DatabasePool? = null
+object TextRules {
+    fun isBlank(value: String): Boolean = value.isBlank()
+}
+```
 
-        fun getInstance(): DatabasePool {
-            if (instance == null) {                    // 1-я проверка (без lock)
-                synchronized(this) {
-                    if (instance == null) {             // 2-я проверка (с lock)
-                        instance = DatabasePool()
-                    }
-                }
-            }
-            return instance!!
-        }
+Kotlin documents object-declaration initialization as thread-safe and performed on first access. That is a useful language guarantee. The exact JVM bytecode shape is an implementation detail; code should depend on Kotlin’s documented behavior rather than on a decompiler screenshot or a presumed generated field name.
+
+An object declaration is appropriate when one named implementation is naturally shared and its scope is understood. Examples include a stateless rule set or a named implementation of an interface. It is not automatically appropriate for a database pool, repository, user session, network client, or mutable cache. Those resources have dependencies and lifecycle requirements that often belong in an application or request composition root.
+
+```kotlin
+object IdSequence {
+    private val nextValue = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun next(): Int = nextValue.incrementAndGet()
+}
+```
+
+The atomic counter protects this particular increment operation. The `object` keyword alone would not make `nextValue++` atomic. A single reference can still expose unsafe mutable state, race conditions, ordering surprises, or test interference.
+
+### Instance scope is not object state safety
+
+Safe initialization answers: “Do concurrent first accesses observe a correctly initialized instance?” It does not answer: “Can concurrent callers safely mutate every field?” For mutable state, choose a synchronization contract appropriate to the operations: immutable values, atomics for suitable independent updates, a lock or coroutine `Mutex` for compound invariants, or a thread-safe data structure with the required atomic operation. A concurrent map does not make a multi-step read/modify/write transaction atomic unless the chosen method guarantees that operation.
+
+The module [[SingletonExamples.kt]] demonstrates an atomic counter and explicit constructor injection. It intentionally does not claim that a process-global mutable session or cache is safe merely because its holder is declared with `object`.
+
+## `object`, `companion object`, and `lazy` are separate choices
+
+A standalone `object` has a name of its own. A `companion object` is an object associated with a class and is commonly used for class-level factories or named constants. Neither form creates an instance per caller. A companion can implement an interface, which can make a class’s construction boundary explicit:
+
+```kotlin
+interface UserFactory {
+    fun fromEmail(email: String): User
+}
+
+class User private constructor(val name: String) {
+    companion object : UserFactory {
+        override fun fromEmail(email: String) =
+            User(email.substringBefore('@'))
     }
 }
 ```
 
-**Проблемы:**
-- `@Volatile` + `synchronized` + двойная проверка --- легко ошибиться
-- `instance!!` --- force unwrap, потенциальный NPE при рефлексии
-- 15 строк boilerplate для простой задачи
+This factory method does not make returned `User` instances singletons. Each call may create a new value. Construction location and instance cardinality are separate design decisions.
 
-### Java: Enum Singleton (Bloch)
-
-Joshua Bloch в "Effective Java" рекомендовал enum-singleton как самый надёжный способ:
+Object initialization and a lazy property inside the object are also distinct. The declaration below initializes the `ReportConfig` object on first access; its `renderer` value is then computed on first access to that property:
 
 ```kotlin
-// Java-стиль: enum singleton
-// Защищён от рефлексии и сериализации
-enum class DatabasePool {
-    INSTANCE;
-
-    fun getConnection(): Connection { /* ... */ }
+private var rendererInitializations = 0
+private fun buildRenderer(): String {
+    rendererInitializations++
+    return "plain-text"
 }
 
-DatabasePool.INSTANCE.getConnection()
+object ReportConfig {
+    val renderer by lazy { buildRenderer() }
+}
 ```
 
-Работает, но неестественно --- enum создан для перечислений, а не для единственного экземпляра.
-
----
-
-## Kotlin: `object` --- Singleton в одну строку
+Kotlin’s default `lazy` mode, `SYNCHRONIZED`, ensures only one initializer result is published and other accessing threads observe it. If initialization throws, a later access attempts initialization again. `PUBLICATION` may run the initializer more than once under a race, while publishing one result; therefore the initializer must tolerate repeated execution. `NONE` makes no thread-safety guarantee and is only suitable when access is confined appropriately. Do not put non-repeatable side effects—such as charging, sending a message, or creating an externally registered resource—in an initializer whose mode can execute it more than once.
 
 ```kotlin
-object DatabasePool {
-    private val connections = mutableListOf<Connection>()
-    private val maxSize = 10
-
-    fun getConnection(): Connection {
-        if (connections.isEmpty()) {
-            return createConnection()
-        }
-        return connections.removeFirst()
-    }
-
-    fun releaseConnection(conn: Connection) {
-        if (connections.size < maxSize) {
-            connections.add(conn)
-        }
-    }
-
-    private fun createConnection(): Connection {
-        println("Creating new connection")
-        return Connection()
-    }
+private val synchronizedValue by lazy {
+    computeValue()
 }
 
-// Использование --- просто обращаемся по имени
-val conn = DatabasePool.getConnection()
-DatabasePool.releaseConnection(conn)
+private val publicationValue by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    computePureValue()
+}
+
+private val threadConfinedValue by lazy(LazyThreadSafetyMode.NONE) {
+    computeThreadConfinedValue()
+}
 ```
 
-> [!info] Kotlin-нюанс
-> `object` --- не синтаксический сахар, а первоклассная языковая конструкция. Компилятор генерирует класс с приватным конструктором, статическим полем `INSTANCE` и static initializer block. Потокобезопасность гарантируется JVM-механизмом загрузки классов --- тем же, что и у enum-singleton Блоха.
+A `lazy` delegate caches a property value; it is not a general resource lifecycle manager. If a connection, file, or coroutine scope must be closed, replaced, or recovered after failure, give that resource an explicit owner and cleanup policy.
 
-### Что генерирует компилятор (деcompiled bytecode)
+## The hidden-dependency problem
+
+Consider this service:
 
 ```kotlin
-// Kotlin:
-object AppConfig {
-    val apiUrl = "https://api.example.com"
-    fun isDebug() = false
-}
-```
-
-Компилятор превращает это в:
-
-```java
-// Decompiled Java:
-public final class AppConfig {
-    public static final AppConfig INSTANCE;  // единственный экземпляр
-    private static final String apiUrl = "https://api.example.com";
-
-    private AppConfig() { }  // приватный конструктор
-
-    static {
-        AppConfig var0 = new AppConfig();    // создание в static block
-        INSTANCE = var0;                      // → потокобезопасно!
-    }
-
-    public final String getApiUrl() { return apiUrl; }
-    public final boolean isDebug() { return false; }
-}
-```
-
-```
-Гарантии JVM:
-┌──────────────────────────────────────────────────┐
-│  Static initializer block выполняется ровно 1 раз│
-│  JVM гарантирует:                                │
-│  ✓ Thread-safety (через class loading lock)      │
-│  ✓ Lazy init (при первом обращении к классу)     │
-│  ✓ Атомарность инициализации                     │
-│  ✗ НО: "lazy" = при загрузке класса, не объекта  │
-└──────────────────────────────────────────────────┘
-```
-
----
-
-## `companion object` как частичный Singleton
-
-`companion object` --- это singleton, привязанный к классу. Он часто используется для Factory Method:
-
-```kotlin
-class User private constructor(
-    val name: String,
-    val email: String
-) {
-    companion object {
-        // companion object --- singleton внутри класса
-        private val cache = mutableMapOf<String, User>()
-
-        fun create(email: String): User {
-            return cache.getOrPut(email) {
-                val name = email.substringBefore("@")
-                User(name, email)
-            }
-        }
-
-        fun guest(): User = User("Guest", "guest@example.com")
-    }
-}
-
-// Companion object работает как Singleton:
-// User.create("a@b.com") всегда возвращает кэшированный экземпляр
-// User.cache --- общий кэш на всё приложение
-```
-
-> [!info] Kotlin-нюанс
-> `companion object` может реализовывать интерфейсы, что невозможно со `static` в Java. Это мост между Singleton и Factory:
-> ```kotlin
-> interface UserFactory {
->     fun fromEmail(email: String): User
-> }
->
-> class User private constructor(val name: String) {
->     companion object : UserFactory {
->         override fun fromEmail(email: String) =
->             User(email.substringBefore("@"))
->     }
-> }
-> ```
-
----
-
-## `lazy {}` --- отложенная потокобезопасная инициализация
-
-Для свойств, которые дорого создавать:
-
-```kotlin
-object AppConfig {
-    // Инициализируется при первом обращении, не при загрузке object
-    val database: DatabasePool by lazy {
-        println("Initializing database pool...")
-        DatabasePool.create(
-            url = System.getenv("DB_URL"),
-            maxConnections = 10
-        )
-    }
-
-    val cache: RedisClient by lazy {
-        println("Connecting to Redis...")
-        RedisClient.connect(System.getenv("REDIS_URL"))
-    }
-}
-
-// database не создаётся, пока к нему не обратились
-val pool = AppConfig.database  // "Initializing database pool..."
-val pool2 = AppConfig.database // повторный вызов --- без повторной инициализации
-```
-
-### Режимы потокобезопасности `lazy`
-
-```kotlin
-// По умолчанию: SYNCHRONIZED (потокобезопасный, с lock)
-val heavy by lazy { computeExpensiveValue() }
-
-// Без синхронизации (быстрее, но не для многопоточности)
-val fast by lazy(LazyThreadSafetyMode.NONE) {
-    computeExpensiveValue()
-}
-
-// Публикация: несколько потоков могут вычислить,
-// но все увидят одно и то же значение
-val published by lazy(LazyThreadSafetyMode.PUBLICATION) {
-    computeExpensiveValue()
-}
-```
-
----
-
-## Потокобезопасность: `object` безопасен, но его содержимое --- нет
-
-**Критически важно:** `object` гарантирует единственность экземпляра, но **не защищает мутабельные данные внутри**:
-
-```kotlin
-object Counter {
-    private var count = 0  // ← мутабельное состояние!
-
-    fun increment() {
-        count++  // ← НЕ атомарно! Race condition!
-    }
-
-    fun get() = count
-}
-
-// 1000 корутин одновременно:
-// Ожидаем: count = 1000
-// Получаем: count = 847 (или другое случайное число)
-```
-
-### Решение 1: `AtomicInteger` / `AtomicReference`
-
-```kotlin
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
-
-object Counter {
-    private val count = AtomicInteger(0)
-
-    fun increment() {
-        count.incrementAndGet()  // атомарная операция
-    }
-
-    fun get() = count.get()
-}
-
-// Для сложных объектов:
-object ConfigHolder {
-    private val config = AtomicReference(AppConfig.default())
-
-    fun update(newConfig: AppConfig) {
-        config.set(newConfig)
-    }
-
-    fun get(): AppConfig = config.get()
-}
-```
-
-### Решение 2: `Mutex` (для корутин)
-
-```kotlin
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-
-object UserCache {
-    private val mutex = Mutex()
-    private val cache = mutableMapOf<String, User>()
-
-    suspend fun getOrLoad(id: String): User = mutex.withLock {
-        cache.getOrPut(id) {
-            // Загрузка из сети/БД --- только один поток делает это
-            loadUser(id)
-        }
-    }
-
-    suspend fun invalidate(id: String) = mutex.withLock {
-        cache.remove(id)
+class HiddenReceiptService {
+    fun send(message: String) {
+        GlobalMessageSink.publish(message)
     }
 }
 ```
 
-### Решение 3: `ConcurrentHashMap`
+A reader of `ReceiptService`’s constructor cannot see its message-sink dependency. A test may also need to mutate or replace global state between cases. Constructor injection makes the relationship visible without requiring a DI framework:
 
 ```kotlin
-import java.util.concurrent.ConcurrentHashMap
-
-object Registry {
-    // ConcurrentHashMap --- потокобезопасен без явных блокировок
-    private val services = ConcurrentHashMap<String, Any>()
-
-    fun register(name: String, service: Any) {
-        services[name] = service
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    fun <T> resolve(name: String): T =
-        services[name] as? T
-            ?: throw IllegalStateException("Service '$name' not registered")
+fun interface MessageSink {
+    fun publish(message: String)
 }
-```
 
----
+class ReceiptService(private val sink: MessageSink) {
+    fun send(message: String) = sink.publish(message)
+}
 
-## Когда Singleton --- антипаттерн
-
-### 1. Скрытые зависимости
-
-```kotlin
-// Плохо: зависимость от UserRepository скрыта
-class OrderService {
-    fun createOrder(userId: String): Order {
-        // Откуда взялся UserRepository? Из конструктора? Нет!
-        val user = UserRepository.findById(userId)  // ← скрытая связь
-        return Order(user, items)
+class RecordingSink : MessageSink {
+    val messages = mutableListOf<String>()
+    override fun publish(message: String) {
+        messages += message
     }
 }
 
-// Хорошо: зависимость явная
-class OrderService(
-    private val userRepo: UserRepository  // ← видно в конструкторе
-) {
-    fun createOrder(userId: String): Order {
-        val user = userRepo.findById(userId)
-        return Order(user, items)
-    }
+fun explicitInjectionExample() {
+    val recording = RecordingSink()
+    val service = ReceiptService(recording)
+    service.send("ready")
+    check(recording.messages == listOf("ready"))
 }
 ```
 
-### 2. Невозможность тестирования
+This is dependency injection by constructor, even though no container is present. In production, a composition root can choose a shared implementation; a test can pass a recording fake. The service’s behavior stays independent of the choice.
 
-```kotlin
-// Singleton: как подменить для теста?
-object Analytics {
-    fun track(event: String) {
-        // Отправляет в production API --- в тестах не нужно!
-        HttpClient.post("https://analytics.prod.com/track", event)
-    }
-}
-
-class CheckoutService {
-    fun checkout() {
-        // ...
-        Analytics.track("purchase")  // ← в тестах полетят реальные запросы!
-    }
-}
-
-// С DI: легко подменить
-interface Analytics {
-    fun track(event: String)
-}
-
-class ProductionAnalytics : Analytics {
-    override fun track(event: String) {
-        HttpClient.post("https://analytics.prod.com/track", event)
-    }
-}
-
-class FakeAnalytics : Analytics {
-    val trackedEvents = mutableListOf<String>()
-    override fun track(event: String) { trackedEvents.add(event) }
-}
-
-class CheckoutService(private val analytics: Analytics) {
-    fun checkout() {
-        analytics.track("purchase")
-    }
-}
-
-// Тест:
-val fakeAnalytics = FakeAnalytics()
-val service = CheckoutService(fakeAnalytics)
-service.checkout()
-assertEquals("purchase", fakeAnalytics.trackedEvents.first())
+```mermaid
+flowchart LR
+    Caller[Application composition root] -->|constructs with explicit dependency| Service[ReceiptService]
+    Caller -->|chooses implementation| Sink[MessageSink]
+    Service -->|uses injected contract| Sink
+    Test[Test] -->|passes recording fake| Service
 ```
 
-### 3. Глобальное мутабельное состояние
+This diagram shows two separate ideas: the caller chooses the implementation, while the service names the contract it needs. Reuse does not require hidden access. Conversely, constructor injection does not itself guarantee a fresh instance or eliminate shared state; the composition root decides whether to reuse or recreate the dependency.
 
-```kotlin
-// God Object Singleton --- антипаттерн
-object AppState {
-    var currentUser: User? = null
-    var authToken: String? = null
-    var cartItems: MutableList<Item> = mutableListOf()
-    var theme: Theme = Theme.LIGHT
-    var language: String = "ru"
-    var notifications: MutableList<Notification> = mutableListOf()
-    // ... ещё 30 полей
+## DI singleton scope is still a scope
 
-    // Кто менял currentUser? Когда? Из какого потока?
-    // Удачи в отладке.
-}
+Dependency-injection containers can provide one dependency instance for a defined component. For example, Hilt documents an application `SingletonComponent` and shorter-lived activity, retained-activity, ViewModel, and service components. An unscoped binding may instead be created on each request. The component’s lifetime determines the reuse boundary; `@Singleton` does not mean one object across operating-system processes or every test container.
+
+Use such a scope when sharing is intentional, the resource’s lifetime matches that component, and its concurrency contract is known. Keep the dependency explicit at consumers. In a unit test of a constructor-injected class, instantiate it with a fake directly; a container is not required. Container-level tests are useful when the wiring or scope behavior itself is what you need to verify.
+
+```mermaid
+flowchart TD
+    ProcessA[Process A] --> LoaderA[Its loaded classes and state]
+    LoaderA --> ObjectA[Object declaration instance A]
+    ProcessB[Process B] --> LoaderB[Its loaded classes and state]
+    LoaderB --> ObjectB[Object declaration instance B]
+    Note[No shared heap or singleton identity across processes]
+    ObjectA -. separate .- Note
+    ObjectB -. separate .- Note
 ```
 
-### 4. Нарушение Single Responsibility
-
-```kotlin
-// Singleton отвечает И за бизнес-логику, И за своё создание
-object PaymentProcessor {
-    // SRP нарушен: класс управляет и платежами, и собственным жизненным циклом
-    fun process(payment: Payment): Result { /* ... */ }
-}
-```
-
----
-
-## Современная альтернатива: Dependency Injection
-
-DI-контейнеры (Hilt, Koin, Dagger) дают singleton-скоуп без недостатков паттерна:
-
-### Koin
-
-```kotlin
-// Объявление singleton-скоупа
-val appModule = module {
-    single { DatabasePool(get()) }           // один экземпляр
-    single { UserRepository(get()) }
-    factory { OrderService(get(), get()) }   // новый на каждый запрос
-}
-
-// Использование
-class OrderService(
-    private val userRepo: UserRepository,  // ← внедряется DI
-    private val db: DatabasePool           // ← тот же singleton
-) {
-    fun createOrder(userId: String): Order {
-        val user = userRepo.findById(userId)
-        return Order(user)
-    }
-}
-
-// Тест: подменяем зависимости
-@Test
-fun `create order returns valid order`() {
-    val testModule = module {
-        single { FakeUserRepository() as UserRepository }
-        single { InMemoryDatabase() as DatabasePool }
-    }
-    startKoin { modules(testModule) }
-    // ...
-}
-```
-
-### Hilt (Android)
-
-```kotlin
-@Module
-@InstallIn(SingletonComponent::class)
-object AppModule {
-    @Provides
-    @Singleton  // ← singleton scope через аннотацию
-    fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
-        Room.databaseBuilder(context, AppDatabase::class.java, "app.db")
-            .build()
-
-    @Provides
-    @Singleton
-    fun provideApiService(): ApiService =
-        Retrofit.Builder()
-            .baseUrl("https://api.example.com")
-            .build()
-            .create(ApiService::class.java)
-}
-
-// Зависимость внедряется автоматически
-@HiltViewModel
-class OrderViewModel @Inject constructor(
-    private val db: AppDatabase,      // ← singleton, управляемый DI
-    private val api: ApiService       // ← singleton, управляемый DI
-) : ViewModel() {
-    // Тестируемо: подменяем через конструктор
-}
-```
-
----
-
-## Когда `object` по-прежнему уместен
-
-Не всё нужно заворачивать в DI. `object` хорош для:
-
-### 1. Stateless-утилиты
-
-```kotlin
-object StringUtils {
-    fun isEmail(value: String): Boolean =
-        value.matches(Regex("^[\\w.-]+@[\\w.-]+\\.[a-zA-Z]{2,}$"))
-
-    fun slugify(text: String): String =
-        text.lowercase()
-            .replace(Regex("[^a-z0-9\\s-]"), "")
-            .replace(Regex("[\\s-]+"), "-")
-            .trim('-')
-}
-```
-
-### 2. Константы
-
-```kotlin
-object ApiEndpoints {
-    const val BASE_URL = "https://api.example.com/v2"
-    const val USERS = "$BASE_URL/users"
-    const val ORDERS = "$BASE_URL/orders"
-
-    const val TIMEOUT_MS = 30_000L
-    const val MAX_RETRIES = 3
-}
-```
-
-### 3. Sealed class companions
-
-```kotlin
-sealed class NetworkResult<out T> {
-    data class Success<T>(val data: T) : NetworkResult<T>()
-    data class Error(val code: Int, val message: String) : NetworkResult<Nothing>()
-    data object Loading : NetworkResult<Nothing>()  // data object = singleton
-}
-```
-
-### 4. Именованные реализации интерфейсов
-
-```kotlin
-interface Comparator<T> {
-    fun compare(a: T, b: T): Int
-}
-
-object NaturalOrder : Comparator<Int> {
-    override fun compare(a: Int, b: Int) = a.compareTo(b)
-}
-
-object ReverseOrder : Comparator<Int> {
-    override fun compare(a: Int, b: Int) = b.compareTo(a)
-}
-```
-
----
-
-## Сводная таблица: `object` vs DI
-
-```
-┌──────────────────────────────┬────────────────────────────────────┐
-│     Kotlin `object`          │     DI singleton scope             │
-├──────────────────────────────┼────────────────────────────────────┤
-│ Stateless утилиты            │ Stateful сервисы                   │
-│ Константы                    │ Репозитории                        │
-│ Pure functions               │ Сетевые клиенты                    │
-│ Sealed class variants        │ Базы данных                        │
-│ Нет внешних зависимостей     │ Есть зависимости                   │
-│ Тестировать не нужно         │ Нужно тестировать                  │
-├──────────────────────────────┼────────────────────────────────────┤
-│ Зависимости скрыты           │ Зависимости явные                  │
-│ Подменить нельзя             │ Подменяется через DI               │
-│ Создаётся при первом доступе │ Создаётся DI-контейнером           │
-│ Живёт вечно                  │ Живёт в scope (app, activity, ...)│
-└──────────────────────────────┴────────────────────────────────────┘
-```
-
----
-
-## Антипаттерны Singleton
-
-### God Object Singleton
-
-```kotlin
-// Всё в одном object --- нарушает SRP, OCP, и здравый смысл
-object AppManager {
-    fun login(email: String, password: String) { /* ... */ }
-    fun logout() { /* ... */ }
-    fun fetchProducts() { /* ... */ }
-    fun addToCart(item: Item) { /* ... */ }
-    fun checkout() { /* ... */ }
-    fun sendNotification(msg: String) { /* ... */ }
-    fun updateTheme(theme: Theme) { /* ... */ }
-    fun clearCache() { /* ... */ }
-    // ... 200 методов
-}
-```
-
-### Singleton вместо DI
-
-```kotlin
-// Не делайте так:
-class UserViewModel : ViewModel() {
-    // Прямые обращения к singleton --- невозможно тестировать
-    private val repo = UserRepository  // object
-    private val api = ApiClient        // object
-    private val cache = AppCache       // object
-    private val analytics = Analytics  // object
-}
-```
-
-### Мутабельный singleton без синхронизации
-
-```kotlin
-// Race condition гарантирован:
-object SessionManager {
-    var currentSession: Session? = null  // ← кто угодно может записать
-    var tokens = mutableMapOf<String, String>() // ← не потокобезопасно
-}
-```
-
----
-
-## Проверь себя
-
-> [!question]- Как Kotlin `object` обеспечивает потокобезопасность singleton без synchronized?
-> Компилятор генерирует класс с `static final INSTANCE` полем, инициализируемым в `static {}` блоке. JVM гарантирует, что static initializer выполняется ровно один раз, атомарно, при первой загрузке класса. Это тот же механизм, который делает enum-singleton Блоха потокобезопасным --- без `volatile`, `synchronized` или double-checked locking.
-
-> [!question]- Почему `object` потокобезопасен для создания экземпляра, но не для мутабельных данных внутри?
-> `object` гарантирует единственность экземпляра (через static initializer), но `var count = 0` и `count++` внутри `object` --- это обычные операции чтения-записи без синхронизации. Для защиты нужно: `AtomicInteger` для примитивов, `Mutex` для корутин, `ConcurrentHashMap` для коллекций, или `@Synchronized` для методов.
-
-> [!question]- Когда `object` оправдан, а когда лучше DI singleton scope?
-> `object` оправдан для: stateless-утилит (pure functions), констант, sealed class companions, именованных реализаций интерфейсов без зависимостей. DI singleton scope лучше для: stateful-сервисов, классов с внешними зависимостями, всего, что нужно тестировать и подменять mock-ами. Ключевой критерий: если есть зависимости или мутабельное состояние --- DI.
-
-> [!question]- Назовите 3 причины, почему Singleton считают антипаттерном.
-> (1) **Скрытые зависимости**: `UserRepository.findById()` не видно в конструкторе класса. (2) **Сложность тестирования**: нельзя подменить singleton mock-ом без рефлексии. (3) **Глобальное мутабельное состояние**: любой код может изменить данные в singleton, отладка race conditions практически невозможна. Дополнительно: нарушение SRP (класс управляет и логикой, и своим жизненным циклом).
-
-> [!question]- Чем `companion object` отличается от `object` и в чём его связь с Factory Method?
-> `object` --- standalone singleton. `companion object` --- singleton, привязанный к классу, доступный через `ClassName.method()`. Companion object часто используется как Factory Method: приватный конструктор класса + публичные фабричные методы в companion (`User.fromEmail()`, `User.guest()`). В отличие от Java static, companion может реализовывать интерфейсы.
-
----
-
-## Ключевые карточки
-
-Как Kotlin `object` реализован на уровне байткода?
-?
-Компилятор генерирует Java-класс с: (1) `public static final INSTANCE` полем, (2) приватным конструктором, (3) `static {}` блоком, который создаёт экземпляр. JVM гарантирует потокобезопасность и ленивую инициализацию (при первой загрузке класса). Эквивалент enum-singleton из "Effective Java".
-
-Какие три режима `lazy {}` существуют в Kotlin?
-?
-`SYNCHRONIZED` (default) --- потокобезопасный, с lock, один поток вычисляет. `NONE` --- без синхронизации, быстрее, только для однопоточного кода. `PUBLICATION` --- несколько потоков могут вычислить параллельно, но все увидят одно и то же значение (первое успешное).
-
-Почему Singleton нарушает SRP?
-?
-Класс отвечает за две вещи: (1) бизнес-логику и (2) контроль собственного создания (один экземпляр). В DI-подходе создание и lifecycle управляется контейнером, а класс занимается только своей основной задачей.
-
-Когда `object` предпочтительнее DI singleton scope?
-?
-Для stateless-утилит (pure functions), констант (`const val`), sealed class companions (`data object Loading`), именованных реализаций интерфейсов без зависимостей. Если у объекта нет мутабельного состояния и внешних зависимостей --- `object` проще и не требует DI-инфраструктуры.
-
-Как защитить мутабельные данные внутри `object`?
-?
-`AtomicInteger`/`AtomicReference` для примитивов и ссылок. `Mutex().withLock { }` для suspend-функций в корутинах. `ConcurrentHashMap` для потокобезопасных коллекций. `@Synchronized` на методах как простое решение (но блокирует весь метод). `object` гарантирует один экземпляр, но не синхронизацию операций с данными.
-
-Чем DI singleton scope лучше классического Singleton?
-?
-(1) Зависимости явные (через конструктор), видны при чтении кода. (2) Легко тестировать --- подменяем через конструктор или DI-модуль. (3) Lifecycle управляется контейнером (app scope, activity scope). (4) Нет глобального состояния --- DI может создать отдельный scope для каждого теста.
-
-В чём разница между `object` и `companion object`?
-?
-`object` --- standalone singleton, обращение по имени: `DatabasePool.getConnection()`. `companion object` --- singleton внутри класса, обращение через класс: `User.create()`. Companion может реализовывать интерфейсы. В байткоде оба --- класс с `INSTANCE`, но companion вложен в родительский класс.
-
-Почему double-checked locking в Java был проблемой?
-?
-До Java 5 (без `volatile`) JVM могла переупорядочить инструкции: поток A видел не-null ссылку на полуинициализированный объект. Нужны `volatile` + `synchronized` + две проверки null. В Kotlin `object` решает это через static initializer, а `lazy {}` --- через `SYNCHRONIZED` режим по умолчанию. Вся сложность спрятана в компиляторе.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Обзор | [[design-patterns-overview]] | Классификация всех паттернов, Kotlin-замены |
-| Creational | [[factory-pattern]] | `companion object` как фабрика --- мост от Singleton к Factory |
-| DI | [[android-dependency-injection]] | Hilt, Koin --- как DI заменяет Singleton в Android |
-| Kotlin | [[kotlin-oop]] | `object`, `companion object`, delegation `by` |
-| Concurrency | kotlin-coroutines-fundamentals | `Mutex`, `StateFlow` --- потокобезопасность в корутинах |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Gamma E. et al. (1994). Design Patterns. Addison-Wesley.** — оригинальное описание Singleton: мотивация, реализация, потокобезопасность
-- **Gamma E. (2009). Интервью.** — «I'm in favor of dropping Singleton» — один из авторов GoF о проблемах паттерна
-- **Fowler M. (2004). Inversion of Control Containers and the Dependency Injection Pattern.** — DI как альтернатива Singleton для управления lifecycle
-
-### Практические руководства
-- Gamma E., Helm R., Johnson R., Vlissides J. (1994). *Design Patterns: Elements of Reusable Object-Oriented Software* --- оригинальное описание паттерна Singleton
-- Bloch J. (2018). *Effective Java*, 3rd ed. --- Item 3: Enforce the singleton property with a private constructor or an enum type
-- Moskala M. (2021). *Effective Kotlin* --- рекомендации по `object`, `companion object` и factory functions
-- [Kotlin Docs: Object Declarations](https://kotlinlang.org/docs/object-declarations.html) --- официальная документация `object` и `companion object`
-- [Baeldung: Singleton Classes in Kotlin](https://www.baeldung.com/kotlin/singleton-classes) --- обзор реализаций с bytecode-анализом
-- [Internals of object class - Singleton in Kotlin](https://outcomeschool.substack.com/p/internals-of-object-class-singleton) --- деcompiled bytecode и JVM-гарантии
-- [Singleton vs Dependency Injection](https://enterprisecraftsmanship.com/posts/singleton-vs-dependency-injection/) --- сравнение подходов
-- [The Problems with Singletons and Why You Should Use DI](https://medium.com/@fatihcyln/the-problems-with-singletons-and-why-you-should-use-di-instead-5a0fa0a5baed) --- критика Singleton
-
----
-
-*Проверено: 2026-02-19*
+For a mobile app, an application-level DI component can share an instance among objects in that component, while separate app processes still have separate memory. On a server, a per-container singleton may be duplicated by multiple containers, workers, or replicas. If coordination must span those boundaries, use an explicit IPC or distributed coordination design with its own failure and consistency model.
+
+## When a singleton is a poor fit
+
+### Hidden dependencies and test coupling
+
+A call such as `Analytics.track(...)` can hide network I/O, clock access, persistence, or global mutation. It becomes harder to reason about and isolate than a declared dependency. A small stateless formatting function is different: it needs no lifetime or mutable state to coordinate.
+
+**Counterexample:** a class with one method that depends on a clock and a notification client does not become simpler because both are `object` declarations. It has two meaningful collaborators. Inject them, then choose their sharing scope at the composition root.
+
+### Shared mutable state
+
+Global caches and session holders can leak state between requests or tests. They need eviction, synchronization, tenant isolation, and cleanup policies. A named global makes access easy; it does not define who may mutate the value or when it is reset.
+
+### Lifetime mismatch
+
+A process-wide object is usually the wrong owner for a request-scoped transaction, screen-scoped resource, or user-specific session. Reusing an object longer than its dependencies remain valid can retain stale credentials, contexts, or resources. Scope according to the dependency graph and lifecycle, not according to how convenient a global property looks.
+
+### Overstated resource savings
+
+“Without a singleton, every module creates its own connection pool” is not a valid general argument. A composition root or DI scope can share one pool without global access, and a pool library may already control its internal resources. First identify repeated construction and the actual cost; do not assume one instance is always faster or safer.
+
+## A decision guide
+
+| Requirement | Starting point | Check before choosing |
+|---|---|---|
+| Pure calculation or named stateless policy | Top-level function or `object` | Would an ordinary function be simpler? Is there any state to own? |
+| One well-known implementation with no replaceable dependency | Kotlin `object` | Is its scope one loaded runtime instance, and is its state immutable or synchronized? |
+| A class-level construction function | `companion object` or top-level factory | Does each call create a new value, return a cached value, or enforce identity? State that contract. |
+| Reuse inside one application component | DI binding with an explicit component scope | Does the resource lifetime match the component? Can consumers still receive it explicitly? |
+| Request-, screen-, or test-specific resource | Constructor/function parameter or shorter DI scope | Who creates, cancels, closes, and replaces it? |
+| Shared state across processes or replicas | IPC, database, or distributed coordination mechanism | What consistency, failure, persistence, and ownership guarantees are required? |
+| Expensive value computed at first property access | `lazy` with an explicit thread-safety mode | Can initialization repeat? What happens on exception, cancellation, or resource cleanup? |
+
+A singleton can be the right implementation for a genuinely unique, well-scoped object. A global mutable registry used to avoid passing dependencies is a different design. Name the scope and access path before judging either one.
+
+## Common misconceptions
+
+- **“Kotlin `object` is thread-safe.”** Its initialization is documented as thread-safe. Its ordinary mutable properties and multi-step methods are not automatically synchronized.
+- **“There can only be one in the entire program.”** The relevant runtime scope matters; separate processes do not share one object identity.
+- **“A DI singleton is global.”** It is reused within a configured component/container lifetime. Other components, tests, containers, processes, or replicas may have other instances.
+- **“`companion object` means every created class instance shares a cached value.”** It means the companion is associated with the class. A factory method can still create a fresh value every call.
+- **“`lazy` makes resource setup safe.”** The mode controls initialization and publication. It does not define disposal, retries beyond the initializer exception behavior, or the safety of side effects.
+- **“All singleton patterns are automatically untestable.”** Tests can often call a pure object directly. Hidden mutable state and hard-coded external dependencies are the specific sources of coupling; constructor injection or resettable globals may be appropriate depending on the contract.
+- **“Singleton always saves memory or connections.”** The actual object graph, pool implementation, scope, and construction cost determine that. Measure or inspect the resource owner instead of inferring benefits from the name.
+
+## Exercises
+
+1. Add a mutable field to `TextRules`. Which behavior becomes order-dependent? Rewrite the example as a pure top-level function or state why a scoped owner is needed.
+2. In the `PUBLICATION` example, make the initializer increment a counter. Run two threads and explain why initializer side effects must tolerate repeated execution.
+3. Write two `ReceiptService` tests that pass different `RecordingSink` instances. What test state would have leaked if the sink had been global?
+4. A server has four worker processes and three replicas. How many Kotlin `object` instances may exist? Which design should own a cross-replica lock?
+5. A lazily initialized database client can fail during setup and must later be closed. Define retry, cleanup, and replacement behavior before choosing `lazy`.
+
+## Review questions
+
+1. What exact scope makes the object unique: class loader, DI component, request, process, or another boundary?
+2. Is the global access path needed, or can construction choose an implementation and pass it explicitly?
+3. Which mutable operations require atomicity or synchronization? Is the invariant larger than one atomic operation?
+4. Which dependencies can a test replace without reflection or global reset hooks?
+5. What lifecycle owns initialization, cancellation, closing, replacement, and test isolation?
+6. Can a lazy initializer run more than once? What happens if it throws?
+7. Does the requirement span processes or replicas? If so, why would an in-memory object be sufficient?
+
+## Key ideas
+
+- A singleton is defined relative to a scope. “One per application” must identify the process, component, container, or runtime boundary.
+- Kotlin `object` offers concise named-instance syntax and documented thread-safe, first-access initialization; this does not protect mutable operations.
+- `companion object` construction methods do not imply that constructed values are singletons. `lazy` property initialization is another independent contract.
+- DI can reuse an instance inside a component while keeping dependencies explicit. Scope, concurrency, and lifecycle still need deliberate design.
+- A process-local object cannot coordinate a database cluster or independent processes. Cross-boundary requirements need IPC or a durable/distributed mechanism.
+- Prefer the narrowest useful scope and explicit dependencies when state, external resources, tests, or replacement matter.
+
+## Further reading in this vault
+
+- [[design-patterns-overview]] — select patterns by the change and access boundary.
+- [[factory-pattern]] — separate construction choice from instance lifetime.
+- [[android-dependency-injection]] — application and shorter-lived Android scopes.
+- [[kotlin-oop]] — Kotlin objects, companions, and class relationships.
+- [[solid-principles]] — dependency direction and responsibility boundaries.
+
+## References
+
+### Official language, runtime, and platform documentation
+
+- Kotlin documentation: [Object declarations and expressions](https://kotlinlang.org/docs/object-declarations.html) describes object-declaration initialization and companion objects.
+- Kotlin documentation: [Delegated properties](https://kotlinlang.org/docs/delegated-properties.html#lazy-properties) and [the `lazy` API](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/lazy.html) describe the initialization modes and retry behavior.
+- Oracle, [Java Language Specification, §12.2.2](https://docs.oracle.com/javase/specs/jls/se25/html/jls-12.html#jls-12.2.2) on class-loader consistency and [§12.4.2](https://docs.oracle.com/javase/specs/jls/se25/html/jls-12.html#jls-12.4.2) on class initialization. These support JVM context, not a claim about every Kotlin target’s generated bytecode.
+- Android Developers: [Hilt components and scopes](https://developer.android.com/training/dependency-injection/hilt-android#scoping) describes component-bound reuse; [Hilt testing](https://developer.android.com/training/dependency-injection/hilt-testing) explains replacing bindings and constructing constructor-injected classes directly in unit tests.
+
+### Further reading
+
+- Gamma, Helm, Johnson, and Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), for the original Singleton pattern description; the book text was not retrieved for this review.
+- Bloch, *Effective Java*, 3rd ed. (2018), Item 3, for Java singleton construction techniques; the book text was not retrieved here.
+- Fowler, “Inversion of Control Containers and the Dependency Injection Pattern” (2004), for the terminology and composition boundary; the article was not retrieved in this review.
+
+*Technical and editorial review: 2026-11-06.*

@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 24
-difficulty: 5
 status: published
 difficulty: intermediate
 target-role: [tech-lead, em, director, vpe, cto]
@@ -24,7 +23,6 @@ prerequisites:
   - "[[ic-vs-management]]"
   - "[[em-fundamentals]]"
 ---
-
 # Первые 90 дней в роли лидера
 
 > **TL;DR:** Первые 90 дней определяют успех в новой роли. Структура: **Listen → Learn → Then Lead**. Первые 30 дней — слушай и учись. Следующие 30 — формируй план. Последние 30 — начинай менять.

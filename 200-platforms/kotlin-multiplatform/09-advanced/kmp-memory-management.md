@@ -28,8 +28,8 @@ cs-foundations:
 status: published
 reading_time: 39
 difficulty: 8
+type: concept
 ---
-
 # KMP Memory Management
 
 > **TL;DR:** Kotlin/Native использует tracing GC (stop-the-world mark + concurrent sweep), Swift — ARC. Интеграция автоматическая, НО mixed retain cycles (Kotlin + Obj-C) не собираются — используй weak references! Для interop loops — autoreleasepool. freeze() deprecated с Kotlin 1.7.20. Мониторинг: `-Xruntime-logs=gc=info` и Xcode Instruments signposts.

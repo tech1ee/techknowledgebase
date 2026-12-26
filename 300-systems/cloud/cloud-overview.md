@@ -1,7 +1,9 @@
 ---
-title: "Cloud: карта раздела"
+title: "Cloud Computing: Learning Map"
+aliases:
+  - Cloud Learning Map
 created: 2025-12-22
-modified: 2025-12-22
+modified: 2026-11-07
 type: moc
 status: published
 area: cloud
@@ -14,355 +16,162 @@ tags:
   - type/moc
   - level/beginner
 related:
-  - "[[cloud-platforms-essentials]]"
-  - "[[cloud-aws-core-services]]"
-  - "[[cloud-gcp-core-services]]"
-  - "[[cloud-serverless-patterns]]"
-  - "[[cloud-networking-security]]"
-  - "[[cloud-disaster-recovery]]"
-reading_time: 6
+  - "cloud-platforms-essentials.md"
+  - "cloud-aws-core-services.md"
+  - "cloud-gcp-core-services.md"
+  - "cloud-serverless-patterns.md"
+  - "cloud-networking-security.md"
+  - "cloud-disaster-recovery.md"
+prerequisites:
+  - "../networking/01-fundamentals/networking-overview.md"
+  - "../databases/databases-overview.md"
+reading_time: 9
 difficulty: 3
+lang: en
 ---
 
-# Cloud: карта раздела
-
-> Облачные платформы — инфраструктура современных приложений. AWS, GCP, Azure предлагают сотни сервисов, но core концепции одинаковы.
-
----
-
-## Теоретические основы
-
-> **Cloud Computing** — модель предоставления вычислительных ресурсов (серверы, хранилища, сети, ПО) по запросу через интернет с оплатой по использованию. Формализовано NIST (2011) через 5 обязательных характеристик.
-
-### 5 характеристик облака (NIST SP 800-145)
-
-| Характеристика | Определение |
-|----------------|-------------|
-| **On-demand self-service** | Потребитель может выделить ресурсы самостоятельно, без участия провайдера |
-| **Broad network access** | Доступ через стандартные сетевые механизмы (HTTP, SSH) с любого устройства |
-| **Resource pooling** | Ресурсы провайдера обслуживают множество потребителей (multi-tenancy) |
-| **Rapid elasticity** | Ресурсы масштабируются быстро и автоматически по спросу |
-| **Measured service** | Использование измеряется, контролируется и тарифицируется |
-
-### Три модели обслуживания
-
-| Модель | Что управляет провайдер | Что управляет клиент | Пример |
-|--------|------------------------|---------------------|--------|
-| **IaaS** | Hardware, networking, hypervisor | OS, middleware, apps, data | EC2, Compute Engine |
-| **PaaS** | + OS, middleware, runtime | Apps, data | App Engine, Elastic Beanstalk |
-| **SaaS** | Всё | Данные и конфигурация | Gmail, Salesforce |
-
-> **См. также**: [[cloud-platforms-essentials]] — AWS/GCP/Azure, [[os-virtualization]] — основы виртуализации
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Базовый Linux** | Облачные VM работают на Linux | Любой курс по Linux |
-| **Networking** | VPC, IP, порты, балансировщики | [[networking-overview]] |
-| **Что такое БД** | Managed databases — ключевой сервис | [[databases-overview]] |
-
-### Терминология для новичков
-
-> 💡 **Облако** = чужие компьютеры, которые ты арендуешь через интернет
-
-| Термин | Значение | Аналогия |
-|--------|----------|----------|
-| **IaaS** | Infrastructure as a Service (VM, сети) | **Аренда пустого офиса** — ты ставишь мебель |
-| **PaaS** | Platform as a Service (managed DB, etc) | **Коворкинг** — мебель и Wi-Fi уже есть |
-| **SaaS** | Software as a Service (Gmail, Slack) | **Готовый сервис** — просто пользуйся |
-| **Serverless** | Код без управления серверами | **Такси** — платишь за поездку, не за машину |
-| **Region** | Географический дата-центр | **Город** — Франкфурт, Сингапур |
-| **AZ** | Availability Zone — независимый дата-центр | **Район города** — один сгорел, другие работают |
-
----
-
-## TL;DR
-
-- **IaaS** — виртуальные машины, сети, storage (EC2, Compute Engine)
-- **PaaS** — managed services: БД, очереди, кэш (RDS, Cloud SQL)
-- **Serverless** — функции без серверов (Lambda, Cloud Functions)
-- **Выбор провайдера:** AWS для enterprise, GCP для ML/analytics, Azure для Microsoft стека
-
----
-
-## Быстрая навигация
-
-| Вопрос | Куда идти |
-|--------|-----------|
-| Основы облачных моделей? | [[cloud-platforms-essentials]] |
-| AWS сервисы для разработчика? | [[cloud-aws-core-services]] |
-| GCP сервисы для разработчика? | [[cloud-gcp-core-services]] |
-| Serverless архитектура? | [[cloud-serverless-patterns]] |
-| VPC, Security Groups, IAM? | [[cloud-networking-security]] |
-| Disaster Recovery в облаке? | [[cloud-disaster-recovery]] |
-
----
-
-## Путь обучения
-
-```
-                    ┌─────────────────────────┐
-                    │   Cloud Fundamentals    │
-                    │   (IaaS, PaaS, SaaS,    │
-                    │    модели ценообразов.) │
-                    └───────────┬─────────────┘
-                                │
-              ┌─────────────────┼─────────────────┐
-              │                 │                 │
-    ┌─────────▼───────┐ ┌───────▼───────┐ ┌───────▼───────┐
-    │   Compute       │ │   Storage     │ │   Networking  │
-    │   (EC2, Lambda, │ │   (S3, EBS,   │ │   (VPC, ALB,  │
-    │   ECS, EKS)     │ │   CloudFront) │ │   Route53)    │
-    └─────────┬───────┘ └───────┬───────┘ └───────┬───────┘
-              │                 │                 │
-              └─────────────────┼─────────────────┘
-                                │
-                    ┌───────────▼─────────────┐
-                    │   Managed Services      │
-                    │   (RDS, ElastiCache,    │
-                    │    SQS, SNS, etc.)      │
-                    └───────────┬─────────────┘
-                                │
-              ┌─────────────────┼─────────────────┐
-              │                 │                 │
-    ┌─────────▼───────┐ ┌───────▼───────┐ ┌───────▼───────┐
-    │   Security      │ │   Serverless  │ │   DR & HA     │
-    │   (IAM, KMS,    │ │   (Lambda,    │ │   (Multi-AZ,  │
-    │   Security Grp) │ │   API Gateway)│ │   Multi-Region│
-    └─────────────────┘ └───────────────┘ └───────────────┘
-```
-
----
-
-## Статьи по категориям
-
-### Фундамент
-
-| Статья | Описание | Связи |
-|--------|----------|-------|
-| [[cloud-platforms-essentials]] | IaaS/PaaS/SaaS, сравнение провайдеров, модели стоимости | → все статьи |
-
-### Провайдеры
-
-| Статья | Описание | Связи |
-|--------|----------|-------|
-| [[cloud-aws-core-services]] | EC2, RDS, Lambda, S3, IAM — практические паттерны | → serverless |
-| [[cloud-gcp-core-services]] | Compute Engine, Cloud SQL, Cloud Functions, BigQuery | → serverless |
-
-### Архитектура
-
-| Статья | Описание | Связи |
-|--------|----------|-------|
-| [[cloud-serverless-patterns]] | Lambda, event-driven, Step Functions, cold starts | → architecture |
-| [[cloud-networking-security]] | VPC, Security Groups, IAM policies, Zero Trust | → security |
-| [[cloud-disaster-recovery]] | Multi-AZ, Multi-Region, RTO/RPO, failover | → databases |
-
----
-
-## AWS vs GCP vs Azure
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                СРАВНЕНИЕ ПРОВАЙДЕРОВ                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  AWS (Amazon Web Services)                                      │
-│  • Крупнейший: ~32% рынка                                      │
-│  • Больше всего сервисов (200+)                                │
-│  • Лучшая документация и community                             │
-│  • Enterprise-ready                                            │
-│  • Use case: любой, default выбор                              │
-│                                                                 │
-│  GCP (Google Cloud Platform)                                    │
-│  • ~10% рынка                                                  │
-│  • Лучший для ML/AI (Vertex AI, TPU)                          │
-│  • BigQuery — лучший data warehouse                           │
-│  • Kubernetes native (GKE от создателей K8s)                  │
-│  • Use case: analytics, ML, Kubernetes                         │
-│                                                                 │
-│  Azure (Microsoft)                                              │
-│  • ~23% рынка                                                  │
-│  • Интеграция с Microsoft (AD, Office 365)                    │
-│  • Hybrid cloud (Azure Arc)                                    │
-│  • Enterprise с Windows стеком                                 │
-│  • Use case: Microsoft shops, enterprise                       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Соответствие сервисов
-
-| Категория | AWS | GCP | Azure |
-|-----------|-----|-----|-------|
-| **Compute** | EC2 | Compute Engine | Virtual Machines |
-| **Containers** | ECS, EKS | Cloud Run, GKE | AKS, Container Apps |
-| **Serverless** | Lambda | Cloud Functions | Azure Functions |
-| **Object Storage** | S3 | Cloud Storage | Blob Storage |
-| **SQL DB** | RDS | Cloud SQL | Azure SQL |
-| **NoSQL** | DynamoDB | Firestore | Cosmos DB |
-| **Caching** | ElastiCache | Memorystore | Azure Cache |
-| **Queue** | SQS | Pub/Sub | Service Bus |
-| **CDN** | CloudFront | Cloud CDN | Azure CDN |
-| **DNS** | Route 53 | Cloud DNS | Azure DNS |
-| **IAM** | IAM | Cloud IAM | Azure AD |
-| **Secrets** | Secrets Manager | Secret Manager | Key Vault |
-| **Monitoring** | CloudWatch | Cloud Monitoring | Azure Monitor |
-
----
-
-## Ключевые концепции
-
-| Концепция | Что это | Почему важно |
-|-----------|---------|--------------|
-| **Region** | Географическая локация (us-east-1) | Latency, compliance, DR |
-| **Availability Zone (AZ)** | Изолированный датацентр в регионе | High Availability |
-| **VPC** | Virtual Private Cloud — изолированная сеть | Security, network isolation |
-| **IAM** | Identity and Access Management | Who can do what |
-| **Security Group** | Firewall на уровне instance | Ingress/egress control |
-| **Auto Scaling** | Автоматическое масштабирование | Cost optimization, HA |
-| **Load Balancer** | Распределение трафика | HA, scaling |
-
----
-
-## Числа, которые нужно знать
-
-| Метрика | Значение | Контекст |
-|---------|----------|----------|
-| Lambda cold start | 100-500ms | Первый вызов после простоя |
-| Lambda timeout | 15 min max | Для долгих задач — Step Functions |
-| S3 durability | 99.999999999% | "11 nines" — практически не теряет |
-| S3 availability | 99.99% | 52 минуты downtime в год |
-| RDS Multi-AZ failover | 60-120 sec | Автоматический при сбое |
-| Cross-region latency | 50-150ms | Для DR и geo-distribution |
-| Reserved vs On-Demand | до 72% экономии | 1-3 года commitment |
-| Spot instances | до 90% экономии | Может быть прерван |
-
----
-
-## Связи с другими разделами
-
-- [[databases-overview]] — managed databases (RDS, Cloud SQL)
-- [[devops-overview]] — IaC, CI/CD в облаке
-- [[security-overview]] — cloud security, IAM
-- [[architecture-overview]] — cloud-native архитектура
-- [[kubernetes-basics]] — managed Kubernetes (EKS, GKE)
-
----
-
-## Инструменты
-
-### Infrastructure as Code
-- **Terraform** — multi-cloud IaC
-- **AWS CDK** — IaC на TypeScript/Python
-- **Pulumi** — IaC на общих языках
-
-### CLI
-- **AWS CLI** — aws s3 cp, aws ec2 describe-instances
-- **gcloud CLI** — gcloud compute instances list
-- **Azure CLI** — az vm list
-
-### Стоимость
-- **AWS Cost Explorer** — анализ затрат
-- **Infracost** — cost estimation для Terraform
-- **Spot.io** — оптимизация spot instances
-
----
-
-## Источники
-
-### Теоретические основы
-- NIST SP 800-145 (2011). *The NIST Definition of Cloud Computing*. — Формальное определение 5 характеристик, 3 моделей обслуживания, 4 моделей развёртывания
-- Armbrust M. et al. (2010). *A View of Cloud Computing* (Berkeley). — Академический взгляд на облачные вычисления
-
-### Практические руководства
-- [AWS Documentation](https://docs.aws.amazon.com/)
-- [Google Cloud Documentation](https://cloud.google.com/docs)
-- [Azure Documentation](https://docs.microsoft.com/azure/)
-- Davis C. (2019). *Cloud Native Patterns*. — Паттерны облачных приложений
-
----
-
-## Статистика раздела
-
-| Метрика | Значение |
-|---------|----------|
-| Всего статей | 7 |
-| Категорий | 3 |
-| Последнее обновление | 2025-12-22 |
-
----
-
-## Проверь себя
-
-> [!question]- Почему Availability Zone (AZ) — это не просто "ещё один сервер", а архитектурная концепция? Как AZ связана с High Availability?
-> AZ — это физически изолированный дата-центр внутри региона с независимым питанием, охлаждением и сетью. Архитектурная суть: размещение приложения в нескольких AZ означает, что выход из строя одного дата-центра (пожар, отключение питания) не останавливает сервис. Это не просто резервная копия — это параллельная работа. Multi-AZ deployment + Load Balancer = автоматический failover без участия человека. Сравните с [[cloud-disaster-recovery]] — Multi-Region идёт ещё дальше, защищая от катастроф на уровне целого региона.
-
-> [!question]- Компания с Windows-стеком и Active Directory выбирает облако. Почему Azure — не единственный вариант, но объективно лучший выбор? Какие аргументы против AWS/GCP?
-> Azure интегрирован с Microsoft экосистемой нативно: Azure AD заменяет on-premises AD, Office 365 и Azure работают в единой среде, .NET приложения деплоятся без адаптации. AWS и GCP могут работать с Windows workloads (EC2/Compute Engine поддерживают Windows Server), но интеграция с AD потребует настройки коннекторов, лицензирование Microsoft ПО обойдётся дороже, а hybrid cloud сценарии (Azure Arc) проще реализовать на Azure. Главный аргумент "за" AWS/GCP — если команда уже имеет экспертизу в этих платформах, переход на Azure ради AD может не окупиться.
-
-> [!question]- Reserved instances дают до 72% экономии, spot instances — до 90%. Почему тогда не перевести всё на spot?
-> Spot instances облачный провайдер может забрать в любой момент (с уведомлением ~2 минуты), когда ему нужны ресурсы для on-demand клиентов. Это делает их непригодными для stateful-сервисов (БД, очереди) и latency-sensitive приложений. Spot подходит для batch-обработки, CI/CD runners, тренировки ML-моделей — задач, которые можно прервать и перезапустить. Reserved — для стабильной базовой нагрузки (baseline), on-demand — для пиков, spot — для задач, толерантных к прерыванию. Это связано с [[cloud-serverless-patterns]] — serverless решает проблему иначе: платишь только за реальное использование.
-
-> [!question]- Как связаны VPC, Security Groups и IAM? Почему одного из этих механизмов недостаточно для безопасности?
-> Это три уровня защиты по принципу defense in depth. VPC — сетевая изоляция (кто вообще может видеть ваши ресурсы). Security Groups — firewall на уровне экземпляра (какой трафик пропускать). IAM — управление доступом на уровне API (кто что может делать с ресурсами). Без VPC — ресурсы в общей сети. Без Security Groups — любой трафик внутри VPC проходит. Без IAM — любой аутентифицированный пользователь может удалить всё. Подробнее в [[cloud-networking-security]].
-
----
-
-## Ключевые карточки
-
-IaaS, PaaS, SaaS — в чём разница на примере?
-?
-IaaS (EC2) — аренда пустого сервера, вы ставите всё сами. PaaS (RDS) — готовая платформа, управляете только данными. SaaS (Gmail) — готовый продукт, просто пользуетесь.
-
-Что такое Region и Availability Zone в облаке?
-?
-Region — географическая локация с несколькими дата-центрами (например, us-east-1). AZ — изолированный дата-центр внутри региона с независимым питанием и сетью. Multi-AZ = высокая доступность.
-
-AWS vs GCP vs Azure — ключевые различия?
-?
-AWS (~32% рынка) — крупнейший, больше всего сервисов, default выбор. GCP (~10%) — лучший для ML/AI и Kubernetes (GKE). Azure (~23%) — интеграция с Microsoft стеком и hybrid cloud.
-
-Какова durability S3 и что это значит практически?
-?
-S3 durability — 99.999999999% (11 nines). Это означает, что при хранении 10 миллионов объектов вы статистически потеряете один объект раз в 10,000 лет. Availability при этом 99.99% — ~52 минуты downtime в год.
-
-Lambda cold start — что это и сколько длится?
-?
-Cold start — задержка при первом вызове Lambda после простоя (загрузка контейнера, инициализация runtime). Длится 100-500ms. Для долгих задач (>15 мин) Lambda не подходит — используйте Step Functions.
-
-Чем отличается Serverless от IaaS?
-?
-IaaS — вы управляете VM, платите за аренду сервера 24/7. Serverless — код выполняется без управления серверами, платите только за время выполнения. Аналогия: IaaS = аренда машины, Serverless = такси.
-
-Что такое VPC и зачем он нужен?
-?
-VPC (Virtual Private Cloud) — изолированная виртуальная сеть в облаке. Обеспечивает сетевую изоляцию ресурсов, контроль IP-адресации, маршрутизации и правил доступа. Без VPC ресурсы были бы в общей публичной сети.
-
-Reserved vs On-Demand vs Spot instances?
-?
-On-Demand — платишь по часам без обязательств. Reserved — commitment на 1-3 года, экономия до 72%. Spot — свободные мощности провайдера, экономия до 90%, но может быть прервано в любой момент.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[cloud-platforms-essentials]] | Углубиться в модели облака: IaaS/PaaS/SaaS, ценообразование |
-| Углубиться | [[cloud-aws-core-services]] | Практические паттерны работы с EC2, RDS, Lambda, S3 |
-| Углубиться | [[cloud-gcp-core-services]] | Сервисы GCP: Compute Engine, BigQuery, Cloud Functions |
-| Смежная тема | [[databases-overview]] | Managed databases — ключевой cloud-сервис (RDS, Cloud SQL) |
-| Смежная тема | [[devops-overview]] | IaC, CI/CD и деплой в облачной инфраструктуре |
-| Смежная тема | [[kubernetes-basics]] | Managed Kubernetes (EKS, GKE, AKS) — оркестрация в облаке |
-| Обзор | [[cloud-networking-security]] | VPC, Security Groups, IAM — безопасность облака |
-
----
-
-*Создано: 2025-12-22*
-
----
-
-*Проверено: 2026-01-09*
+# Cloud Computing: Learning Map
+
+Cloud computing is a way to provision a shared pool of configurable computing resources—such as networks, storage, applications, and servers—over a network. Resources can be provisioned and released with relatively little provider interaction. The familiar shorthand “someone else’s computers” is memorable, but it leaves out the service contracts, control boundaries, billing, failure domains, and operational work that determine whether a cloud design is safe and useful.
+
+This map gives you a route through the cloud chapter set. Start with the model and responsibility boundaries, then learn provider services, and only then compare architectures. The vocabulary is common across platforms; service behavior, regional availability, quotas, prices, and security controls are provider- and product-specific. Always verify those details in the documentation for the exact service and region you plan to use.[^1]
+
+## A working definition
+
+NIST describes cloud computing through five characteristics, three service models, and four deployment models. The definition is a useful taxonomy, not a claim that every product bearing a “cloud” label implements all characteristics equally.[^1]
+
+| Characteristic | Practical meaning | What it does not promise |
+|---|---|---|
+| **On-demand self-service** | An authorized consumer can provision a resource through a portal, API, or automation. | That the request is approved, quota is available, or capacity appears instantly. |
+| **Broad network access** | Services are reachable through standard network mechanisms from supported clients. | That a service is public, secure by default, or reachable from every network. |
+| **Resource pooling** | A provider serves multiple consumers from a shared resource pool, with logical isolation controls. | That workloads share one undifferentiated machine or that the customer can ignore isolation. |
+| **Rapid elasticity** | Capacity can expand or contract as conditions change, sometimes automatically. | That every component scales at the same rate or that scaling is unlimited and instantaneous. |
+| **Measured service** | Usage is metered and can inform monitoring and billing. | That the bill is simple, predictable, or limited to the resource most visible in a dashboard. |
+
+The last distinction matters in practice: a small compute bill can sit beside substantial database, storage-request, logging, network-egress, support, or data-transfer charges. Before deployment, identify the measurable units that drive the whole workload cost.[^1]
+
+## Service models are responsibility boundaries
+
+IaaS, PaaS, and SaaS describe broad divisions of control. They are not a universal ranking from “more difficult” to “better,” and real products can combine service models. The customer remains responsible for appropriate configuration, identity, data handling, and application behavior even when a provider operates much of the underlying stack. Provider shared-responsibility documentation should be checked product by product.[^2][^3][^4]
+
+| Model | Provider typically operates | Customer typically operates or decides | Example shape |
+|---|---|---|---|
+| **IaaS** | Facilities, physical hosts, and virtualization; exact boundary varies by service. | Guest operating system, installed software, network policy, identity, application, data, and many security controls. | A virtual machine and its attached network/storage. |
+| **PaaS / managed platform** | More of the operating system, runtime, or service operations. | Application code, configuration, permissions, data, and service-specific reliability/security settings. | A managed application runtime or database service. |
+| **SaaS** | The hosted application and most of its service infrastructure. | Users, access policy, tenant configuration, connected data, and use of the product. | A hosted collaboration or business application. |
+
+A useful question is not “Which model means no operations?” but “Which party configures, monitors, patches, recovers, and verifies each part of this workload?” A managed database can remove host patching while leaving schema changes, access controls, backup policy, query performance, and recovery testing to the application team.[^2][^3][^4]
+
+NIST also distinguishes **public**, **private**, **community**, and **hybrid** deployment models. These describe how cloud infrastructure is provisioned and used; they should not be confused with whether one particular endpoint is internet-accessible. A private cloud can expose a public endpoint, and a public-cloud workload can be isolated behind private networking.[^1]
+
+## Choose from constraints, not provider stereotypes
+
+AWS, Google Cloud, and Microsoft Azure each provide compute, storage, networking, identity, databases, observability, and managed application services. A category-level mapping can help you find the right documentation, but similar product names do not imply identical APIs, failure behavior, security controls, pricing, or service-level agreements.
+
+| Need to investigate | Questions to answer before selecting a product |
+|---|---|
+| **Compute** | Is the workload a long-running service, batch job, container, VM, function, or managed runtime? What startup, runtime, and resource limits apply? |
+| **Storage** | Is the data an object, block volume, file share, queue, or database record? What consistency, durability, lifecycle, and recovery behavior is required? |
+| **Networking** | Which components need public ingress, private service-to-service access, outbound internet, or private connectivity? What are the routing and egress costs? |
+| **Identity** | Which human, workload, or service identity needs each action? Can permissions be scoped to one resource and environment? |
+| **Operations** | Who monitors health, handles incidents, patches customer-managed components, and tests recovery? Which tools does the team already operate well? |
+| **Availability and residency** | Is the exact service available in the target geography? What contractual, legal, latency, or data-residency requirements apply? |
+| **Cost** | Which units are billed, what is the expected load range, and what happens to cost during a traffic spike or recovery event? |
+
+Treat provider choice as a decision about constraints and team capability, not a universal winner. A sound comparison checks the required services in the target region, identity and networking integration, existing organizational agreements, portability needs, operational skills, and the full workload cost model. “Best for AI,” “best for enterprise,” and market-share percentages are too broad to select an architecture without workload evidence.
+
+The provider chapters contain service-level detail:
+
+- [Cloud Aws Core Services](cloud-aws-core-services.md) — AWS compute, storage, database, identity, and application-building blocks.
+- [Cloud Gcp Core Services](cloud-gcp-core-services.md) — Google Cloud compute, storage, database, analytics, and identity building blocks.
+- Use each provider's current documentation to confirm supported regions, service quotas, product names, API behavior, and pricing before treating a mapping as a design decision.[^5][^6][^7]
+
+## Regions and failure domains
+
+A **region** is a provider-defined geographic area containing cloud resources. A provider may divide a region into **zones** or equivalent failure domains, but the names, physical arrangements, and guarantees differ. For example, Google Cloud describes its regions as consisting of multiple zones in physical data centers; AWS and Azure publish their own infrastructure and geography descriptions. These pages change as providers add locations, so this map intentionally avoids presenting a permanent global count.[^5][^6][^7]
+
+A region name alone does not answer the design questions. Verify that the exact service is offered there, understand which resources are regional or zonal, and identify how data replication and failover work. A multi-zone design can reduce exposure to some localized failures, but it does not prevent application bugs, credential compromise, accidental deletion, bad deployments, or a region-wide outage. Multi-region design adds replication, routing, recovery, and often cost complexity; use it when a stated availability, latency, or residency requirement justifies that complexity.
+
+Before choosing a location, compare:
+
+1. service availability and quotas in the candidate geography;
+2. latency from users and dependent systems;
+3. legal and contractual residency or processing constraints;
+4. regional and cross-region data-transfer charges;
+5. the failure domains covered by the service's architecture; and
+6. the recovery time and data-loss objectives the application must meet.
+
+For a deeper recovery route, see [Cloud Disaster Recovery](cloud-disaster-recovery.md).
+
+## Follow this learning path
+
+~~~mermaid
+flowchart TD
+    A[Cloud model and shared responsibility] --> B[Provider services and identity]
+    B --> C[Network boundaries and security]
+    B --> D[Compute, storage, and managed data]
+    C --> E[Deploy and observe one workload]
+    D --> E
+    E --> F[Estimate cost and set budgets]
+    E --> G[Practice backup and recovery]
+    F --> H[Review architecture against requirements]
+    G --> H
+~~~
+
+| Stage | Study | Goal |
+|---|---|---|
+| **1. Foundations** | [Cloud Platforms Essentials](cloud-platforms-essentials.md) | Compare service/deployment models, responsibility boundaries, regions, and cost drivers. |
+| **2. Provider vocabulary** | [Cloud Aws Core Services](cloud-aws-core-services.md) and [Cloud Gcp Core Services](cloud-gcp-core-services.md) | Recognize common service categories without assuming product equivalence. |
+| **3. Network and access** | [Cloud Networking Security](cloud-networking-security.md) | Trace ingress, egress, private routing, identity, and least-privilege access. |
+| **4. Application architecture** | [Cloud Serverless Patterns](cloud-serverless-patterns.md) | Decide when event-driven or function-style execution fits the workload contract. |
+| **5. Resilience** | [Cloud Disaster Recovery](cloud-disaster-recovery.md) | Set recovery objectives and design, exercise, and revise a recovery plan. |
+
+This order is a dependency route, not a requirement to use every architecture. For example, learning serverless patterns is useful even if your production service runs in containers; understanding failure domains and cost is useful for both.
+
+## Price the workload, not just the server
+
+A first cloud estimate should follow the data and request path. Include at least:
+
+- compute time, memory, provisioned capacity, and idle minimums;
+- database capacity, replicas, storage, I/O, backups, and retention;
+- object/file storage volume, request count, retrieval tier, and lifecycle;
+- network ingress, egress, inter-zone/inter-region transfer, gateways, and CDN;
+- logs, metrics, traces, retention, query or ingestion volume;
+- licenses, support plans, managed service add-ons, and security tools; and
+- expected recovery capacity and the cost of operating a second environment.
+
+Estimate low, typical, and peak workloads. Include the recovery scenario, then compare the estimate with actual usage after deployment. A discount for a long commitment can lower a unit price while still increasing total spend if demand changes or the commitment is larger than the workload. Spot/preemptible capacity can be cheaper but may be interrupted; it is appropriate only when the workload tolerates that contract. Use the provider's calculator and current pricing documentation for the region and service being considered.
+
+## A safe first deployment checklist
+
+Before a real workload serves users, make sure the team can answer these questions:
+
+- Is the account/project/subscription organization clear, with separate production and non-production boundaries?
+- Are human and workload identities separate, and are permissions limited to required actions and resources?
+- Are budget alerts and cost ownership assigned before the first deployment?
+- Is public ingress intentional, and can internal services use private paths where appropriate?
+- Are secrets stored and rotated through a managed mechanism rather than committed to source code?
+- Are encryption, retention, backups, and restoration owners explicit?
+- Do logs and metrics answer whether the system is healthy, while respecting privacy and retention limits?
+- Has a backup restore or failure-recovery exercise been performed against a stated objective?
+- Is infrastructure reproducible through reviewed configuration or code, and can it be rolled back?
+
+Cloud controls are not a substitute for application security or incident readiness. Connect this route to [Security Overview](../security/security-overview.md), [Devops Overview](../devops/devops-overview.md), [Databases Overview](../databases/databases-overview.md), [Networking Overview](../networking/01-fundamentals/networking-overview.md), and [Kubernetes Basics](../devops/kubernetes-basics.md).
+
+## Counterexamples worth remembering
+
+- **“The cloud scales automatically.”** A stateless web tier may scale while its database connections, partition, queue consumer, quota, or downstream API becomes the bottleneck.
+- **“Managed means no operations.”** The provider may operate hosts while the team still owns configuration, data access, backups, query design, alerts, and recovery tests.
+- **“Multi-zone means no outage.”** It covers only selected failure modes; shared dependencies and application-level failures can still affect all zones.
+- **“Serverless means there are no servers.”** The provider manages server infrastructure, while the customer still chooses execution limits, concurrency, retry behavior, permissions, observability, and cost controls.
+- **“A cheaper compute rate means a cheaper system.”** Data transfer, storage operations, logs, support, idle capacity, and recovery can dominate the total bill.
+
+## Source roots
+
+1. NIST, [The NIST Definition of Cloud Computing (SP 800-145)](https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-145.pdf), defining cloud characteristics, service models, and deployment models.
+2. AWS, [Shared Responsibility Model](https://aws.amazon.com/compliance/shared-responsibility-model/).
+3. Google Cloud, [Shared Responsibilities and Shared Fate](https://cloud.google.com/architecture/framework/security/shared-responsibility-shared-fate).
+4. Microsoft Learn, [Shared Responsibility in the Cloud](https://learn.microsoft.com/en-us/azure/security/fundamentals/shared-responsibility).
+5. AWS, [Global Infrastructure](https://aws.amazon.com/about-aws/global-infrastructure/).
+6. Google Cloud, [Global Locations, Regions, and Zones](https://cloud.google.com/about/locations).
+7. Microsoft Azure, [Geographies and Regions](https://azure.microsoft.com/en-us/explore/global-infrastructure/geographies/).

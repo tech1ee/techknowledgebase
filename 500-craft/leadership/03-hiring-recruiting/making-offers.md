@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, hr, recruiter]
 teaches:
   - structuring offers
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 27
 difficulty: 5
 ---
-
 # Офферы и переговоры
 
 > **TL;DR:** Оффер — не конец процесса, а начало negotiation. 70% кандидатов negotiate. Будь готов. Sell throughout процесса, не только на offer stage. Персонализируй pitch: money matters, но mission, growth, team — часто решающие факторы. Exploding offers работают против вас — дают время подумать.

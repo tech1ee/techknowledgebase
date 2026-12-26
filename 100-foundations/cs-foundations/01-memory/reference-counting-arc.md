@@ -1,9 +1,11 @@
 ---
-title: "Reference Counting и ARC: как Swift управляет памятью"
+title: "Reference counting and ARC: ownership, cycles and closure lifetime"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 21
+area: cs-foundations
+confidence: high
+reading_time: 24
 difficulty: 5
 status: published
 tags:
@@ -17,681 +19,160 @@ prerequisites:
   - "[[memory-model-fundamentals]]"
 ---
 
-# Reference Counting и ARC: как Swift управляет памятью
+# Reference counting and ARC: ownership, cycles and closure lifetime
 
-> **TL;DR:** Reference Counting — подсчёт ссылок на объект: когда count = 0, объект удаляется. ARC (Automatic Reference Counting) в Swift автоматизирует этот процесс. Главная ловушка — retain cycles: объекты ссылаются друг на друга и никогда не освобождаются. Решение — weak и unowned ссылки. Для KMP критично: Kotlin/Native интегрируется с ARC при работе с iOS.
+A screen stores a callback, and the callback strongly captures the screen. Closing the UI removes the external owner, but the screen and callback still retain each other. Changing every capture to weak is not a complete design: another callback may be the only owner keeping a necessary operation alive until it finishes. The right question is which relationship owns the work and which relationship merely observes it.
 
----
+Read [[memory-model-fundamentals]] for object lifetime and [[garbage-collection-explained]] for reachability. This chapter follows strong, weak and unowned relationships through actual Swift examples, then connects their ownership to Kotlin/Native interop and explicit resource cleanup. The [complete native program](examples/ARCOwnershipCheck.swift) defines the `Node`, `WeakBox` and `Borrower` types used by the excerpts.
 
-## Теоретические основы
+## Count retaining relationships, not every pointer-shaped value
 
-### Формальное определение
+In a simple reference-counting model, strong ownership contributes to an object's retention. Releasing the last strong owner allows the runtime to end the object's lifetime and release what it owns. Weak and unowned relationships have different contracts; counting every address-looking variable as one identical reference loses those distinctions.
 
-> **Reference Counting (RC)** — метод управления памятью, при котором каждый объект хранит счётчик количества ссылок на него. Когда счётчик достигает нуля, объект освобождается.
+ARC automates ownership operations according to the language and compiler's rules. It still needs runtime support for object allocation, reference-count changes, weak access and destruction. “The compiler inserts retain/release” does not mean the entire mechanism happens at compile time, or that every source assignment corresponds to one visible increment and decrement. Optimizers can eliminate, combine or move operations while preserving the required behavior. The [Swift ARC guide](https://raw.githubusercontent.com/swiftlang/swift-book/main/TSPL.docc/LanguageGuide/AutomaticReferenceCounting.md) explains the language model; Clang's [Objective-C ARC specification](https://clang.llvm.org/docs/AutomaticReferenceCounting.html) documents a related but distinct compiler/runtime contract.
 
-Формально: для объекта `o`, `rc(o) = |{p : p → o}|` — количество указателей, ссылающихся на `o`. Инвариант: `rc(o) = 0 ⟹ o` недостижим и может быть освобождён.
+The naive count-peeling model in the GC chapter demonstrates the key cycle problem. In A→B→A, each object retains an incoming strong owner even after every external root disappears. Local zero-count reclamation alone does not discover the unreachable cycle. That is a limitation of the declared algorithm, not proof that no reference-counted runtime can add cycle handling or other techniques.
 
-### Историческая атрибуция
+A release can also trigger a cascade through owned objects. Destructors can execute application work, and reference bookkeeping, allocation and synchronization have costs. ARC therefore does not provide a universal pause-free latency or fixed performance advantage over tracing. Evaluate a particular runtime and ownership graph rather than assigning a percentage to a language label.
 
-| Событие | Автор | Год | Вклад |
-|---------|-------|-----|-------|
-| **Первая RC-система** | Collins, G.E. | 1960 | "A Method for Overlapping and Erasure of Lists" — первая реализация RC |
-| **Proof: RC ≠ cycles** | McBeth, J.H. | 1963 | Доказательство невозможности обнаружения циклов чистым RC |
-| **Deferred RC** | Deutsch & Bobrow | 1976 | Оптимизация: не считать стековые ссылки, периодический scan |
-| **Cycle collection** | Bacon & Rajan | 2001 | "Concurrent Cycle Collection" — практическое решение проблемы циклов |
-| **ARC в Objective-C** | Apple (Lattner) | 2011 | Compile-time вставка retain/release вместо manual |
-| **Swift ARC** | Apple | 2014 | ARC как единственная модель управления памятью |
+## Strong ownership preserves required lifetime
 
-### Теоретические свойства RC vs Tracing GC
-
-| Свойство | Reference Counting | Tracing GC |
-|----------|-------------------|------------|
-| **Определение "мусора"** | `rc(o) = 0` | `o ∉ reach(roots)` |
-| **Когда освобождает** | Немедленно (deterministic) | При запуске GC (non-deterministic) |
-| **Циклы** | НЕ обнаруживает (теорема McBeth) | Обнаруживает все |
-| **Overhead per operation** | Каждое присваивание: +1/-1 | Нулевой (до GC pause) |
-| **Throughput** | Ниже (20-30% overhead) | Выше (amortized) |
-| **Latency** | Предсказуемая (нет пауз) | Паузы при GC (ms-сотни ms) |
-| **Дуальность** | Bacon et al. (2004): RC и tracing — дуальны |
-
-> **Теорема (McBeth, 1963):** Чистый reference counting не может обнаружить циклические ссылки. Для обнаружения циклов необходим алгоритм с глобальным обходом графа (tracing), что делает RC+cycle collector гибридом RC и tracing.
-
-### ARC: compile-time vs runtime RC
-
-**ARC (Automatic Reference Counting)** — не runtime GC, а **compile-time** вставка операций retain/release:
-
-```
-                    Manual RC              ARC
-Кто вставляет       Программист            Компилятор
-retain/release:
-Когда:              Runtime                Compile-time анализ
-Ошибки:             Забыл release → leak   Циклы → leak (weak решает)
-                    Лишний release → crash  Компилятор гарантирует баланс
-```
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Stack vs Heap** | RC работает с heap-объектами | [[memory-model-fundamentals]] |
-| **Garbage Collection** | Понять альтернативный подход | [[garbage-collection-explained]] |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Reference Count** | Счётчик ссылок на объект | Сколько людей держат верёвку |
-| **retain** | Увеличить счётчик (+1) | Взяться за верёвку |
-| **release** | Уменьшить счётчик (-1) | Отпустить верёвку |
-| **Retain Cycle** | Объекты ссылаются друг на друга | Замкнутый круг рукопожатий |
-| **strong** | Обычная ссылка, увеличивает count | Крепкое рукопожатие |
-| **weak** | Слабая ссылка, не увеличивает count | Взгляд на человека |
-| **unowned** | Как weak, но не optional | Доверие что человек рядом |
-
----
-
-## ПОЧЕМУ появился Reference Counting
-
-### Исторический контекст: Collins и первая реализация (1960)
-
-Reference counting появился в том же 1960 году, что и tracing GC Маккарти. George E. Collins опубликовал статью "A Method for Overlapping and Erasure of Lists", в которой предложил принципиально другой подход к автоматическому управлению памятью.
-
-Идея Коллинза была проста и элегантна: каждый объект в памяти хранит счётчик — число ссылок, указывающих на него. Когда создаётся новая ссылка — счётчик увеличивается. Когда ссылка исчезает — уменьшается. Когда счётчик достигает нуля — объект немедленно удаляется.
-
-Это принципиально отличается от tracing GC, который периодически обходит весь граф объектов. Reference counting работает "в реальном времени": объект удаляется в тот самый момент, когда последняя ссылка на него исчезает. Не через секунду, не при следующей сборке — прямо сейчас.
-
-### До ARC: ручное управление памятью в Objective-C
-
-В раннем Objective-C программисты вручную вызывали `retain` и `release`. Это называлось MRR (Manual Retain-Release).
-
-Каждый вызов `alloc`, `new`, `copy` или `mutableCopy` создавал объект с count = 1. Программист был обязан вызвать `release` для каждого из этих вызовов. Забыл — memory leak. Вызвал лишний раз — crash.
-
-```objc
-// Objective-C до ARC: программист вручную управлял счётчиком
-NSString *str = [[NSString alloc] init];  // count = 1
-[str retain];                              // count = 2
-[str release];                             // count = 1
-[str release];                             // count = 0 → dealloc
-```
-
-Этот код показывает основной цикл: создание (alloc, count=1), увеличение (retain, count=2), уменьшение (release) и финальное удаление при count=0. На практике в сложных приложениях с сотнями объектов отследить все retain/release было мучительно.
-
-### 2011: Apple вводит ARC
-
-С iOS 5 и Xcode 4.2 Apple представила ARC. Компилятор (LLVM) сам вставляет retain/release в нужных местах. Разработчик больше не думает о count — код выглядит как будто память бесконечная.
+Here is the first sequence from the lab's main-actor context, using its `Node` type:
 
 ```swift
-// Swift с ARC — никаких ручных retain/release
-var str: String? = "Hello"  // ARC вставляет retain
-str = nil                    // ARC вставляет release → dealloc
+var first: Node? = Node("shared")
+weak let observed = first  // Swift 6.3+; older compilers use weak var.
+var second = first
+first = nil
+precondition(observed != nil && second?.id == "shared")
+second = nil
+precondition(observed == nil)
 ```
 
-ARC — не garbage collection. Это **compile-time оптимизация**: компилятор анализирует код и вставляет нужные вызовы. Никаких пауз во время работы программы. Никакого фонового потока, сканирующего память.
+The first reassignment removes one strong owner; `second` still retains the payload. After the fixture removes the final owner, its weak view observes absence. These checks establish the behavior of the recorded program and compiler. They do not expose an exact retain count or require every runtime to destroy every object at a particular source brace.
 
-### Почему Apple выбрала ARC, а не GC
+Local scopes, temporary values, optimizer decisions and bridging can influence when a strong relationship ends. If code needs a particular lifetime to span an operation, express that requirement through an ownership API or a construct such as the lab's `withExtendedLifetime`, rather than relying on where a variable happens to appear in a debugger. Object lifetime, lexical scope and external-resource completion remain distinct.
 
-Apple экспериментировала с garbage collection на macOS (Objective-C GC, 2006-2012), но отказалась от него. Причины были фундаментальными:
+Swift 6.3's [SE-0481](https://raw.githubusercontent.com/swiftlang/swift-evolution/main/proposals/0481-weak-let.md) adds `weak let` and addresses immutable weak captures. A constant weak binding still does not own its target, and its observable referent can become absent. Older explanations that weak references must always be declared with `var` need a compiler-version qualification. The fixture compiles this declaration under Swift 6.4; the proposal describes its language and feature details.
 
-- **Непредсказуемые паузы.** GC может запуститься в любой момент, что критично для UI. Пользователь проводит пальцем по экрану — и приложение замирает на 50 мс из-за GC. Это неприемлемо для iOS.
-- **Больше памяти.** Исследования показывают, что GC эффективен при 3-6x доступной памяти относительно live data. На iPhone с ограниченной RAM это роскошь.
-- **Детерминизм.** ARC даёт предсказуемое поведение: объект удаляется в тот момент, когда последняя ссылка исчезает. Программист может рассуждать о timing.
+## Weak and unowned encode different lifetime promises
 
-> **Ключевая идея:** Выбор ARC вместо GC — это не "Apple хочет быть не как все". Это продуманный инженерный компромисс: ARC даёт предсказуемость и низкий overhead ценой проблемы циклических ссылок, которую программист решает вручную.
+A weak relationship observes a class instance without retaining it. Reading can produce absence, so the caller handles that result. If the operation must use the target for several steps, obtaining a suitable strong local reference can preserve it for those steps. Making the relationship weak does not guarantee that the operation still happens after its owner disappears.
 
----
+A checked unowned relationship also avoids retaining the target, but using it requires the target's lifetime to remain valid. When that promise is violated, checked unowned access can trap. It does not fall back to the weak-reference missing-target path. `unowned(unsafe)` has a different, unsafe contract and is not the mechanism exercised here.
 
-## ЧТО такое Reference Counting
+| Relationship | Retains the target? | Caller obligation |
+|---|---|---|
+| Strong | Yes, under the ARC ownership contract | Release or transfer ownership when its purpose ends |
+| Weak | No | Handle a missing target and preserve lifetime during required use |
+| Checked unowned | No | Establish that each access occurs while the target is alive |
 
-### Как это работает: пошаговый жизненный цикл
+Unowned references are not defined simply as “nonoptional weak.” Swift also supports unowned optional references: the application must maintain their validity or set them to `nil`; they are not automatically zeroing weak relationships. The [ARC language guide's unowned sections](https://raw.githubusercontent.com/swiftlang/swift-book/main/TSPL.docc/LanguageGuide/AutomaticReferenceCounting.md) explains the distinction.
 
-Чтобы по-настоящему понять reference counting, проследим за жизнью одного объекта от создания до удаления. Представь, что объект — это воздушный шар, а ссылки — нитки, за которые его держат люди.
+For a parent/child or customer/account example, the name of the relationship does not prove its lifetime. A child that can escape into another owner might outlive its parent. A callback currently invoked synchronously might later be stored by a different API. Use unowned only when the actual retention and access protocol establishes the required lifetime; otherwise a checked optional observation is a different and often more appropriate contract.
 
-Пока хоть один человек держит нитку — шар летает. Когда последний человек отпускает — шар улетает (объект удаляется). Никто не проверяет шары периодически — удаление происходит в момент, когда последняя нитка отпущена.
+The native program verifies a valid unowned read while the owner is alive, then verifies that the unowned holder does not keep the payload alive after the explicit owner is removed. Its valid path never reads through the expired field. A separate child deliberately performs that read and is rejected by the Swift runtime; the runner checks the unowned-reference failure marker and reaps the child.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│           ЖИЗНЕННЫЙ ЦИКЛ ОБЪЕКТА С REFERENCE COUNTING          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Действие                    count    Состояние               │
-│   ─────────────────────────   ─────    ─────────               │
-│                                                                 │
-│   let a = Person("Alice")     1        Создан                  │
-│   ┌─────┐    ┌────────────┐                                    │
-│   │  a ─┼───▶│ Person     │                                    │
-│   └─────┘    │ count: 1   │                                    │
-│              └────────────┘                                    │
-│                                                                 │
-│   let b = a                   2        Две ссылки              │
-│   ┌─────┐    ┌────────────┐                                    │
-│   │  a ─┼───▶│ Person     │                                    │
-│   └─────┘    │ count: 2   │◀──┐                               │
-│   ┌─────┐    └────────────┘   │                               │
-│   │  b ─┼─────────────────────┘                               │
-│   └─────┘                                                      │
-│                                                                 │
-│   a = nil                     1        Осталась одна           │
-│   ┌─────┐    ┌────────────┐                                    │
-│   │  a  │    │ Person     │◀──┐                               │
-│   │ nil │    │ count: 1   │   │                               │
-│   └─────┘    └────────────┘   │                               │
-│   ┌─────┐                     │                               │
-│   │  b ─┼─────────────────────┘                               │
-│   └─────┘                                                      │
-│                                                                 │
-│   b = nil                     0        → DEALLOC               │
-│   Счётчик = 0 → deinit() вызывается немедленно               │
-│   Память освобождается                                         │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+## Break the intended ownership cycle
+
+Consider a parent that owns a child and a child that observes its parent. A strong parent→child edge and weak child→parent edge express that particular ownership. The weak back-reference is justified by the model: removing the owner should permit both payloads to disappear. A peer graph, cache or externally retained child may need another policy.
+
+```mermaid
+flowchart LR
+    subgraph Intended["Ownership chosen for this parent-child model"]
+        E["External owner"] -->|strong| P["Parent"]
+        P -->|strong| C["Child"]
+        C -.->|weak| P
+    end
+    subgraph Cycle["Strong cycle after external owner disappears"]
+        A["Object A"] -->|strong| B["Object B"]
+        B -->|strong| A
+    end
 ```
 
-Обрати внимание на ключевое свойство: **деаллокация детерминистична**. В момент `b = nil` объект удаляется немедленно. Не "когда-нибудь потом", не "при следующем цикле GC" — прямо в этой строке кода. Деструктор (`deinit` в Swift) вызывается синхронно.
+In the lab's `strongCycle` helper, two nodes strongly own each other and the helper returns only weak views. Both payloads remain after the helper returns. Clearing one owned edge then lets the graph release. The `weakParent` helper instead uses a weak back-reference; after the helper's owners expire, both weak views are absent. The examples identify the ownership difference without reading a private header counter.
 
-Это радикально отличается от tracing GC, где момент удаления непредсказуем. Для ресурсов, требующих немедленного освобождения (файловые дескрипторы, сетевые соединения), детерминизм RC — огромное преимущество.
+Removing one edge is sufficient only when it breaks every remaining strong path retaining the relevant graph. A larger graph can contain several cycles or an independent global owner. Similarly, putting cleanup solely in `deinit` cannot break the ownership that prevents that `deinit` from being reached. An explicit stop, unsubscribe or detach transition may be part of the object's protocol.
 
-### Что хранится внутри объекта
+## A closure is an object with captured relationships
 
-Каждый объект в Swift содержит в своём заголовке (object header) не один, а два счётчика:
-
-- **Strong reference count** — число strong ссылок. Когда достигает 0 — вызывается deinit, освобождается payload.
-- **Weak reference count** — число weak ссылок. Когда достигает 0 — освобождается сам object header.
-
-Почему два? Потому что weak ссылки должны быть обнулены (set to nil) при удалении объекта. Для этого runtime должен знать, где эти weak ссылки находятся. Object header с weak count хранит эту информацию и живёт, пока есть хоть одна weak ссылка, даже если объект "логически мёртв" (strong count = 0, deinit вызван).
-
-### Три типа ссылок в Swift
-
-Swift предоставляет три типа ссылок с разным поведением:
-
-**Strong (по умолчанию):**
-```swift
-var person: Person? = Person()  // strong reference, count+1
-```
-Увеличивает count. Объект живёт пока есть хотя бы одна strong ссылка.
-
-**Weak:**
-```swift
-weak var delegate: PersonDelegate?  // НЕ увеличивает count
-```
-Не увеличивает count. ARC автоматически обнуляет (nil) когда объект удаляется. Всегда optional.
-
-**Unowned:**
-```swift
-unowned var parent: Parent  // НЕ увеличивает count, НЕ optional
-```
-Как weak, но не optional. Если объект удалён, а ты обращаешься к unowned — crash. Использовать только когда уверен в lifetime.
-
-### Сравнение типов ссылок
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ТИПЫ ССЫЛОК В SWIFT                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Тип        count++?   Optional?   При dealloc объекта        │
-│   ─────────────────────────────────────────────────────────    │
-│   strong     Да         Опционально Ничего (ссылка держит)     │
-│   weak       Нет        Обязательно Становится nil             │
-│   unowned    Нет        Нет         CRASH при доступе          │
-│                                                                 │
-│   ─────────────────────────────────────────────────────────    │
-│                                                                 │
-│   Безопасность:  strong > weak > unowned                       │
-│   Производительность: unowned > weak > strong                  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## ПОЧЕМУ циклические ссылки — неразрешимая проблема для RC
-
-### Объяснение через теорию графов
-
-Retain cycle — не просто "баг" или "неудачный паттерн". Это **фундаментальное ограничение** reference counting, и его невозможно устранить внутри самого механизма RC. Чтобы понять почему, обратимся к теории графов.
-
-Граф объектов в памяти — это ориентированный граф, где вершины — объекты, а рёбра — ссылки. Reference counting определяет "мёртвый" объект как вершину с входящей степенью 0 (нет входящих рёбер = нет ссылок на объект = count = 0).
-
-Проблема: в цикле каждая вершина имеет входящую степень >= 1 (хотя бы одно входящее ребро от соседа по циклу). Это значит, что count никогда не достигнет 0, даже если весь цикл недостижим от корней.
-
-```
-Цикл в терминах теории графов:
-
-    Корни (roots)
-       │
-       ╳  ← нет рёбер от корней к циклу
-       │
-    ┌──▼───┐         ┌────────┐
-    │  A   │────────▶│   B    │
-    │ in=1 │         │ in=1   │
-    └──────┘         └───┬────┘
-       ▲                 │
-       │                 │
-       └─────────────────┘
-
-    A.count = 1 (ссылка от B)
-    B.count = 1 (ссылка от A)
-
-    Оба недостижимы от корней, но оба имеют count > 0.
-    RC считает их "живыми". Утечка.
-
-    Tracing GC проверяет достижимость от корней →
-    A и B недостижимы → мусор. Нет проблемы.
-```
-
-Формально: reference counting — это **локальный** критерий (смотрит только на входящие рёбра конкретной вершины). Достижимость от корней — **глобальный** критерий (требует обхода всего графа). Локальный критерий не может обнаружить глобальное свойство "недостижимость". Это не недоработка — это математическое ограничение.
-
-### Почему нельзя "просто" обнаружить циклы
-
-Можно ли добавить к RC обнаружение циклов? Технически — да. Python это делает: основной механизм — RC, но дополнительно запускается cycle detector, который ищет недостижимые группы объектов. Но это, по сути, **мини-tracing GC** поверх RC. Мы получаем худшее от обоих миров: overhead RC при каждой операции с ссылками + периодические паузы на обнаружение циклов.
-
-Apple в Swift сделала сознательный выбор: не добавлять cycle detector, а положить ответственность на разработчика. Программист должен знать, где возможны циклы, и разрывать их через weak/unowned.
-
----
-
-## Retain Cycles: главная проблема RC
-
-### Почему GC не нужны weak/unowned?
-
-Tracing GC (как в Java) находит живые объекты от корней. Если два объекта ссылаются друг на друга, но недостижимы от корней — они мусор.
-
-Reference Counting не умеет так. Он смотрит только на count. Если A → B и B → A, оба имеют count > 0, оба "живые". Но если никто извне не ссылается на них — это memory leak.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                      RETAIN CYCLE                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│       ┌──────────┐          ┌──────────┐                       │
-│       │ Person A │───────▶  │ Person B │                       │
-│       │ count=1  │  strong  │ count=1  │                       │
-│       └──────────┘          └──────────┘                       │
-│              ▲                    │                             │
-│              │      strong        │                             │
-│              └────────────────────┘                             │
-│                                                                 │
-│   Никто извне не держит A и B, но count никогда не станет 0!   │
-│   Результат: memory leak                                        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Типичные паттерны retain cycles
-
-**1. Delegates:**
-```swift
-class ViewController {
-    var tableView: TableView!
-
-    func setup() {
-        tableView = TableView()
-        tableView.delegate = self  // VC → TableView → VC = cycle!
-    }
-}
-```
-
-**2. Closures:**
-```swift
-class ViewController {
-    var handler: (() -> Void)?
-
-    func setup() {
-        handler = {
-            self.doSomething()  // Closure захватывает self strongly
-        }
-        // VC → handler → VC = cycle!
-    }
-}
-```
-
-**3. Parent-Child:**
-```swift
-class Parent {
-    var child: Child?
-}
-
-class Child {
-    var parent: Parent?  // Если strong — cycle!
-}
-```
-
-### Решение: разорвать цикл
-
-Одна ссылка в цикле должна быть weak или unowned:
+A closure can retain captured references. When an owner stores that closure, the pair can form a strong cycle. The program's `closureCycle` helper gives the concrete example:
 
 ```swift
-// Delegates — weak разрывает cycle
-protocol TableViewDelegate: AnyObject {}
-
-class TableView {
-    weak var delegate: TableViewDelegate?  // weak → count не увеличивается
+@MainActor
+func makeClosureCycle() -> WeakBox<Node> {
+    let owner = Node("closure-owner")
+    owner.callback = { owner.id }
+    return WeakBox(owner)
 }
-
-// Closures — capture list
-handler = { [weak self] in
-    self?.doSomething()  // self теперь optional
-}
-
-// Parent-Child — child слабо ссылается на parent
-class Child {
-    weak var parent: Parent?
-}
+let view = makeClosureCycle()
+precondition(view.value != nil)
+view.value?.callback = nil
+precondition(view.value == nil)
 ```
 
-**Конвенция Apple:** parent → child = strong, child → parent = weak. Это следует из иерархии владения: родитель "владеет" ребёнком, ребёнок лишь "знает" родителя.
+The weak view is not what retains `owner`; the owner→closure→owner path does. Clearing the stored callback changes the owning graph. The [Swift closure guide](https://raw.githubusercontent.com/swiftlang/swift-book/main/TSPL.docc/LanguageGuide/Closures.md) develops escaping closures and captured values; the complete fixture makes the ownership observable.
 
----
-
-## weak vs unowned: когда какой и ПОЧЕМУ
-
-### Глубокое рассуждение о выборе
-
-Оба типа — weak и unowned — не увеличивают reference count. Оба используются для разрыва циклов. Но они решают разные проблемы, и выбор между ними — это рассуждение о **lifetime (времени жизни)** объектов.
-
-**weak — когда lifetime объекта-target неизвестен или может закончиться раньше.**
-
-Представь аналогию: ты записал номер телефона знакомого на бумажке. Знакомый может поменять номер, уехать, перестать отвечать — ты не контролируешь его жизнь. Когда звонишь — сначала проверяешь: "Номер ещё работает?" (optional check). Если нет — ничего страшного, просто не звонишь.
-
-Типичные сценарии для weak:
-- **Delegate паттерн.** ViewController может быть закрыт в любой момент. TableView не контролирует lifetime VC.
-- **Async callbacks.** Сетевой запрос может вернуться, когда экран уже закрыт.
-- **Наблюдатели (observers).** Подписчик может отписаться и быть удалён.
-
-**unowned — когда lifetime объекта-target гарантированно не короче lifetime ссылки.**
-
-Аналогия: у тебя есть банковская карта. Карта привязана к счёту. Счёт не может быть закрыт, пока существует карта (банк это гарантирует). Тебе не нужно проверять "счёт ещё существует?" перед каждой транзакцией — он точно есть.
-
-Типичные сценарии для unowned:
-- **Кредитная карта → Клиент.** Карта не может существовать без клиента.
-- **Замыкание, вызываемое синхронно.** Если closure выполняется прямо сейчас, self точно жив.
-- **Child → Parent, когда parent всегда переживёт child.**
-
-### ПОЧЕМУ unowned быстрее, чем weak
-
-Weak ссылки требуют дополнительной работы от runtime:
-
-1. **Регистрация.** Когда создаётся weak ссылка, runtime добавляет её в таблицу "weak ссылок на этот объект".
-2. **Обнуление.** Когда объект удаляется, runtime проходит по таблице и обнуляет все weak ссылки (ставит nil).
-3. **Проверка при доступе.** Каждое обращение к weak ссылке — optional unwrap.
-
-Unowned ссылки не требуют ни регистрации, ни обнуления. Доступ к unowned — просто чтение указателя, как у strong ссылки. Если объект удалён — crash, но нет overhead при каждом доступе.
-
-> **Правило безопасности:** Если сомневаешься — используй weak. unowned crash в продакшене сложно диагностировать, а overhead weak незначителен для 99% случаев.
-
-### Когда weak
-
-Используй weak когда объект может быть deallocated во время жизни ссылки:
-
-```swift
-// Async операции: VC может быть закрыт, пока идёт сетевой запрос
-networkClient.fetch { [weak self] data in
-    guard let self = self else { return }  // VC мог быть закрыт
-    self.updateUI(with: data)
-}
+```mermaid
+flowchart LR
+    subgraph StrongCycle["Stored callback with strong capture"]
+        A["Owner"] -->|stores| B["Callback"]
+        B -->|strong capture| A
+    end
+    subgraph WeakCase["Stored callback with weak capture"]
+        C["Owner"] -->|stores| D["Callback"]
+        D -.->|weak observation| C
+    end
+    subgraph Work["Purposeful acyclic work retention"]
+        E["External work owner"] --> F["Callback"]
+        F -->|strong capture| G["Required input object"]
+    end
 ```
 
-Этот код безопасно обрабатывает ситуацию, когда ViewController удалён до завершения сетевого запроса. Без `[weak self]` closure удерживала бы VC в памяти, даже если пользователь ушёл с экрана.
+A weak capture changes that edge, but it changes behavior too. The fixture returns a weakly capturing callback after the owner has expired; calling it produces `nil`. That is correct for an observer permitted to do nothing after a screen disappears. It is not automatically correct for an operation whose input must remain alive until the work completes.
 
-### Когда unowned
+The complementary fixture retains a needed node through an externally owned work closure. That node does not itself own the closure, so this graph has no ownership cycle. The work can read its input; releasing the work closure then ends that retention. The distinction is between intentional operation lifetime and an unintended retention path, not a universal preference for weak captures.
 
-Используй unowned когда гарантирован lifetime — объект точно переживёт ссылку:
+For asynchronous work, identify who owns the operation handle and what event releases its captures. A finite callback retained until completion can extend lifetime without creating a permanent cycle. A long-running task that retains its owner may need an independent cancellation or stop owner. Capturing weakly, then promoting to a strong local across a long suspension, also preserves the object during that scope. Draw the actual graph rather than assuming `[weak self]` alone bounds every lifetime.
 
-```swift
-class Customer {
-    let name: String
-    var card: CreditCard?
-    init(name: String) { self.name = name }
-}
+## Payload lifetime differs from runtime bookkeeping
 
-class CreditCard {
-    let number: String
-    unowned let customer: Customer  // Карта не существует без клиента
+An expired weak view returning `nil` does not imply every byte of runtime metadata associated with the old reference has vanished. Weak and unowned access need a way to distinguish a live payload from an expired target. The [published Swift reference-count implementation](https://raw.githubusercontent.com/swiftlang/swift/main/stdlib/public/SwiftShims/swift/shims/RefCount.h) describes strong, unowned and weak bookkeeping, inline state and side tables with different lifetime transitions.
 
-    init(number: String, customer: Customer) {
-        self.number = number
-        self.customer = customer
-    }
-}
+This implementation detail corrects the old picture of exactly two counters in every fixed object header. It is not a stable source-language promise about a particular header size or location. The fixture observes payload retention and weak clearing without inspecting private memory layout, and the current upstream source is not claimed to be a byte-for-byte reconstruction of the installed runtime.
+
+Reference lifetime machinery also does not synchronize an object's arbitrary mutable fields. A constant binding, weak reference or successfully retained object can still participate in an application data race. The examples use main-actor confinement to keep the ownership observations separate from a concurrent mutation test. The [Swift memory-safety guide](https://raw.githubusercontent.com/swiftlang/swift-book/main/TSPL.docc/LanguageGuide/MemorySafety.md) describes access conflicts; [[os-synchronization]] explains the wider ordering and invariant problem.
+
+## Kotlin/Native adds a second reclamation system
+
+Kotlin objects on Apple targets remain managed by Kotlin/Native tracing GC, while Swift/Objective-C objects follow ARC. An interop relationship can keep an object alive across that boundary, and releasing a Swift wrapper is not the same event as reclaiming every underlying Kotlin object. Use the actual exported API and ownership rules, rather than inferring them from a pointer's type spelling.
+
+The current [Native ARC integration guide](https://kotlinlang.org/docs/native-arc-integration.html) documents deinitialization behavior depending on how objects enter Kotlin, including main-thread and dedicated-thread cases. Its example of a mixed chain requires two collection cycles because foreign deinitialization occurs after a GC cycle and can make further Kotlin objects reclaimable. That is an explanation of the documented chain, not a law that every bridged object always requires exactly two collections.
+
+A mixed strong cycle can remain retained across Kotlin and Objective-C ownership. Do not assume that tracing the Kotlin portion automatically discovers and releases the foreign ARC cycle. Decide which relationship should observe rather than own, or provide an explicit lifecycle transition that removes the retaining edges. [Objective-C/Swift interop](https://kotlinlang.org/docs/native-objc-interop.html) and the ARC integration guide define the relevant mappings and constraints.
+
+Autorelease pools address deferred releases associated with the relevant Objective-C interop path. Draining a pool does not remove an independent strong cache or cycle, nor does it force every Kotlin object to be reclaimed. The integration guide's loop example is useful when temporary interop objects accumulate; it should not be expanded into a claim that every Swift object in every loop remains alive until the block ends.
+
+Explicit foreign handles add another responsibility. A Kotlin/Native `StableRef` used to pass Kotlin state through a C callback needs an appropriate disposal point after foreign code can no longer use it. Disposing while a callback is still possible can make the handle invalid; never disposing can retain state. See the [C interop guide](https://kotlinlang.org/docs/native-c-interop.html), then connect the handle's release to the operation's real completion or cancellation protocol. The Swift-only native fixture does not execute these Kotlin bridge mechanisms.
+
+## Separate object destruction from required cleanup
+
+Swift `deinit` gives a class a place to release what it owns, but the timing of a necessary business action should not be inferred from an expected last source reference. A retained closure, autoreleased temporary, bridge root or optimizer-preserved lifetime can postpone reaching that state. Use explicit close, cancel, unsubscribe or finish operations when their completion is part of correctness. A deinitializer can provide a cleanup fallback under its supported contract.
+
+The [Swift deinitialization guide](https://raw.githubusercontent.com/swiftlang/swift-book/main/TSPL.docc/LanguageGuide/Deinitialization.md) explains class destruction. For asynchronous work, also define how the caller waits for termination and buffer release; [[os-io-devices]] and [[async-models-overview]] explain why cancellation of an awaiter alone does not establish those events. ARC removes some manual release bookkeeping, but it does not decide when a request should stop, a transaction should commit or a subscription should end.
+
+When investigating a retained screen or service, start from the owners and follow strong paths through callbacks, task handles, caches and foreign wrappers. Distinguish a valid long operation from a cycle or forgotten registration. After a lifecycle transition, inspect whether the expected owning edges are actually gone. Tool views and deinitialization logs are observations to connect to that graph, rather than a substitute for the lifetime contract.
+
+## Run and interpret the native checks
+
+The native runner uses the tested macOS/Xcode Swift 6.4 environment. From this chapter's directory:
+
+```bash
+python3 examples/check_arc_ownership.py
 ```
 
-Здесь CreditCard всегда создаётся с Customer, и Customer владеет картой. Карта не может пережить клиента — unowned безопасен и быстрее weak.
+The Swift 6.4 fixture passes fourteen ownership observations: multiple strong owners, weak clearing, an unreachable strong cycle, a weak parent edge, a stored strong-capture cycle, a weak callback, purposeful external strong capture and valid/expired unowned lifetime. The final expired access is attempted only in a separate expected-failure child and produces the runtime's checked-unowned rejection. The valid process does not access that expired field.
 
----
+The examples compile with the recorded `-Onone` flags under main-actor confinement. They do not measure retain counts, allocation cost, concurrent field safety, Kotlin/Objective-C bridging or autorelease behavior. One compiler initially warned that an unmodified local weak variable could be `let`; the final example uses the supported Swift 6.3+ form and compiles without warnings. The [verification record](../../../900-system/_audits/arc-checks-2026-10-30.json) retains the exact compiler, observations and source-version correction.
 
-## RC vs Tracing GC: сравнение с объяснением каждого trade-off
-
-Понимание trade-offs между RC и GC критично для KMP-разработчика, потому что JVM-target использует tracing GC, а iOS-target живёт в мире ARC.
-
-| Критерий | Reference Counting (ARC) | Tracing GC (JVM) | Объяснение |
-|----------|-------------------------|------------------|------------|
-| **Момент удаления** | Детерминистичный (при count=0) | Недетерминистичный (при GC cycle) | RC удаляет объект мгновенно. GC — "когда-нибудь". Для ресурсов (файлы, соединения) детерминизм критичен. |
-| **Циклы** | НЕ обрабатывает (нужны weak/unowned) | Обрабатывает автоматически | Фундаментальное ограничение RC: локальный критерий не видит глобальной недостижимости. |
-| **Паузы** | Нет больших пауз | Stop-the-World паузы | RC распределяет работу равномерно. GC накапливает и делает пакетно. Но RC может иметь "avalanche" при удалении большого графа. |
-| **Throughput** | Ниже (overhead при каждом присваивании) | Выше (нет overhead при работе) | Каждое `a = b` в RC — это retain + release. В GC — просто запись указателя. |
-| **Overhead памяти** | Низкий (только счётчик в header) | Высокий (GC эффективен при 3-6x live data) | GC нуждается в "запасной" памяти: место для копирования, worklist, метаданные. |
-| **Предсказуемость latency** | Высокая | Низкая (зависит от GC timing) | Для UI-приложений (iOS) предсказуемость важнее throughput. Для серверов — наоборот. |
-| **Потоковая безопасность** | Атомарные операции на счётчике | GC обрабатывает сам | Atomic increment/decrement на каждом retain/release — это несколько тактов CPU. В многопоточных приложениях — конкуренция за cache line. |
-| **Сложность для разработчика** | Средняя (нужно думать о weak/unowned) | Низкая (GC делает всё) | RC перекладывает ответственность за циклы на программиста. GC берёт всё на себя, но забирает контроль. |
-
-> **Ключевой инсайт:** Ни один подход не лучше другого абсолютно. RC оптимален для систем с ограниченной памятью и требованиями к предсказуемости (мобильные устройства, embedded). GC оптимален для серверов, где throughput важнее latency и памяти достаточно.
-
----
-
-## Kotlin/Native и ARC: как они работают вместе
-
-В KMP Kotlin-код компилируется в native для iOS. Kotlin/Native использует tracing GC, а Swift — ARC. Как они интегрируются?
-
-### Kotlin → Swift
-
-Когда Kotlin-объект передаётся в Swift, он оборачивается в специальную Swift-обёртку:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│             KOTLIN → SWIFT INTEROP                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Kotlin Side              Swift Side                           │
-│   ┌──────────────┐         ┌──────────────────┐                │
-│   │ KotlinObject │ ──────▶ │ SwiftWrapper     │                │
-│   │ (GC tracked) │         │ (ARC tracked)    │                │
-│   └──────────────┘         │ refCount: 1      │                │
-│                            └──────────────────┘                │
-│                                                                 │
-│   ARC управляет SwiftWrapper                                   │
-│   Kotlin GC видит что есть внешняя ссылка                      │
-│   Объект не удаляется пока Swift держит wrapper                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Swift → Kotlin
-
-Swift-объекты в Kotlin отслеживаются через "stable references":
-
-```kotlin
-// Kotlin видит Swift-объект через stable reference
-val swiftDelegate: NSObject = ...
-
-// Kotlin GC держит stable reference, которая предотвращает
-// удаление Swift-объекта через ARC. Когда Kotlin отпускает
-// stable ref — ARC может освободить объект
-```
-
-Этот механизм показывает, как два разных подхода к управлению памятью (tracing GC и RC) координируются на границе языков.
-
-### Особенности interop
-
-**Deinitialization timing:**
-```swift
-// По умолчанию deinit вызывается на main thread
-class SwiftClass {
-    deinit { print("deinit on \(Thread.current)") }
-}
-```
-
-По умолчанию deinit вызывается на main thread. Можно изменить:
-```properties
-# gradle.properties
-kotlin.native.binary.objcDisposeOnMain=false
-```
-
-**Сборка требует 2 GC cycles:**
-Смешанные графы (Kotlin + Swift объекты) требуют двух проходов GC — сначала Kotlin, потом deinit Swift, потом опять Kotlin.
-
-**autoreleasepool для loops:**
-```kotlin
-fun processMany() {
-    repeat(1000) {
-        autoreleasepool {
-            callSwiftCode()  // Без autoreleasepool объекты копятся до конца цикла
-        }
-    }
-}
-```
-
-Без autoreleasepool Swift-объекты, созданные внутри цикла, не освобождаются до завершения всего блока. autoreleasepool заставляет ARC освободить их после каждой итерации.
-
-### Retain Cycles между языками
-
-Kotlin GC обрабатывает циклы внутри Kotlin. ARC не обрабатывает циклы. Но если цикл проходит через оба языка — проблема:
-
-```
-Kotlin A → Swift B → Kotlin A
-
-Ни Kotlin GC, ни ARC не могут разорвать!
-```
-
-**Решение:** weak ссылки на Swift стороне.
-
----
-
-## Подводные камни
-
-### Типичные ошибки
-
-| Ошибка | Симптом | Решение |
-|--------|---------|---------|
-| Забыл [weak self] в closure | Memory leak, VC не освобождается | Добавить capture list |
-| unowned на async операции | Crash | Использовать weak |
-| Strong delegate | Cycle VC ↔ View | Weak delegate |
-| Closure в NotificationCenter | Leak | [weak self] + removeObserver |
-
-### Когда RC/ARC не подходит
-
-- **Много циклических структур.** Графы, деревья с parent ссылками требуют внимания. Каждый цикл — потенциальная утечка.
-- **Hot loops с объектами.** Частые retain/release могут создать overhead. Атомарные операции на счётчике не бесплатны.
-- **Непредсказуемый lifetime.** Если сложно определить кто кого переживёт — weak/unowned выбор становится угадыванием.
-
-### Распространённое заблуждение: "RC не имеет пауз"
-
-RC детерминистичен, но это не значит "без задержек". Когда последняя ссылка на корень большого графа объектов исчезает, начинается **каскадное удаление**: объект A удаляется, его ссылка на B обнуляется, B.count = 0, B удаляется, его ссылка на C обнуляется... Это может занять значительное время, если граф содержит тысячи объектов.
-
-Эта "лавина" (avalanche) удалений может заморозить UI не хуже STW паузы GC. Разница в том, что в RC программист может контролировать, когда это произойдёт (не удаляя корневую ссылку в критический момент), а GC запускается непредсказуемо.
-
-### Debugging
-
-**Memory Graph Debugger (Xcode):**
-Debug → Debug Memory Graph показывает все объекты и ссылки. Retain cycles видны как изолированные группы.
-
-**Instruments:**
-- Leaks — находит утечки
-- Allocations — показывает что живёт дольше положенного
-
-**Kotlin/Native:**
-```properties
-# Включить GC логи
--Xruntime-logs=gc=info
-```
-
----
-
-## Связь с другими темами
-
-### [[memory-model-fundamentals]] — Фундамент: где живут объекты
-
-Reference counting работает с объектами в heap. Понимание heap-аллокации, free list, фрагментации — необходимая база. Без этого непонятно, что именно делает `dealloc`: возвращает блок памяти в free list аллокатора. Также важно понимание stack, потому что stack-переменные являются "корневыми" ссылками, увеличивающими reference count при создании. Рекомендуется как prerequisite.
-
-### [[garbage-collection-explained]] — Альтернативный подход: tracing вместо counting
-
-GC и RC — дуальные подходы. GC ищет живое (от корней), RC ищет мёртвое (count = 0). Понимание обоих даёт полную картину. Особенно важно для KMP: на JVM target работает tracing GC, на iOS target — взаимодействие с ARC. Разработчик, понимающий оба подхода, может писать shared-код, который эффективен на обеих платформах. Этот материал дополняет garbage-collection-explained, и лучше читать их последовательно.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Collins, G.E. (1960). "A Method for Overlapping and Erasure of Lists" — CACM; первая реализация RC
-- McBeth, J.H. (1963). "On the Reference Counter Method" — CACM; доказательство невозможности обнаружения циклов
-- Deutsch, L.P. & Bobrow, D.G. (1976). "An Efficient, Incremental, Automatic Garbage Collector" — CACM; deferred RC
-- Bacon, D.F. & Rajan, V.T. (2001). "Concurrent Cycle Collection in Reference Counted Systems" — ECOOP
-- Jones, R. & Lins, R. (1996). *Garbage Collection* — главы 2-3: RC и его варианты
-
-### Практические руководства
-- Apple Documentation: Automatic Reference Counting — точные правила strong, weak, unowned
-- [Swift Documentation: ARC](https://docs.swift.org/swift-book/documentation/the-swift-programming-language/automaticreferencecounting/) — официальная документация
-- [Kotlin/Native ARC Integration](https://kotlinlang.org/docs/native-arc-integration.html) — interop с Swift
-- [SwiftLee: Weak Self](https://www.avanderlee.com/swift/weak-self/) — практические советы
-
----
-
-## Проверь себя
-
-> [!question]- Почему retain cycles не обнаруживаются стандартным reference counting?
-> Стандартный RC уменьшает счётчик, когда ссылка удаляется. При retain cycle два объекта ссылаются друг на друга: A->B, B->A. Когда внешние ссылки на A и B пропадают, count каждого остаётся >= 1 (из-за взаимных ссылок). RC никогда не уменьшит count до 0, хотя оба объекта недостижимы. Для обнаружения циклов нужен полный обход графа — а это уже tracing GC.
-
-> [!question]- Ты разрабатываешь KMP-модуль. Kotlin-объект передаётся в Swift-код. Кто управляет его памятью?
-> При передаче Kotlin-объекта в Swift через Objective-C bridge, объект получает retain от Swift-стороны (ARC). Kotlin/Native GC видит этот retain как внешнюю ссылку и не собирает объект. Когда Swift-сторона освобождает объект (ARC уменьшает count), Kotlin/Native может его собрать. Проблема: если Swift хранит strong reference, а Kotlin — strong reference на Swift-объект, возникает cross-language retain cycle.
-
-> [!question]- В каком сценарии ты бы использовал unowned вместо weak в Swift?
-> Unowned — когда ты уверен, что referenced object всегда живёт дольше, чем referencing object. Типичный случай: child ссылается на parent (child не существует без parent). Unowned не требует optional unwrapping и не имеет overhead обнуления. Но если referenced object освобождён раньше — crash. Weak безопаснее (автоматически становится nil), но требует optional и имеет overhead.
-
----
-
-## Ключевые карточки
-
-Что такое Reference Counting?
-?
-Техника управления памятью, где каждый объект хранит счётчик ссылок. При создании ссылки — count++, при удалении — count--. Когда count = 0, объект освобождается. Преимущество: детерминированное освобождение. Недостаток: не видит циклические ссылки.
-
----
-
-Чем ARC отличается от ручного Reference Counting?
-?
-ARC (Automatic Reference Counting) — компилятор автоматически вставляет retain/release в нужных местах. Программист не вызывает retain/release вручную. Результат тот же (подсчёт ссылок), но без человеческих ошибок. ARC — compile-time, не runtime.
-
----
-
-Что такое Retain Cycle и как его разрывать?
-?
-Retain Cycle — два объекта ссылаются друг на друга strong-ссылками. Count никогда не станет 0 — утечка памяти. Разрыв: одну ссылку сделать weak (обнуляется при освобождении) или unowned (crash при доступе после освобождения).
-
----
-
-Чем weak отличается от unowned в Swift?
-?
-weak: optional, автоматически становится nil при освобождении объекта. Безопасно. unowned: не optional, crash если объект уже освобождён. Быстрее, но опаснее. Правило: weak для "может не существовать", unowned для "всегда существует пока я жив".
-
----
-
-Как Kotlin/Native взаимодействует с ARC при iOS interop?
-?
-Kotlin/Native объекты, переданные в Swift, получают retain от ARC. K/N GC видит этот retain как внешнюю ссылку и не собирает объект. При release со стороны Swift K/N GC может собрать объект. Риск: cross-language retain cycles между Kotlin и Swift объектами.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[memory-safety-ownership]] | Изучить ownership как третий подход к memory management |
-| Углубиться | [[garbage-collection-explained]] | Сравнить RC с tracing GC в деталях |
-| Смежная тема | [[ffi-foreign-function-interface]] | Понять, как ARC влияет на FFI между Kotlin и Swift |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Both owned children terminate, the expected-trap child disables its own core dumps, and the temporary executable is removed. Continue with [[memory-safety-ownership]] for borrowing and release authority, [[kmp-memory-management]] for platform integration, and [[kmp-interop-deep-dive]] when a foreign API participates in the owning graph.

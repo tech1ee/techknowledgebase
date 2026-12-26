@@ -1,1100 +1,429 @@
 ---
-title: "Permissions и Security: Runtime Permissions, Secure Storage"
+title: "Android permissions and data security: access, storage, and trust boundaries"
 created: 2025-12-17
-modified: 2026-02-13
+modified: 2026-11-06
 type: deep-dive
+status: published
 area: android
 confidence: high
-cs-foundations: [access-control, sandboxing, process-isolation, encryption]
+cs-foundations: [access-control, sandboxing, process-isolation, encryption, threat-modeling]
 tags:
   - topic/android
   - topic/security
   - type/deep-dive
   - level/intermediate
 related:
-  - "[[android-overview]]"
   - "[[android-app-components]]"
   - "[[android-data-persistence]]"
-  - "[[android-intent-internals]]"
+  - "[[android-networking]]"
+  - "[[android-process-memory]]"
+  - "[[android-kernel-extensions]]"
 prerequisites:
   - "[[android-overview]]"
   - "[[android-app-components]]"
-reading_time: 40
-difficulty: 5
+reading_time: 22
+difficulty: 6
 ---
 
-# Permissions и Security: Runtime Permissions, Secure Storage
+# Android permissions and data security: access, storage, and trust boundaries
 
-Android использует модель разрешений для защиты приватных данных и опасных операций. С Android 6.0 (API 23) опасные разрешения запрашиваются в runtime. Безопасное хранение данных требует EncryptedSharedPreferences, Keystore и BiometricPrompt.
+An Android app's security is not one permission dialog or one encryption library. A user may grant access to one capability, an app can still expose an exported component that trusts untrusted input, and an encrypted key can still be misused by compromised code that is allowed to call it. To reason about a feature, follow the data and authority across boundaries: **who is asking, which operation is needed, what is exposed, how long access lasts, and what remains protected if one layer fails?**
 
-> **Prerequisites:**
-> - [[android-overview]] — базовое понимание Android архитектуры и жизненного цикла приложения
-> - [[android-app-components]] — знание Activity, Service и BroadcastReceiver для понимания exported components
-> - Понимание концепции sandbox и изоляции процессов в Android (каждое приложение работает в отдельном процессе с уникальным UID)
+This chapter builds that model around four practical questions:
 
----
+1. Does the feature need a permission at all, or can a system picker provide a narrower grant?
+2. How should the app request, recheck, and gracefully handle the user's choice?
+3. Which data needs protection at rest, and what does Android Keystore actually protect?
+4. Which components, intents, providers, network endpoints, and credentials cross a trust boundary?
 
-## Терминология
+It replaces old fixed permission-group assumptions and the deprecated AndroidX Security Crypto recipes with current platform guidance. The examples show the security boundary each API provides—and the parts your app must still enforce.
 
-| Термин | Значение |
-|--------|----------|
-| **Normal Permission** | Автоматически предоставляется при установке |
-| **Dangerous Permission** | Требует явного согласия пользователя |
-| **Permission Group** | Группа связанных разрешений (CAMERA, LOCATION) |
-| **Runtime Permission** | Запрос разрешения во время работы приложения |
-| **Keystore** | Аппаратное хранилище криптографических ключей |
-| **BiometricPrompt** | API для биометрической аутентификации |
+## The model: several independent boundaries
 
----
+Android combines OS process isolation, Linux user/group ownership, SELinux policy, framework permissions, component export rules, URI grants, and app-level validation. These mechanisms overlap, but they do not mean the same thing.
 
-## Теоретические основы
+| Mechanism | What it controls | What it does not establish by itself |
+|---|---|---|
+| **App sandbox and UID** | Separates each app's private files and process access under the kernel's user/group model | Safety from malicious code running as the same app UID, an unlocked compromised process, or a privileged/root compromise |
+| **SELinux (MAC)** | Adds system-enforced policy over processes and resources, including confinement beyond ordinary UID ownership | A replacement for app authorization or input validation |
+| **Manifest/runtime permission** | Gates access to platform-protected data or operations according to permission protection level and current user/system state | That the app uses the granted data appropriately or has permission forever |
+| **Component export and component permission** | Defines whether another app may address an Activity, Service, receiver, or provider and what permission gates it | That an external intent, URI, or extra is trustworthy |
+| **URI grant or `PendingIntent`** | Delegates bounded access or a pre-authorized operation across an app boundary | That every delegated operation is safe, correctly scoped, or immutable unless configured that way |
+| **App-level validation and server authorization** | Checks whether a requested action is valid for this account, resource, and state | That a client-supplied claim is authentic merely because it came from the app UI |
 
-### Модели управления доступом
+Android assigns apps sandbox identities and applies kernel policy; SELinux adds mandatory access control (MAC). App permissions are another policy layer. A `PendingIntent` or temporary content URI grant is closer to a capability: the holder receives a specific authority that the creator delegated. But a `CAMERA` permission is not itself proof that every API request is safe, and a permission prompt is not a server-side authorization check. For the component, process, and URI boundaries behind this model, continue to [[android-app-components]], [[android-kernel-extensions]], and [[android-data-persistence]].
 
-> Android Security Model объединяет несколько формальных моделей управления доступом:
+The design goal is **least privilege**: request or delegate only the authority the user action needs, for no longer than needed, and validate the operation at the boundary where it is used. This is a design principle, not “ask at runtime and security is solved.”
 
-| Модель | Определение | Реализация в Android |
-|--------|------------|---------------------|
-| **DAC** (Discretionary Access Control) | Владелец ресурса определяет, кто имеет доступ | Linux UID/GID: каждое приложение = отдельный UID |
-| **MAC** (Mandatory Access Control) | Системная политика определяет доступ, пользователь не может переопределить | SELinux: security contexts и type enforcement |
-| **Capability-based Security** | Доступ предоставляется через unforgeable tokens | Android permissions: `<uses-permission>` как capability |
-
-### Principle of Least Privilege
-
-> **Principle of Least Privilege** (Saltzer & Schroeder, *"The Protection of Information in Computer Systems"*, 1975): каждый субъект должен иметь минимальный набор привилегий, необходимый для выполнения задачи. Android Runtime Permissions — прямая реализация этого принципа: приложение запрашивает permission только в момент использования, и пользователь может отозвать permission в любое время.
-
-### Android Sandbox Model
-
-> Android использует **process isolation** (Thompson & Ritchie, Unix, 1971) как основу безопасности: каждое приложение выполняется в отдельном Linux-процессе с уникальным UID. Это обеспечивает:
-> - **Confidentiality**: приложение A не может читать данные приложения B
-> - **Integrity**: приложение A не может модифицировать код приложения B
-> - **Availability**: crash приложения A не влияет на приложение B
->
-> SELinux (NSA, 2000) добавляет MAC поверх DAC: даже если процесс получит root-привилегии через уязвимость, SELinux-политика ограничит его действия.
-
-> **Связь**: Access Control → security-concepts, Sandboxing → [[android-kernel-extensions]], Process Isolation → [[os-processes-threads]]
-
----
-
-## Почему Runtime Permissions?
-
-### Проблема: install-time permissions (до Android 6.0)
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 СТАРАЯ МОДЕЛЬ (до Android 6.0)                   │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Установка приложения:                                          │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ "Фонарик" запрашивает:                                   │   │
-│  │  ✓ Доступ к камере                                       │   │
-│  │  ✓ Доступ к контактам        ← Зачем фонарику контакты?  │   │
-│  │  ✓ Доступ к SMS              ← Зачем фонарику SMS?       │   │
-│  │  ✓ Доступ к местоположению   ← Зачем фонарику GPS?       │   │
-│  │                                                          │   │
-│  │  [Установить] [Отмена]                                   │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  Проблемы:                                                      │
-│  - Всё или ничего — нельзя отказать в одном разрешении          │
-│  - Пользователь не понимает зачем разрешения                   │
-│  - Malware получает доступ ко всему при установке              │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    U[User chooses a feature] --> N{Can a system picker do it?}
+    N -->|yes| G[Use narrow URI grant]
+    N -->|no| P[Declare and request minimum permission]
+    G --> V[Validate input and operation]
+    P --> V
+    V --> A[Authorize locally or on the server]
+    A --> L[Use data; release access and references when done]
 ```
 
-### Решение: Runtime Permissions (Android 6.0+)
+## Permission types and current user state
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 НОВАЯ МОДЕЛЬ (Android 6.0+)                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Установка:                                                     │
-│  - Нет запросов разрешений                                      │
-│  - Приложение устанавливается                                   │
-│                                                                 │
-│  Использование (когда реально нужно):                           │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │ "Карты" запрашивает доступ к местоположению              │   │
-│  │                                                          │   │
-│  │ "Чтобы показать вашу позицию на карте"                   │   │
-│  │                                                          │   │
-│  │  [Разрешить] [Не разрешать]                              │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  Преимущества:                                                  │
-│  - Контекст: понятно зачем нужно разрешение                    │
-│  - Гранулярность: можно отказать в конкретном                  │
-│  - Контроль: можно отозвать в Settings в любое время           │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+The word “permission” covers multiple platform mechanisms. For app manifest permissions, the `protectionLevel` determines how the system grants authority. Common cases include:
 
----
+| Kind | Typical grant path | Example/use |
+|---|---|---|
+| **Normal** | Granted at install/update when declared; intended for low-risk capabilities | `INTERNET`, `VIBRATE` |
+| **Dangerous/runtime** | Declared, then requested while the app runs when a user-facing feature needs it | `CAMERA`, `RECORD_AUDIO`, foreground location |
+| **Signature** | Granted to apps signed with the same certificate as the permission owner, subject to the permission definition | A custom permission between apps you publish under one signing identity |
+| **Privileged / role / special access** | Available only under additional platform, installer, role, or Settings policy | All-files access, overlay access, selected special operations |
 
-## Хронология изменений: как Google усиливал защиту приватности
+The platform reference defines more protection-level flags and combinations; do not infer grant behavior from a permission's name. In particular, “dangerous” is a platform protection category, not a statement that every legitimate use is unsafe. Normal is also not a guarantee that the operation is harmless in every product context.
 
-### Android 6.0 Marshmallow (API 23) — 2015: Runtime Permissions
+Permission groups are not an app contract. Android may use groups to reduce repeated system dialogs, but its request guidance says apps must not assume a stable group or infer a second permission's grant from the first. Check each permission your feature needs. Special app access is different again: some powerful capabilities are granted through a Settings flow rather than an ordinary runtime prompt.
 
-**Переломный момент.** Google полностью изменил модель разрешений.
+Permission status is time-dependent. A user can deny, grant approximate rather than precise location, select only some media, choose one-time access where offered, change access in Settings, or have an unused permission reset by the platform. OS version, target SDK, device policy, app operation, and the user's previous choice all affect the flow. **Recheck immediately before using protected data or starting the protected operation.** A cached Boolean from app startup is not a durable authorization token.
 
-**Что изменилось:**
-- Dangerous permissions запрашиваются в runtime, не при установке
-- Пользователь может отказать в конкретном разрешении
-- Можно отозвать разрешение в любое время через Settings
-- Normal permissions по-прежнему даются автоматически
+## Ask when the feature needs it—and accept “no”
 
-**Новые API:**
-- `checkSelfPermission()` — проверить есть ли разрешение
-- `requestPermissions()` — запросить разрешение
-- `onRequestPermissionsResult()` — обработать ответ
-- `shouldShowRequestPermissionRationale()` — нужно ли показать объяснение
+A robust request sequence starts from an action the user initiated, not from a splash screen asking for a list of unrelated privileges:
 
----
-
-### Android 8.0 Oreo (API 26) — 2017: Background Location ограничен
-
-**Что изменилось:**
-- Приложения в фоне получают location updates значительно реже (несколько раз в час вместо постоянного)
-- Это первый шаг к разделению foreground/background location
-
----
-
-### Android 10 (API 29) — 2019: Scoped Storage и Background Location
-
-**Два больших изменения:**
-
-1. **ACCESS_BACKGROUND_LOCATION** — отдельное разрешение:
-   - До Android 10: ACCESS_FINE_LOCATION давало доступ везде
-   - Android 10+: для GPS в фоне нужно отдельное разрешение
-   - Пользователь выбирает "Allow all the time" или "Allow only while using"
-
-2. **Scoped Storage** — ограничение доступа к файлам:
-   - До Android 10: READ/WRITE_EXTERNAL_STORAGE давали полный доступ ко всем файлам
-   - Android 10+: приложения видят только свои файлы + медиа через MediaStore
-   - В Android 10 можно было отключить через `requestLegacyExternalStorage="true"`
-
-```xml
-<!-- AndroidManifest.xml — временный opt-out в Android 10 -->
-<application
-    android:requestLegacyExternalStorage="true">
-</application>
-```
-
----
-
-### Android 11 (API 30) — 2020: Scoped Storage обязателен, One-time Permissions
-
-**Scoped Storage теперь обязателен:**
-- `requestLegacyExternalStorage` игнорируется на Android 11+
-- WRITE_EXTERNAL_STORAGE больше не даёт дополнительного доступа
-- Для доступа ко всем файлам нужен MANAGE_EXTERNAL_STORAGE (только для file managers)
-
-**One-time Permissions:**
-- Новая опция "Only this time" для location, camera, microphone
-- Разрешение действует пока приложение в foreground
-- После ухода в фон разрешение отзывается
-
-**Auto-reset Permissions:**
-- Система автоматически отзывает разрешения у неиспользуемых приложений
-- Если приложение не открывали несколько месяцев — все dangerous permissions сбрасываются
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│           ONE-TIME PERMISSIONS (Android 11+)                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  "Камера" запрашивает доступ к местоположению                   │
-│                                                                 │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │  ○ Allow all the time      (только для location)        │   │
-│  │  ○ Allow only while using the app                       │   │
-│  │  ○ Ask every time          ← НОВОЕ в Android 11         │   │
-│  │  ○ Deny                                                 │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Android 12 (API 31) — 2021: Approximate Location, Bluetooth Permissions
-
-**Approximate vs Precise Location:**
-- Новый диалог с выбором точности
-- COARSE_LOCATION даёт примерное местоположение (~1-2 км)
-- FINE_LOCATION даёт точное GPS
-- Пользователь сам выбирает что дать
-
-**Bluetooth Permissions разделены:**
-- Раньше: нужен был ACCESS_FINE_LOCATION для сканирования Bluetooth
-- Android 12+: отдельные разрешения:
-  - BLUETOOTH_SCAN — сканирование устройств
-  - BLUETOOTH_CONNECT — подключение к устройствам
-  - BLUETOOTH_ADVERTISE — реклама BLE
+1. **Look for a narrower API.** A photo or document picker can return a URI for selected content; a chooser can let the user share a file without broad library access.
+2. **Explain the capability in product language.** Before triggering a system prompt, show a short rationale only when it helps the user understand a denied permission. Do not create a blocking explanation loop.
+3. **Request the specific permission.** With AndroidX, Activity Result contracts keep registration and result handling tied to the Activity/Fragment lifecycle.
+4. **Branch on the result and inspect the actual access level.** A grant may still be approximate, one-time, partial, or limited to a narrower scope than the feature can optionally use.
+5. **Degrade gracefully.** If access is denied, preserve the rest of the app and offer a safe alternative, retry, or a user-initiated Settings route where appropriate.
+6. **Recheck at use time.** Permissions may be revoked while the process is alive or reset while the app is unused.
 
 ```kotlin
-// Android 12+: Bluetooth без location
-if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-    requestPermissions(arrayOf(
-        Manifest.permission.BLUETOOTH_SCAN,
-        Manifest.permission.BLUETOOTH_CONNECT
-    ), REQUEST_CODE)
-}
-```
-
----
-
-### Android 13 (API 33) — 2022: Notification Permission, Granular Media
-
-**POST_NOTIFICATIONS — новое dangerous permission:**
-- До Android 13: любое приложение могло показывать уведомления
-- Android 13+: нужно явное разрешение пользователя
-- Приложения targetSdk 33+ должны запрашивать разрешение
-
-```kotlin
-// Android 13+: запрос разрешения на уведомления
-if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-    requestPermissions(
-        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-        REQUEST_CODE
-    )
-}
-```
-
-**Granular Media Permissions:**
-- READ_EXTERNAL_STORAGE разделён на три:
-  - READ_MEDIA_IMAGES — фото
-  - READ_MEDIA_VIDEO — видео
-  - READ_MEDIA_AUDIO — аудио
-- Пользователь может дать доступ только к фото, но не к музыке
-
-```xml
-<!-- AndroidManifest.xml -->
-<!-- Для Android 13+ -->
-<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
-<uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
-<uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
-
-<!-- Для Android 12 и ниже -->
-<uses-permission
-    android:name="android.permission.READ_EXTERNAL_STORAGE"
-    android:maxSdkVersion="32"/>
-```
-
----
-
-### Android 14 (API 34) — 2023: Photo Picker, Selected Photos Access
-
-**Photo Picker:**
-- Системный UI для выбора фото без разрешений
-- Приложение получает доступ только к выбранным файлам
-- Не нужен READ_MEDIA_IMAGES для большинства случаев
-
-```kotlin
-// Photo Picker — без разрешений
-val pickMedia = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-    uri?.let { processSelectedImage(it) }
-}
-
-pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-```
-
-**Selected Photos Access:**
-- Новая опция "Select photos and videos"
-- Пользователь выбирает конкретные файлы для доступа
-- Приложение не видит всю галерею
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│        PHOTO ACCESS OPTIONS (Android 14+)                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  "Instagram" запрашивает доступ к фото                          │
-│                                                                 │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │  ○ Allow access to all photos                           │   │
-│  │  ○ Select photos and videos  ← НОВОЕ в Android 14       │   │
-│  │  ○ Don't allow                                          │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  При "Select photos": пользователь выбирает конкретные файлы   │
-│  Приложение видит ТОЛЬКО выбранные, не всю галерею             │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Эволюция Storage Permissions: сводная таблица
-
-| Android | READ_EXTERNAL_STORAGE | WRITE_EXTERNAL_STORAGE | Доступ к чужим файлам |
-|---------|----------------------|------------------------|----------------------|
-| ≤9 | Полный доступ | Полный доступ | Да, ко всем |
-| 10 | Медиа через MediaStore | Медиа через MediaStore | Opt-out возможен |
-| 11 | Медиа через MediaStore | **Не работает** | Только MediaStore |
-| 12 | Медиа через MediaStore | Не работает | Только MediaStore |
-| 13+ | **Заменён на 3 разрешения** | Не работает | Гранулярный выбор |
-| 14+ | Гранулярный + Photo Picker | Не работает | Selected photos |
-
----
-
-## Типы разрешений
-
-### Normal Permissions (автоматические)
-
-```xml
-<!-- AndroidManifest.xml — эти разрешения предоставляются автоматически -->
-<uses-permission android:name="android.permission.INTERNET" />
-<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-<uses-permission android:name="android.permission.VIBRATE" />
-<uses-permission android:name="android.permission.WAKE_LOCK" />
-<uses-permission android:name="android.permission.SET_ALARM" />
-```
-
-### Dangerous Permissions (требуют запроса)
-
-| Группа | Разрешения |
-|--------|------------|
-| **CALENDAR** | READ_CALENDAR, WRITE_CALENDAR |
-| **CAMERA** | CAMERA |
-| **CONTACTS** | READ_CONTACTS, WRITE_CONTACTS, GET_ACCOUNTS |
-| **LOCATION** | ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION |
-| **MICROPHONE** | RECORD_AUDIO |
-| **PHONE** | READ_PHONE_STATE, CALL_PHONE, READ_CALL_LOG |
-| **SMS** | SEND_SMS, RECEIVE_SMS, READ_SMS |
-| **STORAGE** | READ_EXTERNAL_STORAGE, WRITE_EXTERNAL_STORAGE |
-
----
-
-## Запрос Runtime Permissions
-
-### Современный подход с ActivityResult API
-
-```kotlin
-class CameraFragment : Fragment() {
-
-    // Регистрируем callback для результата
-    private val requestPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted: Boolean ->
-        if (isGranted) {
-            openCamera()
-        } else {
-            showPermissionDeniedMessage()
-        }
-    }
-
-    private fun checkCameraPermission() {
-        when {
-            // Уже есть разрешение
-            ContextCompat.checkSelfPermission(
-                requireContext(),
-                Manifest.permission.CAMERA
-            ) == PackageManager.PERMISSION_GRANTED -> {
-                openCamera()
-            }
-
-            // Нужно показать объяснение (пользователь отказал ранее)
-            shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) -> {
-                showRationaleDialog()
-            }
-
-            // Первый запрос или "Don't ask again"
-            else -> {
-                requestPermissionLauncher.launch(Manifest.permission.CAMERA)
-            }
-        }
-    }
-
-    private fun showRationaleDialog() {
-        AlertDialog.Builder(requireContext())
-            .setTitle("Доступ к камере")
-            .setMessage("Для сканирования QR-кода нужен доступ к камере")
-            .setPositiveButton("Разрешить") { _, _ ->
-                requestPermissionLauncher.launch(Manifest.permission.CAMERA)
-            }
-            .setNegativeButton("Отмена", null)
-            .show()
-    }
-}
-```
-
-### Запрос нескольких разрешений
-
-```kotlin
-private val requestMultiplePermissions = registerForActivityResult(
-    ActivityResultContracts.RequestMultiplePermissions()
-) { permissions ->
-    val cameraGranted = permissions[Manifest.permission.CAMERA] ?: false
-    val locationGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] ?: false
-
-    when {
-        cameraGranted && locationGranted -> {
-            startAugmentedReality()
-        }
-        cameraGranted -> {
-            showMessage("AR требует также GPS")
-        }
-        else -> {
-            showMessage("Нужны разрешения для AR")
-        }
-    }
-}
-
-fun requestArPermissions() {
-    requestMultiplePermissions.launch(
-        arrayOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        )
-    )
-}
-```
-
-### Location: особые случаи
-
-```kotlin
-// Android 10+: Background location — отдельное разрешение
-private val requestBackgroundLocation = registerForActivityResult(
+private val requestCamera = registerForActivityResult(
     ActivityResultContracts.RequestPermission()
-) { isGranted ->
-    if (isGranted) {
-        startBackgroundLocationUpdates()
+) { granted ->
+    if (granted) {
+        openScanner()
+    } else {
+        showScannerWithoutCameraFallback()
     }
 }
 
-fun requestLocationPermissions() {
-    // Сначала запрашиваем foreground location
-    val foregroundGranted = ContextCompat.checkSelfPermission(
-        this, Manifest.permission.ACCESS_FINE_LOCATION
-    ) == PackageManager.PERMISSION_GRANTED
+fun onScanButtonPressed() {
+    when {
+        ContextCompat.checkSelfPermission(
+            requireContext(), Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED -> openScanner()
 
-    if (!foregroundGranted) {
-        // Запросить foreground first
-        requestForegroundLocation.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-        return
+        shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) ->
+            showCameraExplanation(
+                onContinue = { requestCamera.launch(Manifest.permission.CAMERA) },
+                onCancel = { showManualCodeEntry() }
+            )
+
+        else -> requestCamera.launch(Manifest.permission.CAMERA)
     }
+}
+```
 
-    // Потом background (Android 10+)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val backgroundGranted = ContextCompat.checkSelfPermission(
-            this, Manifest.permission.ACCESS_BACKGROUND_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+The last branch does **not** mean “this is definitely the first request.” A false rationale result can mean the system is not recommending another explanation, that this is the first request, or that access is unavailable for another reason. Avoid app state machines built around an assumed number of denials. If another request is no longer useful, keep the feature optional and show an explicit, user-controlled Settings action rather than repeatedly prompting.
 
-        if (!backgroundGranted) {
-            // Показать объяснение и направить в Settings
-            // (нельзя запросить программно на Android 11+)
-            showBackgroundLocationRationale()
+For a feature that genuinely requires multiple permissions at once, request only that set and handle every result independently. For example, an AR screen might still offer a camera-only mode if precise location is refused. Do not ask for calendar, microphone, and location together “just in case.”
+
+The request is a small state machine whose outcome is a capability check, not a permanent fact stored at launch:
+
+```mermaid
+flowchart TD
+    Start((Start)) --> Invoke
+    Invoke["User invokes feature"] --> Picker{"Can a picker satisfy it?"}
+    Picker -->|yes| Narrow["Use narrower picker"]
+    Picker -->|no| Check["Check permission"]
+    Check -->|granted| Use["Use granted scope"]
+    Check -->|not granted| Explain["Explain if useful"]
+    Explain --> Request["Request permission"]
+    Request -->|granted or limited| Use
+    Request -->|denied| Fallback["Graceful fallback"]
+    Use --> Recheck["Recheck before operation"]
+    Recheck -->|still valid| Use
+    Recheck -->|revoked or narrower| Fallback
+    Narrow -->|URI grant returned| Use
+    Narrow -->|cancelled| Fallback
+```
+
+The “limited” path matters: a user may choose approximate location or selected media. Treat that as a valid but narrower result and keep the feature within the authority actually granted.
+
+## The permission changes that shape common features
+
+Rather than memorizing a chronological list of every Android release, identify the current scope the app needs. The version history explains why old advice may fail:
+
+| Platform change | Practical consequence |
+|---|---|
+| **Android 6.0 / API 23** | Dangerous permissions became runtime decisions for apps using the runtime model; checking and graceful denial became part of normal feature design. |
+| **Android 10 / API 29** | Background location became a separate access case. Scoped storage changed how apps access shared external files and media. |
+| **Android 11 / API 30** | One-time camera, microphone, and location options arrived; unused-app permission reset was introduced. Background location approval moved to a Settings flow on Android 11+ rather than appearing as “Allow all the time” in the ordinary runtime dialog. |
+| **Android 12 / API 31** | Users can grant approximate location even when an app declares and requests precise location. Bluetooth scan/connect/advertise permissions replaced some older permission assumptions for newer targets. |
+| **Android 13 / API 33** | `POST_NOTIFICATIONS` became a runtime permission for non-exempt notifications; shared-media permissions became more granular. |
+| **Android 14 / API 34** | Selected Photos Access lets users grant access to selected images/videos. `READ_MEDIA_VISUAL_USER_SELECTED` matters when an app maintains its own gallery picker; the compatibility behavior and UX vary with target SDK and declaration. |
+
+The table is a guide to migration pressure, not an exhaustive API matrix. Check the current platform guide for target-SDK-specific behavior and the exact permission you declare.
+
+### Location: foreground, background, precise, approximate
+
+Location has two independent dimensions: **when** the app may access it (foreground or background) and **how precise** the user allows it to be. Ask for `ACCESS_COARSE_LOCATION` when approximate location supports the feature; include `ACCESS_FINE_LOCATION` only when precise location is necessary. On Android 12 and later, a user may choose approximate access even when the app requests both. The app must remain correct at the granted precision.
+
+Background access is a separate, more consequential use case. Request it only when a core feature needs updates while the user is not using the app, explain that behavior, and follow platform and distribution policy. On Android 11 and later, the user grants “Allow all the time” from a Settings screen. Do not launch that route at startup; guide the user from the feature that requires it. A foreground-location grant does not imply background access, and a location foreground service has its own declared type and lifecycle rules.
+
+```xml
+<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+<!-- Add only if the feature loses essential behavior without precise location. -->
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+<!-- Add only for a justified background-location feature and supported targets. -->
+<uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+```
+
+If the feature is “show nearby places,” approximate location may be enough. If it is turn-by-turn navigation, the product can explain why precise location improves the route, while still handling approximate or denied access without crashing. See the official [location permissions](https://developer.android.com/develop/sensors-and-location/location/permissions) and [background-location](https://developer.android.com/develop/sensors-and-location/location/permissions/background) guidance for staged requests and target-version details.
+
+### Photos, documents, media, and notifications
+
+Use the **Photo Picker** when the user is selecting media for a specific action. It returns access to the chosen item without asking your app to browse the whole library. If you must build a gallery browser, use the media permissions that match the data and account for selected-only access on current Android versions. For documents and arbitrary files, the Storage Access Framework gives the user a document picker and a URI grant; do not request all-files access as a shortcut.
+
+Android 13 introduced separate `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, and `READ_MEDIA_AUDIO` runtime permissions for applicable shared-media use cases. Android 14 adds selected visual-media access and `READ_MEDIA_VISUAL_USER_SELECTED` for apps that maintain a custom picker. Compatibility mode and the list of visible items can vary with target SDK and declared permissions. A URI grant may be temporary; persist it only when the API and product need longer access, and release it when no longer needed.
+
+For notifications, `POST_NOTIFICATIONS` is a runtime permission for non-exempt notifications on Android 13+. Ask when the user enables a feature that benefits from notifications, describe the value, and handle denial. Do not confuse notification permission with whether the app may start a foreground service; foreground-service execution and notification visibility have separate rules and exceptions.
+
+For Bluetooth on Android 12+, declare only the `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, or `BLUETOOTH_ADVERTISE` operations the feature uses. `neverForLocation` on a scan declaration is appropriate only when scan results are never used to derive physical location; Android warns that some BLE beacons may then be filtered. A permission flag is a semantic claim about the app, not a general way to silence a prompt.
+
+### Shared storage and all-files access
+
+Scoped storage is about mediated access to shared external storage, not encryption. App-specific directories are accessible to the owning app without broad media permissions. MediaStore supports media workflows; the Photo Picker or Storage Access Framework provides narrower user-selected access. `MANAGE_EXTERNAL_STORAGE` is special all-files access with a Settings grant and distribution restrictions for core use cases such as file management. It is not an upgrade path for ordinary photo import or document attachment.
+
+The behavior of legacy storage flags and read/write permissions depends on Android release and target SDK. Do not use the old table “Android 13 means these three permissions expose the entire gallery” as a universal rule; the user's selection and the app's declared permissions determine the access boundary. Test migration paths on the platform versions and target SDKs your app supports.
+
+## Protect data at rest with an explicit key model
+
+App-private storage is isolated from ordinary apps by the sandbox, but it is not automatically encrypted as an application-level data format. Decide what the data is, who could read it under your threat model, whether it must survive backup/restore, and whether the server can issue a revocable credential instead of the app storing a long-lived secret.
+
+Android Keystore protects **key material**: keys generated or imported into the keystore can be non-exportable, and a device may bind them to secure hardware. Hardware backing is not guaranteed on every device or algorithm. A compromised app process may still ask the keystore to use a key that the app is authorized to use; Keystore makes extraction harder, not authorized in-process misuse impossible. Keys should encrypt data, not be treated as a place to store arbitrary passwords or API secrets.
+
+The AndroidX Security Crypto library is no longer the default recommendation for new code: Android's cryptography guidance states that all APIs in `security-crypto` were deprecated in the stable 1.1.0 release and that no subsequent release is planned. Avoid adding a copied `EncryptedSharedPreferences` alpha dependency without a migration plan. Prefer platform cryptographic APIs and a maintained, reviewed data layer. DataStore is a persistence API, not an encryption scheme.
+
+For a small encrypted value, a common platform design is AES/GCM with a random IV and a Keystore-managed key. Store the IV with the ciphertext and version the record format. Do not reuse an IV with the same GCM key. The following Java example illustrates one encryption/decryption round trip; production code must also define storage, backup/restore, migration, authentication requirements, and error handling.
+
+```java
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import java.security.KeyStore;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+final class KeystoreGcmExample {
+    private static final String ALIAS = "example-token-key-v1";
+    private static final String ANDROID_KEY_STORE = "AndroidKeyStore";
+
+    static SecretKey getOrCreateKey() throws Exception {
+        KeyStore keyStore = KeyStore.getInstance(ANDROID_KEY_STORE);
+        keyStore.load(null);
+        if (keyStore.containsAlias(ALIAS)) {
+            return ((KeyStore.SecretKeyEntry) keyStore.getEntry(ALIAS, null)).getSecretKey();
         }
+
+        KeyGenerator generator = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEY_STORE);
+        generator.init(new KeyGenParameterSpec.Builder(
+                ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .build());
+        return generator.generateKey();
+    }
+
+    static byte[][] encrypt(byte[] plaintext) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+        return new byte[][] { cipher.getIV(), cipher.doFinal(plaintext) };
+    }
+
+    static byte[] decrypt(byte[] iv, byte[] ciphertextAndTag) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, iv));
+        return cipher.doFinal(ciphertextAndTag);
     }
 }
 ```
 
----
+The GCM tag is included in the output of `doFinal`; decryption fails if the IV, ciphertext, tag, or key is wrong. Do not catch authentication failure and return plaintext or an empty credential. A production format should include an explicit version and unambiguous framing, delete or rotate stale aliases through a tested migration, and decide what to do when the keystore key is invalidated or unavailable. Keystore key availability and biometric/user-auth requirements are platform/version-specific; see the current platform and BiometricPrompt guidance before adding authentication-bound keys.
 
-## Secure Storage
+### Biometrics authenticate locally; cryptographic use needs a `CryptoObject`
 
-### Почему не обычные SharedPreferences
+`BiometricPrompt` presents a system-controlled authentication UI. A successful callback tells the app that the configured local authenticator accepted the user for that prompt. It does not send proof of the user's identity to your server, and it does not make a later database or network operation cryptographically dependent on that prompt.
 
-```kotlin
-// ❌ SharedPreferences — хранятся в plaintext
-val prefs = getSharedPreferences("auth", MODE_PRIVATE)
-prefs.edit().putString("access_token", "secret123").apply()
+When the requirement is “use this key only after a recent user authentication,” create a Keystore key with the appropriate authentication policy and pass a prepared `Cipher`, `Signature`, or other supported primitive through `BiometricPrompt.CryptoObject`. Perform the protected cryptographic operation only with the primitive returned by the successful authentication result. Handle cancellation, lockout, authenticator enrollment changes, device-credential fallback, and key invalidation. A biometric match used only to reveal a UI is a convenience gate; a CryptoObject/key policy can bind authentication to a cryptographic operation.
 
-// Файл /data/data/com.example/shared_prefs/auth.xml:
-// <string name="access_token">secret123</string>
-// На rooted устройстве — читается легко!
-```
+Do not store a fingerprint template in the app, treat a biometric callback as server login, or claim “hardware-backed” without checking the device and key properties. For server authentication use a protocol designed for server-verifiable credentials, such as Credential Manager/passkeys or a properly scoped session, and authorize each server action independently.
 
-### EncryptedSharedPreferences
+## Network trust: TLS first, pinning only with an operational plan
 
-```kotlin
-// build.gradle.kts
-dependencies {
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
-}
-
-// ✅ Зашифрованное хранилище
-val masterKey = MasterKey.Builder(context)
-    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-    .build()
-
-val encryptedPrefs = EncryptedSharedPreferences.create(
-    context,
-    "secure_prefs",
-    masterKey,
-    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-)
-
-// Использование — как обычные SharedPreferences
-encryptedPrefs.edit().putString("access_token", "secret123").apply()
-val token = encryptedPrefs.getString("access_token", null)
-
-// Данные зашифрованы! Ключ в Android Keystore (hardware-backed)
-```
-
-### Когда что использовать
-
-| Данные | Хранилище | Причина |
-|--------|-----------|---------|
-| Настройки UI (тема, язык) | DataStore | Не sensitive |
-| Access token | EncryptedSharedPreferences | Credentials |
-| Refresh token | EncryptedSharedPreferences | Long-lived credentials |
-| PIN / пароль | НЕ хранить! | Используйте серверную авторизацию |
-| Биометрия | BiometricPrompt + Keystore | Hardware security |
-| Данные карты | Не хранить локально! | PCI DSS compliance |
-
----
-
-## Biometric Authentication
-
-```kotlin
-class BiometricAuthManager(private val activity: FragmentActivity) {
-
-    private val executor = ContextCompat.getMainExecutor(activity)
-
-    fun authenticate(
-        onSuccess: () -> Unit,
-        onError: (String) -> Unit
-    ) {
-        // Проверяем доступность биометрии
-        val biometricManager = BiometricManager.from(activity)
-        when (biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)) {
-            BiometricManager.BIOMETRIC_SUCCESS -> {
-                showBiometricPrompt(onSuccess, onError)
-            }
-            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> {
-                onError("Устройство не поддерживает биометрию")
-            }
-            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> {
-                onError("Биометрия временно недоступна")
-            }
-            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
-                onError("Биометрия не настроена")
-            }
-        }
-    }
-
-    private fun showBiometricPrompt(
-        onSuccess: () -> Unit,
-        onError: (String) -> Unit
-    ) {
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Вход в приложение")
-            .setSubtitle("Используйте отпечаток пальца")
-            .setNegativeButtonText("Отмена")
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .build()
-
-        val biometricPrompt = BiometricPrompt(
-            activity,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    onSuccess()
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    onError(errString.toString())
-                }
-
-                override fun onAuthenticationFailed() {
-                    // Неуспешная попытка (не ошибка, можно повторить)
-                }
-            }
-        )
-
-        biometricPrompt.authenticate(promptInfo)
-    }
-}
-```
-
----
-
-## Безопасность сети
-
-### Network Security Config
+Use HTTPS with normal certificate-chain and hostname validation. Network Security Configuration lets an app declare cleartext and trust-anchor policy per domain. A simple production baseline can explicitly reject cleartext:
 
 ```xml
 <!-- res/xml/network_security_config.xml -->
 <network-security-config>
-    <!-- Запретить cleartext (HTTP) для всех доменов -->
-    <base-config cleartextTrafficPermitted="false">
-        <trust-anchors>
-            <certificates src="system" />
-        </trust-anchors>
-    </base-config>
-
-    <!-- Разрешить cleartext только для локальной разработки -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">10.0.2.2</domain>
-        <domain includeSubdomains="true">localhost</domain>
-    </domain-config>
-
-    <!-- Certificate pinning для production API -->
-    <domain-config>
-        <domain includeSubdomains="true">api.example.com</domain>
-        <pin-set expiration="2025-01-01">
-            <pin digest="SHA-256">base64EncodedPublicKeyHash=</pin>
-            <!-- Backup pin -->
-            <pin digest="SHA-256">backupBase64EncodedHash=</pin>
-        </pin-set>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="false" />
 </network-security-config>
 ```
 
 ```xml
 <!-- AndroidManifest.xml -->
 <application
-    android:networkSecurityConfig="@xml/network_security_config">
+    android:networkSecurityConfig="@xml/network_security_config" />
 ```
 
----
+Development endpoints should use a debug-specific configuration or a local test CA, not a broad HTTP exception shipped in the release build. A domain exception for cleartext weakens transport confidentiality and integrity for that domain; it does not become safe because the URL is called “localhost.”
 
-## Типичные ошибки безопасности
+Certificate pinning narrows the trust set beyond normal TLS validation, but creates an availability risk if certificates or keys rotate and the app cannot update. If you have a threat model that justifies pinning, plan backup pins, rotation, telemetry, an expiration/rollover strategy, and recovery before releasing. Android's Network Security Configuration documents that expired pins are no longer enforced, which is a trade-off rather than a free safety switch. Pinning is not a replacement for hostname validation, server authorization, or secure credential handling. For general HTTP/TLS behavior and client configuration, continue to [[android-networking]].
 
-### 1. Хранение секретов в BuildConfig/strings.xml
+## External inputs and app components are hostile by default
 
-**Проблема:** API ключи и токены в коде легко извлечь из APK
+An `Intent`, deep link, broadcast, content URI, notification action, or result from another app is input from outside the current trust boundary. Explicitly exported components can be legitimate entry points, but validate their data and enforce authorization before performing sensitive actions. Prefer a non-exported component for internal navigation; for cross-app access, expose the smallest surface and gate it with the correct permission or a narrowly scoped URI grant.
 
-```kotlin
-// ❌ УЯЗВИМОСТЬ: секреты в BuildConfig
-object ApiConfig {
-    const val API_KEY = "sk_live_51HGhh2KGzQ..."  // Видно в декомпиляции!
-}
+### Deep links, `PendingIntent`, and component export
 
-// ❌ УЯЗВИМОСТЬ: секреты в strings.xml
-<string name="google_maps_key">AIzaSyC...</string>
-// Файл APK → res/values/strings.xml доступен через apktool
+On apps targeting Android 12 (API 31) or later, components with intent filters must explicitly declare `android:exported`. Choose the value based on whether another app or the system needs to launch that component. Do not treat `exported="true"` as authorization. A payment or account-recovery deep link should validate its route and parameters, then obtain the authoritative amount/account/state from trusted app or server data rather than trusting intent extras.
 
-// ❌ УЯЗВИМОСТЬ: секреты в gradle.properties
-apiKey=sk_live_51HGhh2KGzQ...
-// Попадает в BuildConfig при сборке
-```
-
-**Почему опасно:**
-- APK — это ZIP-архив, любой может распаковать и прочитать ресурсы
-- ProGuard/R8 не обфусцирует строковые константы
-- Декомпиляция через jadx показывает все секреты в plaintext
-
-**Решение:**
-
-```kotlin
-// ✅ Получение ключей с бэкенда при первом запуске
-class ApiKeyRepository(private val api: AuthApi) {
-    suspend fun getApiKey(): String {
-        // Бэкенд проверяет подпись APK и package name
-        return api.fetchClientKey(
-            packageName = BuildConfig.APPLICATION_ID,
-            signature = getAppSignature()
-        ).key
-    }
-}
-
-// ✅ Для отладки: ключи в local.properties (не коммитится в Git)
-// local.properties
-debug.api.key=dev_key_for_testing_only
-
-// build.gradle.kts
-android {
-    defaultConfig {
-        val localProperties = Properties()
-        localProperties.load(FileInputStream(rootProject.file("local.properties")))
-        buildConfigField("String", "DEBUG_API_KEY",
-            "\"${localProperties["debug.api.key"]}\"")
-    }
-}
-```
-
----
-
-### 2. SQL Injection в ContentProvider
-
-**Проблема:** Пользовательский ввод напрямую в SQL запрос
-
-```kotlin
-// ❌ УЯЗВИМОСТЬ
-class UserProvider : ContentProvider() {
-    override fun query(uri: Uri, ..., selection: String?, ...): Cursor {
-        val userName = uri.getQueryParameter("name")
-        // Атака: content://com.example/users?name=' OR '1'='1
-        val query = "SELECT * FROM users WHERE name = '$userName'"
-        return db.rawQuery(query, null)
-        // Вернёт ВСЕ записи вместо одной!
-    }
-}
-```
-
-**Атака:**
-```kotlin
-// Злоумышленник может получить все данные
-val uri = Uri.parse("content://com.example/users?name=' OR '1'='1")
-contentResolver.query(uri, null, null, null, null)
-
-// Или удалить таблицу
-val uri = Uri.parse("content://com.example/users?name='; DROP TABLE users; --")
-```
-
-**Решение:**
-
-```kotlin
-// ✅ Параметризованные запросы
-class UserProvider : ContentProvider() {
-    override fun query(uri: Uri, ..., selection: String?, ...): Cursor {
-        val userName = uri.getQueryParameter("name")
-        val query = "SELECT * FROM users WHERE name = ?"
-        return db.rawQuery(query, arrayOf(userName))
-        // SQL инъекция невозможна — userName экранируется
-    }
-}
-
-// ✅ Или используйте query builder
-val cursor = db.query(
-    "users",                    // table
-    arrayOf("id", "name"),      // columns
-    "name = ?",                 // selection
-    arrayOf(userName),          // selectionArgs — автоматически экранируется
-    null, null, null
-)
-
-// ✅ Лучше всего: Room автоматически защищает
-@Dao
-interface UserDao {
-    @Query("SELECT * FROM users WHERE name = :name")
-    fun findByName(name: String): List<User>
-    // Room автоматически использует параметризованные запросы
-}
-```
-
----
-
-### 3. Intent Spoofing
-
-**Проблема:** Обработка Intent от недоверенного источника
-
-```kotlin
-// ❌ УЯЗВИМОСТЬ: доверяем данным из Intent
-class PaymentActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        // Опасно! Любое приложение может запустить этот Intent
-        val amount = intent.getIntExtra("amount", 0)
-        val recipient = intent.getStringExtra("recipient")
-
-        // Атакующий может подделать данные:
-        // Intent().apply {
-        //     putExtra("amount", 1)        // Заплатить 1₽ вместо 1000₽
-        //     putExtra("recipient", "hacker@example.com")
-        // }
-        processPayment(amount, recipient)
-    }
-}
-```
-
-**Атака:**
-
-```kotlin
-// Злоумышленное приложение
-val fakeIntent = Intent().apply {
-    setClassName("com.bank.app", "com.bank.PaymentActivity")
-    putExtra("amount", 1)  // Подмена суммы
-    putExtra("recipient", "attacker@evil.com")
-}
-startActivity(fakeIntent)
-```
-
-**Решение:**
-
-```kotlin
-// ✅ Не экспортируем Activity
+```xml
 <activity
-    android:name=".PaymentActivity"
-    android:exported="false">  <!-- Только свое приложение может запустить -->
-</activity>
+    android:name=".InternalCheckoutActivity"
+    android:exported="false" />
 
-// ✅ Проверяем caller identity
-class PaymentActivity : Activity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        // Проверяем кто запустил Activity
-        val callingPackage = callingActivity?.packageName
-        if (callingPackage != packageName) {
-            finish()
-            return
-        }
-
-        // Или используем signature verification
-        if (!isCallerTrusted()) {
-            finish()
-            return
-        }
-    }
-
-    private fun isCallerTrusted(): Boolean {
-        val callingUid = Binder.getCallingUid()
-        val callingPackages = packageManager.getPackagesForUid(callingUid) ?: return false
-
-        return callingPackages.any { pkg ->
-            pkg == packageName  // Только от нашего приложения
-        }
-    }
-}
-
-// ✅ Используем PendingIntent для безопасной передачи
-// Вместо отправки Intent, создаём PendingIntent в доверенном контексте
-val pendingIntent = PendingIntent.getActivity(
-    context,
-    0,
-    Intent(context, PaymentActivity::class.java).apply {
-        putExtra("amount", validatedAmount)
-        putExtra("recipient", validatedRecipient)
-    },
-    PendingIntent.FLAG_IMMUTABLE  // Данные нельзя изменить
-)
-// Теперь другие приложения не могут подделать данные
-```
-
----
-
-### 4. Exported Components без protection
-
-**Проблема:** Компоненты доступны любому приложению
-
-```kotlin
-// ❌ УЯЗВИМОСТЬ: Activity с intent-filter автоматически exported=true
-<activity android:name=".DeepLinkActivity">
-    <intent-filter>
-        <action android:name="android.intent.action.VIEW"/>
-        <category android:name="android.intent.category.DEFAULT"/>
-        <data android:scheme="myapp"/>
-    </intent-filter>
-    <!-- exported=true неявно! Любое приложение может запустить -->
-</activity>
-
-// ❌ УЯЗВИМОСТЬ: BroadcastReceiver без permission
-<receiver android:name=".AdminCommandReceiver" android:exported="true">
-    <intent-filter>
-        <action android:name="com.example.ADMIN_ACTION"/>
-    </intent-filter>
-    <!-- Любое приложение может отправить команду! -->
-</receiver>
-
-// Атака:
-val intent = Intent("com.example.ADMIN_ACTION")
-intent.putExtra("command", "deleteAllData")
-sendBroadcast(intent)  // Выполнится в чужом приложении!
-```
-
-**Решение:**
-
-```kotlin
-// ✅ Явно запретить экспорт если не нужен
 <activity
-    android:name=".DeepLinkActivity"
-    android:exported="false">  <!-- Explicit -->
-    <intent-filter>
-        <action android:name="android.intent.action.VIEW"/>
-        <data android:scheme="myapp"/>
-    </intent-filter>
-</activity>
-
-// ✅ Защитить custom permission
-<permission
-    android:name="com.example.permission.ADMIN_ACCESS"
-    android:protectionLevel="signature"/>  <!-- Только приложения с той же подписью -->
-
-<receiver
-    android:name=".AdminCommandReceiver"
-    android:permission="com.example.permission.ADMIN_ACCESS"
+    android:name=".PublicLinkActivity"
     android:exported="true">
     <intent-filter>
-        <action android:name="com.example.ADMIN_ACTION"/>
-    </intent-filter>
-</receiver>
-
-// ✅ Проверяем caller в коде
-class AdminCommandReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        // Проверяем подпись отправителя
-        if (!isSenderTrusted(context)) {
-            return
-        }
-        executeCommand(intent.getStringExtra("command"))
-    }
-
-    private fun isSenderTrusted(context: Context): Boolean {
-        val callingUid = Binder.getCallingUid()
-        val packages = context.packageManager.getPackagesForUid(callingUid)
-
-        return packages?.any { pkg ->
-            context.packageManager
-                .getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
-                .signatures
-                .contentEquals(getOurSignature(context))
-        } ?: false
-    }
-}
-
-// ✅ Android 12+: явно указываем exported
-<activity
-    android:name=".MainActivity"
-    android:exported="true">  <!-- Обязательно для launcher -->
-    <intent-filter>
-        <action android:name="android.intent.action.MAIN"/>
-        <category android:name="android.intent.category.LAUNCHER"/>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="https" android:host="links.example.com" />
     </intent-filter>
 </activity>
 ```
 
-**Правило:** С Android 12 (API 31) компилятор требует явно указать `android:exported` для всех компонентов с intent-filter.
+The public handler still treats every path and parameter as untrusted. Validate the expected scheme/host/path, reject malformed values, and re-authorize sensitive actions. A caller package name or an Activity's calling-activity field is not a universal identity proof for arbitrary launches.
 
----
+A `PendingIntent` is a delegated token: another app can invoke the operation you created. Make the wrapped `Intent` explicit where possible, scope its action and data, and choose `FLAG_IMMUTABLE` unless the receiver genuinely needs to fill in mutable fields. Immutability blocks modification of the wrapped intent; it does not make an unsafe operation authorized or make its extras truthful.
 
-## Чеклист безопасности
-
-```
-□ Dangerous permissions запрашиваются в runtime
-□ Показываем rationale перед повторным запросом
-□ Credentials в EncryptedSharedPreferences
-□ Биометрия для sensitive действий
-□ Network Security Config запрещает HTTP
-□ Certificate pinning для API
-□ Компоненты exported="false" если не нужны извне
-□ Параметризованные SQL запросы (или Room)
-□ WebView с отключённым file access
-□ Нет sensitive данных в логах
-□ ProGuard/R8 для обфускации
+```kotlin
+val openReceipt = PendingIntent.getActivity(
+    context,
+    receiptRequestCode,
+    Intent(context, ReceiptActivity::class.java).apply {
+        action = ACTION_OPEN_RECEIPT
+        data = receiptUri
+    },
+    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+)
 ```
 
----
+Use mutable pending intents only for documented cases that require system or receiver fill-in behavior, and constrain what may be supplied. Android 12+ requires developers targeting API 31+ to specify pending-intent mutability.
 
-## Мифы и заблуждения
+### Content providers, SQL, and caller-controlled fields
 
-| Миф | Реальность |
-|-----|-----------|
-| "ProGuard защищает API ключи" | ProGuard обфусцирует код, НЕ строки. Строковые константы остаются в plaintext. Для защиты ключей — backend proxy или Play Integrity API |
-| "Dangerous permission = опасность" | "Dangerous" означает требует runtime согласия, не "опасный". Запрос CAMERA для camera app — нормально. Опасность в over-requesting |
-| "Runtime permission запрашивать сразу" | Не спрашивай сразу все permissions. Запрашивай в контексте использования. Пользователь понимает зачем → выше grant rate |
-| "granted = навсегда" | Пользователь может отозвать permission в Settings. Auto-reset неиспользуемых (Android 11+). Проверяй перед каждым использованием |
-| "exported=false = полная защита" | exported=false защищает от внешних apps. Но root пользователь, malware с root, или другой process того же uid могут обойти |
-| "Биометрия = безопасно" | Биометрия — удобство, не замена encryption. BiometricPrompt + CryptoObject → настоящая безопасность. Fingerprint как fallback |
-| "HTTPS = достаточно" | HTTPS защищает от перехвата, не от MITM. Certificate pinning защищает от подмены сертификата. Network Security Config для реализации |
-| "SharedPreferences безопасны" | SharedPreferences plaintext XML на устройстве. На rooted device читаются. Для секретов — EncryptedSharedPreferences или Android Keystore |
-| "API keys в BuildConfig безопасны" | BuildConfig компилируется в class файл. Декомпиляция за минуты. Для sensitive keys — серверная валидация с Play Integrity |
-| "PendingIntent без флагов нормально" | Без FLAG_IMMUTABLE другие apps могут изменить Intent. Android 12+ требует explicit флаг. Всегда IMMUTABLE если не нужна мутация |
+A provider must decide which URIs, columns, rows, and operations a caller may access. Do not concatenate a query parameter, caller-supplied `selection`, or sort string into SQL. Use placeholders for values, allow-list structural choices such as column names, constrain URI patterns, and return only the columns required.
 
----
+```kotlin
+// Safe value binding: userId is data, not part of the SQL syntax.
+val cursor = database.query(
+    "profiles",
+    arrayOf("id", "display_name"),
+    "user_id = ?",
+    arrayOf(userId),
+    null
+)
+```
 
-## CS-фундамент
+For Room, bind a function parameter rather than building SQL text:
 
-| CS-концепция | Как применяется в Security |
-|--------------|----------------------------|
-| **Sandbox / Process Isolation** | Каждое приложение = отдельный Linux user/uid. Изоляция файловой системы. Один процесс не читает память другого |
-| **Principle of Least Privilege** | Запрашивай только необходимые permissions. Минимальные права = минимальная attack surface |
-| **Cryptography** | Android Keystore для ключей. AES для шифрования данных. Биометрия как factor для доступа к ключам |
-| **Public Key Infrastructure** | TLS/SSL для сетевой безопасности. Certificate pinning для защиты от MITM. Certificate chain validation |
-| **Access Control** | Permissions как ACL. signature level permissions для inter-app. ContentProvider permissions для данных |
-| **Input Validation** | Intent data validation обязательна. SQL injection через ContentProvider возможен. Escape все inputs |
-| **Secure Coding** | Не логировать sensitive данные. Не хранить plaintext секреты. Очищать память после использования |
-| **Defense in Depth** | Многослойная защита: sandbox + permissions + encryption + validation. Каждый слой независим |
-| **Threat Modeling** | STRIDE model для Android: Spoofing (Intent), Tampering (APK), Repudiation (logs), Info Disclosure (storage) |
-| **Integrity Verification** | Play Integrity API для проверки устройства. APK signing для integrity. SafetyNet deprecated → Play Integrity |
+```kotlin
+@Dao
+interface ProfileDao {
+    @Query("SELECT id, display_name FROM profiles WHERE user_id = :userId")
+    suspend fun findByUserId(userId: String): List<ProfileSummary>
+}
+```
 
----
+Parameterized values prevent input from being parsed as SQL syntax; they do not make an arbitrary table name, projection, or `ORDER BY` clause safe. Keep those structural choices under an allow-list. If a provider is internal, set it non-exported. If it is shared, protect reads and writes with the narrowest appropriate permissions and validate every URI route. More on providers and app components: [[android-app-components]].
 
-## Связи
+## Client credentials, integrity signals, and defense in depth
 
-**Android раздел:**
-- [[android-overview]] — архитектура Android и security model, понимание sandbox изоляции
-- [[android-app-components]] — жизненный цикл Activity/Service и их exported настройки для безопасности
-- [[android-data-persistence]] — Room и ContentProvider, безопасное хранение данных с EncryptedSharedPreferences
-- [[android-networking]] — Network Security Config, certificate pinning и защита HTTPS соединений
+Anything shipped in an APK—including `BuildConfig`, resources, assets, native libraries, and obfuscated strings—can be inspected by a determined user. Obfuscation raises analysis cost; it does not turn a client value into a secret. A public API key may be acceptable if it is restricted by package/signing certificate, API scope, quota, and abuse monitoring. A server credential or unrestricted signing secret must remain on a server. Never embed a production secret and assume R8 or a private repository hides it.
 
-**Security контекст:**
-- [[web-security-owasp]] — OWASP Top 10 уязвимостей (SQL Injection, XSS применимы к Android WebView и ContentProvider)
+Play Integrity can provide a backend with an integrity signal about an app/device environment and request. The backend must verify and interpret the token, bind it to the action/request, and make a risk-based decision. It is one defense-in-depth signal—not proof that a user is authorized, a guarantee that a request is benign, or a replacement for server-side validation, authentication, rate limits, and fraud controls.
 
-**Почему связано:**
-- Permissions неразрывно связаны с App Components — каждый компонент может требовать свои разрешения
-- Data Persistence требует понимания безопасности — без шифрования токены утекут на rooted устройствах
-- Networking без Network Security Config позволяет MITM атаки через поддельные сертификаты
+Protect sensitive data in logs, crash reports, backups, exported files, clipboard, screenshots, and memory as well as in the database. Map each data class to a storage lifetime, encryption/key policy, access boundary, deletion rule, and recovery behavior. If a user signs out, a cached credential that remains usable may be a security flaw even when it is encrypted.
 
----
+## Common mistakes and useful counterexamples
 
-## Источники
+| Shortcut | Why it fails | Better reasoning |
+|---|---|---|
+| Request every permission at first launch | The user cannot connect a prompt to an action; refusal may block unrelated features | Request one feature's minimum access at the moment it is used and preserve a non-permission path |
+| Assume a permission group makes one grant imply another | Groups are an OS dialog aid, not an app contract | Check each permission and handle partial grants |
+| Treat `EncryptedSharedPreferences` as the current default | AndroidX Security Crypto APIs were deprecated in stable 1.1.0 and no later release is planned | Use Android Keystore and platform crypto where appropriate, or a maintained solution with a migration plan |
+| Store a password or API secret in `BuildConfig` | APK contents are recoverable | Keep server secrets server-side; restrict public client keys and authenticate requests at the backend |
+| Show a biometric prompt, then trust a Boolean forever | The prompt alone does not bind a future cryptographic operation or server action | Use a Keystore auth policy and `CryptoObject` when the key use must require authentication; reauthorize server actions |
+| Pin one certificate without a rotation strategy | A legitimate certificate change can disconnect every installed client | Use standard TLS by default; pin only with backup, rotation, monitoring, and recovery planning |
+| Make an Activity private but trust a deep-link extra from an exported sibling | Export rules do not validate external data | Validate the route and treat all external values as claims, not authority |
+| Parameterize a value but concatenate a caller-controlled `ORDER BY` | SQL parameters bind values, not identifiers or syntax | Allow-list the permitted sort columns/directions and bind only data values |
+| Use `FLAG_IMMUTABLE` as the only pending-intent defense | It prevents fill-in mutation but does not authorize the operation | Use an explicit, narrowly scoped operation and validate its effects |
+| Assume `granted` means “all files/all photos/precise location” | Modern grants may be approximate, selected, one-time, or revoked | Inspect the actual access and adapt the feature to the current scope |
 
-### Теоретические основы
-| Источник | Применение |
-|----------|-----------|
-| Saltzer J., Schroeder M. *The Protection of Information in Computer Systems* (1975) | Principle of Least Privilege — основа permission model |
-| Bell D., LaPadula L. *Secure Computer Systems* (1973) | MAC модель → SELinux в Android |
-| Dennis J., Van Horn E. *Programming Semantics for Multiprogrammed Computations* (1966) | Capability-based security → PendingIntent |
-| Anderson J. *Computer Security Technology Planning Study* (1972) | Reference Monitor → Binder UID verification |
+Two counterexamples help separate risks. First, a photo-import feature that launches the system Photo Picker may access one chosen image without broad library permission; asking for all photos is not “more robust,” just more authority. Second, a Keystore key may be non-exportable while a malicious component in the same compromised app process asks the app to decrypt a token. Non-exportability protects key extraction; it does not make every use authorized. Security review asks what each layer guarantees and what happens when the next layer fails.
 
-### Практические руководства
-- [Permissions on Android](https://developer.android.com/guide/topics/permissions/overview) — официальная документация
-- [Request Runtime Permissions](https://developer.android.com/training/permissions/requesting) — runtime permissions
-- [Security Best Practices](https://developer.android.com/privacy-and-security/security-tips) — best practices
-- [Network Security Configuration](https://developer.android.com/privacy-and-security/security-config) — network security
+## Security review checklist
 
-### Книги
-- Meier (2022). *Professional Android*. — runtime permissions, Network Security Config, Keystore API.
-- Phillips et al. (2022). *Android Programming: The Big Nerd Ranch Guide*. — permission flow, BiometricPrompt.
-- Vasavada (2019). *Android Internals*. — sandbox isolation, UID/GID, SELinux, Binder security.
+- [ ] For each feature, document the data, operation, trust boundary, and least authority needed.
+- [ ] Prefer Photo Picker, document picker, chooser, or URI grant when the user selects a specific item.
+- [ ] Declare only permissions the app actually uses; check current status immediately before the protected operation.
+- [ ] Request access in context; explain rationale when helpful; keep denial, approximate, partial, and revoked states usable.
+- [ ] Request background location and special access only for eligible core features; test the Settings path and target-SDK behavior.
+- [ ] Protect secrets at the correct layer: server-only secrets on the server; Keystore-managed keys for local cryptographic operations; explicit backup and key-invalidation behavior.
+- [ ] Use authenticated encryption with fresh nonces/IVs and a versioned storage format; do not invent cryptographic algorithms or reuse a GCM IV with one key.
+- [ ] Treat biometric callback, Play Integrity, package name, and client-side checks as distinct signals—not universal authorization.
+- [ ] Keep exported components minimal; use signature permissions for same-signer IPC when that is the intended trust relationship.
+- [ ] Treat intents, URIs, provider selections, extras, and notification actions as untrusted input; validate and authorize at the operation boundary.
+- [ ] Keep HTTPS certificate validation enabled; ship no unnecessary cleartext exceptions; pin only with tested rotation/recovery.
+- [ ] Avoid sensitive logs, unintended backups, broad external storage access, and stale credentials after logout.
+- [ ] Test denial, revocation, one-time expiry, partial grants, low API versions, and malicious/malformed external inputs.
 
----
+## Self-check
 
----
+**A user denies camera access. Must the app close?** No. The scanning feature may be unavailable, but the rest of the app should remain usable. Offer an alternate entry method if one exists. If the user later invokes scanning, recheck and explain only when useful.
 
-## Проверь себя
+**A document picker returns a URI. Can the app read every document in that directory?** No. It has the grant the system delegated for that URI, subject to the API and persisted-grant rules. A single URI does not imply broad filesystem access.
 
-> [!question]- Почему Android перешел от install-time к runtime permissions?
-> До Android 6: все permissions при установке -- пользователь или принимает все, или не устанавливает. Нет гранулярного контроля. Runtime permissions: запрос в контексте использования (камера при фото, геолокация при карте). Пользователь понимает зачем и может отказать для конкретного permission. Улучшает privacy и trust.
+**A Keystore key cannot be exported. Can malicious code in the same process use it?** It may be able to request operations if the key's policy permits them. Authentication-bound keys and caller/action authorization narrow that ability; the key's bytes being non-exportable is only one property.
 
-> [!question]- Сценарий: пользователь дважды отказал в permission. shouldShowRequestPermissionRationale() возвращает false. Что делать?
-> После двух отказов Android помечает permission как 'Don't ask again'. shouldShowRequestPermissionRationale() = false. Нельзя запросить снова. Решения: 1) Показать dialog с объяснением и кнопкой 'Открыть настройки' (Settings.ACTION_APPLICATION_DETAILS_SETTINGS). 2) Graceful degradation: работать без permission с ограниченным функционалом. 3) Не блокировать всё приложение из-за одного permission.
+**A BiometricPrompt callback returns success. Has the server authenticated the user?** No. It reports a local authenticator result for that prompt. Server identity and authorization require their own protocol and checks.
 
+**Why can a correctly parameterized SQL query still be unsafe?** Bound values are safe from being parsed as SQL syntax, but caller-controlled table names, projections, sort clauses, row ownership, or unrestricted provider routes can still expose or alter data.
 
----
+## Connections and further reading
 
-## Ключевые карточки
+- [[android-app-components]] — Activity, Service, receiver, provider, and exported-component boundaries.
+- [[android-data-persistence]] — storage scope, migrations, backup behavior, and persistence choices.
+- [[android-process-memory]] and [[android-kernel-extensions]] — process isolation, UID ownership, memory, and SELinux boundaries.
+- [[android-networking]] — TLS, HTTP clients, certificates, and transport behavior.
+- [[android-notifications]] — notification channels and the user-facing `POST_NOTIFICATIONS` flow.
+- [[mobile-security-owasp]] and [OWASP MASVS](https://mas.owasp.org/MASVS/) — a broader mobile-security verification standard and testing route.
 
-Какие типы permissions?
-?
-Normal: автоматически, без запроса (INTERNET, VIBRATE). Dangerous: runtime запрос (CAMERA, LOCATION, CONTACTS). Signature: только приложения с тем же signing key. Special: отдельные экраны настроек (SYSTEM_ALERT_WINDOW, MANAGE_EXTERNAL_STORAGE).
+The central reading path is: **sandbox/component model → least privilege → in-context request → scoped storage and URI grants → key lifecycle → exported-input validation → network and server controls**. Use this path to review one real feature from its UI request through data use and deletion rather than treating this page as a list of independent tricks.
 
-Как правильно запрашивать runtime permission?
-?
-1) Проверить: ContextCompat.checkSelfPermission(). 2) Rationale: shouldShowRequestPermissionRationale(). 3) Запросить: ActivityResultContracts.RequestPermission(). 4) Обработать результат в callback. Запрашивать в контексте действия, не при старте.
+## Sources and scope
 
-Что изменилось в Android 14 для permissions?
-?
-Photo/video: partial access (выбрать конкретные файлы вместо доступа ко всей галерее). Foreground service types обязательны. Background location требует отдельного запроса. Runtime permission для calendar-based exact alarms.
+- [Permissions overview and protection levels](https://developer.android.com/guide/topics/permissions/overview), [protection-level reference](https://developer.android.com/reference/android/R.attr#protectionLevel), and [request runtime permissions](https://developer.android.com/training/permissions/requesting)
+- [Android security best practices](https://developer.android.com/privacy-and-security/security-best-practices), [security tips](https://developer.android.com/privacy-and-security/security-tips), and [OWASP MASVS](https://mas.owasp.org/MASVS/)
+- [Android sandbox](https://source.android.com/docs/security/app-sandbox) and [SELinux](https://source.android.com/docs/security/features/selinux)
+- [Location permissions](https://developer.android.com/develop/sensors-and-location/location/permissions) and [background location](https://developer.android.com/develop/sensors-and-location/location/permissions/background); [Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions); [notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission)
+- [Android 10 storage changes](https://developer.android.com/about/versions/10/privacy/changes), [Android 11 permission privacy changes](https://developer.android.com/about/versions/11/privacy/permissions), [Android 14 selected photos/video access](https://developer.android.com/about/versions/14/changes/partial-photo-video-access), [Photo Picker](https://developer.android.com/training/data-storage/shared/photopicker), and [all-files access](https://developer.android.com/training/data-storage/manage-all-files)
+- [Android Keystore](https://developer.android.com/privacy-and-security/keystore), [cryptography guidance and deprecated AndroidX Security Crypto APIs](https://developer.android.com/privacy-and-security/cryptography), [Security library release notes](https://developer.android.com/jetpack/androidx/releases/security), and [BiometricPrompt cryptography](https://developer.android.com/identity/sign-in/biometric-auth)
+- [Network Security Configuration](https://developer.android.com/privacy-and-security/security-config) and [cleartext communication risk](https://developer.android.com/privacy-and-security/risks/cleartext-communications)
+- [`android:exported`](https://developer.android.com/privacy-and-security/risks/android-exported), [permission elements](https://developer.android.com/guide/topics/manifest/permission-element), [PendingIntent mutability](https://developer.android.com/privacy-and-security/risks/pending-intent), [ContentProvider guidance](https://developer.android.com/guide/topics/providers/content-provider-creating), and [Play Integrity](https://developer.android.com/google/play/integrity/overview)
 
-Что такое Scoped Storage в контексте permissions?
-?
-Android 10+: приложение видит только свои файлы без permission. Для media: READ_MEDIA_IMAGES/VIDEO/AUDIO (Android 13). Для чужих файлов: Storage Access Framework (SAF). MANAGE_EXTERNAL_STORAGE только для file managers.
-
-Какие security best practices для Android?
-?
-1) Минимальные permissions. 2) EncryptedSharedPreferences для секретов. 3) Certificate pinning для API. 4) ProGuard/R8 obfuscation. 5) Network Security Config (cleartext traffic). 6) SafetyNet/Play Integrity для tamper detection. 7) Biometric authentication для sensitive operations.
-
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[android-notifications]] | Notifications permission (Android 13+) |
-| Углубиться | [[mobile-security-owasp]] | OWASP Mobile Security для Android |
-| Смежная тема | [[ios-permissions-security]] | Privacy и permissions в iOS |
-| Обзор | [[android-overview]] | Вернуться к карте раздела |
-
-
-*Проверено: 2026-01-09 | На основе официальной документации Android*
+Platform behavior depends on Android release, target SDK, declared permissions, device policy, and user choice. The linked Android/OWASP material was checked on 2026-11-06. This chapter teaches application-level defensive design; it does not certify an app, replace Play policy review, or claim that encryption, biometrics, pinning, or integrity attestation is sufficient by itself.

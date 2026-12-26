@@ -1,1682 +1,267 @@
 ---
-title: "Префиксное дерево (Trie)"
+title: Tries and Prefix Indexes
 created: 2025-12-29
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 difficulty: intermediate
-confidence: high
-cs-foundations:
-  - tree-data-structure
-  - prefix-sharing
-  - space-time-tradeoff
-  - string-processing
-  - dfs-traversal
-  - alphabet-branching-factor
 prerequisites:
-  - "[[trees-binary]]"
-  - "[[hash-tables]]"
   - "[[arrays-strings]]"
-  - "[[recursion-fundamentals]]"
+  - "[[hash-tables]]"
+  - "[[trees-binary]]"
+teaches:
+  - prefix-path-and-terminal-state
+  - alphabet-and-text-unit-contracts
+  - deletion-and-prefix-counts
+  - output-sensitive-completion
+  - wildcard-and-board-search
+  - compressed-prefix-indexes
+related:
+  - "[[string-algorithms]]"
+  - "[[backtracking]]"
+  - "[[dynamic-programming]]"
+  - "[[architecture-search-systems]]"
 tags:
   - topic/cs-fundamentals
   - type/deep-dive
   - level/intermediate
-  - interview
-related:
-  - "[[graphs]]"
-  - "[[dfs-bfs-patterns]]"
-  - "[[backtracking]]"
-  - "[[dynamic-programming]]"
-
-reading_time: 66
-difficulty: 5
+reading_time: 45
 ---
 
-# Trie (Префиксное дерево)
+# Tries and Prefix Indexes
 
-## TL;DR
+A trie indexes a key by following its units from the beginning. Keys with a common prefix share the same initial path. That makes prefix navigation a direct operation instead of a test applied independently to every key.
 
-Trie (произносится "трай") — дерево для хранения строк, где каждый узел представляет символ. Все операции (insert, search, startsWith) выполняются за **O(m)**, где m — длина строки, независимо от количества слов. Идеально для **автодополнения**, **проверки орфографии** и **поиска по префиксу**. Два варианта хранения детей: массив[26] (быстрее) или HashMap (экономнее по памяти).
+The useful question is not “is a trie faster than a hash table?” It is which operations the application needs: exact membership, existence of a prefix, enumeration, ranked suggestions, longest stored prefix or approximate matching. Each requires a different answer and sometimes additional state. This chapter defines those contracts before implementing them.
 
----
+Read [[arrays-strings]] for text units and normalization, [[hash-tables]] for the child-map cost model, and [[trees-binary]] for traversal and topology. A trie can have many children at a node; it is not inherently binary. The examples below include both a narrow lowercase-ASCII array representation and a Unicode-scalar map representation.
 
-## Теоретические основы
+## A path is a prefix; a terminal marker makes it a key
 
-> **Trie (префиксное дерево)** — корневое дерево, в котором каждое ребро помечено символом алфавита, а путь от корня до узла образует префикс хранимых строк. Название происходит от слова "re**trie**val" (Fredkin, 1960).
+The root represents the empty prefix. An outgoing edge carries one unit from the chosen alphabet, and the destination node represents the state after consuming that unit. A node need not store the unit in a separate field: a child-array position or child-map key already labels the transition.
 
-### Формальное определение
+Insert `car`, `card`, `care` and `cat`. The path `c → a` is shared by all four keys. The state for `car` is terminal and also has children, because a stored key can be a prefix of another stored key. The state for `ca` exists but is not terminal.
 
-Trie для множества строк S над алфавитом Σ — это корневое дерево T, где:
-
-- Корень — пустая строка ε
-- Каждое ребро помечено символом c ∈ Σ
-- Путь от корня до узла v кодирует строку-префикс
-- Узел помечен как "терминальный", если соответствующая строка ∈ S
-
-| Операция | Сложность | Пояснение |
-|----------|-----------|-----------|
-| Insert(word) | O(m) | m = длина слова, проход по символам |
-| Search(word) | O(m) | Спуск по рёбрам, проверка терминальности |
-| StartsWith(prefix) | O(p) | p = длина префикса |
-| Delete(word) | O(m) | Очистка терминальной метки + pruning |
-| Autocomplete(prefix) | O(p + k) | p = длина префикса, k = число результатов |
-
-### Варианты реализации и сжатия
-
-| Вариант | Память | Скорость | Когда использовать |
-|---------|--------|----------|-------------------|
-| Array-based (children[26]) | O(Σ * N * L) | Максимальная | Фиксированный алфавит, критична скорость |
-| HashMap-based | O(N * L) в среднем | Средняя | Большой/переменный алфавит |
-| **Patricia/Radix Tree** | O(N * L) сжатая | Средняя | Длинные общие префиксы (IP routing) |
-| **DAWG** (directed acyclic word graph) | Минимальная | Средняя | Sharing суффиксов (словари) |
-
-### Таксономия применений
-
-- **Поиск и автодополнение:** поисковые системы, IDE, T9
-- **Проверка орфографии:** словари с edit distance
-- **Маршрутизация:** IP longest prefix match (Patricia/Radix в Linux kernel)
-- **Сжатие данных:** Huffman coding (бинарный Trie)
-- **Биоинформатика:** поиск паттернов в ДНК-последовательностях
-
-### Историческая справка
-
-| Год | Событие | Значение |
-|-----|---------|----------|
-| 1959 | de la Briandais R., "File Searching Using Variable Length Keys" | Первое описание Trie-подобной структуры |
-| 1960 | Fredkin E., "Trie Memory" | Введение термина "Trie" (от retrieval) |
-| 1968 | Morrison D., PATRICIA tree | Compressed Trie для IP-маршрутизации |
-| 1988 | Blumer et al., DAWG | Минимальное представление множества строк |
-
-**Связанные темы:** [[hash-tables]] (альтернатива для exact match), [[string-algorithms]] (строковые алгоритмы), [[graphs]] (Trie как частный случай дерева/графа)
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: Поиск в телефонной книге
-
-Представь старую бумажную телефонную книгу с алфавитными закладками:
-
-```
-┌─────────────────────────────────────────┐
-│         ТЕЛЕФОННАЯ КНИГА                │
-├────┬────┬────┬────┬────┬────┬────┬─────┤
-│ А  │ Б  │ В  │ ... │ И  │ ... │ Я  │    │
-└────┴────┴────┴────┴────┴────┴────┴─────┘
+```mermaid
+block-beta
+    columns 7
+    space:3 ROOT["empty prefix: root"] space:3
+    space:3 C["c: not terminal"] space:3
+    space:3 A["ca: not terminal"] space:3
+    space R["car: terminal"] space:3 T["cat: terminal"] space
+    D["card: terminal"] space E["care: terminal"] space:3
+    ROOT --> C
+    C --> A
+    A --> R
+    A --> T
+    R --> D
+    R --> E
 ```
 
-Ищешь "Иванов"? Не нужно листать с начала!
-1. Открываешь закладку "И"
-2. На странице "И" ищешь "Ив"
-3. Среди "Ив" ищешь "Ива"
-4. И так далее...
+Exact membership follows the complete key path **and checks the terminal marker**. Prefix-path existence only checks whether the path exists. Consequently, inserting only `card` makes `hasPrefix("car")` true and `contains("car")` false. Omitting the marker conflates those two questions and makes the data structure accept prefixes that were never inserted.
 
-**Это и есть Trie** — вместо просмотра ВСЕХ записей, ты идёшь по "указателям" букв.
+The four-key example has six nonroot prefix nodes and seven nodes including the root. Counting “shared characters” is a way to understand structure; it is not a measurement of retained bytes. A diagram that counts `cat`, `car` and `card` as only four nodes has omitted distinct branch states.
 
-### Аналогия 2: Автодополнение в Google
+### Empty strings and duplicates need explicit policies
 
-> "If you type something in a text box and you see a list of potential searches with same prefix, that's probably being handled by a Trie behind the scenes." — [Interview Cake](https://www.interviewcake.com/concept/java/trie)
+The teaching trie is a set of distinct keys. Inserting an existing key returns false without increasing counts. Inserting the empty string marks the root terminal, and deleting it clears that marker without removing the root.
 
-```
-Ты печатаешь: "прог"
-
-Google мгновенно показывает:
-┌──────────────────────────────┐
-│ 🔍 прог                      │
-├──────────────────────────────┤
-│   программирование           │
-│   программа телепередач      │
-│   прогноз погоды             │
-│   прогресс                   │
-└──────────────────────────────┘
-
-КАК ЭТО РАБОТАЕТ?
-
-В памяти Google есть Trie со всеми запросами:
-
-        [root]
-           │
-          [п]
-           │
-          [р]
-           │
-          [о]
-           │
-          [г]  ← ТЫ СЕЙЧАС ЗДЕСЬ (после ввода "прог")
-         / | \
-       [р][н][...]
-        |   |
-       ... [о]
-            |
-           [з]* ← "прогноз"
-
-Все слова ПОД узлом "г" — это автодополнения!
-```
-
-### Аналогия 3: Организованный шкаф для слов
-
-> "Think of it as a super-organized closet for your words, where each letter is a hanger, and the words are the clothes hanging neatly in order." — [YouCademy](https://youcademy.org/trie-data-structure/)
-
-```
-ОБЫЧНЫЙ ШКАФ (список):              TRIE-ШКАФ (дерево):
-┌────────────────────┐              ┌─────────────────────────┐
-│ cat                │              │         [шкаф]          │
-│ car                │              │        /      \         │
-│ card               │              │      [c]      [d]       │
-│ dog                │              │       |        |        │
-└────────────────────┘              │      [a]      [o]       │
-                                    │     / | \      |        │
-Найти все на "ca"?                  │   [t][r]*    [g]*       │
-→ Просмотреть ВСЕ слова              │       |                │
-→ O(n) операций                     │      [d]*               │
-                                    └─────────────────────────┘
-
-                                    Найти все на "ca"?
-                                    → Спуститься c→a
-                                    → Собрать всё поддерево
-                                    → O(m) где m = длина "ca"
-```
-
-### Почему "Trie", а не "Tree"?
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│ ВАЖНО: Произносится "ТРАЙ", не "ТРИ"!                            │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│ Название происходит от re-TRIE-val (извлечение).                 │
-│                                                                  │
-│ Автор структуры Edward Fredkin (1960) произносил "трай",         │
-│ чтобы отличать от слова "tree" (дерево) в устной речи.           │
-│                                                                  │
-│ ❌ "три"  — неправильно (путается с tree)                        │
-│ ✅ "трай" — правильно (от retrieval)                             │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Ключевая идея: Общие префиксы хранятся ОДИН раз
-
-```
-Слова: "car", "cat", "card", "care"
-
-БЕЗ Trie (HashSet): каждое слово хранится отдельно
-  "car"  → 3 символа
-  "cat"  → 3 символа
-  "card" → 4 символа
-  "care" → 4 символа
-  ИТОГО: 14 символов
-
-С Trie: общие префиксы хранятся один раз
-            [root]
-               |
-              [c] ← 1 символ
-               |
-              [a] ← 1 символ
-             / | \
-           [t]*[r]* \
-               |\   [r] (второй r не нужен, используем тот же!)
-             [d]*[e]*
-
-  Уникальные узлы: c, a, t, r, d, e = 6 символов
-  ЭКОНОМИЯ: 14 - 6 = 8 символов!
-
-Чем больше общих префиксов, тем больше экономия.
-```
-
----
-
-## Часть 2: Почему Trie сложный (типичные ошибки)
-
-### Ошибка 1: Забыли флаг "конец слова" (isEndOfWord)
-
-> **Ключевой вопрос:** "What happens if we have two words and one is a prefix of the other?" — [Interview Cake](https://www.interviewcake.com/concept/java/trie)
-
-```
-Вставляем: "car" и "card"
-
-              [root]
-                 |
-                [c]
-                 |
-                [a]
-                 |
-                [r]  ← Это слово "car"? Или просто часть "card"?
-                 |
-                [d]  ← Это слово "card"
-
-ПРОБЛЕМА: Без флага мы не можем отличить!
-
-❌ НЕПРАВИЛЬНО:
-search("car") → нашли путь c-a-r → true
-НО это может быть просто ПРЕФИКС слова "card"!
-
-✅ ПРАВИЛЬНО: Помечаем узлы флагом isEndOfWord
-              [root]
-                 |
-                [c]
-                 |
-                [a]
-                 |
-                [r]* ← isEndOfWord = true (слово "car")
-                 |
-                [d]* ← isEndOfWord = true (слово "card")
-
-search("car") → нашли путь c-a-r, isEndOfWord=true → TRUE
-search("ca")  → нашли путь c-a, isEndOfWord=false → FALSE (только префикс)
-```
-
-### Ошибка 2: "Trie экономит память" — НЕ ВСЕГДА!
-
-> "Tries rarely save space when compared to storing strings in a set. Each link between trie nodes is a pointer — eight bytes on a 64-bit system." — [Interview Cake](https://www.interviewcake.com/concept/java/trie)
-
-```
-РЕАЛЬНОСТЬ: Trie часто ТРАТИТ больше памяти!
-
-Почему? Каждый узел хранит:
-- 26 указателей (для a-z) × 8 байт = 208 байт
-- isEndOfWord флаг = 1 байт
-- ИТОГО: ~209 байт на УЗЕЛ
-
-Сравни:
-- Слово "cat" в HashSet: 3 байта (3 символа)
-- Слово "cat" в Trie: 3 узла × 209 байт = 627 байт!
-
-┌──────────────────────────────────────────────────────────────────┐
-│                    КОГДА TRIE ЭКОНОМИТ ПАМЯТЬ?                   │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│ ✅ Много слов с общими префиксами                                │
-│    Пример: словарь английского (много слов на "un-", "re-")      │
-│                                                                  │
-│ ✅ HashMap-based Trie (не Array[26])                             │
-│    Хранит только реальных детей                                  │
-│                                                                  │
-│ ❌ Мало слов                                                     │
-│ ❌ Случайные строки (нет общих префиксов)                        │
-│ ❌ Array[26] на каждый узел (209 байт)                           │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Ошибка 3: Trie vs HashMap — неправильный выбор
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                    TRIE vs HASHMAP: КОГДА ЧТО?                   │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   НУЖЕН ПОИСК ПО ПРЕФИКСУ?                                       │
-│   "Найди все слова на 'prog'"                                    │
-│        │                                                         │
-│   ┌────┴────┐                                                    │
-│   │  ДА     │                                                    │
-│   │  ↓      │                                                    │
-│   │ TRIE    │         HashMap НЕ ПОДХОДИТ!                       │
-│   │ O(m+k)  │         HashMap.filter { startsWith("prog") }      │
-│   └─────────┘         = O(n) — нужно проверить ВСЕ слова         │
-│                                                                  │
-│   НУЖЕН ТОЛЬКО ТОЧНЫЙ ПОИСК?                                     │
-│   "Есть ли слово 'programming'?"                                 │
-│        │                                                         │
-│   ┌────┴────┐                                                    │
-│   │  ДА     │                                                    │
-│   │  ↓      │                                                    │
-│   │ HASHSET │         Trie избыточен!                            │
-│   │  O(1)   │         Trie.search("programming") = O(11)         │
-│   └─────────┘                                                    │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Ошибка 4: Регистр символов (Case Sensitivity)
+`hasPrefix("")` means the root path exists, so it returns true even in an empty trie. The existential question “is any stored key completed by this prefix?” can instead use `countPrefix(prefix) > 0`. On an empty trie that returns false. Autocomplete returns no values there. These behaviors are consistent once path existence and stored-key existence are named separately.
 
 ```kotlin
-// ❌ ОШИБКА: 'A' - 'a' = -32, выход за границы массива!
-fun insert(word: String) {
-    for (c in word) {
-        val index = c - 'a'  // 'A' даёт -32!
-        node.children[index] = ...  // ArrayIndexOutOfBoundsException!
-    }
-}
+import tries.ScalarTrie
 
-// ✅ РЕШЕНИЕ 1: Нормализация к lowercase
-fun insert(word: String) {
-    for (c in word.lowercase()) {
-        val index = c - 'a'
-        // ...
-    }
-}
-
-// ✅ РЕШЕНИЕ 2: HashMap вместо Array[26]
-class TrieNode {
-    val children = mutableMapOf<Char, TrieNode>()  // любые символы!
+fun main() {
+    val trie = ScalarTrie()
+    check(trie.hasPrefix("") && trie.countPrefix("") == 0)
+    trie.insert("card")
+    check(trie.hasPrefix("car") && !trie.contains("car"))
+    check(trie.insert("car"))
+    check(!trie.insert("car"))
+    check(trie.countPrefix("ca") == 2)
 }
 ```
 
-### Ошибка 5: Удаление слова — каскадная очистка
+[TrieAlgorithms.kt](../examples/TrieAlgorithms.kt) and [trie_models.py](../examples/trie_models.py) contain the complete implementations. Their cached subtree counts include the node’s own terminal marker. Therefore the root count is the set size and a prefix count can be obtained without enumerating its descendants. Each successful insertion or deletion updates every node on its key path.
 
-```
-Удаляем "car" из Trie с ["car", "card"]:
+## Choose the alphabet before indexing text
 
-❌ НЕПРАВИЛЬНО: Просто снять флаг isEndOfWord
-
-              [root]                      [root]
-                 |                           |
-                [c]         →               [c]
-                 |                           |
-                [a]                         [a]
-                 |                           |
-                [r]*  isEndOfWord=false     [r]  ← узел остаётся!
-                 |                           |
-                [d]*                        [d]*
-
-Проблема: узел [r] занимает память, хотя используется только
-как промежуточный для "card"
-
-✅ ПРАВИЛЬНО: Каскадное удаление неиспользуемых узлов
-
-1. isEndOfWord[r] = false
-2. Проверяем: у [r] есть дети? → Да, [d] → НЕ удаляем [r]
-
-Если бы удаляли "card" из ["car", "card"]:
-1. isEndOfWord[d] = false
-2. У [d] есть дети? → Нет → УДАЛЯЕМ [d]
-3. У [r] теперь нет детей и isEndOfWord=true → НЕ удаляем [r]
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Алфавитный указатель (для поиска)
-
-```
-Представь энциклопедию с многоуровневым указателем:
-
-УРОВЕНЬ 1: Первая буква
-┌─────┬─────┬─────┬─────┬─────┐
-│  A  │  B  │  C  │  D  │ ... │
-└──┬──┴─────┴──┬──┴─────┴─────┘
-   │           │
-   ▼           ▼
-УРОВЕНЬ 2: Вторая буква
-┌─────┬─────┐  ┌─────┬─────┐
-│ AA  │ AB  │  │ CA  │ CO  │
-└──┬──┴─────┘  └──┬──┴─────┘
-   │              │
-   ▼              ▼
-...             ...
-
-Поиск слова = спуск по уровням указателя
-Автодополнение = собрать всё под текущим уровнем
-```
-
-**Когда использовать эту модель:**
-- Понимание структуры Trie
-- Объяснение O(m) сложности поиска
-- Визуализация "пути" к слову
-
-### Модель 2: Дерево решений (для вставки)
-
-```
-Вставляем слово "cat":
-
-Вопрос 1: Какая первая буква?
-          [c]
-Вопрос 2: Какая вторая буква?
-          [a]
-Вопрос 3: Какая третья буква?
-          [t]
-Вопрос 4: Слово закончилось?
-          → ДА → помечаем isEndOfWord = true
-
-Каждый узел = ответ на вопрос "какая следующая буква?"
-Путь от корня = последовательность ответов = слово
-```
-
-**Когда использовать эту модель:**
-- Объяснение алгоритма вставки
-- Понимание isEndOfWord
-- Рекурсивный обход
-
-### Модель 3: GPS-навигатор (для автодополнения)
-
-```
-Ты ввёл "прог" — навигатор показывает все возможные маршруты:
-
-     [п] → [р] → [о] → [г]
-                         │
-              ┌──────────┼──────────┐
-              │          │          │
-            [р]        [н]        [р]
-              │          │          │
-            [а]        [о]        [е]
-              │          │          │
-            [м]*       [з]*       [с]*
-              │                     │
-            [м]*                   [с]*
-              │
-            [и]*
-              │
-            [р]*
-              │
-           [о]*
-              │
-           [в]*
-              │
-           [а]*
-              │
-           [н]*
-              │
-           [и]*
-              │
-           [е]*
-
-Все конечные точки (*) = варианты автодополнения:
-- программа, программирование
-- прогноз
-- прогресс
-```
-
-**Когда использовать эту модель:**
-- Функция getAllWithPrefix
-- DFS для сбора всех слов
-- Понимание поддерева под префиксом
-
-### Модель 4: Фильтр (для понимания эффективности)
-
-```
-ПРОБЛЕМА: Найти все слова на "pro" среди 1 миллиона слов
-
-БЕЗ TRIE (HashSet):
-┌─────────────────────────────────────────────────────────────────┐
-│ 1,000,000 слов → ФИЛЬТР (startsWith "pro") → результаты        │
-│                                                                 │
-│ Проверяем КАЖДОЕ слово: O(n × m)                                │
-└─────────────────────────────────────────────────────────────────┘
-
-С TRIE:
-┌─────────────────────────────────────────────────────────────────┐
-│         [root]                                                  │
-│        /  |  \                                                  │
-│      [a] [p] [z]                                                │
-│           |                                                     │
-│          [r]                                                    │
-│           |                                                     │
-│          [o]  ← Мгновенно дошли до этого узла!                  │
-│         / | \                                                   │
-│       [g][b][...]  ← ВСЁ ПОДДЕРЕВО = ответ                      │
-│                                                                 │
-│ Спускаемся за O(3), собираем поддерево за O(k)                  │
-│ где k = количество результатов (не n!)                          │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать эту модель:**
-- Объяснение преимущества Trie над HashSet
-- Понимание O(m + k) vs O(n × m)
-- Масштабирование на большие словари
-
-### Сравнительная таблица: Когда какую модель использовать
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                    МОДЕЛИ МЫШЛЕНИЯ О TRIE                        │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  МОДЕЛЬ             │ ЛУЧШЕ ВСЕГО ДЛЯ                           │
-│  ──────────────────────────────────────────────────────────────  │
-│  Алфавитный указатель │ Понимание структуры, визуализация       │
-│                        │                                         │
-│  Дерево решений        │ Алгоритм вставки, isEndOfWord           │
-│                        │                                         │
-│  GPS-навигатор         │ Автодополнение, DFS-обход               │
-│                        │                                         │
-│  Фильтр                │ Сравнение с HashSet, эффективность      │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Зачем это нужно?
-
-### Мотивирующая проблема
-
-**Задача: Поисковая строка Google**
-
-У тебя есть словарь из 1 миллиона слов. Пользователь печатает "prog" и хочет увидеть все слова, начинающиеся с этого префикса:
-- program
-- programming
-- progress
-- ...
-
-**Как найти все слова с префиксом "prog"?**
-
-```
-Вариант 1: Проверить каждое слово
-for word in dictionary:
-    if word.startsWith("prog"):
-        results.add(word)
-→ O(n * m) где n = 1M слов — МЕДЛЕННО
-
-Вариант 2: HashSet
-hashSet.contains("prog")  // O(1)
-→ Проблема: находит только точное совпадение, не префиксы!
-
-Вариант 3: Отсортированный список + бинарный поиск
-→ O(log n) найти начало, но O(k) собрать все совпадения
-
-Вариант 4: Trie (Префиксное дерево)
-→ O(m) дойти до узла "prog"
-→ Все поддерево — это слова с префиксом "prog"
-→ Идеально!
-```
-
-### Где используются Trie?
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| Поисковые системы | Автодополнение | Google Search |
-| IDE | Автокомплит кода | IntelliJ IDEA |
-| Браузеры | История URL | Chrome omnibox |
-| Телефоны | T9 ввод | Старые Nokia |
-| Spell checkers | Проверка орфографии | Microsoft Word |
-| Сети | IP routing | Longest prefix match |
-| Игры | Словарные игры | Scrabble, Wordle |
-
-**Факт:** Google обрабатывает 8.5 миллиардов поисков в день. Без Trie автодополнение занимало бы секунды вместо миллисекунд.
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| Binary Trees | Trie — это дерево, понимание parent-child связей критично | [[trees-binary]] |
-| Hash Tables | HashMap — альтернативное хранение детей узла | [[hash-tables]] |
-| Strings/Arrays | Строки — это массивы символов, работа с индексами | [[arrays-strings]] |
-| Recursion | DFS обход Trie рекурсивен (delete, collect all words) | [[recursion-fundamentals]] |
-| **CS: Character Encoding** | Понимание ASCII/Unicode для индексации `char - 'a'` | Символы = числа |
-| **CS: Tree Traversal** | DFS для сбора всех слов, BFS для level-order | Обход деревьев |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь, что ты организуешь книги в библиотеке:
-- Все книги на "А" — на одной полке
-- На полке "А" есть подполки: "Ав", "Ан", "Ар"...
-- На подполке "Ан" есть: "Анд", "Анн"...
-- И так далее
-
-Чтобы найти книгу "Андерсен", ты идёшь: А → Ан → Анд → Анде → Андер → Андерс → Андерсе → Андерсен
-
-Не нужно перебирать все книги — только идти по "указателям"!
-
-```
-          [root]
-         /   |   \
-       [a]  [b]  [c]
-       /     |
-     [n]    [a]
-     /       |
-   [d]      [t]  ← "bat"
-   /
- [e]
-  |
- [r]
-  |
- [s]
-  |
- [e]
-  |
- [n]* ← "andersen" (* = конец слова)
-```
-
-### Формальное определение
-
-**Trie (Prefix Tree)** — это древовидная структура данных для хранения множества строк, где:
-
-1. **Корень** представляет пустую строку
-2. **Каждый узел** представляет один символ
-3. **Путь от корня** к узлу = префикс
-4. **Узлы помечаются** флагом `isEndOfWord` для обозначения конца слова
-5. **Дети узла** — следующие возможные символы
-
-```
-Хранение слов: ["cat", "car", "card", "care", "dog"]
-
-               [root]
-              /      \
-           [c]       [d]
-            |         |
-           [a]       [o]
-          / | \       |
-        [t]*[r]*    [g]*
-             |\
-           [d]*[e]*
-
-* = isEndOfWord = true
-
-Путь root→c→a→r = "car" ✓
-Путь root→c→a→r→d = "card" ✓
-Путь root→c→a = "ca" (не слово, isEndOfWord = false)
-```
-
-### Свойства Trie
-
-| Свойство | Описание |
-|----------|----------|
-| Без дублирования | Общие префиксы хранятся один раз |
-| Детерминированный | Каждая строка имеет единственный путь |
-| Быстрый поиск | O(m) независимо от размера словаря |
-| Префиксный поиск | Естественная поддержка startsWith |
-| Сортировка | DFS даёт слова в лексикографическом порядке |
-
----
-
-## Терминология
-
-| Термин | Английский | Определение | Пример |
-|--------|------------|-------------|--------|
-| Trie | Trie, Prefix Tree | Дерево для хранения строк по символам | Словарь автодополнения |
-| Корень | Root | Узел, представляющий пустую строку | Начало всех слов |
-| Узел | Node | Содержит символ и ссылки на детей | Буква 'a' |
-| Ребро | Edge | Связь родитель→ребёнок, представляет символ | 'a' → 'b' |
-| isEndOfWord | Terminal flag | Флаг: узел — конец валидного слова | true для "cat" |
-| Префикс | Prefix | Путь от корня до любого узла | "ca" для "cat" |
-| Словарь | Dictionary | Множество слов, хранимых в Trie | ["cat", "car"] |
-| Radix Tree | Compressed Trie | Trie со сжатыми цепочками | "tion" как один узел |
-| Wildcard | Wildcard | Символ, соответствующий любому | '.' в regex |
-
----
-
-## Как это работает?
-
-### Операция: Insert
-
-```
-Вставляем "cat" в пустой Trie:
-
-Шаг 1: Начинаем с корня
-[root]
-
-Шаг 2: Добавляем 'c' (нет ребёнка 'c' → создаём)
-[root]
-   |
-  [c]
-
-Шаг 3: Добавляем 'a' (нет ребёнка 'a' у 'c' → создаём)
-[root]
-   |
-  [c]
-   |
-  [a]
-
-Шаг 4: Добавляем 't' (нет ребёнка 't' у 'a' → создаём)
-[root]
-   |
-  [c]
-   |
-  [a]
-   |
-  [t]
-
-Шаг 5: Помечаем 't' как конец слова
-[root]
-   |
-  [c]
-   |
-  [a]
-   |
-  [t]* ← isEndOfWord = true
-
-Теперь вставляем "car":
-
-Шаг 1-2: root → 'c' → 'a' (узлы уже существуют!)
-Шаг 3: Добавляем 'r' (нет ребёнка 'r' у 'a')
-[root]
-   |
-  [c]
-   |
-  [a]
-  / \
-[t]* [r]*
-```
-
-### Операция: Search
-
-```
-Ищем "car" в Trie с ["cat", "car", "card"]:
-
-        [root]
-           |
-          [c]
-           |
-          [a]
-          / \
-       [t]* [r]*
-              |
-            [d]*
-
-Шаг 1: root → ищем ребёнка 'c' → найден
-Шаг 2: [c] → ищем ребёнка 'a' → найден
-Шаг 3: [a] → ищем ребёнка 'r' → найден
-Шаг 4: Строка закончилась, проверяем isEndOfWord
-       [r].isEndOfWord = true → НАЙДЕНО!
-
-Ищем "ca":
-Шаги 1-2: root → 'c' → 'a' → найдены
-Шаг 3: Строка закончилась, isEndOfWord = false → НЕ НАЙДЕНО
-       (префикс есть, но не слово)
-
-Ищем "can":
-Шаги 1-2: root → 'c' → 'a'
-Шаг 3: [a] → ищем ребёнка 'n' → НЕТ → НЕ НАЙДЕНО
-```
-
-### Операция: StartsWith (Prefix Search)
-
-```
-Проверяем, есть ли слова с префиксом "ca":
-
-        [root]
-           |
-          [c]
-           |
-          [a]   ← Дошли сюда = префикс существует!
-          / \
-       [t]* [r]*
-
-Шаг 1: root → 'c' → найден
-Шаг 2: [c] → 'a' → найден
-Шаг 3: Префикс исчерпан, узел существует → TRUE
-
-Все слова с префиксом "ca" — это всё поддерево под 'a':
-- cat (путь: a → t)
-- car (путь: a → r)
-- card (путь: a → r → d)
-```
-
-### Операция: Delete
-
-```
-Удаляем "car" из ["cat", "car", "card"]:
-
-До:                          После:
-     [root]                      [root]
-        |                           |
-       [c]                         [c]
-        |                           |
-       [a]                         [a]
-       / \                         / \
-    [t]* [r]*    ←удаляем       [t]* [r]   ← убираем флаг
-            |                         |
-          [d]*                      [d]*
-
-Шаг 1: Находим узел 'r' (конец "car")
-Шаг 2: Снимаем флаг isEndOfWord = false
-Шаг 3: НЕ удаляем узел 'r', т.к. у него есть ребёнок 'd' ("card")
-
-Если удаляем "card":
-Шаг 1: isEndOfWord['d'] = false
-Шаг 2: 'd' не имеет детей → удаляем узел
-Шаг 3: 'r' теперь не имеет детей и isEndOfWord=false → удаляем
-       (каскадное удаление пока не встретим isEndOfWord=true или детей)
-```
-
----
-
-## Сложность операций
-
-### Основные операции
-
-| Операция | Время | Память | Описание |
-|----------|-------|--------|----------|
-| insert | O(m) | O(m) | m = длина слова |
-| search | O(m) | O(1) | m = длина слова |
-| startsWith | O(m) | O(1) | m = длина префикса |
-| delete | O(m) | O(1) | m = длина слова |
-| getAllWithPrefix | O(m + k) | O(k) | k = количество результатов |
-
-### Память
-
-| Реализация | Память на узел | Общая память |
-|------------|---------------|--------------|
-| Array[26] | 26 указателей + 1 bool | O(n * 26) |
-| HashMap | В среднем 2-5 указателей | O(n * avg_children) |
-
-Где n = общее количество символов во всех словах.
-
-### Сравнение с альтернативами
-
-| Операция | Trie | HashSet | Sorted Array |
-|----------|------|---------|--------------|
-| Insert | O(m) | O(m) | O(n) |
-| Search exact | O(m) | O(m) avg | O(m log n) |
-| Prefix search | O(m + k) | O(n * m) | O(log n + k) |
-| Space | O(Σm) | O(Σm) | O(Σm) |
-| Ordered iteration | Natural | Need sort | Natural |
-
----
-
-## Реализация
-
-### Kotlin — Array-based Trie (для lowercase a-z)
+A fixed 26-child array is suitable for the explicit alphabet `a` through `z`. It is not an array for all human-language letters. Validate the **whole input** before mutation so that an invalid final unit does not leave a partially created path. The supplied ASCII Kotlin and Java classes reject uppercase, accented letters and other out-of-domain input instead of silently normalizing it.
 
 ```kotlin
-/**
- * Trie для слов из строчных латинских букв
- *
- * WHY array[26]: фиксированный алфавит, O(1) доступ к ребёнку
- * Trade-off: быстрее HashMap, но 26 указателей на каждый узел
- */
-class TrieNode {
-    // WHY 26: только lowercase a-z, индекс = char - 'a'
-    val children = arrayOfNulls<TrieNode>(26)
-    var isEndOfWord = false
-}
+import tries.AsciiTrie
 
-class Trie {
-    private val root = TrieNode()
-
-    /**
-     * Вставляет слово в Trie
-     *
-     * WHY traverse + create: идём по существующим узлам,
-     * создаём новые только когда нужно
-     *
-     * Time: O(m), Space: O(m) worst case (все новые узлы)
-     */
-    fun insert(word: String) {
-        var node = root
-
-        for (char in word) {
-            // Конвертируем символ в индекс массива:
-            // 'a' - 'a' = 0, 'b' - 'a' = 1, ..., 'z' - 'a' = 25
-            // Это работает потому что коды символов идут подряд
-            val index = char - 'a'
-
-            if (node.children[index] == null) {
-                node.children[index] = TrieNode()  // Создаём новый узел
-            }
-            node = node.children[index]!!  // Переходим к ребёнку
-        }
-
-        // ВАЖНО: помечаем конец слова!
-        // Без этого не отличить "car" (слово) от "car" (префикс "card")
-        node.isEndOfWord = true
-    }
-
-    /**
-     * Проверяет наличие слова (не префикса!)
-     *
-     * WHY isEndOfWord check: "car" есть в trie с "card",
-     * но "car" — слово только если помечено
-     */
-    fun search(word: String): Boolean {
-        val node = findNode(word)
-        return node != null && node.isEndOfWord
-    }
-
-    /**
-     * Проверяет наличие любого слова с данным префиксом
-     */
-    fun startsWith(prefix: String): Boolean {
-        return findNode(prefix) != null
-    }
-
-    /**
-     * Вспомогательный метод: находит узел по строке
-     * Возвращает null если путь не существует
-     */
-    private fun findNode(s: String): TrieNode? {
-        var node = root
-
-        for (char in s) {
-            val index = char - 'a'
-            node = node.children[index] ?: return null
-        }
-
-        return node
-    }
-
-    /**
-     * Возвращает все слова с данным префиксом
-     *
-     * WHY DFS: обходим всё поддерево под prefix node
-     */
-    fun getAllWithPrefix(prefix: String): List<String> {
-        val result = mutableListOf<String>()
-        val startNode = findNode(prefix) ?: return result
-
-        // DFS для сбора всех слов
-        fun dfs(node: TrieNode, current: StringBuilder) {
-            if (node.isEndOfWord) {
-                result.add(current.toString())
-            }
-
-            for (i in 0 until 26) {
-                val child = node.children[i]
-                if (child != null) {
-                    current.append('a' + i)
-                    dfs(child, current)
-                    current.deleteCharAt(current.lastIndex)  // Backtrack
-                }
-            }
-        }
-
-        dfs(startNode, StringBuilder(prefix))
-        return result
-    }
+fun main() {
+    val trie = AsciiTrie()
+    check(runCatching { trie.insert("aA") }.isFailure)
+    check(!trie.hasPrefix("a"))
+    check(trie.insert("car") && trie.contains("car"))
 }
 ```
 
-### Kotlin — HashMap-based Trie (универсальный алфавит)
+Lowercasing alone cannot make every string belong to `a`–`z`: `É` lowercases to `é`, which still lies outside that array. A transformation that is useful for a product’s matching policy must be followed by validation against the actual storage alphabet. Rejecting input and normalizing it are different interface choices.
 
-```kotlin
-/**
- * Trie с HashMap для детей — работает с любыми символами
- *
- * WHY HashMap: экономит память для разреженных узлов,
- * поддерживает Unicode, emoji, любые символы
- */
-class FlexibleTrieNode {
-    val children = mutableMapOf<Char, FlexibleTrieNode>()
-    var isEndOfWord = false
-}
+For a wider alphabet, a child map stores only present transitions. But `Map<Char, Node>` on the JVM indexes **UTF-16 code units**, not necessarily complete Unicode scalar values. An emoji outside the Basic Multilingual Plane occupies two Java/Kotlin `Char` positions. [Java’s String documentation](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/String.html) states this representation and provides code-point operations.
 
-class FlexibleTrie {
-    private val root = FlexibleTrieNode()
+The map-based examples here index Unicode scalar values: code points excluding surrogate code points. Kotlin materializes `String.codePoints()` and rejects an unpaired surrogate before modifying the trie. Python iterates its Unicode string and applies the same scalar-validity check. Supplementary emoji therefore take one transition in both implementations. The [Python string contract](https://docs.python.org/3/library/stdtypes.html#text-sequence-type-str) supplies its code-point sequence model.
 
-    fun insert(word: String) {
-        var node = root
+A user-perceived character can still contain several scalars. Composed `é` is one scalar; `e` followed by a combining acute accent is two. A family emoji can contain several scalars as well. A wildcard defined as “one scalar” must not be advertised as “one visible character.” See [[arrays-strings]] for grapheme-cluster indexing when that is the required unit.
 
-        for (char in word) {
-            // WHY getOrPut: создаёт узел если не существует
-            node = node.children.getOrPut(char) { FlexibleTrieNode() }
-        }
+### Normalization, case folding and display are separate policies
 
-        node.isEndOfWord = true
-    }
-
-    fun search(word: String): Boolean {
-        var node = root
-
-        for (char in word) {
-            node = node.children[char] ?: return false
-        }
-
-        return node.isEndOfWord
-    }
-
-    fun startsWith(prefix: String): Boolean {
-        var node = root
-
-        for (char in prefix) {
-            node = node.children[char] ?: return false
-        }
-
-        return true
-    }
-
-    /**
-     * Удаляет слово из Trie
-     *
-     * WHY рекурсия: нужно удалять узлы снизу вверх,
-     * только если они не используются другими словами
-     */
-    fun delete(word: String): Boolean {
-        fun deleteRecursive(node: FlexibleTrieNode, word: String, index: Int): Boolean {
-            if (index == word.length) {
-                if (!node.isEndOfWord) return false
-                node.isEndOfWord = false
-                return node.children.isEmpty()  // Можно удалить узел?
-            }
-
-            val char = word[index]
-            val child = node.children[char] ?: return false
-
-            val shouldDeleteChild = deleteRecursive(child, word, index + 1)
-
-            if (shouldDeleteChild) {
-                node.children.remove(char)
-                return !node.isEndOfWord && node.children.isEmpty()
-            }
-
-            return false
-        }
-
-        return deleteRecursive(root, word, 0)
-    }
-
-    /**
-     * Подсчёт слов с данным префиксом
-     */
-    fun countWithPrefix(prefix: String): Int {
-        var node = root
-
-        for (char in prefix) {
-            node = node.children[char] ?: return 0
-        }
-
-        fun countWords(node: FlexibleTrieNode): Int {
-            var count = if (node.isEndOfWord) 1 else 0
-            for (child in node.children.values) {
-                count += countWords(child)
-            }
-            return count
-        }
-
-        return countWords(node)
-    }
-}
-```
-
-### Java — Classic Implementation
-
-```java
-/**
- * Classic Trie implementation in Java
- */
-class TrieNode {
-    TrieNode[] children = new TrieNode[26];
-    boolean isEndOfWord = false;
-}
-
-class Trie {
-    private TrieNode root = new TrieNode();
-
-    public void insert(String word) {
-        TrieNode node = root;
-
-        for (char c : word.toCharArray()) {
-            int index = c - 'a';
-
-            if (node.children[index] == null) {
-                node.children[index] = new TrieNode();
-            }
-            node = node.children[index];
-        }
-
-        node.isEndOfWord = true;
-    }
-
-    public boolean search(String word) {
-        TrieNode node = findNode(word);
-        return node != null && node.isEndOfWord;
-    }
-
-    public boolean startsWith(String prefix) {
-        return findNode(prefix) != null;
-    }
-
-    private TrieNode findNode(String s) {
-        TrieNode node = root;
-
-        for (char c : s.toCharArray()) {
-            int index = c - 'a';
-            if (node.children[index] == null) {
-                return null;
-            }
-            node = node.children[index];
-        }
-
-        return node;
-    }
-}
-```
-
-### Python — Compact Implementation
+The default trie is case-sensitive and stores raw scalar sequences. Canonically equivalent spellings remain distinct until the caller applies a consistent policy to **both** insertion and queries. [Unicode normalization](https://www.unicode.org/reports/tr15/) defines forms such as NFC; normalization is not an arbitrary instruction to discard accents or compatibility distinctions.
 
 ```python
-class TrieNode:
-    def __init__(self):
-        self.children = {}  # char -> TrieNode
-        self.is_end = False
+import unicodedata
+from trie_models import Trie
 
-class Trie:
-    def __init__(self):
-        self.root = TrieNode()
-
-    def insert(self, word: str) -> None:
-        node = self.root
-        for char in word:
-            if char not in node.children:
-                node.children[char] = TrieNode()
-            node = node.children[char]
-        node.is_end = True
-
-    def search(self, word: str) -> bool:
-        node = self._find_node(word)
-        return node is not None and node.is_end
-
-    def startsWith(self, prefix: str) -> bool:
-        return self._find_node(prefix) is not None
-
-    def _find_node(self, s: str) -> TrieNode:
-        node = self.root
-        for char in s:
-            if char not in node.children:
-                return None
-            node = node.children[char]
-        return node
-
-    def get_all_with_prefix(self, prefix: str) -> list:
-        """Return all words with given prefix."""
-        result = []
-        node = self._find_node(prefix)
-        if node is None:
-            return result
-
-        def dfs(node, current):
-            if node.is_end:
-                result.append(current)
-            for char, child in node.children.items():
-                dfs(child, current + char)
-
-        dfs(node, prefix)
-        return result
+trie = Trie()
+key = unicodedata.normalize("NFC", "e\u0301")
+trie.insert(key)
+assert trie.contains(unicodedata.normalize("NFC", "é"))
 ```
 
----
+For caseless matching, [Python’s `casefold`](https://docs.python.org/3/library/stdtypes.html#str.casefold) is more extensive than lowercasing: `Straße` folds to `strasse`. A fold can change length, so offsets into a transformed key do not automatically identify positions in the original display text. Retain an original display value or an explicit mapping when the interface needs it.
 
-## Паттерны решения задач
+The retrieved normalization specification is Unicode 18.0; the installed Python 3.14.4 runtime uses Unicode database 16.0. The examples check long-established composed/decomposed cases and do not claim that every current Unicode 18 table is implemented by that older runtime. Likewise, running a Java 17 normalization example is not evidence of all current Java 27 text capabilities.
 
-### Паттерн 1: Word Dictionary с Wildcard (LeetCode 211)
+Completion order below is increasing **scalar-value lexicographic order**, not locale-aware dictionary order or relevance. Sorting JVM strings directly can differ because `String.compareTo` compares UTF-16 units. The supplementary emoji versus U+E000 test makes that difference observable. Application collation and ranking need their own contract.
+
+## Insert and delete without damaging shared paths
+
+Insertion follows the key from the root and creates missing transitions before setting the terminal marker at its destination. If the marker was already set, report a duplicate rather than changing the set size or cached prefix counts. This distinguishes “a node was created” from “a key was added”: inserting `car` after `card` adds a key without creating its path.
+
+Deletion first finds the entire key and confirms its terminal marker. If the path is absent or only a nonterminal prefix, return false without changing state. Otherwise clear the marker, update cached counts along the recorded path, then walk backward and remove child links whose subtrees contain no stored key. Stop when another key still needs the path. Return true because the requested key was removed, whether or not any ancestor was pruned.
+
+```mermaid
+flowchart LR
+    F{"Requested key is terminal?"} -->|"No"| N["Return false; no change"]
+    F -->|"Yes"| C["Clear terminal; decrement path counts"]
+    C --> P{"Recorded nonroot child remains with zero stored keys?"}
+    P -->|"Yes"| R["Remove link and step backward"]
+    R --> P
+    P -->|"No"| T["Return true: key was removed"]
+```
+
+Deleting `car` while `card` remains must keep the node for `car` as a nonterminal state. It is necessary structure, not wasted memory. Deleting `card` while `car` remains removes only the final `d` branch. Deleting the last key can prune everything except the root. Removing an empty key only changes root terminal state and counts.
+
+A helper’s “may this node be pruned?” answer is not the public method’s “was the word removed?” answer. Returning the first Boolean all the way from the root can report false after a successful deletion. The checked implementations keep removal success separate from cleanup conditions, with an independent set oracle for mixed updates.
+
+Pruning itself is a storage policy. Clearing a terminal marker can preserve correct membership even if unused nodes remain reachable, provided counts and prefix semantics are defined accordingly. It may retain unnecessary storage; calling every such choice a memory leak or deleting still-shared paths is misleading. These implementations promise pruning and validate that every nonroot node still leads to at least one stored key.
+
+The core delete and completion routines are iterative, so a ten-thousand-unit key does not require ten thousand recursive calls. The path list for deletion still takes linear auxiliary space. The Kotlin scalar conversion also materializes an array, so its searches do not have constant auxiliary storage merely because the subsequent navigation loop uses one node variable.
+
+## Prefix navigation is not free enumeration
+
+Let `p` be prefix length in the chosen units. Reaching its state requires `O(p)` transitions under the appropriate child-lookup assumptions. Producing all completions then visits a subtree and constructs output strings. A single matching key with a million-unit suffix already disproves a bound that charges only for “one result.”
+
+For the supplied sparse-map collector, a useful account is `O(p + V + S + B)`: `V` is the number of visited states, `B` the total emitted string length, and `S` the work of ordering child labels. Sorting at visited nodes costs a sum of `d log d` over their child counts. A fixed small alphabet can scan children in array order instead, paying for its slot scans. The output list retains the emitted strings; that storage is distinct from traversal state.
+
+The collector uses a mutable path buffer and explicit traversal frames. It appends a unit while descending and restores the previous path length while returning. Each terminal emission copies the current path into the result. This avoids making a fresh whole-prefix string at every internal node. Sorting child labels provides the stated order; iterating an arbitrary child map alone does not.
+
+```python
+from trie_models import Trie
+
+trie = Trie()
+for word in ["cat", "care", "card", "car", "dog"]:
+    trie.insert(word)
+assert trie.completions("ca") == ["car", "card", "care", "cat"]
+assert trie.completions("ca", limit=2) == ["car", "card"]
+assert trie.delete("car")
+assert trie.completions("ca") == ["card", "care", "cat"]
+```
+
+A result limit can stop traversal early, but does not guarantee constant work per result. The first result may lie far below the prefix, and an ordering implementation may sort a node’s children before emitting it. Cached subtree counts make **counting** a prefix cheap; they do not directly enumerate or rank its keys.
+
+Ranked suggestions require scores, tie rules, freshness and possibly filters. One design caches bounded best candidates per state; another traverses a scored structure with a priority queue. Those choices add update and memory costs. A basic trie cannot establish how a particular search engine implements its live suggestions, nor justify a claim about milliseconds or daily search traffic. See [[architecture-search-systems]] for the larger serving and ranking problem.
+
+## Costs depend on child representation and key work
+
+Let `T` be the sum of stored key lengths and `Q` the number of allocated nodes. An uncompressed trie has at most `T + 1` nodes, often fewer because prefixes are shared. A dense `σ`-slot array at every node reserves `Θ(σQ)` child slots. Sparse maps retain present edges but add map/table/object overhead. Neither “26 pointers plus one Boolean” nor “one byte per character” describes actual whole-object retained memory across runtimes.
+
+| Operation | Core work under suitable child access | Extra work to remember |
+|---|---|---|
+| Insert or exact lookup | Linear in key length | Text validation/conversion; map growth and key policy |
+| Prefix-path existence | Linear in prefix length | Empty-root convention |
+| Cached prefix count | Linear in prefix length | Ancestor count maintenance on updates |
+| Delete with pruning | Linear path and cleanup | Recorded path storage; correct public success result |
+| Complete a prefix | Prefix navigation plus traversal and output | Child ordering, output bytes and any ranking |
+| Dot-wildcard lookup | Explored state/pattern pairs | Branching across existing children |
+
+Array child access over a small fixed alphabet has a direct constant-time index. Sparse hash-map access carries expected-cost assumptions. A ternary search trie or another ordered child representation has a different transition cost. Building all keys has work proportional to their total processed length under the stated assumptions; it is not necessary to call that aggregate bound an amortized theorem when no deferred expensive operation is being analyzed.
+
+A hash set’s expected constant number of table probes does not make hashing a newly supplied length-`m` string independent of `m`. A sorted array can find a prefix range with binary-search comparisons, then scan its matches, without reserving a node per prefix. Those comparisons and emitted strings still cost work. Use [[hash-tables]] and [[binary-search-pattern]] to compare like-for-like operations rather than a probe count against a character count.
+
+For exact membership alone, a hash set or sorted array may be simpler. For a small collection, direct scanning may suffice without an arbitrary “under 100 words” cutoff. Shared prefixes do not guarantee smaller bytes, and sparse maps do not universally beat dense arrays. Measure the actual representation and key distribution if memory or latency determines the choice.
+
+## Pattern one: a dot branches over one unit
+
+The supplied `matches` function interprets `.` as exactly one scalar and every other unit literally. It is a small wildcard language, not a full regular-expression engine. This pattern API provides no escape syntax for a literal dot; exact `contains` remains available for arbitrary literal keys.
+
+An ordinary pattern unit follows one child. A dot explores all present children at that state. Accept only when the pattern is exhausted **and** the reached node is terminal. Thus `c..d` can match `card`, while `...` cannot accept its nonterminal `car` prefix unless that word is stored too.
+
+An emoji such as `😀` matches one dot in the scalar implementation, while `e` plus combining acute accent needs two. UTF-16-unit implementations would answer differently for supplementary characters. The branch count can grow sharply with wildcard positions; do not inherit exact lookup’s single-path linear bound. A finite trie bounds the explored existing states, but a large matching region is still large.
+
+Approximate spelling search needs a richer state, such as a Levenshtein dynamic-programming row propagated along trie edges. Matching, substitution, insertion and deletion affect that row differently. Prune when the row proves the current prefix cannot lead to an answer within the edit threshold. Normalization, transpositions and grapheme distance are additional specification choices, not a consequence of adding a dot wildcard. See [[dynamic-programming]] and [[string-algorithms]].
+
+## Pattern two: trie-guided search on a board
+
+For a board and dictionary, carry both a board position and the trie state for the path already spelled. Looking up the next cell from the **current state** is one transition under the child-access model. Rechecking the entire growing prefix from the root at every step would repeat work. A missing transition prunes every continuation of that board path.
+
+[The complete Python board example](../examples/trie_models.py) defines four-neighbor movement, one scalar per cell, no reuse of a cell within a word, distinct result words and preserved input. It rejects ragged boards or multi-scalar cells, accepts empty boards, and ignores empty dictionary keys because answers require a positive-length board path. A separate visited set avoids reserving a magic character such as `#`, so that character can be real board data.
+
+The recursive backtracking routine restores its visited/path state in `finally`. Its depth is bounded by both cell count and maximum dictionary-key length, but a large permitted instance can still exceed runtime recursion capacity. These examples use bounded boards; an unbounded-input service needs explicit budgets or iterative backtracking. The basic trie’s iterative core does not magically make a different recursive algorithm stack-independent.
+
+A trie reduces explored work through missing-prefix pruning; it does not make the board’s number of possible simple paths linear. A first move can choose among at most four neighbors, while later moves have at most three immediate non-backtracking choices; previously visited cells reduce those possibilities further. The dictionary’s actual prefixes determine how much of that search survives. A per-word, independently implemented path oracle checks all small binary boards against the trie-guided result.
+
+Finding a terminal key does not justify deleting its children: a longer key may share that prefix. Deduplication can use a result set, as here, or a private terminal payload that is consumed after the first match. Mutating a shared dictionary, cached counts or terminal states requires its own ownership policy. It should not be hidden inside an ostensibly read-only query.
+
+## Pattern three: combine suffix and prefix with an out-of-domain separator
+
+Suppose a static dictionary query asks for the **largest original index** of a word with prefix `p` and suffix `s`. For each word and each suffix starting position, insert the unit sequence `suffix + separator + full_word`, updating the best original index at every traversed state. Query the path `s + separator + p` and read its cached best value; the query need not reach a terminal combined key.
+
+A literal `#` separator is unsafe in an unrestricted alphabet and is invalid for an `a`–`z` child array. The complete `PrefixSuffixFilter` uses integer minus one as a transition label, outside the accepted Unicode-scalar domain. A word containing a literal `#` remains valid data. The dictionary is immutable after construction, and duplicate words use their later original index.
 
 ```kotlin
-/**
- * Поиск слова с wildcards '.'
- * '.' соответствует любому символу
- *
- * Пример: ".at" находит "cat", "bat", "hat"
- */
-class WordDictionary {
-    class TrieNode {
-        val children = arrayOfNulls<TrieNode>(26)
-        var isWord = false
-    }
+import tries.PrefixSuffixFilter
 
-    private val root = TrieNode()
-
-    fun addWord(word: String) {
-        var node = root
-        for (c in word) {
-            val i = c - 'a'
-            if (node.children[i] == null) node.children[i] = TrieNode()
-            node = node.children[i]!!
-        }
-        node.isWord = true
-    }
-
-    /**
-     * WHY DFS: при '.' нужно проверить все 26 веток
-     */
-    fun search(word: String): Boolean {
-        return dfs(word, 0, root)
-    }
-
-    private fun dfs(word: String, index: Int, node: TrieNode): Boolean {
-        if (index == word.length) {
-            return node.isWord
-        }
-
-        val c = word[index]
-
-        if (c == '.') {
-            // WHY try all: wildcard соответствует любому символу
-            for (child in node.children) {
-                if (child != null && dfs(word, index + 1, child)) {
-                    return true
-                }
-            }
-            return false
-        } else {
-            val child = node.children[c - 'a'] ?: return false
-            return dfs(word, index + 1, child)
-        }
-    }
+fun main() {
+    val index = PrefixSuffixFilter(listOf("apple", "ample", "a#b"))
+    check(index.query("a", "le") == 1)
+    check(index.query("a#", "b") == 2)
+    check(index.query("", "") == 2)
+    check(index.query("missing", "") == -1)
 }
 ```
 
-### Паттерн 2: Word Search II (LeetCode 212)
+A word of length `m` contributes `m + 1` suffix combinations, each with up to linear length, so construction can require `Θ(m²)` transition work per word and correspondingly large storage in the worst case. Query work is proportional to prefix plus suffix length under the transition model. This tradeoff is useful only if the update/query volume and space budget justify it. Separate prefix/suffix indexes and candidate intersection offer other tradeoffs.
 
-```kotlin
-/**
- * Найти все слова из словаря на 2D доске
- *
- * WHY Trie + DFS:
- * - Trie позволяет проверить префикс за O(1)
- * - Раннее отсечение: если префикс не в Trie → прекращаем поиск
- */
-fun findWords(board: Array<CharArray>, words: Array<String>): List<String> {
-    // Строим Trie из словаря
-    val root = buildTrie(words)
-    val result = mutableSetOf<String>()
-    val m = board.size
-    val n = board[0].size
+## Compression changes both representation and algorithms
 
-    fun dfs(i: Int, j: Int, node: TrieNode, path: StringBuilder) {
-        if (i < 0 || i >= m || j < 0 || j >= n) return
+A radix or path-compressed trie replaces a nonbranching chain with a multi-unit edge label. That reduces node and pointer overhead, but edge labels must still be compared. A query prefix can end **inside** an edge; a prefix matcher must handle that case rather than insist on reaching a node boundary. Insertion can split an edge, and deletion can merge a remaining chain. Storing labels as slices into retained key data has different lifetime and memory costs from copying substrings.
 
-        val char = board[i][j]
-        if (char == '#') return  // Уже посещено
+A ternary search trie stores a unit with lower/equal/higher links; moving through the equal link consumes that unit of the key. Its character-selection structure is not the same as the three arbitrary children of a word-prefix state. [Princeton’s trie chapter](https://algs4.cs.princeton.edu/52trie/) and [TST source](https://algs4.cs.princeton.edu/52trie/TST.java.html) present both approaches. The accompanying [R-way TrieST](https://algs4.cs.princeton.edu/52trie/TrieST.java.html) uses an alphabet of 256, so it is not a drop-in implementation for arbitrary JVM Unicode strings.
 
-        val child = node.children[char - 'a'] ?: return  // Нет в Trie
+[Leis, Kemper and Neumann’s Adaptive Radix Tree paper](https://db.in.tum.de/~leis/papers/ART.pdf) uses path compression and node forms adapted to fanout, including Node4, Node16, Node48 and Node256. Its byte-key representation and reported experiments belong to that design and workload. They do not prove that replacing every child map in a tutorial with an array always wins. Lexicographic byte order must also correspond to the application’s intended encoded-key ordering.
 
-        path.append(char)
+A minimal deterministic acyclic acceptor can merge states with the same **right language**, meaning the same accepted continuations. This goes beyond shared prefixes. [Jan Daciuk, Stoyan Mihov, Bruce W. Watson and Richard E. Watson](https://aclanthology.org/J00-1002.pdf) describe incremental construction of minimal acyclic finite-state automata. The result can be a DAG with shared states, so destructive pruning and cached counts from a proper-tree implementation cannot be transplanted unchanged. “DAWG” is used for related constructions in different texts; identify whether the source means a finite dictionary acceptor or a substring/suffix structure.
 
-        if (child.word != null) {
-            result.add(child.word!!)
-            // Обнуляем слово, чтобы не добавить его повторно!
-            // Одно и то же слово можно найти несколькими путями на доске
-            child.word = null
-        }
+A trie is naturally a partial deterministic acceptor whose terminal nodes accept keys. Adding an implicit rejecting sink makes missing transitions explicit in a total DFA model. Aho–Corasick adds failure transitions for matching many patterns inside text; a suffix trie indexes suffixes and can require quadratic uncompressed space for a length-`n` input. Those structures answer different questions from ordinary dictionary prefix completion. Persistent version sharing and hash-array mapped tries likewise should not be confused with sharing textual key prefixes.
 
-        board[i][j] = '#'  // Mark visited
+### Bit-prefix routing and kernel radix structures have their own keys
 
-        // Explore 4 directions
-        dfs(i + 1, j, child, path)
-        dfs(i - 1, j, child, path)
-        dfs(i, j + 1, child, path)
-        dfs(i, j - 1, child, path)
+IP routing asks for the longest stored **bit prefix** matching an address, not necessarily a string key equal to the entire address. A lookup must retain the last applicable stored route while descending through more specific regions. Exact terminal membership alone cannot answer that question. [Linux’s LC-trie documentation](https://docs.kernel.org/networking/fib_trie.html) explains path and level compression for the IPv4 forwarding structure.
 
-        board[i][j] = char  // Backtrack
-        path.deleteCharAt(path.lastIndex)
-    }
+Kernel “radix” names also cover non-string indexes. [The XArray API](https://docs.kernel.org/core-api/xarray.html) maps integer indices to entries under its own storage and synchronization rules. Treating every kernel radix structure as a Patricia word dictionary confuses both key domain and operations. Morrison’s [PATRICIA bibliographic record](https://api.crossref.org/works/10.1145/321479.321481) identifies the historical paper; it does not establish the current implementation of every routing or memory subsystem.
 
-    for (i in 0 until m) {
-        for (j in 0 until n) {
-            dfs(i, j, root, StringBuilder())
-        }
-    }
+## Practice: test semantics before claiming speed
 
-    return result.toList()
-}
+Run `python3 check_tries.py` in the [examples directory](../examples/check_tries.py). The Kotlin scalar/ASCII implementations, Java ASCII class, Python core and board/filter examples are complete and executed under their stated domains. [The verification receipt](../../../900-system/_audits/trie-checks-2026-10-31.json) separates native cases, bounded oracle samples, source-only advanced structures and visual inspection.
 
-// Модифицированный TrieNode хранит слово целиком
-class TrieNode {
-    val children = arrayOfNulls<TrieNode>(26)
-    var word: String? = null  // Храним слово вместо isEndOfWord
-}
-```
+Begin with terminal versus nonterminal paths, then empty keys and idempotent insertion. Delete a prefix of another key, delete the longer key, and delete the final key while checking both success and remaining structure. Add completion with a declared order and a limit, then wildcard tests that distinguish a scalar from a UTF-16 unit or a grapheme.
 
-### Паттерн 3: Prefix и Suffix Search
+The later practice route covers word dictionaries, board search, replacing by the shortest stored root, prefix-value sums, words buildable one prefix at a time, ranked suggestions, word-break/concatenation DP, palindrome pairs and combined prefix/suffix filters. Each adds state or an invariant beyond the core trie. For example, prefix-value sums require applying the **difference** when replacing an existing value; otherwise repeated assignments inflate ancestor sums.
 
-```kotlin
-/**
- * Поиск слов по префиксу И суффиксу одновременно
- *
- * Trick: храним комбинацию suffix#prefix
- * Для "apple": "#apple", "e#apple", "le#apple", "ple#apple", "pple#apple", "apple#apple"
- */
-class WordFilter(words: Array<String>) {
-    private val trie = Trie()
+For books and roots, Sedgewick and Wayne’s *Algorithms*, section 5.2, supplies the linked R-way and ternary implementations. [NIST’s trie entry](https://xlinux.nist.gov/dads/HTML/trie.html) records the retrieval-based name, de la Briandais’s earlier work and Fredkin’s intended “tree” pronunciation; “try” is also common for verbal distinction. The [Fredkin metadata search](https://api.crossref.org/works?query.title=Trie%20Memory&rows=2) verifies *Trie Memory* without pretending the paper’s full text was read here. Neither pronunciation should be used as an unsupported test of technical understanding.
 
-    init {
-        for ((weight, word) in words.withIndex()) {
-            // Генерируем все комбинации suffix#word
-            for (i in 0..word.length) {
-                val key = word.substring(i) + "#" + word
-                trie.insert(key, weight)
-            }
-        }
-    }
-
-    fun f(prefix: String, suffix: String): Int {
-        val key = "$suffix#$prefix"
-        return trie.searchWithPrefix(key)  // Возвращает максимальный weight
-    }
-}
-```
-
----
-
-## Распространённые ошибки
-
-### 1. Забыли isEndOfWord
-
-```kotlin
-// НЕПРАВИЛЬНО: search вернёт true для любого префикса
-fun searchBroken(word: String): Boolean {
-    var node = root
-    for (c in word) {
-        node = node.children[c - 'a'] ?: return false
-    }
-    return true  // BUG: возвращает true для "car" если есть только "card"
-}
-
-// ПРАВИЛЬНО: проверяем флаг конца слова
-fun searchCorrect(word: String): Boolean {
-    var node = root
-    for (c in word) {
-        node = node.children[c - 'a'] ?: return false
-    }
-    return node.isEndOfWord  // Только если это конец валидного слова
-}
-```
-
-### 2. Неправильное удаление
-
-```kotlin
-// НЕПРАВИЛЬНО: удаляем узел, который используется другими словами
-fun deleteBroken(word: String) {
-    var node = root
-    for (c in word) {
-        node = node.children[c - 'a'] ?: return
-    }
-    // BUG: просто удаляем узел, ломая "card" при удалении "car"
-}
-
-// ПРАВИЛЬНО: только снимаем флаг, удаляем узлы каскадно если пустые
-fun deleteCorrect(word: String) {
-    fun helper(node: TrieNode, index: Int): Boolean {
-        if (index == word.length) {
-            if (!node.isEndOfWord) return false
-            node.isEndOfWord = false
-            return node.children.all { it == null }
-        }
-        val i = word[index] - 'a'
-        val child = node.children[i] ?: return false
-        if (helper(child, index + 1)) {
-            node.children[i] = null
-            return !node.isEndOfWord && node.children.all { it == null }
-        }
-        return false
-    }
-    helper(root, 0)
-}
-```
-
-### 3. Case sensitivity
-
-```kotlin
-// НЕПРАВИЛЬНО: 'A' - 'a' = -32, выход за границы массива!
-fun insertBroken(word: String) {
-    var node = root
-    for (c in word) {
-        val index = c - 'a'  // BUG: 'A' даёт -32
-        node = node.children[index]!!
-    }
-}
-
-// ПРАВИЛЬНО: нормализуем к lowercase
-fun insertCorrect(word: String) {
-    var node = root
-    for (c in word.lowercase()) {
-        val index = c - 'a'
-        // ...
-    }
-}
-
-// ИЛИ: используем HashMap для любых символов
-```
-
-### 4. Пустая строка
-
-```kotlin
-// НЕПРАВИЛЬНО: не обрабатываем пустую строку
-fun insert(word: String) {
-    if (word.isEmpty()) return  // BUG: пустая строка может быть валидным словом
-    // ...
-}
-
-// ПРАВИЛЬНО: пустая строка = помечаем root
-fun insertCorrect(word: String) {
-    var node = root
-    for (c in word) {
-        // ...
-    }
-    node.isEndOfWord = true  // Работает даже для пустой строки (node = root)
-}
-```
-
-### 5. Memory leak при частичном удалении
-
-```kotlin
-// ПРОБЛЕМА: узлы накапливаются, хотя не используются
-class BadTrie {
-    fun delete(word: String) {
-        val node = findNode(word) ?: return
-        node.isEndOfWord = false  // Узел остаётся, занимает память
-    }
-}
-
-// РЕШЕНИЕ: каскадное удаление неиспользуемых узлов (см. пример выше)
-```
-
----
-
-## Когда использовать?
-
-### Trie vs Hash Table
-
-```
-                ВЫБОР СТРУКТУРЫ
-                      │
-       ┌──────────────┼──────────────┐
-       │              │              │
-  Нужен поиск     Только точное    Нужна
-  по префиксу?    совпадение?      сортировка?
-       │              │              │
-       ▼              ▼              ▼
-     TRIE         HASH TABLE       TRIE
-  O(m) prefix     O(1) lookup     Natural order
-```
-
-### Когда использовать Trie
-
-| Сценарий | Почему Trie |
-|----------|-------------|
-| Автодополнение | Быстрый поиск всех слов с префиксом |
-| Spell checker | Проверка существования + предложения |
-| IP routing | Longest prefix matching |
-| Словарные игры | Проверка валидности + подсказки |
-| Phone book | T9-style поиск контактов |
-
-### Когда НЕ использовать Trie
-
-| Сценарий | Лучшая альтернатива |
-|----------|---------------------|
-| Точное совпадение без prefix | HashSet — O(1) |
-| Мало слов (< 100) | Простой список |
-| Ограниченная память | HashSet (меньше overhead) |
-| Частые обновления | HashSet (проще) |
-
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **Q:** Почему Trie хранит символы на рёбрах, а не в узлах?
-
-   **A:** Концептуально символы хранятся на рёбрах (переходах). Узел представляет состояние после прочтения префикса. Технически мы храним детей в массиве/map, где индекс/ключ — это символ. Сам узел хранит только isEndOfWord.
-
-2. **Q:** Как Trie экономит память при общих префиксах?
-
-   **A:** Слова "cat", "car", "card" делят путь c→a. Вместо хранения 3+3+4=10 символов, храним 4 узла (root, c, a, t/r/d). Чем больше общих префиксов, тем больше экономия.
-
-3. **Q:** Почему search и startsWith имеют одинаковую сложность O(m)?
-
-   **A:** Оба метода проходят путь длины m. Единственная разница — search дополнительно проверяет isEndOfWord, что O(1).
-
-4. **Q:** Когда Array[26] лучше HashMap?
-
-   **A:** Когда алфавит фиксирован и небольшой (a-z). Array даёт O(1) доступ без hash overhead. HashMap лучше для Unicode, разреженных узлов, или когда большинство букв не используются.
-
-5. **Q:** Как реализовать поиск с опечатками (fuzzy search)?
-
-   **A:** BFS/DFS с "бюджетом" на ошибки. На каждом шаге можем: 1) сопоставить символ (бесплатно), 2) заменить (−1 бюджет), 3) вставить (−1), 4) удалить (−1). Когда бюджет = 0, только точное совпадение.
-
-### LeetCode задачи
-
-#### Core (обязательно)
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 208 | [Implement Trie](https://leetcode.com/problems/implement-trie-prefix-tree/) | Базовая реализация |
-| 211 | [Design Add and Search Words](https://leetcode.com/problems/design-add-and-search-words-data-structure/) | Wildcard '.' |
-| 212 | [Word Search II](https://leetcode.com/problems/word-search-ii/) | Trie + DFS на board |
-
-#### Medium
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 139 | [Word Break](https://leetcode.com/problems/word-break/) | DP + Trie для словаря |
-| 648 | [Replace Words](https://leetcode.com/problems/replace-words/) | Найти кратчайший префикс |
-| 677 | [Map Sum Pairs](https://leetcode.com/problems/map-sum-pairs/) | Trie с суммой значений |
-| 720 | [Longest Word in Dictionary](https://leetcode.com/problems/longest-word-in-dictionary/) | Слово строится посимвольно |
-| 1268 | [Search Suggestions System](https://leetcode.com/problems/search-suggestions-system/) | Autocomplete top 3 |
-
-#### Hard
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 472 | [Concatenated Words](https://leetcode.com/problems/concatenated-words/) | Trie + DP |
-| 336 | [Palindrome Pairs](https://leetcode.com/problems/palindrome-pairs/) | Trie с reverse |
-| 745 | [Prefix and Suffix Search](https://leetcode.com/problems/prefix-and-suffix-search/) | suffix#prefix trick |
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Trie всегда экономит память по сравнению с HashSet" | **Нет!** Trie часто потребляет БОЛЬШЕ памяти. Каждый узел хранит 26 указателей (200+ байт на 64-bit), тогда как строка — 1 байт на символ. HashSet выигрывает для небольших словарей или слов без общих префиксов. |
-| "Trie — всегда лучший выбор для строк" | **Зависит от задачи.** Для точного поиска HashSet даёт O(1), Trie — O(m). Trie выигрывает только когда нужен prefix search или autocomplete. |
-| "Поиск в Trie всегда O(1)" | **Нет, O(m)** где m — длина строки. Это независимо от количества слов n, но зависит от длины искомой строки. Для очень длинных слов это может быть медленнее HashSet. |
-| "Trie не имеет коллизий, значит быстрее Hash Table" | **Частично верно.** Нет hash-коллизий, но cache locality хуже — узлы разбросаны по памяти. Hash table с хорошей hash-функцией может быть быстрее из-за cache-friendliness. |
-| "Array[26] всегда лучше HashMap для детей" | **Нет.** Array[26] тратит память на пустые слоты. Если большинство узлов имеют 1-3 детей, HashMap экономнее. Array[26] оправдан только для плотных Trie. |
-| "Radix Tree (Compressed Trie) всегда лучше обычного Trie" | **Trade-off.** Radix Tree экономит память, но усложняет реализацию и может замедлить операции из-за работы со строками вместо символов. |
-| "Trie подходит для любого алфавита" | **С оговорками.** Для Unicode (65K+ символов) Array-based Trie невозможен. Нужен HashMap, но это увеличивает overhead и снижает производительность. |
-| "Название 'Trie' произносится как 'tree'" | **Нет!** Произносится "трай" (от re**trie**val). Это отличает Trie от Tree в устной речи. Некоторые говорят "три", но "трай" — оригинальное произношение автора. |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в Trie |
-|--------------|-------------------|
-| **Tree Data Structure** | Trie — это n-арное дерево, где каждый узел может иметь до |Σ| детей (размер алфавита). Корень = пустая строка, каждое ребро = символ, путь от корня = префикс. |
-| **Prefix Sharing (Structural Sharing)** | Ключевая оптимизация Trie: слова "cat", "car", "card" делят узлы c→a. Это форма структурного разделения данных, используемая в persistent data structures (Clojure, Scala). |
-| **Space-Time Tradeoff** | Array[26] vs HashMap: массив даёт O(1) доступ, но тратит память на пустые слоты. HashMap экономит память, но добавляет overhead на хеширование. Выбор зависит от плотности данных. |
-| **Branching Factor** | Trie имеет branching factor = |Σ| (размер алфавита). Для a-z это 26. Высокий branching factor = широкое, но неглубокое дерево. Глубина = длина самого длинного слова. |
-| **DFS/BFS Traversal** | Сбор всех слов с префиксом = DFS от узла префикса. DFS даёт слова в лексикографическом порядке (если дети обходятся по алфавиту). BFS даёт слова по длине. |
-| **Amortized Analysis** | Вставка n слов суммарной длины L занимает O(L) времени. Хотя каждая вставка O(m), общее время пропорционально общей длине всех слов, что эффективно для batch операций. |
-| **Finite Automaton** | Trie — это детерминированный конечный автомат (DFA) для распознавания множества строк. Каждый узел = состояние, isEndOfWord = accepting state. Это связь со [[string-algorithms]] и regex. |
-
----
-
-## Связанные темы
-
-### Prerequisites
-
-- [[trees-binary]] — Trie — это дерево
-- [[hash-tables]] — HashMap для детей
-- strings — работа со строками
-- recursion — DFS обход
-
-### Что изучать после Trie
-
-- [[dfs-bfs-patterns]] — обход Trie
-- [[backtracking]] — Word Search II
-- [[dynamic-programming]] — Word Break
-- [[string-algorithms]] — KMP, Rabin-Karp
-
-### Продвинутые варианты
-
-- **Radix Tree (Compressed Trie)** — сжатие цепочек
-- **Suffix Tree** — все суффиксы строки
-- **Ternary Search Tree** — BST символов
-- **PATRICIA Trie** — побитовое представление
-
----
-
-## Источники
-
-### Теоретические основы
-- **Fredkin, E. (1960). "Trie Memory."** Communications of the ACM. — Оригинальная статья, вводящая термин "Trie" (от retrieval) и описывающая префиксное дерево как структуру для эффективного поиска строк.
-- **de la Briandais, R. (1959). "File Searching Using Variable Length Keys."** Proc. Western Joint Computer Conference. — Первое описание Trie-подобной структуры, предшествовавшее работе Фредкина.
-- **Morrison, D. (1968). "PATRICIA — Practical Algorithm To Retrieve Information Coded in Alphanumeric."** JACM. — Compressed Trie (Patricia Tree), применяемый в IP-маршрутизации и ядре Linux.
-- **Cormen, T. et al. (2009). "Introduction to Algorithms (CLRS)."** — Строковые структуры данных и алгоритмы, теоретическая база для Trie.
-
-### Практические руководства
-- [LeetCode 208 — Implement Trie](https://leetcode.com/problems/implement-trie-prefix-tree/) — базовая задача на реализацию
-- [Tech Interview Handbook — Trie](https://www.techinterviewhandbook.org/algorithms/trie/) — cheatsheet для интервью
-- [GeeksforGeeks — Trie](https://www.geeksforgeeks.org/dsa/trie-insert-and-search/) — tutorial с реализацией
-- [Baeldung — Hash Table vs Trie](https://www.baeldung.com/cs/hash-table-vs-trie-prefix-tree) — сравнение подходов
-- [Kodeco — Tries in Kotlin](https://www.kodeco.com/books/data-structures-algorithms-in-kotlin/v1.0/chapters/10-tries) — реализация на Kotlin
-- [Codecademy — Complete Guide to Prefix Trees](https://www.codecademy.com/article/trie-data-structure-complete-guide-to-prefix-trees) — полное руководство
-- [AlgoCademy — Trie in Coding Interviews](https://algocademy.com/blog/how-often-does-the-trie-data-structure-appear-in-coding-interviews/) — частота Trie на интервью
-
----
-
-## Навигация
-
-← Предыдущая: [[heaps-priority-queues|Heaps & Priority Queues]]
-→ Следующая: [[sorting-algorithms|Sorting Algorithms]]
-↑ Вверх: Data Structures MOC
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Trie эффективнее HashMap для autocomplete, хотя оба дают быстрый поиск?
-> Trie позволяет найти ВСЕ слова с данным префиксом за O(prefix + results) одним обходом поддерева. HashMap потребовал бы перебора всех ключей O(n) для каждого запроса, потому что не знает о префиксных связях между ключами.
-
-> [!question]- Тебе нужно реализовать спеллчекер. Какое преимущество Trie даёт перед HashSet для проверки слов?
-> Trie позволяет не только проверить существование слова за O(m), но и найти похожие слова (с одной опечаткой) через обход соседних ветвей. HashSet проверяет точное совпадение, но для fuzzy search нужно генерировать все возможные варианты и проверять каждый.
-
-> [!question]- Какова пространственная сложность Trie и как её оптимизировать?
-> В worst case O(ALPHABET * N * L), где N -- число слов, L -- средняя длина. Каждый узел хранит массив из ALPHABET указателей. Оптимизации: HashMap вместо массива (экономит на редких символах), compressed Trie (сжатие цепочек одиночных детей), DAWG (sharing суффиксов).
-
----
-
-## Ключевые карточки
-
-Что такое Trie (префиксное дерево)?
-?
-Древовидная структура для хранения строк, где каждый узел представляет один символ. Путь от корня до узла образует префикс. Позволяет O(m) поиск, вставку и prefix matching, где m -- длина строки.
-
-Какие операции поддерживает Trie?
-?
-Insert(word): O(m). Search(word): O(m). StartsWith(prefix): O(m). Delete(word): O(m). Autocomplete: O(prefix + results). Все операции зависят от длины строки, не от количества слов.
-
-Где применяется Trie?
-?
-Autocomplete (поисковые системы), спеллчекер, IP routing (longest prefix match), T9 предиктивный ввод, word games (Boggle), DNA sequence matching, prefix-based filtering.
-
-Что такое compressed Trie (Patricia/Radix)?
-?
-Trie, где цепочки узлов с одним ребёнком сжимаются в один узел с подстрокой на ребре. Экономит память и ускоряет обход. Используется в Linux kernel (radix tree), routing tables.
-
-Чем Trie лучше и хуже HashMap для хранения строк?
-?
-Лучше: prefix search, autocomplete, sorted iteration, no hash collisions. Хуже: больше памяти (ALPHABET указателей на узел), медленнее для exact match (cache misses при обходе узлов). Для exact match HashMap обычно быстрее.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-
-|-------------|------|-------|
-
-| Следующий шаг | [[algorithms/string-algorithms]] | Алгоритмы обработки строк |
-
-| Углубиться | [[data-structures/segment-tree]] | Другая древовидная структура для range queries |
-
-| Смежная тема | [[data-structures/hash-tables]] | Сравнение Trie vs HashMap для строковых задач |
-
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-
-*Обновлено: 2026-01-06 — добавлены педагогические секции (интуиция Trie, типичные ошибки, 4 ментальные модели)*
+Continue with [[string-algorithms]], [[backtracking]] and [[dynamic-programming]] for the matching and search techniques, or [[segment-tree]] for a different kind of range-indexed tree. A useful encyclopedia connects these structures through their invariants while keeping their key domains and output contracts distinct.

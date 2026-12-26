@@ -1,902 +1,201 @@
 ---
-title: "ABI и Calling Conventions: как бинарный код общается"
+title: "ABI and Calling Conventions: Contracts Between Compiled Modules"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 28
-difficulty: 9
+reading_time: 30
+difficulty: 7
 status: published
 tags:
   - topic/cs-foundations
   - type/deep-dive
-  - level/expert
+  - level/advanced
 related:
   - "[[memory-model-fundamentals]]"
   - "[[native-compilation-llvm]]"
   - "[[ffi-foreign-function-interface]]"
+  - "[[memory-layout-marshalling]]"
 prerequisites:
   - "[[cpu-architecture-basics]]"
   - "[[memory-model-fundamentals]]"
   - "[[native-compilation-llvm]]"
-  - "[[ffi-foreign-function-interface]]"
 ---
 
-# ABI и Calling Conventions: как бинарный код общается
+# ABI and Calling Conventions: Contracts Between Compiled Modules
 
-> **TL;DR:** ABI (Application Binary Interface) — контракт между скомпилированным кодом и операционной системой. Calling convention определяет: в каких регистрах передавать аргументы, кто очищает стек, какие регистры сохраняются. x86-64 System V (Linux/macOS): аргументы в RDI, RSI, RDX, RCX, R8, R9; возврат в RAX. ARM64 AAPCS: аргументы в X0-X7; возврат в X0. ABI stability критична для библиотек — изменение ABI требует перекомпиляции всех зависимостей.
+A caller and a library can agree that a function takes two numbers and still disagree about where those numbers arrive. One places an integer in a general-purpose register; the other reads a floating-point register. Both files contain valid machine instructions, and the linker may resolve the function name successfully. The resulting call still has no valid shared contract.
 
----
+An **application binary interface**, or ABI, supplies that contract. It connects separately compiled modules through rules for data representation, function calls, symbols, object files and runtime facilities. A calling convention is the part that governs a call: argument classification, result delivery, register preservation and stack obligations. These rules depend on a target platform and sometimes a particular language or function attribute. The term “C ABI” consequently names a family of target-specific contracts.
 
-## Prerequisites
+Read [[cpu-architecture-basics]] for registers and instruction sets, [[memory-model-fundamentals]] for storage and lifetime, and [[native-compilation-llvm]] for target lowering. Here the goal is to predict an ordinary native call and understand what must remain compatible when a library changes. [[ffi-foreign-function-interface]] then adds the language bindings and ownership rules needed to use that call safely.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Memory Model** | Stack vs heap, адресация | [[memory-model-fundamentals]] |
-| **Native Compilation** | Как код становится машинным | [[native-compilation-llvm]] |
+## From a declaration to a binary boundary
 
----
+A source API gives the compiler a declaration, such as a function name, parameter types and documented behavior. The target ABI determines how to lower that declaration. The compiler emits references and definitions in an object-file format; the linker and loader connect them. A loaded function finally interprets registers and memory according to its compiled assumptions.
 
-## Терминология
-
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **ABI** | Бинарный контракт между программой и ОС | Стандарт размера розеток в стране |
-| **Calling Convention** | Правила вызова функций | Протокол телефонного разговора: кто первый говорит, кто кладёт трубку |
-| **Register** | Сверхбыстрая память в CPU | Карманы рабочего — самое доступное место |
-| **Stack Frame** | Область стека для одного вызова функции | Страница в блокноте для одной задачи |
-| **Caller** | Функция, которая вызывает другую | Тот, кто звонит |
-| **Callee** | Функция, которую вызвали | Тот, кому звонят |
-
----
-
-## Теоретические основы
-
-### Формальное определение
-
-> **ABI (Application Binary Interface)** — полный набор соглашений, определяющих как скомпилированный код взаимодействует с ОС и другими бинарными модулями: calling conventions, data layout, object file format, system call interface, exception handling.
-
-> **Calling Convention** — подмножество ABI, определяющее протокол вызова функций: где передаются аргументы (регистры/стек), кто сохраняет регистры (caller/callee), как возвращается результат.
-
-### Историческая атрибуция
-
-| Событие | Автор/Стандарт | Год | Вклад |
-|---------|---------------|-----|-------|
-| **cdecl** | Ritchie, D. (C language) | 1972 | Caller cleans stack — основа C calling convention |
-| **x86-64 System V ABI** | AMD/SCO/Linux | 2003 | 6 регистров для аргументов (RDI, RSI, RDX, RCX, R8, R9) |
-| **ARM AAPCS** | ARM Ltd. | 2003 | 8 регистров для аргументов (X0-X7) |
-| **Swift ABI Stability** | Apple | 2019 | Swift 5.0 — ABI stability → framework без перекомпиляции |
-| **C ABI de facto** | — | ongoing | C ABI — универсальный lingua franca для FFI между языками |
-
-### Почему C ABI — lingua franca
-
-Почти все языки могут вызывать C-функции (через FFI), потому что C ABI:
-1. **Минимален** — нет exceptions, нет name mangling, нет vtable
-2. **Стабилен** — не менялся десятилетиями для каждой платформы
-3. **Документирован** — формально специфицирован для каждой архитектуры
-
-> **Следствие:** для interop между Kotlin и Swift на iOS оба языка проходят через C/Objective-C ABI (Objective-C runtime). Kotlin/Native → C ABI → ObjC runtime → Swift.
-
-### Caller-saved vs Callee-saved регистры
-
-| Свойство | Caller-saved (volatile) | Callee-saved (non-volatile) |
-|----------|------------------------|----------------------------|
-| **Кто сохраняет** | Вызывающая функция | Вызываемая функция |
-| **Когда** | Перед вызовом (если нужны) | В прологе (push) / эпилоге (pop) |
-| **x86-64** | RAX, RCX, RDX, R8-R11 | RBX, RBP, R12-R15 |
-| **ARM64** | X0-X18 | X19-X28, FP, LR |
-
----
-
-## Зачем это знать
-
-Понимание ABI — одна из тех тем, которые отделяют разработчика, "пишущего код", от разработчика, "понимающего, что происходит под капотом". Когда ты вызываешь функцию из чужой библиотеки, когда линкуешь C-код с Kotlin/Native, когда обновляешь системную библиотеку и внезапно всё ломается — за всем этим стоит ABI.
-
-Без понимания ABI ты не сможешь объяснить, почему приложение крашится после обновления зависимости без изменения кода. Почему одна и та же функция вызывается по-разному на Linux и Windows. Почему Kotlin/Native генерирует разные бинарники для `iosArm64` и `iosX64`. Всё это — вопросы ABI.
-
-> **Ключевая идея:** ABI — это "язык жестов" машинного кода. Два скомпилированных модуля, собранных разными компиляторами, в разное время, могут работать вместе только потому, что оба следуют одному ABI.
-
----
-
-## Историческая справка
-
-Проблема бинарной совместимости возникла не сразу. В эпоху первых компьютеров (1950-60-е) каждая программа была монолитной — один файл, один компилятор, один запуск. Никакого взаимодействия между отдельно скомпилированными модулями не требовалось.
-
-Всё изменилось с появлением **раздельной компиляции** (separate compilation) и **библиотек**. В 1970-х годах Unix ввёл концепцию shared libraries — общих библиотек, которые загружались в память один раз и использовались несколькими программами. Внезапно появилась проблема: если библиотеку обновили, а программу не перекомпилировали, всё должно продолжить работать. Для этого нужен был контракт на бинарном уровне.
-
-Термин "ABI" формализовался в 1980-х, когда UNIX System V определил первый стандарт ABI для платформы. Документ описывал всё: от layout данных в памяти до правил вызова функций. Это позволило разным производителям выпускать совместимые Unix-системы.
-
-В 2003 году AMD опубликовала x86-64 System V ABI для новой 64-битной архитектуры, ставший стандартом для Linux и macOS. Microsoft пошла своим путём, создав собственный x64 calling convention для Windows. Эта историческая развилка объясняет, почему один и тот же C-код, скомпилированный на Linux и Windows, использует разные регистры для передачи аргументов.
-
-ARM тоже создал свой стандарт — AAPCS (ARM Architecture Procedure Call Standard), который стал основой для iOS и Android. С выходом Swift 5.0 в 2019 году Apple достигла ABI stability для Swift — важнейшая веха, позволившая включить Swift runtime в саму ОС.
-
----
-
-## ЧТО такое ABI и ПОЧЕМУ он нужен
-
-### Аналогия: протокол общения между незнакомцами
-
-Представь, что ты приехал в чужую страну и тебе нужно отправить посылку. Ты не знаешь местного языка, местный почтальон не знает твоего. Но вы оба знаете международные почтовые стандарты: куда писать адрес, какого размера должна быть коробка, какие документы приложить. Этот общий стандарт и есть аналог ABI.
-
-ABI (Application Binary Interface) — контракт, определяющий, как скомпилированный код взаимодействует с другим скомпилированным кодом и с операционной системой. Важно подчеркнуть: ABI работает на уровне **машинного кода**, а не исходного. Ты не видишь ABI, когда пишешь программу на Kotlin. Но компилятор обязан ему следовать, иначе твой код не сможет вызывать системные функции и библиотеки.
-
-Подобно тому, как дипломатический протокол определяет, кто первым подаёт руку, кто садится первым, кто говорит первым — ABI определяет, кто передаёт аргументы, куда их кладёт, кто очищает ресурсы после вызова. Без этого протокола два скомпилированных модуля — как два дипломата из разных стран без переводчика: каждый делает по-своему, результат — хаос.
-
-Почему нельзя обойтись без ABI? Потому что в реальных системах код компилируется **по частям**. Операционная система скомпилирована отдельно от приложения. Библиотека SQLite скомпилирована отдельно от твоего кода. Kotlin/Native runtime скомпилирован отдельно от твоего бизнес-кода. Все эти модули должны "говорить на одном языке" на бинарном уровне — и этот язык определяет ABI.
-
-### Проблема: код компилируется отдельно
-
-Представь ситуацию: ты написал приложение на Kotlin/Native. Оно использует библиотеку, скомпилированную кем-то другим. Как твой код "общается" с библиотекой?
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    ПРОБЛЕМА БЕЗ ABI                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Твой код (Kotlin):                                        │
-│   val result = someLibrary.calculate(10, 20)                │
-│                                                             │
-│   Библиотека (C):                                           │
-│   int calculate(int a, int b) { return a + b; }             │
-│                                                             │
-│   ВОПРОСЫ:                                                  │
-│   - Где искать аргументы 10 и 20?                          │
-│   - В регистрах? В каких? В стеке?                         │
-│   - Куда положить результат 30?                            │
-│   - Кто должен освободить память?                          │
-│                                                             │
-│   Без соглашений — хаос. Код не сможет общаться.           │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+  H["Header and behavioral contract"] --> C["Caller compiler"]
+  H --> L["Library compiler"]
+  T["Target ABI and language rules"] --> C
+  T --> L
+  C --> O["Caller object"]
+  L --> B["Library object"]
+  O --> K["Linker and loader"]
+  B --> K
+  K --> R["Machine-level call"]
+  R --> V["Arguments, result and preserved state agree"]
 ```
 
-### Аналогия: международная почта
+The operating system matters, but the boundary also exists between two libraries inside one process. A CPU instruction set alone is insufficient: Linux AMD64, Windows x64 and macOS x86-64 share an instruction family while differing in object formats, platform services or calling rules. This chapter's cross-target lab produces ELF, COFF and Mach-O objects; only the matching Darwin ARM64 library is executed.
 
-ABI — как международные почтовые стандарты:
+Several compatibility questions therefore need separate answers:
 
-- **Формат адреса:** куда писать страну, индекс, город
-- **Размер конверта:** стандартные размеры для автоматической сортировки
-- **Язык адреса:** латиница для международных отправлений
+| Question | What a positive answer establishes |
+|---|---|
+| Can the source compile against the new declarations? | Source compatibility for that source and toolchain |
+| Can an existing binary load and call the new library? | Binary compatibility for its dependencies and ABI assumptions |
+| Can another compiler read the distributed module description? | Module-format or module-interface compatibility |
+| Does the call still satisfy its documented contract? | Behavioral compatibility, including errors and ownership |
 
-Без этих стандартов письма бы терялись. Каждая страна изобретала бы свой формат.
+A function can preserve its machine signature while changing which errors it returns. A new exported function can expand an API without disturbing existing calls. Conversely, a compiler option that changes structure packing can alter the binary contract without changing the spelling of the public header. Compatibility must be evaluated for the consumers and guarantees actually involved.
 
-### ABI vs API
+## Scalar arguments: independent pools or parameter positions?
 
-Многие путают эти понятия:
-
-| Аспект | API | ABI |
-|--------|-----|-----|
-| **Уровень** | Исходный код | Машинный код |
-| **Что определяет** | Имена функций, типы параметров | Регистры, stack layout, name mangling |
-| **Когда нужен** | При написании кода | При линковке и runtime |
-| **Изменение** | Требует переписывания кода | Требует перекомпиляции |
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    API vs ABI                               │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   API (Source Level):                                       │
-│   fun greet(name: String): String                          │
-│                                                             │
-│   "Функция greet принимает строку, возвращает строку"      │
-│                                                             │
-│   ─────────────────────────────────────────────────────    │
-│                                                             │
-│   ABI (Binary Level):                                       │
-│   - name передаётся в регистре RDI                         │
-│   - Возврат через RAX (указатель на строку)                │
-│   - Символ: _Z5greetPKc (name mangling)                    │
-│   - Stack alignment: 16 bytes                              │
-│                                                             │
-│   "КАК именно это происходит на уровне машинного кода"     │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## ЧТО определяет ABI
-
-ABI — это набор соглашений о:
-
-### 1. Calling Conventions
-
-Как вызывать функции:
-- Где передавать аргументы (регистры, стек)
-- Как возвращать значения
-- Кто очищает стек после вызова
-
-### 2. Data Representation
-
-Как представлять данные:
-- Размеры примитивных типов (`int` = 4 байта)
-- Alignment (выравнивание)
-- Порядок байтов (endianness)
-- Layout структур
-
-### 3. Name Mangling
-
-Как кодировать имена функций:
-- C++: `greet(std::string)` → `_Z5greetNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE`
-- C: `greet` → `greet` (без mangling)
-
-### 4. Exception Handling
-
-Как обрабатывать исключения:
-- Stack unwinding
-- Exception tables
-
-### 5. System Calls
-
-Как обращаться к ОС:
-- Номера syscall
-- Регистры для параметров
-
----
-
-## Calling Conventions: КАК функция "общается" с вызывающим
-
-### Аналогия: отправка письма
-
-Calling convention — это как правила отправки посылки. Представь, что ты отправляешь посылку (вызываешь функцию):
-
-1. **Куда положить содержимое?** — В ящик (регистры) или на полку (стек)?
-2. **В каком порядке?** — Сначала большие предметы, потом мелкие? Или наоборот?
-3. **Кто забирает коробку со склада?** — Отправитель (caller) или получатель (callee)?
-4. **Куда положить ответ?** — В определённый ящик (регистр RAX/X0)?
-
-Разные страны (платформы) установили разные правила. Именно поэтому существует несколько calling conventions, и каждая платформа выбрала свой вариант исходя из своей архитектуры и исторических причин.
-
-Ключевых вопросов, на которые отвечает calling convention, всего четыре: (1) где передаются аргументы, (2) где возвращается результат, (3) кто отвечает за очистку стека, (4) какие регистры вызываемая функция обязана сохранить. Эти четыре решения определяют всё поведение вызова на бинарном уровне.
-
-### Обзор основных конвенций
-
-| Convention | Аргументы | Очистка стека | Где используется |
-|------------|-----------|---------------|------------------|
-| **cdecl** | Stack (RTL) | Caller | C default, varargs |
-| **stdcall** | Stack (RTL) | Callee | Win32 API |
-| **fastcall** | Registers + stack | Callee | Performance-critical |
-| **System V x64** | 6 регистров + stack | Caller | Linux/macOS x64 |
-| **Microsoft x64** | 4 регистра + stack | Caller | Windows x64 |
-| **AAPCS64** | 8 регистров + stack | Caller | ARM64 (iOS, Android) |
-
-### cdecl (C Declaration)
-
-Классическая конвенция для C на x86:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    cdecl: calculate(10, 20)                 │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Caller (вызывающий):                                      │
-│   1. push 20         ; Второй аргумент в стек              │
-│   2. push 10         ; Первый аргумент в стек              │
-│   3. call calculate  ; Вызов функции                       │
-│   4. add esp, 8      ; Caller очищает стек!                │
-│                                                             │
-│   Stack (до вызова):        Stack (после push):            │
-│   │           │              │    20     │ ← ESP           │
-│   │           │              │    10     │                  │
-│   │           │              │ ret addr  │                  │
-│   └───────────┘              └───────────┘                  │
-│                                                             │
-│   RTL = Right To Left: аргументы справа налево             │
-│   Это позволяет varargs (printf)!                          │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Почему caller очищает стек?**
-
-Это позволяет функции с переменным числом аргументов (varargs):
+Consider this declaration from [the complete C header](examples/abi_contract.h):
 
 ```c
-printf("%d %d %d", 1, 2, 3);  // 4 аргумента
-printf("%d", 42);              // 2 аргумента
+double abi_mix(uint64_t a, double b, uint64_t c, double d);
 ```
 
-`printf` не знает сколько аргументов получила. Только caller знает и очищает.
+The implementation computes `a + 2*b + 4*c + 8*d`, using small integers and exact binary fractions in its tests. Distinct weights make swapped arguments visible. For the call `abi_mix(1, 2, 3, 4)`, the expected result is 49. The declaration above is an excerpt requiring `<stdint.h>`; the linked header and implementation contain everything needed to compile it.
 
-### stdcall (Standard Call)
+For these four scalar parameters, the ordinary calling conventions give:
 
-Конвенция Win32 API:
+| Profile | `a` | `b` | `c` | `d` | `double` result |
+|---|---|---|---|---|---|
+| AAPCS64 base convention, as used for this Linux AArch64 call | `x0` | `d0` | `x1` | `d1` | `d0` |
+| Apple ARM64, for this fixed-parameter call | `x0` | `d0` | `x1` | `d1` | `d0` |
+| System V AMD64, Linux LP64 | `rdi` | `xmm0` | `rsi` | `xmm1` | `xmm0` |
+| Microsoft x64 default convention | `rcx` | `xmm1` | `r8` | `xmm3` | `xmm0` |
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    stdcall vs cdecl                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   cdecl:                      stdcall:                      │
-│   push arg2                   push arg2                     │
-│   push arg1                   push arg1                     │
-│   call func                   call func                     │
-│   add esp, 8  ← Caller        ; Callee очищает!            │
-│                               ; ret 8 внутри func           │
-│                                                             │
-│   Преимущество stdcall:                                     │
-│   Меньше кода в caller (очистка один раз в callee)         │
-│                                                             │
-│   Недостаток:                                               │
-│   Нельзя varargs — callee должен знать размер              │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+The first three rows allocate integer and floating-point arguments from separate pools. In the Microsoft row, the first four **parameter positions** determine which register slot is available; the type selects its integer or floating-point register. The second parameter therefore uses `xmm1`, and the third uses `r8`. Treating the Windows convention as “the first four integers plus the first four floats” gives the wrong answer. See [Microsoft's parameter-passing examples](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170).
 
-### x86-64 System V ABI (Linux/macOS)
+For simple scalar arguments, AAPCS64 offers eight integer registers `x0`–`x7` and eight SIMD/floating-point registers `v0`–`v7`; `d0` names the low 64-bit floating-point view of `v0`. System V AMD64 offers six integer slots and eight SSE slots. These are starting rules, not a complete classifier: aggregates, register exhaustion, alignment, variable arguments and vector extensions add conditions. The lab retains actual lowered prototypes and assembly alongside these source-level descriptions. [AAPCS64, release 2025Q4](https://github.com/ARM-software/abi-aa/blob/2025Q4/aapcs64/aapcs64.rst) and the [canonical AMD64 psABI PDF](https://gitlab.com/x86-psABIs/x86-64-ABI/-/jobs/artifacts/master/raw/x86-64-ABI/abi.pdf?job=build) define the full rules.
 
-Современная конвенция для 64-bit:
+A register listing also does not define a variadic call. C applies default argument promotions, including `float` to `double`. Microsoft x64 has additional floating-point duplication rules for variadic or unprototyped calls. Apple ARM64 places variadic arguments on the stack using its documented convention, unlike the generic AAPCS64 arrangement. Bind `printf` as a variadic function with its real prototype, or use a fixed-signature wrapper; copying a fixed-argument example is insufficient. [Apple ARM64 differences](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms) explain both variadic handling and the caller's extension of narrow integer arguments.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 x86-64 System V ABI                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   INTEGER ARGUMENTS (первые 6):                             │
-│   ┌─────┬─────┬─────┬─────┬─────┬─────┐                    │
-│   │ RDI │ RSI │ RDX │ RCX │  R8 │  R9 │                    │
-│   │ 1st │ 2nd │ 3rd │ 4th │ 5th │ 6th │                    │
-│   └─────┴─────┴─────┴─────┴─────┴─────┘                    │
-│   7+ аргументы → stack                                      │
-│                                                             │
-│   FLOATING POINT (первые 8):                                │
-│   XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7           │
-│                                                             │
-│   RETURN VALUE:                                             │
-│   RAX        — integer/pointer (64 bit)                    │
-│   RAX + RDX  — 128 bit values                              │
-│   XMM0       — floating point                              │
-│                                                             │
-│   CALLEE-SAVED (сохраняет вызываемая функция):             │
-│   RBX, RBP, R12, R13, R14, R15                             │
-│                                                             │
-│   CALLER-SAVED (может изменить вызываемая):                │
-│   RAX, RDI, RSI, RDX, RCX, R8, R9, R10, R11                │
-│                                                             │
-│   STACK ALIGNMENT: 16 bytes                                 │
-│   RED ZONE: 128 bytes ниже RSP (можно использовать)        │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+## Structure returns expose the classification rules
 
-**Пример вызова на System V:**
+A structure's byte size does not uniquely determine how a function returns it. Its members and the platform classifier matter. The lab defines three C aggregates:
 
 ```c
-long calculate(long a, long b, long c) {
-    return a + b + c;
-}
-
-// Вызов: calculate(10, 20, 30)
+struct AbiQuad { float a, b, c, d; };
+struct AbiPair { uint64_t number; double fraction; };
+struct AbiBig  { uint64_t a, b, c; };
 ```
 
-```asm
-; Caller
-mov rdi, 10      ; Первый аргумент
-mov rsi, 20      ; Второй аргумент
-mov rdx, 30      ; Третий аргумент
-call calculate
-; Результат в RAX
+On the tested targets, `AbiQuad` and `AbiPair` are both 16 bytes, while `AbiBig` is 24 bytes. Their ordinary return paths differ:
 
-; Callee (calculate)
-calculate:
-    ; a в RDI, b в RSI, c в RDX
-    add rdi, rsi
-    add rdi, rdx
-    mov rax, rdi  ; Возврат через RAX
-    ret
+| Result type | AAPCS64 and the tested Apple ARM64 call | System V AMD64 | Microsoft x64 default C convention |
+|---|---|---|---|
+| Four `float` members | Homogeneous floating-point aggregate: `s0`–`s3` | Two SSE chunks in `xmm0` and `xmm1` | Caller-provided result storage |
+| `uint64_t` followed by `double` | Non-HFA small aggregate in `x0` and `x1` | Integer chunk in `rax`, floating chunk in `xmm0` | Caller-provided result storage |
+| Three `uint64_t` members | Caller-provided storage addressed by `x8` | Hidden first argument points to storage | Hidden first argument points to storage |
+
+An AAPCS64 **homogeneous floating-point aggregate**, or HFA, has a suitable common floating-point member type and at most four uniquely addressable members. The mixed `AbiPair` does not qualify. On ARM64 its second member's bits travel in `x1`; the CPU does not require every value whose source type is `double` to cross every boundary in a floating-point register.
+
+An indirect result introduces another argument that the source declaration does not display. For `abi_big(uint64_t seed)`, AArch64 uses dedicated result-location register `x8`, leaving `seed` in `x0`. System V AMD64 uses `rdi` for the destination and shifts `seed` to `rsi`. Microsoft x64 uses `rcx` and `rdx`, respectively. This is why assuming “the first source parameter always occupies the first argument register” fails. A foreign-call engine must classify the complete signature, including the result. [AAPCS64 result return](https://github.com/ARM-software/abi-aa/blob/2025Q4/aapcs64/aapcs64.rst) and [Microsoft return values](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170) specify these mechanisms.
+
+```mermaid
+flowchart TD
+  Q["Return four floats: 16 bytes"] --> A["AAPCS64: HFA in s0 through s3"]
+  Q --> S["System V AMD64: two SSE chunks"]
+  Q --> W["Microsoft x64: caller result storage"]
+  M["Return integer plus double: 16 bytes"] --> B["AAPCS64: x0 and x1"]
+  M --> X["System V AMD64: rax and xmm0"]
+  M --> W
+  G["Return three integers: 24 bytes"] --> I["Indirect result on all three profiles"]
+  I --> H["Hidden location rules differ by profile"]
 ```
 
-### ARM64 AAPCS (iOS, Android)
+A further counterexample is `long`: it is eight bytes in the lab's Darwin and Linux LP64 targets but four bytes in Windows x64's LLP64 model. Replacing a public `long` with `uint64_t` can make the intended width clearer, but fixed-width fields alone do not standardize padding, alignment, byte order or aggregate calling rules. Native structure bytes are not automatically a network or file format. [[memory-layout-marshalling]] develops that distinction.
 
-Apple и Android используют ARM64 AAPCS:
+## Preserved state, stack frames and return addresses
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    ARM64 AAPCS                              │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   INTEGER ARGUMENTS (первые 8):                             │
-│   ┌────┬────┬────┬────┬────┬────┬────┬────┐                │
-│   │ X0 │ X1 │ X2 │ X3 │ X4 │ X5 │ X6 │ X7 │                │
-│   └────┴────┴────┴────┴────┴────┴────┴────┘                │
-│   9+ аргументы → stack                                      │
-│                                                             │
-│   FLOATING POINT: V0-V7                                     │
-│                                                             │
-│   RETURN VALUE:                                             │
-│   X0        — integer/pointer                              │
-│   X0 + X1   — 128 bit                                      │
-│   V0        — floating point                               │
-│                                                             │
-│   SPECIAL REGISTERS:                                        │
-│   X29 (FP)  — Frame Pointer                                │
-│   X30 (LR)  — Link Register (return address)               │
-│   X18 (PR)  — Platform Register (reserved)                 │
-│   SP        — Stack Pointer                                │
-│                                                             │
-│   CALLEE-SAVED: X19-X28, V8-V15 (lower 64 bits)            │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+**Call-clobbered** registers may change across a call. A caller that still needs a value must arrange to keep it elsewhere, recompute it or save it. A **call-preserved** register must retain its incoming value when the callee returns. The callee needs a save/restore sequence only when its implementation would otherwise destroy that value; the ABI does not require every function to push every preserved register.
 
-**Почему ARM использует Link Register (LR)?**
+For ordinary System V AMD64 calls, `rbx`, `rbp` and `r12`–`r15` are preserved, together with restoration of the stack pointer. Microsoft x64 has a different set, including `rdi`, `rsi` and `xmm6`–`xmm15`. In the base AAPCS64 rules, `x19`–`x29` and `sp` are preserved; only the low 64 bits of `v8`–`v15` have the base convention's preservation guarantee. SVE and SME interfaces introduce additional rules. `x18` is platform-specific, and Apple reserves it. These details matter when writing assembly; a summary table cannot replace the applicable profile. [AAPCS64 register usage](https://github.com/ARM-software/abi-aa/blob/2025Q4/aapcs64/aapcs64.rst) defines the scope of each guarantee.
 
-На x86 return address кладётся в стек командой `call`. ARM использует регистр X30 (LR):
+On x86-64, `call` places the return address on the stack. On AArch64, `bl` places it in link register `x30`; a subsequent nested call overwrites that register. A returning non-leaf function must preserve its needed return address somehow. A leaf may return without allocating a frame, and a tail call may transfer control without returning through a new frame. Instruction count alone does not establish a universal speed ratio between these mechanisms.
 
-```asm
-; x86-64
-call function    ; Push return address to stack — адрес сохраняется в стеке
-ret              ; Pop and jump — извлекаем адрес из стека
+A **stack frame** is the storage and bookkeeping associated with an active call. It may hold spilled values, saved registers, outgoing arguments and temporary objects. Its exact layout follows the target, optimizer and unwind requirements. A frame-pointer chain is one way to locate frames; unwind metadata can describe frames without that conventional chain. Apple specifically requires `x29` to address a valid frame record, while allowing cases such as leaf functions and tail calls to omit creating their own entry. [Apple's frame-pointer guidance](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms) is more precise than assuming one prologue for every ARM64 function.
 
-; ARM64
-bl function      ; Branch with Link — адрес сохраняется в регистре LR
-ret              ; Branch to LR — прыгаем по адресу из регистра
-```
+Stack alignment also describes a point in the protocol. In the usual System V AMD64 16-byte case, the stack is aligned immediately before `call`; at callee entry the pushed return address means `(rsp + 8)` is aligned. Stack-passed values with greater alignment can impose stronger requirements. The ABI's **red zone** reserves 128 bytes below `rsp` against signal/interrupt-handler modification, but ordinary callees can overwrite that area: data needed across a nested call belongs elsewhere. Apple ARM64 separately defines its own 128-byte red zone. Neither rule is universal to an instruction set.
 
-Для leaf functions (функций, которые не вызывают другие функции) подход ARM даёт существенное преимущество: не нужно трогать стек для сохранения и восстановления адреса возврата. Регистр быстрее стека примерно в 100 раз (1 cycle vs доступ к памяти). Если функция вызывает другие функции (non-leaf), она всё равно должна сохранить LR в стек, но таких функций статистически меньше.
+Microsoft x64 instead requires the caller to reserve a 32-byte register home area for the four parameter slots, even if fewer arguments are used. This **shadow space** is distinct from the return address, additional arguments and local storage. Windows treats memory below the current stack pointer as volatile. Its prologue, epilogue and unwind rules also constrain stack manipulation. [Microsoft stack usage](https://learn.microsoft.com/en-us/cpp/build/stack-usage?view=msvc-170) and the [AMD64 psABI stack section](https://gitlab.com/x86-psABIs/x86-64-ABI/-/jobs/artifacts/master/raw/x86-64-ABI/abi.pdf?job=build) explain the different contracts.
 
-Мы разобрали, КАК разные конвенции передают аргументы и возвращают результаты. Но остаётся важный вопрос: КАК компилятор "запоминает", какой функции принадлежит какое имя в бинарном коде? Этот вопрос приводит нас к name mangling.
+The familiar `cdecl` versus `stdcall` distinction belongs primarily to legacy 32-bit x86 interfaces: caller versus callee stack-argument cleanup for the relevant conventions. It is useful when maintaining Win32 bindings, but it does not describe modern Windows x64's ordinary four-slot convention. Nor does right-to-left stack placement specify the C language's expression-evaluation order. [Microsoft's naming and argument-passing guide](https://learn.microsoft.com/en-us/cpp/cpp/argument-passing-and-naming-conventions?view=msvc-170) separates the target-specific conventions.
 
----
+## Names, virtual dispatch and language runtimes
 
-## Name Mangling: ПОЧЕМУ компиляторы меняют имена
+The linker needs symbols that distinguish externally visible definitions. C++ overloads such as `add(int,int)` and `add(double,double)` therefore have different encoded names under a C++ ABI. In the native lab, the Itanium-style names `_Z3addii` and `_Z3adddd` acquire Mach-O's additional leading underscore. The C-linkage wrappers appear as `_abi_add_int` and `_abi_add_double` in `nm`. The decoration and the C++ signature encoding are separate layers.
 
-### Проблема перегрузки
+`extern "C"` selects C language linkage for a declaration in C++; it does not make a C++ object layout portable, define the ownership of a returned pointer, or translate exceptions. Other toolchains may implement a different C++ ABI, and even compatible mangling is only one part of interoperability. Prefer a narrow documented boundary when exposing a library to multiple languages. The lab's wrappers call only bounded arithmetic and expose no C++ allocation, exception or standard-library object. [Itanium C++ ABI name mangling](https://itanium-cxx-abi.github.io/cxx-abi/abi.html) documents the observed encoding scheme.
 
-В C имя функции уникально: не может быть двух функций `add`. Но C++ и Kotlin поддерживают **перегрузку** (overloading) — несколько функций с одним именем, но разными параметрами. На уровне исходного кода компилятор различает их по сигнатуре. Но в бинарном файле имена должны быть уникальными строками, потому что линкер работает с символами как с текстовыми идентификаторами.
+Virtual dispatch introduces more binary assumptions. In a conventional C++ implementation, an object supplies access to virtual-function information, and an indirect call selects an override through that information. Multiple inheritance can require adjusted object pointers and thunks; a virtual table can contain offsets and type information as well as function entries. Its address point need not be the beginning of its allocation. A diagram with one pointer followed by one flat method array is a useful first example, not the C++ language's universal object representation. [Itanium's virtual-table layout section](https://itanium-cxx-abi.github.io/cxx-abi/abi.html) gives the detailed model for that ABI.
 
-Представь себе библиотеку с двумя функциями:
+Changing a public native class can consequently affect separately compiled clients through layout, virtual entries, destructors or exception handling. A runtime such as the JVM mediates different symbolic linking rules; that does not grant universal binary compatibility. For example, removing a method referenced by existing bytecode can cause a linkage failure. The [Java binary-compatibility rules](https://docs.oracle.com/javase/specs/jls/se27/html/jls-13.html), [[bytecode-virtual-machines]] and [[type-erasure-reification]] explain the distinction between runtime method resolution and a native C++ table layout.
 
-```cpp
-int add(int a, int b);        // Сложение целых чисел
-double add(double a, double b); // Сложение дробных чисел
-```
+A system call is another boundary again. The Linux AMD64 kernel syscall interface uses `r10` for argument four, whereas an ordinary System V AMD64 function uses `rcx` for the fourth integer-class argument. A libc wrapper adapts the user-facing call. Do not reuse a function-register table as a syscall table. The [Linux `syscall` manual](https://man7.org/linux/man-pages/man2/syscall.2.html) lists the architecture-specific interfaces.
 
-Как линкер узнает, какую `add` вызвать? Если обе называются `add` в бинарном файле — никак. Поэтому компилятор **искажает** (mangles) имена, кодируя в них информацию о типах параметров.
+## Evolving a library without guessing compatibility
 
-### Как работает mangling
+Suppose a client was compiled with `User { int id; char name[32]; }` and a replacement library inserts `age` before `name`. Old client code still uses its compiled offset for `name`; the new library uses another. Successful symbol lookup cannot repair the disagreement. Passing the changed structure by value can additionally alter argument or result classification.
 
-Каждый компилятор использует свою схему, но идея одинаковая — закодировать сигнатуру функции в её имя.
+A rebuild of affected consumers is one remedy. Other designs preserve an old entry point, add a versioned function, expose opaque handles or explicitly negotiate a sized record. These mechanisms work because they preserve a specified old contract, not because a version number makes arbitrary changes compatible. Even an opaque handle needs documented creation, destruction, thread and ownership rules.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    NAME MANGLING                            │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Исходный код C++:                                        │
-│   int add(int, int)              → _Z3addii                │
-│   double add(double, double)     → _Z3adddd                │
-│   void MyClass::method(int)      → _ZN7MyClass6methodEi    │
-│                                                             │
-│   Декодирование _Z3addii:                                  │
-│   _Z  — префикс mangled имени (Itanium ABI)               │
-│   3   — длина имени "add" (3 символа)                      │
-│   add — имя функции                                        │
-│   i   — параметр типа int                                  │
-│   i   — ещё один параметр типа int                         │
-│                                                             │
-│   Исходный код C:                                          │
-│   int add(int, int)              → add (без mangling!)     │
-│                                                             │
-│   Поэтому extern "C" отключает mangling:                   │
-│   extern "C" int add(int, int)   → add                     │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+The lab's `abi_read_v1(version, output_size, output)` keeps a fixed C signature and writes one version-one record into caller-owned storage. It refuses unsupported versions, undersized output and null output before writing. Its tests compare the entire owned buffer on failure and sentinels surrounding the accepted record. A caller must still supply a valid, writable, correctly aligned allocation of the promised size. An integer `output_size` cannot prove that a pointer is valid; lifetime and access remain obligations covered in [[memory-safety-ownership]].
 
-Именно поэтому C-библиотеки так легко использовать через FFI: их имена не искажены. Функция `sqlite3_open` в бинарном файле так и называется `sqlite3_open`. А вот C++ библиотеки без `extern "C"` обёрток вызвать из другого языка почти невозможно, потому что каждый компилятор использует свою схему mangling.
+Swift separates related stability promises. Swift 5.0 introduced a stable runtime ABI on Apple platforms. Swift 5.1 added module stability and library-evolution support for distributing binary frameworks. A textual module interface helps another compiler understand declarations; library evolution preserves allowed changes for separately updated clients. `@frozen` exposes representation choices and restricts future changes. These are not guarantees that every target, declaration change or compiler setting is compatible. [Swift's ABI explanation](https://www.swift.org/blog/abi-stability-and-more/) and [library-evolution guide](https://www.swift.org/blog/library-evolution/) distinguish the promises and when to enable them.
 
-> **Важно:** Стандарт C++ не определяет формат mangling. GCC и Clang используют Itanium ABI (одинаковый формат), но MSVC на Windows использует свой. Это одна из причин, почему смешивать объектные файлы от разных компиляторов C++ опасно.
+Kotlin/Native's established Objective-C interoperability and its Swift export path also need separate descriptions. Current Swift export is **Alpha**, exports Kotlin declarations for more idiomatic Swift use and expects breaking changes. It avoids the Objective-C-header route for supported exported APIs; that does not imply complete feature coverage or direct import of every pure-Swift API into Kotlin. Check the [current Swift export limitations](https://kotlinlang.org/docs/native-swift-export.html) and [Objective-C interoperability guide](https://kotlinlang.org/docs/native-objc-interop.html). A `.klib` compiler artifact, an exported framework and a platform C ABI are different compatibility surfaces.
 
-Аналогия из жизни: mangling — это как паспортная система. В жизни может быть много людей с именем "Алексей". Но в паспорте каждый уникален: "Алексей Иванович Петров, 01.01.1990, Москва". Компилятор делает то же самое — превращает неуникальное имя функции в уникальный идентификатор, добавляя "паспортные данные" (типы параметров, класс, namespace).
+## Run the contracts and inspect what the compiler emitted
 
-Kotlin/Native при компиляции в native-код тоже использует mangling, но по своей схеме. При взаимодействии с C-кодом через cinterop, Kotlin/Native генерирует bindings, которые используют оригинальные C-имена (без mangling), обеспечивая совместимость.
+The [local runner](examples/check_abi_contracts.py) requires macOS ARM64, Xcode command-line tools and Python. From this chapter's `examples` directory, run `python3 check_abi_contracts.py`. It uses an explicit SDK, compiles separate optimized C and C++ objects with LTO disabled, calls the resulting library through correctly declared Python `ctypes` prototypes, and compiles a Swift 6 client importing the C header. The Swift client's calls exercise the C boundary; they do not test Swift framework evolution.
 
-Мы разобрали, как компиляторы кодируют имена функций. Но есть ещё один важный механизм, который ABI определяет на бинарном уровне — полиморфизм. Как процессор "знает", какую версию метода вызвать для конкретного объекта?
+The runner also compiles the C source for four target triples, inspects object-format signatures, retains LLVM definitions and selected assembly, and checks the reported `sizeof(long)`. Linux and Windows objects are inspected artifacts, not executed binaries. In particular, LLVM's `sret` parameter expresses an indirect result, while the target backend decides whether its address occupies `x8`, `rdi` or `rcx`. Reading IR alone would miss that final register assignment.
 
----
-
-## Vtable: КАК полиморфизм реализован на уровне машинного кода
-
-### Проблема: какой метод вызвать?
-
-Когда ты пишешь `animal.speak()`, компилятор не знает на этапе компиляции, какой именно метод вызвать — `Cat.speak()` или `Dog.speak()`. Это определяется в runtime, когда известен реальный тип объекта. Но machine code не умеет "думать" — он умеет только прыгать по адресам. Как реализовать такой "выбор" без if/else?
-
-Ответ — **vtable** (virtual method table), или таблица виртуальных методов. Это массив указателей на функции, который компилятор создаёт для каждого класса, имеющего виртуальные методы.
-
-### Аналогия: телефонный справочник
-
-Представь, что каждая организация (класс) имеет свой телефонный справочник (vtable). В справочнике записано: "Отдел продаж — номер 123", "Бухгалтерия — номер 456". У разных организаций одни и те же "должности" (методы), но разные номера телефонов (адреса функций).
-
-Когда кто-то звонит и говорит "соедините с отделом продаж", секретарь (CPU) смотрит в справочник своей организации и набирает нужный номер. Справочник определяется типом организации, а не тем, кто звонит.
-
-### Как устроена vtable
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    VTABLE MECHANISM                          │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   open class Animal {                                       │
-│       open fun speak() { ... }    // Индекс 0 в vtable      │
-│       open fun move() { ... }     // Индекс 1 в vtable      │
-│   }                                                         │
-│   class Cat : Animal() {                                    │
-│       override fun speak() { ... } // Свой адрес по индексу 0│
-│   }                                                         │
-│                                                             │
-│   Animal vtable:              Cat vtable:                   │
-│   ┌─────┬────────────┐      ┌─────┬────────────┐           │
-│   │  0  │ Animal.speak│      │  0  │ Cat.speak  │           │
-│   │  1  │ Animal.move │      │  1  │ Animal.move│           │
-│   └─────┴────────────┘      └─────┴────────────┘           │
-│                                                             │
-│   Объект Cat в памяти:                                      │
-│   ┌────────────────────┐                                    │
-│   │ vptr ──────────────┼──▶ Cat vtable                      │
-│   │ field1             │                                    │
-│   │ field2             │                                    │
-│   └────────────────────┘                                    │
-│                                                             │
-│   animal.speak() компилируется в:                           │
-│   1. Загрузить vptr из объекта          (1 memory read)     │
-│   2. По vptr найти vtable                                   │
-│   3. Взять адрес по индексу 0           (1 memory read)     │
-│   4. Вызвать функцию по этому адресу    (indirect call)     │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-Каждый объект, имеющий виртуальные методы, содержит скрытое поле — **vptr** (virtual table pointer). Это указатель на vtable своего класса. Когда компилятор видит вызов виртуального метода, он генерирует не прямой вызов функции (`call Cat_speak`), а косвенный: "загрузи адрес из vtable, прыгни туда".
-
-Стоимость виртуального вызова — обычно 2 дополнительных чтения памяти (vptr + vtable entry) и один indirect branch. На практике это 5-25 наносекунд — незаметно для единичных вызовов, но ощутимо в tight loops с миллионами итераций.
-
-> **Ключевая идея:** Vtable — это причина, по которой добавление виртуального метода в базовый класс ломает ABI. Все индексы в vtable сдвигаются, и код, скомпилированный со старой vtable, будет вызывать не те методы.
-
-### Vtable и ABI stability
-
-Почему vtable напрямую связан с ABI? Потому что порядок методов в vtable — часть бинарного контракта. Если библиотека v1.0 имела vtable `[speak, move]`, а v2.0 добавила метод `eat` между ними — `[speak, eat, move]` — весь код, скомпилированный под v1.0, будет вызывать `eat` вместо `move` по индексу 1. Это одна из самых коварных форм ABI breakage, потому что программа не крашится сразу — она просто вызывает не ту функцию.
-
-В C++ это хорошо известная проблема, и COM (Component Object Model) на Windows решал её, фиксируя vtable layout как часть контракта интерфейса. В Java и Kotlin на JVM vtable управляется виртуальной машиной, которая пересчитывает индексы при загрузке классов, поэтому ABI breakage на уровне vtable в JVM-мире не существует. Но в Kotlin/Native, который компилируется в native-код, vtable вновь становится частью ABI.
-
-Итак, мы разобрали name mangling и vtable — два механизма, которые ABI определяет для корректной работы скомпилированного кода. Теперь вернёмся к физической структуре вызова функции — stack frame.
-
----
-
-## Stack Frame: анатомия
-
-### Структура кадра стека
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    STACK FRAME                              │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Высокие адреса                                            │
-│   ┌─────────────────┐                                       │
-│   │  Argument 8+    │  ← Аргументы сверх регистров         │
-│   │  Argument 7     │                                       │
-│   ├─────────────────┤                                       │
-│   │  Return Address │  ← Куда вернуться после ret          │
-│   ├─────────────────┤                                       │
-│   │  Saved RBP      │  ← Предыдущий frame pointer          │
-│   ├─────────────────┤ ← RBP указывает сюда                 │
-│   │  Local var 1    │                                       │
-│   │  Local var 2    │                                       │
-│   │  ...            │                                       │
-│   ├─────────────────┤                                       │
-│   │  Saved regs     │  ← Callee-saved регистры             │
-│   ├─────────────────┤                                       │
-│   │  (Red zone)     │  ← 128 bytes для leaf functions      │
-│   └─────────────────┘ ← RSP указывает сюда                 │
-│   Низкие адреса                                             │
-│                                                             │
-│   Stack растёт ВНИЗ (к меньшим адресам)                    │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Пролог и эпилог функции
-
-```asm
-; Function prologue (начало)
-push rbp           ; Сохранить старый frame pointer
-mov rbp, rsp       ; Установить новый frame pointer
-sub rsp, 32        ; Выделить место для локальных переменных
-push rbx           ; Сохранить callee-saved регистры
-
-; ... тело функции ...
-
-; Function epilogue (конец)
-pop rbx            ; Восстановить callee-saved
-mov rsp, rbp       ; Освободить локальные переменные
-pop rbp            ; Восстановить старый frame pointer
-ret                ; Вернуться
-```
-
-### Red Zone (System V)
-
-System V ABI определяет "красную зону" — 128 байт ниже RSP, которые можно использовать без изменения RSP:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    RED ZONE                                 │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Обычно:                       С Red Zone:                 │
-│   sub rsp, 16                   ; Ничего не делаем         │
-│   mov [rsp], rax                mov [rsp-8], rax           │
-│   ...                           ...                         │
-│   add rsp, 16                   ; Ничего не делаем         │
-│                                                             │
-│   Условие: leaf function (не вызывает другие функции)      │
-│   Преимущество: быстрее, меньше инструкций                 │
-│                                                             │
-│   Windows x64 НЕ имеет red zone — нужен shadow space       │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## ABI Stability: почему это важно
-
-### Что ломает ABI
-
-| Изменение | Ломает ABI? | Почему |
-|-----------|-------------|--------|
-| Добавить аргумент в функцию | Да | Другие регистры/stack layout |
-| Изменить порядок полей struct | Да | Смещения полей изменятся |
-| Добавить поле в struct | Да | Размер struct изменится |
-| Изменить calling convention | Да | Весь механизм вызова другой |
-| Добавить новую функцию | Нет | Не влияет на существующий код |
-| Изменить реализацию (не сигнатуру) | Нет | Интерфейс не изменился |
-
-### Пример поломки ABI
+This complete C client demonstrates the same record and aggregate contracts. Save it as `main.c` beside the linked header and implementation, then compile with `clang -std=c17 main.c abi_contract.c -o abi-demo` using a configured native C toolchain:
 
 ```c
-// Версия 1.0
-struct User {
-    int id;
-    char name[32];
-};
-
-// Версия 2.0 — добавили поле
-struct User {
-    int id;
-    int age;        // НОВОЕ ПОЛЕ
-    char name[32];
-};
-```
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    ABI BREAK                                │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   v1.0 скомпилированный код:                               │
-│   user.name находится по смещению 4 (sizeof(int))          │
-│                                                             │
-│   v2.0 скомпилированный код:                               │
-│   user.name находится по смещению 8 (2 * sizeof(int))      │
-│                                                             │
-│   Если v1.0 код вызывает v2.0 библиотеку:                  │
-│   v1.0 читает name по смещению 4 → получает age!           │
-│   → Мусор, crash, undefined behavior                       │
-│                                                             │
-│   Решение: перекомпилировать ВСЕ зависимости               │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Swift ABI Stability (2019)
-
-До Swift 5.0 каждое приложение включало Swift runtime:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│              Swift До и После ABI Stability                 │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Swift 4.x (до ABI stability):                            │
-│   ┌───────────────┐                                         │
-│   │    App.app    │                                         │
-│   │  ┌─────────┐  │                                         │
-│   │  │ Swift   │  │  ← Каждое приложение ~5-10 MB          │
-│   │  │ Runtime │  │    runtime внутри                      │
-│   │  └─────────┘  │                                         │
-│   └───────────────┘                                         │
-│                                                             │
-│   Swift 5.0+ (с ABI stability):                            │
-│   ┌───────────────┐    ┌─────────────────┐                 │
-│   │    App.app    │───▶│  iOS/macOS      │                 │
-│   │  (меньше!)    │    │  Swift Runtime  │                 │
-│   └───────────────┘    └─────────────────┘                 │
-│                                                             │
-│   Преимущества:                                             │
-│   - Приложения меньше (runtime в ОС)                       │
-│   - Обновления Swift без перекомпиляции                    │
-│   - Можно использовать Swift в системных frameworks        │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Практика: отладка ABI проблем
-
-### Симптомы ABI mismatch
-
-```kotlin
-// Kotlin/Native вызывает C библиотеку
-// После обновления библиотеки:
-
-// 1. Crash при вызове
-// SIGSEGV in libsomething.so
-
-// 2. Неправильные данные
-val user = getUser()
-println(user.name)  // Выводит мусор
-
-// 3. Corrupted memory
-// Heap corruption detected
-```
-
-### Диагностика
-
-```bash
-# Проверить символы в библиотеке
-nm -D libsomething.so | grep myFunction
-
-# Проверить ABI версию
-readelf -d libsomething.so | grep SONAME
-
-# Сравнить header и .so
-# Если header обновился, а .so нет — ABI mismatch
-```
-
-### Kotlin/Native и ABI
-
-Kotlin/Native генерирует код под конкретную платформу:
-
-```kotlin
-// build.gradle.kts
-kotlin {
-    // Каждый target имеет свой ABI
-    iosArm64()    // ARM64 AAPCS
-    iosX64()      // x86-64 System V (симулятор)
-    linuxX64()    // x86-64 System V
-    mingwX64()    // Microsoft x64 ABI
+#include "abi_contract.h"
+#include <assert.h>
+#include <stdio.h>
+int main(void) {
+    assert(abi_mix(1, 2, 3, 4) == 49);
+    struct AbiBig big = abi_big(UINT64_MAX);
+    assert(big.a == UINT64_MAX && big.b == 0 && big.c == 1);
+    struct AbiPair output = {7, 0.25};
+    assert(abi_read_v1(2, sizeof output, &output) == 1);
+    assert(output.number == 7 && output.fraction == 0.25);
+    assert(abi_read_v1(1, sizeof output, &output) == 0);
+    assert(output.number == 42 && output.fraction == 0.5);
+    puts("ABI contracts passed");
 }
 ```
 
-При использовании `cinterop` важно:
-- Header файлы должны соответствовать библиотеке
-- Версия библиотеки должна быть совместима
-- Структуры должны иметь одинаковый layout
+The unsigned wrap in `abi_big(UINT64_MAX)` is defined C arithmetic; it is not a demonstration of signed overflow. The rejected version is a safe counterexample with valid storage. Deliberately calling through the wrong prototype would invoke undefined behavior and could appear to work, so it is unsuitable as a repeatable correctness example.
 
----
+When diagnosing a real failure, establish the target triple and binary format first, then compare the exact header used by the caller with the library that was actually loaded. Inspect exported names and generated assembly for the complete signature, including hidden results. Check structure size, alignment and offsets on both sides before investigating the marshalling layer. Sanitizers can reveal invalid accesses, but a successful sanitized run cannot certify binary compatibility for all signatures or versions.
 
-## Подводные камни
+For deeper study, John R. Levine's [*Linkers and Loaders* author page](https://www.iecc.com/linker/) supplies a book route into symbols, relocation and loading; its manuscript index is not evidence that every chapter was read. Use the platform specifications for exact current register rules. The specification check on October 30, 2026 found Arm release **2025Q4**, published January 26, 2026; the canonical AMD64 build served a version 1.0 PDF dated March 12, 2025. These document revisions are distinct from the installed compiler version. The retained [execution and source record](../../../900-system/_audits/abi-checks-2026-10-30.json) identifies specification revisions, tested toolchains, artifact-only targets and inspected diagrams.
 
-### Распространённые ошибки
+## Reason through the boundary
 
-| Ошибка | Последствие | Как избежать |
-|--------|-------------|--------------|
-| Смешивание calling conventions | Crash, wrong data | Explicit annotation |
-| Обновление .h без обновления .so | ABI mismatch | Rebuild all |
-| Разный alignment на платформах | Memory corruption | Use fixed-size types |
-| Игнорирование endianness | Wrong byte order | Network byte order |
+Before looking at the answer, predict where `seed` goes when returning `AbiBig` on each platform. It remains in `x0` on AArch64 because `x8` has the dedicated result-location role, but shifts to `rsi` on System V AMD64 and `rdx` on Microsoft x64. Then ask why two 16-byte structures return differently: one qualifies as an AAPCS64 HFA and the other does not. Size is one input to classification, not its complete rule.
 
-### Мифы и заблуждения
+For a library update, distinguish adding a separate function from inserting a field into a by-value public record. The former can preserve old calls; the latter changes assumptions already compiled into clients. Finally, explain why replacing all `long` fields with `uint64_t` still does not create a portable wire format: layout, byte order, padding and the protocol's encoding remain unspecified.
 
-**Миф:** "ABI и API — это одно и то же"
-**Реальность:** API — контракт для программиста (исходный код). ABI — контракт для машинного кода. Можно изменить API без изменения ABI и наоборот.
-
-**Миф:** "Calling conventions — деталь реализации компилятора"
-**Реальность:** Calling conventions — часть ABI платформы. Все компиляторы должны следовать одним правилам для interoperability.
-
-**Миф:** "На современных платформах ABI не важен"
-**Реальность:** ABI критичен для interop между языками (Kotlin ↔ C ↔ Swift), использования системных библиотек, и стабильности экосистемы.
-
----
-
-## Распространённые заблуждения
-
-**Заблуждение:** "ABI и API — это одно и то же, только на разных уровнях"
-**Реальность:** Это принципиально разные контракты. Можно изменить ABI, сохранив API (например, поменять calling convention). И можно изменить API, сохранив ABI (переименовать параметр функции — ABI не меняется, потому что имена параметров не входят в бинарный контракт). Путаница возникает потому, что обе аббревиатуры содержат "Interface", но API — интерфейс для программиста, а ABI — интерфейс для машинного кода.
-
-**Заблуждение:** "Calling conventions — деталь реализации компилятора, и мне не нужно о них думать"
-**Реальность:** В пределах одного языка — да, компилятор всё решает. Но как только ты пересекаешь границу языков (Kotlin ↔ C, Swift ↔ Objective-C), тебе нужно понимать, какую конвенцию использует каждая сторона. Ошибка в calling convention — crash без внятного сообщения об ошибке.
-
-**Заблуждение:** "Vtable — устаревший механизм, современные компиляторы его не используют"
-**Реальность:** Vtable по-прежнему основной механизм полиморфизма в C++, Kotlin/Native, Swift, Rust (для trait objects). Компиляторы оптимизируют (девиртуализация — замена косвенного вызова прямым, когда тип известен), но vtable остаётся fallback для всех случаев, когда тип определяется в runtime.
-
----
-
-## Связь с другими темами
-
-Понимание ABI тесно связано с несколькими фундаментальными областями, и чтение этих материалов значительно усилит твоё понимание.
-
-**[[memory-model-fundamentals]]** — ABI определяет, как данные раскладываются в стеке и на heap. Без понимания модели памяти (что такое стек, как растёт, что такое адресное пространство) невозможно понять stack frame layout и calling conventions. Рекомендуется прочитать сначала memory model, затем эту статью.
-
-**[[native-compilation-llvm]]** — компилятор — это инструмент, который реализует ABI. LLVM, используемый Kotlin/Native и Clang, генерирует код в соответствии с ABI целевой платформы. Понимание компиляции объясняет, КАК ABI-правила превращаются в машинный код.
-
-**[[ffi-foreign-function-interface]]** — FFI — практическое применение ABI. Когда два языка общаются через FFI, они обязаны использовать общий ABI (обычно C ABI). Эта статья объясняет теорию, FFI — практику. Рекомендуется читать после ABI.
-
-**[[cpu-architecture-basics]]** — регистры, которые упоминаются в calling conventions (RAX, RDI, X0-X7), — часть архитектуры процессора. Понимание CPU помогает понять, ПОЧЕМУ конвенции используют именно эти регистры и почему их количество ограничено.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- [System V ABI x86-64 Specification](https://refspecs.linuxbase.org/elf/x86_64-abi-0.99.pdf) — формальная спецификация ABI для Linux/macOS
-- [ARM AAPCS64](https://developer.arm.com/documentation/ihi0055/latest) — ARM64 calling convention specification
-- Levine, J. (1999). *Linkers and Loaders* — от объектного файла до исполняемого
-
-### Практические руководства
-- Bryant, R. & O'Hallaron, D. (2015). *CSAPP* — гл.3 (asm calling conventions), гл.7 (linking)
-- Patterson, D. & Hennessy, J. (2017). *Computer Organization and Design* — procedure calls
-- [Agner Fog: Calling Conventions](https://www.agner.org/optimize/calling_conventions.pdf) — полный справочник
-- [Swift ABI Stability](https://www.swift.org/blog/abi-stability-and-more/) — 5 лет к ABI stability
-
----
-
-## Проверь себя
-
-> [!question]- Почему cinterop в KMP генерирует разные бинарники для iosArm64 и iosX64, хотя Kotlin-код один?
-> Разные ABI (Application Binary Interface): ARM64 использует AAPCS64 (8 регистров x0-x7 для аргументов, 8 float-регистров d0-d7), а x86-64 — System V AMD64 ABI (6 регистров rdi, rsi, rdx, rcx, r8, r9 для integer-аргументов). Calling conventions определяют: как передаются аргументы, как возвращаются значения, какие регистры сохраняются. Один и тот же вызов функции транслируется в разные последовательности машинных инструкций — поэтому бинарники разные.
-
-> [!question]- Что такое ABI stability и почему Apple потратила 5 лет (Swift 1.0 до 5.0) на её достижение?
-> ABI stability означает: библиотека, скомпилированная старым компилятором, может вызываться кодом, скомпилированным новым. Для этого нужно зафиксировать: layout объектов в памяти, calling conventions, name mangling, vtable layout. До Swift 5.0 каждая версия Swift могла менять эти детали, и приложения должны были нести свою копию Swift runtime. После ABI stability — runtime поставляется с ОС. 5 лет ушло на стабилизацию всех аспектов бинарного интерфейса.
-
-> [!question]- Почему функция на C с 10 аргументами может работать медленнее, чем с 6 аргументами, даже если все аргументы int?
-> Из-за calling conventions: на x86-64 System V ABI первые 6 integer-аргументов передаются в регистрах (rdi, rsi, rdx, rcx, r8, r9) — быстро. Аргументы 7-10 передаются через стек — медленнее (запись в RAM, чтение из RAM, возможные cache misses). На ARM64 — 8 регистровых аргументов. Переход "регистры -> стек" создаёт заметный overhead в горячих циклах.
-
----
-
-## Ключевые карточки
-
-Что такое ABI (Application Binary Interface)?
-?
-ABI — контракт на бинарном уровне: как скомпилированный код одной программы взаимодействует с другой. Включает: calling conventions (передача аргументов, возврат значений), data layout (размеры типов, alignment), name mangling (как имена кодируются в binary), system call interface. Если ABI совпадает — библиотеки совместимы без перекомпиляции.
-
----
-
-Чем calling convention определяет порядок вызова функции?
-?
-Calling convention задаёт: (1) В каких регистрах/на стеке передаются аргументы. (2) Кто чистит стек (caller vs callee). (3) В каком регистре возвращается результат. (4) Какие регистры callee-saved (сохраняются вызываемой функцией) vs caller-saved. Примеры: cdecl, stdcall (Windows), System V AMD64, AAPCS64 (ARM).
-
----
-
-Сколько аргументов передаётся в регистрах на x86-64 и ARM64?
-?
-x86-64 System V: 6 integer (rdi, rsi, rdx, rcx, r8, r9) + 8 float (xmm0-xmm7). ARM64 AAPCS: 8 integer (x0-x7) + 8 float (d0-d7). Остальные аргументы — через стек. ARM64 щедрее на регистровые аргументы, что важно для мобильных (iOS) — меньше обращений к памяти.
-
----
-
-Что такое name mangling и зачем оно нужно?
-?
-Name mangling — кодирование имён функций/методов в уникальные символы для binary. C++ кодирует: имя, namespace, типы аргументов, const/volatile. Например: `void Foo::bar(int, double)` -> `_ZN3Foo3barEid`. Нужно для перегрузки (overloading): две функции с одним именем, но разными типами, получают разные mangled names в binary.
-
----
-
-Почему Kotlin/Native использует Objective-C interop, а не Swift interop для iOS?
-?
-Objective-C имеет стабильный ABI: runtime, objc_msgSend, vtable layout зафиксированы Apple. Swift ABI стабилизирован только с версии 5.0 (2019), но экспортировать Swift-классы напрямую из Kotlin до Swift Export (2.2+) было невозможно. Objective-C runtime позволяет создавать ObjC-совместимые классы из любого языка через C API. Swift Export — попытка решить это ограничение.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[ffi-foreign-function-interface]] | Понять, как FFI использует ABI для вызовов между языками |
-| Углубиться | [[memory-layout-marshalling]] | Как данные хранятся в памяти и конвертируются между форматами |
-| Смежная тема | [[cpu-architecture-basics]] | Регистры и инструкции процессора, на которых строится ABI |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Continue with [[ffi-foreign-function-interface]] for callbacks, bindings and cross-language lifetime, then [[memory-layout-marshalling]] for representation conversion and [[bridges-bindings-overview]] for generated interfaces. Return to [[cs-foundations-overview]] to place the boundary between compiler fundamentals and platform engineering.

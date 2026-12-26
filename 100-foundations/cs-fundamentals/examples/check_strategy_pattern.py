@@ -1,0 +1,16 @@
+"""Compile and run the Strategy chapter's verbatim Kotlin examples offline."""
+from pathlib import Path
+import hashlib,importlib.util,json,os,re,subprocess,tempfile,xml.etree.ElementTree as ET
+ROOT=Path(__file__).resolve().parents[3];MODULE=ROOT/'100-foundations/programming/02-design-patterns/StrategyExamples.kt';ARTICLE=ROOT/'100-foundations/programming/02-design-patterns/strategy-pattern.md';HELPER=ROOT/'100-foundations/cs-foundations/03-concurrency/examples/check_kotlin_concurrency.py'
+spec=importlib.util.spec_from_file_location('existing_kotlin_toolchain',HELPER);helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
+def run(args):return subprocess.run(args,capture_output=True,text=True,timeout=60)
+def main():
+ v='2.4.21';compiler=helper.jar('org.jetbrains.kotlin','kotlin-compiler-embeddable',v);poms=list(compiler.parent.parent.glob(f'*/kotlin-compiler-embeddable-{v}.pom'));assert len(poms)==1;ns={'m':'http://maven.apache.org/POM/4.0.0'};deps=[]
+ for dep in ET.parse(poms[0]).getroot().findall('m:dependencies/m:dependency',ns):deps.append(helper.jar(*[dep.find(f'm:{x}',ns).text for x in ('groupId','artifactId','version')]))
+ ann=helper.jar('org.jetbrains','annotations','13.0');stdlib=helper.jar('org.jetbrains.kotlin','kotlin-stdlib',v);cj=[compiler,*deps,ann];rj=[stdlib,ann];jars=sorted(set(cj+rj));before={str(x):hashlib.sha256(x.read_bytes()).hexdigest() for x in jars};t=ARTICLE.read_text();m=MODULE.read_text();snips=re.findall(r'```kotlin\n(.*?)\n```',t,re.S);matches=[i+1 for i,s in enumerate(snips) if s in m];assert len(snips)==7 and matches==list(range(1,8)),(len(snips),matches)
+ cmd=['java','-cp',os.pathsep.join(map(str,cj)),'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'];ver=run(cmd+['-version','-no-stdlib','-no-reflect']);ver.check_returncode()
+ with tempfile.TemporaryDirectory(prefix='tech-strategy-') as d:
+  out=Path(d)/'strategy.jar';cp=os.pathsep.join(map(str,rj));c=run(cmd+['-no-stdlib','-no-reflect','-Werror','-jvm-target','17','-classpath',cp,str(MODULE),'-d',str(out)]);c.check_returncode();x=run(['java','-cp',os.pathsep.join([str(out),cp]),'StrategyExamplesKt']);x.check_returncode();assert x.stdout.strip()=='Strategy contract checks passed',x.stdout
+ after={str(y):hashlib.sha256(y.read_bytes()).hexdigest() for y in jars};assert before==after
+ print(json.dumps({'compiler':(ver.stdout+ver.stderr).strip(),'runtime':run(['java','-version']).stderr.strip().splitlines()[0],'target':17,'warnings_as_errors':True,'published_kotlin_excerpts':len(snips),'verbatim_companion_excerpt_numbers':matches,'strategy_contract_assertions':5,'runtime_stdout':x.stdout.strip(),'build_diagnostics':c.stdout+c.stderr,'dependency_hashes_unchanged':True,'dependencies':[{'path':p,'sha256':h} for p,h in before.items()],'limits':'Checks the Kotlin function-type and nominal-interface representations using report-formatting policies, a captured configuration value, and a substituted test function. No benchmark, framework container, production report renderer or authorization policy is certified.','cleanup':'Temporary compiler jar removed; cached toolchain jars are read-only and hashes stayed unchanged; no Gradle/network resolution/cache write.'},indent=2))
+if __name__=='__main__':main()

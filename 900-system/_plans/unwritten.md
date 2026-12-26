@@ -1,7 +1,7 @@
 ---
 title: "Ненаписанное: реестр запрошенных, но отсутствующих материалов"
 created: 2026-07-25
-modified: 2026-07-25
+modified: 2026-10-30
 type: plan
 status: published
 area: system
@@ -18,7 +18,7 @@ tags:
 >
 > **Правило на будущее.** Ссылка `[[...]]` ставится только на существующий файл. Хочешь зафиксировать намерение — строка сюда, а не ссылка в никуда.
 
-**Всего тем: 361.** По зонам: 100-foundations — 52 · 200-platforms — 235 · 300-systems — 22 · 400-ai-ml — 11 · 500-craft — 18 · 900-system — 23
+**Всего тем: 356.** По зонам: 100-foundations — 51 · 200-platforms — 231 · 300-systems — 22 · 400-ai-ml — 11 · 500-craft — 18 · 900-system — 23
 
 
 ## 100-foundations
@@ -63,7 +63,6 @@ tags:
 | `kotlin-coroutines-fundamentals` | 1 | singleton-pattern |
 | `kotlin-multiplatform-overview` | 1 | module-systems |
 | `lru-cache` | 1 | hash-tables |
-| `matrices-for-transformations#Non-uniform scale и нормали` | 1 | homogeneous-coordinates-and-affine |
 | `memory-basics` | 1 | learning-path |
 | `memory-management` | 1 | linked-lists |
 | `pointers-references` | 1 | linked-lists |
@@ -276,8 +275,6 @@ tags:
 | `privacy-by-design` | 1 | cross-permissions |
 | `process-death` | 1 | cross-lifecycle |
 | `process-memory-management` | 1 | compose-mp-desktop |
-| `projections-perspective-orthographic#Infinite far plane` | 1 | z-buffer-and-depth-testing |
-| `quaternions-and-rotations#Representation ARCore` | 1 | arcore-fundamentals |
 | `react-native` | 1 | ios-swiftui |
 | `react-native-bridge` | 1 | ios-uikit-fundamentals |
 | `reactive-programming-fundamentals` | 1 | cross-state-management |
@@ -311,7 +308,6 @@ tags:
 | `tree-data-structures` | 1 | kmp-navigation |
 | `unidirectional-data-flow` | 1 | kmp-architecture-patterns |
 | `unit-testing-theory` | 1 | kmp-unit-testing |
-| `vectors-in-3d-graphics#Dot product` | 1 | lighting-models-lambert-phong-blinn |
 | `virtual-time-testing` | 1 | kmp-unit-testing |
 | `vulkan-synchronization-memory#Memory types` | 1 | gpu-memory-management-mobile |
 | `web-accessibility-fundamentals` | 1 | compose-mp-web |

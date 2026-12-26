@@ -24,8 +24,8 @@ related:
 status: published
 reading_time: 37
 difficulty: 5
+type: concept
 ---
-
 # Unit Testing в Kotlin Multiplatform
 
 > **TL;DR:** kotlin.test + Kotest assertions (300+ matchers) + kotlinx-coroutines-test (runTest) + Turbine (Flow testing). Тесты в commonTest работают на всех платформах. runTest автоматически пропускает delays. Turbine для StateFlow: `flow.test { awaitItem() shouldBe expected }`. Fakes вместо mocks для максимальной совместимости.

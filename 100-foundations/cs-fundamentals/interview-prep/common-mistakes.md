@@ -1,7 +1,9 @@
 ---
-title: "Типичные ошибки на coding интервью"
+title: "Common Coding Interview Mistakes"
+aliases:
+  - "Типичные ошибки на coding интервью"
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-11-01
 type: guide
 status: published
 tags:
@@ -18,842 +20,299 @@ related:
 prerequisites:
   - "[[problem-solving-framework]]"
   - "[[big-o-complexity]]"
-reading_time: 45
+reading_time: 18
 difficulty: 4
 ---
 
 # Common Coding Interview Mistakes
 
-## TL;DR
+A coding interview asks you to turn a stated problem into an implementation whose behavior you can explain. Errors can enter at several boundaries: understanding the required result, selecting a representation, translating an invariant into updates, handling arithmetic, or checking the finished program. Work through those boundaries deliberately and make the reasoning visible enough for another person to examine it.
 
-Топ-5 ошибок: 1) Прыгать в код без понимания задачи, 2) Игнорировать edge cases, 3) Не анализировать complexity, 4) Off-by-one errors, 5) Не тестировать решение. **25% отказов** из-за игнорирования сложности при рабочем коде. Используй UMPIRE и чеклисты.
+This guide uses constructed scenarios to explain concrete failures and repairs. The examples do not establish population-wide rejection rates, diagnose a candidate's psychology, or guarantee an outcome after a particular number of practice problems. Their purpose is to help you identify what went wrong and choose a check that would reveal the same class of error again.
 
----
+The [complete Kotlin/JVM study program](../examples/InterviewContracts.kt) contains the native functions and executable checks used below. The Kotlin excerpts come from that file and share its context. The [Python LRU demonstration](../examples/interview_cache_demo.py) supplies the cache example. Run Python imports from `100-foundations/cs-fundamentals/examples/`; the native file targets JVM 17 and uses ordinary Kotlin standard-library operations. From that directory, `python3 check_interview_contracts.py` runs this vault's cached-tool verification of the published examples.
 
-## Теоретические основы
+## Establish the contract before committing to an approach
 
-> **Паттерны ошибок на coding интервью** — систематические, повторяющиеся ошибки, которые допускают кандидаты вне зависимости от уровня подготовки. Большинство из них обусловлены когнитивными искажениями (cognitive biases), а не недостатком знаний алгоритмов.
+For two-sum, determine whether the output is a Boolean, two values, or two distinct indices. Ask whether duplicate values are allowed and how absence is represented. A single element equal to half the target cannot supply two distinct indices, while two different elements with that value can. A map-based solution must check an earlier element before inserting the current index if it is to preserve that distinction.
 
-### Когнитивные искажения в контексте интервью
+For a rank query, clarify whether duplicate occurrences count separately or whether the task asks for the kth distinct value. Establish whether k is one-based, which values of k are valid, and what the interface does outside that domain. Confirm the interpretation with a small example before building a heap or sorting the input.
 
-| Искажение | Проявление на интервью | Источник |
-|-----------|----------------------|----------|
-| **Action bias** (Patt & Zeckhauser, 2000) | Начинать кодить до понимания задачи | Иллюзия продуктивности: "я пишу код = я работаю" |
-| **Anchoring** (Kahneman, 2011) | Привязка к первому подходу, даже неоптимальному | Первая идея "прилипает", альтернативы не рассматриваются |
-| **Sunk cost fallacy** (Kahneman & Tversky, 1979) | Продолжение неработающего подхода "потому что уже потратил время" | Нежелание терять вложенные усилия |
-| **Dunning-Kruger effect** (Kruger & Dunning, 1999) | Переоценка качества решения, отсутствие тестирования | "Я уверен что это работает" без проверки |
-| **Confirmation bias** | Тестирование только с примерами из условия | Проверка "чтобы подтвердить", а не "чтобы сломать" |
+[CodePath's UMPIRE guide](https://guides.codepath.org/compsci/UMPIRE-Interview-Strategy) organizes the process as Understand, Match, Plan, Implement, Review and Evaluate. Use these as useful questions, and revisit them when new information changes the task. Recognizing a pattern proposes a candidate solution; you still need the conditions and invariant that make its transitions correct.
 
-### Систематика ошибок
+Explain the important decisions, rather than narrating every keystroke. A useful statement is: “The output needs two original indices, so I will retain an earlier index for each value. I will compare the complement before storing the current item.” This communicates the representation and the reason for the update order.
 
-| Категория | Ошибка | Частота | Влияние на результат |
-|-----------|--------|---------|---------------------|
-| Процесс | Прыжок в код без анализа | ~40% кандидатов | Решение неправильной задачи |
-| Процесс | Отсутствие complexity-анализа | ~25% | Отказ при рабочем коде (!) |
-| Техническая | Off-by-one errors | ~35% | WA на edge cases |
-| Техническая | Не обработаны edge cases | ~30% | Empty input, single element, overflow |
-| Коммуникация | Молчание при затруднении | ~20% | Интервьюер не может помочь |
+If the interviewer asks about an input excluded by the stated contract, identify that boundary and discuss the proposed extension. Rejecting empty input can be valid for a documented nonempty interface; returning an optional result can be valid for a broader one. Silently changing the contract or dismissing the question obscures which problem your implementation solves.
 
-### Фреймворк предотвращения: UMPIRE
+## Make index and boundary conventions explicit
 
-> **UMPIRE** (McDowell, 2015) — последовательность шагов, предотвращающая большинство ошибок: **U**nderstand (уточни задачу) -> **M**atch (определи паттерн) -> **P**lan (опиши подход) -> **I**mplement (напиши код) -> **R**eview (проверь с примером) -> **E**valuate (оцени сложность).
+Kotlin's `until` excludes its upper endpoint, while an ordinary ascending `..` range includes it. To visit every element, `values.indices` states the intended index set directly. An inclusive range ending at `values.size` includes an invalid index when used to access that array.
 
-Каждый шаг является контрольной точкой (checkpoint), предотвращающей соответствующий класс ошибок. Пропуск шага увеличивает вероятность провала на 15-25%.
-
-**Связанные темы:** [[problem-solving-framework]] (общий фреймворк решения задач), [[mock-interview-guide]] (практика в условиях стресса), [[contest-strategy]] (аналогичные навыки в CP), [[leetcode-roadmap]] (подготовка через задачи)
-
----
-
-## Интуиция
-
-### Аналогия 1: Интервью как экзамен по вождению
-
-```
-ЭКЗАМЕН ПО ВОЖДЕНИЮ = CODING INTERVIEW:
-
-"Я умею водить" ≠ "Я сдам экзамен"
-
-Ошибки, которые заваливают:
-• Не посмотрел в зеркало перед манёвром = не уточнил условия
-• Пересёк сплошную = off-by-one error
-• Не включил поворотник = не объяснил что делаешь
-• Превысил скорость = O(n²) когда нужно O(n)
-
-Экзаменатор оценивает ПРОЦЕСС, не только результат!
-```
-
-### Аналогия 2: Edge cases как краш-тесты
-
-```
-КРАШ-ТЕСТ АВТОМОБИЛЯ:
-
-"Машина едет" — недостаточно.
-Нужно проверить:
-• Лобовое столкновение (пустой input)
-• Боковой удар (один элемент)
-• Переворот (отрицательные числа)
-• Экстремальный холод (INT_MIN/MAX)
-
-Автомобиль, не прошедший краш-тест = код без проверки edge cases.
-```
-
----
-
-## Частые ошибки
-
-### Ошибка 1: Не уточнять constraints
-
-**СИМПТОМ:** Написал O(n²), а нужно O(n)
-
-```
-ОБЯЗАТЕЛЬНО СПРОСИ:
-• "Какой размер input?" (n ≤ 100 vs n ≤ 10^6)
-• "Может ли быть пустой/null?"
-• "Sorted или unsorted?"
-• "Уникальные или дубликаты?"
-• "Положительные или любые числа?"
-
-n ≤ 100 → O(n²) = 10,000 операций (OK)
-n ≤ 10^6 → O(n²) = 10^12 операций (TLE!)
-```
-
-### Ошибка 2: Off-by-one в циклах и индексах
-
-**СИМПТОМ:** Wrong Answer на edge cases
+Slicing also has a concrete API contract. `IntArray.slice` accepts an index range or collection and returns a list; it does not take separate start and end integers. For example, `values.slice(0 until 1)` selects index zero, whereas `values.slice(0..1)` selects indices zero and one when both exist. A primitive-array prefix can use `copyOfRange` with an exclusive end. [Kotlin arrays](https://kotlinlang.org/docs/arrays.html), [slice API](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/slice.html)
 
 ```kotlin
-// ТИПИЧНЫЕ OFF-BY-ONE:
-
-// Длина vs последний индекс
-for (i in 0..arr.size)      // НЕПРАВИЛЬНО: выход за границы
-for (i in 0 until arr.size) // ПРАВИЛЬНО
-
-// Включительные границы
-arr.slice(0, mid)           // [0, mid) — mid не включён
-arr.slice(0, mid + 1)       // [0, mid] — mid включён
-
-// Binary search
-while (left < right)        // Когда использовать?
-while (left <= right)       // Зависит от того, что ищем!
+fun prefixCopy(values: IntArray, endExclusive: Int): IntArray {
+    require(endExclusive in 0..values.size)
+    return values.copyOfRange(0, endExclusive)
+}
 ```
 
-### Ошибка 3: "Работает = готово" без complexity
+The exclusive endpoint may equal the array length. An inclusive final index may not. The returned primitive array is an owned copy, so changing one of its elements leaves the original array unchanged; copying references to mutable objects would raise a different ownership question.
 
-**СИМПТОМ:** Код работает, но reject из-за TLE
+### Dima's search: progress and answer preservation
 
-```
-INTERVIEWER: "What's the time complexity?"
-CANDIDATE: "Uh... O(n)?"
-INTERVIEWER: "Are you sure? There's a loop inside a loop."
-CANDIDATE: "Oh... O(n²)?"
-INTERVIEWER: "The input is 10^6. Will this work?"
+Suppose Dima writes an exact search with closed bounds and fails to inspect the last remaining candidate. A singleton input exposes the error. The repair depends on the chosen search contract: a closed exact-match loop can use `lo <= hi`, while a boundary search can correctly use `lo < hi` and interpret the final boundary afterward.
 
-ПРАВИЛО: ВСЕГДА анализируй сложность ПЕРЕД кодированием.
-         Лучше 5 минут на анализ, чем 30 минут на неправильный код.
-```
-
----
-
-## Ментальные модели
-
-### Модель 1: "Чеклист edge cases"
-
-```
-УНИВЕРСАЛЬНЫЙ ЧЕКЛИСТ:
-
-□ Empty input: [], "", null
-□ Single element: [1]
-□ Two elements: [1, 2] (минимум для "пары")
-□ Duplicates: [1, 1, 1]
-□ Negative: [-5, -1, 0]
-□ Boundaries: INT_MIN, INT_MAX, 0
-□ Sorted/reverse sorted: [1,2,3], [3,2,1]
-□ Already satisfied: answer = input
-
-Проверяй ВСЛУХ перед написанием кода!
-```
-
-### Модель 2: "Сложность определяет подход"
-
-```
-CONSTRAINTS → АЛГОРИТМ:
-
-n ≤ 10       → O(n!)      Brute force, backtracking
-n ≤ 20       → O(2^n)     Bitmask DP
-n ≤ 500      → O(n³)      Floyd-Warshall
-n ≤ 5,000    → O(n²)      Simple DP, nested loops
-n ≤ 10^6     → O(n log n) Sorting, binary search
-n ≤ 10^8     → O(n)       Linear scan, two pointers
-n > 10^8     → O(log n)   Binary search, math
-
-Прочитай constraints ПЕРВЫМ делом!
-```
-
----
-
-## Зачем это нужно?
-
-**Реальность:**
-
-Большинство кандидатов проваливаются не из-за незнания алгоритмов, а из-за preventable mistakes. Изучение типичных ошибок экономит время и повышает pass rate.
-
-**Статистика:**
-- 25% rejection'ов при рабочем коде — из-за плохой complexity
-- 40% кандидатов не проверяют edge cases
-- 30% молчат во время решения
-
----
-
-## Категория 1: Problem Understanding
-
-### Ошибка: Прыгать сразу в код
-
-```
-❌ НЕПРАВИЛЬНО:
-Interviewer: "Find two numbers that sum to target"
-Candidate: *сразу пишет код*
-
-✅ ПРАВИЛЬНО:
-Candidate: "Let me clarify a few things:
-- Is the array sorted?
-- Can I use the same element twice?
-- Are there duplicates?
-- What if there's no solution?
-- What's the expected output format?"
-```
-
-### Ошибка: Неправильно понять задачу
-
-```
-Пример: "Return the kth largest element"
-
-❌ Неправильное понимание:
-   k=1 → вернуть самый маленький
-
-✅ Правильное:
-   k=1 → вернуть самый БОЛЬШОЙ
-   k=n → вернуть самый маленький
-
-СОВЕТ: Проверь понимание на примере!
-"So for [3,1,4,1,5] with k=2, the answer would be 4, correct?"
-```
-
-### Чеклист: Before Coding
-
-```
-□ Повторил задачу своими словами
-□ Уточнил input constraints
-□ Спросил про edge cases
-□ Проверил понимание на примере
-□ Знаю формат output
-```
-
----
-
-## Категория 2: Edge Cases
-
-### Ошибка: Игнорировать границы
+The study program separates those responsibilities. `firstPosition` requires a stable, nondecreasing input array, and the predicate must preserve its false-prefix/true-suffix meaning throughout the call. It first locates a false-prefix/true-suffix boundary on indices `[0, n)`, returning n when no index satisfies the predicate. The wrapper checks whether that insertion boundary actually contains the target.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: не проверяет пустой массив
-fun findMax(nums: IntArray): Int {
-    var max = nums[0]  // Crash если nums пустой!
-    for (num in nums) {
-        max = maxOf(max, num)
-    }
-    return max
+fun firstPosition(values: IntArray, target: Int): Int? {
+    val index = firstTrueIndex(values.size) { values[it] >= target }
+    return if (index < values.size && values[index] == target) index else null
 }
 
-// ✅ ПРАВИЛЬНО:
-fun findMax(nums: IntArray): Int {
-    if (nums.isEmpty()) {
-        throw IllegalArgumentException("Array is empty")
-        // или return Int.MIN_VALUE в зависимости от требований
+/** Stable false-prefix/true-suffix predicate on [0, n); n means absent. */
+fun firstTrueIndex(n: Int, predicate: (Int) -> Boolean): Int {
+    require(n >= 0)
+    var lo = 0
+    var hi = n
+    while (lo < hi) {
+        val mid = lo + (hi - lo) / 2
+        if (predicate(mid)) hi = mid else lo = mid + 1
     }
-    var max = nums[0]
-    for (num in nums) {
-        max = maxOf(max, num)
-    }
-    return max
+    return lo
 }
 ```
 
-### Common Edge Cases Checklist
+For the boundary search, all indices below lo are known false and all indices at or above hi are known true, when hi lies inside the domain. If the midpoint is true, the first true index is no later than that midpoint; if it is false, the midpoint and every earlier candidate can be discarded. The interval shrinks, and the final boundary retains the answer.
 
-| Тип данных | Edge Cases |
-|------------|------------|
-| Array/List | Empty, single element, all same, sorted, reverse sorted |
-| String | Empty, single char, all same char, palindrome |
-| Number | 0, 1, -1, MAX_VALUE, MIN_VALUE, negative |
-| Tree | Null, single node, skewed, complete |
-| Graph | Disconnected, single node, cycle, no edges |
-| Linked List | Null, single node, cycle, two nodes |
+A generic “replace `lo = mid` with `lo = mid + 1`” rule loses this reasoning. A last-true search over a true-prefix/false-suffix predicate can legitimately retain the midpoint. It needs an upper midpoint to make progress when only two candidates remain. `lastTrueClosed` in the companion program implements that contract and widens its arithmetic before forming the gap.
 
-### Ошибка: Off-by-One Errors
+```mermaid
+flowchart LR
+  A[Last true in closed 0..1 with both values true] --> B[Lower midpoint 0]
+  B --> C[Retain lo 0 and hi 1]
+  C --> B
+  A --> D[Upper midpoint 1]
+  D --> E[Retain lo 1 and hi 1]
+  E --> F[Return last true value 1]
+```
+
+For nonnegative array indices, `lo + (hi - lo) / 2` avoids overflowing the sum of two large indices. It is not universally safe over arbitrary signed Int endpoints: `hi - lo` can then overflow. The companion's `firstTrueClosed` computes the gap in Long and keeps its absent-result sentinel wide until the result is known to be representable. [Kotlin numeric behavior](https://kotlinlang.org/docs/numbers.html)
+
+## Treat absence, malformed input and text units separately
+
+An empty collection has no maximum. If every Int value is legal, `Int.MIN_VALUE` cannot distinguish absence from a valid maximum with that value. Choose an optional result, an explicit tagged result, or a documented rejection policy. Kotlin's Int-array `maxOrNull` provides the optional-result form. [maxOrNull API](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/max-or-null.html)
+
+Do not treat a valid no-answer case as malformed input. A sorted array missing the target is an ordinary search result. An out-of-range rank, an unsupported negative height, or an invalid slice endpoint can instead violate the chosen input domain. Tests should cover the promised domain and separately check any rejection behavior the interface offers.
+
+### Alex's window: define what a character means
+
+Alex recognizes a longest-substring pattern, but “character” still needs a definition. A JVM `Char` represents a UTF-16 code unit, while a supplementary code point occupies two such units. Python strings expose code points through indexing and length. User-facing grapheme clusters can contain multiple code points, so that contract needs an appropriate segmentation procedure.
+
+```python
+face = "\U0001F600"
+assert len(face) == 1
+assert len(face.encode("utf-16-le")) // 2 == 2
+accented = "a\u0301"
+assert len(accented) == 2
+```
+
+For the well-formed supplementary character above, the native study program observes two UTF-16 units and one code point. Java's String APIs distinguish these units, and Unicode's segmentation specification defines default grapheme-cluster boundaries. Neither a Char set nor a code-point set automatically implements every possible meaning of “character.” [Java String contract](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/String.html), [Python Unicode model](https://docs.python.org/3/howto/unicode.html), [Unicode text segmentation](https://www.unicode.org/reports/tr29/)
+
+```mermaid
+flowchart TD
+  A[Well-formed grinning-face text] --> B[JVM UTF-16 length is 2 units]
+  A --> C[Python length is 1 code point]
+  A --> D[User-facing boundaries need a segmentation contract]
+```
+
+A fixed alphabet of 26 symbols bounds the length of a substring with distinct symbols. It does not generally eliminate the input scan. For length at least two, an all-`a` input has answer one, while changing an uninspected position to `b` can raise it to two; the worst case still requires inspecting the input. If the algorithm actually reaches a proven alphabet-sized optimum, that established upper bound may justify early termination.
+
+The relevant lesson is to compare the new task's units, domain and output with the familiar pattern. [[sliding-window-pattern]] and [[string-algorithms-advanced]] develop those representation choices without assuming that every string problem has the same contract.
+
+## Check arithmetic before trusting readable code
+
+Meaningful names help someone review an algorithm, but renaming variables does not widen an arithmetic operation. Both the short and expanded container-area versions in the original material multiplied Int width by Int height. With three heights equal to `Int.MAX_VALUE`, both return 2,147,483,647, while the exact optimum is 4,294,967,294.
+
+The product must be widened before multiplication. For fewer than two bars, this contract defines area zero; a request to return an actual endpoint pair would need an absent-result representation. Under the stated domain of nonnegative Int heights and an Int-sized array, every width-height product fits Long. Converting an already wrapped Int result afterward cannot recover the lost value.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: пропускает последний элемент
-for (i in 0 until nums.size - 1) {  // 0..n-2, пропустили n-1!
-    process(nums[i])
-}
-
-// ✅ ПРАВИЛЬНО:
-for (i in 0 until nums.size) {  // 0..n-1
-    process(nums[i])
-}
-
-// ❌ НЕПРАВИЛЬНО: binary search границы
-while (lo < hi) {
-    val mid = lo + (hi - lo) / 2
-    if (check(mid)) {
-        lo = mid      // Infinite loop когда lo = mid!
-    } else {
-        hi = mid - 1
-    }
-}
-
-// ✅ ПРАВИЛЬНО:
-while (lo < hi) {
-    val mid = lo + (hi - lo) / 2
-    if (check(mid)) {
-        lo = mid + 1  // Избегаем застревания
-    } else {
-        hi = mid
-    }
-}
-```
-
-### Boundary Testing Template
-
-```
-Для каждой задачи проверь:
-□ n = 0 (пустой)
-□ n = 1 (один элемент)
-□ n = 2 (два элемента)
-□ n = большое число (overflow?)
-□ Negative values
-□ Duplicates
-□ Already sorted / reverse sorted
-```
-
----
-
-## Категория 3: Complexity Analysis
-
-### Ошибка: Игнорировать Big-O
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: O(n²) когда можно O(n)
-fun hasDuplicate(nums: IntArray): Boolean {
-    for (i in nums.indices) {
-        for (j in i + 1 until nums.size) {
-            if (nums[i] == nums[j]) return true
-        }
-    }
-    return false
-}
-
-// ✅ ПРАВИЛЬНО: O(n) с HashSet
-fun hasDuplicate(nums: IntArray): Boolean {
-    val seen = HashSet<Int>()
-    for (num in nums) {
-        if (!seen.add(num)) return true
-    }
-    return false
-}
-```
-
-### Ошибка: Неправильный анализ
-
-```
-❌ НЕПРАВИЛЬНО:
-"Тут один цикл, значит O(n)"
-// Но внутри цикла есть list.contains() который O(n)!
-// Итого: O(n²)
-
-✅ ПРАВИЛЬНО:
-"Цикл O(n), внутри HashSet.contains() O(1), итого O(n)"
-```
-
-### Quick Complexity Reference
-
-| Операция | Time |
-|----------|------|
-| Array access | O(1) |
-| HashMap get/put | O(1) average |
-| TreeMap get/put | O(log n) |
-| List.contains() | O(n) |
-| List.add(0, x) | O(n) |
-| Sorting | O(n log n) |
-| BFS/DFS | O(V + E) |
-
-### Trade-off Communication
-
-```
-ПРАВИЛЬНЫЙ формат:
-"I can solve this in O(n²) time O(1) space using two loops.
-But if we use a HashMap, we can improve to O(n) time O(n) space.
-Given the constraints (n ≤ 10⁵), O(n²) might TLE,
-so I recommend the HashMap approach.
-Should I proceed with that?"
-```
-
----
-
-## Категория 4: Communication
-
-### Ошибка: Молчаливое кодирование
-
-```
-❌ НЕПРАВИЛЬНО:
-*5 минут молчания*
-*пишет код*
-*ещё 5 минут молчания*
-"Done."
-
-✅ ПРАВИЛЬНО:
-"I'm going to iterate through the array...
-Using a HashMap to store values we've seen...
-For each element, I check if complement exists...
-Let me write this out..."
-```
-
-### Ошибка: Оборонительная позиция
-
-```
-❌ НЕПРАВИЛЬНО:
-Interviewer: "What if the array is empty?"
-Candidate: "That won't happen" / "The problem says it's non-empty"
-
-✅ ПРАВИЛЬНО:
-Candidate: "Good point. Let me add a check for that.
-If empty, I'll return -1 / throw exception / return empty.
-What behavior would you prefer?"
-```
-
-### Think Aloud Template
-
-```
-При решении проговаривай:
-1. "I'm thinking about using [pattern] because..."
-2. "Let me consider the edge cases..."
-3. "I notice this is similar to [known problem]..."
-4. "The bottleneck here is [operation], so I'll optimize by..."
-5. "I'm going to write a helper function for..."
-```
-
----
-
-## Категория 5: Code Quality
-
-### Ошибка: Нечитаемый код
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО:
-fun f(a: IntArray): Int {
-    var r = 0
-    var i = 0
-    var j = a.size - 1
-    while (i < j) {
-        r = maxOf(r, minOf(a[i], a[j]) * (j - i))
-        if (a[i] < a[j]) i++ else j--
-    }
-    return r
-}
-
-// ✅ ПРАВИЛЬНО:
-fun maxArea(heights: IntArray): Int {
-    var maxWater = 0
+fun maxContainerArea(heights: IntArray): Long {
+    require(heights.all { it >= 0 })
     var left = 0
-    var right = heights.size - 1
-
+    var right = heights.lastIndex
+    var best = 0L
     while (left < right) {
         val width = right - left
         val height = minOf(heights[left], heights[right])
-        val water = width * height
-        maxWater = maxOf(maxWater, water)
-
-        // Move pointer with smaller height
-        if (heights[left] < heights[right]) {
-            left++
-        } else {
-            right--
-        }
+        val area = width.toLong() * height
+        best = maxOf(best, area)
+        if (heights[left] < heights[right]) left++ else right--
     }
-
-    return maxWater
+    return best
 }
 ```
 
-### Ошибка: Copy-paste ошибки
+The algorithm also needs its elimination argument: after evaluating the endpoints, moving the smaller height can discard that endpoint because reducing width while retaining the same limiting height cannot improve the area. [[two-pointers-pattern]] develops that proof. The arithmetic representation preserves the quantities the proof compares.
+
+Two-sum has a related issue. A pair of Int values can sum outside Int, and a complement computed by overflowing subtraction can match an unrelated stored value. The study program accepts an exact Long target, returns no pair immediately for targets outside the possible sum range for two Int values, and computes the remaining complement in Long before narrowing a representable lookup key.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: copy-paste без изменения
-if (node.left != null) {
-    queue.add(node.left)
+fun twoSumIndices(values: IntArray, target: Long): Pair<Int, Int>? {
+    if (target < 2L * Int.MIN_VALUE || target > 2L * Int.MAX_VALUE) return null
+    val firstIndex = HashMap<Int, Int>()
+    for (right in values.indices) {
+        val complement = target - values[right].toLong()
+        if (complement in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+            val left = firstIndex[complement.toInt()]
+            if (left != null) return left to right
+        }
+        firstIndex.putIfAbsent(values[right], right)
+    }
+    return null
 }
-if (node.left != null) {  // Должно быть node.right!
-    queue.add(node.left)  // Должно быть node.right!
+```
+
+The lookup happens before insertion, so a returned pair uses distinct indices. This interface returns one valid pair; it does not promise every pair or a globally optimal tie order. If the requested output changes, preserve the additional information that new contract requires.
+
+## Derive a resource budget from the actual work
+
+Count expensive operations inside loops. A single loop containing a linear list lookup can perform quadratic total work, while nested loops whose pointers each advance at most n times can have linear aggregate work. The number of syntactic loop levels does not settle the bound.
+
+For duplicate detection by comparing each new element with every earlier one, an all-distinct input of length n requires `n(n - 1) / 2` pair comparisons. A hash-set approach retains distinct values and has expected linear processing under suitable hashing assumptions and bounded-cost Int operations. It also uses additional storage. [[hash-tables]] explains the qualifications.
+
+Operation costs belong to concrete representations. Prepending to an array-backed list shifts elements, while a linked structure can support local head insertion with different access costs. Tree-map bounds depend on the balanced-tree implementation and key comparisons. State the sort or traversal model you are using rather than assigning one universal cost to a method name.
+
+Input-size thresholds are planning hints only after the work and memory model are specified. For a dense all-pairs distance implementation with three full 500-index loops, there are 125 million update visits and a 500-by-500 table of 250,000 distance slots. If those slots are packed 64-bit integers, their payload alone occupies 2,000,000 bytes, before representation overhead or other inputs. Those arithmetic counts do not establish a runtime deadline on a particular machine.
+
+Include construction, output and peak retained state. A materialized merge needs storage for its full result, even when its comparison loop is linear. An implicit domain can support a logarithmic number of predicate calls without allocating one item per candidate; reading a complete explicit input can impose its own cost. Discuss those distinctions before deciding that an approach fits the available budget.
+
+A useful explanation names the baseline and the change: “Pair comparison uses constant retained state and quadratic comparisons in the distinct-input case. A set removes repeated scanning while retaining distinct values. Its expected lookup cost depends on hashing.” This is more informative than promising a better bound that you have not established.
+
+## Plan the state and operations before building a structure
+
+### Maria's LRU: a collection name is not an operation contract
+
+Maria begins an LRU cache with a map, then discovers that access must change recency and eviction must remove the least recently used entry. The missing design is the relationship between key lookup and the recency order. A common implementation combines a map of keys to node handles with a doubly linked recency list.
+
+The node handle matters. A library list whose removal operation first searches for a value does not provide constant arbitrary-node removal merely because its internal nodes are doubly linked. Specify the operations your representation actually exposes, including updates to an existing key, misses, zero capacity and the values that can be cached.
+
+The single-threaded [teaching LRU](../examples/interview_cache_demo.py) uses Python's OrderedDict operations to make the recency policy visible. It returns a presence flag with the value, so a stored `None` remains distinguishable from a miss. Hits and replacements move an entry to the recent end; misses leave the order unchanged, and inserting past capacity removes the least recent entry. [OrderedDict documentation](https://docs.python.org/3/library/collections.html#collections.OrderedDict)
+
+```python
+from interview_cache_demo import TeachingLRU
+
+cache = TeachingLRU(2)
+cache.put("a", None)
+cache.put("b", 2)
+assert cache.order() == ("a", "b")
+assert cache.get("a") == (True, None)
+assert cache.order() == ("b", "a")
+cache.put("c", 3)
+assert cache.get("b") == (False, None)
+assert cache.order() == ("a", "c")
+zero = TeachingLRU(0)
+zero.put("x", 1)
+assert zero.get("x") == (False, None)
+```
+
+```mermaid
+flowchart LR
+  A[Order a then b from least to most recent] -->|Hit a with cached None| B[Order b then a]
+  B -->|Insert c and evict b| C[Order a then c]
+  C -->|Miss on b| D[Order stays a then c]
+```
+
+The `order()` method creates a tuple snapshot, so inspecting the entire recency order takes work proportional to the retained entries. This example isolates recency for stable, hashable keys; it does not implement a TTL policy or concurrent coordination. Its purpose is to let you trace the state needed by the requested operations. [[linked-lists]] explains node-level relinking; [[caching-strategies]] connects cache policies to wider systems requirements. State the corresponding scope when choosing a standard collection or building node-level links yourself.
+
+Copy-and-paste errors also change represented state. If both child-enqueue blocks refer to `node.left`, a tree with left value 1 and right value 2 queues `[1, 1]` and never queues the right child. The corrected traversal names each relationship explicitly and uses a queue whose role matches breadth-first processing.
+
+```kotlin
+fun breadthValues(root: StudyNode?): List<Int> {
+    if (root == null) return emptyList()
+    val result = ArrayList<Int>()
+    val queue = ArrayDeque<StudyNode>()
+    queue.addLast(root)
+    while (queue.isNotEmpty()) {
+        val node = queue.removeFirst()
+        result.add(node.value)
+        node.left?.let { queue.addLast(it) }
+        node.right?.let { queue.addLast(it) }
+    }
+    return result
 }
-
-// СОВЕТ: После copy-paste сразу проверь все переменные
 ```
 
-### Code Style Checklist
+This function assumes a finite tree. For a finite tree, each node is enqueued once; the output retains the visited values and the queue follows the frontier width. A graph traversal needs a policy for repeated visits and cycles, developed in [[dfs-bfs-patterns]]. Clear names make the distinction reviewable, but the relationship still needs a test that includes both children and can distinguish their values.
 
-```
-□ Meaningful variable names
-□ Consistent indentation
-□ No magic numbers (use constants)
-□ Short functions (< 20 lines ideal)
-□ Early returns for edge cases
-□ Comments for non-obvious logic
-```
+## Review transitions and exhaustion with an actual example
 
----
+### Lena's merge: guard the reads that the loop performs
 
-## Категория 6: Testing
+Lena merges two sorted arrays and assumes both current elements remain available throughout the loop. A case where one input ends first exposes that assumption. Before comparing two heads, establish that both heads exist; after that phase, copy the remaining tail under its own bound.
 
-### Ошибка: Не тестировать
-
-```
-❌ НЕПРАВИЛЬНО:
-"Готово!"
-*не проверяет*
-
-✅ ПРАВИЛЬНО:
-"Let me trace through with the given example:
-Input: [1, 2, 3], target = 4
-- i=0: num=1, complement=3, not in map, add 1→0
-- i=1: num=2, complement=2, not in map, add 2→1
-- i=2: num=3, complement=1, found! return [0, 2]
-Output: [0, 2] ✓
-
-Let me check edge cases:
-- Empty array: returns early ✓
-- No solution: correctly returns error ✓"
+```kotlin
+fun mergeSorted(first: IntArray, second: IntArray): IntArray {
+    require((1 until first.size).all { first[it - 1] <= first[it] })
+    require((1 until second.size).all { second[it - 1] <= second[it] })
+    val total = first.size.toLong() + second.size.toLong()
+    require(total <= Int.MAX_VALUE.toLong())
+    val result = IntArray(total.toInt())
+    var left = 0
+    var right = 0
+    var out = 0
+    while (left < first.size && right < second.size) {
+        result[out++] = if (first[left] <= second[right]) first[left++] else second[right++]
+    }
+    while (left < first.size) result[out++] = first[left++]
+    while (right < second.size) result[out++] = second[right++]
+    return result
+}
 ```
 
-### Testing Strategy
+The invariant is that the written prefix contains the smallest already consumed values in sorted order. Each guarded iteration consumes one available head, and each tail loop reads only while its input still has an element. The result preserves duplicate occurrences and owns its primitive-array storage. The function validates sorted inputs and widens the combined length before checking whether the materialized result is representable.
 
-```
-1. Trace через given example
-2. Проверь edge cases:
-   - Empty/null
-   - Single element
-   - All same elements
-3. Проверь boundary:
-   - First/last elements
-   - Min/max values
-4. Проверь negative cases:
-   - No solution exists
+```mermaid
+flowchart LR
+  A[Written prefix 1 2 3 4] --> B[First head 5 exists and second input is exhausted]
+  B --> C[Stop comparing two heads]
+  C --> D[Copy the guarded first tail]
+  D --> E[Result 1 2 3 4 5]
 ```
 
----
-
-## Категория 7: Time Management
-
-### Распределение времени (45 min interview)
-
-```
-┌────────────────────────────────────────────────┐
-│ 0-7 min: Understand & Clarify                  │
-├────────────────────────────────────────────────┤
-│ 7-12 min: Plan & Discuss Approach              │
-├────────────────────────────────────────────────┤
-│ 12-35 min: Implement                           │
-├────────────────────────────────────────────────┤
-│ 35-42 min: Test & Debug                        │
-├────────────────────────────────────────────────┤
-│ 42-45 min: Optimize & Questions                │
-└────────────────────────────────────────────────┘
-```
+Trace `[1, 3, 5]` with `[2, 4]`, then try an empty side, equal values on both sides, and both sides empty. These cases challenge different branches. Testing only two equal-length arrays can leave the exhaustion error invisible.
 
-### Ошибка: Застрять на одном подходе
+For a map-based two-sum trace, record the current index, complement and earlier entries, then show why a found pair uses two different records. For a tree, include separate left and right children. For a graph, choose disconnected and cyclic cases only when the interface accepts them or promises to reject them. Select cases from the assumptions and transitions, not from a universal checklist detached from the task.
 
-```
-❌ НЕПРАВИЛЬНО:
-*20 минут пытается один подход*
-*не работает*
-*паника*
+When execution is available, run the published implementation and inspect the result. When it is not available, label the exercise as a manual trace and track the actual values carefully. Tool access and interview formats vary; establish the permitted environment rather than assuming every session excludes an IDE or permits arbitrary assistance.
 
-✅ ПРАВИЛЬНО:
-"I've been trying recursive approach for 5 minutes
-but it's getting complex. Let me step back and
-consider an iterative solution with a stack instead."
-```
+## Recover by using the evidence you have
 
-### Recovery Strategies
+### Sasha's pivot: compare the remaining work
 
-```
-Застрял? Попробуй:
-1. Brute force — работает ли хотя бы?
-2. Другая структура данных
-3. Reverse thinking (от конца к началу)
-4. Меньший пример
-5. Попроси hint (это нормально!)
-```
+Sasha has spent time on a recursive formulation and is considering bottom-up DP. The elapsed time does not determine which version is better. Compare the unfinished transition logic, reachable state space, evaluation order, recursion depth, testing work and remaining session budget. A correct memoized formulation may be worth finishing; a simpler tabulation may make an unresolved dependency easier to see.
 
----
+Explain the specific reason for a change: “The state is now clear, but this recursion can reach linear depth. I will evaluate the same recurrence iteratively and preserve the boundary initialization.” That gives the interviewer something concrete to review. Changing syntax or structure without resolving the underlying invariant can reproduce the same bug.
 
-## Anti-Patterns Summary
+When stuck, summarize the known input and output, the current candidate invariant, and the smallest case that fails. Then try a simpler reference method, a different representation or a targeted question. A hint is useful when you connect it to the state or assumption it changes.
 
-| Anti-Pattern | Симптом | Решение |
-|--------------|---------|---------|
-| Code First | Сразу пишет код | UMPIRE method |
-| Silent Coder | Молчит 5+ минут | Think aloud |
-| Perfectionist | Переписывает чистый код | Move on when works |
-| Defender | Спорит с feedback | Accept and adapt |
-| Overconfident | Не тестирует | Always trace through |
-| Panicker | Паникует при stuck | Дыши, попроси hint |
-| Memorizer | Помнит решения, не понимает | Focus on patterns |
+When you find a bug, identify the failing input, explain the incorrect transition, make a narrow correction and rerun that case plus a nearby one. Avoid rewriting a working section merely to make it look more sophisticated. Clear functions and comments for nonobvious decisions help review; an arbitrary line-count target does not establish correctness.
 
----
+Reserve time for validation throughout the session. In a 45-minute practice session, for example, you can set checkpoints after clarifying the result, after obtaining an executable baseline, and before the final explanation. Adjust their timing to the task. Essential input handling and a correct result contract are part of the solution, while an optional optimization can remain explicitly unfinished.
 
-## Recovery Playbook
+## Practice explanations as well as solutions
 
-### Когда застрял
+Use [[leetcode-roadmap]] to choose varied tasks, [[mock-interview-guide]] for feedback in an interview-like format, and [[coding-challenges]] for related techniques. Tests, code review and ordinary practice can also reveal mistakes; no single format is the only way to discover them. [[behavioral-interview]] connects the explanation of decisions to wider interview preparation.
 
-```
-1. Дыши (2-3 глубоких вдоха)
-2. Проговори что знаешь:
-   "Input is..., output should be..., I've tried..."
-3. Попроси hint:
-   "I'm stuck on [specific part]. Could you give me a hint?"
-4. Упрости задачу:
-   "Let me solve a simpler version first"
-```
+After an exercise, record the contract you actually implemented, the first incorrect assumption or transition, the input that exposed it, and the explanation of the correction. Revisit the task later with a changed condition, such as a different text unit, a wider numerical range, an absent answer or a different output requirement. The changed task tests whether you can reconstruct the reasoning.
 
-### Когда нашёл баг
+Compare interview and contest preparation carefully. [[contest-strategy]] develops time and resource decisions under a contest's rules; an interview can additionally require discussing tradeoffs and responding to a changed specification. Follow the actual format and criteria you are given, while preserving the same standards for correctness and honest reporting of tested behavior.
 
-```
-1. Не паникуй — это нормально
-2. Проговори:
-   "I see the issue. On line X, I should..."
-3. Исправь
-4. Объясни:
-   "The bug was [description]. Now it's fixed because..."
-```
+## Sources and further reading
 
-### Когда не успеваешь
+The native contracts above are supported by the linked Kotlin and Java API documentation and the complete executable study program. CodePath provides the cited UMPIRE strategy. Joshua Bloch's [2006 first-person account of binary-search overflow](https://research.google/blog/extra-extra-read-all-about-it-nearly-all-binary-searches-and-mergesorts-are-broken/) is a useful historical example of why an invariant and arithmetic representation both matter; a classroom anecdote is not a current hiring-population estimate.
 
-```
-1. Сообщи:
-   "I might not finish the full solution"
-2. Приоритезируй:
-   "Let me focus on the core logic and handle
-   edge cases if time permits"
-3. Покажи понимание:
-   "Given more time, I would add [optimizations]"
-```
+For further practice, Gayle Laakmann McDowell's [*Cracking the Coding Interview*](https://www.crackingthecodinginterview.com/) has an author-maintained description of its questions and solution process. [*Elements of Programming Interviews* and its judge](https://elementsofprogramminginterviews.com/) offer language-specific practice and local test tooling. [Tech Interview Handbook](https://www.techinterviewhandbook.org/) provides another authored preparation route. Jon Bentley's [*Programming Pearls*](https://openlibrary.org/isbn/9780201657883) is a further reading route for program reasoning, and Gerald M. Weinberg's [*The Psychology of Computer Programming*](https://openlibrary.org/isbn/9780932633422) offers historical context for programming practice. Catalogue records identify editions; they are not evidence for invented interview rejection percentages or unverified experimental claims.
 
----
-
-## 5 ошибок как истории: разбор мышления
-
-Каждая ошибка ниже — не абстрактный совет, а история. Что произошло, почему мозг повёл именно туда, и как перенаправить мышление в будущем. Эти 5 историй покрывают паттерны мышления, которые стоят за 80% провалов на coding интервью.
-
----
-
-### История 1: "Я знаю этот паттерн!" — ловушка распознавания
-
-**Что произошло.** Кандидат Алекс увидел задачу: "Given a string, find the longest substring without repeating characters." Алекс сразу подумал: "Это же sliding window! Я решал такое 20 раз." За 5 минут он написал решение sliding window с HashSet. Уверенный, отправил.
-
-Интервьюер: "А если строка содержит unicode-символы? А если в строке миллион символов, а уникальных — только 26 латинских букв?" Алекс не подумал об этом. Его HashSet хранил Character, а нужно было Int (code point). И размер окна он мог ограничить до 26, а не скользить по всей строке.
-
-**ПОЧЕМУ это ошибка.** Мозг использует **System 1** мышление (Kahneman, "Thinking, Fast and Slow"): быстрое, автоматическое распознавание паттерна. "Видел → знаю → делаю." Проблема: System 1 обрабатывает **похожее** как **одинаковое**. Задача похожа на ту, что решал — значит, решение то же. Но каждая задача на интервью имеет нюансы: constraints, edge cases, конкретные требования. Шаблонный ответ без анализа — это как лечить все болезни аспирином.
-
-**КАК избежать.** После того как распознал паттерн — **остановись**. Задай себе три вопроса: (1) Чем эта задача отличается от знакомой? (2) Какие constraints делают её уникальной? (3) Есть ли подвох, который я не заметил? Правило: 2 минуты на анализ отличий перед написанием кода — даже если "точно знаешь" решение.
-
-**КАКОЕ мышление приводит к ошибке.** "Количество решённых задач = подготовленность." Это миф. Подготовленность — это способность **адаптировать** известные паттерны к новым условиям, а не воспроизводить заученные решения. 200 задач с пониманием > 500 задач на автопилоте.
-
----
-
-### История 2: "Сначала напишу, потом разберусь" — ловушка действия
-
-**Что произошло.** Кандидат Мария получила задачу: "Design an LRU Cache." Она сразу начала писать класс с HashMap. Через 15 минут поняла, что забыла про O(1) удаление — нужен LinkedList. Переписала. Через 10 минут поняла, что нужен DoublyLinkedList для O(1) удаления из середины. Переписала снова. Осталось 5 минут, код не работает.
-
-Интервьюер видел: 30 минут переписывания, три разных подхода, ни один не завершён. Если бы Мария потратила 7 минут на планирование — она бы сразу выбрала DoublyLinkedList + HashMap и написала чистое решение за 20 минут.
-
-**ПОЧЕМУ это ошибка.** Психологический эффект: **action bias** — склонность делать что-то (любое) вместо того, чтобы думать. В стрессовой ситуации (интервью) мозг интерпретирует паузу для размышления как "ничегонеделание", а написание кода — как "прогресс". Исследование Patt & Zeckhauser (2000) показало: в условиях давления люди предпочитают действие бездействию, даже когда бездействие (размышление) — объективно лучшая стратегия.
-
-Аналогия из жизни: ты заблудился в лесу. Инстинкт говорит: беги! Логика говорит: остановись, посмотри на солнце, определи направление. Бег без направления — action bias. Планирование маршрута — разумная стратегия.
-
-**КАК избежать.** Используй правило **"5 минут тишины"**: после прочтения задачи, прежде чем писать код, проговори вслух: (1) Какие структуры данных нужны и ПОЧЕМУ? (2) Какие операции должны быть O(1)? (3) Нарисуй структуру на бумаге. Интервьюер оценит этот процесс выше, чем 3 попытки кодирования.
-
-**КАКОЕ мышление приводит к ошибке.** "Код на экране = прогресс." Это ложь. Правильный код на экране = прогресс. Неправильный код на экране = debt. Каждая строка, которую придётся удалить — это отрицательный прогресс: потраченное время + потерянный momentum.
-
----
-
-### История 3: "Это же очевидно работает" — ловушка уверенности
-
-**Что произошло.** Кандидат Дима написал функцию binary search за 8 минут. Красивый, чистый код. "Готово!" Интервьюер: "Попробуй `[1]` с target=1." Результат: -1 (не найден). Дима: "Подождите..." `while (left < right)` — при одном элементе left=0, right=0, цикл не выполняется. Нужно `while (left <= right)`.
-
-Интервьюер: "А теперь `[1,2,3,...,2^31-1]` с target=2^31-1." Дима: "Работает?" Нет. `mid = (left + right) / 2` — integer overflow при больших значениях. Нужно `mid = left + (right - left) / 2`.
-
-Два бага в "очевидном" binary search. Дима потерял 10 минут на отладку и уверенность.
-
-**ПОЧЕМУ это ошибка.** **Dunning-Kruger effect** в действии: задача кажется простой → уверенность высокая → проверка кажется ненужной. Парадокс: чем проще задача, тем опаснее. На сложной задаче ты осторожен. На "простой" — расслаблен. А именно "простые" задачи содержат ловушки, которые проверяют внимание к деталям.
-
-Факт: Джон Бентли (Jon Bentley, "Programming Pearls", 1986) дал профессиональным программистам задачу написать binary search. **90% написали код с багом.** Binary search был впервые опубликован в 1946 году. Первая корректная реализация появилась только в 1962-м — через 16 лет. Если это заняло 16 лет у профессионалов, не стоит считать задачу "очевидной".
-
-**КАК избежать.** Правило: **чем проще кажется задача, тем тщательнее тестируй.** После написания кода — обязательно trace через: (1) пустой input, (2) один элемент, (3) два элемента, (4) граничные значения. Это занимает 2-3 минуты, но спасает от 80% багов.
-
-**КАКОЕ мышление приводит к ошибке.** "Я это уже делал, значит сделаю правильно." Но binary search ты делал с подсказками IDE, с тестами, с возможностью отладки. На интервью — ничего этого нет. Знакомость ≠ корректность. Каждый раз пишешь заново — каждый раз проверяешь.
-
----
-
-### История 4: "Я почти закончил..." — ловушка невозвратных затрат
-
-**Что произошло.** Кандидат Саша 20 минут строил рекурсивное решение для задачи о путях в матрице. Решение усложнялось: мемоизация, обработка границ, off-by-one ошибки. На 20-й минуте Саша понял: нужен итеративный DP с 2D-массивом — решение в 10 строк. Но он уже потратил 20 минут на рекурсию. "Я почти закончил, ещё 5 минут..." — сказал Саша. Через 10 минут рекурсия всё ещё не работала. Время кончилось.
-
-Если бы Саша на 10-й минуте (не на 20-й!) переключился на DP — у него было бы 25 минут на простое решение. Более чем достаточно.
-
-**ПОЧЕМУ это ошибка.** **Sunk cost fallacy** — одна из самых мощных когнитивных ошибок. Мозг рассуждает: "Я потратил 20 минут → эти 20 минут нельзя терять → нужно продолжать." Но 20 минут уже потрачены. Они не вернутся ни при каком решении. Вопрос не "сколько я потратил", а "что лучше делать С ЭТОГО МОМЕНТА". Kahneman & Tversky (1979, Prospect Theory) показали: люди переоценивают потери и недооценивают будущие возможности. Потраченное время ощущается как "потеря", и мозг готов потратить ещё больше, чтобы "оправдать" эту потерю.
-
-Аналогия: ты едешь по навигатору. Навигатор перестроил маршрут — объезд 10 минут. Ты думаешь: "Нет, я уже проехал по этой дороге 20 минут, не буду сворачивать." И стоишь в пробке ещё час. Рациональное решение: забыть о 20 минутах и следовать оптимальному маршруту от текущей точки.
-
-**КАК избежать.** Установи **внутренний таймер**: если через 10 минут кодирования решение не складывается — остановись и оцени: "Стоит ли продолжать или лучше поменять подход?" Проговори интервьюеру: "I've been working on recursive approach, but I think iterative DP would be cleaner. Mind if I switch?" Интервьюеры ценят это: умение менять стратегию — признак зрелости.
-
-**КАКОЕ мышление приводит к ошибке.** "Менять подход = признать ошибку = показать слабость." Наоборот. Менять подход = показать гибкость мышления. Упорствовать в неработающем решении = показать негибкость. Реальная разработка — это постоянная смена подходов. Интервьюер хочет видеть, как ты принимаешь решения, а не как ты кодишь 45 минут без остановки.
-
----
-
-### История 5: "Тесты? Зачем, и так видно что работает" — ловушка завершённости
-
-**Что произошло.** Кандидат Лена решила задачу "merge two sorted arrays" за 12 минут. Чистый код, правильный алгоритм. "Done!" Интервьюер: "Could you walk me through your solution with an example?" Лена: "Uh... it works, I'm pretty sure." Интервьюер: "Let's try `[1,3,5]` and `[2,4]`." Лена начала трассировку... и на третьей итерации обнаружила: когда один массив заканчивается раньше другого, цикл обращается к `arr2[j]` за пределами массива. IndexOutOfBoundsException.
-
-Если бы Лена сама прошлась по примеру — она бы нашла баг за 2 минуты. Вместо этого интервьюер нашёл его за неё — и это совсем другое впечатление.
-
-**ПОЧЕМУ это ошибка.** **Completion bias** — мозг стремится "закрыть гештальт". Задача решена = можно расслабиться. Нейрохимически: завершение задачи вызывает дофаминовый отклик, и мозг не хочет "портить" это ощущение проверкой (которая может найти проблему). Zeigarnik effect работает в обратную сторону: незавершённые задачи держат внимание, завершённые — отпускают. Тестирование — это возврат к "незавершённому" состоянию, и мозг сопротивляется.
-
-Исследование Weinberg (1971, "The Psychology of Computer Programming") показало: программисты, которые относятся к тестированию как к "поиску причин для гордости" (доказать что код работает), находят меньше багов, чем те, кто относится как к "попытке сломать" (доказать что код НЕ работает). Mindset определяет результат.
-
-**КАК избежать.** После написания кода — переключи mindset: ты теперь не автор, а **тестировщик**. Твоя задача — сломать свой код. Пройдись по трём тестам: (1) данный пример из задачи, (2) edge case: пустой/один элемент, (3) adversarial: что может пойти не так? Проговори каждый шаг вслух. Это занимает 3-5 минут и кардинально меняет впечатление интервьюера.
-
-**КАКОЕ мышление приводит к ошибке.** "Тестирование — это для QA, я разработчик." На интервью ты — и разработчик, и QA, и PM, и техлид. Кандидат, который сам находит и исправляет баг, выглядит сильнее, чем тот, у кого код "работает с первого раза" (потому что второй просто не проверил).
-
----
-
-## Общий паттерн: System 1 vs System 2
-
-Все 5 ошибок — это победа автоматического мышления (System 1) над осознанным (System 2). Daniel Kahneman ("Thinking, Fast and Slow", 2011) описал два режима:
-
-| Аспект | System 1 (ошибки) | System 2 (правильно) |
-|--------|-------------------|---------------------|
-| Скорость | Мгновенно | Медленно |
-| Усилия | Без усилий | Требует энергии |
-| На интервью | "Знаю → делаю" | "Думаю → проверяю → делаю" |
-| Ошибка 1 | "Знакомый паттерн!" | "Чем отличается?" |
-| Ошибка 2 | "Начну писать код" | "Сначала план" |
-| Ошибка 3 | "Очевидно работает" | "Проверю на edge cases" |
-| Ошибка 4 | "Почти готово" | "Лучше сменить подход" |
-| Ошибка 5 | "Готово!" | "Теперь сломаю" |
-
-> **Ключевой инсайт:** Подготовка к интервью — это не только заучивание паттернов (System 1), но и тренировка переключения на System 2 в нужные моменты. Моменты: после прочтения задачи, перед написанием кода, после написания кода, когда "застрял".
-
----
-
-## Practice Checklist
-
-Перед каждой практикой:
-
-```
-□ Установил таймер
-□ Без IDE подсказок
-□ Объясняю вслух (даже один)
-□ Пишу на доске/бумаге периодически
-□ Анализирую ошибки после
-```
-
-После каждой задачи:
-
-```
-□ Что пошло хорошо?
-□ Где застрял?
-□ Какие edge cases пропустил?
-□ Правильно ли оценил complexity?
-□ Что сделаю по-другому?
-```
-
----
-
-## Связь с другими темами
-
-**[[leetcode-roadmap]]** — стратегия практики. Дорожная карта определяет КАКИЕ задачи решать и в каком порядке. Но без понимания типичных ошибок (этот файл) — количество решённых задач не конвертируется в качество. Roadmap даёт маршрут, а этот файл объясняет, как по нему идти: не скоростью, а осознанностью. Рекомендуется сначала прочитать этот файл, затем выбрать дорожную карту из roadmap и практиковать с фокусом на избежание описанных ловушек.
-
-**[[mock-interview-guide]]** — практика с фидбеком. Все 5 ошибок из этого файла проявляются только в условиях стресса. Решать задачи дома в тишине — не то же самое, что решать перед интервьюером. Mock-интервью — единственный способ обнаружить, какие из ошибок характерны именно для тебя: кто-то склонен к action bias (ошибка 2), кто-то — к overconfidence (ошибка 3). Без обратной связи от другого человека ты не увидишь свои blind spots.
-
-**[[coding-challenges]]** — паттерны решения. Знание паттернов (two pointers, sliding window, BFS/DFS) — необходимое, но не достаточное условие. Ошибка 1 (pattern matching without understanding) показывает: знать паттерн и уметь его адаптировать — разные навыки. Coding challenges объясняют ЧТО применять, этот файл — КАК применять осознанно.
-
-**[[behavioral-interview]]** — софт-скиллы на интервью. Ошибки 2 (action bias) и 4 (sunk cost) имеют прямые аналоги в behavioral-вопросах: "Расскажите о проекте, который пошёл не так" — интервьюер проверяет, умеешь ли ты менять подход. Понимание когнитивных ловушек помогает и на техническом, и на behavioral этапе.
-
-**[[contest-strategy]]** — стратегия соревнований. Competitive programming и coding interviews похожи по формату (ограниченное время, стресс), но отличаются по целям. На соревнованиях ценится скорость, на интервью — процесс мышления. Тем не менее, навыки из contest-strategy (time management, быстрое определение сложности задачи) напрямую помогают избежать ошибок 2 и 4.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- **Kahneman, D. (2011). "Thinking, Fast and Slow."** — Фундаментальная работа о двух системах мышления. Объясняет, почему мы принимаем иррациональные решения под давлением. Главы о System 1/System 2, anchoring bias и overconfidence напрямую применимы к поведению на интервью.
-- **Kahneman, D. & Tversky, A. (1979). "Prospect Theory: An Analysis of Decision under Risk."** Econometrica. — Нобелевская работа о принятии решений в условиях неопределённости. Объясняет sunk cost fallacy: люди переоценивают потери и принимают иррациональные решения.
-- **Patt, A. & Zeckhauser, R. (2000). "Action Bias among Elite Soccer Goalkeepers."** Journal of Economic Psychology. — Исследование action bias: аналогия с coding interviews — кандидаты начинают кодить вместо того, чтобы думать.
-- **Kruger, J. & Dunning, D. (1999). "Unskilled and Unaware of It."** Journal of Personality and Social Psychology. — Переоценка собственных способностей; на интервью проявляется как уверенность в решении без проверки.
-- **Weinberg, G. (1971). "The Psychology of Computer Programming."** — Первая книга о психологии разработки: как ego и mindset влияют на качество кода и отладки.
-
-### Практические руководства
-- **McDowell, G. L. (2015). "Cracking the Coding Interview", 6th ed.** — 189 задач с разбором; главная ценность — главы о процессе решения, коммуникации с интервьюером, фреймворк UMPIRE.
-- **Bentley, J. (1986). "Programming Pearls."** — Column 4 "Writing Correct Programs": даже binary search содержит неочевидные ловушки; 90% программистов не смогли написать корректную версию.
-- **Aziz, A., Lee, T. H., Prakash, A. (2015). "Elements of Programming Interviews."** — Альтернатива CTCI с более глубоким математическим подходом и разделом о типичных ошибках.
-- [Tech Interview Handbook](https://www.techinterviewhandbook.org/) — структурированное руководство по всем этапам технического интервью
-- [AlgoCademy](https://algocademy.com/blog/coding-interview-mistakes-that-cost-you-the-job/) — статистика типичных ошибок на интервью
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему 'прыжок в код' без понимания задачи — ошибка номер 1 и как её предотвратить?
-> Без понимания: решаешь неправильную задачу, пропускаешь edge cases, выбираешь неоптимальный подход. Предотвращение: UMPIRE метод (первые 5 мин — только вопросы). Чеклист: 'Могу ли я пересказать задачу своими словами? Какие edge cases? Какой тип input?' Только после — approach.
-
-> [!question]- Задача решена за O(n^2), интервьюер спрашивает 'можно ли лучше?'. Как реагировать?
-> 1) Не паниковать — это стандартный follow-up. 2) Проанализировать bottleneck: что именно делает O(n^2)? Вложенный цикл? 3) Применить оптимизацию: HashMap для lookup, sorting + Two Pointers, Binary Search для inner loop. 4) Если не видишь — скажи: 'Я знаю что O(n) возможен, но пока вижу только O(n log n) через сортировку'.
-
-> [!question]- Почему off-by-one errors так часты и как их систематически предотвращать?
-> Причины: 0-indexed vs 1-indexed, inclusive vs exclusive boundaries, <= vs <. Предотвращение: 1) Всегда проверяй на массиве из 1-2 элементов. 2) Записывай invariant: 'left inclusive, right exclusive'. 3) Test boundary: первый, последний, пустой массив. 4) Binary Search: зафиксируй шаблон и используй его всегда.
-
-## Ключевые карточки
-
-Какие топ-5 ошибок на coding interview?
-?
-1) Jump to code без понимания (25% кандидатов). 2) Игнорирование edge cases (empty, single, max). 3) Не анализировать complexity (25% отказов при рабочем коде). 4) Off-by-one errors. 5) Не тестировать решение (dry run). Каждая предотвратима чеклистом.
-
-Какие edge cases нужно всегда проверять?
-?
-Array: empty [], single [x], two elements, sorted, reverse sorted, all same, with negatives. String: empty '', single char, palindrome. Tree: null, single node, skewed (linked list). Graph: disconnected, single node, cycle. Number: 0, negative, MAX_INT.
-
-Что такое UMPIRE метод?
-?
-U: Understand — уточни условие и constraints. M: Match — определи паттерн. P: Plan — опиши подход словами. I: Implement — напиши код. R: Review — проверь с примером. E: Evaluate — анализ time/space complexity. Последовательность предотвращает большинство ошибок.
-
-Как правильно тестировать решение на интервью?
-?
-1) Dry run с данным примером (trace через код). 2) Edge case: empty input. 3) Small case: n=1, n=2. 4) Boundary case: max values. 5) Negative case: input не удовлетворяющий условию. Занимает 3-5 мин, предотвращает 30% ошибок.
-
-Как общаться когда застрял на задаче?
-?
-1) Скажи что застрял (не молчи). 2) Расскажи что пробовал: 'Я рассмотрел brute force O(n^2), пытаюсь найти O(n)'. 3) Спроси направление: 'Стоит ли мне думать в сторону HashMap?'. 4) Если hint получен — поблагодари и примени. Communicating struggle > silent struggle.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[interview-prep/leetcode-roadmap]] | LeetCode Roadmap для практики |
-| Углубиться | [[problem-solving-framework]] | Фреймворк решения задач |
-| Смежная тема | [[competitive/contest-strategy]] | Contest strategy — схожее давление |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-
----
-
-*Последнее обновление: 2026-02-10 — Добавлены 5 историй когнитивных ошибок, обновлены источники и связи*
+[[cs-fundamentals-overview|← CS Fundamentals]] · [[interview-prep/leetcode-roadmap|Practice roadmap →]]

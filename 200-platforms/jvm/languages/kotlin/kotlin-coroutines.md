@@ -23,8 +23,8 @@ related:
   - "[[jvm-concurrency-overview]]"
   - "[[kotlin-testing]]"
 status: published
+type: concept
 ---
-
 # Kotlin Coroutines: асинхронность без callback hell
 
 > Полное руководство по корутинам: suspend функции, CoroutineScope, Dispatchers, structured concurrency, обработка ошибок.

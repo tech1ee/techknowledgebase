@@ -20,8 +20,8 @@ related:
   - "[[ios-swift-objc-interop]]"
   - "[[kotlin-interop]]"
   - "[[ffi-foreign-function-interface]]"
+modified: 2026-12-26
 ---
-
 # Языковая интероперабельность: Swift-ObjC vs Kotlin-Java
 
 ## TL;DR: Сравнительная таблица

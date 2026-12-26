@@ -1,7 +1,9 @@
 ---
-title: "Adapter: совместимость несовместимых интерфейсов"
+title: "Adapter: Translate One Contract into Another"
+aliases:
+  - "Adapter: совместимость несовместимых интерфейсов"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: concept
 tags:
   - topic/programming
@@ -13,777 +15,363 @@ related:
   - "[[decorator-pattern]]"
   - "[[kotlin-interop]]"
   - "[[kotlin-advanced-features]]"
+  - "[[composition-vs-inheritance]]"
+  - "[[solid-principles]]"
 ---
 
-# Adapter: совместимость несовместимых интерфейсов
+# Adapter: Translate One Contract into Another
 
-Два компонента, которые должны работать вместе, но не могут — интерфейсы не совпадают. Переписать их нельзя: один из библиотеки, другой из legacy. В Java это значит написать wrapper-класс с forwarding. В Kotlin часто хватает extension function, `typealias` или SAM-конверсии — язык адаптирует за тебя. А для callback-to-coroutine есть `suspendCancellableCoroutine` и `callbackFlow` — адаптеры, которые превращают колбэчный ад в последовательный код.
+Two components may perform compatible work yet expose different contracts. A client expects one operation, while a library, device, database, or older module offers another. An **Adapter** stands at that boundary: it accepts the contract the client needs, translates the call or value, and delegates to the existing component.
 
----
+Think of a temperature display that expects Celsius while an old sensor reports Fahrenheit. The sensor does not need to be rewritten, and the display need not learn every vendor's API. A small adapter converts the value and lets both components keep their own contract.
 
-## Теоретические основы
+The pattern is useful when the mismatch is real and likely to recur. It is not a synonym for every wrapper, conversion function, framework class named `Adapter`, or language feature that makes interoperation shorter. First identify what the caller promises and what the existing component actually provides; then decide whether a named adapter clarifies the boundary.
 
-> **Adapter (Wrapper)** — структурный паттерн проектирования, преобразующий интерфейс класса в другой интерфейс, ожидаемый клиентом. Формально: если клиент ожидает интерфейс T, а доступна реализация S с несовместимым интерфейсом, Adapter A реализует T и делегирует вызовы S.
+## Prerequisites
 
-### Формальная структура (GoF, 1994)
+| Topic | Why it helps | Review |
+|---|---|---|
+| Interfaces and contracts | An adapter implements the interface its client expects. | [[oop-fundamentals]] |
+| Composition and inheritance | Most adapters hold and delegate to an existing object. | [[composition-vs-inheritance]] |
+| Kotlin extensions and interoperation | These can help express conversions, but they do not all create substitutable adapters. | [[kotlin-interop]] |
+| Coroutines, if adapting callbacks | Cancellation and callback cleanup are part of the boundary contract. | [[kotlin-advanced-features]] |
 
-```
-Client → Target (interface) ← Adapter → Adaptee
-```
-
-Два варианта реализации:
-- **Class Adapter**: Adapter наследует и Target, и Adaptee (требует множественного наследования)
-- **Object Adapter**: Adapter реализует Target и содержит ссылку на Adaptee (композиция)
-
-Kotlin поддерживает оба: Class Adapter через интерфейс + класс, Object Adapter через `by` delegation или прямое делегирование.
-
-### Связь с другими паттернами
-
-| Паттерн | Отличие от Adapter |
-|---------|-------------------|
-| **Decorator** | Тот же интерфейс, добавляет поведение. Adapter — другой интерфейс, не добавляет поведение |
-| **Facade** | Упрощает интерфейс подсистемы. Adapter — преобразует один интерфейс в другой |
-| **Bridge** | Разделяет абстракцию и реализацию заранее. Adapter — соединяет уже существующие несовместимые интерфейсы |
-| **Proxy** | Тот же интерфейс, контролирует доступ. Adapter — другой интерфейс |
-
-> **См. также**: [[design-patterns-overview]] — каталог паттернов, [[decorator-pattern]] — добавление поведения, [[composition-vs-inheritance]] — Object vs Class Adapter
-
----
-
-
-
-| Термин | Значение |
-|--------|----------|
-| **Adapter (Wrapper)** | Объект, преобразующий интерфейс одного класса в интерфейс, ожидаемый клиентом |
-| **Target** | Интерфейс, который нужен клиенту |
-| **Adaptee** | Существующий класс с несовместимым интерфейсом |
-| **Class Adapter** | Адаптер через наследование (множественное наследование, в Kotlin — через интерфейс + класс) |
-| **Object Adapter** | Адаптер через композицию (содержит ссылку на adaptee) |
-| **SAM conversion** | Single Abstract Method — Kotlin автоматически конвертирует лямбду в Java-интерфейс с одним методом |
-| **Extension function** | Функция, «добавленная» к существующему типу без наследования |
-
----
-
-## Проблема: несовместимые интерфейсы
-
-Типичные сценарии, где нужен адаптер:
-
-```
-Сценарий 1: Интеграция с legacy
-┌──────────┐          ┌──────────────┐
-│  Новый   │  ✗ ──→   │   Legacy     │
-│  код     │  не      │   библиотека │
-│ (Kotlin) │  совпа-  │   (Java)     │
-│          │  дают    │              │
-└──────────┘          └──────────────┘
-
-Сценарий 2: Замена компонента
-Было:    MyApp → OldAnalytics.track(event: String)
-Стало:   MyApp → NewAnalytics.logEvent(name: String, params: Map)
-Проблема: 200 вызовов OldAnalytics в коде
-
-Сценарий 3: Callback → Coroutine
-Было:    api.fetchUser(id, callback)
-Нужно:   val user = api.fetchUser(id)  // suspend
-```
-
----
-
-## Классический Adapter (GoF)
-
-### Структура
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ADAPTER (Object Adapter)                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Client ──→ Target (interface)      Adaptee                    │
-│              └── request()           └── specificRequest()      │
-│                     ↑                       ↑                   │
-│                     │                       │ содержит          │
-│                  Adapter ───────────────────┘                   │
-│                  └── request() {                                │
-│                        adaptee.specificRequest()                │
-│                      }                                          │
-│                                                                 │
-├─────────────────────────────────────────────────────────────────┤
-│                    ADAPTER (Class Adapter)                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Client ──→ Target (interface)      Adaptee (class)            │
-│              └── request()           └── specificRequest()      │
-│                     ↑                       ↑                   │
-│                     │ implements             │ extends           │
-│                  Adapter ───────────────────┘                   │
-│                  └── request() {                                │
-│                        specificRequest() // наследуется         │
-│                      }                                          │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Participants
-
-| Компонент | Роль | Пропустишь — сломаешь |
-|-----------|------|----------------------|
-| **Target** | Интерфейс, ожидаемый клиентом | Без него клиент не сможет работать с адаптером |
-| **Adaptee** | Существующий класс, который нужно адаптировать | То, что адаптируем |
-| **Adapter** | Преобразует вызовы Target в вызовы Adaptee | Мост между несовместимыми интерфейсами |
-| **Client** | Работает с Target | Не должен знать об Adaptee |
-
-### Class Adapter vs Object Adapter
-
-| Критерий | Class Adapter | Object Adapter |
-|----------|--------------|----------------|
-| Механизм | Наследование от Adaptee | Композиция (содержит Adaptee) |
-| Гибкость | Один Adaptee | Любой подтип Adaptee |
-| Переопределение | Может override методы Adaptee | Нет (работает через интерфейс) |
-| Kotlin-совместимость | Ограничен (классы final) | Предпочтительный подход |
-
-> [!info] Kotlin-нюанс
-> В Kotlin классы `final` по умолчанию, поэтому Class Adapter (через наследование) часто невозможен. Object Adapter (через композицию) — стандартный подход.
-
----
-
-## Kotlin-идиоматичные адаптеры
-
-### 1. Extension functions как адаптеры
-
-Самый лёгкий способ — не создавая новый класс, добавить метод, адаптирующий один интерфейс в другой:
+The coroutine examples share these imports; place them at the top of the Kotlin file containing the examples:
 
 ```kotlin
-// Adaptee: Java Date (legacy API)
-// Target: Kotlin Instant (modern API)
-fun java.util.Date.toKotlinInstant(): Instant =
-    this.toInstant()
-
-fun Instant.toJavaDate(): java.util.Date =
-    java.util.Date.from(this)
-
-// Adaptee: Android Cursor
-// Target: Kotlin List<User>
-fun Cursor.toUserList(): List<User> = buildList {
-    while (moveToNext()) {
-        add(
-            User(
-                id = getLong(getColumnIndexOrThrow("id")),
-                name = getString(getColumnIndexOrThrow("name")),
-                email = getString(getColumnIndexOrThrow("email"))
-            )
-        )
-    }
-}
-
-// Использование — адаптация выглядит как метод объекта
-val instant = legacyDate.toKotlinInstant()
-val users = cursor.toUserList()
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.yield
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.onFailure
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 ```
 
-**Когда это работает:** один метод адаптации, stateless, нет сложной логики трансформации.
+## The shape of an object adapter
 
-**Когда не работает:** нужно адаптировать целый интерфейс (5+ методов), нужно состояние, нужна полиморфная подмена.
+In the classic object form, the client depends on a **Target** contract. The **Adaptee** already exists but exposes a different API. The **Adapter** implements Target and holds the Adaptee. It maps inputs, results, errors, or units where the two contracts differ.
 
-> [!info] Kotlin-нюанс
-> Extension functions компилируются в static-методы: `fun Date.toKotlinInstant()` становится `public static Instant toKotlinInstant(Date $this)`. Никакого runtime overhead, но нет доступа к private полям.
-
-### 2. `typealias` как type adapter
-
-Когда два типа семантически идентичны, но имеют разные имена:
-
-```kotlin
-// Адаптация callback-стиля к Kotlin-идиомам
-typealias Callback<T> = (Result<T>) -> Unit
-typealias Predicate<T> = (T) -> Boolean
-typealias Mapper<T, R> = (T) -> R
-
-// Адаптация между модулями
-typealias DomainUser = com.app.domain.model.User
-typealias ApiUser = com.app.data.api.model.UserResponse
-typealias DbUser = com.app.data.db.entity.UserEntity
-
-// Использование
-fun fetchUsers(callback: Callback<List<DomainUser>>) {
-    api.getUsers { result ->
-        callback(result.map { apiUsers -> apiUsers.map { it.toDomain() } })
-    }
-}
+```mermaid
+flowchart LR
+    Client[Client] --> Target[Target contract]
+    Adapter[Adapter] -. implements .-> Target
+    Adapter -->|translates and delegates| Adaptee[Existing Adaptee]
 ```
 
-> [!warning] Ограничение typealias
-> `typealias` **не создаёт новый тип** — это просто синоним. `typealias UserId = Long` и `typealias OrderId = Long` взаимозаменяемы! Для type safety используй `@JvmInline value class`.
+The arrow from Adapter to Target describes a type relationship; the arrow to Adaptee shows where the work is delegated. The client knows the target contract and need not import the vendor type. The adapter should preserve the meaning of the operation, not merely rename a method.
 
-### 3. Wrapper class с `by` — полная адаптация интерфейса
-
-Когда нужно адаптировать целый интерфейс, `by` делегирует то, что совпадает, а ты переопределяешь то, что отличается:
+Here the display wants Celsius, but the existing thermometer returns Fahrenheit:
 
 ```kotlin
-// Target: новый интерфейс аналитики
-interface Analytics {
-    fun logEvent(name: String, params: Map<String, Any> = emptyMap())
-    fun setUserId(id: String)
-    fun setUserProperty(key: String, value: String)
+@JvmInline
+value class Celsius(val degrees: Double)
+
+interface TemperatureSource {
+    fun currentTemperature(): Celsius
 }
 
-// Adaptee: старый трекер (изменить нельзя — из SDK)
-class LegacyTracker {
-    fun track(eventName: String) { /* ... */ }
-    fun trackWithData(eventName: String, data: Bundle) { /* ... */ }
-    fun identify(userId: String) { /* ... */ }
-    fun setProperty(name: String, value: Any) { /* ... */ }
+class LegacyThermometer {
+    fun readFahrenheit(): Double = 68.0
 }
 
-// Adapter: преобразует вызовы Analytics в вызовы LegacyTracker
-class LegacyAnalyticsAdapter(
-    private val tracker: LegacyTracker
-) : Analytics {
-
-    override fun logEvent(name: String, params: Map<String, Any>) {
-        if (params.isEmpty()) {
-            tracker.track(name)
-        } else {
-            tracker.trackWithData(name, params.toBundle())
-        }
-    }
-
-    override fun setUserId(id: String) {
-        tracker.identify(id)
-    }
-
-    override fun setUserProperty(key: String, value: String) {
-        tracker.setProperty(key, value)
-    }
-
-    private fun Map<String, Any>.toBundle() = Bundle().apply {
-        forEach { (key, value) ->
-            when (value) {
-                is String -> putString(key, value)
-                is Int -> putInt(key, value)
-                is Long -> putLong(key, value)
-                is Double -> putDouble(key, value)
-                is Boolean -> putBoolean(key, value)
-                else -> putString(key, value.toString())
-            }
-        }
-    }
+class ThermometerAdapter(
+    private val legacy: LegacyThermometer
+) : TemperatureSource {
+    override fun currentTemperature(): Celsius =
+        Celsius((legacy.readFahrenheit() - 32.0) * 5.0 / 9.0)
 }
 
-// Клиент работает с Analytics — не знает о LegacyTracker
-class OrderViewModel(private val analytics: Analytics) {
-    fun onOrderCompleted(order: Order) {
-        analytics.logEvent("order_completed", mapOf(
-            "order_id" to order.id,
-            "total" to order.total,
-            "items_count" to order.items.size
-        ))
-    }
+class TemperatureDisplay(private val source: TemperatureSource) {
+    fun label(): String = "${source.currentTemperature().degrees} °C"
 }
 ```
 
-### 4. Coroutine адаптеры: callback → suspend/Flow
+The adapter does two related jobs: it presents the method the display expects and converts the unit returned by the old API. If the conversion has rounding, invalid-value, or precision requirements, those belong in the contract and its tests. The example uses a simple `Double` conversion to make the boundary visible; it is not a metrology or sensor-accuracy guarantee.
 
-Это **самый практически важный** тип адаптера в Kotlin-мире — превращение callback-based API в suspend-функции и Flow.
+### Participants and direction
 
-#### `suspendCancellableCoroutine` — одноразовый callback → suspend
+| Participant | Responsibility | Question to ask |
+|---|---|---|
+| **Client** | Calls the operation it understands. | Does it depend only on Target? |
+| **Target** | States the contract the client needs. | Are units, errors, nulls, and side effects explicit? |
+| **Adaptee** | Supplies an existing but differently shaped API. | Which behavior must be preserved? |
+| **Adapter** | Maps the target operation to the adaptee operation. | Is the translation clear and tested? |
+
+An adapter normally has a direction because one caller's expected contract is being translated to one provider's contract. Two directions can be useful, but each direction has its own mapping and information-loss questions. Make the relationship explicit instead of pretending two unlike APIs are interchangeable without conversion.
+
+## Object adapter and class adapter
+
+An **object adapter** contains an adaptee and delegates through it. This favors composition: the adapter can receive an instance, can usually work with a family of compatible implementations, and does not require changing the adaptee's class.
+
+A **class adapter** uses inheritance to reuse an adaptee's implementation while also presenting the target contract. The textbook form may rely on multiple inheritance. Kotlin cannot inherit from two concrete classes; it can extend one `open` adaptee class and implement a target interface. That ties the adapter to the chosen class and requires that class to permit inheritance.
 
 ```kotlin
-// Adaptee: callback-based API
-interface LocationClient {
-    fun getCurrentLocation(
-        onSuccess: (Location) -> Unit,
-        onError: (Exception) -> Unit
-    )
+open class LegacyCounter {
+    fun readOldCount(): Int = 7
 }
 
-// Adapter: suspend-обёртка
-suspend fun LocationClient.awaitCurrentLocation(): Location =
+interface CountSource {
+    fun count(): Int
+}
+
+class CounterClassAdapter : LegacyCounter(), CountSource {
+    override fun count(): Int = readOldCount()
+}
+
+class CounterObjectAdapter(
+    private val counter: LegacyCounter
+) : CountSource {
+    override fun count(): Int = counter.readOldCount()
+}
+```
+
+The two classes expose the same target behavior, but they have different dependencies. The class adapter inherits the adaptee implementation and can be substituted only where the class's construction and subclassing contract permit it. The object adapter composes an instance. Kotlin classes are `final` by default, so the class form is unavailable unless the adaptee author marks the class `open`; that language rule does not by itself make composition correct or inheritance incorrect. See [[composition-vs-inheritance]] and [[solid-principles]].
+
+```mermaid
+flowchart TB
+    subgraph ObjectForm[Object adapter]
+        OClient[Client] --> OTarget[CountSource]
+        OAdapter[CounterObjectAdapter] -. implements .-> OTarget
+        OAdapter --> OAdaptee[LegacyCounter instance]
+    end
+    subgraph ClassForm[Class adapter in Kotlin]
+        CClient[Client] --> CTarget[CountSource]
+        CAdapter[CounterClassAdapter] -. implements .-> CTarget
+        CAdapter -->|inherits implementation from| CAdaptee[open LegacyCounter]
+    end
+```
+
+## A conversion helper is useful, but it is not automatically the pattern
+
+Kotlin extension functions let a library author write call syntax that looks attached to a type. They can be a convenient place for a small, stateless value conversion:
+
+```kotlin
+@JvmInline
+value class Fahrenheit(val degrees: Double)
+
+fun Fahrenheit.toCelsius(): Celsius =
+    Celsius((degrees - 32.0) * 5.0 / 9.0)
+```
+
+This function translates one value representation into another. It is **not** a polymorphic object that implements `TemperatureSource`, and a client cannot inject it wherever that interface is required. Kotlin resolves extension functions statically using the receiver's declared type; they do not add a virtual method to the receiver class. Use a helper when a helper is enough. Use a named adapter object when the client needs an implementation of a target contract, when the translation has dependencies or state, or when it must be selected and replaced through polymorphism.
+
+`typealias` is even narrower: it gives an existing type another name. It does not convert values, create a new runtime type, or prevent two aliases of the same underlying type from being mixed. For example, `typealias UserId = Long` and `typealias OrderId = Long` still refer to `Long`. A type alias can clarify a callback signature or a long generic type, but it is not an adapter or a substitute for a distinct domain type. See Kotlin's documentation on [extensions](https://kotlinlang.org/docs/extensions.html) and [type aliases](https://kotlinlang.org/docs/type-aliases.html).
+
+### What Kotlin's `by` delegation does—and does not do
+
+Kotlin's interface delegation can forward a contract to an object that already implements that **same** contract:
+
+```kotlin
+interface EventSink {
+    fun publish(name: String)
+}
+
+class QueueEventSink : EventSink {
+    private val queued = mutableListOf<String>()
+    override fun publish(name: String) { queued.add(name) }
+    fun pending(): List<String> = queued.toList()
+}
+
+class ForwardingEventSink(sink: EventSink) : EventSink by sink
+```
+
+This wrapper forwards `EventSink.publish` to an `EventSink`. It does not, by itself, adapt a legacy method such as `track(event: String)` into a different `publish(name: String)` contract, convert units, or map errors. When signatures or meanings differ, write the mapping explicitly; `by` can still forward the parts that genuinely match. This distinction prevents a compiler convenience from hiding a semantic mismatch. Kotlin's [delegation documentation](https://kotlinlang.org/docs/delegation.html) describes the forwarding mechanism.
+
+## Adapting callbacks to suspending functions or flows
+
+Callback APIs often need a boundary before coroutine-based callers can use them. This is a genuine kind of adapter, but correctness includes cancellation and resource cleanup. A one-shot callback naturally maps to a suspending function; a repeating listener naturally maps to a `Flow`.
+
+### One result: `suspendCancellableCoroutine`
+
+The following example assumes the legacy API invokes at most one success or failure callback and returns a cancellation handle. It registers an underlying cancellation action with the coroutine. Production code must check the exact callback API's threading and cancellation contract; unregistering and callback completion may race.
+
+```kotlin
+data class Profile(val id: String)
+
+interface ProfileCallback {
+    fun onSuccess(profile: Profile)
+    fun onFailure(error: Throwable)
+}
+
+fun interface CancelRequest {
+    fun cancel()
+}
+
+interface LegacyProfileApi {
+    fun fetch(id: String, callback: ProfileCallback): CancelRequest
+}
+
+suspend fun LegacyProfileApi.awaitProfile(id: String): Profile =
     suspendCancellableCoroutine { continuation ->
-        getCurrentLocation(
-            onSuccess = { location ->
-                continuation.resume(location)
-            },
-            onError = { exception ->
-                continuation.resumeWithException(exception)
+        val request = fetch(id, object : ProfileCallback {
+            override fun onSuccess(profile: Profile) = continuation.resume(profile)
+            override fun onFailure(error: Throwable) = continuation.resumeWithException(error)
+        })
+        continuation.invokeOnCancellation { request.cancel() }
+    }
+```
+
+If the coroutine is cancelled, the handler asks the legacy operation to stop. This does not guarantee the underlying API can stop work; the adapter can only invoke the cancellation mechanism the API provides. The callback registration and removal operations need to be safe if cancellation races with callback completion. The coroutine API also has a prompt-cancellation guarantee: a result resumed concurrently with cancellation is not necessarily delivered to the caller. If the result owns a resource that must be closed when delivery loses that race, use the cancellation-aware resume overload described in the [official API reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/suspend-cancellable-coroutine.html).
+
+### Repeated events: `callbackFlow`
+
+A listener API may emit many values until a consumer stops collecting. `callbackFlow` provides a channel-backed bridge. `awaitClose` keeps the producer open and unregisters the listener when collection ends. `trySend` is non-blocking; inspect its result and choose what a failed send means for this event source rather than silently discarding it.
+
+```kotlin
+interface SignalListener {
+    fun onSignal(value: String)
+}
+
+interface SignalSource {
+    fun register(listener: SignalListener)
+    fun unregister(listener: SignalListener)
+}
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+fun SignalSource.signals(): Flow<String> = callbackFlow {
+    val listener = object : SignalListener {
+        override fun onSignal(value: String) {
+            trySend(value).onFailure { error ->
+                // This adapter chooses to close the flow on failed delivery.
+                close(CancellationException("Signal was not accepted"))
             }
-        )
-
-        continuation.invokeOnCancellation {
-            // Очистка при отмене корутины
-            // cancelLocationRequest()
         }
     }
 
-// Использование — вместо callback hell
-suspend fun showUserLocation() {
-    try {
-        val location = locationClient.awaitCurrentLocation()  // suspend!
-        updateMap(location)
-    } catch (e: Exception) {
-        showError(e)
-    }
+    register(listener)
+    awaitClose { unregister(listener) }
 }
 ```
 
-#### `callbackFlow` — многоразовый listener → Flow
+This snippet closes the flow if `trySend` fails; a lossy feed might instead count drops or use a deliberate conflation policy. `callbackFlow` is thread-safe for callback contexts, but that does not choose the right buffer size or loss policy for the application. A fast sensor may need conflation; an audit stream may require durable collection elsewhere. The official [callbackFlow API reference](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/callback-flow.html) documents the default channel buffer and recommends `awaitClose` to clean up registrations. These details are why a callback bridge is more than replacing nested callbacks with a prettier syntax.
 
-```kotlin
-// Adaptee: listener-based API (подписка на обновления)
-interface SensorManager {
-    fun registerListener(listener: SensorListener)
-    fun unregisterListener(listener: SensorListener)
-}
-
-interface SensorListener {
-    fun onSensorChanged(value: Float)
-    fun onAccuracyChanged(accuracy: Int)
-}
-
-// Adapter: Flow-обёртка
-fun SensorManager.sensorFlow(): Flow<Float> = callbackFlow {
-    val listener = object : SensorListener {
-        override fun onSensorChanged(value: Float) {
-            trySend(value)  // Отправляем в Flow
-        }
-        override fun onAccuracyChanged(accuracy: Int) {
-            // игнорируем или можно отправить sealed class
-        }
-    }
-
-    registerListener(listener)
-
-    awaitClose {
-        unregisterListener(listener)  // Очистка при завершении Flow
-    }
-}
-
-// Использование — стандартный Flow
-sensorManager.sensorFlow()
-    .filter { it > threshold }
-    .debounce(100)
-    .collect { value ->
-        updateUI(value)
-    }
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant Adapter
+    participant Legacy as Callback API
+    Caller->>Adapter: awaitProfile(id)
+    Adapter->>Legacy: register callback
+    Legacy-->>Adapter: result or failure
+    Adapter-->>Caller: resume with mapped outcome
+    Caller--xAdapter: cancellation
+    Adapter->>Legacy: cancel or unregister
 ```
 
-> [!info] Kotlin-нюанс
-> `suspendCancellableCoroutine` для one-shot (получить результат один раз). `callbackFlow` для stream (поток значений). Это не просто обёртки — они корректно обрабатывают отмену: `invokeOnCancellation` и `awaitClose` гарантируют cleanup.
-
----
-
-## Java interop: встроенные адаптеры Kotlin
-
-Kotlin сам является «адаптером» между Kotlin-стилем и Java-миром:
-
-### SAM-конверсия — автоматический адаптер
-
-```kotlin
-// Java-интерфейс с одним методом
-// public interface OnClickListener { void onClick(View v); }
-
-// Java-стиль (verbose)
-button.setOnClickListener(object : View.OnClickListener {
-    override fun onClick(v: View) {
-        handleClick(v)
-    }
-})
-
-// Kotlin SAM-конверсия — автоматический адаптер
-button.setOnClickListener { v -> handleClick(v) }
-// Компилятор генерирует анонимный класс за тебя
-```
-
-### `@JvmStatic`, `@JvmOverloads` — адаптация Kotlin для Java
-
-```kotlin
-class NetworkConfig {
-    companion object {
-        @JvmStatic  // Адаптер: Kotlin companion → Java static
-        fun default(): NetworkConfig = NetworkConfig()
-    }
-
-    @JvmOverloads  // Адаптер: Kotlin default params → Java overloads
-    fun configure(
-        timeout: Long = 30_000,
-        retries: Int = 3,
-        baseUrl: String = "https://api.example.com"
-    ) { /* ... */ }
-}
-
-// Из Java можно вызвать:
-// NetworkConfig.default()         — благодаря @JvmStatic
-// config.configure()              — все defaults
-// config.configure(5000)          — timeout
-// config.configure(5000, 5)       — timeout + retries
-```
-
-### `asFlow()` / `asLiveData()` — kotlinx адаптеры
-
-```kotlin
-// Адаптация между реактивными типами
-val flow: Flow<User> = liveData.asFlow()          // LiveData → Flow
-val liveData: LiveData<User> = flow.asLiveData()   // Flow → LiveData
-
-// Адаптация Java Stream → Kotlin Sequence/List
-val kotlinList = javaStream.toList()               // Stream → List
-val sequence = javaStream.asSequence()             // Stream → Sequence
-
-// Адаптация RxJava → Coroutines (kotlinx-coroutines-rx3)
-val flow = observable.asFlow()                     // Observable → Flow
-val deferred = single.asDeferred()                 // Single → Deferred
-```
-
----
-
-## Real-world примеры
-
-### Retrofit `CallAdapter` — адаптация HTTP-вызовов
-
-Retrofit `CallAdapter.Factory` — классический пример паттерна Adapter. Он адаптирует `Call<T>` (HTTP-вызов) в нужный тип результата:
-
-```kotlin
-// Retrofit по умолчанию возвращает Call<T>
-interface ApiService {
-    @GET("users/{id}")
-    fun getUser(@Path("id") id: Long): Call<UserResponse>
-}
-
-// С suspend — Retrofit адаптирует Call в suspend автоматически (2.6.0+)
-interface ApiService {
-    @GET("users/{id}")
-    suspend fun getUser(@Path("id") id: Long): UserResponse
-
-    @GET("users/{id}")
-    suspend fun getUserResponse(@Path("id") id: Long): Response<UserResponse>
-}
-
-// Custom CallAdapter для Result<T>
-class ResultCallAdapter<T>(
-    private val responseType: Type
-) : CallAdapter<T, Flow<Result<T>>> {
-
-    override fun responseType(): Type = responseType
-
-    override fun adapt(call: Call<T>): Flow<Result<T>> = flow {
-        emit(Result.Loading)
-        try {
-            val response = call.awaitResponse()
-            if (response.isSuccessful) {
-                emit(Result.Success(response.body()!!))
-            } else {
-                emit(Result.Error(HttpException(response)))
-            }
-        } catch (e: Exception) {
-            emit(Result.Error(e))
-        }
-    }
-}
-```
-
-### Room TypeConverters — адаптация типов для БД
-
-```kotlin
-// Room не знает как хранить Instant или List<String>
-// TypeConverter = адаптер между Kotlin-типом и SQLite-типом
-
-class Converters {
-    @TypeConverter
-    fun fromTimestamp(value: Long?): Instant? =
-        value?.let { Instant.ofEpochMilli(it) }
-
-    @TypeConverter
-    fun toTimestamp(instant: Instant?): Long? =
-        instant?.toEpochMilli()
-
-    @TypeConverter
-    fun fromStringList(value: String?): List<String> =
-        value?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
-
-    @TypeConverter
-    fun toStringList(list: List<String>): String =
-        list.joinToString(",")
-}
-
-// Регистрация
-@Database(entities = [UserEntity::class], version = 1)
-@TypeConverters(Converters::class)
-abstract class AppDatabase : RoomDatabase()
-```
-
-### Android `ListAdapter` — адаптация данных для RecyclerView
-
-```kotlin
-// Target: RecyclerView ожидает ViewHolder-based adapter
-// Adaptee: List<Article> — просто данные
-
-class ArticleListAdapter : ListAdapter<Article, ArticleViewHolder>(
-    object : DiffUtil.ItemCallback<Article>() {
-        override fun areItemsTheSame(old: Article, new: Article) =
-            old.id == new.id
-
-        override fun areContentsTheSame(old: Article, new: Article) =
-            old == new  // data class equals
-    }
-) {
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
-        ArticleViewHolder(
-            ItemArticleBinding.inflate(
-                LayoutInflater.from(parent.context), parent, false
-            )
-        )
-
-    override fun onBindViewHolder(holder: ArticleViewHolder, position: Int) {
-        holder.bind(getItem(position))
-    }
-}
-
-// Использование — адаптер «переводит» List<Article> в ViewHolder-ы
-adapter.submitList(articles)  // DiffUtil рассчитает изменения
-```
-
-### Adapter между слоями архитектуры (mapper)
-
-```kotlin
-// API → Domain → UI: каждый переход = адаптация
-
-// Data layer model
-data class UserResponse(
-    @SerializedName("user_id") val userId: Long,
-    @SerializedName("full_name") val fullName: String,
-    @SerializedName("avatar_url") val avatarUrl: String?,
-    @SerializedName("created_at") val createdAt: String
-)
-
-// Domain model
-data class User(
-    val id: UserId,
-    val name: String,
-    val avatarUrl: String?,
-    val memberSince: Instant
-)
-
-// Adapter: extension function как mapper
-fun UserResponse.toDomain() = User(
-    id = UserId(userId),
-    name = fullName,
-    avatarUrl = avatarUrl,
-    memberSince = Instant.parse(createdAt)
-)
-
-fun User.toUiModel() = UserUiModel(
-    displayName = name,
-    avatarUrl = avatarUrl ?: DEFAULT_AVATAR,
-    memberSinceText = memberSince.formatRelative()  // "2 года назад"
-)
-```
-
----
-
-## Adapter vs Decorator vs Facade
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│                    СРАВНЕНИЕ ПАТТЕРНОВ                          │
-├──────────┬───────────────┬───────────────┬─────────────────────┤
-│          │   Adapter     │   Decorator   │   Facade            │
-├──────────┼───────────────┼───────────────┼─────────────────────┤
-│ Цель     │ Сделать       │ Добавить      │ Упростить           │
-│          │ совместимым   │ поведение     │ интерфейс           │
-├──────────┼───────────────┼───────────────┼─────────────────────┤
-│ Интерфейс│ Меняет        │ Сохраняет     │ Создаёт новый       │
-│          │ (A → B)       │ (A → A)       │ (упрощённый)        │
-├──────────┼───────────────┼───────────────┼─────────────────────┤
-│ Стекинг  │ Обычно нет    │ Да            │ Нет                 │
-├──────────┼───────────────┼───────────────┼─────────────────────┤
-│ Kotlin   │ Extension fn, │ `by` keyword  │ Object/function     │
-│          │ typealias     │               │ с упрощённым API    │
-└──────────┴───────────────┴───────────────┴─────────────────────┘
-```
-
-**Мнемоника:**
-- **Adapter** = переводчик (переводит с одного «языка» на другой)
-- **Decorator** = украшение (добавляет к тому же «языку»)
-- **Facade** = ресепшн (один простой интерфейс вместо сложной системы)
-
----
-
-## Anti-patterns
-
-### 1. Adapter с бизнес-логикой
-
-```kotlin
-// ❌ Плохо: адаптер делает больше, чем адаптирует
-class UserAdapter(private val api: LegacyApi) : UserRepository {
-    override fun getUser(id: Long): User {
-        val response = api.fetchUser(id)
-
-        // Это НЕ адаптация — это бизнес-логика!
-        if (response.isBlocked) {
-            notifyAdmin(response)
-            throw BlockedUserException(id)
-        }
-
-        // Вот это адаптация:
-        return User(
-            id = response.userId,
-            name = response.fullName
-        )
-    }
-}
-
-// ✅ Лучше: адаптер только адаптирует, логика в UseCase
-class UserApiAdapter(private val api: LegacyApi) : UserRepository {
-    override fun getUser(id: Long): User {
-        val response = api.fetchUser(id)
-        return response.toUser()  // только маппинг
-    }
-}
-
-class GetUserUseCase(private val repo: UserRepository) {
-    fun execute(id: Long): User {
-        val user = repo.getUser(id)
-        if (user.isBlocked) throw BlockedUserException(id)
-        return user
-    }
-}
-```
-
-### 2. Слишком много адаптеров — сигнал неверной абстракции
-
-```kotlin
-// ❌ Плохо: адаптер на каждый чих
-class FirebaseToAnalytics : Analytics { ... }
-class MixpanelToAnalytics : Analytics { ... }
-class AmplitudeToAnalytics : Analytics { ... }
-class AppsFlyerToAnalytics : Analytics { ... }
-class AdjustToAnalytics : Analytics { ... }
-
-// Если 5+ адаптеров для одного интерфейса — возможно,
-// интерфейс Analytics слишком специфичен или слишком широк.
-
-// ✅ Лучше: пересмотреть абстракцию
-interface EventTracker {
-    fun track(event: AnalyticsEvent)
-}
-// Один метод, один sealed class для событий — адаптеры проще
-```
-
-### 3. Bi-directional adapter (двусторонний)
-
-```kotlin
-// ❌ Плохо: адаптер в обе стороны создаёт запутанные зависимости
-class BiDirectionalAdapter : OldSystem, NewSystem {
-    override fun oldMethod() { /* адаптирует к new */ }
-    override fun newMethod() { /* адаптирует к old */ }
-    // Кто от кого зависит? Непонятно.
-}
-
-// ✅ Лучше: два отдельных адаптера с ясным направлением
-class OldToNewAdapter(old: OldSystem) : NewSystem { ... }
-class NewToOldAdapter(new: NewSystem) : OldSystem { ... }
-```
-
----
-
-## Проверь себя
-
-> [!question]- В чём разница между Adapter и Decorator?
-> Adapter меняет интерфейс (A → B) — делает несовместимые интерфейсы совместимыми. Decorator сохраняет интерфейс (A → A) — добавляет поведение. Adapter обычно не стекуется, Decorator — стекуется. Пример: `UserResponse.toDomain()` — адаптер (меняет тип). `LoggingRepository by delegate` — декоратор (тот же интерфейс, добавлено логирование).
-
-> [!question]- Почему extension function — это адаптер?
-> Extension function добавляет метод к типу, не модифицируя его. `fun Date.toKotlinInstant(): Instant` адаптирует Java Date к Kotlin Instant — как Object Adapter, но без создания wrapper-класса. Ограничение: подходит только для stateless адаптации одного метода. Для целого интерфейса нужен wrapper class.
-
-> [!question]- Когда `suspendCancellableCoroutine`, а когда `callbackFlow`?
-> `suspendCancellableCoroutine` — для one-shot callback (получить один результат). `callbackFlow` — для listener/stream (поток значений). Пример: получить текущую геолокацию — `suspendCancellableCoroutine`. Подписаться на обновления датчика — `callbackFlow`. Оба корректно обрабатывают отмену через `invokeOnCancellation` и `awaitClose`.
-
-> [!question]- Почему Adapter не должен содержать бизнес-логику?
-> Single Responsibility: адаптер отвечает только за трансформацию интерфейсов. Если добавить бизнес-логику — адаптер становится God Object, его невозможно переиспользовать, сложно тестировать. Бизнес-логика должна быть в UseCase/Service, адаптер — только маппинг и делегирование.
-
-> [!question]- Как Kotlin сам выступает «адаптером» при работе с Java?
-> SAM-конверсия (лямбда → Java-интерфейс), `@JvmStatic` (companion → static), `@JvmOverloads` (default params → overloads), `asFlow()`/`asLiveData()` (между реактивными типами). Kotlin автоматически генерирует адаптерный код в bytecode, минимизируя ручную работу по интеграции.
-
----
-
-## Ключевые карточки
-
-Что такое Adapter и какую проблему решает?
-?
-Структурный паттерн: преобразует интерфейс класса в интерфейс, ожидаемый клиентом. Решает проблему несовместимых интерфейсов при интеграции legacy/сторонних библиотек. Два варианта: Class Adapter (наследование) и Object Adapter (композиция). В Kotlin предпочтителен Object Adapter, т.к. классы final по умолчанию.
-
-Какие Kotlin-идиомы заменяют классический Adapter?
-?
-Четыре подхода: (1) extension function — для одного метода адаптации; (2) typealias — синоним типа (без type safety); (3) wrapper class с `by` — полная адаптация интерфейса; (4) coroutine adapters — `suspendCancellableCoroutine` (one-shot callback → suspend) и `callbackFlow` (listener → Flow).
-
-Чем отличаются `suspendCancellableCoroutine` и `callbackFlow`?
-?
-`suspendCancellableCoroutine` — для одноразового callback: вызвал → получил результат → done. Cleanup через `invokeOnCancellation`. `callbackFlow` — для потока значений (listener): подписался → получаешь обновления. Cleanup через `awaitClose`. Оба автоматически обрабатывают отмену корутины.
-
-Чем Adapter отличается от Facade?
-?
-Adapter меняет интерфейс одного класса (A → B). Facade создаёт упрощённый интерфейс для группы классов. Adapter работает с одним adaptee, Facade — с подсистемой. Adapter про совместимость, Facade про упрощение. В Kotlin: Adapter часто extension function, Facade — object или функция-обёртка.
-
-Что такое SAM-конверсия в Kotlin?
-?
-Single Abstract Method — Kotlin автоматически конвертирует лямбду в Java-интерфейс с одним абстрактным методом: `button.setOnClickListener { handleClick(it) }` вместо анонимного класса. Компилятор генерирует адаптерный код. Работает только с Java-интерфейсами; для Kotlin-интерфейсов нужно `fun interface`.
-
-Что такое Retrofit CallAdapter?
-?
-Adapter, преобразующий `Call<T>` (сырой HTTP-вызов) в нужный тип: suspend function, `Flow<T>`, `Result<T>`. С Retrofit 2.6.0+ suspend поддерживается нативно. Custom CallAdapter.Factory позволяет адаптировать к любому типу — классический пример паттерна Adapter в production.
-
-Когда Adapter — антипаттерн?
-?
-Три сигнала: (1) адаптер содержит бизнес-логику (должен только маппить); (2) 5+ адаптеров для одного интерфейса (пересмотри абстракцию); (3) двусторонний адаптер (запутанные зависимости — лучше два однонаправленных).
-
-Зачем нужны mapper-функции между слоями архитектуры?
-?
-`UserResponse.toDomain()` и `User.toUiModel()` — адаптеры между слоями (Data → Domain → UI). Каждый слой имеет свою модель данных: API-модель с `@SerializedName`, Domain-модель с value class, UI-модель с форматированными строками. Маппер изолирует слои друг от друга.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Смежный паттерн | [[decorator-pattern]] | Decorator тоже оборачивает, но сохраняет интерфейс |
-| Обзор | [[design-patterns-overview]] | Место Adapter среди 23 GoF-паттернов |
-| Kotlin-deep | [[kotlin-interop]] | Java interop, SAM-конверсии, annotations |
-| Kotlin-deep | [[kotlin-advanced-features]] | Extensions, delegates, inline — инструменты адаптации |
-| Архитектура | [[android-architecture-patterns]] | Где живут адаптеры в Clean Architecture |
-| Android | [[android-clean-architecture]] | Adapter/Mapper между слоями (Dto → Domain → UiModel) |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Gamma E. et al. (1994). Design Patterns. Addison-Wesley.** — оригинальное описание Adapter: Class Adapter vs Object Adapter, участники, применимость
-- **Freeman E. et al. (2004). Head First Design Patterns. O'Reilly.** — визуальное объяснение отличий Adapter / Facade / Decorator
-
-### Первоисточники
-- Gamma E., Helm R., Johnson R., Vlissides J. *Design Patterns: Elements of Reusable Object-Oriented Software* (1994) — оригинальное описание Adapter (Chapter 4: Structural Patterns)
-- Bloch J. *Effective Java*, 3rd Edition (2018) — Item 18: "Favor composition over inheritance" — обоснование Object Adapter
-
-### Kotlin-специфичные
-- Moskala M. *Effective Kotlin* (2021) — Extension functions, delegation, interop best practices
-- [Kotlin Documentation: Extensions](https://kotlinlang.org/docs/extensions.html) — официальная документация по extension functions
-- [Kotlin Documentation: Calling Java from Kotlin](https://kotlinlang.org/docs/java-interop.html) — Java interop, SAM-конверсии
-- [Kotlin-Java Interop Guide | Android Developers](https://developer.android.com/kotlin/interop) — best practices от Google
-- [Baeldung: Extension Functions in Kotlin](https://www.baeldung.com/kotlin/extension-methods) — практический разбор
-
-### Coroutine-адаптеры
-- [Simplifying APIs with coroutines and Flow](https://manuelvivo.dev/simplifying-apis-coroutines) — Manuel Vivo, Google. Подробное руководство по callback → coroutine адаптации
-- [Kotlin Academy: How to turn callbacks into suspend and Flow](https://kt.academy/article/interop-callbacks-to-coroutines) — пошаговые примеры
-- [kotlinx.coroutines: suspendCancellableCoroutine](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/suspend-cancellable-coroutine.html) — API reference
-- [kotlinx.coroutines: callbackFlow](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/callback-flow.html) — API reference
-
-### Статьи и туториалы
-- [Adam Swiderski: Adapter Pattern in Kotlin](https://asvid.github.io//kotlin-adapter-pattern) — практические примеры с Kotlin-идиомами
-- [mimacom: 9 Java Patterns that Kotlin made obsolete](https://blog.mimacom.com/9-java-patterns-in-kotlin/) — как Kotlin упрощает классические паттерны
-- [Refactoring Guru: Adapter](https://refactoring.guru/design-patterns/adapter) — визуальный справочник с UML
-
-### Real-world
-- [OkHttp: Interceptors](https://square.github.io/okhttp/features/interceptors/) — interceptor как adapter/decorator hybrid
-- [Retrofit: CallAdapter](https://github.com/square/retrofit) — адаптация HTTP-вызовов
-
----
-
-*Проверено: 2026-02-19*
+The sequence is conceptual: cancellation can race with a result, and some APIs cannot retract work already in progress. The adapter must document which outcome wins and whether cleanup is best-effort.
+
+## Interoperability and framework examples
+
+Some libraries and language features use the word “adapter” for a related boundary. Recognize the conversion, but distinguish the framework API from the GoF object pattern.
+
+### Java SAM conversion
+
+Kotlin can use a lambda where a compatible single-abstract-method (SAM) interface is expected. Kotlin supports SAM conversion for Java interfaces and Kotlin `fun interface` declarations. This makes a callback concise; it does not mean every lambda is a separately designed Adapter object, and it does not automatically solve callback lifecycle or cancellation. See [Kotlin and Java interoperation](https://kotlinlang.org/docs/java-interop.html).
+
+SAM conversion handles a particular callback shape; it does not translate a different protocol or decide what cancellation and errors should mean. When Java and Kotlin callers need genuinely different behavior or semantics, use an explicit boundary with tests.
+
+### Persistence and UI boundaries
+
+Room **type converters** translate a custom value to and from a type the database can persist in a column. They are representation converters, not necessarily GoF adapters: a converter may be only a pair of functions. The current Room documentation describes column converters and the library's supported storage types; pick the annotation and semantics for the Room version in use. Delimiter-joining a list without escaping is not a safe general serialization format, and persisting a complex value in one column may sacrifice database queryability.
+
+Android's `RecyclerView` `ListAdapter` is a framework adapter that presents list data through RecyclerView's adapter contract and computes list updates through a differ. It is useful to recognize the role in that API, but its class name alone does not make every `ListAdapter` subclass an example of the classic GoF Adapter. Its `DiffUtil.ItemCallback` separates item identity from visible-content equality: `areItemsTheSame` identifies an item, and `areContentsTheSame` determines whether its rendered contents changed. An `old == new` comparison is correct only when equality captures the fields the UI displays. See the official [ListAdapter](https://developer.android.com/reference/androidx/recyclerview/widget/ListAdapter) and [DiffUtil.ItemCallback](https://developer.android.com/reference/androidx/recyclerview/widget/DiffUtil.ItemCallback) references.
+
+Mapping an API response into a domain value—such as `UserResponse.toDomain()`—is another boundary conversion. It can isolate network naming, nullability, identifiers, and timestamps from domain rules. It is often called a mapper. Call it an Adapter in the broad sense only if that terminology helps your team; the important design question is which contract owns the conversion and how failures or lossy fields are handled.
+
+## Adapter, Decorator, Facade, Bridge, and Proxy
+
+These patterns can all involve a wrapper, so distinguish them by **intent**, not by the number of methods or the class shape.
+
+| Pattern | Main intent | Interface relationship |
+|---|---|---|
+| **Adapter** | Make a provider usable through a contract the client already expects. | Translates between unlike contracts. |
+| **Decorator** | Add a responsibility while preserving the component's contract. | Presents the same contract as the wrapped component. |
+| **Facade** | Give clients a simpler entry point to a subsystem. | Introduces a higher-level interface over several components. |
+| **Bridge** | Let two dimensions of a design vary independently. | Abstraction and implementation are separated from the start. |
+| **Proxy** | Control or mediate access to an object. | Usually preserves the subject's contract. |
+
+An Adapter can also log or validate at its boundary, and a Decorator can transform values internally. The name follows the primary responsibility. More than one wrapper may be composed when each boundary is explicit; there is no universal rule that adapters cannot be stacked.
+
+
+
+The earlier diagrams are memory aids rather than a complete taxonomy. A type can combine roles; describe the reason for the boundary before choosing a pattern name.
+
+## Keep the translation at the right boundary
+
+An adapter may need to translate units, rename fields, map error types, supply defaults, or handle an old protocol. Those are part of making contracts compatible. The danger is not “any logic inside an adapter”; the danger is hiding a domain decision or state transition that belongs to a use case behind code that appears to be mechanical conversion.
+
+For example, mapping an HTTP `404` response to `ProfileNotFound` may be a boundary translation if that is the repository contract. Deciding whether a blocked profile may place an order is a business policy and should be visible to the use case. If the conversion is lossy—such as collapsing several legacy errors into one—document and test that choice.
+
+Before introducing an adapter, ask:
+
+1. What exact contract does the caller need?
+2. Which existing API or data format differs, and in what ways?
+3. Does the conversion preserve meaning, or does it lose information?
+4. How are null values, invalid input, errors, units, retries, and cancellation represented?
+5. Will a named boundary reduce knowledge of the legacy/vendor API in callers?
+6. Can a small pure conversion function solve the problem more clearly?
+7. How will the mapping be tested with normal, boundary, and failure cases?
+
+An adapter is unnecessary when the supposed mismatch is only a different local name and one obvious call site can remain direct. It is valuable when callers would otherwise repeat conversions, depend on a vendor-specific API, or confuse two different contracts.
+
+## Exercises
+
+1. A library returns Fahrenheit and a chart accepts Celsius. State the target contract, the adaptee method, the conversion formula, and one rounding or invalid-value case to test.
+2. A function `typealias UserId = Long` is passed where an `OrderId` is expected. Why did the alias not protect the call? Which Kotlin type would make the distinction explicit?
+3. A listener sends events on a background thread. What should cancellation unregister? What happens if an event arrives while the flow collector is closing?
+4. A response mapper turns three server errors into `null`. Is that a pure representation choice or a domain policy? What information does the client lose?
+5. A Kotlin class delegates `Repository` to an object that already implements `Repository`. Which work is forwarded automatically, and which mismatched method still requires explicit translation?
+6. Compare a `RecyclerView.ListAdapter` with a GoF Adapter. What does each adapt, and why is the shared name insufficient to equate their design intent?
+
+## Key ideas
+
+| Idea | Remember |
+|---|---|
+| Adapter | Implements the target contract a client expects and translates calls or values to an existing adaptee. |
+| Object form | Holds an adaptee and delegates; composition usually keeps the old class unchanged. |
+| Class form | Inherits adaptee behavior and implements a target; Kotlin can extend one `open` class and interfaces, not multiple concrete classes. |
+| Kotlin extensions | Useful for value conversions and convenience calls, but statically resolved and not polymorphic target implementations. |
+| `typealias` | Renames a type but does not convert it or make aliases nominally distinct. |
+| `by` delegation | Forwards an already matching interface; it does not invent semantic mappings for incompatible contracts. |
+| Callback bridge | Must define cancellation, cleanup, callback threading, duplicate delivery, buffering, and loss behavior. |
+| Pattern names | Use intent to distinguish Adapter from Decorator, Facade, Bridge, Proxy, or a framework API with “Adapter” in its name. |
+
+## Where to go next
+
+| Goal | Continue with | Why |
+|---|---|---|
+| Add behavior while keeping an interface | [[decorator-pattern]] | Contrasts interface-preserving decoration with contract translation. |
+| Survey the pattern family | [[design-patterns-overview]] | Places structural patterns among the broader catalog. |
+| Choose inheritance or composition | [[composition-vs-inheritance]] | Explains the trade-offs behind the two adapter forms. |
+| Define substitutable contracts | [[solid-principles]] | Connects adapter behavior with LSP and dependency boundaries. |
+| Review Kotlin/Java boundaries | [[kotlin-interop]] | Covers JVM-facing APIs and SAM conversion. |
+| Revisit class and interface contracts | [[oop-fundamentals]] | Grounds Target and Adaptee in object-oriented APIs. |
+
+## References and further reading
+
+### Original pattern source
+
+- Erich Gamma, Richard Helm, Ralph Johnson, and John Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), structural patterns chapter. The book is cited as the original GoF catalog; its full text was not retrieved during this review.
+
+### Current Kotlin and coroutine documentation
+
+- [Extensions](https://kotlinlang.org/docs/extensions.html), [type aliases](https://kotlinlang.org/docs/type-aliases.html), [delegation](https://kotlinlang.org/docs/delegation.html), and [Java interoperability](https://kotlinlang.org/docs/java-interop.html).
+- kotlinx.coroutines API references for [`suspendCancellableCoroutine`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/suspend-cancellable-coroutine.html) and [`callbackFlow`](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/callback-flow.html).
+- Android's current documentation for [Room type converters](https://developer.android.com/training/data-storage/room/referencing-data), [`RecyclerView.ListAdapter`](https://developer.android.com/reference/androidx/recyclerview/widget/ListAdapter), and [`DiffUtil.ItemCallback`](https://developer.android.com/reference/androidx/recyclerview/widget/DiffUtil.ItemCallback).
+
+### Further reading
+
+- Joshua Bloch, *Effective Java*, 3rd edition (2018), item 18, for the composition-over-inheritance discussion. Bibliographic reference; not a claim that the book was retrieved here.
+- Freeman, Robson, Bates, and Sierra, *Head First Design Patterns* (2004), for an additional introductory presentation of wrapper-pattern intent. Bibliographic reference only.
+
+*Technical review: 2026-11-06.*

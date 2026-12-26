@@ -19,8 +19,8 @@ related:
   - "[[android-ui-views]]"
   - "[[ios-uikit-fundamentals]]"
   - "[[ios-custom-views]]"
+modified: 2026-12-26
 ---
-
 # Imperative UI: UIKit vs Android Views
 
 ## TL;DR

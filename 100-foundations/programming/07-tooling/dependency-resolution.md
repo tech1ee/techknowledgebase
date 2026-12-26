@@ -1,709 +1,260 @@
 ---
-title: "Dependency Resolution: как разрешаются зависимости"
+title: "Dependency Resolution: From Version Requests to a Usable Graph"
 created: 2026-01-09
-modified: 2026-02-19
-type: concept
-status: published
+modified: 2026-11-06
+aliases:
+  - "Dependency Resolution: как разрешаются зависимости"
+type: deep-dive
+status: reviewed
 confidence: high
+lang: en
+sources_checked: 2026-11-06
 tags:
   - topic/programming
   - programming/dependencies
   - gradle
   - npm
   - maven
-  - type/concept
+  - type/deep-dive
   - level/intermediate
 related:
   - "[[module-systems]]"
   - "[[build-systems-theory]]"
-  - "[[solid-principles]]"
+  - "[[security-overview]]"
 prerequisites:
   - "[[module-systems]]"
-reading_time: 16
+reading_time: 20
 difficulty: 5
 ---
 
-# Dependency Resolution: как разрешаются зависимости
+# Dependency resolution: from version requests to a usable graph
 
-> **TL;DR:** Dependency resolution — процесс определения какие версии библиотек использовать, когда разные части проекта требуют разные версии одной библиотеки. Gradle использует "newest wins", npm — nested node_modules (или flat с hoisting). Конфликты версий — главная головная боль, решается через BOM, constraints, или lock files.
+A project rarely uses only the libraries that appear in its source files. A direct dependency may itself require other packages; those transitive dependencies become part of the resolved graph too. Before a compiler or runtime can use them, a package manager must interpret version requests, read repository metadata, select components, and build the files appropriate to a particular configuration or platform.
 
----
+That process is **dependency resolution**. It answers questions such as: Which version of `shared` satisfies the requests made along all paths? Does this configuration include the implementation at runtime, or only types at compile time? Which artifact variant matches this target? A **lock file** can preserve the selected versions, while checksum or signature verification can separately help check the downloaded bytes.
 
-## Теоретические основы
+These are connected decisions, but they are not one feature. A version catalog names versions; a platform or BOM can provide constraints; a resolver selects a graph; a lock file records selected versions; an integrity policy checks artifacts. None of these alone proves that an upgrade is compatible or safe.
 
-> **Dependency resolution** — процесс определения совместимого набора версий пакетов, удовлетворяющего всем объявленным ограничениям. Формально: это задача **constraint satisfaction** (SAT), которая в общем случае NP-полна.
+## Begin with a graph, not a slogan
 
-### Формальная модель
+Suppose a program uses `alpha` and `beta`. Both depend on a component called `shared`, but request different versions:
 
-Задача разрешения зависимостей:
-- **Дано**: граф зависимостей G = (V, E), где V = пакеты, E = зависимости с version constraints
-- **Найти**: подмножество V' ⊂ V (по одной версии каждого пакета), удовлетворяющее всем constraints
-- **Сложность**: NP-complete в общем случае (сводится к SAT)
-
-### Стратегии разрешения конфликтов
-
-| Стратегия | Описание | Кто использует |
-|-----------|----------|---------------|
-| **Newest wins** | При конфликте выбирается новейшая версия | Gradle, Maven |
-| **Nested** | Каждый пакет получает свою копию зависимости | npm (node_modules) |
-| **Flat/Hoisting** | Дедупликация: общая версия поднимается на верхний уровень | npm (с hoisting), pnpm |
-| **Lock file** | Точные версии фиксируются для воспроизводимости | Gradle (.lock), npm (package-lock.json) |
-
-### Semantic Versioning (SemVer)
-
-Tom Preston-Werner (2010) формализовал схему версионирования:
-```
-MAJOR.MINOR.PATCH
-  ↑      ↑      ↑
-  │      │      └── Bug fix (backward compatible)
-  │      └────── New feature (backward compatible)
-  └──────────── Breaking change (incompatible)
+```text
+application
+├── alpha 1.0 ──┐
+│               ├── shared 1.0
+└── beta 1.0 ───┘
+                └── shared 2.0
 ```
 
-**Diamond dependency problem**: A зависит от B и C, оба зависят от D (разные версии) → конфликт, решаемый стратегией.
+What happens next depends on the ecosystem and its declared policy. Gradle normally selects the highest requested version for a module in the configuration being resolved. Maven uses nearest-definition mediation and, when versions are at the same depth, the first declaration wins. npm constructs an install tree and can keep multiple versions when one shared placement cannot satisfy all consumers. NuGet has its own documented restore rules. There is no universal “newest wins” algorithm, and having one version of every package is not a universal requirement.
 
-> **См. также**: [[build-systems-theory]] — системы сборки, [[module-systems]] — модульность
+The same input metadata can therefore lead to different resolved graphs in different tools. The resolver's answer is not a compatibility proof: a newer library may have removed an API that an older caller uses. “Version 2 won” tells you what was selected, not whether the combination behaves correctly.
 
----
+A useful mental model is a pipeline:
 
-## Исторический контекст
-
-Проблема управления зависимостями возникла с ростом повторного использования кода. В ранних системах (C/C++) зависимости управлялись вручную: разработчик скачивал библиотеку, копировал в проект и разбирался с конфликтами сам. Этот подход получил название **"DLL Hell"** в Windows (1990-е) — ситуация, когда разные программы требовали разные версии одной DLL, и установка одной программы ломала другую.
-
-**Perl CPAN** (1995) стал одним из первых централизованных репозиториев с автоматическим разрешением зависимостей. **Maven Central** (2004) перенёс эту идею в Java-мир, добавив semantic versioning и transitive dependency resolution. **npm** (Isaac Schlueter, 2010) довёл идею до массового масштаба — npm registry стал крупнейшим пакетным репозиторием в истории (более 2 млн пакетов).
-
-Параллельно развивалась теория: **Dependency Inversion Principle** (Robert C. Martin, 1996) сформулировал правило "зависеть от абстракций, не от реализаций", а **Semantic Versioning** (Tom Preston-Werner, 2011) стандартизировал формат версий (MAJOR.MINOR.PATCH) для предсказуемости обновлений. Проблема **diamond dependency** (когда A и B зависят от разных версий C) остаётся одной из нерешённых задач software engineering — каждая экосистема предлагает свой компромисс.
-
----
-
-## Интуиция: 5 аналогий
-
-### 1. Зависимости как ингредиенты рецепта
-
-```
-РЕЦЕПТ ТОРТА:
-  - Мука (1 кг)
-  - Яйца (5 шт)
-  - Крем:
-    - Молоко (0.5 л)
-    - Сахар (200 г)  ← Крем требует сахар
-  - Глазурь:
-    - Шоколад (100 г)
-    - Сахар (100 г)  ← Глазурь тоже требует сахар
-
-ВОПРОС: Сколько сахара покупать?
-  - Минимум: 200 г (крем) — глазурь не хватит
-  - Сумма: 300 г — будет лишний
-  - Правильно: 200 г (один мешок, хватит обоим)
-
-Это и есть dependency resolution!
+```mermaid
+flowchart LR
+    DECL[Manifests and version requests] --> META[Repository metadata and package rules]
+    META --> GRAPH[Resolved components and variants]
+    GRAPH --> FILES[Artifacts for a configuration or target]
+    POLICY[Repositories, platforms, constraints, overrides] --> META
+    LOCK[Lock state] --> GRAPH
+    VERIFY[Checksum/signature policy] --> FILES
 ```
 
-### 2. Конфликт версий как семейный ужин
+The build system decides which configuration to resolve and when; the package resolver decides which components satisfy that request. The compiler and runtime then consume different subsets of the result. See [[build-systems-theory]] for task graphs, invalidation, and build caches, and [[module-systems]] for the boundaries that make dependencies visible to other components.
 
-```
-СЕМЕЙНЫЙ УЖИН:
-  Мама хочет:     Пиццу с грибами
-  Папа хочет:     Пиццу с пепперони
-  Ребёнок хочет:  Пиццу с ананасом
+## Requests, constraints, and selections
 
-ВАРИАНТЫ РЕШЕНИЯ:
-  1. "Newest wins": последний заказавший выигрывает
-  2. "Fail": "Невозможно, расходимся"
-  3. "Negotiate": Пицца четыре сыра (компромисс)
-  4. "Force": Мама решает за всех
+A declaration such as `implementation("group:module:2.4.1")` requests a component. A range such as `^2.4.1` in npm permits a set of versions according to npm's range rules. A **constraint** narrows or influences what may be selected if a component enters the graph; it does not necessarily add the component by itself. A **platform** or **BOM** groups version recommendations for related libraries. An **override** or force can replace a transitive request. A **lock** records a prior selection for a defined scope.
 
-В Gradle: newest version wins по умолчанию
-В npm: каждый получает свою версию (nested)
-```
+Keeping these concepts separate makes build files easier to reason about:
 
-### 3. Transitive dependencies как цепочка
+| Mechanism | Main job | What it does not prove |
+|---|---|---|
+| Version catalog or manifest | Gives a name and declared request for a dependency | That every transitive request follows the same version |
+| Constraint or platform/BOM | Influences compatible version selection | That the selected libraries are behaviorally compatible |
+| Resolver | Produces a component graph for a configuration/target | That source APIs or runtime behavior remain compatible |
+| Lock file | Records selected versions within tool-specific scope | Artifact integrity, trustworthiness, or identical outputs on every platform |
+| Checksum/signature verification | Checks downloaded artifact bytes against trusted metadata | That the artifact itself is benign or the publisher's key was trustworthy when first accepted |
 
-```
-Ты зависишь от A
-A зависит от B
-B зависит от C
+## Version numbers are promises, not compatibility tests
 
-           Ты
-            │
-            ▼
-     ┌──────────┐
-     │    A     │  (прямая зависимость)
-     └────┬─────┘
-          │
-          ▼
-     ┌──────────┐
-     │    B     │  (транзитивная)
-     └────┬─────┘
-          │
-          ▼
-     ┌──────────┐
-     │    C     │  (транзитивная)
-     └──────────┘
+Semantic Versioning (SemVer) 2.0.0 describes a version as `MAJOR.MINOR.PATCH`: the publisher promises that a major increment signals incompatible API changes, a minor increment adds backward-compatible functionality, and a patch increment fixes bugs compatibly. The promise depends on the publisher's definition of its public API and on users respecting the spec. It cannot guarantee that every project, plugin, binary interface, or behavior remains compatible.
 
-Ты НЕ писал "зависимость от C"
-Но C всё равно попадёт в твой проект!
+A version range is a separate language interpreted by a package manager. SemVer's core specification defines version identifiers; it does not define every ecosystem's range syntax or resolution behavior. For example, npm understands range forms such as `^2.4.1` under npm's own rules. A caret range is not a lock: a future install may select another version that still satisfies the range.
 
-→ Потенциальные проблемы с безопасностью
-→ Конфликты версий
-→ Bloated dependencies
-```
+Pre-release identifiers also matter. A request for a stable release does not necessarily include a pre-release such as `2.0.0-rc.1`; the package manager's range rules decide this. Do not assume that version strings are timestamps, that “larger” means “safer,” or that a publisher's SemVer promise replaces tests against your application.
 
-### 4. Diamond dependency problem
+## How common ecosystems make different choices
 
-```
-         Твой проект
-           /     \
-          /       \
-    Library A   Library B
-          \       /
-           \     /
-         Library C
-            v1     vs     v2
+| Ecosystem | What to expect | Practical diagnostic |
+|---|---|---|
+| Gradle | Resolves a graph per configuration and selects the highest requested version for a module by default; rich constraints, platforms, forces, substitutions, attributes, and rules can change the result. | `dependencies` shows the graph; `dependencyInsight` shows paths and why a version was selected. |
+| Maven | Mediates competing versions by nearest definition; if candidates have equal depth, the first declaration wins. Dependency management can supply versions without adding every managed dependency. | `mvn dependency:tree` shows paths; an optional Enforcer convergence rule can fail on version disagreement. |
+| npm | Builds an ideal dependency tree. It can share a compatible package placement and can install multiple versions when constraints conflict. The physical `node_modules` layout is not the resolver algorithm itself. | `npm ls` displays the installed tree; `npm explain <package>` explains why it is present. |
+| pnpm | Uses a content-addressable store and a symlinked `node_modules` layout. Package selection and on-disk placement are distinct questions; the layout helps avoid relying on many undeclared hoisted packages. | Inspect the lock file and use package-manager diagnostics; do not infer a universal resolver policy from folder shape alone. |
+| NuGet | PackageReference restore applies NuGet-specific rules, including lowest applicable version, floating versions, direct-dependency-wins, and cousin-dependency handling. | Inspect the restore graph and the rule that selected a package; do not apply Maven or Gradle rules to NuGet. |
 
-A требует C v1.0
-B требует C v2.0
+These are defaults and ecosystem-specific rules, not immutable laws. Repository metadata, configuration, lock state, plugin versions, target frameworks, peer dependencies, and package-manager releases can affect the result. When investigating a build, record the tool version and the configuration you resolved.
 
-Какую версию C использовать?
+### A concrete diamond: same graph, different policy
 
-ВАРИАНТЫ:
-1. Newest wins (Gradle): C v2.0
-   Риск: A может сломаться с v2.0
+The companion lab contains a tiny local Maven-format repository. `alpha:1.0` requests `shared:1.0`; `beta:1.0` requests `shared:2.0`. It is intentionally synthetic so the graph can be inspected without downloading third-party artifacts:
 
-2. Fail fast (strict mode): Ошибка сборки
-   "Conflict: C v1.0 vs v2.0"
-
-3. Nested (npm legacy): обе версии
-   Размер бандла растёт
-
-4. Manual resolution: Ты решаешь
-   constraints { ... }
-```
-
-### 5. Lock file как фотография
-
-```
-БЕЗ LOCK FILE:
-  build.gradle:  kotlinx-coroutines:1.+
-
-  Понедельник: получаешь 1.7.0
-  Вторник:     выходит 1.8.0
-  Среда:       получаешь 1.8.0  ← ДРУГАЯ ВЕРСИЯ!
-
-  "Работало вчера, сломалось сегодня"
-
-С LOCK FILE (gradle.lockfile, package-lock.json):
-  Lock file = "фотография" зависимостей
-
-  Понедельник: 1.7.0 → записано в lock file
-  Среда:       читаем lock file → 1.7.0
-
-  "Всегда одна версия, пока не обновишь явно"
-```
-
----
-
-## Алгоритмы resolution
-
-### Gradle: Conflict Resolution
-
-```kotlin
-// По умолчанию: newest version wins
-dependencies {
-    implementation("com.google.guava:guava:30.0-jre")  // Module A требует
-    implementation("some-lib:lib:1.0")                 // Внутри требует guava:31.0
-}
-// Результат: guava:31.0-jre (newer wins)
-
-// Строгий режим: fail on conflict
-configurations.all {
-    resolutionStrategy {
-        failOnVersionConflict()
-    }
-}
-// Результат: Build fails с описанием конфликта
-
-// Принудительная версия
-configurations.all {
-    resolutionStrategy {
-        force("com.google.guava:guava:30.0-jre")
-    }
-}
-// Результат: guava:30.0-jre независимо от транзитивных
-```
-
-### npm: Node Resolution
-
-```
-npm install lodash
-
-АЛГОРИТМ ПОИСКА (Node.js):
-1. ./node_modules/lodash
-2. ../node_modules/lodash
-3. ../../node_modules/lodash
-... до корня файловой системы
-
-NESTED VS FLAT:
-npm v2 (legacy):
-  node_modules/
-    A/
-      node_modules/
-        lodash@3.0.0/  ← A's версия
-    B/
-      node_modules/
-        lodash@4.0.0/  ← B's версия
-
-npm v3+ (flat + hoisting):
-  node_modules/
-    A/
-    B/
-    lodash@4.0.0/     ← Hoisted (A использует эту тоже)
-
-Проблема: phantom dependencies
-```
-
-### Maven: Nearest Definition Wins
-
-```xml
-<!-- Nearest to root wins -->
-<project>
-  <dependencies>
-    <dependency>
-      <groupId>com.example</groupId>
-      <artifactId>A</artifactId>  <!-- A → C:1.0 -->
-    </dependency>
-    <dependency>
-      <groupId>com.example</groupId>
-      <artifactId>B</artifactId>  <!-- B → D → C:2.0 -->
-    </dependency>
-  </dependencies>
-</project>
-
-<!-- C:1.0 wins (ближе к root через A) -->
-```
-
----
-
-## Управление зависимостями
-
-### Version Catalog (Gradle)
-
-```toml
-# gradle/libs.versions.toml
-
-[versions]
-kotlin = "2.0.0"
-coroutines = "1.8.0"
-ktor = "2.3.0"
-
-[libraries]
-kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
-ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
-ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktor" }
-
-[bundles]
-ktor-client = ["ktor-client-core", "ktor-client-okhttp"]
-
-[plugins]
-kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
-```
-
-```kotlin
-// build.gradle.kts
-dependencies {
-    implementation(libs.kotlin.stdlib)
-    implementation(libs.coroutines.core)
-    implementation(libs.bundles.ktor.client)  // Группа библиотек
-}
-```
-
-### BOM (Bill of Materials)
-
-```kotlin
-// Гарантирует совместимые версии
-dependencies {
-    // BOM управляет версиями всех Ktor библиотек
-    implementation(platform("io.ktor:ktor-bom:2.3.0"))
-
-    // Без указания версии — берётся из BOM
-    implementation("io.ktor:ktor-client-core")
-    implementation("io.ktor:ktor-client-okhttp")
-    implementation("io.ktor:ktor-serialization-kotlinx-json")
-}
-```
-
-### Dependency Constraints
-
-```kotlin
-dependencies {
-    // Constraints применяются если библиотека попадает в граф
-    constraints {
-        implementation("com.google.guava:guava") {
-            version {
-                strictly("[30.0, 31.0[")  // Диапазон версий
-                reject("30.0.1")          // Исключить конкретную
-            }
-            because("Security vulnerability in older versions")
-        }
-    }
-}
-```
-
-### Lock Files
-
-```kotlin
-// settings.gradle.kts
-dependencyLocking {
-    lockAllConfigurations()
-}
-
-// Создать lock file:
-// ./gradlew dependencies --write-locks
-
-// gradle/dependency-locks/compileClasspath.lockfile
-com.google.guava:guava:31.0.1-jre
-org.jetbrains.kotlin:kotlin-stdlib:2.0.0
-org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0
-```
-
----
-
-## Частые ошибки: 6 проблем
-
-### ❌ Ошибка 1: Неуправляемые транзитивные зависимости
-
-**Симптом:** Уязвимость в транзитивной зависимости
-
-```kotlin
-// ПЛОХО — не знаешь что тянешь:
-dependencies {
-    implementation("some-lib:lib:1.0")
-    // Внутри: log4j:2.14.0 с уязвимостью!
-}
-
-// ХОРОШО — явный контроль:
-dependencies {
-    implementation("some-lib:lib:1.0") {
-        exclude(group = "org.apache.logging.log4j")
-    }
-    implementation("org.apache.logging.log4j:log4j-core:2.17.0")  // Безопасная версия
-}
-
-// Или через constraints:
-dependencies {
-    constraints {
-        implementation("org.apache.logging.log4j:log4j-core:2.17.0") {
-            because("CVE-2021-44228 fix")
-        }
-    }
-}
-```
-
----
-
-### ❌ Ошибка 2: Runtime vs Compile classpath confusion
-
-**Симптом:** `NoClassDefFoundError` в runtime
-
-```kotlin
-// ПЛОХО:
-dependencies {
-    compileOnly("com.example:runtime-needed:1.0")  // ❌ Нужен в runtime!
-}
-
-// ХОРОШО:
-dependencies {
-    // compileOnly — только для компиляции (annotations, etc.)
-    compileOnly("org.projectlombok:lombok:1.18.0")
-
-    // implementation — компиляция + runtime
-    implementation("com.example:runtime-needed:1.0")
-
-    // runtimeOnly — только runtime (JDBC drivers, etc.)
-    runtimeOnly("org.postgresql:postgresql:42.6.0")
-}
-```
-
-**Правило:**
-- `compileOnly` = нужен только компилятору
-- `implementation` = нужен везде
-- `runtimeOnly` = не нужен компилятору, нужен в runtime
-
----
-
-### ❌ Ошибка 3: Snapshot зависимости в production
-
-**Симптом:** Build работает по-разному в разное время
-
-```kotlin
-// ПЛОХО:
-dependencies {
-    implementation("com.example:lib:1.0-SNAPSHOT")  // ❌ Меняется!
-}
-
-// ХОРОШО:
-dependencies {
-    implementation("com.example:lib:1.0.0")  // Фиксированная версия
-}
-
-// Или lock file для CI:
-dependencyLocking {
-    lockAllConfigurations()
-}
-```
-
----
-
-### ❌ Ошибка 4: Игнорирование dependency updates
-
-**Симптом:** Устаревшие версии с уязвимостями
-
-```kotlin
-// ПЛОХО: "Работает — не трогай" годами
-
-// ХОРОШО: регулярные обновления
-// Используй плагин для проверки:
+```gradle-kotlin
 plugins {
-    id("com.github.ben-manes.versions") version "0.50.0"
+    java
 }
 
-// ./gradlew dependencyUpdates
-// Покажет устаревшие зависимости
+repositories {
+    maven {
+        name = "localFixtures"
+        url = uri(layout.projectDirectory.dir("repository"))
+    }
+}
+
+dependencies {
+    runtimeOnly("org.example:alpha:1.0")
+    runtimeOnly("org.example:beta:1.0")
+}
+
+dependencyLocking {
+    lockAllConfigurations()
+}
 ```
 
-**Инструменты:**
-- Gradle: `ben-manes.versions`
-- npm: `npm outdated`, `npm audit`
-- Dependabot (GitHub)
+Run `./gradlew dependencies --configuration runtimeClasspath --offline`. Gradle reports that `shared:1.0` was upgraded to `2.0` by conflict resolution. Then run `./gradlew dependencyInsight --dependency shared --configuration runtimeClasspath --offline`; it shows both paths and the selection reason.
 
----
+The version is not upgraded because `beta` is intrinsically more important. Gradle's default conflict policy selects the higher requested version for this module. If this exact graph were resolved by Maven, both paths have equal depth and Maven's documented tie rule would select the first declaration. That contrast is useful because it disproves the idea that a dependency graph alone determines the result.
 
-### ❌ Ошибка 5: Circular dependency между модулями
+```mermaid
+flowchart TB
+    ROOT[Application] --> A[alpha 1.0]
+    ROOT --> B[beta 1.0]
+    A --> C1[shared 1.0]
+    B --> C2[shared 2.0]
+    C1 --> G[Resolver policy]
+    C2 --> G
+    G --> GR[Gradle default: shared 2.0]
+    G --> MV[Maven: shared 1.0 when alpha is declared first at equal depth]
+```
 
-**Симптом:** Build fails или непредсказуемый порядок
+Now generate lock state:
+
+```bash
+./gradlew dependencies --configuration runtimeClasspath --write-locks --offline
+cat gradle.lockfile
+./gradlew dependencies --configuration runtimeClasspath --offline
+```
+
+The lock records `shared:2.0` for `runtimeClasspath`; a later resolution uses that locked selection. The example proves only this small Gradle configuration's selected graph and lock behavior. It does not show that version 2 is API-compatible, secure, or the right version for a real application. The full fixture and captured output are in the [companion lab](dependency-resolution-lab/README.txt).
+
+## Coordinate the versions you intend to use
+
+### Gradle constraints and platforms
+
+A Gradle version catalog (`gradle/libs.versions.toml`) centralizes aliases and declared versions. It helps authors reuse names and avoid scattered literals. It does not itself add every library, align all transitive dependencies, or freeze the selected graph.
+
+A **dependency constraint** can influence the version of a module if it appears in the resolved graph. Gradle supports rich version declarations such as preferred, required, strict, rejected, or ranged versions. Use the weakest rule that expresses the real policy; a strict range can make a build fail when another dependency needs a version outside it, while a force can hide that conflict rather than resolve its cause.
+
+A **platform** carries constraints for a set of related modules. Importing a Maven BOM is one way to align a library family. A regular Gradle platform contributes constraints; `enforcedPlatform` is stronger and can force versions through consumers, so use it deliberately. A BOM coordinates versions; it does not test that the selected set is compatible with your code.
 
 ```kotlin
-// ПЛОХО:
-// module-a/build.gradle.kts
 dependencies {
-    implementation(project(":module-b"))
-}
-
-// module-b/build.gradle.kts
-dependencies {
-    implementation(project(":module-a"))  // ❌ Цикл!
-}
-
-// ХОРОШО — выделить общий модуль:
-// module-common/build.gradle.kts
-// (общие интерфейсы)
-
-// module-a/build.gradle.kts
-dependencies {
-    implementation(project(":module-common"))
-}
-
-// module-b/build.gradle.kts
-dependencies {
-    implementation(project(":module-common"))
+    implementation(platform("org.example:widget-bom:4.2.0"))
+    implementation("org.example:widget-core")
+    implementation("org.example:widget-json")
 }
 ```
 
----
+The coordinates in this snippet are illustrative, not a published product. When using a real BOM, check its author, version, supported modules, and compatibility guidance. In Maven, an imported BOM in `dependencyManagement` supplies managed versions; it does not mean every managed module is automatically a direct dependency.
 
-### ❌ Ошибка 6: Leaking implementation details
+### Locking and artifact verification
 
-**Симптом:** Изменение внутренней зависимости ломает потребителей
+A lock file answers “which versions did this project resolve in this scope?” It is valuable when ranges, changing modules, or transitive metadata could lead to a different selection on a later install. Generate it with the project’s supported package-manager command, review the diff, and commit it where the ecosystem expects. Update it intentionally as part of a tested change.
 
-```kotlin
-// ПЛОХО:
-dependencies {
-    api("com.google.guava:guava:31.0")  // Exposes Guava to consumers!
-}
+A lock file has limits. It does not ensure that a repository returns the same bytes for a coordinate, validate a publisher, prevent malicious code in a dependency, or guarantee that different operating systems produce identical application binaries. For stronger artifact integrity, tools such as Gradle support checksum and signature verification. The trust bootstrap matters: generating an allowlist from whatever an untrusted repository currently serves and accepting it blindly merely records that first response.
 
-// Твой код:
-fun process(): ImmutableList<String> { ... }  // Guava type в API
+For npm, `package-lock.json` records the resolved install tree and should usually be committed for applications. `npm ci` requires a synchronized lock file, removes an existing `node_modules`, and does not rewrite the manifest or lock during installation. If lock generation used flags that change tree shape, CI must use the same configuration. For published libraries, follow the ecosystem's package policy: consumers often resolve the library's ranges as part of their own graph rather than treating the publisher's lock as the consumer's lock.
 
-// Потребитель твоей библиотеки:
-// Теперь ДОЛЖЕН знать про Guava
+## Scope, variants, and the classpath
 
-// ХОРОШО:
-dependencies {
-    implementation("com.google.guava:guava:31.0")  // Hidden from consumers
-}
+Resolution happens for a particular configuration or target, not for an abstract project-wide list. Gradle's `compileClasspath`, `runtimeClasspath`, and test configurations may include different artifacts. In a JVM library, `api` can expose a dependency to consumers' compile classpaths; `implementation` keeps it out of that exposed compile API while still using it in the library's own compile and runtime classpaths. `compileOnly` and `runtimeOnly` each describe narrower classpath roles. These are publication/usage-scope decisions; they do not implement the architectural Dependency Inversion Principle by themselves.
 
-// Твой код:
-fun process(): List<String> { ... }  // Стандартный тип в API
-```
+A dependency can resolve successfully and still be absent from the runtime package if it was declared in the wrong scope. Conversely, a runtime-only database driver may be required at execution even though source code compiles without importing its classes directly. When a program reports `ClassNotFoundException` or `NoClassDefFoundError`, inspect the exact runtime configuration or packaged artifact rather than assuming that resolution failed everywhere.
 
-**Правило:** `api` только для типов, которые являются частью твоего публичного API.
+Platform attributes add another dimension. A project targeting a particular JVM, Android API level, operating system, architecture, or native target may select different variants. Two components with the same module name do not necessarily mean one identical file is usable in every configuration. This is one reason “one version per package” is a poor universal model.
 
----
+## Diagnose the selected graph
 
-## Ментальные модели
+Start with the resolved configuration that fails. Do not guess from the build file's declared version alone.
 
-### 1. Dependency Graph
+1. **Find the path.** Identify the direct dependency that introduces the disputed module and follow its transitive metadata.
+2. **Ask the resolver why.** Use Gradle `dependencyInsight`, Maven `dependency:tree`, or npm `explain` to see paths, constraints, and the selected version.
+3. **Inspect the configuration.** Check compile versus runtime, test scope, platform variant, peer or optional dependencies, and the target toolchain.
+4. **Check the selection rule.** Determine whether the version came from a range, a platform/BOM, a constraint, an override, a direct dependency, a lock, or a resolver default.
+5. **Change the smallest policy surface.** Prefer correcting a declared range or platform constraint over a global force. If incompatibility is real, align or upgrade the callers, add a tested substitution, or fail clearly on conflict.
+6. **Test a clean restore.** A warm cache or preexisting `node_modules` can conceal metadata or undeclared-dependency problems. Use the package manager's clean/locked-install mode in CI.
+7. **Review the change.** A lock-file diff is a graph change. Check why each important transitive dependency changed and run tests on affected consumers.
 
-```
-Любой проект = граф зависимостей
+A convergence rule can be useful when an organization wants one version of a component throughout a Maven graph. It is a policy check, not Maven's default selection algorithm. Similarly, Gradle's `failOnVersionConflict()` opts into failing when version conflicts occur; it is distinct from the normal highest-requested-version selection.
 
-         Your Project
-              │
-    ┌─────────┼─────────┐
-    │         │         │
-    A         B         C
-    │         │
-   ┌┴┐       ┌┴┐
-   D E       F G
-   │
-   H
+## Failure patterns and safer responses
 
-Resolution = обход графа + разрешение конфликтов
-```
+**“It compiled here, but a consumer cannot compile.”** A public library may expose a type from a dependency that was declared as `implementation`. Decide whether that type is intentionally part of the API; use `api` only when consumers need the dependency on their compile classpath, or hide the third-party type behind your own public abstraction.
 
-### 2. Scope влияет на distribution
+**“The lock file changed unexpectedly.”** Compare the declared ranges, repository metadata, package-manager version, configuration flags, platform/BOM, and the exact resolver paths. A lock diff is evidence of a selection change, not a reason to accept it without review.
 
-```
-              compile    runtime    test
-api             ✓          ✓         ✓      (leaks to consumers)
-implementation  ✓          ✓         ✓      (hidden from consumers)
-compileOnly     ✓          ✗         ✓      (compile only)
-runtimeOnly     ✗          ✓         ✓      (runtime only)
-testImplement.  ✗          ✗         ✓      (test only)
-```
+**“A package is importable even though we never declared it.”** In npm layouts, a dependency may be reachable because of hoisting or the current tree shape. That is a phantom dependency: add the direct declaration if the project uses the package, then verify with a clean install. A different tree or stricter layout may expose the mistake.
 
-### 3. Version Selection Strategy
+**“An override fixed the build; can we stop?”** An override can move every consumer to a version its authors did not request. Confirm API/binary compatibility, read release notes, test the dependency paths, and remove the override when an upstream correction is available. Prefer a targeted constraint or explicit policy with a reason over an undocumented global force.
 
-```
-POSSIBLE STRATEGIES:
+**“The same version number produced different bytes.”** Version locking alone does not verify artifact content. Compare checksums, repository endpoints and provenance; enable supported integrity verification with a reviewed trust bootstrap. A checksum proves equality with the trusted expected digest, not benign behavior.
 
-1. NEWEST WINS (Gradle default)
-   A wants C:1.0, B wants C:2.0 → C:2.0
+**“The graph has a cycle.”** That is usually a module or project-structure problem, not a version conflict. Resolver rules cannot turn cyclic module design into a clean dependency direction. See [[module-systems]] and revisit which component owns the shared contract.
 
-2. NEAREST WINS (Maven)
-   Closest to root in tree wins
+## A review checklist
 
-3. FIRST WINS (older npm)
-   First declared wins
+Before approving a dependency change, ask:
 
-4. FAIL FAST (strict mode)
-   Any conflict = build failure
+- Is this direct dependency actually used, and is its scope appropriate?
+- Which transitive paths bring in the disputed module?
+- What selection rule chose this version, and which package-manager version applied it?
+- Do ranges express supported compatibility, or merely delay an explicit update?
+- Would a platform, BOM, or constraint express a family-wide policy more clearly than a force?
+- Is the lock file generated, reviewed, and consistent with the package-manager configuration used in CI?
+- Are artifact checksums/signatures verified from a trust source independent of the artifact download being checked?
+- Could the update affect several modules, target variants, peer dependencies, or runtime behavior?
+- Do tests cover the consumers and runtime paths that depend on this library?
 
-5. MANUAL (constraints)
-   Developer decides explicitly
-```
+A useful update is not “newest is always best” or “pin everything forever.” It is an explicit, reviewable decision about supported versions, resolved paths, trust, and the behavior that the project relies on.
 
----
+## Check your understanding
 
-## Проверь себя
+1. How are a version catalog, a constraint, a lock file, and a checksum-verification rule different?
+2. In the local diamond, why does Gradle select `shared:2.0`? What would Maven choose for equal-depth paths if `alpha` is declared first?
+3. Can an npm install tree contain two versions of the same package? Why might one version be nested?
+4. Does an npm `^2.4.1` request lock the project to one exact version?
+5. Why is `api` versus `implementation` a classpath/publication choice rather than a version-conflict strategy?
+6. What does a lock file fail to prove about artifact bytes and software safety?
+7. Which command would you use to learn why `shared` is present in Gradle? In npm?
 
-**Вопрос 1:** В чём разница между `api` и `implementation` в Gradle?
+## Connections and further reading
 
-<details>
-<summary>Ответ</summary>
-
-- `implementation`: зависимость НЕ видна потребителям твоей библиотеки
-- `api`: зависимость ВИДНА потребителям (leaks to compile classpath)
-
-```kotlin
-// Твоя библиотека
-dependencies {
-    api("com.google.guava:guava:31.0")        // Потребители видят Guava
-    implementation("com.squareup.okhttp3:okhttp:4.0")  // Потребители НЕ видят
-}
-```
-
-Используй `api` только если тип из зависимости появляется в твоём публичном API.
-</details>
-
-**Вопрос 2:** Почему нужны lock files?
-
-<details>
-<summary>Ответ</summary>
-
-Lock files фиксируют точные версии ВСЕХ зависимостей (включая транзитивные):
-
-1. **Воспроизводимость:** Одинаковый результат сегодня и через год
-2. **CI стабильность:** Все машины получают одинаковые версии
-3. **Security:** Защита от supply chain attacks (подмены версий)
-4. **Debugging:** Точно знаешь какая версия используется
-
-Без lock file: `kotlinx-coroutines:1.+` может означать разные версии в разное время.
-</details>
+- [[module-systems]] explains module boundaries and exposed APIs. A module graph and a resolved package graph influence one another, but they answer different questions.
+- [[build-systems-theory]] explains how a build task consumes resolved artifacts and why the same source can behave differently when inputs or toolchains change.
+- [[security-overview]] frames dependency review as one control in a wider threat model. A lock file is not a malware scanner or provenance proof.
+- [[android-dependencies]] applies variant and dependency-selection reasoning to Android projects.
+- Gradle’s official guides: [dependency management](https://docs.gradle.org/current/userguide/dependency_management.html), [dependency constraints](https://docs.gradle.org/current/userguide/dependency_constraints.html), [platforms and BOMs](https://docs.gradle.org/current/userguide/platforms.html), [dependency locking](https://docs.gradle.org/current/userguide/dependency_locking.html), [dependency verification](https://docs.gradle.org/current/userguide/dependency_verification.html), and [viewing and debugging dependency graphs](https://docs.gradle.org/current/userguide/viewing_debugging_dependencies.html).
+- Apache Maven’s [dependency mechanism](https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html) documents transitive dependencies, scopes, BOM imports and nearest-definition mediation. The optional [dependency convergence rule](https://maven.apache.org/enforcer/enforcer-rules/dependencyConvergence.html) can reject version disagreement.
+- npm’s current guides to [`npm install`](https://docs.npmjs.com/cli/v11/commands/npm-install), [`package.json`](https://docs.npmjs.com/cli/v11/configuring-npm/package-json), [`package-lock.json`](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json), [`npm ci`](https://docs.npmjs.com/cli/v11/commands/npm-ci), and [`npm explain`](https://docs.npmjs.com/cli/v11/commands/npm-explain) describe requests, tree construction, lock state, clean installs and graph diagnosis.
+- pnpm documents its [symlinked `node_modules` structure](https://pnpm.io/symlinked-node-modules-structure); the directory layout should not be confused with the general idea of dependency resolution.
+- The [SemVer 2.0.0 specification](https://semver.org/spec/v2.0.0.html) defines version identifiers and publisher compatibility promises. It does not define npm's entire range syntax.
+- Microsoft’s [NuGet dependency-resolution rules](https://learn.microsoft.com/en-us/nuget/concepts/dependency-resolution) and [PackageReference guidance](https://learn.microsoft.com/en-us/nuget/consume-packages/package-references-in-project-files) show why resolver policies must be learned per ecosystem.
+- The [companion lab](dependency-resolution-lab/README.txt) uses synthetic local POM metadata to demonstrate a Gradle version conflict and lock file without downloading third-party packages.
 
 ---
 
-## Связь с другими темами
-
-**[[module-systems]]** — Module systems определяют границы и interfaces между компонентами, а dependency resolution определяет какие конкретные версии этих компонентов попадут в runtime. ESM tree shaking работает только при корректно объявленных зависимостях (sideEffects в package.json). JPMS requires/exports — это compile-time dependency declaration, которая затем разрешается build system. Модульность без правильного dependency management приводит к "dependency hell".
-
-**[[build-systems-theory]]** — Build system оркестрирует dependency resolution как один из ключевых шагов сборки. Gradle реализует resolution strategy (newest wins, fail on conflict, force), Maven — nearest definition wins, Bazel — hermetic pinning. Понимание того, как build system разрешает транзитивные зависимости, необходимо для диагностики `NoClassDefFoundError`, `ClassNotFoundException` и version mismatch проблем.
-
-**[[solid-principles]]** — Dependency Inversion Principle (DIP) из SOLID напрямую связан с dependency resolution на архитектурном уровне. DIP говорит: "модули верхнего уровня не должны зависеть от модулей нижнего уровня; оба должны зависеть от абстракций". Это проявляется в `api` vs `implementation` scope в Gradle — `implementation` скрывает зависимость от потребителей, обеспечивая инверсию на уровне build graph.
-
----
-
-## Источники и дальнейшее чтение
-
-Szyperski C. (2002). *"Component Software: Beyond Object-Oriented Programming."* — Фундаментальная работа о компонентном подходе к построению ПО. Детально разбирает проблемы версионирования, совместимости интерфейсов и composition of independently deployed components — ту самую задачу, которую решает dependency resolution.
-
-Gamma E., Helm R., Johnson R., Vlissides J. (1994). *"Design Patterns: Elements of Reusable Object-Oriented Software."* — GoF-книга описывает паттерны, снижающие coupling между компонентами (Abstract Factory, Bridge, Strategy). Dependency Inversion, лежащий в основе `api` vs `implementation` scope, вырос из принципов, описанных в этой книге.
-
-Cox R. (2019). *"Surviving Software Dependencies."* Communications of the ACM. — Практическая статья от автора Go module system о том, как управлять зависимостями в масштабе. Описывает minimum version selection (MVS) — альтернативный подход Go, где выбирается минимальная совместимая версия вместо newest wins.
-
-- [Gradle Dependency Management](https://docs.gradle.org/current/userguide/dependency_management.html) — официальная документация по resolution в Gradle
-- [npm Dependency Resolution](https://docs.npmjs.com/cli/v10/configuring-npm/package-lock-json) — как npm разрешает и фиксирует зависимости
-
----
-
----
-
-## Ключевые карточки
-
-Что такое diamond dependency problem?
-?
-Ситуация, когда два модуля (A и B) зависят от разных версий одной библиотеки (C v1.0 и C v2.0). Gradle решает через "newest wins" (берёт v2.0, рискуя сломать A). npm legacy создавал nested copies (обе версии). Maven использует "nearest wins" (ближе к root в дереве). Strict mode — падает с ошибкой конфликта.
-
-Чем `api` отличается от `implementation` в Gradle?
-?
-`implementation` — зависимость скрыта от потребителей библиотеки (information hiding). `api` — зависимость ВИДНА потребителям и попадает в их compile classpath. Используй `api` только если тип из зависимости появляется в публичном API. `implementation` ускоряет инкрементальную сборку, потому что изменение скрытой зависимости не вызывает перекомпиляцию потребителей.
-
-Зачем нужны lock files?
-?
-Lock file фиксирует точные версии ВСЕХ зависимостей (включая транзитивные). Гарантирует: (1) воспроизводимость — одинаковый результат сегодня и через год; (2) стабильность CI — все машины получают одинаковые версии; (3) защита от supply chain attacks; (4) debugging — точно знаешь, какая версия используется. Без lock file `1.+` означает разные версии в разное время.
-
-Что такое BOM (Bill of Materials) и какую проблему он решает?
-?
-BOM — специальный POM/артефакт, который объявляет совместимые версии набора библиотек. Подключается через `platform()` в Gradle. После этого зависимости из BOM можно добавлять без указания версии — она берётся из BOM. Решает проблему несовместимых версий (например, Ktor client + serialization + server должны быть одной версии).
-
-Чем "newest wins" (Gradle) отличается от "nearest wins" (Maven)?
-?
-Gradle default: при конфликте A→C:1.0 и B→C:2.0 выбирает C:2.0 (новейшая версия). Риск: A может сломаться с v2.0. Maven: выбирает версию, которая ближе к root в дереве зависимостей (A→C:1.0 ближе, чем B→D→C:2.0, поэтому C:1.0). Риск: может выбрать старую версию, отсутствующую API.
-
-Что такое phantom dependencies и почему они опасны?
-?
-Phantom dependency — использование пакета, который НЕ объявлен в твоём package.json, но доступен через hoisting (npm v3+). npm "поднимает" зависимости зависимостей в корневой node_modules. Код работает локально, но ломается: (1) при обновлении зависимости, которая больше не тянет phantom; (2) у другого разработчика с другим порядком установки; (3) при переходе на pnpm (strict node_modules).
-
-Чем `compileOnly` отличается от `runtimeOnly` в Gradle?
-?
-`compileOnly` — зависимость нужна только компилятору, НЕ попадает в runtime classpath (annotations, Lombok). `runtimeOnly` — не нужна компилятору, но нужна в runtime (JDBC drivers, SLF4J implementations). `implementation` — нужна и там, и там. Неправильный scope = `NoClassDefFoundError` в runtime или лишние зависимости в артефакте.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[build-systems-theory]] | Как build system оркестрирует resolution при сборке проекта |
-| Углубиться | [[android-dependencies]] | Практика: dependency management в Android multi-module проектах |
-| Смежная тема | [[module-systems]] | Как модульная система определяет контракты между зависимостями |
-| Обзор | [[programming-overview]] | Вернуться к карте раздела Programming |
-
----
-
-*Проверено: 2026-01-09*
-
----
-
-[[build-systems-theory|← Build Systems]] | [[module-systems|Module Systems →]]
+*Last substantively reviewed: 2026-11-06.*

@@ -20,8 +20,8 @@ related:
   - "[[android-state-management]]"
   - "[[ios-state-management]]"
   - "[[kmp-state-management]]"
+modified: 2026-12-26
 ---
-
 # Cross-Platform State Management: SwiftUI vs Jetpack Compose
 
 ## TL;DR

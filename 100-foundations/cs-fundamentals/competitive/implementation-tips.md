@@ -1,7 +1,7 @@
 ---
-title: "Советы по реализации для соревнований"
+title: "Implementation Tips for Competitive Programming"
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-11-01
 type: guide
 status: published
 tags:
@@ -14,1593 +14,318 @@ related:
 prerequisites:
   - "[[arrays-strings]]"
   - "[[big-o-complexity]]"
-reading_time: 51
+reading_time: 24
 difficulty: 5
 ---
 
-# Implementation Tips
+# Implementation Tips for Competitive Programming
 
-## TL;DR
+## What this chapter teaches
 
-Быстрая реализация — 25% успеха в CP. Критичные навыки: **Fast I/O** (BufferedReader в 5x быстрее Scanner), **template** (готовый код экономит 5-10 мин), **debugging tricks** (print + binary search по коммитам). Код должен быть простым, не элегантным.
+A sound algorithm is only a plan until the program parses the specified input and preserves values through every intermediate step. It must then emit exactly the required output. This chapter develops a repeatable implementation process. First make the contract explicit and choose representations from the constraints; then isolate risky arithmetic. Compare small cases with a simpler oracle before measuring and tuning.
 
----
+After working through it, you should be able to:
 
-## Теоретические основы
+- choose token-based input and buffered output without relying on made-up speed ratios;
+- identify hazards involving numeric width or indexing, plus state that may leak between cases;
+- state the preconditions of modular arithmetic and common data structures;
+- find a failing case with assertions and differential testing, then minimize it;
+- tell a correctness repair from a performance hypothesis.
 
-> **Implementation** в контексте CP — навык быстрого и безошибочного перевода алгоритмической идеи в работающий код. Включает оптимизацию ввода/вывода, использование шаблонов, систематическую отладку и знание языковых особенностей.
+**Prerequisites:** arrays and strings, plus asymptotic analysis. See [[arrays-strings]] and [[big-o-complexity]]. This chapter is the implementation companion to [[competitive-programming-overview]] and [[contest-strategy]].
 
-### Типичные ловушки реализации
+## 1. Start with the problem's contract
 
-| Ловушка | Причина | Решение |
-|---------|---------|---------|
-| Integer overflow | int32 переполняется при n > 46340 (sqrt(2^31)) | Использовать long long / Int64 по умолчанию |
-| Off-by-one | 0-indexed vs 1-indexed, < vs <= | Зафиксировать конвенцию, тесты на n=1 |
-| Не инициализированные переменные | Глобальные vs локальные, множественные тесты | memset / fill перед каждым тестом |
-| TLE из-за I/O | Scanner (Java), input() (Python) | BufferedReader, sys.stdin.readline |
-| WA из-за модулярной арифметики | (a - b) % MOD может быть отрицательным | ((a - b) % MOD + MOD) % MOD |
+Before choosing a template, translate the statement into a small list of facts:
 
-### Оптимизация ввода/вывода
+1. **Input grammar:** the case count and token layout; also confirm whether physical line boundaries matter or a final newline is required.
+2. **Domain and limits:** value ranges and per-case size limits, including totals aggregated over all test cases.
+3. **Output contract:** the answer count and exact formatting; identify interactive protocols separately.
+4. **Algorithmic invariant:** what a loop, recursive call, or state represents; explain why each update preserves that meaning.
+5. **Resource budget:** time and memory ceilings, plus stack-depth considerations and the required language/runtime version.
 
-| Язык | Медленный I/O | Быстрый I/O | Ускорение |
-|------|-------------|-------------|-----------|
-| C++ | cin/cout (с sync) | scanf/printf или cin без sync | 2-5x |
-| Java | Scanner | BufferedReader + StringTokenizer | 5-10x |
-| Python | input() | sys.stdin.readline() | 3-5x |
-| Kotlin | readLine() | BufferedReader(System.\`in\`.reader()) | 5-10x |
+These facts determine the code. For example, Line-oriented input is wrong when tokens may cross arbitrary whitespace boundaries. Recursive DFS may exhaust the stack on a very deep path, while an `Int` accumulator fails when the proven sum bound exceeds its range. The useful question is whether a template matches the problem’s stated input and output contract. The issue is whether its contract matches this input.
 
-### Языковые особенности для CP
+Tie the implementation checklist to the problem statement instead of using an alleged universal threshold such as “always switch at 10,000 items.” Cost depends on input size and token format. Runtime and algorithm also matter. If I/O might be the bottleneck, measure the actual program on representative input under the actual toolchain and limit.
 
-> **Правило простоты:** на контесте код должен быть максимально простым и читаемым. Элегантность и DRY-принципы вторичны. Цель — корректное решение за минимальное время написания и отладки.
+## 2. Read tokens, not imagined lines
 
-| Приём | Описание | Экономия |
-|-------|----------|----------|
-| Template (шаблон) | Готовый код с Fast I/O, typedefs, макросами | 5-10 мин на контест |
-| Debug macro | `#ifdef LOCAL` для вывода промежуточных значений | Быстрая отладка |
-| Prewritten structures | DSU, SegTree, BIT в template | 10-15 мин на задачу |
+Buffered readers reduce repeated interaction with the underlying stream; tokenizers avoid constructing a list of every token in a line. Neither guarantees a particular speedup. Java documents `Scanner` as a token scanner that uses regular-expression patterns, while `BufferedReader` buffers character input. They trade convenience for parsing and buffering behavior; the API documentation does not promise a portable timing ratio ([Java `Scanner`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/Scanner.html), [Java `BufferedReader`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/io/BufferedReader.html)). Kotlin’s standard library has its own input and numeric-conversion APIs ([Kotlin numbers](https://kotlinlang.org/docs/numbers.html)); use the platform and language versions the judge actually provides.
 
-**Связанные темы:** [[competitive-programming-overview]] (обзор CP), [[contest-strategy]] (стратегия контеста), [[common-mistakes]] (пересечение с ошибками на интервью)
+For ordinary batch input in Kotlin, a small byte-token reader avoids the common line assumption. It accepts the common ASCII whitespace separators, including LF and CRLF, and does not require a final newline. The companion source at [[../examples/ImplementationSafety.kt]] contains this reader, a complete example program, and tested data structures. The central loop is:
 
----
+The byte reader in [[../examples/ImplementationSafety.kt]] is a complete, executable example. It handles ASCII whitespace and all signed `Long` values by accumulating negatively: this matters because `Long.MIN_VALUE` has no positive counterpart in the same type. It also rejects malformed and out-of-range tokens. The fixed input buffer uses 64 KiB; the scan takes linear time in the bytes read and constant auxiliary buffer space. Read the implementation together with its boundary tests rather than copying an unverified fragment.
 
-## Интуиция
+This illustrative reader handles signed decimal values whose magnitude fits in `Long`; it rejects overflow rather than silently wrapping. It is not a parser for Unicode digits, comments, quoted fields, or arbitrary numeric syntax. For a different grammar, select a parser that implements it explicitly. A test should cover `Long.MIN_VALUE` too: the magnitude of that value does not fit in positive `Long`, so the simple magnitude parser above deliberately needs an additional special case before it can claim support for the full signed range. The companion implementation includes that case and its boundary tests; do not copy an excerpt without its stated contract.
 
-### Аналогия 1: Template как инструменты хирурга
+For output, buffer a batch and flush at a deliberate boundary. Java’s `PrintWriter` exposes `flush`, and errors are reported through `checkError` rather than thrown by its print methods ([Java `PrintWriter`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/io/PrintWriter.html)). In an interactive problem, flush after each response the judge must see before it can send the next input. In a batch problem, one flush after all answers is usually sufficient; per-line flushing can defeat buffering. Do not close a wrapper if closing it would close a process-owned stream that later code still needs.
 
-```
-ХИРУРГ НЕ ИЩЕТ СКАЛЬПЕЛЬ ВО ВРЕМЯ ОПЕРАЦИИ:
+C++ contestants often call `std::ios::sync_with_stdio(false)` before using standard streams. It changes synchronization between the C++ standard streams and their corresponding C streams; it is not a generic “make all I/O fast” switch, and mixing C and C++ I/O after changing synchronization requires care. `std::cin.tie(nullptr)` also changes when the tied output stream is flushed. Keep the default behavior when an interactive protocol depends on prompt visibility, or explicitly flush at the protocol boundary. See the [C++ standard-library reference](https://en.cppreference.com/w/cpp/io/ios_base/sync_with_stdio.html).
 
-Всё готово заранее:
-• Инструменты стерилизованы
-• Разложены в правильном порядке
-• Ассистент знает что подавать
-
-CP template = хирургический набор:
-• Fast I/O готов
-• DSU/SegTree под рукой
-• Функции-хелперы написаны
-
-Время контеста — на РЕШЕНИЕ, не на boilerplate.
+```mermaid
+flowchart LR
+  A[Problem input grammar] --> B[Read bytes or buffered characters]
+  B --> C[Tokenize according to that grammar]
+  C --> D[Validate and convert]
+  D --> E[Algorithm state]
+  E --> F[Format required output]
+  F --> G[Flush at protocol boundary]
 ```
 
-### Аналогия 2: Простой код как IKEA инструкция
+The diagram is a data path, not a performance guarantee. A line-oriented input format may make line parsing clearer; whitespace-token input does not promise that a row occupies one physical line unless the statement says so.
 
-```
-ХОРОШИЙ КОД НА КОНТЕСТЕ ≠ ХОРОШИЙ КОД НА РАБОТЕ:
+## 3. Derive numeric types from bounds
 
-На работе:              На контесте:
-• Clean code            • Работающий код
-• Читаемость            • Скорость написания
-• Масштабируемость      • Правильность
+Kotlin `Int` is a signed 32-bit integer and `Long` is signed 64-bit; the language documentation lists their exact ranges ([Kotlin number types](https://kotlinlang.org/docs/numbers.html)). Choosing `Long` “by default” is not a proof: it can overflow too, and it may consume more memory. Bound the largest intermediate expression.
 
-CP код как инструкция IKEA:
-• Простые шаги
-• Минимум деталей
-• Легко проверить
+If `n` values satisfy `|aᵢ| ≤ M`, then a sum has magnitude at most `nM`. A product can be as large as `M²`. A distance may add up to `n−1` edge weights. A count of subsets may be `2ⁿ`. Check the values of *intermediate* expressions, not just the final answer. For instance, assigning `a.toLong() * b` is too late if `a * b` is evaluated as `Int`; widen before multiplying.
 
-Элегантность — враг скорости.
-```
-
----
-
-## Частые ошибки
-
-### Ошибка 1: Scanner вместо BufferedReader
-
-**СИМПТОМ:** TLE на задачах с большим вводом (N > 10^5)
+Signed overflow is not a useful wraparound technique for ordinary numeric algorithms. The C++ reference documents signed overflow as undefined behavior; compiler optimizations may therefore assume that a valid program never relies on it ([C++ undefined behavior reference](https://en.cppreference.com/w/cpp/language/ub.html)). Kotlin/JVM primitive integer operations have fixed-width results; C++ signed overflow has language-level undefined behavior. Avoid depending on it. When a bound is close, use a checked operation, restructure the calculation, use a wider or arbitrary-precision type, or prove the input cannot reach the unsafe case. Java’s `Math.addExact` and `multiplyExact` are useful in tests because they report overflow instead of hiding it ([Java `Math`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/Math.html)).
 
 ```kotlin
-// МЕДЛЕННО: Scanner использует regex
-val sc = Scanner(System.`in`)
-val n = sc.nextInt()  // ~2.5 сек на 10^6 чисел
+// Widen before the multiplication; the bound still needs to fit in Long.
+val area = width.toLong() * height.toLong()
 
-// БЫСТРО: BufferedReader читает блоками
-val br = System.`in`.bufferedReader()
-val n = br.readLine().toInt()  // ~0.5 сек (5x быстрее!)
+// A diagnostic alternative when overflow must be detected:
+val checkedArea = Math.multiplyExact(width.toLong(), height.toLong())
 ```
 
-**РЕШЕНИЕ:** Всегда BufferedReader для N > 10^4.
+### Sentinels are part of the proof
 
-### Ошибка 2: Забыть flush() для PrintWriter
+A sentinel such as `INF = Long.MAX_VALUE / 4` is a convenient representation for “unreachable” only if every legitimate value and every addition used by the algorithm stays safely below it. Before evaluating `dist[u] + weight`, first establish that `dist[u]` is reachable and that the sum cannot overflow. An arbitrary constant can misclassify a valid but large answer as unreachable; raising it toward `MAX_VALUE` can make `INF + weight` overflow instead.
 
-**СИМПТОМ:** Пустой вывод, WA при правильном решении
+For an integer answer and a known bound, derive an `INF` greater than every valid result while leaving headroom for additions. Otherwise represent reachability separately (for example, a Boolean plus a distance) or use checked arithmetic. The same reasoning applies to negative sentinels in dynamic programming: a magic value is safe only when it cannot collide with a valid state.
+
+### Division, ceiling, GCD, and LCM
+
+`(a + b - 1) / b` computes ceiling division only under additional assumptions, commonly `a ≥ 0` and `b > 0`; the addition can overflow. For nonnegative `a` and positive `b`, use `a / b + if (a % b == 0L) 0 else 1`, or a checked equivalent. For signed values, define whether division rounds toward zero or toward negative infinity before writing a helper.
+
+Likewise, `a / gcd(a,b) * b` reduces one overflow risk relative to multiplying first, but does not prove that the final LCM fits. Handle zero explicitly, and account for the fact that the absolute value of the minimum signed integer is not representable in the same signed type. Derive a precondition or use arbitrary precision.
+
+## 4. Modular arithmetic has preconditions
+
+A prime modulus is often chosen because nonzero residues have multiplicative inverses, not because every prime “fits in an integer” or because every multiplication is automatically safe. Modular multiplication still needs a product type wide enough for the intermediate result. If normalized residues are below `m`, then their product can approach `m²`.
+
+Languages also differ in remainder conventions. Java’s `Math.floorMod` returns a floor modulus for a positive divisor; `%` in Java and Kotlin follows the signed remainder convention. A safe normalization for any signed `Long` and positive `m` is `r = a % m; if (r < 0) r + m else r`. This avoids the overflow risk in `((a % m) + m) % m` when `m` is large. In Java, `Math.floorMod(a, m)` provides the floor-mod operation; the divisor must be nonzero, and a positive modulus is the usual modular-arithmetic contract.
+
+The familiar Fermat formula `a^(p−2) mod p` gives an inverse only when `p` is prime and `a` is not divisible by `p`. It is not a general modular-division routine. If `p` divides `a`, there is no inverse modulo prime `p`; for a composite modulus, an inverse exists only when `gcd(a,m)=1`. Binary exponentiation takes logarithmically many multiplications, but its multiplication routine must itself avoid overflow. See the companion examples for precondition-checked code and comparisons with a `BigInteger` oracle.
+
+Factorial tables for `nCr mod p` also require `n < p` when using inverse factorials modulo prime `p`: once `n ≥ p`, `n!` is zero modulo `p` and cannot be inverted. Large `n` may call for a different method, such as Lucas’s theorem under its own constraints. “Take the modulus after every operation” is not sufficient if an intermediate product overflows *before* the modulus is applied.
+
+## 5. Indexing and state are explicit invariants
+
+Choose one internal indexing convention and convert at the input boundary. If vertices arrive as `1..n`, subtract one exactly once before using a zero-indexed array. If a Fenwick tree uses internal indices `1..n`, make that conversion inside its API; do not let some callers pass zero-based indices and others pass one-based indices.
+
+Prefer half-open intervals `[l,r)`: the length is `r−l`, an empty interval has `l == r`, and adjacent ranges compose without overlap. A prefix array then answers a sum over `[l,r)` as `prefix[r]−prefix[l]`. Some established templates use closed intervals `[l,r]`; either is valid, but label it, test singleton and empty cases, and keep the conversion visible.
+
+For multiple test cases, identify which state is local to one case. Allocate per case where feasible. If a global array or reusable object is retained, reset every element that the next case may observe. A stale edge list, visited flag, or DP value can make a solution fail only after the first test, so include a two-case test where the second case is smaller or structurally different.
+
+In a custom comparator, express the ordering directly. `x.length - y.length` can overflow, and comparator contracts require a consistent strict weak ordering ([C++ sorting requirements](https://en.cppreference.com/w/cpp/algorithm/sort.html)). Prefer `compareValues(x.length, y.length)` or a comparison chain. When sorting by multiple fields, state tie-breaking explicitly; accidental ties can affect the answer even if the primary key is correct.
+
+## 6. Bit masks encode a bounded set
+
+A bit mask stores a subset of a small, fixed universe. It is compact and makes membership tests and set operations direct, but the width of the integer is a hard bound. A signed Kotlin `Int` can safely serve as a nonnegative subset mask using bits `0..30`; bit 31 is the sign bit. A “next power of two” helper also needs an overflow guard: rounding `Int.MAX_VALUE` upward does not fit in `Int`. Kotlin exposes bitwise operations and shifts through its integer APIs ([Kotlin `Int.and`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/-int/and.html), [`Int.shl`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/-int/shl.html)). For an `Int` shift, Kotlin uses only the low five bits of the shift count, so `1 shl 32` is `1`, not a wider integer. Always state the allowed mask width rather than silently assuming that `1 shl n` works for every `n`.
 
 ```kotlin
-val bw = PrintWriter(System.out)
-bw.println(answer)
-// Программа завершилась, но данные в буфере!
-
-// ОБЯЗАТЕЛЬНО в конце:
-bw.flush()  // или bw.close()
-```
-
-**РЕШЕНИЕ:** flush() в конце main() — обязательно.
-
-### Ошибка 3: Сложный код вместо простого
-
-**СИМПТОМ:** Баги из-за умных оптимизаций, сложно дебажить
-
-```kotlin
-// ПЛОХО: Умно, но баг не найти
-val result = arr.asSequence()
-    .filter { it > 0 }
-    .map { it * 2 }
-    .fold(0L) { acc, x -> (acc + x) % MOD }
-
-// ХОРОШО: Просто, легко дебажить
-var result = 0L
-for (x in arr) {
-    if (x > 0) {
-        result = (result + x * 2) % MOD
-    }
-}
-```
-
-**РЕШЕНИЕ:** KISS — Keep It Stupid Simple.
-
----
-
-## Ментальные модели
-
-### Модель 1: "Copy-paste > DRY"
-
-```
-НА РАБОТЕ: Don't Repeat Yourself
-НА КОНТЕСТЕ: Copy-paste быстрее
-
-Вместо:
-fun helper(arr, transform) = arr.map(transform)
-
-Просто:
-// Для первого случая
-for (x in arr1) result1 += x * 2
-// Для второго случая
-for (x in arr2) result2 += x + 1
-
-Абстракции добавляют баги.
-Дублирование — это ОК на контесте.
-```
-
-### Модель 2: "Debug через print"
-
-```
-СТРАТЕГИЯ ОТЛАДКИ:
-
-1. Print входные данные (убедись что читаешь правильно)
-2. Print промежуточные состояния
-3. Binary search по коду:
-   • Работает до строки X? → Да
-   • Работает до строки Y? → Нет
-   • Баг между X и Y!
-
-Print debug > IDE debugger на контесте.
-```
-
----
-
-## 1. Fast I/O
-
-### Почему это важно
-
-В задачах с большим вводом (10^5 - 10^6 элементов) стандартный I/O может быть bottleneck. Разница между медленным и быстрым I/O — от TLE до AC.
-
-### Kotlin Fast I/O
-
-```kotlin
-/**
- * БАЗОВЫЙ БЫСТРЫЙ ВВОД
- *
- * Почему BufferedReader, а не Scanner?
- * ────────────────────────────────────
- * Scanner:
- * - Парсит каждый токен регулярными выражениями
- * - Синхронизирован (thread-safe, но медленнее)
- * - ~2.5 секунд на 10^6 чисел
- *
- * BufferedReader:
- * - Читает большими блоками (буфер 8KB по умолчанию)
- * - Минимум системных вызовов
- * - ~0.5 секунд на 10^6 чисел (5x быстрее!)
- *
- * ВЫВОД: Для N > 10^4 всегда используй BufferedReader
- */
-
-import java.io.BufferedReader
-import java.io.PrintWriter
-
-fun main() {
-    val br = System.`in`.bufferedReader()
-    val bw = PrintWriter(System.out)
-
-    /**
-     * StringTokenizer vs split(" ")
-     * ─────────────────────────────
-     * split(" "):
-     * - Создает массив строк
-     * - Использует регулярные выражения
-     * - Выделяет много памяти
-     *
-     * StringTokenizer:
-     * - Итератор (не создает массив сразу)
-     * - Простое разделение по пробелам
-     * - Быстрее на 30-50% для больших строк
-     */
-    val st = java.util.StringTokenizer(br.readLine())
-    val n = st.nextToken().toInt()
-    val arr = IntArray(n) { st.nextToken().toInt() }
-
-    bw.println(arr.sum())
-
-    /**
-     * КРИТИЧНО: flush() в конце!
-     * ─────────────────────────
-     * PrintWriter буферизует вывод. Без flush():
-     * - Данные остаются в буфере
-     * - Программа завершается → данные теряются
-     * - Judge получает пустой вывод → WA
-     *
-     * АЛЬТЕРНАТИВА: PrintWriter(System.out, true) — autoflush,
-     * но это МЕДЛЕННЕЕ (flush после каждого println)
-     */
-    bw.flush()
+/** These mask helpers intentionally accept only nonnegative Int masks. */
+fun hasNonnegativeBit(mask: Int, index: Int): Boolean {
+    require(mask >= 0 && index in 0..30)
+    return ((mask ushr index) and 1) != 0
 }
 
-// === Удобный template с функциями-хелперами ===
-
-/**
- * @JvmField — зачем это нужно?
- * ────────────────────────────
- * В Kotlin top-level val компилируется в:
- * - private static field + public static getter
- *
- * Каждый вызов br.readLine() → getBr().readLine()
- * В горячих циклах это лишний overhead!
- *
- * @JvmField говорит компилятору:
- * - Сделать поле public static без getter
- * - Прямой доступ к полю, без вызова метода
- *
- * Экономия: ~5-10% на задачах с интенсивным I/O
- */
-@JvmField val br = System.`in`.bufferedReader()
-@JvmField val bw = java.io.PrintWriter(System.out)
-
-fun readLine(): String = br.readLine()
-fun readInt() = readLine().toInt()
-fun readLong() = readLine().toLong()
-fun readInts() = readLine().split(" ").map { it.toInt() }
-fun readLongs() = readLine().split(" ").map { it.toLong() }
-
-// Для очень большого ввода — StringTokenizer
-fun readIntsFast(): IntArray {
-    val st = java.util.StringTokenizer(readLine())
-    return IntArray(st.countTokens()) { st.nextToken().toInt() }
+fun clearLowestSetBit(mask: Int): Int {
+    require(mask >= 0)
+    return mask and (mask - 1)
 }
 
-fun main() {
-    val n = readInt()
-    val arr = readIntsFast()
+fun isPositivePowerOfTwo(value: Int): Boolean = value > 0 && (value and (value - 1)) == 0
 
-    bw.println(arr.max())
-    bw.flush()
-}
-```
-
-### Java Fast I/O
-
-```java
-/**
- * FastReader класс (РЕКОМЕНДУЕТСЯ)
- *
- * Зачем нужен свой класс вместо Scanner?
- * ──────────────────────────────────────
- * Scanner — удобный, но медленный:
- * - nextInt(), nextLong() парсят через regex
- * - Синхронизирован для thread-safety
- *
- * FastReader — лучшее из двух миров:
- * - BufferedReader для быстрого чтения
- * - StringTokenizer для разбора строки
- * - Удобный API: nextInt(), nextLong()
- *
- * ПРОИЗВОДИТЕЛЬНОСТЬ:
- * Scanner:    ~2.5 сек на 10^6 чисел
- * FastReader: ~0.5 сек на 10^6 чисел
- */
-
-import java.io.*;
-import java.util.*;
-
-public class Main {
-    static BufferedReader br = new BufferedReader(new InputStreamReader(System.in));
-    static PrintWriter out = new PrintWriter(new BufferedOutputStream(System.out));
-    static StringTokenizer st;
-
-    static String next() throws IOException {
-        while (st == null || !st.hasMoreTokens())
-            st = new StringTokenizer(br.readLine());
-        return st.nextToken();
-    }
-
-    static int nextInt() throws IOException { return Integer.parseInt(next()); }
-    static long nextLong() throws IOException { return Long.parseLong(next()); }
-    static double nextDouble() throws IOException { return Double.parseDouble(next()); }
-
-    public static void main(String[] args) throws IOException {
-        int n = nextInt();
-        int[] arr = new int[n];
-        for (int i = 0; i < n; i++) arr[i] = nextInt();
-
-        out.println(Arrays.stream(arr).sum());
-
-        // КРИТИЧНО! Без flush данные останутся в буфере и не выведутся
-        out.flush();
-    }
-}
-```
-
-### C++ Fast I/O
-
-```cpp
-#include <bits/stdc++.h>
-using namespace std;
-
-int main() {
-    /**
-     * УСКОРЕНИЕ C++ I/O
-     *
-     * sync_with_stdio(false):
-     * ───────────────────────
-     * По умолчанию C++ streams синхронизированы с C stdio (printf/scanf).
-     * Это позволяет смешивать cout и printf в одной программе,
-     * но добавляет overhead на каждую операцию I/O.
-     *
-     * Отключение синхронизации:
-     * - cin/cout работают независимо от stdin/stdout
-     * - Ускорение в 3-4 раза!
-     * - ВАЖНО: После этого нельзя использовать printf/scanf!
-     */
-    ios_base::sync_with_stdio(false);
-
-    /**
-     * cin.tie(nullptr):
-     * ──────────────────
-     * По умолчанию cin "привязан" к cout:
-     * - Перед каждым cin автоматически вызывается cout.flush()
-     * - Нужно для интерактивных программ (ввод после вывода)
-     *
-     * В соревновательном программировании:
-     * - Обычно читаем всё, потом выводим всё
-     * - Автоматический flush не нужен — это лишний overhead
-     * - tie(nullptr) отключает эту связь
-     */
-    cin.tie(nullptr);
-
-    int n;
-    cin >> n;
-    vector<int> arr(n);
-    for (int& x : arr) cin >> x;
-
-    cout << accumulate(arr.begin(), arr.end(), 0LL) << '\n';
-
-    return 0;
-}
-
-// ВАЖНО: После sync_with_stdio(false) НЕ использовать printf/scanf!
-```
-
-### Сравнение скорости
-
-| Метод | Время (10^6 integers) |
-|-------|----------------------|
-| Scanner (Java) | ~2.5 сек |
-| BufferedReader + StringTokenizer | ~0.5 сек |
-| DataInputStream (custom) | ~0.3 сек |
-| cin без оптимизации | ~1.5 сек |
-| cin с sync_with_stdio(false) | ~0.4 сек |
-
----
-
-## 2. Code Template
-
-### Kotlin Competitive Template
-
-```kotlin
-@file:Suppress("NOTHING_TO_INLINE")
-
-import java.io.*
-import java.util.*
-
-// === I/O ===
-@JvmField val INPUT = System.`in`
-@JvmField val OUTPUT = System.out
-@JvmField val br = INPUT.bufferedReader()
-@JvmField val bw = PrintWriter(OUTPUT, false)
-
-fun readLine(): String = br.readLine()
-fun readInt() = readLine().toInt()
-fun readLong() = readLine().toLong()
-fun readInts() = readLine().split(" ").map { it.toInt() }
-fun readLongs() = readLine().split(" ").map { it.toLong() }
-
-inline fun readIntArray(n: Int) = IntArray(n) { readInt() }
-inline fun readLongArray(n: Int) = LongArray(n) { readLong() }
-
-fun readIntsFast(): IntArray {
-    val st = StringTokenizer(readLine())
-    return IntArray(st.countTokens()) { st.nextToken().toInt() }
-}
-
-// === Constants ===
-const val MOD = 1_000_000_007L
-const val INF = Int.MAX_VALUE / 2
-const val LINF = Long.MAX_VALUE / 2
-
-// === Utility ===
-inline fun <T> Iterable<T>.sumByLong(selector: (T) -> Long): Long {
-    var sum = 0L
-    for (element in this) sum += selector(element)
-    return sum
-}
-
-// === Main ===
-fun solve() {
-    val n = readInt()
-    val arr = readIntsFast()
-
-    // Solution here
-
-    bw.println("answer")
-}
-
-fun main() {
-    val t = 1  // readInt() for multiple test cases
-    repeat(t) { solve() }
-    bw.flush()
-}
-```
-
-### C++ Competitive Template
-
-```cpp
-#include <bits/stdc++.h>
-using namespace std;
-
-// === Type aliases ===
-using ll = long long;
-using ull = unsigned long long;
-using pii = pair<int, int>;
-using pll = pair<ll, ll>;
-using vi = vector<int>;
-using vll = vector<ll>;
-using vvi = vector<vi>;
-using vpii = vector<pii>;
-
-// === Macros ===
-#define all(x) (x).begin(), (x).end()
-#define rall(x) (x).rbegin(), (x).rend()
-#define sz(x) (int)(x).size()
-#define pb push_back
-#define eb emplace_back
-#define fi first
-#define se second
-
-// === Constants ===
-const int MOD = 1e9 + 7;
-const int INF = 1e9;
-const ll LINF = 1e18;
-
-// === Debug ===
-#ifdef LOCAL
-#define debug(x) cerr << #x << " = " << (x) << endl
-#else
-#define debug(x)
-#endif
-
-// === I/O ===
-template<typename T>
-void read(vector<T>& v) { for (auto& x : v) cin >> x; }
-
-template<typename T>
-void print(const vector<T>& v, string sep = " ") {
-    for (int i = 0; i < sz(v); i++) cout << v[i] << (i < sz(v)-1 ? sep : "\n");
-}
-
-void solve() {
-    int n;
-    cin >> n;
-    vi a(n);
-    read(a);
-
-    // Solution here
-
-    cout << "answer\n";
-}
-
-int main() {
-    ios_base::sync_with_stdio(false);
-    cin.tie(nullptr);
-
-    int t = 1;
-    // cin >> t;
-    while (t--) solve();
-
-    return 0;
-}
-```
-
----
-
-## 3. Modular Arithmetic
-
-### Зачем MOD = 10^9 + 7?
-
-```
-1. Первое 10-значное простое число
-2. Помещается в int (2^30 ≈ 10^9)
-3. Два числа можно умножить без overflow в long long
-4. Простое → существует модульный обратный
-```
-
-### Базовые операции
-
-```kotlin
-const val MOD = 1_000_000_007L
-
-/**
- * БЕЗОПАСНЫЙ ОСТАТОК ПО МОДУЛЮ
- *
- * Проблема: В Kotlin/Java оператор % сохраняет знак делимого:
- * - (-5) % 3 = -2  (а не 1!)
- * - (-7) % 4 = -3  (а не 1!)
- *
- * Для модульной арифметики нужен ПОЛОЖИТЕЛЬНЫЙ остаток:
- * - (-5) mod 3 = 1
- * - (-7) mod 4 = 1
- *
- * Формула: ((a % MOD) + MOD) % MOD
- * ────────────────────────────────
- * Шаг 1: a % MOD → может быть отрицательным (от -MOD+1 до MOD-1)
- * Шаг 2: + MOD   → сдвигаем в положительную область (от 1 до 2*MOD-1)
- * Шаг 3: % MOD   → нормализуем (от 0 до MOD-1)
- *
- * ПРИМЕР: a = -5, MOD = 3
- * (-5) % 3 = -2
- * -2 + 3 = 1
- * 1 % 3 = 1 ✓
- */
-fun Long.mod() = ((this % MOD) + MOD) % MOD
-fun Int.mod() = this.toLong().mod()
-
-// Сложение
-fun addMod(a: Long, b: Long): Long = (a + b).mod()
-
-// Вычитание
-fun subMod(a: Long, b: Long): Long = (a - b).mod()
-
-// Умножение
-fun mulMod(a: Long, b: Long): Long = (a * b).mod()
-```
-
-### Binary Exponentiation
-
-```kotlin
-/**
- * Быстрое возведение в степень по модулю
- *
- * Time: O(log n)
- *
- * WHY: a^n mod m вычисляется за log(n) умножений
- * используя свойство: a^n = (a^(n/2))^2 для четных n
- */
-fun powMod(base: Long, exp: Long, mod: Long = MOD): Long {
-    var result = 1L
-    var b = base % mod
-    var e = exp
-
-    /**
-     * БИНАРНОЕ ВОЗВЕДЕНИЕ В СТЕПЕНЬ
-     *
-     * Идея: представить exp в двоичной системе и использовать свойства степеней
-     *
-     * ПРИМЕР: 3^13 (exp = 13 = 1101₂)
-     * ─────────────────────────────────
-     * 13 = 8 + 4 + 1 = 2³ + 2² + 2⁰
-     * 3^13 = 3^8 × 3^4 × 3^1
-     *
-     * Итерация:   e(двоич)   бит=1?   result        base
-     * ───────────────────────────────────────────────────
-     * Старт:      1101       -        1             3
-     * i=0:        1101       ДА       1×3=3         3²=9
-     * i=1:        0110       НЕТ      3             9²=81
-     * i=2:        0011       ДА       3×81=243      81²=6561
-     * i=3:        0001       ДА       243×6561      (не нужен)
-     *
-     * ИТОГО: 4 умножения вместо 12!
-     */
-    while (e > 0) {
-        // Если младший бит exp равен 1, добавляем текущую степень в результат
-        if (e and 1L == 1L) {
-            result = (result * b) % mod
-        }
-        // base → base² (следующая степень двойки)
-        // e → e/2 (сдвигаем биты вправо)
-        b = (b * b) % mod
-        e = e shr 1
-    }
-
-    return result
-}
-
-// Пример: 2^10 mod (10^9+7)
-val result = powMod(2, 10)  // = 1024
-```
-
-### Modular Inverse (Обратный элемент)
-
-```kotlin
-/**
- * Модульный обратный элемент через теорему Ферма
- *
- * WHY: a^(-1) ≡ a^(p-2) (mod p) для простого p
- *
- * Применяется когда нужно "делить" по модулю:
- * (a / b) mod p = (a * b^(-1)) mod p
- */
-fun modInverse(a: Long, mod: Long = MOD): Long {
-    return powMod(a, mod - 2, mod)
-}
-
-// Деление по модулю
-fun divMod(a: Long, b: Long): Long {
-    return mulMod(a, modInverse(b))
-}
-
-// Пример: (10 / 2) mod (10^9+7)
-val result = divMod(10, 2)  // = 5
-```
-
-### Factorial и Binomial Coefficients
-
-```kotlin
-/**
- * Предподсчет факториалов и обратных факториалов
- *
- * WHY: позволяет вычислять C(n, k) за O(1) после предподсчета
- */
-class Combinatorics(maxN: Int) {
-    private val fact = LongArray(maxN + 1)
-    private val invFact = LongArray(maxN + 1)
-
-    init {
-        /**
-         * ШАГ 1: Предподсчет факториалов
-         * ──────────────────────────────
-         * fact[i] = i! mod MOD
-         *
-         * Строим итеративно:
-         * fact[0] = 1
-         * fact[1] = 1 × 1 = 1
-         * fact[2] = 1 × 2 = 2
-         * fact[3] = 2 × 3 = 6
-         * ...
-         *
-         * Сложность: O(n)
-         */
-        fact[0] = 1
-        for (i in 1..maxN) {
-            fact[i] = (fact[i - 1] * i) % MOD
-        }
-
-        /**
-         * ШАГ 2: Обратный факториал через теорему Ферма
-         * ──────────────────────────────────────────────
-         * invFact[i] = (i!)^(-1) mod MOD
-         *
-         * Теорема Ферма: a^(-1) ≡ a^(p-2) mod p (для простого p)
-         *
-         * Оптимизация: вычисляем только invFact[maxN],
-         * остальные получаем из рекуррентного соотношения
-         */
-        invFact[maxN] = modInverse(fact[maxN])
-
-        /**
-         * ШАГ 3: Заполнение обратных факториалов снизу вверх
-         * ────────────────────────────────────────────────────
-         * Используем соотношение:
-         * (n-1)! = n! / n
-         *
-         * Для обратных:
-         * ((n-1)!)^(-1) = (n!)^(-1) × n
-         *
-         * ПРИМЕР: n = 5
-         * invFact[5] = (5!)^(-1)  (вычислили через Ферма)
-         * invFact[4] = invFact[5] × 5 = (5!)^(-1) × 5 = (4!)^(-1)
-         * invFact[3] = invFact[4] × 4 = (4!)^(-1) × 4 = (3!)^(-1)
-         * ...
-         *
-         * Это O(n) вместо O(n × log p) если считать каждый через Ферма!
-         */
-        for (i in maxN - 1 downTo 0) {
-            invFact[i] = (invFact[i + 1] * (i + 1)) % MOD
-        }
-    }
-
-    /**
-     * C(n, k) = n! / (k! * (n-k)!)
-     */
-    fun nCr(n: Int, k: Int): Long {
-        if (k < 0 || k > n) return 0L
-        return (fact[n] * invFact[k] % MOD) * invFact[n - k] % MOD
-    }
-
-    /**
-     * P(n, k) = n! / (n-k)!
-     */
-    fun nPr(n: Int, k: Int): Long {
-        if (k < 0 || k > n) return 0L
-        return fact[n] * invFact[n - k] % MOD
-    }
-
-    fun factorial(n: Int) = fact[n]
-}
-
-// Использование:
-val comb = Combinatorics(200_000)
-println(comb.nCr(10, 3))  // = 120
-```
-
----
-
-## 4. Bit Manipulation
-
-### Основные операции
-
-```kotlin
-// === Базовые битовые операции ===
-
-// Проверить i-й бит
-fun getBit(n: Int, i: Int): Boolean = (n shr i) and 1 == 1
-
-// Установить i-й бит в 1
-fun setBit(n: Int, i: Int): Int = n or (1 shl i)
-
-// Сбросить i-й бит в 0
-fun clearBit(n: Int, i: Int): Int = n and (1 shl i).inv()
-
-// Переключить i-й бит
-fun toggleBit(n: Int, i: Int): Int = n xor (1 shl i)
-
-// Количество единичных битов
-fun popcount(n: Int): Int = Integer.bitCount(n)
-
-// Количество ведущих нулей
-fun leadingZeros(n: Int): Int = Integer.numberOfLeadingZeros(n)
-
-// Количество trailing нулей (позиция младшего бита)
-fun trailingZeros(n: Int): Int = Integer.numberOfTrailingZeros(n)
-
-// Позиция старшего бита (0-indexed, -1 если n=0)
-fun highestBit(n: Int): Int = if (n == 0) -1 else 31 - Integer.numberOfLeadingZeros(n)
-```
-
-### Полезные трюки
-
-```kotlin
-// === Часто используемые bit tricks ===
-
-// 1. Проверка на степень двойки
-fun isPowerOfTwo(n: Int): Boolean = n > 0 && (n and (n - 1)) == 0
-
-// 2. Округление до следующей степени двойки
-fun nextPowerOfTwo(n: Int): Int {
-    if (n <= 0) return 1
-    var x = n - 1
-    x = x or (x shr 1)
-    x = x or (x shr 2)
-    x = x or (x shr 4)
-    x = x or (x shr 8)
-    x = x or (x shr 16)
-    return x + 1
-}
-
-// 3. Выделение младшего установленного бита
-fun lowestSetBit(n: Int): Int = n and (-n)
-
-// 4. Сброс младшего установленного бита
-fun clearLowestSetBit(n: Int): Int = n and (n - 1)
-
-// 5. Все биты справа от младшего установленного бита
-fun rightPropagateLowest(n: Int): Int = n or (n - 1)
-
-// 6. Swap без временной переменной
-fun swap(a: Int, b: Int): Pair<Int, Int> {
-    var x = a xor b
-    val y = x xor b  // y = a
-    x = x xor y      // x = b
-    return Pair(x, y)
-}
-
-// 7. Абсолютное значение без ветвлений
-fun absNoBranch(n: Int): Int {
-    val mask = n shr 31
-    return (n xor mask) - mask
-}
-
-// 8. Максимум без ветвлений
-fun maxNoBranch(a: Int, b: Int): Int {
-    return a - ((a - b) and ((a - b) shr 31))
-}
-```
-
-### Перебор подмножеств
-
-```kotlin
-// === Итерация по подмножествам ===
-
-/**
- * Перебор всех непустых подмножеств множества mask
- *
- * WHY: Важный паттерн для bitmask DP
- * Сложность: O(2^popcount(mask))
- */
-fun iterateSubsets(mask: Int, action: (Int) -> Unit) {
+fun forEachNonemptySubset(mask: Int, action: (Int) -> Unit) {
+    require(mask >= 0)
     var subset = mask
-    while (subset > 0) {
+    while (subset != 0) {
         action(subset)
         subset = (subset - 1) and mask
     }
 }
-
-// Пример: подмножества mask = 0b1011 = 11
-// Выведет: 11, 10, 9, 8, 3, 2, 1
-iterateSubsets(11) { println(it) }
-
-/**
- * Перебор всех масок размера k из n битов
- */
-fun iterateMasksOfSizeK(n: Int, k: Int, action: (Int) -> Unit) {
-    if (k == 0) {
-        action(0)
-        return
-    }
-
-    var mask = (1 shl k) - 1  // Начинаем с k младших битов
-    val maxMask = 1 shl n
-
-    while (mask < maxMask) {
-        action(mask)
-
-        /**
-         * GOSPER'S HACK — получение следующей комбинации с тем же числом битов
-         *
-         * ПРИМЕР: mask = 0b0110 (выбраны биты 1 и 2)
-         * Хотим: следующая маска с 2 битами → 0b1001, 0b1010, 0b1100
-         *
-         * КАК ЭТО РАБОТАЕТ:
-         * ─────────────────
-         * 1. lowest = mask & (-mask)
-         *    Выделяем младший установленный бит
-         *    0b0110 & 0b1010 = 0b0010
-         *
-         * 2. ripple = mask + lowest
-         *    Добавляем 1 к младшему биту — это "перенос"
-         *    0b0110 + 0b0010 = 0b1000
-         *
-         * 3. ones = ((mask ^ ripple) >> 2) / lowest
-         *    Вычисляем сколько единиц нужно вернуть в младшие биты
-         *    mask ^ ripple = 0b1110 (изменённые биты)
-         *    >> 2 / lowest — нормализация
-         *
-         * 4. mask = ripple | ones
-         *    Объединяем: старший бит переноса + младшие единицы
-         *
-         * ПОСЛЕДОВАТЕЛЬНОСТЬ для n=4, k=2:
-         * 0011 → 0101 → 0110 → 1001 → 1010 → 1100 → конец
-         */
-        val lowest = mask and (-mask)
-        val ripple = mask + lowest
-        val ones = ((mask xor ripple) shr 2) / lowest
-        mask = ripple or ones
-    }
-}
-
-// Пример: все маски размера 2 из 4 битов
-// Выведет: 3, 5, 6, 9, 10, 12
-iterateMasksOfSizeK(4, 2) { println(it) }
 ```
 
----
+The subset loop visits every nonempty subset once, in descending mask order; for mask zero it visits none. Its total work is proportional to the number of subsets, `2^k−1` when the mask has `k` set bits. It is therefore suitable only when `k` is small enough for that exponential work. Guard shifts and loop limits before computing `1 shl n`; shifting by a width-sized or larger count does not create a wider integer. For branchless tricks, write a proof and a boundary test before using them. For example, a maximum formula based on `a−b` fails when the subtraction overflows; the readable built-in `maxOf(a, b)` avoids that unnecessary risk.
 
-## 5. Debugging Techniques
+## 7. Data structures: copy the contract, not just the code
 
-### Debug Print Макросы
+A code template is a cached implementation decision. It should record the invariant, supported operations, identity or sentinel, indexing and complexity, together with every operation’s preconditions. A snippet that omits those details is not “pretested boilerplate”; it is an unreviewed dependency.
+
+- **Disjoint-set union (DSU):** supports merging components and asking whether two elements currently share a component. Path compression plus union by size or rank gives inverse-Ackermann amortized time over a sequence of operations, as described in the [DSU reference](https://cp-algorithms.com/data_structures/disjoint_set_union.html). Ordinary DSU does not support arbitrary deletion of an edge or general dynamic connectivity. The recursive `find` is concise, but an iterative implementation avoids recursion-depth concerns; the companion file includes one.
+- **Fenwick tree:** stores prefix aggregates with point-delta updates, most naturally for an additive group such as integer sums. A range sum `[l,r)` is `prefix(r)−prefix(l)`. Point updates and prefix queries take `O(log n)` time, and the tree uses `O(n)` storage. The one-based internal low-bit representation is an implementation detail behind a zero-based public API. It does not directly support arbitrary point assignment for every aggregate; derive the delta and confirm the operation’s algebraic requirements. See the [Fenwick-tree reference](https://cp-algorithms.com/data_structures/fenwick.html).
+- **Segment tree:** combines values over ranges using an associative operation and an identity element. For sums, the identity is `0`; for minimum, it is positive infinity (or an explicit empty result). A query over `[l,r)` returns the identity for an empty range. Point assignment and range queries take `O(log n)` time after `O(n)` storage is built. If the operation is not commutative, preserve left-to-right combination order. The recursive `4n` layout is a common bound for a nonempty array, not a complete empty-input contract. See the [segment-tree reference](https://cp-algorithms.com/data_structures/segment_tree.html).
+
+Before reusing a template, test the smallest supported size, an empty range if supported, first and last indices, repeated updates and no-op merges, plus values near the aggregate type’s limits. The examples in [[../examples/ImplementationSafety.kt]] exercise these cases.
+
+## 8. Reusable templates should reduce risk
+
+A useful contest template is small enough to understand under pressure. Keep only components whose code you have read and compiled; test them under the language version in use. A template should make the problem-specific part obvious, not hide it behind macros, implicit globals, or clever control flow.
+
+A sensible Kotlin batch skeleton is:
 
 ```kotlin
-/**
- * DEBUG РЕЖИМ
- *
- * КРИТИЧНО: Выключить перед submit!
- * ─────────────────────────────────
- * DEBUG = true → вывод в System.err
- * DEBUG = false → код полностью удаляется компилятором (inline!)
- *
- * Почему System.err, а не System.out?
- * - System.out идёт в judge → может испортить ответ
- * - System.err не проверяется judge'ом
- * - На локальной машине оба видны в консоли
- *
- * ВАЖНО: На некоторых судьях вывод в stderr замедляет программу!
- * Поэтому DEBUG = false перед отправкой ОБЯЗАТЕЛЬНО
- */
-const val DEBUG = true  // ← ВЫКЛЮЧИТЬ ПЕРЕД SUBMIT!
-
-inline fun debug(vararg args: Any?) {
-    if (DEBUG) {
-        System.err.println(args.joinToString(" "))
+fun main() {
+    val input = FastScanner()
+    val tests = input.nextLongOrNull() ?: return
+    require(tests in 0..Int.MAX_VALUE.toLong())
+    val output = StringBuilder()
+    repeat(tests.toInt()) {
+        val n = input.nextInt()
+        require(n >= 0)
+        var sum = 0L
+        repeat(n) { sum = Math.addExact(sum, input.nextLong()) }
+        output.append(sum).append('\n')
     }
+    require(input.nextLongOrNull() == null) { "Unexpected extra input token" }
+    print(output)
 }
-
-inline fun <T> T.dbg(): T {
-    if (DEBUG) System.err.println("DBG: $this")
-    return this
-}
-
-// Использование:
-val result = someFunction(arr).dbg()  // Выведет результат
-debug("n =", n, "arr =", arr.toList())
 ```
+
+This is only a skeleton: the statement must really contain a test-case count, the sum must fit in `Long`, and `FastScanner` is defined in the linked companion. `StringBuilder` retains the entire output in memory, so write through a `BufferedWriter` when output volume makes that storage significant; let its buffer handle ordinary batch writes and flush at the end. If output is interactive, buffering all responses until the end is incorrect. If the statement has one case without a leading count, reading `testCases` consumes the wrong token. Templates are valuable precisely because their preconditions are visible and easy to adapt.
+
+C++ `#include <bits/stdc++.h>` is a common contest-environment convenience, but it is not a standard C++ header. Type aliases are usually easier to audit than a large set of token-replacing macros. If synchronization is disabled, do so before stream I/O and use one I/O family consistently. The selected compiler and standard library remain part of the problem contract. The following batch example is compiled and run by the companion checker; its noninteractive assumptions are explicit.
 
 ```cpp
-// C++ debug macros
-#ifdef LOCAL
-#define debug(x) cerr << #x << " = " << (x) << endl
-#define debugv(v) { cerr << #v << ": "; for(auto& x : v) cerr << x << " "; cerr << endl; }
-#define debugm(m) { cerr << #m << ":\n"; for(auto& row : m) { for(auto& x : row) cerr << x << " "; cerr << endl; } }
-#else
-#define debug(x)
-#define debugv(v)
-#define debugm(m)
-#endif
+#include <iostream>
+
+int main() {
+    // Batch input only: make the choice before touching either stream.
+    std::ios_base::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+
+    int test_cases;
+    if (!(std::cin >> test_cases)) return 0;
+    while (test_cases-- > 0) {
+        int n;
+        std::cin >> n;  // The input contract guarantees n >= 0.
+        long long sum = 0;
+        for (int i = 0; i < n; ++i) {
+            long long value;
+            std::cin >> value;
+            sum += value;  // The constraints guarantee the sum fits.
+        }
+        std::cout << sum << '\n';
+    }
+}
 ```
 
-### Stress Testing
+## 9. Debug by narrowing the first wrong state
+
+Printing can expose a wrong parse, invariant, or transition, but dumping a million-element array can hide the signal and consume substantial time. Send diagnostics to the diagnostic stream, keep them behind a local-only switch, and remove or disable them before submission. A judge may capture or limit standard error; it is not a guaranteed private channel.
+
+A productive sequence is:
+
+1. Check the smallest valid case by hand.
+2. Add assertions for bounds and invariants, such as `0 <= left && left <= right && right <= n`.
+3. Print only the first few states around the suspected transition.
+4. Compare the optimized result with a simple trusted implementation on the same small input.
+5. Reduce a failing input until the smallest counterexample remains.
+6. Turn the counterexample into a regression test.
+
+When several edits were made at once, revert or disable half of the recent changes to locate the first region that changes the result. This is binary search over *changes*, not a substitute for understanding the state invariant. A debugger can be faster for inspecting nested state; print-debugging is a tool, not a contest law.
+
+```mermaid
+flowchart LR
+  A[Reproduce failure] --> B[Check parsing and smallest cases]
+  B --> C[Assert the invariant]
+  C --> D[Compare with a simple oracle]
+  D --> E[Minimize the counterexample]
+  E --> F[Add a regression test]
+  F --> G[Optimize only after correctness]
+```
+
+## 10. Differential and stress testing
+
+Differential testing compares two implementations of the *same specified result*: a slow, simple oracle for small inputs and the optimized implementation. It is powerful when the two versions are structurally different. If both copy the same mistaken formula, agreement proves little.
+
+Record a fixed random seed with each generated test so a failure can be replayed. Generate legal cases, compare parsed answers rather than irrelevant whitespace when the output format permits, and print the seed plus the complete failing input. Then minimize it: delete elements, reduce magnitudes, shrink graph size, or remove operations while preserving the mismatch. The minimal case often reveals the violated precondition.
+
+A random test suite is evidence rather than proof. Derive boundary cases from the constraints: minimum and maximum sizes, values near numeric limits, duplicates, and sorted or all-equal inputs. If supported, include empty structures; for graph tasks, include disconnected cases. Use multiple test cases to reveal stale state, and keep a brute-force oracle within its own resource limits.
+
+The Python standard library exposes standard input and output streams, including a byte-oriented interface. See the official [Python `sys` documentation](https://docs.python.org/3/library/sys.html#sys.stdin) when applying these ideas there. Python integers grow beyond fixed-width machine sizes. Conversion and allocation still cost time and memory, so the limits matter. A language’s convenient numeric behavior does not remove the need to analyze complexity and memory.
+
+## 11. Optimize from a measurement, not a slogan
+
+Correctness comes first; asymptotic complexity usually matters before instruction-level tuning. But the blanket statement “`O(n log n)` is always better than `O(n²)`” is false at small sizes, and operation counts alone do not determine elapsed time. Choose an algorithm from the limits, then profile or benchmark the suspected hot path with a representative workload and the actual runtime.
+
+For a meaningful comparison, hold compiler flags constant along with the runtime and machine conditions. Warm up a JIT where relevant; repeat runs and report the distribution with the environment. Measure parsing independently when diagnosing a bottleneck. Then isolate algorithm time from output costs. A timing such as “Scanner takes 2.5 seconds per million integers” is not an API guarantee. Record the machine and JDK; report the input generator and warmup procedure with the exact command.
+
+Prefer the simplest implementation that meets the measured limit with margin. Micro-optimizations can make the invariant harder to see; a less clever implementation is often easier to validate. This is a reliability choice, not an argument that abstractions or readable code are inherently slow.
+
+## 12. A pre-submit review
+
+### Contract and bounds
+
+- Does token parsing match the input grammar, including the stated case count and value format?
+- Do values and intermediate expressions fit the chosen type, with unreachable sentinels kept distinct from valid answers?
+- Are the indexing and interval conventions consistent at the input boundary and inside each helper?
+- Does every test case receive fresh state? Include per-case arrays and maps, then reset graph flags and DP values that are reused.
+
+### Algorithm and structures
+
+- What invariant does each loop maintain? For every state transition, explain why the invariant remains true.
+- Have the prerequisites for the greedy choice, binary-search predicate, and modular operation been proved?
+- Does each data structure support the exact updates and queries required by the task?
+- Are empty or singleton inputs supported, and have duplicate and boundary values been checked?
+- Could a deep input exceed the recursion or memory limits of the target runtime?
+
+### Execution and output
+
+- Does the code compile with the judge’s specified language version?
+- Does batch output contain only the required text?
+- Is output flushed before the judge must respond in an interactive task?
+- Are local diagnostics disabled?
+- Has the optimized code been checked against small examples and an independent oracle?
+
+## 13. Worked failure: a correct idea with the wrong intermediate type
+
+Suppose a task asks for the sum of `n` nonnegative values, each at most `1_000_000_000`, and allows `n = 200_000`. The maximum sum is `200_000_000_000_000`, which exceeds 32-bit `Int` but fits in signed 64-bit `Long`. The algorithm is `O(n)` and conceptually correct; an `Int` accumulator still returns a wrong result.
+
+The repair is not merely to change the final variable:
 
 ```kotlin
-/**
- * Stress test framework
- *
- * WHY: находит минимальный тест, на котором решение даёт неправильный ответ
- */
-object StressTest {
-    private val random = java.util.Random()
-
-    // Генерация случайного числа в диапазоне [l, r]
-    fun randInt(l: Int, r: Int): Int = l + random.nextInt(r - l + 1)
-
-    // Генерация случайного массива
-    fun randArray(n: Int, l: Int, r: Int): IntArray {
-        return IntArray(n) { randInt(l, r) }
-    }
-
-    // Генерация случайной перестановки
-    fun randPermutation(n: Int): IntArray {
-        val arr = IntArray(n) { it + 1 }
-        for (i in n - 1 downTo 1) {
-            val j = random.nextInt(i + 1)
-            val tmp = arr[i]
-            arr[i] = arr[j]
-            arr[j] = tmp
-        }
-        return arr
-    }
-
-    // Генерация случайного дерева
-    fun randTree(n: Int): List<Pair<Int, Int>> {
-        val edges = mutableListOf<Pair<Int, Int>>()
-        for (i in 2..n) {
-            val parent = randInt(1, i - 1)
-            edges.add(Pair(parent, i))
-        }
-        return edges
-    }
-
-    /**
-     * Основная функция stress test
-     */
-    fun run(
-        iterations: Int = 1000,
-        generator: () -> Any,           // Генерирует входные данные
-        bruteForce: (Any) -> Any,       // Медленное, но правильное решение
-        optimized: (Any) -> Any         // Быстрое решение для тестирования
-    ) {
-        repeat(iterations) { i ->
-            val input = generator()
-            val expected = bruteForce(input)
-            val actual = optimized(input)
-
-            if (expected != actual) {
-                System.err.println("FAILED on iteration $i!")
-                System.err.println("Input: $input")
-                System.err.println("Expected: $expected")
-                System.err.println("Actual: $actual")
-                return
-            }
-
-            if (i % 100 == 0) {
-                System.err.println("Passed $i iterations...")
-            }
-        }
-        System.err.println("All $iterations tests passed!")
-    }
-}
-
-// Пример использования:
-fun main() {
-    StressTest.run(
-        iterations = 10000,
-        generator = {
-            val n = StressTest.randInt(1, 100)
-            StressTest.randArray(n, -100, 100)
-        },
-        bruteForce = { input ->
-            val arr = input as IntArray
-            arr.maxOrNull()  // O(n)
-        },
-        optimized = { input ->
-            val arr = input as IntArray
-            // Ваше оптимизированное решение
-            arr.maxOrNull()
-        }
-    )
-}
+var total = 0L
+for (x in values) total = Math.addExact(total, x.toLong())
 ```
 
-### Bash Stress Test Script
+Then test the boundary: `n` copies of the maximum allowed value. In production contest code you may remove `addExact` after the proof and test, but the proof must include the sum bound. A second counterexample is multiplication: `val product = (a * b).toLong()` has already multiplied as `Int` if both operands are `Int`; write `(a.toLong() * b)` and verify the result fits `Long`.
 
-```bash
-#!/bin/bash
-# stress_test.sh
+The same method generalizes: derive the worst intermediate value; select or restructure the representation; test a value near the boundary; only then optimize the checked version if measurement says the check matters.
 
-# WHY: автоматизированный stress test
-# Компилируем все решения
-g++ -O2 -o solution solution.cpp
-g++ -O2 -o brute brute.cpp
-g++ -O2 -o gen gen.cpp
+## 14. Connections and further reading
 
-for ((i = 1; ; i++)); do
-    # Генерируем тест
-    ./gen $i > test_input.txt
+- [[competitive-programming-overview]] explains the contest environment and the wider learning path. This chapter focuses on the code-level contracts that make an algorithm executable.
+- [[contest-strategy]] covers time allocation and deciding what to solve next. A compact, tested template reduces setup work, but no universal “minutes saved” claim follows without measuring an individual workflow.
+- [[common-mistakes]] places boundary and overflow defects in the wider context of debugging. It also covers state reset and output errors.
+- [[big-o-complexity]] explains why the algorithm’s growth rate matters, while profiling distinguishes asymptotic reasoning from actual runtime costs.
 
-    # Запускаем оба решения
-    ./solution < test_input.txt > solution_output.txt
-    ./brute < test_input.txt > brute_output.txt
+For data-structure derivations, see the [Fenwick-tree](https://cp-algorithms.com/data_structures/fenwick.html), [segment-tree](https://cp-algorithms.com/data_structures/segment_tree.html), and [DSU](https://cp-algorithms.com/data_structures/disjoint_set_union.html) references. For practical correctness work, Jon Bentley’s *Programming Pearls* develops small, testable problem-solving methods; read its examples as a source of techniques, not as benchmark measurements for a modern judge.
 
-    # Сравниваем
-    if ! diff -q solution_output.txt brute_output.txt > /dev/null; then
-        echo "FAILED on test $i"
-        echo "Input:"
-        cat test_input.txt
-        echo "Expected:"
-        cat brute_output.txt
-        echo "Actual:"
-        cat solution_output.txt
-        break
-    fi
+## Check your understanding
 
-    if ((i % 100 == 0)); then
-        echo "Passed $i tests..."
-    fi
-done
-```
+1) For `n` values bounded by `10⁹`, what maximum sum must you compare with `Int.MAX_VALUE`? Which operand must be widened before multiplication?
+2) Why is `readLine().split(" ")` not a correct general parser for a whitespace-token input contract?
+3) Under what conditions does Fermat’s formula produce a modular inverse? What fails when the denominator is divisible by the prime modulus?
+4) Why can `((a % m) + m) % m` overflow for a large positive `Long` modulus, and how can you normalize without that addition?
+5) How does a fixed seed make a failure reproducible, and how does a brute-force oracle detect disagreement? Explain how minimization then helps expose the violated assumption. Why is none alone a proof for all inputs?
+6) How can a smaller or structurally different second test case expose stale state left behind by the first?
+7) In an interactive task, at which protocol boundary must buffered output be flushed, and why is flushing every line of a batch task a different choice?
+8) What must be true of the operation and identity used by a segment tree? Why does the order of combination matter for a noncommutative operation?
+
+## Next steps
+
+| Goal | Resource | Why it follows |
+|---|---|---|
+| Classify the underlying algorithm | [[competitive/problem-classification]] | Choose a method from structure and constraints |
+| Plan contest time | [[competitive/contest-strategy]] | Allocate time to reading, implementation, and verification |
+| Revisit the whole path | [[competitive-programming-overview]] | Connect technique to platforms and practice |
+| Run the examples | [[../examples/ImplementationSafety.kt]], [[../examples/fast_io_cpp.cpp]], and [[../examples/check_implementation_safety.py]] | Compile, execute, and check bounded cases |
 
 ---
 
-## 6. Common Idioms
-
-### Частые паттерны
-
-```kotlin
-// === Array и коллекции ===
-
-// Создание 2D массива
-val grid = Array(n) { IntArray(m) }
-val dp = Array(n) { LongArray(m) { -1L } }
-
-// Подсчет элементов
-val count = arr.groupingBy { it }.eachCount()
-
-// Prefix sum
-val prefix = LongArray(n + 1)
-for (i in arr.indices) prefix[i + 1] = prefix[i] + arr[i]
-// Сумма [l, r) = prefix[r] - prefix[l]
-
-// Suffix sum
-val suffix = LongArray(n + 1)
-for (i in arr.indices.reversed()) suffix[i] = suffix[i + 1] + arr[i]
-
-// Координатное сжатие
-fun compress(arr: IntArray): Map<Int, Int> {
-    return arr.toSortedSet().withIndex().associate { it.value to it.index }
-}
-
-// === Математика ===
-
-// Безопасное деление с округлением вверх
-fun ceilDiv(a: Long, b: Long): Long = (a + b - 1) / b
-
-// GCD (встроенный)
-fun gcd(a: Long, b: Long): Long = if (b == 0L) a else gcd(b, a % b)
-
-/**
- * LCM — наименьшее общее кратное
- *
- * Формула: lcm(a, b) = a × b / gcd(a, b)
- *
- * ВАЖНО: порядок операций!
- * ────────────────────────
- * НЕПРАВИЛЬНО: a * b / gcd(a, b)
- *   - a * b может переполниться!
- *   - Пример: a = 10^9, b = 10^9 → a * b = 10^18 (overflow для Int!)
- *
- * ПРАВИЛЬНО: a / gcd(a, b) * b
- *   - Сначала делим — результат точный (gcd делит a нацело)
- *   - Потом умножаем — меньше шансов overflow
- *   - a / gcd ≤ a, поэтому (a / gcd) * b ≤ a * b
- */
-fun lcm(a: Long, b: Long): Long = a / gcd(a, b) * b
-
-// === Графы ===
-
-/**
- * Список смежности — стандартное представление графа
- *
- * Почему 0-indexed?
- * ────────────────
- * Во входных данных вершины часто 1-indexed: "1 2 3 ... n"
- * В массивах индексы 0-indexed: arr[0], arr[1], ...
- *
- * Если не конвертировать:
- * - adj[0] будет пустым (вершины 1..n)
- * - adj[n] выйдет за границы (ArrayIndexOutOfBounds)
- *
- * Конвертация: читаем u, делаем u - 1
- * Теперь вершины 0..n-1 соответствуют arr[0..n-1]
- */
-val adj = Array(n) { mutableListOf<Int>() }
-repeat(m) {
-    val (u, v) = readInts().map { it - 1 }  // 1-indexed → 0-indexed
-    adj[u].add(v)
-    adj[v].add(u)  // для неориентированного графа
-}
-
-// Взвешенный граф
-data class Edge(val to: Int, val weight: Long)
-val graph = Array(n) { mutableListOf<Edge>() }
-
-// === Сортировка ===
-
-// По нескольким ключам
-data class Item(val a: Int, val b: Int)
-val items = listOf(Item(1, 2), Item(2, 1))
-items.sortedWith(compareBy({ it.a }, { -it.b }))
-
-// Custom comparator
-arr.sortedWith { x, y -> x.length - y.length }
-```
-
-### Частые ошибки и их решения
-
-```kotlin
-// === Integer Overflow ===
-// BAD:
-val sum = arr.sum()  // Возвращает Int!
-
-// GOOD:
-val sum = arr.sumOf { it.toLong() }
-
-// === Off-by-one ===
-// BAD:
-for (i in 1..n) { ... }  // включает n
-
-// GOOD (если нужны индексы 0..n-1):
-for (i in 0 until n) { ... }
-for (i in arr.indices) { ... }
-
-// === Mutable collections ===
-// BAD (copy reference):
-val copy = list
-
-// GOOD:
-val copy = list.toMutableList()
-
-// === String concatenation в цикле ===
-// BAD:
-var s = ""
-repeat(n) { s += "x" }
-
-// GOOD:
-val sb = StringBuilder()
-repeat(n) { sb.append("x") }
-val s = sb.toString()
-
-// или
-val s = buildString { repeat(n) { append("x") } }
-```
-
----
-
-## 7. Data Structure Templates
-
-### Disjoint Set Union (DSU)
-
-```kotlin
-/**
- * Union-Find / Disjoint Set Union
- *
- * Time: O(α(n)) ≈ O(1) amortized per operation
- */
-class DSU(n: Int) {
-    private val parent = IntArray(n) { it }
-    private val rank = IntArray(n) { 0 }
-
-    /**
-     * FIND с PATH COMPRESSION (сжатие пути)
-     *
-     * Без сжатия пути:
-     * ─────────────────
-     * find(5): 5 → 4 → 3 → 2 → 1 → 0  (O(n) в худшем случае)
-     *
-     * Дерево:
-     *     0
-     *     ↑
-     *     1
-     *     ↑
-     *     2
-     *     ↑
-     *     3
-     *     ↑
-     *     4
-     *     ↑
-     *     5
-     *
-     * С PATH COMPRESSION:
-     * ─────────────────────
-     * После find(5) все элементы на пути указывают прямо на корень:
-     *
-     *        0
-     *   ↑  ↑  ↑  ↑  ↑
-     *   1  2  3  4  5
-     *
-     * Теперь find(5) = O(1)!
-     * Амортизированная сложность: O(α(n)) ≈ O(1)
-     */
-    fun find(x: Int): Int {
-        if (parent[x] != x) {
-            parent[x] = find(parent[x])  // Рекурсивно сжимаем путь
-        }
-        return parent[x]
-    }
-
-    /**
-     * UNION BY RANK (объединение по рангу)
-     *
-     * Проблема без ранга:
-     * ───────────────────
-     * Если всегда присоединять A к B:
-     * union(0,1): 1 ← 0
-     * union(1,2): 2 ← 1 ← 0
-     * union(2,3): 3 ← 2 ← 1 ← 0
-     * → Линейная цепочка, find = O(n)
-     *
-     * UNION BY RANK:
-     * ──────────────
-     * Присоединяем МЕНЬШЕЕ дерево к БОЛЬШЕМУ
-     * rank[x] ≈ log(размер поддерева x)
-     *
-     * После n операций union:
-     * - Высота дерева ≤ log(n)
-     * - find = O(log n) даже без path compression
-     * - С path compression: O(α(n)) ≈ O(1)
-     */
-    fun union(x: Int, y: Int): Boolean {
-        val px = find(x)
-        val py = find(y)
-        if (px == py) return false
-
-        when {
-            rank[px] < rank[py] -> parent[px] = py
-            rank[px] > rank[py] -> parent[py] = px
-            else -> {
-                parent[py] = px
-                rank[px]++
-            }
-        }
-        return true
-    }
-
-    fun connected(x: Int, y: Int) = find(x) == find(y)
-}
-```
-
-### Binary Indexed Tree (Fenwick Tree)
-
-```kotlin
-/**
- * Fenwick Tree / Binary Indexed Tree
- *
- * Time: O(log n) per operation
- * Supports: point update, prefix sum query
- */
-class BIT(private val n: Int) {
-    private val tree = LongArray(n + 1)
-
-    /**
-     * POINT UPDATE: добавить delta к элементу i
-     *
-     * Ключевая операция: i & (-i) — МЛАДШИЙ УСТАНОВЛЕННЫЙ БИТ (LSB)
-     * ────────────────────────────────────────────────────────────
-     *
-     * Как работает i & (-i)?
-     * -i в дополнительном коде = инверсия всех битов + 1
-     *
-     * ПРИМЕР: i = 6 = 0110₂
-     * -i = 1001 + 1 = 1010₂
-     * i & (-i) = 0110 & 1010 = 0010₂ = 2
-     *
-     * LSB показывает "ответственность" ячейки:
-     * tree[6] отвечает за 2 элемента (индексы 5-6)
-     *
-     * ОБХОД ПРИ UPDATE (i = 3):
-     * ─────────────────────────
-     * idx = 3 = 011₂, LSB = 1 → обновляем tree[3]
-     * idx = 4 = 100₂, LSB = 4 → обновляем tree[4]
-     * idx = 8 = 1000₂         → обновляем tree[8]
-     * ...
-     *
-     * Каждая ячейка tree[idx] накапливает изменения
-     * от элементов в своём "диапазоне ответственности"
-     */
-    fun update(i: Int, delta: Long) {
-        // Внутри BIT индексы 1-based (tree[1..n])
-        // Снаружи 0-based (arr[0..n-1])
-        // Поэтому: idx = i + 1
-        var idx = i + 1
-        while (idx <= n) {
-            tree[idx] += delta
-            idx += idx and (-idx)  // Переход к следующей ответственной ячейке
-        }
-    }
-
-    // Сумма [0, i]
-    fun query(i: Int): Long {
-        var sum = 0L
-        var idx = i + 1
-        while (idx > 0) {
-            sum += tree[idx]
-            idx -= idx and (-idx)
-        }
-        return sum
-    }
-
-    // Сумма [l, r]
-    fun rangeQuery(l: Int, r: Int): Long {
-        return query(r) - if (l > 0) query(l - 1) else 0L
-    }
-}
-```
-
-### Segment Tree
-
-```kotlin
-/**
- * Segment Tree для range sum queries и point updates
- *
- * Time: O(log n) per operation
- */
-class SegmentTree(private val arr: LongArray) {
-    private val n = arr.size
-    private val tree = LongArray(4 * n)
-
-    init { build(0, 0, n - 1) }
-
-    private fun build(v: Int, tl: Int, tr: Int) {
-        if (tl == tr) {
-            tree[v] = arr[tl]
-        } else {
-            val tm = (tl + tr) / 2
-            build(2 * v + 1, tl, tm)
-            build(2 * v + 2, tm + 1, tr)
-            tree[v] = tree[2 * v + 1] + tree[2 * v + 2]
-        }
-    }
-
-    // Point update: arr[pos] = value
-    fun update(pos: Int, value: Long) {
-        update(0, 0, n - 1, pos, value)
-    }
-
-    private fun update(v: Int, tl: Int, tr: Int, pos: Int, value: Long) {
-        if (tl == tr) {
-            tree[v] = value
-        } else {
-            val tm = (tl + tr) / 2
-            if (pos <= tm) {
-                update(2 * v + 1, tl, tm, pos, value)
-            } else {
-                update(2 * v + 2, tm + 1, tr, pos, value)
-            }
-            tree[v] = tree[2 * v + 1] + tree[2 * v + 2]
-        }
-    }
-
-    // Range query: sum [l, r]
-    fun query(l: Int, r: Int): Long {
-        return query(0, 0, n - 1, l, r)
-    }
-
-    private fun query(v: Int, tl: Int, tr: Int, l: Int, r: Int): Long {
-        if (l > tr || r < tl) return 0L
-        if (l <= tl && tr <= r) return tree[v]
-
-        val tm = (tl + tr) / 2
-        return query(2 * v + 1, tl, tm, l, r) +
-               query(2 * v + 2, tm + 1, tr, l, r)
-    }
-}
-```
-
----
-
-## 8. Чеклист перед Submit
-
-```
-□ Правильный тип данных (Int vs Long)
-□ Array bounds проверены
-□ Деление на 0 невозможно
-□ Overflow учтен (сумма, произведение)
-□ Edge cases:
-  □ n = 0, n = 1
-  □ Пустой ввод
-  □ Все элементы одинаковые
-  □ Отсортированный / обратно отсортированный
-□ Debug print выключен
-□ Правильный формат вывода
-□ flush() / endl для output
-□ MOD применен где нужно
-□ 0-indexed vs 1-indexed согласованы
-```
-
----
-
-## 9. Резюме
-
-### Приоритет оптимизаций
-
-| Приоритет | Что | Когда |
-|-----------|-----|-------|
-| 1 | Правильный алгоритм | Всегда |
-| 2 | Правильный тип данных | При больших числах |
-| 3 | Fast I/O | При N > 10^5 |
-| 4 | Константные оптимизации | При TLE на границе |
-
-### Ресурсы
-
-- [CP-Algorithms](https://cp-algorithms.com) — алгоритмы и структуры
-- [Codeforces EDU](https://codeforces.com/edu/courses) — курсы
-- [USACO Guide](https://usaco.guide) — структурированное обучение
-- [AtCoder Library](https://github.com/atcoder/ac-library) — reference implementation
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Оптимизация важнее алгоритма" | **Правильный алгоритм** важнее micro-optimizations. O(n log n) всегда лучше O(n²) |
-| "Fast I/O нужен всегда" | Fast I/O помогает при n > 10⁵. Для **маленького ввода** обычный I/O достаточен |
-| "Templates = читерство" | Templates — **стандартная практика**. Экономят время на contest. Но нужно понимать код |
-| "Debug output безвреден" | Debug print может вызвать **TLE** на больших данных. Всегда удаляй перед submit |
-| "Один WA = неправильный алгоритм" | Часто проблема в **edge cases**, overflow, 0/1-indexing. Проверь corner cases |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в Implementation |
-|--------------|-----------------------------|
-| **Integer Overflow** | Int: ~2×10⁹, Long: ~9×10¹⁸. Сумма n×10⁹ чисел требует Long |
-| **I/O Buffering** | BufferedReader быстрее Scanner. Flush после output критичен для interactive |
-| **Modular Arithmetic** | (a + b) mod m = ((a mod m) + (b mod m)) mod m. Применяй MOD часто |
-| **0-indexed vs 1-indexed** | Массивы 0-indexed, но задачи часто 1-indexed. Консистентность критична |
-| **Precision** | Double: ~15 значащих цифр. EPS comparison для floating point |
-
----
-
-## Связь с другими темами
-
-**[[competitive-programming-overview]]** — Implementation tips — это практическая «боевая» часть соревновательного программирования, описанного в overview. Если overview даёт общую карту мира CP (платформы, рейтинги, форматы контестов), то данный файл вооружает конкретными инструментами: шаблонами, Fast I/O, приёмами модульной арифметики. Без этих навыков даже правильный алгоритм может получить TLE или WA из-за технических ошибок реализации. Overview объясняет «зачем», implementation tips — «как именно».
-
-**[[contest-strategy]]** — Стратегия контеста и реализация неразрывно связаны. Стратегия определяет, сколько времени выделить на задачу, а скорость реализации определяет, укладываешься ли ты в это время. Готовый template экономит 5-10 минут — это разница между «решил C» и «не успел C». Правило «A+B за 15 минут» из стратегии выполнимо только при отлаженном Fast I/O и привычке к KISS-коду. Debugging под давлением, описанный в стратегии, напрямую использует приёмы debug print и stress testing из этого файла.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- **Bentley, J. (1986). "Programming Pearls."** — Классика о ловушках реализации: Column 4 "Writing Correct Programs" показывает, что даже binary search содержит неочевидные баги. Основа культуры тщательного тестирования.
-- **Sedgewick, Wayne (2011). "Algorithms."** — Образцовые реализации всех основных алгоритмов на Java с подробным анализом производительности. Код адаптируется как competitive template.
-
-### Практические руководства
-- **Halim, Halim (2013). "Competitive Programming 3."** — Обширная коллекция шаблонов кода, приёмов Fast I/O и реализаций стандартных структур данных (DSU, Segment Tree, BIT). Практические советы проверены на тысячах контестов.
-- **Skiena (2008). "The Algorithm Design Manual."** — Практические аспекты реализации: как избежать типичных ошибок, как тестировать решения, как выбирать структуры данных. War Stories показывают реальные ловушки.
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему BufferedReader в Java в 5-10x быстрее Scanner и когда это критично?
-> Scanner парсит regex для каждого token (обёрнут в Pattern). BufferedReader читает блоками, split/parseInt вручную. Для N=10^6 чисел: Scanner ~2-3 секунды, BufferedReader ~0.3 секунды. Критично когда TL=1-2 секунды и большой input. В Python: sys.stdin.readline() вместо input().
-
-> [!question]- Какие элементы должен содержать competitive template и почему он экономит время?
-> Template: Fast I/O, typedefs (long long, pair), DSU/SegTree, GCD/power(mod), сортировка, debug macro. Экономит 5-10 мин setup на каждом contest. Код уже протестирован — меньше багов в boilerplate. У топ-участников template 200-500 строк. Ключ: template который ты понимаешь наизусть.
-
-> [!question]- Почему простой код лучше элегантного на контесте?
-> 1) Меньше багов: простой код легче дебажить. 2) Быстрее писать: меньше thinking overhead. 3) Легче модифицировать: при WA проще найти ошибку. 4) Меньше edge cases: сложный код больше ломается. Правило: 'stupid code that works > clever code that might work'. Элегантность — для production, не для CP.
-
-## Ключевые карточки
-
-Как организовать Fast I/O в разных языках?
-?
-C++: ios_base::sync_with_stdio(false); cin.tie(NULL). Java: BufferedReader + StringTokenizer. Python: sys.stdin.readline, sys.stdout.write. Kotlin: BufferedReader(System.`in`.reader()). Разница: 5-10x для больших inputs.
-
-Какие debug-техники самые эффективные на контесте?
-?
-1) cerr << для промежуточных значений. 2) Маленькие ручные тесты (n=3-5). 3) Stress test: brute force + random generator + compare. 4) Assert для инвариантов. 5) '#ifdef LOCAL' для debug-only кода.
-
-Какие типичные баги на контесте?
-?
-1) Integer overflow (используй long long). 2) Off-by-one (0-indexed vs 1-indexed). 3) Array bounds. 4) Не инициализировал переменные. 5) Сортировка: wrong comparator. 6) Забыл clear global data между тестами. 7) Modular arithmetic: (a-b)%MOD может быть отрицательным.
-
-Как обрабатывать модулярную арифметику?
-?
-MOD = 1e9+7. Сложение: (a+b)%MOD. Вычитание: ((a-b)%MOD + MOD)%MOD. Умножение: (1LL*a*b)%MOD. Деление: a * power(b, MOD-2, MOD) % MOD (Fermat). Всегда берём mod после каждой операции.
-
-Что такое stress testing?
-?
-Автоматическая проверка решения: 1) Brute force (O(n^2), гарантированно правильный). 2) Random test generator. 3) Цикл: генерируем тест, запускаем оба, сравниваем. При расхождении — нашли баг + тест. Скрипт 10-20 строк, экономит часы дебага.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[competitive/problem-classification]] | Классификация задач |
-| Углубиться | [[competitive/contest-strategy]] | Стратегия на контесте |
-| Смежная тема | [[interview-prep/common-mistakes]] | Типичные ошибки — пересечение с CP |
-| Обзор | [[competitive/competitive-programming-overview]] | Вернуться к обзору CP |
-
-
----
-
-*Последнее обновление: 2026-01-09 — Добавлены педагогические секции (интуиция, частые ошибки, ментальные модели)*
+*Translation and technical review completed 2026-11-01. Performance figures are intentionally omitted unless reproduced with a named runtime and workload.*

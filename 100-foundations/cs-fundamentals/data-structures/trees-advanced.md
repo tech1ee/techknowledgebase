@@ -1,1054 +1,250 @@
 ---
-title: "Продвинутые деревья: AVL и красно-чёрные деревья"
+title: "Balanced Search Trees: AVL and Red-Black"
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
+difficulty: advanced
+prerequisites:
+  - "[[trees-binary]]"
+  - "[[big-o-complexity]]"
+related:
+  - "[[hash-tables]]"
+  - "[[database-design-optimization]]"
+  - "[[segment-tree]]"
 tags:
   - topic/cs-fundamentals
   - type/deep-dive
   - level/advanced
-  - interview
-related:
-  - "[[trees-binary]]"
-  - "[[graphs]]"
-prerequisites:
-  - "[[trees-binary]]"
-  - "[[big-o-complexity]]"
-  - "[[recursion-fundamentals]]"
-
-reading_time: 45
-difficulty: 7
+reading_time: 40
 ---
 
-# Advanced Trees: AVL & Red-Black Trees
+# Balanced Search Trees: AVL and Red-Black
 
-## TL;DR
+A binary search tree preserves order but does not control the length of a search path. Insert increasing keys into the naive tree from [[trees-binary]] and it becomes a chain. Balancing adds a second invariant: updates must preserve both search order and a shape constraint that keeps height logarithmic.
 
-Self-balancing BST гарантируют O(log n) для всех операций. **AVL**: строже сбалансирован (высота ≤ 1.44 log n), лучше для read-heavy. **Red-Black**: меньше ротаций при insert/delete, лучше для write-heavy. Red-Black используется в std::map (C++), TreeMap (Java), Linux kernel.
+AVL trees constrain subtree heights directly. Red-black trees encode a balance condition through colors and equal black counts. Both support logarithmic-height search, insertion and deletion when their respective algorithms maintain those invariants. Neither makes a full traversal logarithmic, nor determines a universal winner for every workload. This chapter explains the proofs, repairs and implementation boundaries before comparing practical choices.
 
----
+## Rotations change shape while preserving order
 
-## Теоретические основы: формальный базис сбалансированных деревьев
+Consider a subtree rooted at `y`, with left child `x`. Let `A` be `x`’s left subtree, `B` its right subtree and `C` `y`’s right subtree. The BST invariant gives the sequence `A < x < B < y < C`. A right rotation makes `x` the new root, puts `y` on its right, and transfers `B` to `y`’s left. That same inorder sequence survives.
 
-### Зачем нужна балансировка: вырождение BST
-
-> **Теорема:** Несбалансированное BST в худшем случае вырождается в связный список с высотой O(n). Среднее число сравнений при поиске: O(n/2) вместо O(log n).
-
-Цель self-balancing BST: гарантировать h = O(log n), т.е. все операции (поиск, вставка, удаление) за O(log n) в **худшем** случае.
-
-### AVL-дерево: Адельсон-Вельский и Ландис (1962)
-
-> **Определение (Adelson-Velsky & Landis, 1962):** AVL-дерево — BST, в котором для каждого узла v: |height(left(v)) - height(right(v))| ≤ 1.
-
-**Теорема о высоте AVL:**
-Высота AVL-дерева с n узлами: h ≤ 1.4404 · log₂(n+2) - 0.328
-
-**Доказательство:** Пусть N(h) — минимальное число узлов в AVL высоты h.
-- N(0) = 1, N(1) = 2
-- N(h) = N(h-1) + N(h-2) + 1 (рекуррентность, аналогичная числам Фибоначчи)
-- N(h) = F(h+2) - 1, где F — числа Фибоначчи
-- По формуле Бине: N(h) ≈ φʰ⁺² / √5, где φ = (1+√5)/2 ≈ 1.618
-- Следовательно: h ≤ log_φ(n) ≈ 1.44 · log₂(n)
-
-AVL — **первое в истории самобалансирующееся дерево** поиска.
-
-### Red-Black дерево: Guibas & Sedgewick (1978)
-
-> **Определение (Guibas & Sedgewick, 1978):** Red-Black дерево — BST с 5 инвариантами:
-> 1. Каждый узел красный или чёрный
-> 2. Корень чёрный
-> 3. Все NIL-листья чёрные
-> 4. Красный узел имеет только чёрных детей
-> 5. Все пути от узла к NIL-потомкам содержат одинаковое число чёрных узлов (**black-height**)
-
-**Теорема о высоте Red-Black:** h ≤ 2 · log₂(n+1)
-
-**Доказательство:** Свойства 4+5 гарантируют, что самый длинный путь не более чем вдвое длиннее самого короткого (чередование красных и чёрных). Если black-height = bh, то поддерево содержит ≥ 2^bh - 1 узлов → n ≥ 2^(h/2) - 1 → h ≤ 2·log₂(n+1).
-
-### Изоморфизм RB ↔ 2-3-4 деревья
-
-Ключевой инсайт: Red-Black дерево — **бинарное представление** 2-3-4 дерева (B-tree порядка 4):
-- Чёрный узел = 2-node
-- Чёрный узел + 1 красный ребёнок = 3-node
-- Чёрный узел + 2 красных ребёнка = 4-node
-
-Это объясняет, почему RB-дерево "работает" — инварианты RB эквивалентны инвариантам B-tree. Sedgewick использовал это для создания **Left-Leaning Red-Black Trees** (2008) — упрощённой реализации.
-
-### Сравнительная таблица
-
-| Свойство | AVL | Red-Black | B-Tree |
-|----------|-----|-----------|--------|
-| **Высота** | ≤ 1.44 log n | ≤ 2 log n | ≤ log_t n |
-| **Строгость баланса** | Высокая | Умеренная | Зависит от порядка |
-| **Ротации при insert** | O(log n) | ≤ 2 | O(1) amortized |
-| **Ротации при delete** | O(log n) | ≤ 3 | O(1) amortized |
-| **Оптимально для** | Read-heavy | Write-heavy | Disk I/O |
-| **Использование** | Базы данных (in-memory) | std::map, TreeMap, Linux | Файловые системы, БД |
-
-### Связи
-
-- [[trees-binary]] — основы BST
-- [[database-design-optimization]] — B-Tree в индексах СУБД
-- [[sorting-algorithms]] — HeapSort использует heap (не BST)
-
----
-
-## Интуиция
-
-### Аналогия 1: AVL как педантичный библиотекарь
-
-```
-AVL TREE = ПЕДАНТИЧНЫЙ БИБЛИОТЕКАРЬ:
-
-"Полки должны быть ИДЕАЛЬНО сбалансированы!"
-Разница высоты ≤ 1 для КАЖДОГО узла.
-
-Добавляем книгу → полка перекосилась?
-→ НЕМЕДЛЕННО перестроить! (ротация)
-→ Возможно несколько ротаций
-
-Результат: Идеальный поиск, но много перестановок.
-Хорошо для: библиотеки с частым поиском, редким добавлением.
+```mermaid
+block-beta
+    columns 2
+    block:Before
+      columns 5
+      BT["Before right rotation"]:5
+      space:2 Y["y"] space:2
+      space X["x"] space C["C"] space
+      A["A"] space B["B"] space:2
+      Y --> X
+      Y --> C
+      X --> A
+      X --> B
+    end
+    block:After
+      columns 5
+      AT["After right rotation"]:5
+      space:2 XX["x"] space:2
+      space AA["A"] space YY["y"] space
+      space:2 BB["B: transferred"] space CC["C"]
+      XX --> AA
+      XX --> YY
+      YY --> BB
+      YY --> CC
+    end
 ```
 
-### Аналогия 2: Red-Black как расслабленный менеджер
+A rotation changes a constant number of links. It does not sort the keys again or move every node in the affected subtrees. Its caller must reconnect the new subtree root to the parent, including the whole-tree root when necessary. A parent-linked implementation must repair parent links as well. An augmented implementation must update cached metadata in dependency order: the old root first, then the new root whose metadata depends on it.
 
-```
-RED-BLACK = МЕНЕДЖЕР С ГИБКИМИ ПРАВИЛАМИ:
+The middle subtree `B` is the most revealing test. An implementation that simply links `x.right = y` without first preserving `x.right` loses `B`. A tiny three-key picture hides that bug because `B` is empty there. The model tests therefore rotate a tree with a nonempty middle region and compare the complete inorder sequence before and after.
 
-"Пока дерево примерно сбалансировано — ОК!"
-Правила через цвета: красный родитель → чёрные дети.
+A left rotation is the mirror operation. A double rotation composes two single rotations; it is not an unrelated primitive. The chosen invariant and the state of the affected children determine whether a rotation is needed, because an asymmetric-looking tree can already satisfy its balance rules while a superficially symmetric root hides a violation farther down.
 
-Добавляем сотрудника → небольшой дисбаланс?
-→ Может, просто перекрасим? (дёшево)
-→ Ротация только если совсем плохо
+## AVL: maintain a local height condition everywhere
 
-Результат: Меньше перестановок, чуть хуже поиск.
-Хорошо для: часто меняющейся команды.
-```
+For every node, AVL requires `abs(height(left) - height(right)) <= 1`. Define the balance factor as left height minus right height. This implementation uses **node-count heights**: empty zero, leaf one. The preceding chapter used edge heights; the balance difference is unchanged because shifting both child heights by the same constant cancels.
 
----
+The condition applies at every node, not only the root. A root whose children have equal heights can still contain an invalid descendant. A validator should independently recompute child heights, compare their difference and check every cached height. Trusting the cached values while validating them defeats the point.
 
-## Частые ошибки
+### Derive the height bound with a consistent index
 
-### Ошибка 1: Забыть обновить высоту после ротации
+For the proof, use **edge height** `h` and let `N(h)` be the minimum number of nodes in an AVL tree of that height. Set `N(-1) = 0` and `N(0) = 1`. The sparsest tree of height `h >= 1` has child heights `h - 1` and `h - 2`, so
 
-**СИМПТОМ:** Неправильный balance factor, лишние ротации
+$$
+N(h)=1+N(h-1)+N(h-2).
+$$
+
+With Fibonacci numbers `F₀ = 0` and `F₁ = 1`, this yields `N(h) = F(h+3) - 1`. The first values for heights minus one through four are `0, 1, 2, 4, 7, 12`. Writing `F(h+2) - 1` with these same bases is an indexing error: it predicts zero nodes for a leaf.
+
+Fibonacci numbers grow exponentially with the golden ratio `φ`, so height grows as `logφ(n)` plus a constant, or approximately `1.44042 log₂(n)` plus a convention-dependent additive term. This is an asymptotic leading coefficient, not an exact finite bound obtained by dropping the additive term. [The executable models](../examples/balanced_tree_models.py) check the recurrence and enumerate small tree shapes. The recurrence argument supplies the general reasoning; finite enumeration illustrates it.
+
+### Choose the repair from child balance
+
+Insertion first follows the ordinary BST path. As recursive calls return, update each affected height and check its balance factor. When a node is too left-heavy, inspect the left child; when too right-heavy, inspect the right child.
+
+| Imbalance | Child condition with left-minus-right factors | Repair |
+|---|---|---|
+| Left-left | Node factor above one; left-child factor nonnegative | Right rotation |
+| Left-right | Node factor above one; left-child factor negative | Left rotation at child, then right at node |
+| Right-right | Node factor below minus one; right-child factor nonpositive | Left rotation |
+| Right-left | Node factor below minus one; right-child factor positive | Right rotation at child, then left at node |
+
+The names describe the heavy path, not the direction of the final rotation. Inserting `[30, 20, 10]` produces a left-left case repaired by a right rotation; `[30, 10, 20]` needs the two-step left-right repair. The mirrored sequences test the other two cases. After each repair, inorder remains `[10, 20, 30]` and the new root is twenty.
+
+For ordinary AVL insertion, repairing the first unbalanced ancestor with one or two single rotations restores that subtree’s previous height, so no further structural repair is needed above it. The search and metadata updates still take logarithmic time. A recursive implementation may continue checking ancestors; that does not imply logarithmically many insertion rotations.
+
+### Deletion can propagate a height decrease
+
+Deletion uses the BST cases from [[trees-binary]]: remove a leaf, promote a sole child, or replace a two-child key with its successor and delete that successor occurrence. Then update heights and rebalance on the return path. A repaired subtree may now be shorter, so another ancestor can need repair. Standard AVL deletion can require logarithmically many rotations in the worst case.
+
+The zero child-balance case matters after deletion. For example, insert `[4, 2, 5, 1, 3]`, then delete five. Node four becomes left-heavy while child two has balance factor zero. A single right rotation is appropriate; using only strict positive/negative child tests can miss this case. The table therefore includes `>= 0` and `<= 0`.
 
 ```kotlin
-// НЕПРАВИЛЬНО:
-fun rotateRight(y: Node): Node {
-    val x = y.left!!
-    y.left = x.right
-    x.right = y
-    return x  // высоты не обновлены!
-}
+import balancedtrees.AVLTree
 
-// ПРАВИЛЬНО:
-fun rotateRight(y: Node): Node {
-    val x = y.left!!
-    y.left = x.right
-    x.right = y
-    y.updateHeight()  // сначала нижний узел
-    x.updateHeight()  // потом верхний
-    return x
+fun main() {
+    val tree = AVLTree()
+    for (key in listOf(4, 2, 5, 1, 3)) tree.insert(key)
+    tree.delete(5)
+    check(tree.values() == listOf(1, 2, 3, 4))
+    check(tree.root?.key == 2)
+    tree.validate()
 }
 ```
 
-### Ошибка 2: Путать LL/LR/RL/RR ротации
+[AVLTree.kt](../examples/AVLTree.kt) contains complete strict-integer-set insertion, deletion, traversal and validation. Duplicates leave the set unchanged; deleting an absent key is harmless. A root-return pattern reconnects every repaired subtree. [Princeton’s authored AVL implementation](https://algs4.cs.princeton.edu/99misc/AVLTreeST.java.html) is a fuller symbol-table reference, including ordered operations and metadata. Read its value/null conventions separately rather than assuming they match every map API.
 
-**СИМПТОМ:** Дерево не балансируется
+## Red-black: equal black counts constrain path length
 
+Use the following conventional red-black conditions:
+
+1. Each internal node is red or black, and the whole-tree root is black.
+2. Missing child positions count as black NIL leaves.
+3. A red internal node has no red child.
+4. Every path from a node to a descendant NIL has the same number of black nodes under a consistent counting convention.
+
+The root-normalization rule is convenient because changing a red root to black adds the same black contribution to every path. A NIL leaf is not an ordinary data-bearing leaf. In the supplied code, null represents NIL and is treated as black; the implementation needs no separate sentinel object for missing children.
+
+To make the proof and validator agree, let `b` count black **internal** nodes on a root-to-null path, including the root if it is black and excluding null. Equal path counts and the absence of adjacent red nodes bound the number of internal nodes on any path by `2b` when the root is black. A subtree with black count `b` contains at least `2^b - 1` internal nodes, by induction over its two child regions. Therefore `b <= log₂(n + 1)` and height is `O(log n)`; the familiar safe bound is `h <= 2 log₂(n + 1)`.
+
+This does not require an actual shortest path to contain only black nodes or an actual longest path to alternate perfectly. Those are extremal possibilities used to bound lengths, not observations true of every valid tree. The finite colored-shape tests enumerate small valid layouts and check their black counts and height bounds independently of the mutable implementation.
+
+### Compress red links to see a multiway tree
+
+Interpret a red link as joining a child’s key to its black parent’s multi-key node. A black node alone encodes a 2-node with one key. One red child produces a 3-node with two keys, and two red children produce a 4-node with three keys. Inorder order determines the regions between those keys. Equal black counts become equal depth in the compressed multiway tree.
+
+```mermaid
+block-beta
+    columns 2
+    block:Binary
+      columns 5
+      BT["Binary encoding"]:5
+      space:2 R["20: black"] space:2
+      space L["10: red"] space C["C: above 20"] space
+      A["A: below 10"] space B["B: between 10 and 20"] space:2
+      R --> L
+      R --> C
+      L --> A
+      L --> B
+    end
+    block:Compressed
+      columns 5
+      CT["Compressed multi-key node"]:5
+      space:2 K["10 | 20"] space:2
+      AA["A: below 10"] space BB["B: between 10 and 20"] space CC["C: above 20"]
+      K --> AA
+      K --> BB
+      K --> CC
+    end
 ```
-ВЫБОР РОТАЦИИ по Balance Factor:
 
-BF > 1 (левый перевес):
-  BF(left) >= 0 → LL → rotateRight(node)
-  BF(left) < 0  → LR → rotateLeft(left), rotateRight(node)
+This is a representation relationship under the stated invariants, not a claim that a red-black node is physically a database page. The general conventional representation can encode 2-3-4 nodes. [Princeton’s presentation](https://algs4.cs.princeton.edu/33balanced/) develops a **left-leaning** representation of 2-3 trees with additional restrictions. Distinguish that variant before copying its repair rules into conventional parent-linked code.
 
-BF < -1 (правый перевес):
-  BF(right) <= 0 → RR → rotateLeft(node)
-  BF(right) > 0  → RL → rotateRight(right), rotateLeft(node)
-```
+## Conventional red-black insertion repairs one possible defect
 
-### Ошибка 3: Не сохранять родителя в Red-Black
+Insert a new distinct key at a BST leaf position and initially color it red. Replacing a null position with a red node preserves black counts on the new paths. If the parent is black, the insertion is already valid apart from possible root normalization. A red parent creates a red-red adjacency to repair.
 
-**СИМПТОМ:** Fixup не может подняться к корню
+The **uncle** is the parent’s sibling. For a red parent, a valid pre-insertion tree gives a grandparent to reason about. The following cases describe a left-side parent; the right-side cases mirror them.
+
+| Situation | Action | Why it helps |
+|---|---|---|
+| Uncle red | Make parent and uncle black; grandparent red; continue from grandparent | Preserve the total black contribution while moving a possible red-red defect upward |
+| Uncle black or NIL, inserted path bends inward | Rotate at the parent | Convert the shape to the outward case |
+| Uncle black or NIL, outward path | Rotate at grandparent and exchange the relevant colors | Restore local black counts and separate the red pair |
+
+For `[10, 20, 30]`, the mirrored outward case makes twenty the black root with red children ten and thirty. Insert fifteen next: parent ten and uncle thirty are red, so recoloring makes them black and briefly makes twenty red before root normalization. Inserting twenty-five then attaches beneath black thirty without a red-parent defect. The native fixture validates ordering, parent links, root color, red adjacency and every black count after each step.
 
 ```kotlin
-// НЕПРАВИЛЬНО: узел без ссылки на родителя
-class Node(val key: Int, var color: Color, var left: Node?, var right: Node?)
+import balancedtrees.RedBlackTree
 
-// ПРАВИЛЬНО: нужен parent для fixup
-class Node(val key: Int, var color: Color,
-           var left: Node?, var right: Node?, var parent: Node?)
-```
-
----
-
-## Ментальные модели
-
-### Модель 1: "AVL строже, Red-Black гибче"
-
-```
-СРАВНЕНИЕ ВЫСОТЫ:
-
-AVL:       h ≤ 1.44 * log₂(n)   ← строгий баланс
-Red-Black: h ≤ 2 * log₂(n)      ← допускает перекос
-
-ПОСЛЕДСТВИЯ:
-
-            AVL             Red-Black
-Search      Быстрее         Чуть медленнее
-Insert      1-2 ротации     ≤2 ротации
-Delete      O(log n) рот.   ≤3 ротации
-Use case    Read-heavy      Write-heavy
-```
-
-### Модель 2: "Red-Black = 2-3-4 дерево в маскировке"
-
-```
-Red-Black эквивалентен 2-3-4 дереву:
-
-Чёрный узел с красными детьми = 3-node или 4-node
-
-     B           [R-B-R]
-    / \    =     2-3-4
-   R   R          node
-
-Правила Red-Black — это правила 2-3-4, переформулированные для бинарного дерева.
-```
-
----
-
-## Зачем это нужно?
-
-### Деградация BST: от дерева к списку
-
-Чтобы по-настоящему оценить сбалансированные деревья, нужно понять, ПОЧЕМУ обычное BST ломается. BST (Binary Search Tree) обещает O(log n) поиск, вставку и удаление. Но это обещание держится только при одном условии: дерево должно быть примерно симметричным. Как только баланс нарушается, производительность деградирует.
-
-Представьте библиотеку, где книги расставлены по алфавиту. Если полки равномерно заполнены, найти нужную книгу легко: идёте в середину, потом в нужную половину, потом в четверть -- за log n шагов добираетесь до цели. Но что если все книги стоят на одной полке, одна за другой, слева направо? Тогда поиск превращается в перебор: вы идёте от первой книги до нужной, проверяя каждую. Это и есть деградация BST.
-
-```
-ДЕГРАДАЦИЯ BST — от дерева к связному списку:
-
-Вставляем: 1, 2, 3, 4, 5 (отсортированные данные)
-
-     1                   Шаг 1: корень
-      \
-       2                 Шаг 2: 2 > 1, идём вправо
-        \
-         3               Шаг 3: всё вправо и вправо
-          \
-           4
-            \
-             5
-
-Высота = n - 1 = 4 (для 5 элементов)
-Search = O(n) вместо O(log n)!
-
-Для сравнения, СБАЛАНСИРОВАННОЕ дерево тех же элементов:
-
-         3
-        / \
-       2   4
-      /     \
-     1       5
-
-Высота = 2 (для 5 элементов)
-Search = O(log n) = O(2)
-```
-
-Проблема не академическая. На практике данные часто приходят частично или полностью отсортированными: временные метки, последовательные ID, алфавитные записи. Без механизма балансировки BST превращается в связный список, и все операции становятся O(n).
-
-> **Ключевая идея:** Балансировка -- это страховка от худшего случая. Мы платим небольшую цену (дополнительные операции при вставке/удалении) за гарантию, что дерево НИКОГДА не деградирует до списка.
-
-Мы разобрали ПОЧЕМУ нужна балансировка. Теперь посмотрим на два главных подхода: AVL и Red-Black.
-
----
-
-### Историческая справка
-
-| Год | Событие |
-|-----|---------|
-| 1962 | Адельсон-Вельский и Ландис публикуют AVL-дерево -- первое самобалансирующееся BST |
-| 1972 | Рудольф Байер изобретает "symmetric binary B-tree" -- предшественника Red-Black |
-| 1978 | Леонидас Гибас и Роберт Седжвик формулируют красно-чёрное дерево в современном виде |
-| 2008 | Седжвик предлагает Left-Leaning Red-Black Trees -- упрощённую реализацию |
-
-AVL-дерево появилось раньше и долгое время считалось стандартом. Но Red-Black оказалось практичнее: меньше ротаций при модификациях, что критично для операционных систем и стандартных библиотек. Именно поэтому std::map в C++, TreeMap в Java и планировщик задач в Linux kernel используют Red-Black, а не AVL.
-
----
-
-## AVL Tree
-
-### Определение
-
-**AVL Tree** — BST, где для каждого узла разница высот левого и правого поддерева ≤ 1.
-
-```
-Balance Factor = height(left) - height(right)
-Valid: -1, 0, +1
-```
-
-### Визуализация
-
-```
-Сбалансированное AVL:        Несбалансированное (BF = 2):
-       10 (BF=0)                    10 (BF=2)
-      /  \                         /
-     5    15 (BF=0)               5 (BF=1)
-    / \   / \                    /
-   3   7 12  20                 3 (BF=0)
-                               /
-                              1  ← нарушает баланс
-```
-
-### Четыре типа ротаций
-
-#### 1. Left-Left (LL) — Single Right Rotation
-
-```
-Проблема:             Решение (Right Rotate):
-    30 (BF=2)              20
-   /                      /  \
-  20 (BF=1)              10   30
- /
-10
-
-Code:
-fun rightRotate(y: Node): Node {
-    val x = y.left
-    val T2 = x.right
-
-    x.right = y
-    y.left = T2
-
-    updateHeight(y)
-    updateHeight(x)
-    return x
+fun main() {
+    val tree = RedBlackTree()
+    for (key in listOf(10, 20, 30, 15, 25)) {
+        tree.insert(key)
+        tree.validate()
+    }
+    check(tree.values() == listOf(10, 15, 20, 25, 30))
+    check(tree.root?.key == 20)
 }
 ```
 
-#### 2. Right-Right (RR) — Single Left Rotation
+[RedBlackTree.kt](../examples/RedBlackTree.kt) implements this conventional insertion algorithm, not red-black deletion. Its nodes use identity equality. A Kotlin `data class` whose fields include children and parent can recursively compare a cyclic object graph when structural equality is invoked; plain node identity is the appropriate relationship for link repair here. Parent fields are useful for this upward fix-up, but not mathematically mandatory: recursive variants or explicit ancestor stacks supply the path differently.
 
-```
-Проблема:             Решение (Left Rotate):
-10 (BF=-2)                 20
-  \                       /  \
-   20 (BF=-1)            10   30
-     \
-      30
-```
+The validator checks parent-child consistency, strict global key bounds, absence of repeated node identities, a black root, no red-red adjacency and equal child black counts. A sorted output alone cannot certify those properties. Tests deliberately corrupt a parent link or the root color to confirm that the checker rejects a tree whose keys can still appear ordered.
 
-#### 3. Left-Right (LR) — Double Rotation
+### Rotation ceilings belong to a specific algorithm
 
-```
-Проблема:             Шаг 1 (Left Rotate 10):    Шаг 2 (Right Rotate 30):
-    30 (BF=2)              30                          20
-   /                      /                           /  \
-  10 (BF=-1)             20                          10   30
-    \                   /
-     20                10
-```
+The conventional bottom-up red-black algorithms commonly taught with parent links use at most two insertion rotations and at most three deletion rotations. [Linux’s rbtree documentation](https://docs.kernel.org/core-api/rbtree.html) states those ceilings for its discussion. They do not make an update constant time: search, recoloring and ancestor processing can still take logarithmic work. The supplied insertion fixture tests correctness but does not instrument or claim to measure those rotation maxima.
 
-#### 4. Right-Left (RL) — Double Rotation
+Deletion requires its own fix-up when removing a black contribution from one path. A red replacement can sometimes be recolored; otherwise a sibling’s color and the colors of its near and far children determine rotations, recoloring or upward propagation. This is not handled by reusing insertion fix-up. For executable full deletion in a different variant, [Princeton’s RedBlackBST source](https://algs4.cs.princeton.edu/33balanced/RedBlackBST.java.html) supplies a left-leaning implementation with `moveRedLeft`, `moveRedRight` and balancing helpers. Its source was read here; this chapter’s native code does not execute that deletion implementation.
 
-```
-Проблема:             Шаг 1 (Right Rotate 30):   Шаг 2 (Left Rotate 10):
-10 (BF=-2)                 10                          20
-  \                          \                        /  \
-   30 (BF=1)                  20                     10   30
-  /                             \
- 20                              30
-```
+Left-leaning repair rules, conventional parent-linked rules and their rotation counts are not interchangeable. In the linked 2-3 variant, right-leaning red links are corrected and color flips split temporary multi-key configurations. Recursive methods return repaired roots, so the node type does not need a parent field. A compact insertion routine is useful evidence that parent pointers are optional, not proof that every operation is equally short or that deletion can be omitted from a production container.
 
-### Реализация AVL (Kotlin)
+## Compare costs without inventing a benchmark
 
-```kotlin
-class AVLTree {
-    data class Node(
-        var key: Int,
-        var left: Node? = null,
-        var right: Node? = null,
-        var height: Int = 1
-    )
+| Property | AVL | Conventional red-black |
+|---|---|---|
+| Maintained balance evidence | Child heights or balance factors | Color and equal black counts |
+| Worst-case height | About `1.44042 log₂(n)` plus a constant | At most `2 log₂(n + 1)` under the usual bound |
+| Basic ordered search/update | Logarithmic with a correct implementation | Logarithmic with a correct implementation |
+| Insertion structural repair | At most two single rotations in the standard algorithm | At most two in the conventional algorithm |
+| Deletion structural repair | Can propagate through logarithmically many ancestors | At most three rotations in the conventional algorithm, with potentially logarithmic other work |
+| Complete ordered output | Linear output work | Linear output work |
 
-    private var root: Node? = null
+A tighter worst-height bound does not establish faster lookup for every realized tree or workload. Comparison cost, allocation, cache behavior, key size, pointer layout and the distribution of accesses affect measured results. Nor does a smaller rotation ceiling by itself establish greater throughput: recoloring and metadata work also matter. Treat “AVL for reads, red-black for writes” as a hypothesis to test for a concrete workload, not a universal selection rule.
 
-    private fun height(node: Node?): Int = node?.height ?: 0
+Space comparisons also need an actual layout. AVL can store a small balance factor instead of a full height. Red-black can encode color compactly and can omit parent pointers in a recursive design. Object headers, alignment, child links and allocator overhead can dominate a one-bit-versus-integer comparison. The teaching nodes expose mutable fields for inspection and deliberate corruption tests; they do not provide production encapsulation or stable-handle guarantees.
 
-    private fun balanceFactor(node: Node?): Int =
-        height(node?.left) - height(node?.right)
+For a read-only set, a sorted array may avoid pointer overhead altogether. For equality lookup, a suitable hash table offers different expected costs. For ordered ranges and predecessor/successor operations, a balanced search tree provides useful structure. Maintaining subtree counts adds rank/select support, but every update and rotation must preserve that augmentation. Cached counts are part of correctness, not a free consequence of balancing.
 
-    private fun updateHeight(node: Node) {
-        node.height = 1 + maxOf(height(node.left), height(node.right))
-    }
+## Verify platform claims against the actual contract
 
-    /**
-     * ПРАВЫЙ ПОВОРОТ — используется при LL дисбалансе
-     *
-     *       y                x
-     *      / \              / \
-     *     x   T3    →     T1   y
-     *    / \                  / \
-     *   T1  T2              T2  T3
-     *
-     * Результат: x становится новым корнем, y уходит вправо
-     */
-    private fun rightRotate(y: Node): Node {
-        val x = y.left!!
-        val T2 = x.right
+The current [Java TreeMap API](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/TreeMap.html) explicitly describes a red-black-based navigable map and logarithmic `containsKey`, `get`, `put` and `remove`. That does not turn a range view’s full iteration into logarithmic output time. Comparator consistency and null policy still follow the map’s own contract, as discussed in [[hash-tables]]. The examples here do not execute Java 27 internals.
 
-        x.right = y
-        y.left = T2
+The [C++ associative-container requirements](https://eel.is/c++draft/associative.reqmts) specify ordering, behavior and operation-specific complexity, rather than mandating a red-black representation. Even the complexity summary needs care: erasing by an already known iterator has an amortized constant requirement, while key lookup and key-based removal have different bounds. Do not replace this contract with “every `std::map` operation is logarithmic” or assume that standard text promises one particular implementation.
 
-        updateHeight(y)
-        updateHeight(x)
-        return x
-    }
+Linux supplies an intrusive rbtree API: a node is embedded in the caller’s object, and comparison and locking policy belong to the user of the structure. Its older rbtree document lists historical subsystem examples. Current [process-address-space documentation](https://docs.kernel.org/mm/process_addrs.html) instead describes VMAs through a maple tree, and the [retrieved current `mm_struct` source](https://raw.githubusercontent.com/torvalds/linux/master/include/linux/mm_types.h) contains `struct maple_tree mm_mt`. The [Maple Tree documentation](https://docs.kernel.org/core-api/maple_tree.html) explains a B-tree-style structure optimized for nonoverlapping ranges. This conflict illustrates why a general overview’s examples cannot certify current subsystem architecture.
 
-    /**
-     * ЛЕВЫЙ ПОВОРОТ — используется при RR дисбалансе
-     *
-     *     x                  y
-     *    / \                / \
-     *   T1  y      →       x  T3
-     *      / \            / \
-     *     T2  T3        T1  T2
-     *
-     * Результат: y становится новым корнем, x уходит влево
-     */
-    private fun leftRotate(x: Node): Node {
-        val y = x.right!!
-        val T2 = y.left
+Similarly, [the EEVDF scheduler documentation](https://docs.kernel.org/scheduler/sched-eevdf.html) describes a transition away from earlier CFS behavior and selection by eligibility and virtual deadline. “Always run the leftmost minimum-vruntime CFS node” is not an adequate current scheduler explanation. Keep the data structure, augmentation and scheduling policy separate, and check the target kernel version before turning an old example into deployment advice.
 
-        y.left = x
-        x.right = T2
+## Connect balancing to multiway indexes and range structures
 
-        updateHeight(x)
-        updateHeight(y)
-        return y
-    }
+For a B-tree specified by minimum degree `t`, the common convention gives nonroot nodes between `t - 1` and `2t - 1` keys, with one more child than keys for internal nodes; the root has exceptions. Other sources parameterize by a maximum branching factor instead. State the convention before quoting a height or occupancy formula. A “between `t` and `2t` keys” rule would mix these definitions under the minimum-degree convention.
 
-    /**
-     * БАЛАНСИРОВКА — вызывается после каждой вставки/удаления
-     *
-     * Проверяем 4 случая дисбаланса:
-     * - LL: левый-левый → один правый поворот
-     * - LR: левый-правый → левый + правый повороты
-     * - RR: правый-правый → один левый поворот
-     * - RL: правый-левый → правый + левый повороты
-     */
-    private fun balance(node: Node): Node {
-        updateHeight(node)
-        val bf = balanceFactor(node)
+B-trees use larger branching factors and node layouts suited to block transfers. [Pat Morin’s Open Data Structures treatment](https://opendatastructures.org/ods-java/14_2_B_Trees.html) analyzes them in an external-memory model. Its formulas are typeset partly as images in the retrieved HTML, so do not infer a different parameter definition from missing extracted symbols. The compressed red-black picture helps with multi-key ordering and splitting, but does not certify the I/O cost or page layout of a database index. Continue through [[database-design-optimization]] for those choices.
 
-        // LL Case
-        if (bf > 1 && balanceFactor(node.left) >= 0) {
-            return rightRotate(node)
-        }
+A segment tree partitions an index domain to summarize intervals; it is not an ordinary search tree whose keys are rearranged by AVL rotations. [[segment-tree]] and [[dp-patterns]] reuse recursive combination and metadata reasoning under different invariants. Likewise, [[graphs]] and LCA problems can use tree structure without requiring an AVL or red-black representation. Kruskal’s connectivity step usually concerns disjoint sets, not a requirement to maintain an AVL tree.
 
-        // LR Case
-        if (bf > 1 && balanceFactor(node.left) < 0) {
-            node.left = leftRotate(node.left!!)
-            return rightRotate(node)
-        }
+For a historical route, AVL refers to Adelson-Velsky and Landis, while Guibas and Sedgewick’s *A Dichromatic Framework for Balanced Trees* connects balancing schemes through a common representation. The [retrieved bibliographic record](https://api.crossref.org/works/10.1109/SFCS.1978.3) verifies that paper’s title and authors; its full text was not retrieved for this review. Cormen, Leiserson, Rivest and Stein’s *Introduction to Algorithms* provides the conventional red-black treatment; Sedgewick and Wayne’s *Algorithms* provides the linked left-leaning implementation. Variant and edition matter when comparing cases or theorem numbering.
 
-        // RR Case
-        if (bf < -1 && balanceFactor(node.right) <= 0) {
-            return leftRotate(node)
-        }
+## Practice the invariant, then the repair
 
-        // RL Case
-        if (bf < -1 && balanceFactor(node.right) > 0) {
-            node.right = rightRotate(node.right!!)
-            return leftRotate(node)
-        }
+Run `python3 check_balanced_trees.py` in the [examples directory](../examples/check_balanced_trees.py). The checks combine independent small-shape models with actual Kotlin implementations. The [verification receipt](../../../900-system/_audits/balanced-tree-checks-2026-10-31.json) records exact versions, hashes, source scope and inspected diagrams.
 
-        return node
-    }
+Start by rotating a tree with a nonempty transferred middle subtree, then prove inorder preservation. For AVL, trace all four insertion shapes and the zero-child-factor deletion example before adding long update sequences. For red-black insertion, identify the parent, uncle and grandparent after each recoloring or rotation; validate every intermediate **completed insertion**, rather than requiring every transient repair state to satisfy the final invariants.
 
-    fun insert(key: Int) {
-        root = insertRec(root, key)
-    }
+An ordered-list oracle checks set contents independently of shape. A second checker must recompute heights or black counts, verify ancestor bounds and inspect parent links where present. The native tests do both, including sorted and reversed workloads, all small insertion permutations and bounded mixed AVL updates. Those samples expose many defects but do not replace the height proofs or establish production readiness.
 
-    private fun insertRec(node: Node?, key: Int): Node {
-        if (node == null) return Node(key)
-
-        when {
-            key < node.key -> node.left = insertRec(node.left, key)
-            key > node.key -> node.right = insertRec(node.right, key)
-            else -> return node  // Дубликаты игнорируем
-        }
-
-        // ВАЖНО: балансировка происходит на ОБРАТНОМ пути рекурсии!
-        // Сначала вставляем элемент вглубь, потом при "всплытии"
-        // проверяем и исправляем баланс каждого предка
-        return balance(node)
-    }
-}
-```
-
----
-
-## Red-Black Tree: глубокое погружение
-
-### Почему именно Red-Black?
-
-Мы уже видели, что AVL-дерево хорошо решает проблему балансировки. Зачем тогда другая структура? Ответ: AVL-дерево слишком строгое. При каждом удалении элемента оно может потребовать O(log n) ротаций -- потому что требует абсолютного баланса (разница высот максимум 1). В системах, где модификации происходят миллионы раз в секунду (ядро ОС, базы данных), эта цена слишком высока.
-
-Red-Black дерево ослабляет требования: оно допускает высоту до 2 * log n (вместо 1.44 * log n у AVL). Это чуть хуже для поиска, но ГОРАЗДО лучше для модификаций: максимум 2 ротации при вставке, максимум 3 при удалении. Не O(log n) ротаций, а фиксированная константа.
-
-Представьте двух архитекторов. Первый (AVL) требует, чтобы здание было ИДЕАЛЬНО симметричным. Каждый раз, когда вы пристраиваете комнату, он заставляет перестраивать половину здания. Второй (Red-Black) говорит: "Здание должно быть ПРИМЕРНО симметричным. Небольшой перекос допустим, главное -- не больше чем в два раза." При этом перестройка минимальна: подвинул пару стен, перекрасил пару дверей.
-
-### Определение
-
-**Red-Black Tree** -- BST, в котором каждый узел окрашен в красный или чёрный цвет, а набор правил окраски гарантирует, что высота дерева не превысит 2 * log(n + 1).
-
-> **Ключевая идея:** Цвета -- это не произвольное украшение. Это способ кодировать структуру 2-3-4 дерева в виде бинарного дерева. Красный узел -- это узел, "склеенный" со своим родителем в один узел 2-3-4 дерева.
-
----
-
-### Пять свойств Red-Black Tree: ПОЧЕМУ именно они
-
-Пять свойств RB-дерева кажутся произвольными, пока не понимаешь, ЧТО каждое из них гарантирует. Разберём каждое:
-
-```
-ПЯТЬ СВОЙСТВ RED-BLACK TREE:
-
-1. Каждый узел КРАСНЫЙ или ЧЁРНЫЙ
-2. Корень ВСЕГДА ЧЁРНЫЙ
-3. Каждый лист (NIL-sentinel) ЧЁРНЫЙ
-4. Если узел КРАСНЫЙ, оба его ребёнка ЧЁРНЫЕ
-5. Все пути от любого узла до его листьев содержат
-   ОДИНАКОВОЕ число ЧЁРНЫХ узлов (black-height)
-```
-
-**Свойство 1** -- просто определяет пространство состояний. Каждый узел имеет дополнительный бит информации: цвет. Это минимальное дополнение к BST.
-
-**Свойство 2** (корень чёрный) -- техническое. Оно упрощает алгоритмы: если после вставки корень стал красным, мы просто перекрашиваем его в чёрный. Это единственное свойство, которое можно нарушить и мгновенно починить.
-
-**Свойство 3** (NIL-листья чёрные) -- тонкое, но критичное. Мы считаем, что у каждого "настоящего" узла, у которого нет ребёнка, есть невидимый чёрный NIL-узел. Зачем? Чтобы свойство 5 работало единообразно. Без NIL-узлов пришлось бы отдельно обрабатывать краевые случаи.
-
-**Свойство 4** (нет двух красных подряд) -- ключевое ограничение. Оно означает, что на любом пути от корня до листа красные узлы "разбавлены" чёрными. Красный узел -- это "бонусный" узел, приклеенный к чёрному родителю. Два красных подряд -- это "тройное склеивание", которое выходит за рамки 2-3-4 дерева.
-
-**Свойство 5** (одинаковая чёрная высота) -- САМОЕ ВАЖНОЕ. Именно оно гарантирует баланс. Если все пути имеют одинаковое количество чёрных узлов, то самый длинный путь не может быть больше чем вдвое длиннее самого короткого.
-
----
-
-### Почему свойства 4 и 5 вместе гарантируют O(log n)
-
-Это центральная теорема Red-Black деревьев. Разберём её пошагово.
-
-Пусть black-height (чёрная высота) дерева = bh. Тогда:
-
-- **Самый короткий путь** от корня до листа содержит только чёрные узлы. Его длина = bh.
-- **Самый длинный путь** чередует красные и чёрные узлы (потому что два красных подряд запрещены свойством 4). Его длина = 2 * bh.
-
-Следовательно: высота дерева h <= 2 * bh.
-
-Теперь нужно связать bh с количеством узлов n. По индукции можно доказать (CLRS, теорема 13.1), что поддерево с корнем в узле x содержит как минимум 2^bh(x) - 1 внутренних узлов. Для корня это даёт:
-
-```
-n >= 2^bh - 1
-log(n + 1) >= bh
-h <= 2 * bh <= 2 * log(n + 1)
-
-ВЫВОД: Высота RB-дерева = O(log n)
-       Все операции (search, insert, delete) = O(log n)
-```
-
-Аналогия: представьте автостраду, где "чёрные" участки -- это обязательные километры, а "красные" -- дополнительные. Правило: после каждого красного участка ОБЯЗАТЕЛЬНО идёт чёрный. Тогда дорога максимум вдвое длиннее, чем если бы были только чёрные участки.
-
----
-
-### Вставка в Red-Black Tree: пошаговый разбор
-
-Вставка в RB-дерево происходит в два этапа: стандартная BST-вставка, а затем "починка" (fixup) нарушенных свойств. Новый узел ВСЕГДА красный -- и вот почему: если мы вставим чёрный узел, мы нарушим свойство 5 (чёрная высота изменится на одном из путей). Красный узел не меняет чёрную высоту, но может нарушить свойство 4 (два красных подряд). Свойство 4 легче починить -- для этого нужны только перекраски и максимум 2 ротации.
-
-Разберём три случая fixup (когда родитель красный -- иначе нарушения нет):
-
-**Case 1: Дядя красный -- "перекрасить и подняться"**
-
-Это самый простой случай. Если и родитель, и дядя красные, мы можем перекрасить их обоих в чёрный, а дедушку в красный. Это "проталкивает" проблему вверх по дереву, не меняя чёрную высоту.
-
-```
-CASE 1: Дядя красный → ПЕРЕКРАСКА
-
-До:                        После:
-        G(B)                      G(R) ← может нарушать выше
-       /   \                     /   \
-     P(R)   U(R)   →          P(B)   U(B)
-    /                         /
-  N(R) ← новый              N(R)
-
-Что произошло:
-- P и U стали чёрными → чёрная высота их поддеревьев +1
-- G стал красным → чёрная высота G не изменилась (сбалансировали)
-- Но G теперь красный! Если родитель G тоже красный → повторяем fixup для G
-- В худшем случае поднимаемся до корня → O(log n) перекрасок, 0 ротаций
-```
-
-Аналогия: в многоэтажном здании пожарная тревога на первом этаже. Вместо того чтобы перестраивать здание, мы "передаём тревогу" наверх. Каждый этаж обрабатывает её за O(1), и максимум log n этажей.
-
-**Case 2: Дядя чёрный, узел "внутри" -- "выровнять и перейти к Case 3"**
-
-Если новый узел -- правый ребёнок левого родителя (или наоборот), он находится "внутри" поддерева. Одна ротация приводит его в "внешнюю" позицию, после чего применяется Case 3.
-
-```
-CASE 2: Дядя чёрный, узел ВНУТРИ → РОТАЦИЯ к Case 3
-
-До:                    После ротации (становится Case 3):
-      G(B)                    G(B)
-     /   \                   /   \
-   P(R)   U(B)     →      N(R)   U(B)
-     \                    /
-     N(R)               P(R)
-
-Левая ротация вокруг P:
-- N и P поменялись ролями
-- Теперь N -- "внешний" узел (левый ребёнок левого родителя)
-- Переходим к Case 3
-```
-
-**Case 3: Дядя чёрный, узел "снаружи" -- "ротация + перекраска"**
-
-Финальный случай. Одна ротация плюс перекраска полностью восстанавливают все свойства.
-
-```
-CASE 3: Дядя чёрный, узел СНАРУЖИ → РОТАЦИЯ + ПЕРЕКРАСКА
-
-До:                     После:
-      G(B)                    P(B)
-     /   \                   /   \
-   P(R)   U(B)    →       N(R)   G(R)
-  /                                \
-N(R)                               U(B)
-
-Правая ротация вокруг G + перекраска:
-- P становится корнем поддерева (чёрный)
-- G уходит вправо (красный)
-- Чёрная высота СОХРАНЕНА
-- ВСЕ свойства восстановлены
-- ГОТОВО (не нужно подниматься выше)
-```
-
-> **Ключевой вывод:** Вставка в RB-дерево требует максимум O(log n) перекрасок и максимум 2 ротации. Ротации -- O(1) каждая. Суммарная сложность: O(log n), причём основная работа -- это перекраски, а не ротации.
-
----
-
-### Пошаговый пример вставки
-
-Построим RB-дерево, вставляя элементы 10, 20, 30, 15, 25:
-
-```
-ШАГ 1: Вставка 10
-  10(B)                ← корень всегда чёрный (свойство 2)
-
-ШАГ 2: Вставка 20
-  10(B)
-    \
-    20(R)              ← новый узел красный, родитель чёрный → OK
-
-ШАГ 3: Вставка 30     ← НАРУШЕНИЕ! 20(R) → 30(R) — два красных подряд
-  10(B)                Дядя = NIL = чёрный, узел снаружи → Case 3
-    \
-    20(R)              Левая ротация вокруг 10 + перекраска:
-      \
-      30(R)
-
-  Результат:
-      20(B)
-     /    \
-   10(R)  30(R)        ← все свойства соблюдены
-
-ШАГ 4: Вставка 15
-      20(B)
-     /    \
-   10(R)  30(R)
-     \
-     15(R)             ← НАРУШЕНИЕ! 10(R) → 15(R)
-                       Дядя 30 КРАСНЫЙ → Case 1: перекрасить
-
-  Результат после перекраски:
-      20(B)            ← остаётся чёрным (корень)
-     /    \
-   10(B)  30(B)        ← перекрасили в чёрный
-     \
-     15(R)             ← OK, родитель теперь чёрный
-
-ШАГ 5: Вставка 25
-      20(B)
-     /    \
-   10(B)  30(B)
-     \    /
-    15(R) 25(R)        ← родитель 30 чёрный → нет нарушения → OK
-
-ФИНАЛЬНОЕ ДЕРЕВО:
-         20(B)
-        /    \
-     10(B)   30(B)
-       \     /
-      15(R) 25(R)
-```
-
----
-
-### Red-Black Tree в промышленных системах
-
-Red-Black деревья -- не просто теоретическая конструкция. Они лежат в основе критических систем:
-
-**Java TreeMap и TreeSet.** Когда вы пишете `TreeMap<String, Integer>()` в Java, под капотом создаётся Red-Black дерево. Все операции `put()`, `get()`, `remove()` работают за O(log n). Метод `firstKey()` находит минимум, `lastKey()` -- максимум, `subMap()` возвращает view на диапазон. Всё это возможно благодаря BST-свойству + гарантии O(log n) высоты.
-
-**C++ std::map и std::set.** Стандарт C++ не указывает конкретную реализацию, но требует O(log n) для insert/find/erase и амортизированный O(1) для итерации. На практике все основные реализации (libstdc++, libc++, MSVC) используют Red-Black деревья.
-
-**Linux Completely Fair Scheduler (CFS).** Планировщик задач в ядре Linux использует RB-дерево для организации процессов по "виртуальному времени". Процесс с наименьшим виртуальным временем (самый "обделённый" CPU) находится в левом конце дерева и получает процессорное время следующим. Вставка и удаление процессов -- O(log n), что критично для систем с тысячами процессов.
-
-**Linux epoll.** Механизм мониторинга файловых дескрипторов в Linux использует RB-дерево для хранения зарегистрированных дескрипторов. Это обеспечивает O(log n) поиск при добавлении и удалении дескрипторов.
-
----
-
-### Распространённые заблуждения
-
-**Заблуждение 1: "Red-Black медленнее AVL для поиска"**
-
-Технически да, максимальная высота RB-дерева (2 log n) больше AVL (1.44 log n). Но на практике разница минимальна. Для n = 1 000 000 максимальная высота AVL = ~29, RB = ~40. Но реальные RB-деревья редко достигают максимальной высоты. Средняя высота обоих -- примерно 1.0 * log n. Различие в несколько сравнений исчезает на фоне cache miss'ов и других аппаратных факторов.
-
-**Заблуждение 2: "Красный и чёрный цвета -- произвольный выбор"**
-
-Гибас и Седжвик выбрали цвета потому, что статья была напечатана на лазерном принтере Xerox, который хорошо печатал красный и чёрный. В оригинальной работе Байера узлы назывались "горизонтальные" и "вертикальные" связи.
-
-**Заблуждение 3: "Red-Black деревья сложнее AVL"**
-
-С точки зрения кода вставки -- да, fixup RB-дерева имеет больше случаев. Но удаление в AVL-дереве сложнее, чем в RB. А если использовать Left-Leaning Red-Black Trees (Седжвик, 2008), реализация становится значительно проще -- всего около 40 строк кода.
-
----
-
-### Визуализация
-
-```
-        8(B)
-       /    \
-     4(R)    12(R)
-    /  \     /   \
-  2(B) 6(B) 10(B) 14(B)
-```
-
-### Операции вставки
-
-```
-Новый узел всегда КРАСНЫЙ (кроме корня)
-
-Case 1: Дядя красный → Перекрасить
-        G(B)             G(R)
-       /   \            /   \
-      P(R)  U(R)  →   P(B)  U(B)
-     /                /
-    N(R)             N(R)
-
-Case 2: Дядя чёрный, узел внутри → Ротация к Case 3
-        G(B)             G(B)
-       /   \            /   \
-      P(R)  U(B)  →   N(R)  U(B)
-        \             /
-        N(R)        P(R)
-
-Case 3: Дядя чёрный, узел снаружи → Ротация + перекраска
-        G(B)             P(B)
-       /   \            /   \
-      P(R)  U(B)  →   N(R)  G(R)
-     /                        \
-    N(R)                      U(B)
-```
-
-### Реализация Red-Black (Kotlin)
-
-```kotlin
-class RedBlackTree {
-    enum class Color { RED, BLACK }
-
-    data class Node(
-        var key: Int,
-        var color: Color = Color.RED,
-        var left: Node? = null,
-        var right: Node? = null,
-        var parent: Node? = null
-    )
-
-    private var root: Node? = null
-    // NIL — это "страж" (sentinel), общий для всех листьев
-    // Вместо null используем специальный ЧЁРНЫЙ узел
-    // Это упрощает код: не нужно проверять на null везде
-    private val NIL = Node(0, Color.BLACK)
-
-    private fun leftRotate(x: Node) {
-        val y = x.right ?: return
-        x.right = y.left
-
-        y.left?.parent = x
-        y.parent = x.parent
-
-        when {
-            x.parent == null -> root = y
-            x == x.parent?.left -> x.parent?.left = y
-            else -> x.parent?.right = y
-        }
-
-        y.left = x
-        x.parent = y
-    }
-
-    private fun rightRotate(y: Node) {
-        val x = y.left ?: return
-        y.left = x.right
-
-        x.right?.parent = y
-        x.parent = y.parent
-
-        when {
-            y.parent == null -> root = x
-            y == y.parent?.right -> y.parent?.right = x
-            else -> y.parent?.left = x
-        }
-
-        x.right = y
-        y.parent = x
-    }
-
-    fun insert(key: Int) {
-        val newNode = Node(key)
-
-        // ШАГ 1: Стандартная BST вставка
-        // Находим место для нового узла и вставляем
-        var y: Node? = null
-        var x = root
-
-        while (x != null) {
-            y = x
-            x = if (key < x.key) x.left else x.right
-        }
-
-        newNode.parent = y
-        when {
-            y == null -> root = newNode
-            key < y.key -> y.left = newNode
-            else -> y.right = newNode
-        }
-
-        // ШАГ 2: Восстанавливаем свойства RB-дерева
-        // Новый узел КРАСНЫЙ, это может нарушить свойство 4
-        // (два красных узла подряд запрещены)
-        fixInsert(newNode)
-    }
-
-    private fun fixInsert(node: Node) {
-        var z = node
-
-        // Пока родитель КРАСНЫЙ — есть нарушение свойства 4:
-        // "Оба ребёнка красного узла должны быть чёрными"
-        // Мы только что вставили красный узел под красным родителем!
-        while (z.parent?.color == Color.RED) {
-            if (z.parent == z.parent?.parent?.left) {
-                val uncle = z.parent?.parent?.right
-
-                if (uncle?.color == Color.RED) {
-                    // Case 1: Дядя красный
-                    z.parent?.color = Color.BLACK
-                    uncle.color = Color.BLACK
-                    z.parent?.parent?.color = Color.RED
-                    z = z.parent?.parent ?: break
-                } else {
-                    if (z == z.parent?.right) {
-                        // Case 2: Узел внутри
-                        z = z.parent ?: break
-                        leftRotate(z)
-                    }
-                    // Case 3: Узел снаружи
-                    z.parent?.color = Color.BLACK
-                    z.parent?.parent?.color = Color.RED
-                    z.parent?.parent?.let { rightRotate(it) }
-                }
-            } else {
-                // Симметричный случай (parent — правый ребёнок)
-                val uncle = z.parent?.parent?.left
-
-                if (uncle?.color == Color.RED) {
-                    z.parent?.color = Color.BLACK
-                    uncle.color = Color.BLACK
-                    z.parent?.parent?.color = Color.RED
-                    z = z.parent?.parent ?: break
-                } else {
-                    if (z == z.parent?.left) {
-                        z = z.parent ?: break
-                        rightRotate(z)
-                    }
-                    z.parent?.color = Color.BLACK
-                    z.parent?.parent?.color = Color.RED
-                    z.parent?.parent?.let { leftRotate(it) }
-                }
-            }
-        }
-
-        // ВАЖНО: корень всегда ЧЁРНЫЙ!
-        // Это свойство 2 RB-дерева.
-        // После всех манипуляций корень мог стать красным — исправляем
-        root?.color = Color.BLACK
-    }
-}
-```
-
----
-
-## Сравнение AVL vs Red-Black
-
-| Критерий | AVL | Red-Black |
-|----------|-----|-----------|
-| Баланс | Строгий (|BF| ≤ 1) | Relaxed (черная высота) |
-| Высота | ≤ 1.44 log n | ≤ 2 log n |
-| Поиск | Немного быстрее | Немного медленнее |
-| Вставка | До 2 ротаций + перебалансировка | До 2 ротаций |
-| Удаление | До O(log n) ротаций | До 3 ротаций |
-| Память | Меньше (только height) | Больше (color + parent) |
-| Использование | Databases, lookup-heavy | std::map, TreeMap, kernels |
-
-### Когда что использовать
-
-```
-AVL Tree:
-✓ Много поисков, мало изменений
-✓ Критична минимальная высота
-✓ Примеры: индексы в базах данных, словари
-
-Red-Black Tree:
-✓ Частые вставки/удаления
-✓ Нужен баланс между всеми операциями
-✓ Примеры: std::map, TreeMap, scheduler в Linux
-```
-
----
-
-## Сложность операций
-
-| Операция | AVL | Red-Black | Обычный BST |
-|----------|-----|-----------|-------------|
-| Search | O(log n) | O(log n) | O(n) worst |
-| Insert | O(log n) | O(log n) | O(n) worst |
-| Delete | O(log n) | O(log n) | O(n) worst |
-| Min/Max | O(log n) | O(log n) | O(n) worst |
-| Space | O(n) | O(n) | O(n) |
-
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **Почему новый узел в RB-дереве красный?**
-   - Чёрный нарушил бы свойство 5 (разное число чёрных на путях)
-   - Красный может нарушить только свойство 4 (красный родитель)
-   - Свойство 4 легче исправить
-
-2. **Почему AVL лучше для поиска?**
-   - Меньшая высота = меньше сравнений
-   - 1.44 log n vs 2 log n
-
-3. **Почему RB используется в стандартных библиотеках?**
-   - Меньше ротаций при модификациях
-   - Более предсказуемое поведение
-   - Проще реализация удаления
-
-### Связанные задачи
-
-- Реализация самобалансирующегося дерева
-- Validate BST with balance check
-- Найти k-й элемент в BST
-- Merge two BSTs
-
----
-
-## Связь с другими темами
-
-**[[trees-binary]]** -- базовые BST-операции (поиск, вставка, удаление) являются фундаментом. Без понимания рекурсивного спуска по BST невозможно понять, почему балансировка добавляет только O(log n) дополнительной работы. Читайте BST перед этим материалом.
-
-**[[segment-tree]]** -- дерево отрезков использует ту же идею бинарного разбиения, но для других задач (range queries). Понимание ротаций в AVL/RB помогает понять, почему сбалансированные деревья используются как основа для более сложных структур.
-
-**B-Trees** -- обобщение Red-Black деревьев на более высокий порядок ветвления. Каждый узел B-дерева содержит от t до 2t ключей. Red-Black дерево -- это по сути 2-3-4 дерево (B-дерево порядка 4), закодированное как бинарное дерево. Понимание RB-деревьев значительно упрощает понимание B-деревьев, которые используются в файловых системах и базах данных.
-
-**[[graphs]]** -- деревья являются частным случаем графов (связный ациклический граф). Многие алгоритмы на графах (Kruskal, поиск LCA) используют сбалансированные деревья как вспомогательные структуры данных.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- **Adelson-Velsky, G. & Landis, E. (1962). "An algorithm for the organization of information." Soviet Mathematics Doklady.** — Оригинальная статья AVL-деревьев. Первое самобалансирующееся дерево в истории CS. Доказательство высоты ≤ 1.44 log n
-- **Guibas, L.J. & Sedgewick, R. (1978). "A Dichromatic Framework for Balanced Trees." FOCS.** — Изобретение Red-Black деревьев. Доказательство связи с 2-3-4 деревьями. Унифицированный подход к балансировке
-- **Bayer, R. (1972). "Symmetric Binary B-Trees: Data Structure and Maintenance Algorithms."** — Предшественник Red-Black деревьев (symmetric binary B-trees ≡ RB-trees)
-
-### Практические руководства
-
-- **Cormen, T. et al. (2009). CLRS, Chapter 13: Red-Black Trees.** — Каноническое изложение с полными доказательствами
-- **Sedgewick, R. (2008). Left-Leaning Red-Black Trees.** — Упрощённая реализация
-- **Sedgewick, R. & Wayne, K. (2011). Algorithms, 4th Edition.** — Связь 2-3 и RB деревьев с визуализациями
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Red-Black дерево используется в std::map и TreeMap, а не AVL?
-> Red-Black дерево делает меньше ротаций при вставке/удалении (максимум 2-3), тогда как AVL может потребовать ротации на каждом уровне от листа до корня. Для write-heavy нагрузок (map с частыми вставками) это даёт преимущество. AVL строже сбалансировано и быстрее для read-heavy задач.
-
-> [!question]- Как 5 свойств Red-Black дерева гарантируют O(log n) высоту?
-> Свойство 4 (нет двух красных подряд) и свойство 5 (одинаковое число чёрных на каждом пути) вместе гарантируют, что самый длинный путь не более чем вдвое длиннее самого короткого. Это ограничивает высоту до 2*log(n+1), что даёт O(log n).
-
-> [!question]- В каком сценарии AVL-дерево предпочтительнее Red-Black?
-> Когда операций чтения значительно больше, чем записи. AVL строже сбалансировано (разница высот поддеревьев <= 1), что даёт высоту <= 1.44*log(n) против 2*log(n) у Red-Black. Для dictionary lookup или read-only данных AVL быстрее.
-
----
-
-## Ключевые карточки
-
-Что такое AVL-дерево?
-?
-Самобалансирующееся BST, где разница высот левого и правого поддеревьев (balance factor) любого узла не превышает 1. Гарантирует высоту <= 1.44*log(n). Балансировка через ротации после каждой вставки/удаления.
-
-Какие 5 свойств Red-Black дерева?
-?
-1) Каждый узел красный или чёрный. 2) Корень чёрный. 3) Все nil-листья чёрные. 4) Красный узел имеет только чёрных детей. 5) Одинаковое число чёрных узлов на каждом пути от корня к листу.
-
-Какие виды ротаций используются в AVL?
-?
-Left rotation, Right rotation, Left-Right (double), Right-Left (double). Выбор зависит от balance factor: LL-case (right rotation), RR-case (left rotation), LR-case и RL-case (двойные ротации).
-
-Когда выбрать AVL, а когда Red-Black?
-?
-AVL: read-heavy нагрузка, нужна минимальная высота, поиск критичен. Red-Black: write-heavy нагрузка, частые вставки/удаления, используется в стандартных библиотеках (TreeMap, std::map).
-
-Где используются Red-Black деревья в реальных системах?
-?
-Java TreeMap/TreeSet, C++ std::map/std::set, Linux kernel (планировщик CFS, управление vm_area), HashMap в Java 8+ (длинные цепочки коллизий переключаются на Red-Black Tree).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-
-|-------------|------|-------|
-
-| Следующий шаг | [[data-structures/heaps-priority-queues]] | Другой вид бинарного дерева со своими свойствами |
-
-| Углубиться | [[data-structures/segment-tree]] | Деревья для range queries |
-
-| Смежная тема | [[data-structures/hash-tables]] | Сравнение упорядоченных деревьев и хеш-таблиц |
-
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-
-*Последнее обновление: 2026-02-10 -- Добавлена глубокая теория Red-Black деревьев: деградация BST (почему балансировка нужна), разбор 5 свойств (почему именно они гарантируют O(log n)), пошаговая вставка с ASCII-диаграммами, использование в TreeMap/std::map/Linux kernel, историческая справка, распространённые заблуждения*
+To extend the exercise, add a subtree-size field and rank query, then deliberately omit one rotation update to see which invariant catches it. Merging two trees can instead begin by merging their sorted traversals and building a balanced shape, with explicit ownership and duplicate policies. These exercises connect the mechanism to a useful operation while keeping the evidence for correctness visible.

@@ -1,7 +1,7 @@
 ---
-title: "Продвинутые строковые алгоритмы (Suffix Array, Aho-Corasick)"
+title: Advanced String Algorithms
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 tags:
@@ -12,1657 +12,294 @@ related:
   - "[[string-algorithms]]"
   - "[[string-algorithms-advanced]]"
   - "[[tries]]"
+  - "[[sparse-table]]"
 prerequisites:
   - "[[string-algorithms]]"
-  - "[[string-algorithms-advanced]]"
   - "[[tries]]"
   - "[[arrays-strings]]"
-
-reading_time: 64
+aliases:
+  - Продвинутые строковые алгоритмы (Suffix Array, Aho-Corasick)
+reading_time: 55
 difficulty: 8
 ---
 
 # Advanced String Algorithms
 
-## Теоретические основы
+Repeated string queries reward preprocessing, but different structures preprocess different things. Choose a suffix array when the text remains fixed and many later patterns will be searched against it; choose Aho–Corasick when the dictionary remains fixed and texts arrive for scanning, because those choices place preprocessing on opposite sides of the matching problem. Manacher compresses palindrome information around centres, while a suffix automaton groups substrings according to where they end. Their invariants explain both their power and their limits.
 
-> **Строковые алгоритмы** — раздел информатики, изучающий эффективные методы поиска, сопоставления и анализа текстовых данных. Ключевые задачи: поиск подстроки, множественный поиск паттернов, нахождение повторов и палиндромов.
+Read [[string-algorithms]] for token equality, KMP borders and safe separators, and [[tries]] for dictionary prefixes. Complete [Python implementations](../examples/string_index_models.py) cover all four structures; the [Kotlin companion](../examples/StringIndexes.kt) implements Aho–Corasick and Manacher. Python positions use code points and Kotlin/JVM positions use UTF-16 units. Neither companion silently normalizes text or treats every visible character as one token.
 
-### Хронология ключевых алгоритмов
+## A suffix array orders suffixes without storing their copies
 
-| Год | Авторы | Алгоритм | Сложность | Задача |
-|-----|--------|----------|-----------|--------|
-| **1970** | Кнут, Моррис, Пратт | KMP (опубликован в 1977) | O(n + m) | Поиск одного паттерна в тексте |
-| **1975** | Ахо, Корасик | Aho-Corasick | O(n + m + z) | Поиск множества паттернов одновременно |
-| **1987** | Укконен | Ukkonen's algorithm | O(n) | Онлайн-построение suffix tree |
-| **1993** | Мэнбер, Майерс | Suffix Array | O(n log n) | Компактная альтернатива suffix tree |
-| **2003** | Кэркенен, Сандерс, Буркхардт | DC3/SA-IS | O(n) | Линейное построение suffix array |
+For a text of length `n`, store the starting positions of its `n` nonempty suffixes in lexicographic order. `SA[r]` is a text position; `rank[i]` is the inverse mapping from a text position to its suffix rank. These are different coordinate systems, so confusing them can produce an apparently plausible index that answers the wrong query.
 
-### Prefix function и Z-function
+For `banana`, the suffix array is `[5,3,1,0,4,2]`, corresponding to `a`, `ana`, `anana`, `banana`, `na`, `nana`. The shortest suffix happens to be first here because its tokens compare that way; suffix arrays are not sorted by length. The mathematical empty suffix is excluded from the stored array, while the public matching API handles empty-pattern boundaries separately.
 
-> **Prefix function (KMP, 1977):** pi[i] — длина наибольшего собственного суффикса строки s[0..i], который одновременно является её префиксом. Вычисляется за O(n). Основа алгоритма Кнута–Морриса–Пратта для поиска подстроки без откатов.
-
-> **Z-function:** z[i] — длина наибольшей подстроки, начинающейся с позиции i и совпадающей с префиксом строки. Вычисляется за O(n). Альтернатива KMP для поиска подстроки: конкатенируем pattern + "#" + text, ищем z[i] == len(pattern).
-
-### Суффиксные структуры
-
-Suffix Array хранит отсортированные суффиксы строки в массиве индексов (O(n) памяти). В паре с LCP array (longest common prefix между соседними суффиксами) решает задачи: число различных подстрок, longest repeated substring, pattern matching за O(m log n). Кэш-эффективнее suffix tree.
-
-### Связи
-
-- [[string-algorithms]] — базовые строковые алгоритмы (KMP, Rabin-Karp, Z-function)
-- [[tries]] — Trie как основа Aho-Corasick
-- [[arrays-strings]] — базовые операции со строками
-
----
-
-## TL;DR
-
-**Suffix Array** — отсортированные суффиксы за O(n log n), база для LCP и string queries. **Aho-Corasick** — поиск множества паттернов за O(n + m + z), trie + failure links. **Manacher** — все палиндромы за O(n), использует симметрию. **Suffix Automaton** — O(n) памяти для ВСЕХ подстрок, мощнейшая структура. Выбор: single pattern → KMP, multiple patterns → Aho-Corasick, substring analysis → Suffix Array/Automaton.
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: Suffix Array как указатель в книге
-
-```
-    УКАЗАТЕЛЬ В КОНЦЕ КНИГИ
-
-    Представьте книгу про программирование.
-    В конце — алфавитный указатель:
-
-    ┌─────────────────────────────────────────────────┐
-    │  УКАЗАТЕЛЬ                                      │
-    │                                                 │
-    │  algorithm ............. стр. 42, 78, 156      │
-    │  array ................. стр. 15, 89           │
-    │  binary search ......... стр. 67               │
-    │  ...                                            │
-    │  tree .................. стр. 34, 201          │
-    │  trie .................. стр. 298              │
-    └─────────────────────────────────────────────────┘
-
-    Suffix Array — это ТАКОЙ ЖЕ указатель,
-    но для ВСЕХ ВОЗМОЖНЫХ КОНЦОВОК строки!
+```mermaid
+block-beta
+  columns 4
+  h0["Suffix rank"] h1["Text start SA[r]"] h2["Suffix"] h3["LCP with previous"]
+  r0["0"] p0["5"] s0["a"] l0["0"]
+  r1["1"] p1["3"] s1["ana"] l1["1"]
+  r2["2"] p2["1"] s2["anana"] l2["3"]
+  r3["3"] p3["0"] s3["banana"] l3["0"]
+  r4["4"] p4["4"] s4["na"] l4["0"]
+  r5["5"] p5["2"] s5["nana"] l5["2"]
 ```
 
-**Пример со строкой "banana":**
+### Doubling sorts pairs of already known ranks
 
-```
-    Суффиксы "banana":          Отсортированные:
+Initially compress individual tokens to ordered integer ranks. If ranks distinguish the first `k` tokens of each suffix, a length-`2k` prefix is ordered by the pair `(rank[i], rank[i+k])`. A missing second block must compare below an existing block, because a shorter otherwise equal suffix comes first.
 
-    0: "banana" (весь)          5: "a"           ← самый короткий
-    1: "anana"                  3: "ana"
-    2: "nana"                   1: "anana"
-    3: "ana"                    0: "banana"
-    4: "na"                     4: "na"
-    5: "a"                      2: "nana"        ← самый "поздний" по алфавиту
+The companion reserves zero for a missing rank and shifts real ranks upward by one. Stable counting sort first orders the second key, then the first. Each round therefore costs `O(n)` after rank compression, and doubling needs `O(log n)` rounds. Replacing those two stable counting passes with an ordinary comparison sort gives `O(n log² n)` construction, rather than the same bound as radix doubling.
 
-    Suffix Array = [5, 3, 1, 0, 4, 2]
-    (индексы начала суффиксов в лексикографическом порядке)
-```
+The [authored suffix-array derivation](https://cp-algorithms.com/string/suffix-array.html) develops doubling and counting-sort refinements. Some versions sort cyclic shifts after appending a least sentinel; this implementation directly sorts suffix-rank pairs and needs no forbidden input character. It handles NUL, punctuation and supplementary code points without pretending a literal `$` is absent.
 
-**Зачем это нужно:** Бинарный поиск! Ищем "ana" за O(log n) вместо O(n).
+The stored text, ranks, suffix positions and working counting arrays occupy `O(n)` slots. Initial alphabet sorting is `O(σ log σ)` for `σ` distinct tokens, within the overall `O(n log n)` construction bound. Materializing every suffix string instead would require quadratic total token storage; the small direct-copy reference is used only as a test oracle.
 
-### Аналогия 2: Aho-Corasick как сканер штрих-кодов
+### Kasai reuses a lower bound on neighbouring prefixes
 
-```
-    СКАНЕР НА КАССЕ СУПЕРМАРКЕТА
+Use the convention `LCP[0]=0`; for `r>0`, `LCP[r]` is the common-prefix length of suffixes `SA[r-1]` and `SA[r]`. For `banana`, this gives `[0,1,3,0,0,2]`. Sources using the next neighbour may shift the array by one, so formulas and tests must use the same convention.
 
-    ┌────────────────────────────────────────────────────────┐
-    │                                                        │
-    │    Продукт проезжает мимо сканера:                    │
-    │                                                        │
-    │         ═══════════════════════════>                  │
-    │         │ молоко │ хлеб │ сыр │ вода │                │
-    │         ═══════════════════════════>                  │
-    │                    │                                   │
-    │                    ▼                                   │
-    │              ┌──────────┐                              │
-    │              │ СКАНЕР   │   Распознаёт:               │
-    │              │ (Aho-    │   - молоко: 49₽             │
-    │              │ Corasick)│   - хлеб: 35₽               │
-    │              └──────────┘   - сыр: 89₽                │
-    │                             - вода: 25₽               │
-    │                                                        │
-    └────────────────────────────────────────────────────────┘
+Kasai scans suffix starts in text order. After removing the first token of two suffixes that share `h` tokens, their tails still share at least `h-1`. The new suffix’s nearest lexicographic neighbour can preserve that lower bound, so the algorithm begins the next comparison at one less than the previously established height instead of restarting from zero.
 
-    ОДИН ПРОХОД — находим ВСЕ паттерны сразу!
-    Не нужно сканировать каждый продукт отдельно.
+Successful extensions increase the shared height, and each text-position step decreases it by at most one, apart from the reset at the boundary rank. The aggregate comparison count is linear. The [Kasai and coauthors record](https://api.crossref.org/works/10.1007/3-540-48194-X_17) identifies the 2001 LCP work; the executable implementation and direct adjacent-prefix oracle check the convention used here.
+
+### Matching needs an interval and an output order
+
+All suffixes beginning with a fixed nonempty pattern occupy one contiguous suffix-array interval. Two binary searches locate its lower and upper boundaries by comparing pattern tokens against the indexed text. Each comparison may examine up to `m` tokens, so ordinary search costs `O(m log(n+1))`, followed by `O(z)` to return `z` starts. It is not simply logarithmic in text length.
+
+The default result follows suffix order. Searching `ana` in `banana` returns starts `3,1`, which are both correct; neither the first suffix-rank hit nor an arbitrary binary-search hit establishes the earliest text position. Requesting increasing text positions sorts the returned starts and adds `O(z log(z+1))` work.
+
+```python
+from string_index_models import SuffixIndex
+
+index = SuffixIndex('banana')
+assert index.sa == (5,3,1,0,4,2)
+assert index.lcp == (0,1,3,0,0,2)
+assert index.interval('ana') == (1,3)
+assert index.find_all('ana') == (3,1)
+assert index.find_all('ana', text_order=True) == (1,3)
+assert index.find_all('') == (0,1,2,3,4,5,6)
 ```
 
-**Failure links — это "план Б":**
+The immutable index owns its suffix order and LCP array, so a caller cannot pass an unrelated or unsorted suffix array into a supposedly linear LCP routine. Its boundary-aware `lcp_suffixes(i,j)` scans the relevant LCP interval; this concrete method is linear in the rank gap. Adding an RMQ structure such as [[sparse-table]] would change preprocessing, memory and query costs.
 
-```
-    Ищем паттерны: "she", "he", "hers"
+### LCP explains both repeats and distinct substrings
 
-    Текст: "ushers"
-                ↓
-           u → нет в trie, идём дальше
-           s → есть! начинаем путь
-           h → s→sh
-           e → sh→she ✓ НАШЛИ "she"!
+A suffix of length `n-SA[r]` contributes that many candidate prefixes. Its first `LCP[r]` prefixes have already appeared among earlier suffixes, while its longer prefixes are new. To see why the immediately previous suffix is sufficient, observe that every suffix sharing a given prefix belongs to one contiguous lexicographic interval, so if any earlier suffix shares that prefix with the current one, the previous suffix must share it too. Summing the new contributions gives the number of distinct nonempty substrings:
 
-    Но wait! "he" — тоже часть "she"!
-    Failure link: she → he (суффикс!)
-    Поэтому находим и "he" автоматически ✓
-```
+`n(n+1)/2 - sum(LCP)`.
 
-### Аналогия 3: Manacher как расширяющееся зеркало
+For `banana`, the result is `21-6=15`. This counts distinct token sequences, not occurrence spans. The longest repeated substring has length `max(LCP)` because any repeated prefix occurs in a contiguous suffix interval, whose neighbouring members witness at least that common length. Repeated occurrences may overlap; disallowing overlap is an additional constraint.
 
-```
-    ПОИСК ПАЛИНДРОМОВ = РАСШИРЕНИЕ ЗЕРКАЛА
+[Princeton’s SuffixArrayX source](https://algs4.cs.princeton.edu/63suffix/SuffixArrayX.java.html) offers another implementation with its own representation and rank-query contract. The suffix-array name alone does not make every builder radix doubling or every LCP query constant-time.
 
-    Представьте, что вы стоите в центре комнаты с двумя зеркалами:
+## Aho–Corasick indexes a fixed pattern dictionary
 
-    ┌─────────────────────────────────────────────┐
-    │                                             │
-    │   ЗЕРКАЛО ◄────── ВЫ ──────► ЗЕРКАЛО       │
-    │                                             │
-    │   Если отражения симметричны — палиндром!  │
-    │                                             │
-    └─────────────────────────────────────────────┘
+Insert each pattern into a trie. A state represents a dictionary prefix, and a failure link points to the longest proper suffix of that prefix which is also represented in the trie. After processing a text prefix, the current state identifies its longest suffix that remains a possible dictionary prefix.
 
-    Для строки "abacaba":
+For dictionary `he`, `she`, `his`, `hers`, the state `she` also ends the pattern `he`. After reading the next token `r`, the automaton follows the failure context `he` and continues to `her`; the trie need not contain a state named `sher`. The subsequent `s` reaches `hers`.
 
-       a   b   a   c   a   b   a
-       ↑───────────────────────↑
-       Симметрия относительно 'c' → палиндром!
-
-    Центр: 'c' (индекс 3)
-    Радиус: 3 (покрывает 3 символа в каждую сторону)
+```mermaid
+flowchart LR
+  SH["sh"] -->|"e"| SHE["she: report pattern she"]
+  SHE -.->|"failure and output context"| HE["he: also report pattern he"]
+  HE -->|"r"| HER["her"]
+  HER -->|"s"| HERS["hers: report pattern hers"]
 ```
 
-**Хитрость Манакера — использовать уже найденные палиндромы:**
+The failure link is a fallback between states, not an additional consumed text token. In the diagram, the dotted edge explains the suffix context; the input is still the single sequence `ushers`. The [authored Aho–Corasick treatment](https://cp-algorithms.com/string/aho_corasick.html) connects this invariant to BFS construction, transitions and reporting.
 
+### Output links avoid copying every inherited answer
+
+A state stores only the IDs of patterns ending exactly there. An exit link points to the nearest failure ancestor with a local output. Reporting follows those exit links, so each visited output state produces at least one match and costs can be charged to reported results.
+
+Copying all inherited output lists can be correct for one build, but its memory may grow quadratically. With patterns `a`, `aa`, …, `a^k`, the trie has `k+1` states, whereas copied inherited outputs contain `1+2+...+k` entries. The companion stores each pattern ID once and uses exit links instead. The text can still produce quadratically many actual matches, which cannot be emitted in linear total time.
+
+Duplicate dictionary entries retain distinct IDs here: two copies of `a` are two patterns and generate two reports at each occurrence. This differs deliberately from the result-map policy of [[string-algorithms]], where equal pattern keys are coalesced. State the application’s identity contract before interpreting a match count.
+
+### Dense transitions make the alphabet cost explicit
+
+The companion compresses dictionary tokens to an alphabet of size `σ`, allocates a transition row per trie state, and completes missing transitions using BFS failure information. If `S` is the state count and `M` the total pattern length, construction uses `O(M + Sσ)` work after alphabet preparation and `O(Sσ + numberOfPatterns)` storage, including local outputs. A token outside the dictionary alphabet resets to the root.
+
+The scan then performs one completed transition per token and follows output links for reported matches, giving `O(n+z)` scan-and-report work under the dictionary lookup model. Python/Kotlin hash maps provide expected lookup costs for alphabet compression and lookup, rather than a worst-case constant bound for every conceivable key implementation.
+
+Sparse transitions save dense rows but require their own fallback, caching and construction analysis. “Use maps” does not by itself prove the same preprocessing bound. For a broad alphabet, `Sσ` can dominate memory even when the total trie edges are linear; a universal pointer-byte estimate detached from the actual runtime is not useful.
+
+### A frozen index supports independent streaming matchers
+
+The dictionary is copied and compiled once at construction. Queries do not add patterns, rerun build or append inherited outputs. Each streaming matcher owns its current state, consumed-token offset and initial-boundary status, while sharing the compiled index.
+
+Empty patterns are supported as IDs at the root. They match boundary zero and each boundary after a consumed token. The first call emits the initial boundary once, even if its chunk is empty; later empty chunks consume nothing and emit nothing. Nonempty patterns may cross chunk boundaries, and independent matchers do not share query state.
+
+```python
+from string_index_models import AhoCorasick
+
+patterns = ['he','she','his','hers','']
+index = AhoCorasick(patterns)
+matcher = index.matcher()
+reports = matcher.feed('us') + matcher.feed('') + matcher.feed('hers')
+nonempty = {(m.pattern_id, m.start, m.end) for m in reports if patterns[m.pattern_id]}
+assert nonempty == {(1,1,4), (0,2,4), (3,2,6)}
+assert sum(m.pattern_id == 4 for m in reports) == 7
+assert index.search('ushers') == reports
 ```
-    Уже нашли палиндром с центром c и радиусом r:
-
-                 ◄──── радиус r ────►
-           |----|----|----|----|----|----|
-           ↑                   ↑         ↑
-        левая              центр c    правая
-        граница                       граница
-
-    Теперь обрабатываем позицию i внутри этого палиндрома:
-
-                      ↓ зеркало относительно c
-           |----|----|----|----|----|----|
-                ↑                   ↑
-             mirror i            текущая i
-
-    Если p[mirror] = 2, то p[i] тоже МИНИМУМ 2!
-    Симметрия даёт информацию бесплатно → O(n) вместо O(n²)
-```
-
-### Аналогия 4: Suffix Automaton как карта метро
-
-```
-    КАРТА МЕТРО ДЛЯ ВСЕХ ПОДСТРОК
-
-    Представьте метро, где:
-    - Станция = состояние автомата
-    - Рельсы = переходы по буквам
-    - Любой маршрут = подстрока
-
-    ┌─────────────────────────────────────────────────────┐
-    │                                                     │
-    │         START                                       │
-    │           │                                         │
-    │           ├──'a'──► [a] ──'b'──► [ab]              │
-    │           │          │                              │
-    │           │          └──'a'──► [aa] ──'b'──► [aab] │
-    │           │                                         │
-    │           └──'b'──► [b]                             │
-    │                                                     │
-    │    Любой путь от START = какая-то подстрока!       │
-    │    Все возможные маршруты = все подстроки         │
-    │                                                     │
-    └─────────────────────────────────────────────────────┘
-
-    МАГИЯ: Хранит ЭКСПОНЕНЦИАЛЬНОЕ количество подстрок
-           в ЛИНЕЙНОМ пространстве O(n)!
-```
-
-**Suffix links — это "телепорты к суффиксам":**
-
-```
-    Состояние "aab" → suffix link → состояние "ab"
-                    → suffix link → состояние "b"
-                    → suffix link → START
-
-    Эти ссылки позволяют:
-    - Найти все вхождения подстроки
-    - Считать различные подстроки
-    - Находить LCS (longest common substring)
-```
-
-### Числовой пример: LCP Array для "banana"
-
-```
-    Строка: "banana"
-    Suffix Array: [5, 3, 1, 0, 4, 2]
-
-    Соседние суффиксы в отсортированном порядке:
-
-    SA[0]=5: "a"
-    SA[1]=3: "ana"      LCP с предыдущим = 1 ("a" общее)
-    SA[2]=1: "anana"    LCP с предыдущим = 3 ("ana" общее)
-    SA[3]=0: "banana"   LCP с предыдущим = 0 (ничего общего)
-    SA[4]=4: "na"       LCP с предыдущим = 0 (ничего общего)
-    SA[5]=2: "nana"     LCP с предыдущим = 2 ("na" общее)
-
-    ┌─────────────────────────────────────────────┐
-    │  LCP Array = [0, 1, 3, 0, 0, 2]             │
-    │                                             │
-    │  Различных подстрок = n(n+1)/2 - Σ LCP     │
-    │                     = 6×7/2 - (0+1+3+0+0+2) │
-    │                     = 21 - 6 = 15           │
-    └─────────────────────────────────────────────┘
-
-    Проверка: a, an, ana, anan, anana, b, ba, ban,
-              bana, banan, banana, n, na, nan, nana = 15 ✓
-```
-
-### Когда что использовать
-
-```
-    ┌────────────────────────────────────────────────────────┐
-    │                 ВЫБОР ИНСТРУМЕНТА                      │
-    ├────────────────────────────────────────────────────────┤
-    │                                                        │
-    │  1 паттерн в тексте?                                  │
-    │     → KMP или Z-function (простые, O(n+m))            │
-    │                                                        │
-    │  1000 паттернов в тексте?                             │
-    │     → Aho-Corasick (один проход по тексту!)           │
-    │                                                        │
-    │  Много запросов к одной строке?                       │
-    │     → Suffix Array (построил раз, ищи O(log n))       │
-    │                                                        │
-    │  Все подстроки, их количество, LCS?                   │
-    │     → Suffix Automaton (самый мощный, O(n))           │
-    │                                                        │
-    │  Все палиндромы?                                       │
-    │     → Manacher (единственный выбор для O(n))          │
-    │                                                        │
-    └────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 2: Почему это сложно
-
-### Типичные ошибки студентов
-
-#### Ошибка 1: Путаница с индексами в Suffix Array
-
-```
-    ПУТАНИЦА:
-
-    SA[i] — что это?
-    ❌ "i-й суффикс строки"
-    ✅ "Индекс начала суффикса, стоящего на i-й позиции после сортировки"
-
-    Пример (s = "banana"):
-    SA = [5, 3, 1, 0, 4, 2]
-
-    SA[0] = 5 означает:
-    "Самый маленький лексикографически суффикс НАЧИНАЕТСЯ с позиции 5"
-    s[5:] = "a" — это первый в алфавитном порядке
-
-    SA[3] = 0 означает:
-    "4-й по алфавиту суффикс НАЧИНАЕТСЯ с позиции 0"
-    s[0:] = "banana"
-```
-
-**СИМПТОМ:** Выводите суффикс вместо индекса или наоборот.
-
-**РЕШЕНИЕ:** SA — это массив ИНДЕКСОВ. Суффикс = s[SA[i]:].
-
-#### Ошибка 2: Aho-Corasick без сбора output через failure
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: только локальные совпадения
-for (patternIdx in nodes[node].output) {
-    result.add(patternIdx)  // Пропускаем паттерны-суффиксы!
-}
-
-// ✅ ПРАВИЛЬНО: собираем output через failure links при BUILD
-fun build() {
-    // ... при построении failure links ...
-    nodes[v].output.addAll(nodes[nodes[v].fail].output)
-}
-
-// Теперь nodes[node].output содержит ВСЕ паттерны
-```
-
-**СИМПТОМ:** Находите "she", но не находите "he" в той же позиции.
-
-**РЕШЕНИЕ:** При построении failure links копируйте output из fail-узла.
-
-#### Ошибка 3: Manacher без краевых разделителей
-
-```
-    ❌ НЕПРАВИЛЬНО:
-    "abba" → "a#b#b#a"
-
-    Проблема: палиндром на краю не обработается!
-    Радиус для 'a' на позиции 0 считается неправильно.
-
-    ✅ ПРАВИЛЬНО:
-    "abba" → "#a#b#b#a#"
-
-    Теперь:
-    - Чётные палиндромы ("bb") имеют центр '#' между ними
-    - Краевые случаи обрабатываются корректно
-    - Все палиндромы нечётной длины в transformed
-```
-
-**СИМПТОМ:** Пропускаете чётные палиндромы или палиндромы на краях.
-
-#### Ошибка 4: Suffix Automaton — неправильное клонирование
-
-```
-    ПРОБЛЕМА КЛОНИРОВАНИЯ:
-
-    При добавлении символа иногда нужно "расщепить" состояние.
-
-    Когда НЕ нужно клонировать:
-    len[q] = len[p] + 1  (состояние "непрерывное")
-
-    Когда НУЖНО клонировать:
-    len[q] > len[p] + 1  (в состоянии смешаны разные длины)
-
-    ❌ НЕПРАВИЛЬНО: забыли обновить все ссылки после клонирования
-    ✅ ПРАВИЛЬНО: нужно обновить:
-       1. link[q] = clone
-       2. link[cur] = clone
-       3. Все переходы из коротких состояний: p.next[c] = clone
-```
-
-**СИМПТОМ:** Автомат работает неправильно на сложных строках.
-
-**РЕШЕНИЕ:** Тщательно следуйте алгоритму клонирования. Это самая сложная часть SAM.
-
-#### Ошибка 5: Выбор неправильной структуры
-
-```
-    ТИПИЧНЫЕ ОШИБКИ ВЫБОРА:
-
-    ❌ "Нужно найти 1 паттерн → использую Suffix Automaton"
-       Это overkill! KMP достаточно.
-
-    ❌ "Нужно найти 1000 паттернов → запущу KMP 1000 раз"
-       Это O(1000 × n), очень медленно!
-       Aho-Corasick сделает за O(n).
-
-    ❌ "Все подстроки и их количество → Suffix Array"
-       SAM делает это проще и быстрее (O(n) vs O(n log n)).
-
-    ❌ "Longest Palindrome → перебор всех центров"
-       O(n²)! Manacher — O(n).
-```
-
-**СИМПТОМ:** TLE или MLE на больших входных данных.
-
-**РЕШЕНИЕ:** Изучите таблицу сравнения структур. Выбирайте минимально достаточный инструмент.
-
-#### Ошибка 6: Недооценка памяти для Aho-Corasick
-
-```
-    ПАМЯТЬ AHO-CORASICK:
-
-    Наивный подход с массивом children[256]:
-    100,000 паттернов × 256 × 8 байт = 200 MB+ только на указатели!
-
-    ✅ РЕШЕНИЯ:
-    1. HashMap вместо массива для children
-       (медленнее, но экономит память)
-
-    2. Сжатое представление (если алфавит маленький)
-
-    3. Для конкурсов: children[26] для a-z
-       26 × 8 × 100000 = 20 MB — терпимо
-```
-
-**СИМПТОМ:** MLE на тестах с большим количеством паттернов.
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Suffix Array как индексация поисковика
-
-```
-    GOOGLE ИНДЕКСИРУЕТ ВЕБ
-
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  Веб = огромная строка (все страницы склеены)          │
-    │  Запрос = паттерн для поиска                           │
-    │                                                         │
-    │  Без индекса:                                           │
-    │    Проходим весь веб для каждого запроса → O(веб × q)  │
-    │                                                         │
-    │  С Suffix Array:                                        │
-    │    Строим индекс один раз → O(веб × log веб)           │
-    │    Каждый запрос → O(запрос × log веб)                 │
-    │                                                         │
-    │  1 миллиард запросов? Индекс экономит ГОДЫ!            │
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Много запросов к одному тексту. Построение дорогое, поиск дешёвый.
-
-### Модель 2: Aho-Corasick как антивирус
-
-```
-    АНТИВИРУСНЫЙ СКАНЕР
-
-    База сигнатур вирусов: 10 миллионов паттернов
-    Файл для проверки: 1 GB
-
-    ┌─────────────────────────────────────────────────┐
-    │                                                 │
-    │   Наивно: 10M × 1GB = 10 петабайт сравнений!   │
-    │                                                 │
-    │   Aho-Corasick:                                 │
-    │   1. Построить автомат из всех сигнатур        │
-    │   2. Один проход по файлу                       │
-    │   3. Находим ВСЕ вирусы за O(1GB)              │
-    │                                                 │
-    └─────────────────────────────────────────────────┘
-
-    Каждый символ файла обрабатывается ОДИН РАЗ!
-    Не важно, сколько паттернов — время зависит от файла.
-```
-
-**Когда использовать:** Много паттернов, нужно найти все вхождения одним проходом.
-
-### Модель 3: Manacher как развёртывание рулетки
-
-```
-    ИЗМЕРЕНИЕ ПАЛИНДРОМОВ
-
-    Представьте гибкую измерительную рулетку:
-
-         ┌──────────────────────────────────────┐
-         │  Центр палиндрома                    │
-         │        ↓                             │
-         │    ◄───┼───►                         │
-         │    левая│правая                      │
-         │    часть│часть                       │
-         │                                      │
-         │  Растягиваем рулетку в обе стороны,  │
-         │  пока символы совпадают!             │
-         └──────────────────────────────────────┘
-
-    ОПТИМИЗАЦИЯ:
-    Если мы уже растянули большой палиндром,
-    и текущая позиция внутри него —
-    можно "скопировать" длину с зеркальной позиции!
-
-    Каждый символ "растягивается" максимум один раз → O(n)
-```
-
-**Когда использовать:** Любые задачи на палиндромы. Единственный O(n) алгоритм.
-
-### Модель 4: Suffix Automaton как GPS-навигатор
-
-```
-    GPS ПОДСТРОК
-
-    ┌─────────────────────────────────────────────────────┐
-    │                                                     │
-    │  Вопрос: "Как добраться от START до подстроки X?"  │
-    │                                                     │
-    │  SAM: "Следуй по буквам X. Каждая буква = шаг."    │
-    │                                                     │
-    │  Если путь существует → X есть в строке            │
-    │  Если нет перехода → X нет в строке                │
-    │                                                     │
-    │  SUFFIX LINKS = объезды:                            │
-    │  "Если застрял, вот короткий путь к суффиксу"      │
-    │                                                     │
-    └─────────────────────────────────────────────────────┘
-
-    Всё пространство подстрок сжато в O(n) узлов!
-    Экспоненциальное → линейное.
-```
-
-**Когда использовать:** Сложные запросы о подстроках. Самая мощная структура данных.
-
-### Модель 5: Сравнение как выбор инструмента в мастерской
-
-```
-    МАСТЕРСКАЯ СТРОКОВЫХ АЛГОРИТМОВ
-
-    ┌───────────────────────────────────────────────────────────┐
-    │                                                           │
-    │  МОЛОТОК (KMP):                                          │
-    │  Простой, надёжный. Для одного гвоздя — идеально.        │
-    │                                                           │
-    │  ПНЕВМАТИЧЕСКИЙ ПИСТОЛЕТ (Aho-Corasick):                 │
-    │  Для 1000 гвоздей подряд. Быстро, но нужна настройка.    │
-    │                                                           │
-    │  ЛАЗЕРНЫЙ УРОВЕНЬ (Suffix Array):                        │
-    │  Дорогая установка, но потом — идеально ровные линии.    │
-    │                                                           │
-    │  ШВЕЙЦАРСКИЙ НОЖ (Suffix Automaton):                     │
-    │  Делает всё, но сложно освоить.                          │
-    │                                                           │
-    │  СИММЕТРИЧНОЕ ЗЕРКАЛО (Manacher):                        │
-    │  Только для палиндромов, но лучше него нет.              │
-    │                                                           │
-    └───────────────────────────────────────────────────────────┘
-```
-
-### Сравнение ментальных моделей
-
-| Модель | Структура | Лучше всего для |
-|--------|-----------|-----------------|
-| Индекс книги | Suffix Array | Много запросов поиска |
-| Антивирус | Aho-Corasick | Много паттернов одновременно |
-| Рулетка | Manacher | Все палиндромы |
-| GPS навигатор | Suffix Automaton | Сложные запросы о подстроках |
-| Мастерская | Все | Выбор правильного инструмента |
-
----
-
-## Зачем это нужно?
-
-**Проблема:**
-
-```
-1. Поиск 1000 паттернов в тексте из 10^6 символов
-   KMP 1000 раз: O(1000 × 10^6) = 10^9
-   Aho-Corasick: O(10^6 + total_patterns) ≈ 10^6
-
-2. Количество различных подстрок
-   Наивно: O(n³)
-   Suffix Array: O(n log n)
-   Suffix Automaton: O(n)
-```
-
-**Применения:**
-
-| Структура | Применение |
-|-----------|------------|
-| Suffix Array | LCP queries, pattern matching, genome analysis |
-| Aho-Corasick | Spam filters, intrusion detection, text search |
-| Manacher | Palindrome problems, DNA analysis |
-| Suffix Automaton | Distinct substrings, substring matching |
-
----
-
-## Suffix Array
-
-### Что это?
-
-```
-Suffix Array — массив индексов суффиксов строки,
-отсортированных в лексикографическом порядке.
-
-s = "banana"
-Суффиксы:
-0: "banana"
-1: "anana"
-2: "nana"
-3: "ana"
-4: "na"
-5: "a"
-
-Отсортированные: "a", "ana", "anana", "banana", "na", "nana"
-Suffix Array:    [5,   3,    1,       0,        4,    2]
-```
-
-### Построение O(n log n)
-
-```kotlin
-/**
- * Suffix Array — построение методом doubling
- *
- * ИДЕЯ: Сортируем суффиксы по первым 2^k символам,
- *       удваивая k на каждой итерации
- *
- * ПОШАГОВЫЙ ПРИМЕР (s = "banana"):
- * ```
- * k=1: сортируем по 1 символу
- *   rank: b=98, a=97, n=110, a=97, n=110, a=97
- *   sa после: [1,3,5, 0, 2,4] (сначала 'a', потом 'b', потом 'n')
- *
- * k=2: сортируем по парам (rank[i], rank[i+1])
- *   "a"  = (97, -1)    ← -1 потому что нет символа после
- *   "ana"= (97, 110)   ← 'a' потом 'n'
- *   ...
- *
- * k=4: достаточно для различения всех суффиксов
- *   sa = [5, 3, 1, 0, 4, 2] — финальный результат
- * ```
- *
- * СЛОЖНОСТЬ: O(n log² n) с обычной сортировкой
- *            O(n log n) с radix sort
- */
-fun buildSuffixArray(s: String): IntArray {
-    val n = s.length
-    val sa = IntArray(n) { it }           // Индексы суффиксов
-    var rank = IntArray(n) { s[it].code } // Начальный ранг = ASCII код
-    var tmp = IntArray(n)
-    var k = 1
-
-    while (k < n) {
-        /**
-         * СРАВНЕНИЕ ПО ПАРАМ (rank[i], rank[i+k])
-         *
-         * Ключевая идея: если мы уже отсортировали по k символам,
-         * то для сортировки по 2k символам достаточно сравнить:
-         * - rank[i] — ранг первых k символов
-         * - rank[i+k] — ранг следующих k символов
-         *
-         * Пример для k=2:
-         *   суффикс "banana" = ("ba" ранг, "na" ранг)
-         *   суффикс "anana"  = ("an" ранг, "an" ранг)
-         *
-         * -1 используется если суффикс короче k символов
-         */
-        val comparator = Comparator<Int> { a, b ->
-            if (rank[a] != rank[b]) rank[a] - rank[b]
-            else {
-                val ra = if (a + k < n) rank[a + k] else -1
-                val rb = if (b + k < n) rank[b + k] else -1
-                ra - rb
-            }
-        }
-
-        sa.sortedArrayWith(comparator).copyInto(sa)
-
-        /**
-         * ПЕРЕСЧЁТ РАНГОВ после сортировки
-         *
-         * Новый ранг = порядковый номер в отсортированном массиве
-         * Равные элементы получают одинаковый ранг
-         *
-         * sa = [5,3,1,0,4,2] после сортировки
-         * tmp[5]=0, tmp[3]=1 (если разные), tmp[1]=2, ...
-         */
-        tmp[sa[0]] = 0
-        for (i in 1 until n) {
-            tmp[sa[i]] = tmp[sa[i - 1]]
-            if (comparator.compare(sa[i - 1], sa[i]) < 0) {
-                tmp[sa[i]]++  // Увеличиваем ранг только если различаются
-            }
-        }
-
-        rank = tmp.also { tmp = rank }
-        k *= 2
-
-        /**
-         * РАННЯЯ ОСТАНОВКА: если все ранги уникальны
-         *
-         * Если rank[sa[n-1]] = n-1, значит есть ранги 0,1,2,...,n-1
-         * Все суффиксы полностью различимы — дальше сортировать нет смысла
-         */
-        if (rank[sa[n - 1]] == n - 1) break
-    }
-
-    return sa
+import stringindexstudy.*
+
+fun main() {
+    val index = AhoCorasick(listOf("he", "she", "his", "hers", ""))
+    val matcher = index.matcher()
+    val reports = matcher.feed("us") + matcher.feed("") + matcher.feed("hers")
+    check(reports.filter { it.patternId != 4 }.toSet() == setOf(
+        Match(4, 1, 1), Match(4, 0, 2), Match(6, 3, 2)))
+    check(reports.count { it.patternId == 4 } == 7)
+    check(index.outputEntries == 5)
 }
 ```
 
-### LCP Array (Kasai's Algorithm)
+Reports use half-open `[start,end)` spans. Their order follows consumed endpoints, then the local/exit reporting chain; it is not a promise of ascending pattern IDs. [pyahocorasick’s official documentation](https://pyahocorasick.readthedocs.io/en/latest/) describes its own add/compile/iterator, key/value and endpoint conventions. Translate those contracts rather than assuming every Aho–Corasick library preserves duplicate pattern IDs or our span policy.
+
+## Manacher stores palindrome radii, not a quadratic result list
+
+An odd radius `d1[i]=k` represents the maximal palindrome `text[i-k+1:i+k]`, including its centre. An even radius `d2[i]=k` represents `text[i-k:i+k]`, centred between `i-1` and `i`. The companion computes these arrays directly, so it needs no literal separator or transformed-string boundary trick.
+
+For `abba`, odd radii are `[1,1,1,1]` and even radii are `[0,0,2,0]`. The even centre at boundary two describes the whole string. Empty input produces empty arrays, zero occurrences and the longest span `(0,0)`.
+
+```mermaid
+block-beta
+  columns 5
+  h["Token index"] i0["0"] i1["1"] i2["2"] i3["3"]
+  chars["Token"] a0["a"] b1["b"] b2["b"] a3["a"]
+  odd["Odd radius"] o0["1"] o1["1"] o2["1"] o3["1"]
+  even["Even radius"] e0["0"] e1["0"] e2["2: centre before token 2"] e3["0"]
+  style e2 fill:#dbeafe,stroke:#1d4ed8
+```
+
+Maintain the palindrome interval reaching furthest right. A centre inside it can reuse the radius at its mirrored centre, but only up to the known right boundary; equality beyond that boundary is not established by symmetry alone. Compare outward from that capped radius, and extend the maintained interval when new equality is discovered.
+
+This is an aggregate linear-time proof: successful comparisons that exceed known information advance the right boundary, and each centre contributes only bounded failed/boundary work. It does not mean a token participates in only one palindrome or that every token can be compared only once. The [authored Manacher analysis](https://cp-algorithms.com/string/manacher.html) distinguishes the odd/even conventions and mirror boundary.
+
+Every radius also counts the palindromes at its centre, so the total occurrence count is `sum(d1)+sum(d2)`. That number can be quadratic: `a^n` has `n(n+1)/2` palindromic spans. The arrays remain linear; materializing every span cannot remain linear. The Kotlin count uses `Long` and is tested beyond `Int` range.
+
+The longest palindrome is recovered from the largest corresponding span length, with earliest start breaking ties. This is a token palindrome: a code-point palindrome can differ from a UTF-16-unit palindrome, and neither automatically models grapheme equivalence. Bounds checks also allow direct centre expansion without outer separator tokens; separators are one implementation technique rather than a prerequisite for correctness.
+
+```python
+from string_index_models import manacher
+
+result = manacher('abba')
+assert result.odd == (1,1,1,1) and result.even == (0,0,2,0)
+assert result.longest == (0,4) and result.count == 6
+assert manacher('babad').longest == (0,3)
+assert manacher('a'*100).count == 5050
+```
 
 ```kotlin
-/**
- * LCP Array — массив наибольших общих префиксов
- *
- * LCP[i] = длина общего префикса между SA[i] и SA[i-1]
- *
- * ПРИМЕР (s = "banana", sa = [5,3,1,0,4,2]):
- * ```
- * SA[0]=5: "a"
- * SA[1]=3: "ana"      LCP[1] = 1 ("a" общий с "a")
- * SA[2]=1: "anana"    LCP[2] = 3 ("ana" общий с "ana")
- * SA[3]=0: "banana"   LCP[3] = 0 (ничего общего с "anana")
- * SA[4]=4: "na"       LCP[4] = 0 (ничего общего с "banana")
- * SA[5]=2: "nana"     LCP[5] = 2 ("na" общий с "na")
- *
- * lcp = [0, 1, 3, 0, 0, 2]
- * ```
- *
- * АЛГОРИТМ КАСАИ — O(n) вместо наивного O(n²)
- */
-fun buildLCP(s: String, sa: IntArray): IntArray {
-    val n = s.length
-    val rank = IntArray(n)
-    for (i in 0 until n) rank[sa[i]] = i  // rank[i] = позиция суффикса i в SA
+import stringindexstudy.*
 
-    val lcp = IntArray(n)
-    var k = 0  // Текущий LCP
-
-    for (i in 0 until n) {
-        if (rank[i] == 0) {
-            k = 0  // Первый суффикс не имеет предыдущего
-            continue
-        }
-
-        val j = sa[rank[i] - 1]  // Предыдущий суффикс в отсортированном порядке
-
-        /**
-         * КЛЮЧЕВОЕ СВОЙСТВО КАСАИ:
-         *
-         * LCP(suffix[i], prev) ≥ LCP(suffix[i-1], its_prev) - 1
-         *
-         * Почему? Если suffix[i-1] имел LCP = k с предыдущим,
-         * то suffix[i] = suffix[i-1] без первого символа.
-         * Значит LCP(suffix[i]) ≥ k-1 (минус тот первый символ)
-         *
-         * Это позволяет не пересчитывать LCP с нуля каждый раз!
-         * Мы начинаем с k и только УВЕЛИЧИВАЕМ его.
-         * Суммарно k увеличивается n раз и уменьшается n раз → O(n)
-         */
-        while (i + k < n && j + k < n && s[i + k] == s[j + k]) {
-            k++
-        }
-
-        lcp[rank[i]] = k
-
-        if (k > 0) k--  // Уменьшаем для следующей итерации
-    }
-
-    return lcp
+fun main() {
+    val result = manacher("abba")
+    check(result.even.contentEquals(intArrayOf(0, 0, 2, 0)))
+    check(result.start == 0 && result.length == 4 && result.count == 6L)
+    check(manacher("a".repeat(100000)).count == 5_000_050_000L)
 }
 ```
 
-### Применения
+Manacher is a standard way to compute these radii, not the only possible linear-time palindrome structure. Palindromic trees answer related but different questions about distinct palindromes and online extension. A DNA reverse-complement question also requires a different equality relation from an ordinary token palindrome.
 
-```kotlin
-/**
- * Количество РАЗЛИЧНЫХ подстрок в строке
- *
- * ФОРМУЛА: n(n+1)/2 - Σ LCP[i]
- *
- * ИНТУИЦИЯ:
- * - Всего подстрок: n + (n-1) + ... + 1 = n(n+1)/2
- * - LCP[i] — сколько подстрок повторяются между соседними суффиксами
- * - Вычитаем дубликаты = получаем уникальные
- *
- * ПРИМЕР (s = "aba"):
- * ```
- * SA = [2,0,1] → "a", "aba", "ba"
- * LCP = [0, 1, 0]
- *
- * Всего: 3*4/2 = 6 подстрок
- * Дубликаты: 0 + 1 + 0 = 1 (подстрока "a" повторяется)
- * Различных: 6 - 1 = 5
- *
- * Проверка: "a", "ab", "aba", "b", "ba" — действительно 5!
- * ```
- */
-fun countDistinctSubstrings(s: String): Long {
-    val sa = buildSuffixArray(s)
-    val lcp = buildLCP(s, sa)
-    val n = s.length.toLong()
+## A suffix automaton groups equal ending-position sets
 
-    val total = n * (n + 1) / 2
-    val duplicates = lcp.sumOf { it.toLong() }
+For a substring `x`, let `endpos(x)` be its occurrence ending positions. Substrings with the same `endpos` set share a state. In `ababa`, `b` and `ab` both end at positions `{1,3}`, while `ba` and `aba` end at `{2,4}`. Grouping those strings preserves occurrence information without storing every substring explicitly.
 
-    return total - duplicates
-}
+A state records `len[v]`, its maximum represented length, and a suffix link to a state representing the longest suffix outside its class. The lengths represented by a nonroot state are precisely
 
-/**
- * Поиск паттерна в строке через Suffix Array
- *
- * ИДЕЯ: Suffix Array отсортирован → бинарный поиск!
- *
- * СЛОЖНОСТЬ: O(m log n) где m = длина паттерна
- *            Лучше чем KMP O(n+m) для многократных запросов!
- *
- * ПРИМЕР:
- * ```
- * s = "banana", pattern = "ana"
- * SA = [5,3,1,0,4,2] → "a","ana","anana","banana","na","nana"
- *
- * Бинарный поиск: mid=2 → "ana" ← найдено!
- * Возвращаем SA[2] = 1 (позиция в исходной строке)
- * ```
- */
-fun search(s: String, sa: IntArray, pattern: String): Int {
-    val n = s.length
-    val m = pattern.length
+`len[link[v]]+1 .. len[v]`.
 
-    var lo = 0
-    var hi = n - 1
-
-    while (lo <= hi) {
-        val mid = (lo + hi) / 2
-        val suffix = s.substring(sa[mid], minOf(sa[mid] + m, n))
-
-        when {
-            suffix < pattern -> lo = mid + 1
-            suffix > pattern -> hi = mid - 1
-            else -> return sa[mid]  // Позиция в исходной строке
-        }
-    }
-
-    return -1  // Не найдено
-}
+```mermaid
+block-beta
+  columns 4
+  h0["Strings in one class"] h1["Ending positions"] h2["Length interval"] h3["Contribution"]
+  a["a"] ae["0,2,4"] al["1..1"] ac["1"]
+  b["b, ab"] be["1,3"] bl["1..2"] bc["2"]
+  ba["ba, aba"] bae["2,4"] bal["2..3"] bac["2"]
+  bab["bab, abab"] babe["3"] babl["3..4"] babc["2"]
+  baba["baba, ababa"] babae["4"] babal["4..5"] babac["2"]
 ```
 
-**Сложность:**
-- Build: O(n log n) или O(n) с SA-IS
-- LCP: O(n)
-- Search: O(m log n)
+The number of distinct nonempty substrings is therefore `sum(len[v]-len[link[v]])` over nonroot states. Here the contributions sum to nine. A length-`n` text has at most `n(n+1)/2` distinct nonempty substrings, which is quadratic, not exponential. Although there can be quadratically many distinct substrings, they share at most `2n-1` states for `n>=2` and at most `3n-4` transitions for `n>=3`; those structural bounds explain why membership indexing remains compact even when enumerating the indexed language would require quadratic output. The empty index still has its initial state.
 
----
+### Clones split a class without inventing a new occurrence
 
-## Aho-Corasick Algorithm
+When appending a token, create a state for substrings ending at the new text position and add missing transitions along suffix links. If an existing transition reaches `q` with `len[q]=len[p]+1`, the new state can link to `q`. Otherwise a clone splits the class at `len[p]+1`.
 
-### Что это?
+The clone copies `q`’s transitions and former suffix link. Redirect the relevant transitions that formerly reached `q`, then link both `q` and the new state to the clone. Copy the transition map rather than aliasing it: later redirection must not accidentally mutate two states’ outgoing edges together.
 
-```
-Автомат для поиска ВСЕХ паттернов одновременно.
+A new ordinary state receives occurrence seed one because one new text ending was added. A clone receives seed zero because it reorganizes existing information rather than adding another ending. Process states by decreasing maximum length and add each count into its suffix-link parent; the companion obtains this order with counting sort, then freezes the final counts.
 
-Компоненты:
-1. Trie из всех паттернов
-2. Failure links (как в KMP, но для trie)
-3. Output links (какие паттерны заканчиваются)
+This completes occurrence counting instead of counting only terminal states or leaving a TODO. Reapplying propagation to already aggregated counts would double-count, so the public index is constructed once and repeated queries read the same finalized values. The [authored suffix-automaton treatment](https://cp-algorithms.com/string/suffix-automaton.html) develops end-position classes, cloning and occurrence propagation.
 
-Пример:
-Patterns: ["he", "she", "his", "hers"]
-Text: "ushers"
+### Substring recognition and suffix acceptance are different
 
-Автомат находит ВСЕ: "she", "he", "hers" за один проход!
-```
+A labelled path from the initial state exists exactly when its label is a substring. To recognize suffixes as an accepted language, mark terminal states along suffix links from the last state; reaching an arbitrary state is insufficient. For `ababa`, `bab` labels a valid path but is not a suffix.
 
-### Реализация (Kotlin)
+The companion exposes both `contains` and `is_suffix` so that the distinction can be tested directly. Empty text contains the empty pattern, which is also a suffix; the empty-pattern occurrence count is explicitly `n+1` boundaries. Nonempty pattern counts use the finalized state occurrence count.
 
-```kotlin
-/**
- * Aho-Corasick — автомат для поиска множества паттернов
- *
- * ИДЕЯ: Строим Trie из паттернов + failure links (как π в KMP)
- *       Один проход по тексту находит ВСЕ паттерны!
- *
- * ПОШАГОВЫЙ ПРИМЕР:
- * ```
- * Patterns: ["he", "she", "his", "hers"]
- * Text: "ushers"
- *
- * Trie:           Failure links:
- *      (root)         (root)
- *      /    \
- *     h      s         h.fail → root
- *    /|\      \        s.fail → root
- *   e i r     h        sh.fail → h (!) ← ключевая оптимизация
- *   |   |      \
- *   r   s      e       she.fail → he (!)
- *
- * Поиск "ushers":
- * u: нет перехода, остаёмся в root
- * s: root→s
- * h: s→sh
- * e: sh→she (MATCH "she"!) + failure→he (MATCH "he"!)
- * r: she→sher (продолжаем)
- * s: sher→shers (MATCH "hers"!)
- * ```
- *
- * СЛОЖНОСТЬ: O(sum|patterns|) построение + O(|text|) поиск
- */
-class AhoCorasick {
-    data class Node(
-        val children: MutableMap<Char, Int> = mutableMapOf(),
-        var fail: Int = 0,
-        /**
-         * output — индексы паттернов, заканчивающихся в этом узле
-         * + все паттерны из failure chain
-         * Позволяет за O(1) получить все совпадения
-         */
-        val output: MutableList<Int> = mutableListOf()
-    )
+```python
+from string_index_models import SuffixAutomaton
 
-    private val nodes = mutableListOf(Node())
-    private val patterns = mutableListOf<String>()
-
-    /**
-     * Добавление паттерна в Trie
-     *
-     * Стандартная вставка: идём по буквам, создаём узлы если нужно
-     * В конечном узле сохраняем индекс паттерна в output
-     */
-    fun addPattern(pattern: String) {
-        var node = 0
-        for (c in pattern) {
-            if (c !in nodes[node].children) {
-                nodes[node].children[c] = nodes.size
-                nodes.add(Node())
-            }
-            node = nodes[node].children[c]!!
-        }
-        nodes[node].output.add(patterns.size)
-        patterns.add(pattern)
-    }
-
-    /**
-     * Построение failure links через BFS
-     *
-     * Failure link указывает на самый длинный суффикс текущего
-     * состояния, который является префиксом какого-то паттерна
-     *
-     * Пример: "she" → fail → "he" → fail → "e" → fail → root
-     */
-    fun build() {
-        val queue = ArrayDeque<Int>()
-
-        /**
-         * База: дети корня имеют fail = 0 (корень)
-         *
-         * Если не нашли переход на глубине 1, откатываемся в корень
-         */
-        for ((_, child) in nodes[0].children) {
-            queue.add(child)
-        }
-
-        while (queue.isNotEmpty()) {
-            val u = queue.removeFirst()
-
-            for ((c, v) in nodes[u].children) {
-                queue.add(v)
-
-                /**
-                 * ВЫЧИСЛЕНИЕ FAILURE LINK
-                 *
-                 * Идея: fail[v] = самый длинный суффикс пути до v,
-                 *       который сам является путём от корня
-                 *
-                 * Алгоритм:
-                 * 1. Берём fail[parent] = f
-                 * 2. Если из f есть переход по c → это fail[v]
-                 * 3. Иначе f = fail[f] и повторяем
-                 *
-                 * Аналог цепочки откатов π[i] в KMP!
-                 */
-                var f = nodes[u].fail
-                while (f != 0 && c !in nodes[f].children) {
-                    f = nodes[f].fail
-                }
-
-                nodes[v].fail = nodes[f].children[c] ?: 0
-                if (nodes[v].fail == v) nodes[v].fail = 0  // Избегаем self-loop
-
-                /**
-                 * СБОР OUTPUT ЧЕРЕЗ FAILURE CHAIN
-                 *
-                 * Важно! В узле v могут заканчиваться паттерны,
-                 * которые являются суффиксами текущего пути
-                 *
-                 * Пример: в "she" также заканчивается "he"
-                 *         потому что "he" = суффикс "she"
-                 *
-                 * Копируем output из fail[v] в v
-                 */
-                nodes[v].output.addAll(nodes[nodes[v].fail].output)
-            }
-        }
-    }
-
-    /**
-     * Поиск всех вхождений паттернов в тексте
-     *
-     * @return список пар (позиция, паттерн)
-     */
-    fun search(text: String): List<Pair<Int, String>> {
-        val result = mutableListOf<Pair<Int, String>>()
-        var node = 0
-
-        for ((i, c) in text.withIndex()) {
-            /**
-             * ПЕРЕХОД ПО АВТОМАТУ
-             *
-             * Если нет перехода по c — идём по failure links
-             * Аналог откатов в KMP при несовпадении
-             *
-             * Важно: failure link ВСЕГДА ведёт к более короткому
-             * состоянию → гарантированное завершение
-             */
-            while (node != 0 && c !in nodes[node].children) {
-                node = nodes[node].fail
-            }
-
-            node = nodes[node].children[c] ?: 0
-
-            /**
-             * СБОР ВСЕХ СОВПАДЕНИЙ
-             *
-             * В output[node] хранятся ВСЕ паттерны,
-             * заканчивающиеся в текущей позиции
-             * (включая те, что через failure chain)
-             *
-             * i - pattern.length + 1 = позиция начала паттерна
-             */
-            for (patternIdx in nodes[node].output) {
-                val pattern = patterns[patternIdx]
-                result.add(i - pattern.length + 1 to pattern)
-            }
-        }
-
-        return result
-    }
-}
-
-// Использование
-val ac = AhoCorasick()
-ac.addPattern("he")
-ac.addPattern("she")
-ac.addPattern("his")
-ac.addPattern("hers")
-ac.build()
-
-val matches = ac.search("ushers")
-// [(1, "she"), (2, "he"), (2, "hers")]
+index = SuffixAutomaton('ababa')
+assert index.distinct_count() == 9
+assert index.contains('bab') and not index.is_suffix('bab')
+assert index.count_occurrences('aba') == 2
+assert index.count_occurrences('') == 6
+assert index.count_occurrences('!') == 0
+assert index.count_occurrences('aba') == 2  # A repeat does not reaggregate counts.
 ```
 
-**Сложность:**
-- Build: O(Σ|patterns| × k) где k = размер алфавита
-- Search: O(|text| + |matches|)
+With a fixed alphabet and constant-cost transitions, the standard construction is linear; dictionary transitions require their actual expected or logarithmic lookup model. A nontrivial suffix automaton has linearly many states and transitions, but this is not a promise that every object-heavy map representation is smaller or faster than a suffix array.
 
----
+### Longest common substring scans with both state and length
 
-## Manacher's Algorithm
+Build the automaton for one text and scan the other. Track the current state and the matched length. When the next token has no transition, follow suffix links and shorten the tracked length to the fallback state’s maximum length; when a transition exists, extend the match by one.
 
-### Что это?
+Each successful extension increases the length, while fallback steps decrease it, giving an aggregate linear scan under constant-cost transitions. Preserve the endpoint of the best match to return a real common substring. This is **substring**, requiring contiguity, rather than the longest common subsequence problem taught in [[dynamic-programming]].
 
-```
-Находит ВСЕ палиндромы за O(n), используя симметрию.
+```python
+from string_index_models import SuffixAutomaton, SuffixIndex
 
-Ключевая идея:
-Если мы внутри большого палиндрома,
-можем использовать информацию с "зеркальной" стороны.
-
-Трансформация для чётных палиндромов:
-"abba" → "#a#b#b#a#"
-Теперь ВСЕ палиндромы нечётной длины!
+left = 'banana'
+common = SuffixAutomaton(left).longest_common_substring('ananas')
+assert common == 'anana'
+assert SuffixAutomaton(left).distinct_count() == SuffixIndex(left).distinct_count() == 15
+assert SuffixAutomaton('').longest_common_substring('abc') == ''
 ```
 
-### Визуализация
+The implementation uses public query methods instead of a separate function reaching into private automaton fields. Both membership and occurrence queries cost proportional to pattern length under the transition lookup model; distinct counting scans the states, and finalization is part of construction.
 
-```
-s = "abacaba"
-Transformed: "#a#b#a#c#a#b#a#"
+## Select the preprocessing direction and representation together
 
-Позиция:      0 1 2 3 4 5 6 7 8 9 ...
-Символ:       # a # b # a # c # a ...
-Радиус:       0 1 0 3 0 1 0 7 0 1 ...
-                      ↑
-              center of "aba"
-                              ↑
-              center of "abacaba" (radius 7)
+| Structure | What is fixed | Useful result | Concrete qualification |
+| --- | --- | --- | --- |
+| Suffix array plus LCP | One text | Pattern intervals, repeated/distinct substrings | Radix doubling is `O(n log n)`; ordinary pattern comparison adds its length |
+| Aho–Corasick | A dictionary | All dictionary occurrences in texts/streams | Dense construction/storage pays `Sσ`; reporting pays `z` |
+| Manacher radii | One text | Longest palindrome and compact occurrence counts | Linear arrays represent potentially quadratic spans |
+| Suffix automaton | One text, built by extension | Membership, occurrence counts, common substrings | Clones, terminal language and transition lookup model matter |
+| Suffix tree | One text | Compressed suffix paths | Linear-time claims need an alphabet/model and a particular construction |
 
-Когда мы в позиции i и уже знаем палиндром с центром c и правой границей r:
-- Если i < r, можем использовать зеркальную позицию 2*c - i
-- Минимум = min(r - i, p[mirror])
-```
+These structures overlap in capability, but one is not universally “more powerful” or a mandatory replacement for another. A suffix array may offer compact contiguous storage; an automaton may offer convenient state queries. Measure representative inputs, dictionary sizes, output density, alphabet and allocation overhead before claiming a production winner.
 
-### Реализация (Kotlin)
+The [libsais project](https://github.com/IlyaGrebnov/libsais) documents induced-sorting suffix arrays, LCP, BWT/inverse BWT and optional OpenMP support. The library’s interfaces, workspace and input domains differ from this educational Python builder. Current documentation establishes available capabilities, while this chapter makes no execution or benchmark claim for that library.
 
-```kotlin
-/**
- * Алгоритм Манакера — все палиндромы за O(n)
- *
- * ИДЕЯ: Использовать симметрию уже найденных палиндромов
- *
- * ТРАНСФОРМАЦИЯ:
- * "abba" → "#a#b#b#a#"
- * Зачем? Чтобы и чётные, и нечётные палиндромы
- * имели один центральный символ
- *
- * ПОШАГОВЫЙ ПРИМЕР (s = "abacaba"):
- * ```
- * Transformed: # a # b # a # c # a # b # a #
- * Index:       0 1 2 3 4 5 6 7 8 9 ...
- *
- * i=7 (символ 'c'):
- *   Это центр "abacaba" → p[7] = 7
- *   right = 7 + 7 = 14
- *
- * i=9 (символ 'a'):
- *   i < right=14, значит используем симметрию!
- *   mirror = 2*7 - 9 = 5, p[5] = 1
- *   p[9] = min(14-9, 1) = 1
- *   Пробуем расширить → p[9] = 1 (не расширяется)
- * ```
- */
-fun manacher(s: String): IntArray {
-    /**
-     * ТРАНСФОРМАЦИЯ строки
-     *
-     * "aba" → "#a#b#a#"
-     * Теперь центр чётного палиндрома "bb" — это '#' между ними
-     * Все палиндромы имеют нечётную длину в transformed
-     */
-    val t = StringBuilder("#")
-    for (c in s) {
-        t.append(c).append('#')
-    }
-    val transformed = t.toString()
+Suffix arrays also connect to compression through BWT and to cross-document analysis through generalized indexing. Document boundaries need explicit treatment so a match cannot accidentally cross concatenated files. Plain substring matches are evidence of equal token sequences; they are not by themselves a semantic plagiarism, malware or biological-significance verdict.
 
-    val n = transformed.length
-    /**
-     * p[i] = радиус палиндрома с центром в i
-     *
-     * Радиус НЕ включает центр
-     * Пример: "#a#b#a#" с центром 3 ('b')
-     *         p[3] = 3 (покрывает "#a#" слева и справа)
-     */
-    val p = IntArray(n)
+## Roots and a path to deeper study
 
-    var center = 0  // Центр самого правого палиндрома
-    var right = 0   // Правая граница этого палиндрома
+Historical algorithms should be identified by their actual records. [Aho and Corasick’s 1975 record](https://api.crossref.org/works/10.1145/360825.360855) and [Manber and Myers’s 1993 record](https://api.crossref.org/works/10.1137/0222058) establish those foundations. [Manacher’s 1975 paper](https://api.crossref.org/works/10.1145/321892.321896) has a title about the smallest initial palindrome; the title is not a claim that the paper contains this exact modern odd/even API.
 
-    for (i in 0 until n) {
-        /**
-         * КЛЮЧЕВАЯ ОПТИМИЗАЦИЯ: использование симметрии
-         *
-         * Если i находится внутри известного палиндрома (i < right):
-         *   mirror = 2*center - i (зеркальная позиция)
-         *   p[i] ≥ min(right - i, p[mirror])
-         *
-         * Почему min?
-         * - p[mirror] — радиус на зеркальной позиции
-         * - right - i — расстояние до границы
-         *
-         * Если p[mirror] не выходит за границу → p[i] = p[mirror]
-         * Если выходит → p[i] = right - i (пока не знаем дальше)
-         */
-        if (i < right) {
-            val mirror = 2 * center - i
-            p[i] = minOf(right - i, p[mirror])
-        }
+[Ukkonen’s suffix-tree paper](https://api.crossref.org/works/10.1007/BF01206331) is dated 1995, not 1987. [Kärkkäinen and Sanders’s 2003 DC3 work](https://api.crossref.org/works/10.1007/3-540-45061-0_73) and [Nong, Zhang and Chan’s 2009 induced-sorting work](https://api.crossref.org/works/10.1109/DCC.2009.42) are different algorithms; merging them into “DC3/SA-IS, 2003” loses both attribution and method. These bibliographic records verify titles, authors and print dates rather than full-paper reading.
 
-        /**
-         * РАСШИРЕНИЕ палиндрома
-         *
-         * Пробуем расширить от текущего p[i]
-         * left и r — левая и правая границы для проверки
-         */
-        var left = i - p[i] - 1
-        var r = i + p[i] + 1
-        while (left >= 0 && r < n && transformed[left] == transformed[r]) {
-            p[i]++
-            left--
-            r++
-        }
+Use Gusfield’s *Algorithms on Strings, Trees, and Sequences* for the connection among structures, and the [USACO suffix-structure guide](https://usaco.guide/adv/string-suffix) as a route to further exercises. Begin by deriving `banana`’s suffix/LCP arrays and distinct count by hand. Then verify every dictionary report against direct matching, every palindrome radius against explicit spans, and each automaton occurrence count against text endings.
 
-        /**
-         * ОБНОВЛЕНИЕ center и right
-         *
-         * Если новый палиндром простирается дальше вправо,
-         * обновляем center и right для будущих итераций
-         *
-         * Это гарантирует O(n): каждый символ "расширяется" максимум один раз
-         */
-        if (i + p[i] > right) {
-            center = i
-            right = i + p[i]
-        }
-    }
-
-    return p
-}
-
-/**
- * Поиск самого длинного палиндрома в строке
- *
- * Используем массив p от Манакера:
- * - Находим максимальный p[i]
- * - Конвертируем индексы обратно в оригинальную строку
- */
-fun longestPalindrome(s: String): String {
-    val p = manacher(s)
-    var maxLen = 0
-    var maxCenter = 0
-
-    for (i in p.indices) {
-        if (p[i] > maxLen) {
-            maxLen = p[i]
-            maxCenter = i
-        }
-    }
-
-    /**
-     * КОНВЕРТАЦИЯ индексов
-     *
-     * В transformed: center = maxCenter, radius = maxLen
-     * В original: start = (maxCenter - maxLen) / 2
-     *
-     * Почему делим на 2?
-     * - В transformed каждый символ original занимает 2 позиции
-     * - "#a#b#a#" → индекс 'b' = 3, в original = 1 = (3-0)/2
-     *
-     * Длина = maxLen (радиус в transformed = длина в original)
-     */
-    val start = (maxCenter - maxLen) / 2
-    return s.substring(start, start + maxLen)
-}
-```
-
-**Сложность:** O(n) — каждый символ обрабатывается константное число раз.
-
----
-
-## Suffix Automaton
-
-### Что это?
-
-```
-Минимальный ДКА, принимающий все суффиксы строки.
-Эквивалентно: принимает ВСЕ подстроки!
-
-Свойства:
-- O(n) состояний
-- O(n) переходов
-- Строится за O(n)
-- Каждое состояние = класс эквивалентности подстрок
-```
-
-### Структура состояния
-
-```kotlin
-/**
- * Состояние суффиксного автомата
- *
- * Каждое состояние представляет КЛАСС ЭКВИВАЛЕНТНОСТИ подстрок:
- * все подстроки, которые являются суффиксами друг друга в позициях вхождения
- */
-data class State(
-    /**
-     * len — длина САМОЙ ДЛИННОЙ строки в классе эквивалентности
-     *
-     * Все строки в состоянии: от len[link]+1 до len
-     * Пример: состояние с len=5 и link.len=2
-     *         содержит строки длиной 3, 4, 5
-     */
-    var len: Int = 0,
-
-    /**
-     * link — суффиксная ссылка (suffix link)
-     *
-     * Указывает на состояние, содержащее самый длинный
-     * суффикс, НЕ входящий в текущий класс эквивалентности
-     *
-     * Аналог π-функции в KMP, но для автомата
-     */
-    var link: Int = -1,
-
-    val next: MutableMap<Char, Int> = mutableMapOf()
-)
-```
-
-### Реализация (Kotlin)
-
-```kotlin
-/**
- * Суффиксный автомат — минимальный ДКА для всех подстрок
- *
- * ИДЕЯ: Каждое состояние = класс подстрок с одинаковыми
- *       позициями правых концов (endpos-эквивалентность)
- *
- * ПОШАГОВЫЙ ПРИМЕР (s = "aab"):
- * ```
- * Начало: state0 (пустая строка)
- *
- * extend('a'):
- *   state1: len=1, link→state0
- *   state0.next['a'] = state1
- *
- * extend('a'):
- *   state2: len=2, link→state1
- *   state1.next['a'] = state2
- *   state0.next['a'] уже есть → проверяем...
- *
- * extend('b'):
- *   state3: len=3, link→state0
- *   state2.next['b'] = state3
- *   state1.next['b'] = state3
- *   state0.next['b'] = state3
- * ```
- *
- * СЛОЖНОСТЬ: O(n) времени и памяти
- */
-class SuffixAutomaton {
-    // state0 = начальное состояние (пустая строка)
-    private val states = mutableListOf(State())
-    private var last = 0  // Последнее добавленное состояние
-
-    /**
-     * Расширение автомата новым символом
-     *
-     * Добавляем символ c к строке, обновляя автомат
-     */
-    fun extend(c: Char) {
-        val cur = states.size
-        states.add(State(len = states[last].len + 1))
-
-        var p = last
-        /**
-         * ДОБАВЛЕНИЕ ПЕРЕХОДОВ по суффиксным ссылкам
-         *
-         * Идём от last по suffix links и добавляем переход по c
-         * пока не найдём состояние, где уже есть переход по c
-         *
-         * Почему это работает: все эти состояния соответствуют
-         * суффиксам текущей строки, и после добавления c
-         * они должны вести в новое состояние cur
-         */
-        while (p != -1 && c !in states[p].next) {
-            states[p].next[c] = cur
-            p = states[p].link
-        }
-
-        if (p == -1) {
-            /**
-             * Случай 1: дошли до начала (нет перехода по c нигде)
-             *
-             * Значит подстрока, заканчивающаяся на c, встретилась впервые
-             * Suffix link ведёт в начальное состояние
-             */
-            states[cur].link = 0
-        } else {
-            val q = states[p].next[c]!!
-
-            if (states[p].len + 1 == states[q].len) {
-                /**
-                 * Случай 2: состояние q "непрерывно"
-                 *
-                 * len[q] = len[p] + 1 означает, что q содержит
-                 * только строки, продолжающие строки из p
-                 *
-                 * Можем просто сделать link[cur] = q
-                 */
-                states[cur].link = q
-            } else {
-                /**
-                 * Случай 3: нужно КЛОНИРОВАТЬ состояние q
-                 *
-                 * q содержит строки разной длины, и нам нужно
-                 * "расщепить" его на две части:
-                 * - clone: короткие строки (len = len[p] + 1)
-                 * - q: длинные строки (оригинальный len)
-                 *
-                 * Это самая сложная часть алгоритма!
-                 */
-                val clone = states.size
-                states.add(State(
-                    len = states[p].len + 1,
-                    link = states[q].link,
-                    next = states[q].next.toMutableMap()  // Копируем переходы
-                ))
-
-                /**
-                 * ПЕРЕНАПРАВЛЕНИЕ переходов
-                 *
-                 * Все переходы по c, которые вели в q из коротких состояний,
-                 * теперь должны вести в clone
-                 */
-                while (p != -1 && states[p].next[c] == q) {
-                    states[p].next[c] = clone
-                    p = states[p].link
-                }
-
-                states[q].link = clone    // q теперь ссылается на clone
-                states[cur].link = clone  // cur тоже ссылается на clone
-            }
-        }
-
-        last = cur
-    }
-
-    fun build(s: String) {
-        for (c in s) extend(c)
-    }
-
-    /**
-     * Количество РАЗЛИЧНЫХ подстрок строки
-     *
-     * ФОРМУЛА: Σ (len[i] - len[link[i]]) для всех состояний
-     *
-     * Интуиция: каждое состояние содержит строки длиной от len[link]+1 до len
-     * Количество таких строк = len - len[link]
-     */
-    fun countDistinct(): Long {
-        var count = 0L
-        for (i in 1 until states.size) {
-            count += states[i].len - states[states[i].link].len
-        }
-        return count
-    }
-
-    /**
-     * Проверка: является ли pattern подстрокой?
-     *
-     * Просто идём по автомату, следуя переходам
-     * Если все переходы существуют → подстрока есть
-     */
-    fun contains(pattern: String): Boolean {
-        var state = 0
-        for (c in pattern) {
-            state = states[state].next[c] ?: return false
-        }
-        return true
-    }
-
-    /**
-     * Количество вхождений подстроки
-     *
-     * Находим состояние для pattern, затем считаем
-     * размер endpos-множества (сколько позиций)
-     */
-    fun countOccurrences(pattern: String): Int {
-        var state = 0
-        for (c in pattern) {
-            state = states[state].next[c] ?: return 0
-        }
-        /**
-         * Размер endpos = количество терминальных состояний в поддереве suffix links
-         * Требует предобработки: DFS по дереву suffix links
-         */
-        return countTerminal(state)
-    }
-
-    private fun countTerminal(state: Int): Int {
-        // Нужна предобработка: для каждого состояния посчитать
-        // количество путей до терминальных состояний
-        TODO("Требует дополнительной предобработки")
-    }
-}
-```
-
-### Применения
-
-```kotlin
-// 1. Количество различных подстрок: O(n)
-val sam = SuffixAutomaton()
-sam.build("ababa")
-println(sam.countDistinct())  // 9
-
-// 2. Проверка подстроки: O(m)
-println(sam.contains("bab"))  // true
-
-// 3. Longest Common Substring двух строк
-fun longestCommonSubstring(s1: String, s2: String): Int {
-    val sam = SuffixAutomaton()
-    sam.build(s1)
-
-    var state = 0
-    var len = 0
-    var maxLen = 0
-
-    for (c in s2) {
-        while (state != 0 && c !in sam.states[state].next) {
-            state = sam.states[state].link
-            len = sam.states[state].len
-        }
-
-        if (c in sam.states[state].next) {
-            state = sam.states[state].next[c]!!
-            len++
-            maxLen = maxOf(maxLen, len)
-        }
-    }
-
-    return maxLen
-}
-```
-
-**Сложность:**
-- Build: O(n)
-- Space: O(n)
-- Contains: O(m)
-- Count distinct: O(n)
-
----
-
-## Сравнение структур
-
-| Структура | Build | Space | Distinct Substrings | Pattern Search |
-|-----------|-------|-------|---------------------|----------------|
-| Suffix Array | O(n log n) | O(n) | O(n) with LCP | O(m log n) |
-| Suffix Automaton | O(n) | O(n) | O(n) | O(m) |
-| Suffix Tree | O(n) | O(n) | O(n) | O(m) |
-| Aho-Corasick | O(Σ\|p\|) | O(Σ\|p\|) | — | O(\|t\| + matches) |
-
----
-
-## Распространённые ошибки
-
-### 1. Suffix Array: неправильная инициализация rank
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: rank начинается с 0
-var rank = IntArray(n) { 0 }
-
-// ✅ ПРАВИЛЬНО: rank = код символа
-var rank = IntArray(n) { s[it].code }
-```
-
-### 2. Aho-Corasick: забыть собрать output через failure
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: только локальный output
-nodes[v].output  // Пропускаем паттерны из failure chain
-
-// ✅ ПРАВИЛЬНО: собираем через failure links
-nodes[v].output.addAll(nodes[nodes[v].fail].output)
-```
-
-### 3. Manacher: неправильная трансформация
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: только # между символами
-"abc" → "a#b#c"  // Не работает для краевых случаев
-
-// ✅ ПРАВИЛЬНО: # везде
-"abc" → "#a#b#c#"
-```
-
----
-
-## Практика
-
-### LeetCode задачи
-
-| # | Название | Сложность | Алгоритм |
-|---|----------|-----------|----------|
-| 5 | Longest Palindromic Substring | Medium | Manacher |
-| 647 | Palindromic Substrings | Medium | Manacher |
-| 214 | Shortest Palindrome | Hard | KMP / Manacher |
-| 1032 | Stream of Characters | Hard | Aho-Corasick |
-| 1923 | Longest Common Subpath | Hard | Suffix Array + Binary Search |
-
----
-
-## Связанные темы
-
-### Prerequisites
-- [String Algorithms](./string-algorithms.md) — KMP, Z-function, Rabin-Karp
-
-### Unlocks
-- Bioinformatics algorithms
-- Text compression (BWT)
-- Plagiarism detection
-
----
-
-## Источники
-
-### Теоретические основы
-
-- Knuth D.E., Morris J.H., Pratt V.R. (1977). *Fast Pattern Matching in Strings*. SIAM Journal on Computing. — алгоритм KMP, O(n+m) поиск подстроки без откатов; разработан независимо в 1970
-- Aho A.V., Corasick M.J. (1975). *Efficient String Matching: An Aid to Bibliographic Search*. Communications of the ACM. — многопаттерновый поиск на основе Trie с failure links, O(n+m+z)
-- Manber U., Myers G. (1993). *Suffix Arrays: A New Method for On-Line String Searches*. SIAM Journal on Computing. — suffix array как компактная альтернатива suffix tree, O(n log n) построение
-- Ukkonen E. (1995). *On-Line Construction of Suffix Trees*. Algorithmica. — онлайн-алгоритм построения suffix tree за O(n)
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [CP-Algorithms: Suffix Array](https://cp-algorithms.com/string/suffix-array.html) | Reference | SA construction |
-| 2 | [CP-Algorithms: Aho-Corasick](https://cp-algorithms.com/string/aho_corasick.html) | Reference | Automaton |
-| 3 | [CP-Algorithms: Manacher](https://cp-algorithms.com/string/manacher.html) | Reference | Palindromes |
-| 4 | [CP-Algorithms: Suffix Automaton](https://cp-algorithms.com/string/suffix-automaton.html) | Reference | SAM |
-| 5 | [USACO Guide: String Suffix Structures](https://usaco.guide/adv/string-suffix) | Course | Applications |
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Suffix Array + LCP может заменить Suffix Tree для большинства задач?
-> Suffix Array занимает O(n) памяти (массив индексов), Suffix Tree -- O(n) но с большой константой (указатели). С LCP array можно решить все те же задачи: longest repeated substring, number of distinct substrings, pattern matching. Suffix Array cache-friendlier.
-
-> [!question]- Как Aho-Corasick решает multi-pattern matching за O(n + m + z)?
-> Строим Trie из всех паттернов, добавляем failure links (аналог prefix function KMP для Trie). При обходе текста: при несовпадении переходим по failure link вместо возврата. Каждый символ текста обрабатывается O(1) раз. z -- число найденных совпадений.
-
-> [!question]- Зачем нужен LCP array и как он строится?
-> LCP[i] = длина наибольшего общего префикса между SA[i] и SA[i-1] (соседние суффиксы в отсортированном порядке). Строится за O(n) алгоритмом Касаи. Применение: число различных подстрок = n*(n+1)/2 - sum(LCP), longest repeated substring = max(LCP).
-
----
-
-## Ключевые карточки
-
-Что такое Suffix Array?
-?
-Отсортированный массив всех суффиксов строки (хранятся индексы начала). Построение: O(n log n) или O(n). Занимает O(n) памяти. С LCP array решает большинство строковых задач.
-
-Что такое Aho-Corasick?
-?
-Multi-pattern matching: ищет все вхождения множества паттернов в тексте за O(n + m + z). Строит автомат из Trie + failure links. Аналог KMP для множества паттернов. Используется в antivirus, spam filters, DNA analysis.
-
-Что такое Suffix Automaton?
-?
-Минимальный DAG, принимающий все подстроки строки. O(n) состояний, O(n) построение. Решает: число различных подстрок, longest common substring, shortest non-occurring string. Мощнее Suffix Array, но сложнее в реализации.
-
-Что такое Manacher algorithm?
-?
-Нахождение всех палиндромных подстрок за O(n). Использует симметрию палиндромов для пропуска проверок. Находит longest palindromic substring. Альтернатива DP-подходу O(n^2).
-
-Как построить Suffix Array за O(n log n)?
-?
-Двоичный подъём: сортируем суффиксы по первым 1, 2, 4, 8, ... символам. На каждом шаге используем ранги предыдущего шага для сравнения. log n шагов, каждый O(n log n) с обычной сортировкой или O(n) с radix sort.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[algorithms/number-theory]] | Теория чисел для алгоритмов |
-| Углубиться | [[data-structures/tries]] | Trie как основа Aho-Corasick |
-| Смежная тема | [[algorithms/string-algorithms]] | Базовые строковые алгоритмы |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-01-08 — добавлены педагогические секции (интуиция: указатель книги/сканер/зеркало/метро, 6 типичных ошибок включая выбор структуры, 5 ментальных моделей)*
+Run `python3 100-foundations/cs-fundamentals/examples/check_string_indexes.py` from the vault root for the [complete checks](../examples/check_string_indexes.py). They execute all chapter fragments and compare bounded exhaustive families with independent full-suffix, direct-start, palindrome-span and substring-set references. Deep repeated inputs check iterative behavior and output size. Native Kotlin covers dictionary matching and radii; suffix indexing and suffix-automaton queries execute in Python. Continue with [[number-theory]] or use [[cs-fundamentals-overview]] to choose another prerequisite branch.

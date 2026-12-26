@@ -1,0 +1,17 @@
+syntax = "proto3";
+package encyclopedia.lab.v1;
+
+service Ledger {
+  rpc Read(Request) returns (Reply);
+  rpc Watch(Request) returns (stream Reply);
+  rpc Sum(stream Request) returns (Reply);
+  rpc Exchange(stream Request) returns (stream Reply);
+  rpc SlowWrite(Request) returns (Reply);
+}
+message Request {
+  optional int64 amount = 1;
+  string key = 2;
+  reserved 3;
+  reserved "legacy_note";
+}
+message Reply { int64 amount = 1; }

@@ -23,8 +23,8 @@ cs-foundations:
 status: published
 reading_time: 49
 difficulty: 5
+type: concept
 ---
-
 # Ktor Client в Kotlin Multiplatform
 
 > **TL;DR:** Ktor Client — официальный HTTP-клиент для KMP, работает на JVM, Android, iOS, Web (JS/Wasm), Desktop. Версия 3.3.x использует kotlinx-io, поддерживает HTTP/2, WebSockets, kotlinx.serialization. Engines: OkHttp (Android), Darwin (iOS), CIO (кросс-платформенный). MockEngine для тестов. Plugins: ContentNegotiation, Auth, HttpTimeout, Logging.

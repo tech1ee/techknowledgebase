@@ -26,8 +26,8 @@ cs-foundations:
 status: published
 reading_time: 41
 difficulty: 5
+type: concept
 ---
-
 # KMP State Management
 
 > **TL;DR:** StateFlow — основа state management в KMP (single source of truth). MutableStateFlow для ViewModel, collectAsState() для Compose. iOS требует bridging: SKIE или KMP-NativeCoroutines для Swift async/await. MutableState только для UI-локального state. MVI паттерн для predictable state с unidirectional data flow. Всегда обновляйте state на Main thread (iOS crashes на background updates). Redux-Kotlin для complex global state.

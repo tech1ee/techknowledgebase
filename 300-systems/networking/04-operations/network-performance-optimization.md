@@ -1,7 +1,7 @@
 ---
 title: "Network Performance Optimization"
 created: 2025-12-26
-modified: 2026-02-13
+modified: 2026-10-30
 type: tutorial
 status: published
 tags:
@@ -12,1594 +12,203 @@ tags:
   - type/tutorial
   - level/advanced
 related:
-  - "[[network-latency-optimization]]"
-  - "[[network-transport-layer]]"
-  - "[[performance-optimization]]"
+  - "network-latency-optimization.md"
+  - "../01-fundamentals/network-transport-layer.md"
+  - "../../architecture/performance-optimization.md"
+  - "network-observability.md"
+  - "network-security-fundamentals.md"
 prerequisites:
-  - "[[network-latency-optimization]]"
-  - "[[network-transport-layer]]"
-  - "[[network-tcpdump-wireshark]]"
-reading_time: 76
+  - "../01-fundamentals/network-transport-layer.md"
+  - "network-debugging-basics.md"
+  - "network-tcpdump-wireshark.md"
+reading_time: 48
 difficulty: 7
+lang: en
 ---
 
 # Network Performance Optimization
 
-> TCP tuning, benchmarking и системная оптимизация для production
+An engineer sees a slow download and increases TCP buffers. Another sees a high HTTP p99 and enables more parallel connections. Either change might help, do nothing, or increase waiting elsewhere. A useful performance investigation must connect an observed symptom to the resource and mechanism that constrain it. The output is a supported decision about useful completed work, rather than a collection of larger kernel parameters.
 
----
+This chapter develops that connection from bandwidth and windows through queues, congestion control, connection reuse, representation size, and test design. Its runnable exercise uses an explicitly selected iperf3 binary and owned loopback endpoints. It verifies what the tool reports and how HTTP connection and encoding choices behave; it does not convert localhost timings into a WAN capacity claim.
 
-## Теоретические основы
+Read [Network Transport Layer](../01-fundamentals/network-transport-layer.md) for transport mechanics and [Network Debugging Basics](network-debugging-basics.md) for disciplined evidence collection. [Network Observability](network-observability.md) supplies measurement populations and histogram semantics. The companion [Network Latency Optimization](network-latency-optimization.md) follows request paths and delay reduction in more detail; neither chapter is a universal server-versus-client division of the subject.
 
-> **Bandwidth-Delay Product (BDP)** — фундаментальная величина в теории сетевой производительности: BDP = Bandwidth * RTT. Показывает объём данных "в полёте" между отправителем и получателем. TCP-буферы должны быть >= BDP для полного использования канала. Пример: 1 Gbps * 50 ms = 6.25 MB.
+## 1. Define useful work and its boundary
 
-### TCP Congestion Control: историческая эволюция
+Link capacity describes a rate at a specified layer and direction. A transport throughput result counts transferred payload over a measured interval. Application goodput counts the useful application data or completed operations that meet the chosen contract. These rates differ because framing, retransmissions, setup, CPU work, waiting, and rejected operations can consume resources without delivering that work.
 
-| Алгоритм | Автор, год | Принцип | Реакция на потерю |
-|----------|-----------|---------|-------------------|
-| TCP Tahoe | Jacobson, 1988 | Slow Start + Congestion Avoidance | cwnd = 1 MSS (полный сброс) |
-| TCP Reno | Jacobson, 1990 | Fast Retransmit + Fast Recovery | cwnd = cwnd/2 (быстрое восстановление) |
-| TCP NewReno | Floyd, Henderson, 1999 | Улучшенный Fast Recovery | Корректная обработка множественных потерь |
-| CUBIC | Ha, Rhee, Xu, 2008 | Кубическая функция роста cwnd | Дефолт в Linux с 2.6.19 |
-| BBR | Cardwell et al. (Google), 2016 | Модель bottleneck bandwidth + RTT | Не реагирует на потерю напрямую |
-| BBRv2 | Google, 2019+ | Улучшенная fairness | Учитывает ECN и потери |
+For example, a bulk transfer can sustain a high payload rate while a database-backed endpoint spends most of each request waiting for a lock. Changing the transport's congestion controller does not remove that lock. Conversely, a fast handler does not make a receiver drain bytes faster than its own application permits. Check both endpoints and the path, including the load generator, before assigning the bottleneck to “the network.” [Network Troubleshooting Advanced](network-troubleshooting-advanced.md) demonstrates application-pool and database waits that can resemble connection trouble.
 
-### Работа Jacobson (1988)
+Specify the request class and offered load before setting a target. A 20 MiB object download, a small interactive request, and a bidirectional voice stream have different completion criteria. Include rejected, timed-out, and canceled work when deciding whether the service improved. A lower p99 among the few requests still accepted can coexist with worse service to the original user population.
 
-> Van Jacobson. "Congestion Avoidance and Control" (1988, ACM SIGCOMM) — одна из наиболее влиятельных работ в сетевых технологиях. Описывает механизмы **Slow Start** и **Congestion Avoidance**, которые предотвратили "congestion collapse" интернета в октябре 1986 года. Все современные TCP-реализации основаны на принципах, изложенных в этой работе.
+| Observation | Questions it can support | Additional evidence needed |
+|---|---|---|
+| Bulk payload rate is below a desired rate | Is this transfer limited somewhere? | Endpoint CPU, windows, application supply/drain, path and competing load |
+| Latency grows during a transfer | Is shared-resource waiting increasing? | Request population, queues, scheduling, concurrent traffic and path |
+| More parallel streams produce a larger aggregate | Can several streams consume more resources? | Per-stream behavior, fairness, CPU and the original single-operation objective |
+| Successful responses become faster | Did this measured success population improve? | Rejections, deadlines, offered load and useful completion counts |
 
-### Bufferbloat
+There are no universal healthy RTT, loss, or p99-to-p50 thresholds for every application and geography. Derive the objective from the operation's deadline and acceptable failure policy. Treat a percentage improvement as evidence with uncertainty and operational value, rather than requiring every change to exceed an arbitrary ten-percent threshold. [Performance Optimization](../../architecture/performance-optimization.md) connects experiment design to broader system costs.
 
-- **Bufferbloat** (Gettys, Nichols, 2011) — чрезмерная буферизация в сетевых устройствах, вызывающая высокую latency без видимой потери пакетов. Маршрутизаторы с большими буферами поглощают пакеты вместо того, чтобы сигнализировать о перегрузке (через drop или ECN)
-- **Решения:** Active Queue Management (AQM): CoDel (Nichols, Jacobson, 2012), FQ-CoDel (RFC 8290), PIE (RFC 8033)
-- **Диагностика:** `ping` показывает высокую latency под нагрузкой, но 0% packet loss
-
-### Window Scaling (RFC 7323)
-
-TCP Window Scaling (RFC 7323, Borman et al., 2014) расширяет максимальное значение TCP Receive Window с 65535 байт (16 бит) до 1 ГБ (30-бит значение через shift). Необходим для эффективного использования высокоскоростных каналов с большим RTT (без scaling: max throughput на 100ms RTT = 65535/0.1 = 5.2 Mbps).
-
-> **Формула пропускной способности TCP:** Throughput <= Window Size / RTT. Без Window Scaling и оптимизации буферов пропускная способность TCP ограничена размером окна, а не физической полосой канала.
-
-**См. также:** [[network-transport-layer]] (TCP congestion control подробно), [[network-latency-optimization]] (latency-специфичная оптимизация), [[network-observability]] (метрики для оценки эффекта оптимизации)
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **TCP internals** | Понимание congestion control | [[network-transport-layer]] |
-| **Linux basics** | sysctl, настройка ядра | Linux administration |
-| **Debugging** | Измерение baseline | [[network-debugging-basics]] |
-
-### Для кого этот материал
-
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок** | ❌ Рано | Сначала основы TCP |
-| **Intermediate** | ⚠️ Осторожно | Читай, но не применяй слепо |
-| **Advanced** | ✅ Да | Основная аудитория |
-
-### Терминология для новичков
-
-> 💡 **Network Optimization** = настройка сети для максимальной производительности. Как тюнинг двигателя — можно ускорить, но легко сломать.
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **Throughput** | Пропускная способность | **Ширина трубы** — сколько воды пройдёт |
-| **Latency** | Задержка | **Время в пути** — как быстро доедет |
-| **Bandwidth** | Скорость канала | **Лимит скорости на дороге** |
-| **Buffer** | Буфер для данных | **Очередь на входе** — где данные ждут |
-| **Congestion Control** | Контроль перегрузки | **Светофоры** — не создавать пробки |
-| **BBR** | Bottleneck Bandwidth and RTT | **Умный autopilot** — сам находит оптимум |
-| **CUBIC** | Дефолтный алгоритм Linux | **Стандартный водитель** |
-| **Window Size** | Сколько данных в полёте | **Сколько машин на дороге** |
-| **sysctl** | Настройка параметров ядра | **Ручки настройки двигателя** |
-| **iperf3** | Инструмент измерения throughput | **Спидометр для сети** |
-
----
-
-## Часть 1: Интуиция без кода
-
-> 🎯 **Цель секции**: Понять сетевую оптимизацию через повседневные аналогии — без единой строки sysctl или конфигурации.
-
-### Аналогия 1: Труба с водой — Bandwidth, Throughput, Latency
-
-```
-+------------------------------------------------------------------+
-|                    ВОДОПРОВОДНАЯ ТРУБА                           |
-+------------------------------------------------------------------+
-|                                                                    |
-|   BANDWIDTH = Диаметр трубы                                       |
-|   +---------------------------------------------------------+    |
-|   |    ○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○○    |    |
-|   |    1 Gbps = широкая труба                                |    |
-|   +---------------------------------------------------------+    |
-|                                                                    |
-|   THROUGHPUT = Сколько воды реально течёт                        |
-|   +---------------------------------------------------------+    |
-|   |    ○○○○○○○○○○○○○○○░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░    |    |
-|   |    700 Mbps из 1 Gbps (70% эффективность)               |    |
-|   +---------------------------------------------------------+    |
-|                                                                    |
-|   LATENCY = Длина трубы (время пути)                              |
-|   +--------+                                      +--------+      |
-|   |Источник|======================================|Получат.|      |
-|   +--------+        50ms туда-обратно             +--------+      |
-|                                                                    |
-+------------------------------------------------------------------+
-
-Почему throughput < bandwidth?
-- Потери в трубе (packet loss)
-- Засоры (congestion)
-- Протечки (overhead протокола)
-- Длина трубы влияет на заполнение (bandwidth-delay product)
+```mermaid
+flowchart TD
+    O[Define useful operation and offered load] --> B[Measure the same population at declared boundaries]
+    B --> H[Form a mechanism-specific hypothesis]
+    H --> E[Change one relevant factor with recovery available]
+    E --> C[Compare completion, delay, errors and resource cost]
+    C --> D{Evidence supports the intended tradeoff?}
+    D -->|Yes| R[Retain result with versions and conditions]
+    D -->|No| N[Revert or revise the hypothesis]
+    N --> B
 ```
 
-**Ключевой инсайт:**
-- **Bandwidth** = максимум (теоретический)
-- **Throughput** = реальность (измеренный)
-- **Latency** = время доставки одной капли
+## 2. Relate bandwidth, flight size, and RTT
 
----
-
-### Аналогия 2: TCP буферы как склады вдоль шоссе
-
-```
-+------------------------------------------------------------------+
-|                      ШОССЕ (СЕТЬ)                                 |
-+------------------------------------------------------------------+
-|                                                                    |
-|   ОТПРАВИТЕЛЬ                              ПОЛУЧАТЕЛЬ             |
-|   +----------+                             +----------+            |
-|   | Фабрика  |                             | Магазин  |            |
-|   | (App)    |                             | (App)    |            |
-|   +----+-----+                             +-----+----+            |
-|        |                                         |                 |
-|   +----v-----+                             +-----v----+            |
-|   |  СКЛАД   | ====> Грузовики ====>       |  СКЛАД   |            |
-|   | wmem     |      (пакеты)               | rmem     |            |
-|   | (send    |                             | (receive |            |
-|   |  buffer) |                             |  buffer) |            |
-|   +----------+                             +----------+            |
-|                                                                    |
-|   Если склад маленький:                                            |
-|   - Фабрика ждёт пока грузовики вернутся                          |
-|   - Дорога недогружена                                            |
-|   - Throughput падает                                             |
-|                                                                    |
-|   Если склад огромный:                                            |
-|   - Товар залёживается (bufferbloat)                              |
-|   - Задержки растут                                               |
-|   - Память тратится впустую                                       |
-+------------------------------------------------------------------+
-
-Правильный размер склада = Bandwidth × Latency (BDP)
-```
-
-**Формула BDP:**
-```
-Bandwidth-Delay Product = Bandwidth × RTT
-
-Пример:
-1 Gbps × 50ms = 1,000,000,000 × 0.050 = 50,000,000 бит = 6.25 MB
-
-Нужен буфер минимум 6.25 MB чтобы заполнить канал!
-Default в Linux часто 4 MB — недостаточно для WAN.
-```
-
----
-
-### Аналогия 3: Congestion Control как стили вождения
-
-```
-+------------------------------------------------------------------+
-|                    CONGESTION CONTROL                             |
-+------------------------------------------------------------------+
-|                                                                    |
-|   CUBIC (дефолт Linux):                                           |
-|   "Осторожный водитель"                                           |
-|   +----------------------------------------------------------+   |
-|   | • Разгоняется постепенно                                  |   |
-|   | • При ДТП (packet loss) резко тормозит                   |   |
-|   | • Потом снова осторожно ускоряется                       |   |
-|   | • Хорошо работает, когда все так ездят                   |   |
-|   +----------------------------------------------------------+   |
-|                                                                    |
-|   BBR (Google):                                                   |
-|   "Умный autopilot с GPS"                                         |
-|   +----------------------------------------------------------+   |
-|   | • Измеряет реальную пропускную способность               |   |
-|   | • Измеряет минимальный RTT                               |   |
-|   | • Едет на оптимальной скорости, не по packet loss        |   |
-|   | • Не тормозит резко при одиночной потере                 |   |
-|   | • Лучше на lossy сетях (WiFi, WAN)                       |   |
-|   +----------------------------------------------------------+   |
-|                                                                    |
-|   СРАВНЕНИЕ:                                                      |
-|                                                                    |
-|   Сценарий              CUBIC           BBR                       |
-|   ─────────────────────────────────────────────                   |
-|   Low latency LAN       ✅ Отлично       ✅ Отлично               |
-|   High latency WAN      ⚠️ Медленный     ✅ Отлично               |
-|   Lossy network         ❌ Тормозит      ✅ Устойчив              |
-|   Shared fairness       ✅ Честный       ⚠️ Может быть жадным     |
-+------------------------------------------------------------------+
-```
-
-**Когда какой использовать:**
-
-| Сценарий | Рекомендация | Почему |
-|----------|--------------|--------|
-| Локальная сеть, < 5ms RTT | CUBIC | Default работает отлично |
-| WAN, 50ms+ RTT | BBR | Лучше использует канал |
-| Мобильная/WiFi сеть | BBR | Устойчив к потерям |
-| Shared hosting | CUBIC | Честнее к соседям |
-| CDN, раздача контента | BBR | Максимизирует throughput |
-
----
-
-### Аналогия 4: Backlog как очередь в регистратуру
-
-```
-+------------------------------------------------------------------+
-|                    CONNECTION BACKLOG                             |
-+------------------------------------------------------------------+
-|                                                                    |
-|   Новые соединения → +---+---+---+---+---+ → Обработка            |
-|                      |   |   |   |   |   |                        |
-|                      +---+---+---+---+---+                        |
-|                           SYN Backlog                             |
-|                        (somaxconn = 128)                          |
-|                                                                    |
-|   Что происходит при переполнении:                                |
-|   +----------------------------------------------------------+   |
-|   | Клиент: "SYN"                                             |   |
-|   | Сервер: (очередь полная) → DROP или RST                  |   |
-|   | Клиент: "Connection refused" или timeout                  |   |
-|   +----------------------------------------------------------+   |
-|                                                                    |
-|   Симптомы маленького backlog:                                    |
-|   • Периодические connection refused                              |
-|   • SYN floods легко роняют сервер                               |
-|   • Всплеск трафика = потерянные соединения                      |
-|                                                                    |
-|   Решение для high-concurrency сервера:                           |
-|   +----------------------------------------------------------+   |
-|   | sysctl -w net.core.somaxconn=65535                        |   |
-|   | sysctl -w net.ipv4.tcp_max_syn_backlog=65535              |   |
-|   |                                                           |   |
-|   | + в приложении: listen(sock, 65535)                       |   |
-|   +----------------------------------------------------------+   |
-+------------------------------------------------------------------+
-```
-
----
-
-### Аналогия 5: Оптимизация как тюнинг автомобиля
-
-```
-+------------------------------------------------------------------+
-|                    ПИРАМИДА ОПТИМИЗАЦИИ                           |
-+------------------------------------------------------------------+
-|                                                                    |
-|                           /\                                       |
-|                          /  \                                      |
-|                         /    \                                     |
-|                        / App  \  ← Начинай здесь!                 |
-|                       / Logic  \   • Меньше запросов              |
-|                      /----------\  • Кэширование                  |
-|                     /  Protocol  \ • Connection pooling           |
-|                    /    Tuning    \                                |
-|                   /----------------\  ← HTTP/2, keepalive         |
-|                  /   OS/Kernel      \  • TCP буферы               |
-|                 /    Settings        \ • Congestion control       |
-|                /----------------------\                            |
-|               /     Hardware/Network   \  ← Дорого!               |
-|              /      Upgrade             \ • Больше bandwidth      |
-|             /----------------------------\ • Лучше latency        |
-|                                                                    |
-|   Правило: Оптимизируй СВЕРХУ ВНИЗ!                               |
-|   Нет смысла тюнить TCP если приложение делает 100 запросов       |
-|   вместо 1 batch запроса.                                         |
-|                                                                    |
-|   ROI оптимизации:                                                |
-|   • Application: 10x improvement, бесплатно                       |
-|   • Protocol: 2-5x improvement, бесплатно                         |
-|   • OS tuning: 10-50% improvement, бесплатно                      |
-|   • Hardware: 2-10x improvement, $$$$$                            |
-+------------------------------------------------------------------+
-```
-
----
-
-## Часть 2: Почему это сложно
-
-> 🎯 **Цель секции**: Изучить 6 типичных ошибок, которые совершают при оптимизации сети.
-
-### Ошибка 1: Слепое копирование sysctl с интернета
-
-**СИМПТОМ:**
-```bash
-# "Нашёл на StackOverflow, добавил в sysctl.conf"
-net.core.rmem_max=268435456
-net.core.wmem_max=268435456
-net.ipv4.tcp_rmem=4096 87380 268435456
-net.ipv4.tcp_wmem=4096 87380 268435456
-net.ipv4.tcp_congestion_control=bbr
-net.ipv4.tcp_notsent_lowat=16384
-net.ipv4.tcp_low_latency=1
-
-# Результат: память закончилась, сервер упал
-```
-
-**Почему происходит:**
-- Настройки для 10Gbps сети применены на VPS с 1 Gbps
-- Буферы по 256MB × 1000 соединений = 256GB RAM
-- Не понимание что делает каждый параметр
-
-**РЕШЕНИЕ:**
-```bash
-# Шаг 1: Узнай текущие значения
-sysctl net.core.rmem_max
-sysctl net.ipv4.tcp_rmem
-
-# Шаг 2: Рассчитай нужный BDP
-# Bandwidth: 1 Gbps, RTT: 50ms
-# BDP = 1,000,000,000 * 0.050 / 8 = 6.25 MB
-
-# Шаг 3: Установи разумные значения
-net.core.rmem_max=16777216      # 16 MB (с запасом от BDP)
-net.ipv4.tcp_rmem="4096 87380 16777216"
-
-# Шаг 4: Измерь throughput до и после
-iperf3 -c server -t 30
-```
-
-**Правило**: Никогда не копируй настройки без понимания. Каждый параметр — это trade-off.
-
----
-
-### Ошибка 2: BBR везде без тестирования
-
-**СИМПТОМ:**
-```bash
-# "BBR лучше, включу везде"
-sysctl -w net.ipv4.tcp_congestion_control=bbr
-
-# Результат:
-# - На одних серверах стало лучше
-# - На других — хуже
-# - На третьих — проблемы с fairness
-```
-
-**Почему происходит:**
-- BBR v1 может быть агрессивным к CUBIC потокам
-- Некоторые middleboxes ломают BBR
-- BBR на LAN может работать хуже CUBIC
-
-**РЕШЕНИЕ:**
-```bash
-# Шаг 1: Тестируй в staging environment
-# До BBR:
-iperf3 -c server -t 60 -P 4
-# Запиши: throughput, retransmits, RTT
-
-# Шаг 2: Включи BBR
-sysctl -w net.ipv4.tcp_congestion_control=bbr
-
-# Шаг 3: Тестируй снова
-iperf3 -c server -t 60 -P 4
-# Сравни с baseline
-
-# Шаг 4: Тестируй при конкуренции (несколько потоков)
-# Если BBR забирает весь канал — это проблема
-
-# BBR v3 (kernel 6.x) решает многие проблемы fairness
-# Проверь версию:
-cat /proc/sys/net/ipv4/tcp_congestion_control
-modinfo tcp_bbr
-```
-
----
-
-### Ошибка 3: Отключение tcp_timestamps
-
-**СИМПТОМ:**
-```bash
-# "Timestamps добавляют overhead, отключу"
-sysctl -w net.ipv4.tcp_timestamps=0
-
-# Результат:
-# - PAWS (Protection Against Wrapped Sequences) сломан
-# - RTT estimation неточная
-# - На high-speed networks могут быть проблемы
-```
-
-**Почему происходит:**
-- Старые статьи про "оптимизацию" рекомендовали отключать
-- 12 байт overhead кажутся значимыми
-
-**РЕШЕНИЕ:**
-```bash
-# НЕ отключай timestamps!
-net.ipv4.tcp_timestamps=1  # default и правильно
-
-# Почему timestamps важны:
-# 1. PAWS защищает от old duplicate segments
-# 2. Точный RTT = лучший congestion control
-# 3. Без них на 10Gbps+ sequence numbers wrap слишком быстро
-
-# Единственный случай отключения:
-# Если middlebox ломает timestamps (очень редко)
-```
-
----
-
-### Ошибка 4: Огромные буферы "на всякий случай"
-
-**СИМПТОМ:**
-```bash
-# "Больше буфер = лучше, поставлю 1GB"
-net.core.rmem_max=1073741824
-net.core.wmem_max=1073741824
-
-# Результат:
-# - Bufferbloat: latency выросла с 5ms до 500ms
-# - Memory exhaustion при высокой нагрузке
-# - Приложение "подвисает" из-за полных буферов
-```
-
-**Почему происходит:**
-- Непонимание что буферы увеличивают latency
-- "Больше = лучше" ментальность
-
-**РЕШЕНИЕ:**
-```
-Правильный размер буфера = 2-4 × BDP
-
-BDP для разных сценариев:
-┌──────────────────┬─────────┬────────────────┐
-│ Сценарий         │ BDP     │ Буфер (max)    │
-├──────────────────┼─────────┼────────────────┤
-│ LAN (1ms RTT)    │ 125 KB  │ 256 KB         │
-│ Regional (20ms)  │ 2.5 MB  │ 8 MB           │
-│ WAN (100ms)      │ 12.5 MB │ 32 MB          │
-│ Satellite (600ms)│ 75 MB   │ 256 MB         │
-└──────────────────┴─────────┴────────────────┘
-
-# Для большинства случаев достаточно:
-net.core.rmem_max=16777216   # 16 MB
-net.core.wmem_max=16777216   # 16 MB
-```
-
----
-
-### Ошибка 5: Оптимизация без baseline
-
-**СИМПТОМ:**
-```bash
-# "Сделал оптимизацию, стало быстрее... кажется?"
-
-# Не было измерений ДО
-# Не было измерений ПОСЛЕ
-# Не понятно что изменилось и насколько
-```
-
-**Почему происходит:**
-- Желание "сделать быстрее" без понимания текущего состояния
-- Нет culture of measurement
-
-**РЕШЕНИЕ:**
-```bash
-# BEFORE any changes — collect baseline
-
-# 1. Throughput
-iperf3 -c target -t 60 -J > baseline_throughput.json
-
-# 2. Latency
-ping -c 100 target | tee baseline_ping.txt
-# Обрати внимание на min/avg/max/mdev
-
-# 3. TCP stats
-ss -ti > baseline_tcp_stats.txt
-
-# 4. Retransmissions
-netstat -s | grep -i retrans > baseline_retrans.txt
-
-# AFTER changes — compare
-
-# 5. Measure again with SAME parameters
-iperf3 -c target -t 60 -J > after_throughput.json
-
-# 6. Compare
-jq -r '.end.sum_received.bits_per_second' baseline_throughput.json
-jq -r '.end.sum_received.bits_per_second' after_throughput.json
-
-# Если не лучше на 10%+ — изменение не имеет смысла
-```
-
----
-
-### Ошибка 6: Использование tcp_tw_recycle
-
-**СИМПТОМ:**
-```bash
-# "Нашёл в старой статье"
-sysctl -w net.ipv4.tcp_tw_recycle=1
-
-# Результат в kernel < 4.12:
-# - Соединения через NAT случайно дропаются
-# - "Connection reset" у части пользователей
-
-# В kernel >= 4.12:
-sysctl: cannot stat /proc/sys/net/ipv4/tcp_tw_recycle:
-No such file or directory
-```
-
-**Почему происходит:**
-- Старые статьи (до 2017) рекомендовали
-- tcp_tw_recycle удалён из ядра 4.12 из-за багов с NAT
-
-**РЕШЕНИЕ:**
-```bash
-# НЕ используй tcp_tw_recycle — он удалён и был сломан
-
-# Если нужно быстрее переиспользовать TIME_WAIT:
-# Используй tcp_tw_reuse (безопаснее)
-net.ipv4.tcp_tw_reuse=1
-
-# Но лучше:
-# 1. Используй connection pooling в приложении
-# 2. Используй HTTP keepalive
-# 3. Увеличь TIME_WAIT если нужно:
-net.ipv4.tcp_fin_timeout=30  # default 60
-```
-
----
-
-## Часть 3: Ментальные модели
-
-> 🎯 **Цель секции**: 5 способов думать о сетевой оптимизации, которые упрощают принятие решений.
-
-### Модель 1: Measure → Identify → Change → Measure (MICM)
-
-```
-+------------------------------------------------------------------+
-|                    ЦИКЛ ОПТИМИЗАЦИИ                               |
-+------------------------------------------------------------------+
-|                                                                    |
-|              +------------------+                                  |
-|              |    MEASURE       |  ← Собери baseline              |
-|              |  (Baseline)      |    • iperf3, ping, ss           |
-|              +--------+---------+    • Throughput, latency, loss  |
-|                       |                                            |
-|                       v                                            |
-|              +------------------+                                  |
-|              |    IDENTIFY      |  ← Найди bottleneck             |
-|              |  (Bottleneck)    |    • Сеть? Диск? CPU?           |
-|              +--------+---------+    • Какой именно параметр?     |
-|                       |                                            |
-|                       v                                            |
-|              +------------------+                                  |
-|              |     CHANGE       |  ← Измени ОДИН параметр         |
-|              |  (One thing)     |    • Не всё сразу!              |
-|              +--------+---------+    • Документируй               |
-|                       |                                            |
-|                       v                                            |
-|              +------------------+                                  |
-|              |    MEASURE       |  ← Сравни с baseline            |
-|              |    (Again)       |    • Лучше? Хуже? Так же?       |
-|              +--------+---------+    • Если хуже — откати         |
-|                       |                                            |
-|                       v                                            |
-|              Повтори цикл если нужно                               |
-+------------------------------------------------------------------+
-
-НИКОГДА не меняй несколько параметров одновременно!
-Если что-то сломается — не узнаешь что именно.
-```
-
----
-
-### Модель 2: Trade-offs Matrix
-
-```
-+------------------------------------------------------------------+
-|                    TRADE-OFFS В ОПТИМИЗАЦИИ                       |
-+------------------------------------------------------------------+
-|                                                                    |
-|   Параметр          Увеличение даёт     Но ценой                  |
-|   ─────────────────────────────────────────────────────           |
-|   Buffer size       ↑ Throughput        ↑ Latency, ↑ Memory       |
-|   Congestion aggr.  ↑ Throughput        ↑ Packet loss, unfair     |
-|   Connection pool   ↓ Latency           ↑ Memory, stale conn      |
-|   Keepalive         ↓ Latency           ↑ Server connections      |
-|   TCP_NODELAY       ↓ Latency           ↑ Packet count            |
-|   Large MTU         ↑ Throughput        Может не работать везде   |
-|                                                                    |
-|   Нет бесплатного обеда!                                          |
-|   Каждая оптимизация имеет цену.                                  |
-+------------------------------------------------------------------+
-
-Вопросы перед оптимизацией:
-1. Что я хочу улучшить? (throughput? latency?)
-2. Чем я готов пожертвовать? (memory? fairness?)
-3. Какой worst case если оптимизация сломается?
-```
-
----
-
-### Модель 3: Bandwidth-Delay Product (BDP) Calculator
-
-```
-+------------------------------------------------------------------+
-|                    BDP — КЛЮЧЕВАЯ ФОРМУЛА                         |
-+------------------------------------------------------------------+
-|                                                                    |
-|   BDP = Bandwidth × RTT                                           |
-|                                                                    |
-|   Это количество данных "в полёте" между отправителем             |
-|   и получателем, когда канал полностью загружен.                  |
-|                                                                    |
-|   Пример расчёта:                                                  |
-|   +----------------------------------------------------------+   |
-|   |  Bandwidth: 1 Gbps = 1,000,000,000 bits/sec              |   |
-|   |  RTT: 50 ms = 0.050 sec                                  |   |
-|   |                                                          |   |
-|   |  BDP = 1,000,000,000 × 0.050 = 50,000,000 bits          |   |
-|   |      = 6,250,000 bytes = 6.25 MB                        |   |
-|   |                                                          |   |
-|   |  Вывод: нужен буфер минимум 6.25 MB                     |   |
-|   +----------------------------------------------------------+   |
-|                                                                    |
-|   Быстрая таблица BDP (для 1 Gbps):                               |
-|   ┌──────────────┬───────────┬────────────────┐                   |
-|   │ RTT          │ BDP       │ Min Buffer     │                   |
-|   ├──────────────┼───────────┼────────────────┤                   |
-|   │ 1 ms (LAN)   │ 125 KB    │ 256 KB         │                   |
-|   │ 10 ms        │ 1.25 MB   │ 4 MB           │                   |
-|   │ 50 ms (WAN)  │ 6.25 MB   │ 16 MB          │                   |
-|   │ 100 ms       │ 12.5 MB   │ 32 MB          │                   |
-|   │ 200 ms       │ 25 MB     │ 64 MB          │                   |
-|   └──────────────┴───────────┴────────────────┘                   |
-|                                                                    |
-+------------------------------------------------------------------+
-```
-
----
-
-### Модель 4: Checklists для разных сценариев
-
-```
-+------------------------------------------------------------------+
-|                    CHECKLIST: HIGH-BANDWIDTH SERVER               |
-+------------------------------------------------------------------+
-|                                                                    |
-| □ Измерил baseline (iperf3, ping)                                 |
-| □ Рассчитал BDP для целевого RTT                                  |
-| □ Настроил буферы:                                                |
-|   □ net.core.rmem_max = 2-4 × BDP                                 |
-|   □ net.core.wmem_max = 2-4 × BDP                                 |
-|   □ net.ipv4.tcp_rmem/wmem соответственно                         |
-| □ Проверил congestion control:                                    |
-|   □ BBR для WAN/lossy                                             |
-|   □ CUBIC для LAN/datacenter                                      |
-| □ Увеличил backlog для high-concurrency:                          |
-|   □ net.core.somaxconn = 65535                                    |
-|   □ net.ipv4.tcp_max_syn_backlog = 65535                          |
-| □ Увеличил file descriptors:                                      |
-|   □ ulimit -n 65535                                               |
-|   □ fs.file-max = 2097152                                         |
-| □ Измерил ПОСЛЕ и сравнил с baseline                              |
-|                                                                    |
-+------------------------------------------------------------------+
-
-+------------------------------------------------------------------+
-|                    CHECKLIST: LOW-LATENCY APPLICATION             |
-+------------------------------------------------------------------+
-|                                                                    |
-| □ TCP_NODELAY включён в приложении                                |
-| □ SO_KEEPALIVE настроен для connection health                     |
-| □ Connection pooling реализован                                   |
-| □ Маленькие буферы (избегаем bufferbloat):                        |
-|   □ net.ipv4.tcp_notsent_lowat = 16384                            |
-| □ BBR или CUBIC в зависимости от сети                             |
-| □ Измеряем p99 latency, не только average                         |
-| □ Проверяем retransmissions:                                      |
-|   □ ss -ti | grep retrans                                         |
-|                                                                    |
-+------------------------------------------------------------------+
-```
-
----
-
-### Модель 5: Debugging Funnel
-
-```
-+------------------------------------------------------------------+
-|                    ВОРОНКА ДИАГНОСТИКИ                            |
-+------------------------------------------------------------------+
-|                                                                    |
-|   "Сеть медленная" → Что именно медленно?                         |
-|                                                                    |
-|              ┌────────────────────────────┐                       |
-|              │ Throughput низкий?         │                       |
-|              └─────────────┬──────────────┘                       |
-|                            │                                       |
-|         ┌──────────────────┼──────────────────┐                   |
-|         v                  v                  v                   |
-|   ┌───────────┐     ┌───────────┐     ┌───────────┐              |
-|   │ Маленькие │     │ Packet    │     │ Congestion│              |
-|   │ буферы    │     │ loss      │     │ control   │              |
-|   └───────────┘     └───────────┘     └───────────┘              |
-|                                                                    |
-|         │                  │                  │                    |
-|         v                  v                  v                    |
-|   Увеличь rmem/wmem  Проверь:           Попробуй BBR              |
-|   до 2-4 × BDP       - кабели                                      |
-|                      - конгестия                                   |
-|                      - QoS                                         |
-|                                                                    |
-|   ─────────────────────────────────────────────────────────       |
-|                                                                    |
-|              ┌────────────────────────────┐                       |
-|              │ Latency высокий?           │                       |
-|              └─────────────┬──────────────┘                       |
-|                            │                                       |
-|         ┌──────────────────┼──────────────────┐                   |
-|         v                  v                  v                   |
-|   ┌───────────┐     ┌───────────┐     ┌───────────┐              |
-|   │ Bufferbloat│     │ Много     │     │ DNS/TLS   │              |
-|   │ (большие  │     │ hops      │     │ overhead  │              |
-|   │ буферы)   │     │           │     │           │              |
-|   └───────────┘     └───────────┘     └───────────┘              |
-|         │                  │                  │                    |
-|         v                  v                  v                    |
-|   Уменьши буферы     traceroute         Кэширование               |
-|   tcp_notsent_lowat  mtr                session tickets           |
-|                                                                    |
-+------------------------------------------------------------------+
-```
-
----
-
-## Зачем оптимизировать сеть
-
-### Философия сетевой оптимизации
-
-**Premature optimization — корень всех зол.** Это утверждение Дональда Кнута применимо и к сетям. Большинство приложений отлично работают с default настройками TCP/IP. Оптимизация нужна, когда:
-1. Вы измерили и доказали, что сеть — bottleneck
-2. У вас high-bandwidth (10Gbps+) или high-latency (WAN) links
-3. Вы обслуживаете тысячи concurrent connections
-4. Ваше приложение чувствительно к latency (trading, gaming, real-time)
-
-**Опасность слепой оптимизации.** В интернете много советов типа "добавьте эти sysctl и будет быстрее". Но каждый параметр — это trade-off. Увеличение буферов увеличивает memory usage. Агрессивный congestion control может вызвать unfairness. BBR может не работать с некоторыми middleboxes. Без понимания что делает каждый параметр — легко сделать хуже.
-
-**Правильный порядок действий:**
-1. **Measure first.** Соберите baseline метрики: latency, throughput, packet loss
-2. **Identify bottleneck.** Где именно проблема: сеть? диск? CPU?
-3. **Change one thing.** Меняйте один параметр за раз
-4. **Measure again.** Сравните с baseline
-5. **Document.** Зафиксируйте что изменили и какой эффект
-
-**Типичные проблемы, которые решает оптимизация:**
-- High latency при нормальном bandwidth — часто проблема в congestion control
-- Throughput не достигает линейной скорости — маленькие буферы или старый congestion control
-- Intermittent slowdowns под нагрузкой — exhaustion listen backlog или file descriptors
-- Connection timeouts при high concurrency — маленький somaxconn или SYN backlog
-
-**Когда НЕ нужна оптимизация:**
-- Default работает нормально
-- Проблема в application, не в сети
-- Throughput ограничен физическим каналом (1Gbps link не станет 10Gbps от sysctl)
-- У вас меньше 1000 concurrent connections
-
-**Цели оптимизации (в порядке приоритета):**
-- Максимизировать throughput — использовать весь доступный канал
-- Минимизировать latency — особенно tail latency (p99, p99.9)
-- Обеспечить стабильность под нагрузкой — graceful degradation, не падения
-- Эффективно использовать ресурсы — не тратить память на гигантские буферы без нужды
-
----
-
-## Ключевые метрики
-
-### Network Metrics
-
-| Метрика | Описание | Нормальные значения |
-|---------|----------|---------------------|
-| **Latency (RTT)** | Round-Trip Time | <50ms local, <100ms regional |
-| **Throughput** | Пропускная способность | Зависит от канала |
-| **Packet Loss** | Потеря пакетов | <0.1% |
-| **Jitter** | Вариация latency | <10ms |
-| **TTFB** | Time To First Byte | <200ms для web |
-
-### Percentile Latencies
-
-```
-p50 — медиана, типичный user experience
-p95 — 95% запросов быстрее этого
-p99 — tail latency, worst case для 1%
-p99.9 — extreme outliers
-
-Правило: p99 не должен быть >10x от p50
-```
-
----
-
-## TCP Tuning (Linux)
-
-### Зачем понимать TCP Tuning
-
-**TCP был создан для надёжности, не для скорости.** Когда Vint Cerf и Bob Kahn проектировали TCP в 1970-х, интернет состоял из медленных, ненадёжных линий. Default настройки TCP оптимизированы для совместимости и безопасности — они работают везде, но не максимизируют производительность.
-
-**Что такое TCP tuning?** Это настройка параметров TCP стека для конкретных условий сети. Буферы определяют, сколько данных может быть "в полёте" между отправителем и получателем. Congestion control решает, как быстро увеличивать скорость передачи. Backlog управляет очередью входящих соединений.
-
-**Когда default недостаточно:**
-- **High-bandwidth links (10Gbps+):** Default буферы слишком маленькие — не можете заполнить канал
-- **High-latency links (WAN, 50ms+ RTT):** Маленькие буферы = низкий throughput (bandwidth-delay product)
-- **High-concurrency servers (тысячи connections):** Default backlog = dropped connections под нагрузкой
-- **Packet loss networks:** Loss-based congestion control (CUBIC) слишком агрессивно снижает скорость
-
-**Почему нельзя просто "выкрутить всё на максимум":**
-- Большие буферы = больше memory per connection
-- Агрессивный congestion control = unfairness к другим потокам
-- Слишком большой backlog = память на полу-открытые соединения
-- Некоторые оптимизации ломают совместимость с middleboxes
-
-### Buffer Sizes
-
-```bash
-# Увеличить максимальные буферы
-# Для high-bandwidth networks (10Gbps+)
-sudo sysctl -w net.core.rmem_max=16777216
-sudo sysctl -w net.core.wmem_max=16777216
-
-# TCP буферы: min default max (в байтах)
-sudo sysctl -w net.ipv4.tcp_rmem="4096 87380 16777216"
-sudo sysctl -w net.ipv4.tcp_wmem="4096 87380 16777216"
-
-# Для high-throughput links
-sudo sysctl -w net.core.netdev_max_backlog=5000
-```
-
-**Формула для буфера:**
-```
-Optimal buffer = Bandwidth (bytes/sec) × RTT (sec)
-
-Пример: 1 Gbps link, 50ms RTT
-Buffer = (1,000,000,000 / 8) × 0.05 = 6.25 MB
-```
-
-> **Предупреждение:** Увеличивать default value (второе число) осторожно. Слишком большой default может вызвать buffer collapsing и latency spikes.
-
-### Connection Backlog
-
-**Что такое backlog?** Когда клиент отправляет SYN для установления TCP соединения, сервер помещает это "полу-открытое" соединение в очередь (SYN backlog). После завершения handshake соединение переходит в accept queue (somaxconn). Если очереди переполнены — новые соединения отбрасываются.
-
-**Симптомы маленького backlog:**
-- Connection refused или timeouts при burst нагрузки
-- `netstat -s | grep -i listen` показывает dropped connections
-- Проблема появляется внезапно при пиках трафика
-
-```bash
-# Увеличить для high-concurrency серверов
-sudo sysctl -w net.core.somaxconn=4096
-sudo sysctl -w net.ipv4.tcp_max_syn_backlog=4096
-
-# Persistent — добавить в /etc/sysctl.conf
-net.core.somaxconn = 4096
-net.ipv4.tcp_max_syn_backlog = 4096
-```
-
-### Congestion Control: BBR
-
-**Проблема congestion control.** Интернет — shared resource. Если все будут отправлять данные максимально быстро — сеть перегрузится и никто не получит нормальный throughput. Congestion control — механизм, который определяет "безопасную" скорость передачи.
-
-**Как работает классический подход (CUBIC, Reno).** Loss-based: отправляем всё быстрее, пока не начнутся потери пакетов. Потеря = сигнал перегрузки → резко снижаем скорость. Проблема: на современных сетях потери часто не связаны с перегрузкой (wireless, noisy links), а на буферизованных сетях потери приходят слишком поздно (bufferbloat).
-
-**Как работает BBR (Bottleneck Bandwidth and Round-trip propagation time).** Model-based: измеряем реальную bandwidth и RTT, строим модель сети, отправляем данные со скоростью, которую сеть реально может обработать. Не ждём потерь — реагируем на изменения latency.
-
-**Когда BBR даёт преимущество:**
-- High-latency links (WAN, international) — не ждёт потерь для достижения max throughput
-- Lossy networks — не снижает скорость из-за случайных потерь
-- Буферизованные сети — избегает bufferbloat
-
-**Когда BBR может быть хуже:**
-- LAN с очень низкой latency — overhead модели не окупается
-- Сети с агрессивными middleboxes — некоторые устройства не понимают BBR паттерны
-
-```bash
-# Проверить текущий алгоритм
-sysctl net.ipv4.tcp_congestion_control
-# Обычно: cubic
-
-# Включить BBR (требует kernel 4.9+)
-sudo sysctl -w net.core.default_qdisc=fq
-sudo sysctl -w net.ipv4.tcp_congestion_control=bbr
-
-# Проверить
-sysctl net.ipv4.tcp_congestion_control
-# bbr
-```
-
-**BBR vs CUBIC:**
-
-| Характеристика | CUBIC | BBR |
-|----------------|-------|-----|
-| Подход | Loss-based | Model-based |
-| High latency links | Хуже | Лучше |
-| Packet loss | Агрессивно снижает window | Более стабильно |
-| Fairness | Хорошо | Может быть агрессивен |
-
-### TCP Features
-
-```bash
-# Включить Window Scaling (обычно уже включен)
-sysctl -w net.ipv4.tcp_window_scaling=1
-
-# SACK — Selective Acknowledgment
-sysctl -w net.ipv4.tcp_sack=1
-
-# Timestamps — помогает с RTT estimation
-sysctl -w net.ipv4.tcp_timestamps=1
-
-# НЕ отключайте timestamps и SACK для WAN!
-# Некоторые "оптимизации" рекомендуют отключить — это плохой совет
-```
-
-### Full Production Config
-
-```bash
-# /etc/sysctl.conf для high-performance server
-
-# Network core
-net.core.rmem_max = 16777216
-net.core.wmem_max = 16777216
-net.core.rmem_default = 1048576
-net.core.wmem_default = 1048576
-net.core.netdev_max_backlog = 5000
-net.core.somaxconn = 4096
-
-# TCP
-net.ipv4.tcp_rmem = 4096 87380 16777216
-net.ipv4.tcp_wmem = 4096 87380 16777216
-net.ipv4.tcp_max_syn_backlog = 4096
-net.ipv4.tcp_congestion_control = bbr
-net.core.default_qdisc = fq
-
-# Keep-alive
-net.ipv4.tcp_keepalive_time = 600
-net.ipv4.tcp_keepalive_intvl = 60
-net.ipv4.tcp_keepalive_probes = 5
-
-# TIME_WAIT
-net.ipv4.tcp_fin_timeout = 30
-net.ipv4.tcp_tw_reuse = 1
-
-# Apply
-# sudo sysctl -p
-```
-
----
-
-## Connection Pooling
-
-### Зачем нужен Pooling
-
-**Почему создание соединения дорого.** Каждое новое TCP соединение требует:
-1. **DNS lookup** (10-100ms) — если не закэширован
-2. **TCP handshake** (1 RTT, 20-100ms) — SYN → SYN-ACK → ACK
-3. **TLS handshake** (1-2 RTT, 40-200ms) — key exchange, certificate verification
-4. **Server-side resources** — память, file descriptor, возможно thread
-
-Для локального сервиса это миллисекунды. Для WAN с TLS — сотни миллисекунд на каждый запрос.
-
-**Что такое connection pooling.** Вместо создания нового соединения на каждый запрос, держим пул готовых ("прогретых") соединений. Запрос берёт соединение из пула, использует, возвращает. Следующий запрос переиспользует то же соединение.
-
-**Экономия на практике:**
-```
-Без пула:
-Request 1: [DNS][TCP Connect][TLS][Request][Response][Close]
-Request 2: [DNS][TCP Connect][TLS][Request][Response][Close]
-Request 3: [DNS][TCP Connect][TLS][Request][Response][Close]
-
-С пулом:
-Request 1: [DNS][TCP Connect][TLS][Request][Response]
-Request 2:                        [Request][Response]
-Request 3:                        [Request][Response]
-
-Экономия: ~300ms+ на каждый последующий запрос
-```
-
-**Benchmarks:** Reusing connections reduces total run time by factor of ~3x.
-
-### Pool Configuration Best Practices
-
-```yaml
-# Пример для HikariCP (Java DB pool)
-hikari:
-  maximum-pool-size: 100      # Увеличить для production
-  minimum-idle: 10            # Минимум готовых соединений
-  connection-timeout: 30000   # 30s — max ожидание соединения
-  idle-timeout: 600000        # 10m — закрыть idle connections
-  max-lifetime: 1800000       # 30m — max время жизни connection
-  leak-detection-threshold: 60000  # 60s — логировать если не вернули
-```
-
-### HTTP Client Pool
+The bandwidth-delay product is a quantity of data: a target bit rate multiplied by an RTT, converted to bytes. It estimates how much data would be in flight at that rate under the supplied RTT. It is useful for reasoning about a single steady flow, but it does not prescribe one universal socket-buffer setting.
 
 ```python
-# Python requests с connection pooling
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-
-session = requests.Session()
-adapter = HTTPAdapter(
-    pool_connections=100,    # Пул на хост
-    pool_maxsize=100,        # Max соединений в пуле
-    max_retries=Retry(total=3, backoff_factor=0.1)
-)
-session.mount('https://', adapter)
-
-# Использовать session для всех запросов
-response = session.get('https://api.example.com')
+rate_bits_s = 1_000_000_000
+rtt_s = 0.050
+bdp_bytes = rate_bits_s * rtt_s / 8
+unscaled_window_bytes = 65_535
+window_bound_bits_s = unscaled_window_bytes * 8 / 0.100
+print(bdp_bytes / 1_000_000)       # 6.25 decimal MB
+print(window_bound_bits_s / 1e6)  # 5.2428 Mbit/s at the separately supplied 100 ms RTT
+assert bdp_bytes == 6_250_000
+assert window_bound_bits_s == 5_242_800
 ```
 
-```java
-// Java HttpClient (11+)
-HttpClient client = HttpClient.newBuilder()
-    .connectTimeout(Duration.ofSeconds(10))
-    .executor(Executors.newFixedThreadPool(10))
-    .build();
-// Reuse client instance — он управляет пулом внутри
+The second calculation is a window/RTT bound under explicit assumptions, not a prediction that every unscaled flow achieves that rate. A sender is constrained by the receiver's advertised window, the congestion window, available data, and other limits. Increasing an allowed receive-buffer maximum cannot by itself increase a small congestion window or make an application produce bytes. [TCP specification](https://www.rfc-editor.org/rfc/rfc9293.html), [TCP congestion control](https://www.rfc-editor.org/rfc/rfc5681.html).
+
+TCP window scaling enlarges the receive-window representation negotiated during connection setup. RFC 7323 permits a scale exponent up to 14, allowing a window on the order of 1 GiB. It does not make all memory or all path capacity available to the connection. Read the negotiated options and actual endpoint state when investigating a suspected window limit. Timestamps also support RTT measurement and protection against old duplicate segments; disabling them is not a general speed optimization. [High-performance TCP extensions](https://www.rfc-editor.org/rfc/rfc7323.html), [Network Tcpdump Wireshark](network-tcpdump-wireshark.md).
+
+A receiver that stops reading can constrain the sender even on an otherwise idle path. A sender that writes little data may remain application-limited. A large capacity estimate also does not mean that short objects reach a steady-state rate before completing. These counterexamples explain why the same link can produce different bulk and interactive results.
+
+### Socket capacity, allocated memory, and queued delay differ
+
+Linux receive autotuning attempts to size TCP buffers within documented limits when enabled. The `tcp_rmem` and `tcp_wmem` triples, core socket limits, explicit socket options, and accounting rules interact. An application setting `SO_RCVBUF` can affect receive autotuning; Linux also accounts for buffer bookkeeping, so an observed value must be interpreted using that implementation's documentation. [Linux IP settings](https://docs.kernel.org/networking/ip-sysctl.html), [TCP socket behavior](https://man7.org/linux/man-pages/man7/tcp.7.html), [socket options](https://man7.org/linux/man-pages/man7/socket.7.html).
+
+A maximum permitted buffer is not a promise that every connection immediately allocates that many bytes. Nevertheless, large populations of actively buffered sockets can create memory pressure. Measure actual allocations and the connection population, including rollout overlap and idle lifetimes. Do not multiply a configured ceiling by a connection count and present the result as measured resident memory.
+
+Queue capacity is another distinction. If 1 MB is queued before a 10 Mbit/s serialization point, the simple serialization time is about 0.8 seconds, before other delays. That arithmetic does not show that a 1 MB socket cap always creates a 1 MB queue at that bottleneck. Bufferbloat concerns persistent excess queueing; its remedy is not simply “every buffer must equal BDP.”
+
+## 3. Distinguish admission queues from established flows
+
+A Linux listener has responsibilities before the application accepts an established socket. Its incomplete connection-request handling and completed accept queue are different stages. The application's `listen()` backlog is capped by `somaxconn` for the relevant completed-connection queue; the SYN queue has other controls. Raising one parameter does not make an application call `accept()` faster or give its workers more service capacity. [Linux listen semantics](https://man7.org/linux/man-pages/man2/listen.2.html), [kernel TCP controls](https://docs.kernel.org/networking/ip-sysctl.html).
+
+```mermaid
+flowchart LR
+    S[Incoming connection attempts] --> I[Incomplete handshake state]
+    I --> A[Completed connections awaiting accept]
+    A --> W[Accepted sockets and application admission]
+    W --> Q[Worker, pool or dependency queue]
+    Q --> F[Useful operation completes]
 ```
 
-### Keep-Alive Configuration
+A larger queue may absorb a legitimate burst, but it can also allow requests to wait beyond their useful deadlines. A timeout or refusal is not enough to identify which queue failed. Correlate appropriate listener counters with application admission, accept behavior, file-descriptor availability, CPU scheduling, and dependency waiting. [Architecture Rate Limiting](../../architecture/architecture-rate-limiting.md) and [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md) explain why bounded admission is part of capacity management.
 
-```
-Правило: Client timeout < Server timeout
+Connection lifetime has its own state machine. Linux `tcp_fin_timeout` concerns orphaned connections in `FIN_WAIT_2`; it is not a general TIME_WAIT duration control. Current kernel documentation gives `tcp_tw_reuse` explicit modes and cautions against changing it without expert justification. Old `tcp_tw_recycle` recipes do not belong in a current tuning profile. Prefer understanding connection churn, pooling, endpoints, and port pressure to copying old timeout settings. [Current kernel state/lifetime settings](https://docs.kernel.org/networking/ip-sysctl.html).
 
-Клиент закрывает раньше → не отправляем в мёртвое соединение
-```
+TCP keepalive probes, HTTP persistence, and a pool's idle-retirement policy are separate mechanisms. None substitutes for an operation deadline or an application health check. A reused connection can still fail after an idle peer or middlebox has closed it, and retries still need an effect-safety policy.
 
-**Nginx:**
-```nginx
-# Nginx upstream keep-alive
-upstream backend {
-    server backend1:8080;
-    server backend2:8080;
+## 4. Evaluate congestion control and queue management together
 
-    keepalive 100;  # Держать 100 idle connections
-    keepalive_timeout 60s;
-    keepalive_requests 1000;  # Max requests per connection
-}
+Congestion control shares capacity among flows while responding to evidence about the path. CUBIC uses a cubic window-growth function and specified congestion responses; its current Standards Track specification is RFC 9438. Reno-style mechanisms remain useful foundations for understanding slow start, congestion avoidance, and recovery, without implying that every current implementation has identical behavior. [CUBIC](https://www.rfc-editor.org/rfc/rfc9438.html), [baseline congestion mechanisms](https://www.rfc-editor.org/rfc/rfc5681.html).
 
-location /api {
-    proxy_pass http://backend;
-    proxy_http_version 1.1;
-    proxy_set_header Connection "";  # Важно для keep-alive
-}
-```
+BBR estimates delivery rate and propagation-related timing to guide sending. Algorithm version and implementation matter. Google's BBR v3 repository is a specific research/testing distribution; an installed kernel whose version begins with 6 does not thereby prove it runs BBR v3. Check the implementation and distribution patches, not just the selected algorithm name. The reviewed current IETF document is **draft-ietf-ccwg-bbr-06, dated July 6, 2026, with intended Experimental status**. A draft is not a published RFC. [Google BBR v3 documentation](https://raw.githubusercontent.com/google/bbr/v3/README.md), [current BBR draft](https://datatracker.ietf.org/doc/draft-ietf-ccwg-bbr/), [reviewed mainline implementation](https://raw.githubusercontent.com/torvalds/linux/master/net/ipv4/tcp_bbr.c).
 
----
+Avoid a table that declares BBR universally superior for Wi-Fi, WAN, or CDNs. Compare the actual versions under representative RTT variation, loss mechanisms, bottleneck queues, competing flows, and endpoint limits. Random wireless loss and congestion loss can have different causes, but neither a network label nor one iperf result establishes fairness, low delay, or production benefit. A test with several flows is a different workload from one with a single flow.
 
-## TLS Optimization
+Active queue management addresses the bottleneck's queueing behavior. CoDel acts on delay-related evidence; FQ-CoDel combines flow queueing with CoDel; PIE uses a different AQM design. They are not interchangeable names for larger TCP buffers. Their effect also depends on where the bottleneck lies: a host queue discipline cannot directly manage every queue in an upstream access link. [CoDel](https://www.rfc-editor.org/rfc/rfc8289.html), [FQ-CoDel](https://www.rfc-editor.org/rfc/rfc8290.html), [PIE](https://www.rfc-editor.org/rfc/rfc8033.html).
 
-### Почему TLS влияет на производительность
+Endpoint processing may constrain a high-rate test before link capacity does. Interrupt distribution, receive-side scaling, software steering, offloads, memory access, and application threads can change CPU and packet-processing behavior. Profile the constrained endpoint before selecting a tuning mechanism. Treat offload-related capture artifacts separately from physical wire behavior. [Linux scaling mechanisms](https://docs.kernel.org/networking/scaling.html), [Os Networking](../03-infrastructure/os-networking.md), [Network Tcpdump Wireshark](network-tcpdump-wireshark.md).
 
-**TLS добавляет latency.** Перед передачей данных нужно согласовать ключи шифрования. В TLS 1.2 это занимает 2 round-trips (200-400ms на WAN). TLS 1.3 сократил до 1 round-trip. 0-RTT resumption позволяет отправлять данные сразу — но с ограничениями безопасности.
+## 5. Understand what a transport test actually changes
 
-**Почему нельзя просто отключить TLS.** Современный интернет требует шифрования: HTTP/2 и HTTP/3 работают только через TLS, браузеры помечают HTTP как небезопасный, Google понижает HTTP сайты в поиске, многие API вообще недоступны без TLS.
+Iperf3 creates a controlled transport workload. The [linked exercise](../examples/network_performance_contract.py) runs a newly built, SHA-256-verified **iperf3 3.22** binary, with each server explicitly bound to loopback and stopped after its test. Forward, reverse, parallel TCP, and a low-rate UDP case expose the meaning of the options and output. The owned server PID is checked before contacting its listener; no shared listener or public endpoint is tested. [Official release metadata](https://api.github.com/repos/esnet/iperf/releases/latest), [invocation manual](https://software.es.net/iperf/invoking.html).
 
-**Цель TLS optimization — минимизировать overhead без потери безопасности:**
-- Использовать TLS 1.3 вместо 1.2 (меньше round-trips)
-- Включить session resumption (переиспользовать согласованные ключи)
-- Настроить OCSP stapling (избежать дополнительных запросов к CA)
-- Выбрать быстрые cipher suites (ChaCha20 быстрее AES на устройствах без AES-NI)
+Read output with its direction and population. `-R` reverses the payload direction relative to the ordinary client-to-server test. `-P` changes the number of streams. The `-b` target applies separately to each stream when parallel streams are selected; it is not automatically a cap on their sum. `-n` selects a transfer-byte condition rather than a duration condition. Preserve the actual arguments and JSON fields with each result.
 
-### TLS 1.3 Advantages
+Current iperf3 behavior also differs from old advice: since version 3.16, it uses a separate thread per test stream. Calling every iperf3 version single-threaded can misdiagnose the generator. The tool's FAQ distinguishes iperf2 and iperf3 rather than treating them as identical interfaces. [Iperf3 FAQ](https://software.es.net/iperf/faq.html), [current invocation behavior](https://software.es.net/iperf/invoking.html).
 
-| Feature | TLS 1.2 | TLS 1.3 |
-|---------|---------|---------|
-| Handshake RTT | 2 | 1 |
-| 0-RTT resumption | Нет | Да |
-| Forward Secrecy | Опционально | Обязательно |
-| Cipher Suites | ~30+ | 5 |
+UDP target rate is offered load, not a reservation of delivered capacity. Receiver loss and jitter fields describe the test's packet population and estimator. They do not certify zero loss for future traffic or equal an application's deadline-miss distribution. Raising UDP offered load until a path drops packets is also a load-generating action that needs an appropriate environment and budget; it is not a passive diagnostic.
 
-### Session Resumption
+The exercise deliberately keeps its transfers small. It checks directions, stream counts, payload receipt, and UDP field presence, while retaining endpoint observations. These runs cannot rank congestion controllers, estimate an Internet path's capacity, validate NIC offloads, or establish a steady-state throughput number. A real capacity experiment needs suitable duration and repetitions based on convergence and variance, rather than a universal rule that every valid test lasts exactly sixty seconds.
 
-```
-Первое соединение:
-Client ←→ Server: Full TLS Handshake (1 RTT)
-Server → Client: Session Ticket
+## 6. Reuse connections with explicit ownership and limits
 
-Последующие соединения:
-Client → Server: ClientHello + Session Ticket
-Client → Server: [Early Data] (0-RTT)
-Server → Client: Finish
-```
+A new connection may require name resolution, transport establishment, authentication, and application setup. Their costs vary with caches, proximity, protocol, and resumption. Reusing a ready connection can avoid some setup, but it can introduce pool waiting, stale connections, or shared capacity. There is no fixed threefold gain or 300 ms saving for every reuse.
 
-**~40% HTTPS соединений — resumptions.** С 0-RTT экономим 1 RTT на каждом.
+The HTTP portion of the exercise performs several framed HTTP/1.1 requests through one client connection and compares the server-assigned connection identity. It fully reads each response before reuse. It then asks the server to close the connection: the same client object reconnects for the next request, producing a different identity. Creating two fresh client objects produces two additional connections. These are directly observed lifecycle distinctions, independent of an unreliable elapsed-time comparison. [Python HTTP client lifecycle](https://docs.python.org/3/library/http.client.html).
 
-### 0-RTT Security
+For Requests, a `Session` provides connection reuse, but streamed responses must be consumed or closed appropriately. The adapter's `pool_connections` controls how many connection pools are cached; it is not a per-host active-connection ceiling. `pool_maxsize` describes saved connections, while blocking behavior is controlled separately by `pool_block`. Choose concurrency and queue limits deliberately, and keep an overall deadline alongside connect/read behavior. [Requests advanced usage](https://requests.readthedocs.io/en/latest/user/advanced/), [adapter parameters](https://requests.readthedocs.io/en/latest/api/#requests.adapters.HTTPAdapter).
 
-```
-ВАЖНО: 0-RTT уязвим к replay attacks!
+Database pools have related ownership questions but different protocols and limits. HikariCP's connection timeout concerns waiting for a connection from the pool; its maximum size bounds that pool's connections. Neither property makes every database operation complete within that timeout. Account for replicas, rollout overlap, background clients, server limits, and the workload's actual service capacity. [Network Troubleshooting Advanced](network-troubleshooting-advanced.md) demonstrates a client waiting while its sole server connection is idle. [HikariCP configuration](https://github.com/brettwooldridge/HikariCP).
 
-Безопасно для 0-RTT:
-✅ GET запросы
-✅ HEAD запросы
-✅ Idempotent операции
+Nginx upstream keepalive settings cache idle connections and do not by themselves cap the total connections workers can open. Version-specific defaults matter: current upstream documentation records that **1.29.7 activates caching by default with local sharing behavior**. Read the selected version rather than copying an old “enable keepalive” block as an eternal requirement. Client-to-proxy and proxy-to-upstream persistence are separate hops, and cached connections are not irrevocable leases. [Upstream keepalive documentation](https://nginx.org/en/docs/http/ngx_http_upstream_module.html).
 
-НЕ использовать для 0-RTT:
-❌ POST с побочными эффектами
-❌ Финансовые транзакции
-❌ Любые non-idempotent операции
-```
+## 7. Reduce representation cost without changing meaning
 
-### Cipher Suite Optimization
+Compression trades computation and memory for a different number of transmitted bytes. Its effect depends on content, algorithm, level, dictionary, streaming behavior, and reuse of precompressed assets. Repetitive JSON may shrink substantially; a tiny body can grow because of format overhead. Already compressed content often offers little further reduction, but a file-extension rule alone is not a complete cost measurement.
 
-```nginx
-# Nginx TLS optimization
-ssl_protocols TLSv1.2 TLSv1.3;
+The exercise serves one known JSON representation as identity, gzip, or Zstandard content. Each response's `Content-Length` matches the transmitted encoded bytes, and decoding reproduces exactly the original payload. It advertises `Vary: Accept-Encoding` so that the selection dimension is visible. For this 4,483-byte payload, the observed gzip representation is 289 bytes and the Zstandard representation is 197 bytes. Both decode to the same JSON;gzip expands a separate one-byte example. These are content-specific results, not universal compression percentages or a browser-support survey. [HTTP representation and negotiation semantics](https://www.rfc-editor.org/rfc/rfc9110.html), [Python gzip](https://docs.python.org/3/library/gzip.html), [Python Zstandard module](https://docs.python.org/3/library/compression.zstd.html).
 
-# TLS 1.3 ciphers (fast + secure)
-ssl_ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256;
+The fixture intentionally accepts only one exact coding token. A production negotiator must interpret the full field, including quality values, exclusions, and acceptable fallback behavior. Cache keys, validators, ranges, and any intermediary transformations also need correct representation semantics. Read [Caching Strategies](../../architecture/caching-strategies.md) before putting personalized responses into a shared compression/cache path.
 
-# TLS 1.2 fallback
-ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256;
+Prefer precompression where it fits immutable assets, and measure dynamic compression's CPU cost and effect on streaming delay. Brotli, gzip, and Zstandard are choices with implementation and client constraints, not a permanent rank order. Verify that a chosen web-server module exists in the actual build. Nginx's documented gzip module is a concrete reference; a copied Brotli directive does not prove that an optional module is installed. [Nginx gzip behavior](https://nginx.org/en/docs/http/ngx_http_gzip_module.html).
 
-# Session cache
-ssl_session_cache shared:SSL:50m;
-ssl_session_timeout 1d;
+Retain TLS identity and authorization while changing performance settings. Nginx's OpenSSL configuration interface documents `ssl_conf_command Ciphersuites` for the relevant TLS 1.3 setting; the original `ssl_ciphersuites` recipe should not be copied as an Nginx directive. Cipher selection depends on the deployed TLS library, clients, hardware, and security policy. [Network Security Fundamentals](network-security-fundamentals.md) separately demonstrates current hybrid key agreement and RSA certificate authentication. [Nginx SSL configuration](https://nginx.org/en/docs/http/ngx_http_ssl_module.html).
 
-# Session tickets (для resumption)
-ssl_session_tickets on;
+TLS session resumption is not the same as always sending early data. TLS 1.3 early data has replay concerns, and an HTTP method label alone does not establish that repeating the whole operation is safe. A nominal GET can still consume a resource or trigger incidental effects; idempotence does not erase every confidentiality, authorization, or resource consequence. Use the protocol's replay and retry guidance together with application semantics. [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html), [HTTP early data](https://www.rfc-editor.org/rfc/rfc8470.html), [Architecture Resilience Patterns](../../architecture/architecture-resilience-patterns.md).
 
-# OCSP Stapling
-ssl_stapling on;
-ssl_stapling_verify on;
+## 8. Reduce path/setup work with the correct protocol model
+
+DNS caches, connection pools, proxies, and protocol discovery can change which setup steps occur. DNS is not necessarily a fresh authoritative lookup for every request, and many hostnames on a page do not imply that many sequential delays. TTL governs cache lifetimes under the DNS model; it is not a complete failover-time guarantee. Select TTLs with update propagation and operating needs rather than universal record-type constants or an unsupported claim that resolvers ignore all values below five minutes. [DNS resource-record TTL](https://www.rfc-editor.org/rfc/rfc1035.html), [Network Dns Tls](../02-protocols/network-dns-tls.md).
+
+Browser `dns-prefetch` and `preconnect` are hints for likely future use. They can move work earlier, but unused connections cost resources and may reveal intended destinations. Preserve the correct origin and credentials mode, select genuinely likely destinations, and measure the resulting user path. Do not preconnect to every third party as a generic optimization. [HTML connection hints](https://html.spec.whatwg.org/multipage/links.html#link-type-preconnect).
+
+HTTP/2 multiplexing, HTTP/3, and QUIC affect concurrency and setup mechanics, but they do not remove application dependencies. QUIC streams avoid TCP's cross-stream byte-delivery blocking, while still sharing congestion-related resources and potentially other protocol dependencies. Connection migration requires protocol and deployment support; a connection ID is not a guarantee that every device handoff succeeds. [Network Http Evolution](../02-protocols/network-http-evolution.md) gives bounded native protocol evidence and the distinctions among these versions. [QUIC transport](https://www.rfc-editor.org/rfc/rfc9000.html), [QUIC loss/congestion behavior](https://www.rfc-editor.org/rfc/rfc9002.html), [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html).
+
+A protocol comparison should retain client/server versions, CPU, path properties, object mix, discovery, resumption state, and competing traffic. A published result for one transfer does not support an unqualified “HTTP/3 is 33% faster” claim. The right outcome may differ for a short cold request, a resumed request, concurrent objects, and a large sustained transfer. Remove fixed rankings when the experiment and population are missing.
+
+## 9. Design a comparison that can reveal overload
+
+A closed-loop generator waits for a response before sending more work. When the service slows, that generator can reduce offered load automatically. An independently scheduled workload can continue presenting requests while a queue grows. Neither is universally wrong: they model different client behavior. Problems arise when success-latency distributions from one are presented as evidence about the other.
+
+```python
+service_s = 0.040
+scheduled = [i * 0.010 for i in range(5)]
+finish = 0.0
+scheduled_latencies = []
+for arrival in scheduled:
+    finish = max(finish, arrival) + service_s
+    scheduled_latencies.append(finish - arrival)
+closed_loop_latencies = [service_s] * 5
+assert round(sum(scheduled_latencies) / 5, 3) == 0.100
+assert round(sum(closed_loop_latencies) / 5, 3) == 0.040
+print([round(x, 3) for x in scheduled_latencies])  # [0.04, 0.07, 0.10, 0.13, 0.16]
 ```
 
----
+This deterministic single-server model has no measured network. The scheduled arrivals demand work faster than the supplied service rate; the sequential client supplies new work only after completion. Measuring only the final service duration loses the earlier queue wait. An actual test should record scheduled/send/completion times as appropriate, generator lag, concurrency, and dropped or unsent scheduled work. Do not manufacture late requests silently and then describe them as the original schedule.
 
-## DNS Optimization
+Warm-up and repetition need a reason. Connection setup, compilation, caches, autotuning, and background load can produce different phases. Keep cold and warm populations explicit, repeat enough to assess the uncertainty that matters, and retain runs that fail. A median of three values can describe those values; it does not automatically establish a stable tail or confidence interval. Quantiles require sufficient observations and a clearly defined estimator/population. [Network Observability](network-observability.md) shows why histogram buckets also limit what a quantile can reveal.
 
-### Почему DNS критичен для производительности
+Preserve versions, configurations, direction, object mix, offered load, endpoint resources, and competing activity. Compare useful completions, failure types, latency distributions, and resource cost under equivalent conditions. If a change reduces bytes but saturates CPU, or increases throughput by taking an excessive share from neighbors, report that tradeoff. Roll back when the intended objective is not met rather than accumulating unrelated settings.
 
-**DNS — первый шаг каждого соединения.** Прежде чем браузер отправит HTTP запрос, он должен узнать IP адрес сервера. Медленный DNS = медленный старт каждой страницы. На странице с 50 разными доменами (main site, CDN, analytics, ads) — это 50 DNS запросов.
+## 10. Run the exercise and build the next investigation
 
-**Типичные проблемы DNS:**
-- **Slow resolver** — ISP resolver перегружен или далеко географически
-- **Cache miss** — TTL истёк, нужен новый запрос к authoritative серверу
-- **Cold start** — первый запрос к домену всегда медленнее (ничего не закэшировано)
-- **DNS over HTTPS overhead** — дополнительная задержка на TLS, если используется DoH
-
-**Стратегии оптимизации:**
-- **Prefetching** — браузер заранее резолвит домены, которые понадобятся
-- **Correct TTL** — баланс между быстрым failover и cache эффективностью
-- **Fast DNS provider** — anycast DNS с низкой глобальной latency
-- **Connection reuse** — минимизировать количество разных доменов
-
-### TTL Strategy
-
-| Тип записи | Рекомендуемый TTL | Причина |
-|------------|-------------------|---------|
-| Static (корпоративный сайт) | 86400 (24h) | Редко меняется |
-| Dynamic (load balancer) | 300-900 (5-15m) | Нужна гибкость |
-| Failover | 60-120 (1-2m) | Быстрое переключение |
-
-> **Важно:** TTL <300s часто игнорируется ISP кэшами.
-
-### DNS Prefetching
-
-```html
-<!-- В HTML head -->
-<link rel="dns-prefetch" href="//api.example.com">
-<link rel="dns-prefetch" href="//cdn.example.com">
-<link rel="preconnect" href="https://api.example.com" crossorigin>
-```
-
-### DNS Provider Selection
-
-```
-Факторы выбора:
-- Anycast deployment (глобальная latency)
-- DDoS protection
-- Response time (<50ms)
-- Uptime SLA
-
-Популярные: Cloudflare, AWS Route 53, Google Cloud DNS
-Managed DNS на ~40% быстрее self-hosted.
-```
-
----
-
-## HTTP Compression
-
-### Зачем сжимать HTTP трафик
-
-**Trade-off: CPU vs bandwidth.** Сжатие тратит CPU на сервере и клиенте, но уменьшает объём передаваемых данных. На медленных соединениях (мобильный интернет) экономия bandwidth перевешивает CPU overhead. На быстрых LAN — compression может даже замедлить передачу.
-
-**Где compression критично:**
-- **Text-based content:** HTML, CSS, JavaScript — сжимается в 5-10 раз
-- **JSON API responses:** Типичное сжатие 70-90%
-- **Mobile users:** Bandwidth ограничен, latency высокая
-- **CDN billing:** Платите за переданные байты
-
-**Где compression не нужно или вредно:**
-- **Already compressed:** JPEG, PNG, WebP, WOFF2 — уже сжаты, повторное сжатие бесполезно
-- **Tiny files (<1KB):** Overhead сжатия больше экономии
-- **High-throughput LAN:** CPU bottleneck при гигабитных скоростях
-- **Real-time streams:** Задержка на compression неприемлема
-
-### Algorithm Comparison
-
-| Algorithm | Compression Ratio | Speed | Browser Support |
-|-----------|-------------------|-------|-----------------|
-| **gzip** | Good | Fast | 100% |
-| **Brotli** | Better (+19%) | Slower | 98% |
-| **Zstandard** | Similar to Brotli | Faster | Chrome, Firefox |
-
-### Configuration
-
-```nginx
-# Nginx compression
-gzip on;
-gzip_vary on;
-gzip_proxied any;
-gzip_comp_level 6;
-gzip_types text/plain text/css application/json application/javascript text/xml application/xml;
-
-# Brotli (требует модуль)
-brotli on;
-brotli_comp_level 6;
-brotli_types text/plain text/css application/json application/javascript text/xml application/xml;
-```
-
-### Best Practices
-
-```
-✅ Сжимать:
-- HTML, CSS, JavaScript
-- JSON, XML
-- SVG
-
-❌ НЕ сжимать:
-- JPEG, PNG, WebP (уже сжаты)
-- WOFF2 fonts (уже сжаты)
-- Файлы <1KB (overhead > benefit)
-```
-
-### Caching Headers
-
-```nginx
-# Cache-Control + Compression
-location ~* \.(js|css)$ {
-    gzip_static on;
-    brotli_static on;
-
-    add_header Cache-Control "public, max-age=31536000, immutable";
-    add_header Vary "Accept-Encoding";
-}
-```
-
----
-
-## QUIC / HTTP/3
-
-### Зачем нужен QUIC
-
-**Проблема TCP+TLS.** TCP был создан в 1970-х, TLS добавлен позже как отдельный слой. Это означает:
-- Два отдельных handshake (TCP + TLS) = 2-3 round-trips до первых данных
-- Head-of-line blocking: потеря одного пакета блокирует ВСЕ streams в HTTP/2
-- Connection привязан к IP — при смене сети (Wi-Fi → мобильный) соединение умирает
-
-**Что такое QUIC.** Google создал новый транспортный протокол поверх UDP, который объединяет функции TCP и TLS:
-- **Один handshake** для transport и encryption — 0-RTT или 1-RTT
-- **Independent streams** — потеря пакета в одном stream не блокирует другие
-- **Connection ID** — соединение переживает смену IP (mobile handoff)
-- **Улучшенный congestion control** — встроен в протокол, не ограничен legacy TCP
-
-**HTTP/3 = HTTP поверх QUIC.** Семантика HTTP (GET, POST, headers, status codes) та же, но transport совершенно другой.
-
-### Performance Characteristics
-
-**Преимущества QUIC:**
-- No Head-of-Line Blocking (multiplexed streams)
-- 0-RTT connection establishment
-- Connection migration (mobile handoff)
-- Better performance at high latency/packet loss
-
-**Где QUIC выигрывает:**
-```
-✅ Mobile users (network switching)
-✅ High-latency connections (>100ms RTT)
-✅ Networks with packet loss (>1%)
-✅ Many parallel requests (no HOL blocking)
-```
-
-**Где TCP может быть лучше:**
-```
-⚠️ Very high bandwidth, low latency LANs
-⚠️ Single large file transfers
-⚠️ CPU-constrained servers (QUIC более expensive)
-```
-
-### Benchmarks Summary
-
-```
-HTTP/3 vs HTTP/2:
-- Connection establishment: 33% faster
-- High packet loss scenarios: Significant advantage
-- Streaming video: 69% vs 56% достигают 5Mbps+
-
-Предупреждение (ACM 2024):
-На очень быстрых сетях QUIC может быть до 45% медленнее
-из-за user-space overhead.
-```
-
----
-
-## Benchmarking Methodology
-
-### Зачем нужна методология бенчмаркинга
-
-**"Measure twice, cut once."** Оптимизация без измерений — это гадание. Интуиция часто ошибается: "очевидный" bottleneck может быть не там, где кажется. Правильный бенчмаркинг показывает реальную картину и доказывает эффект изменений.
-
-**Типичные ошибки бенчмаркинга:**
-- **Too short tests:** 5 секунд недостаточно — не учитываются warmup и variance
-- **Single run:** Один запуск нерепрезентативен — нужно минимум 3, берём median
-- **Wrong metric:** Средняя latency скрывает tail latency — смотрите p95/p99
-- **Different conditions:** Тестировали утром, применили изменения вечером — несопоставимо
-- **Local testing:** Результаты на localhost не переносятся на production
-
-**Правильный подход:**
-1. **Establish baseline** — измерьте текущую производительность ДО изменений
-2. **Control conditions** — тестируйте в одинаковых условиях (время, load, версии)
-3. **Long duration** — 60+ секунд для стабильных результатов
-4. **Multiple runs** — минимум 3 прогона, используйте median
-5. **Document everything** — записывайте условия, параметры, результаты
-
-### iperf3 для Throughput
+From this chapter's directory, select the absolute iperf3 executable explicitly:
 
 ```bash
-# Сервер
-iperf3 -s
-
-# Клиент — базовый тест
-iperf3 -c server-ip
-
-# Длительный тест (60 sec)
-iperf3 -c server-ip -t 60
-
-# Parallel streams (для 10G+ links)
-iperf3 -c server-ip -P 4 -t 60
-
-# Reverse direction
-iperf3 -c server-ip -R
-
-# UDP тест с target bandwidth
-iperf3 -c server-ip -u -b 1G
-
-# JSON output для автоматизации
-iperf3 -c server-ip -J > results.json
+: "${IPERF3_BIN:?Set the absolute iperf3 executable to use}"
+python3 ../examples/network_performance_contract.py --iperf "$IPERF3_BIN"
 ```
 
-### HTTP Benchmarking
+The script requires Python 3.14's `compression.zstd` support and uses macOS's PID-scoped `lsof` for the recorded listener-ownership check. It creates only owned loopback endpoints and one-off child processes, consumes responses before reuse, and closes its resources. The [execution record](../../../900-system/_audits/network-performance-checks-2026-10-30.json) retains the actual build, arguments, observations, and **32 named checks**: 19 transport-tool outcomes and 13 HTTP representation/connection outcomes. Optional production snippets are replaced with documented mechanisms; no system-wide sysctl profile is installed.
 
-```bash
-# wrk — HTTP load testing
-wrk -t12 -c400 -d30s https://api.example.com/endpoint
+For foundational reading, Van Jacobson's 1988 *Congestion Avoidance and Control* provides an important historical entry point; the [publication record](https://api.crossref.org/works/10.1145/52324.52356) verifies its attribution. Kevin R. Fall and W. Richard Stevens's [*TCP/IP Illustrated, Volume 1*, second edition](https://www.informit.com/store/tcp-ip-illustrated-volume-1-the-protocols-9780321336316) develops packet-level protocol reasoning. Read it alongside current RFCs rather than treating a 2011 implementation snapshot as current kernel policy.
 
-# hey (Go-based)
-hey -n 10000 -c 100 https://api.example.com/endpoint
+Ilya Grigorik's [*High Performance Browser Networking*](https://hpbn.co/) connects browser operations to the network path, with historical protocol/version context. Brendan Gregg's [*Systems Performance*, second edition](https://www.brendangregg.com/systems-performance-2nd-edition-book.html) develops resource-oriented investigation. [ESnet's Linux guidance](https://fasterdata.es.net/host-tuning/linux/) supplies a high-throughput research-network perspective; its environment is a reason to understand the settings, not to apply them universally.
 
-# ab (Apache Bench)
-ab -n 10000 -c 100 https://api.example.com/endpoint
-```
-
-### Latency Testing
-
-```bash
-# curl timing
-curl -o /dev/null -s -w "
-DNS:     %{time_namelookup}s
-Connect: %{time_connect}s
-TLS:     %{time_appconnect}s
-TTFB:    %{time_starttransfer}s
-Total:   %{time_total}s
-" https://example.com
-
-# Continuous monitoring
-while true; do
-  curl -o /dev/null -s -w "%{time_total}\n" https://api.example.com
-  sleep 1
-done | tee latency.log
-```
-
-### Best Practices
-
-```
-1. Baseline first — измерь "чистую" производительность железа
-2. Long tests — 60+ секунд для стабильных результатов
-3. Bidirectional — тестируй оба направления
-4. Multiple runs — minimum 3 прогона, берём median
-5. Document conditions — время, load, network state
-```
-
----
-
-## Optimization Checklist
-
-### Quick Wins
-
-```bash
-# 1. Включить BBR
-sysctl -w net.ipv4.tcp_congestion_control=bbr
-sysctl -w net.core.default_qdisc=fq
-
-# 2. Увеличить buffer limits
-sysctl -w net.core.rmem_max=16777216
-sysctl -w net.core.wmem_max=16777216
-
-# 3. Connection backlog
-sysctl -w net.core.somaxconn=4096
-
-# 4. Enable compression (in web server config)
-
-# 5. Enable TLS 1.3 session resumption
-```
-
-### Infrastructure Level
-
-- [ ] Use managed DNS with anycast
-- [ ] Deploy CDN for static assets
-- [ ] Configure connection pooling
-- [ ] Enable HTTP/2 or HTTP/3
-- [ ] Set up proper caching headers
-
-### Application Level
-
-- [ ] Reuse HTTP clients (singleton pattern)
-- [ ] Implement request batching where possible
-- [ ] Use async/non-blocking I/O
-- [ ] Set appropriate timeouts
-- [ ] Monitor connection pool metrics
-
----
-
-## Ссылки и источники
-
-### TCP Tuning
-- [Linux Network Tuning (ESnet)](https://fasterdata.es.net/host-tuning/linux)
-- [TCP Performance Tuning](https://cromwell-intl.com/open-source/performance-tuning/tcp.html)
-- [RHEL Network Tuning](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/monitoring_and_managing_system_status_and_performance/tuning-the-network-performance_monitoring-and-managing-system-status-and-performance)
-- [Linux Network Parameters (GitHub)](https://github.com/leandromoreira/linux-network-performance-parameters)
-
-### Connection Pooling
-- [HTTP Connection Pooling (Microsoft)](https://devblogs.microsoft.com/premier-developer/the-art-of-http-connection-pooling-how-to-optimize-your-connections-for-peak-performance/)
-- [HAProxy Keep-Alive](https://www.haproxy.com/blog/http-keep-alive-pipelining-multiplexing-and-connection-pooling)
-
-### TLS Optimization
-- [0-RTT (Cloudflare)](https://blog.cloudflare.com/introducing-0-rtt/)
-- [TLS 1.3 Performance](https://www.thousandeyes.com/blog/optimizing-web-performance-tls-1-3)
-- [Is TLS Fast Yet?](https://istlsfastyet.com/)
-
-### DNS
-- [DNS TTL Strategies (easyDNS)](https://easydns.com/blog/2024/08/12/optimizing-dns-performance-ttl-strategies-to-reduce-query-count-on-a-dns-zone/)
-- [DNS Prefetching (Edgemesh)](https://edgemesh.com/blog/what-is-dns-prefetching)
-
-### QUIC/HTTP/3
-- [HTTP/3 Performance (Request Metrics)](https://requestmetrics.com/web-performance/http3-is-fast/)
-- [QUIC vs TCP (Fastly)](https://www.fastly.com/blog/measuring-quic-vs-tcp-computational-efficiency)
-- [QUIC Limitations (ACM 2024)](https://dl.acm.org/doi/10.1145/3589334.3645323)
-
-### Compression
-- [Brotli vs GZIP (DebugBear)](https://www.debugbear.com/blog/http-compression-gzip-brotli)
-- [Cloudflare Compression](https://developers.cloudflare.com/speed/optimization/content/compression/)
-
----
-
-## Связанные материалы
-
-### В этом разделе
-→ [[network-latency-optimization]] — детальная оптимизация latency
-→ [[network-transport-layer]] — TCP/UDP/QUIC в деталях
-→ [[network-troubleshooting-advanced]] — диагностика performance issues
-→ [[network-tools-reference]] — benchmarking tools
-
-### Смежные темы
-→ [[observability]] — мониторинг performance
-→ [[caching-strategies]] — HTTP caching
-
----
-
-## Связь с другими темами
-
-**[[network-latency-optimization]]** — Latency optimization фокусируется на минимизации задержек отдельных запросов и соединений, тогда как performance optimization охватывает более широкий спектр: TCP tuning, системные буферы, congestion control и benchmarking. Многие техники пересекаются, но performance optimization делает акцент на серверной стороне (sysctl tuning, socket options), а latency optimization — на клиентской (prefetching, connection pooling, CDN). Рекомендуется сначала изучить latency optimization для понимания метрик и целей, затем переходить к системной оптимизации.
-
-**[[network-transport-layer]]** — TCP tuning, который составляет основу performance optimization, требует глубокого понимания TCP-протокола: window scaling, congestion control (CUBIC, BBR), Nagle's algorithm, delayed ACK. Без знания механизмов TCP невозможно осознанно настраивать sysctl-параметры или выбирать между TCP и QUIC для конкретного сценария. Транспортный уровень — обязательный prerequisite для этой темы.
-
-**[[network-tcpdump-wireshark]]** — Packet analysis является основным инструментом для диагностики performance-проблем: retransmissions, window scaling issues, slow start behavior и congestion events видны только на уровне пакетов. Без навыков работы с tcpdump и Wireshark невозможно измерить реальный эффект от sysctl-оптимизаций или найти bottleneck в TCP-соединении. Изучите основы packet analysis перед глубоким погружением в performance optimization.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Jacobson V. (1988). "Congestion Avoidance and Control" — ACM SIGCOMM (фундаментальная работа по TCP congestion control)
-- Ha S., Rhee I., Xu L. (2008). "CUBIC: A New TCP-Friendly High-Speed TCP Variant" — ACM SIGOPS Operating Systems Review
-- Cardwell N. et al. (2016). "BBR: Congestion-Based Congestion Control" — ACM Queue (Google)
-- Gettys J., Nichols K. (2011). "Bufferbloat: Dark Buffers in the Internet" — ACM Queue
-- RFC 7323 (2014). TCP Extensions for High Performance — Window Scaling, Timestamps
-- **Fall, Stevens (2011).** *TCP/IP Illustrated, Vol. 1 (2nd ed).* — наиболее детальное описание TCP-механизмов (congestion control, window scaling, timers), которые являются основным объектом performance optimization; обязательная настольная книга.
-
-### Практические руководства
-- **Grigorik (2013).** *High Performance Browser Networking.* — практические рекомендации по оптимизации TCP, TLS и HTTP с конкретными числами и benchmarks; особенно полезна глава о TCP tuning и mobile networking.
-- **Comer (2015).** *Internetworking with TCP/IP.* — системное описание TCP/IP с акцентом на производительность; полезен для понимания bandwidth-delay product и настройки буферов.
-
----
-
-## Проверь себя
-
-> [!question]- Ты нашел в интернете набор sysctl-параметров для "ускорения сети" и хочешь применить их на production-сервер. Почему это опасно и какой правильный подход?
-> Слепое копирование sysctl опасно по нескольким причинам: 1) Параметры оптимальны для конкретных условий (bandwidth, RTT, load pattern) — то, что ускоряет 10Gbps сервер, может навредить 100Mbps. 2) Некоторые параметры взаимозависимы (буферы, backlog, congestion control). 3) Параметр tcp_tw_recycle удален из ядра 4.12, а его применение на старых ядрах ломает NAT. Правильный подход: 1) Измерить baseline (iperf3, curl timing). 2) Менять по одному параметру за раз. 3) Тестировать под нагрузкой (wrk, hey). 4) Сравнивать результаты с baseline. 5) Документировать изменения.
-
-> [!question]- Сервер использует CUBIC congestion control. Инженер предлагает переключиться на BBR. В каких сценариях BBR будет лучше, а в каких -- хуже?
-> BBR лучше на соединениях с высоким RTT и packet loss (межконтинентальные, мобильные сети), потому что он моделирует bottleneck bandwidth и не снижает скорость так агрессивно при потере пакетов. BBR хуже (или не лучше) на: 1) LAN с низким RTT — CUBIC уже достигает max throughput. 2) При конкуренции с CUBIC-потоками — BBR может забирать непропорционально много bandwidth. 3) На CPU-ограниченных серверах — BBR требует больше вычислений. Правило: тестировать с iperf3 -t 60 с BBR и CUBIC, сравнивать throughput и retransmissions.
-
-> [!question]- iperf3 показывает throughput 950 Mbps на гигабитном линке, но реальные HTTP-запросы работают медленно. Почему throughput и application performance -- это разные вещи?
-> iperf3 измеряет raw TCP throughput в идеальных условиях: один длинный поток данных, нет application logic, нет TLS overhead, нет DNS lookup. Реальные HTTP-запросы имеют: 1) Маленький размер (не успевают выйти из TCP slow start). 2) TLS handshake overhead. 3) Application processing time (БД, бизнес-логика). 4) Множество коротких соединений вместо одного длинного. 5) Head-of-line blocking (HTTP/1.1). Поэтому нужно бенчмаркить на уровне приложения (wrk, hey), а не только raw TCP.
-
----
-
-## Ключевые карточки
-
-BBR vs CUBIC
-?
-CUBIC — дефолтный congestion control Linux, реагирует на потерю пакетов снижением скорости. BBR — модель от Google, оценивает bottleneck bandwidth и RTT, менее агрессивен при потерях. BBR лучше на высокоlatency соединениях с потерями.
-
-Bandwidth-Delay Product (BDP)
-?
-BDP = Bandwidth x RTT. Показывает сколько данных "в полете" между отправителем и получателем. TCP буферы должны быть >= BDP для полного использования канала. Пример: 1 Gbps x 50ms = 6.25 MB.
-
-sysctl net.core.rmem_max / wmem_max
-?
-Максимальный размер receive/send буферов сокетов. По умолчанию слишком маленькие для высокоскоростных соединений. Рекомендация: 16 MB (16777216) для серверов. Автонастройка TCP масштабирует буферы до этого лимита.
-
-TLS 1.3 vs TLS 1.2
-?
-TLS 1.3: 1-RTT handshake (вместо 2-RTT в TLS 1.2), поддержка 0-RTT для повторных соединений, меньше cipher suites (только безопасные). Ускоряет каждое новое соединение на 1 RTT.
-
-gzip vs Brotli
-?
-Brotli дает на 15-25% лучшее сжатие чем gzip при схожей скорости декомпрессии. Поддерживается 98% браузеров. Используй Brotli для статики (предварительно сжатые файлы), gzip как fallback. Не сжимай уже сжатое (JPEG, PNG, WOFF2).
-
-QUIC vs TCP для production
-?
-QUIC выигрывает на мобильных сетях (connection migration), высоком packet loss (independent streams), и первом подключении (0-RTT). TCP лучше на LAN (меньше CPU overhead), для bulk transfers, и когда middleboxes блокируют UDP. Тестировать обязательно.
-
-Методология бенчмаркинга
-?
-1) Измерить baseline до изменений. 2) Тесты 60+ секунд (short tests нерепрезентативны). 3) Минимум 3 прогона, брать median. 4) Контролировать условия (время, load). 5) Измерять на уровне приложения (wrk), а не только raw TCP (iperf3).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Оптимизация задержек | [[network-latency-optimization]] | Percentiles, CDN, connection pooling |
-| Транспортный уровень | [[network-transport-layer]] | TCP congestion control, window scaling |
-| Анализ пакетов | [[network-tcpdump-wireshark]] | Проверка эффекта от sysctl-тюнинга |
-| Мониторинг | [[network-observability]] | Метрики throughput и latency |
-| Диагностика | [[network-troubleshooting-advanced]] | Поиск performance bottlenecks |
-| Обзор раздела | [[networking-overview]] | Карта всех материалов по сетям |
-
----
-
-*Последнее обновление: 2026-01-09 — Добавлены педагогические секции: 5 аналогий (труба с водой bandwidth/throughput/latency, TCP буферы как склады вдоль шоссе, congestion control BBR/CUBIC как стили вождения, backlog как очередь в регистратуру, пирамида оптимизации), 6 типичных ошибок с СИМПТОМ/РЕШЕНИЕ (слепое копирование sysctl, BBR везде без тестирования, отключение tcp_timestamps, огромные буферы, оптимизация без baseline, tcp_tw_recycle удалён), 5 ментальных моделей (MICM cycle measure→identify→change→measure, trade-offs matrix, BDP calculator, checklists для сценариев, debugging funnel)*
+Explain why a larger socket limit cannot fix an application-limited sender, why two parallel streams are not a single-stream improvement, and why one client object may still open several connections over time. Then design a comparison that includes queue waiting, failures, and competing traffic. Continue through [Network Latency Optimization](network-latency-optimization.md), using the same operation and measurement boundaries to decide which delays can actually be removed.

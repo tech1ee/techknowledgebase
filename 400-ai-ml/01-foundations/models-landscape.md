@@ -1,176 +1,108 @@
 ---
-title: "Как выбирать LLM: устойчивый метод вместо таблицы моделей"
+title: "Choosing a Model: Requirements, Experiments, and a Dated Catalog"
 created: 2026-07-25
-modified: 2026-07-25
-type: concept
+modified: 2026-12-26
+type: comparison
 status: published
-reading_time: 14
-difficulty: 4
-area: ai-ml
+sources_checked: 2026-12-26
+review_date: 2027-03-26
 tags:
   - topic/ai-ml
-  - type/concept
+  - type/comparison
   - level/intermediate
-related:
-  - "[[llm-fundamentals]]"
-  - "[[reasoning-models-guide]]"
-  - "[[ai-api-integration]]"
-  - "[[ai-cost-optimization]]"
 prerequisites:
-  - "[[llm-fundamentals]]"
+  - "llm-fundamentals.md"
+  - "ai-evaluation-foundations.md"
+related:
+  - "../02-core-skills/ai-api-integration.md"
+  - "../05-production/local-llms-self-hosting.md"
+  - "../05-production/ai-cost-optimization.md"
+  - "models-landscape-2024-2025.md"
+primary_sources:
+  - title: "OpenAI — Models"
+    url: https://developers.openai.com/api/docs/models
+    accessed: 2026-10-21
+  - title: "Anthropic — Models overview"
+    url: https://platform.claude.com/docs/en/models/overview
+    accessed: 2026-10-21
+  - title: "Google — Gemini API models"
+    url: https://ai.google.dev/gemini-api/docs/models
+    accessed: 2026-10-21
+lang: en
 ---
 
-# Как выбирать LLM: устойчивый метод вместо таблицы моделей
+# Choosing a Model: Requirements, Experiments, and a Dated Catalog
 
-## TL;DR
+Choose a model for a task, not for its position in a general ranking. A returns assistant needs correct conditions and citations. A voice operator also needs low latency. An overnight document processor may depend on a suitable batch mode. The same candidate can be a good fit for one case and unsuitable for another.
 
-Таблица «модель → цена → бенчмарк» протухает за недели, и её протухание незаметно: цифры выглядят одинаково убедительно и вчера, и через год. Поэтому здесь нет списка моделей. Здесь — **оси, по которым модели различаются**, и **процедура выбора**, которая переживает смену поколений. Актуальные цены и лимиты — по ссылкам на страницы вендоров в конце.
+A selection method and a current catalog age at different rates. They are separated below: first the method, then a snapshot of official catalogs verified on **December 26, 2026**. The older [2024–2025 catalog](models-landscape-2024-2025.md) remains a historical archive rather than a basis for a current integration.
 
-Предыдущая версия этого материала была именно таблицей и именно так и сломалась: [[models-landscape-2024-2025]] — архив, полезный как иллюстрация того, как быстро такие срезы теряют смысл.
+## Exclude unsuitable candidates before comparing quality
 
----
+Start with mandatory requirements: modalities, language, regional availability, permitted data processing, output format, tools, latency, and budget. Check them for the exact model ID, endpoint, and access mode. A feature in a similarly named product does not establish that it exists in the API.
 
-## Почему таблица моделей — плохая форма знания
+Then select a few candidates with different profiles. For a clear, simple task, test an inexpensive model. For a difficult task, a stronger model can establish an initial quality reference before you search for a more economical configuration. “Always start with the middle model” ignores the task and the cost of the experiment. A reasoning mode may also be a setting of one model rather than a separate product category.
 
-Три причины, и все три уже случились с этой базой:
+Context length is a technical limit, distinct from how well the model uses information. Tests should vary the relevant passage’s position, distracting material, and output length. A large window can sometimes simplify retrieval, but that requires a comparison of quality, cost, and latency. It is neither a universal replacement for retrieval nor necessarily a last resort.
 
-1. **Скорость обновления выше скорости чтения.** Между моментом, когда цифра записана, и моментом, когда её прочитают, выходит новое поколение.
-2. **Протухание не оставляет следов.** Устаревшая цена не ломает сборку и не роняет тест. Она просто тихо врёт, и читатель принимает по ней решение.
-3. **Смешение эпох.** Таблицу правят по частям: одну строку обновили, десять — нет. В итоге в одном списке живут модели разных поколений, а «флагманом» помечены сразу две.
+## Compare complete configurations
 
-Что при этом **не** протухает: устройство осей выбора, форма ценообразования, типы ошибок при подборе модели. Это и есть предмет материала.
+Fix the corpus, prompt, tools, model, reasoning mode, output limit, and retry policy. Any of these can explain a difference in results. A small case set is enough for initial diagnosis; a release decision requires coverage appropriate to the risk and desired statistical precision. [Evaluating AI Systems](ai-evaluation-foundations.md) explains the method.
 
----
+When quality is poor, locate the failure first. A missing document calls for changes to data or retrieval. An ambiguous instruction calls for a prompt change. A broken parser calls for a code fix. Then compare model alternatives. Sometimes changing the model is the cheapest improvement; a sensible engineering sequence should not become a dogma that prevents an experiment.
 
-## Оси, по которым модели реально различаются
+Public benchmarks help identify candidates and reveal properties that a small internal set may miss. They do not replace task-specific evaluation. Compare scores together with their conditions: attempts, tools, budgets, and possible data leakage. Neither a small private dataset nor a public leaderboard is automatically the more reliable source in every respect.
 
-### 1. Режим вывода: прямой ответ vs рассуждение
+## Calculate the cost of the whole process
 
-Модели делятся на те, что отвечают сразу, и те, что тратят токены на внутреннее рассуждение перед ответом. Это не «лучше/хуже», а разный профиль стоимости и задержки.
+For a text API, a basic calculation adds billed token categories at their respective rates. Assuming the categories do not overlap:
 
-| | Прямой ответ | Рассуждающая модель |
+$$
+C=\frac{N_{in}P_{in}+N_{cache}P_{cache}+N_{out}P_{out}}{10^6}+C_{tools}+C_{other}.
+$$
+
+Here, $N_{in}$ excludes cached input; otherwise cached tokens would be counted twice. Billed output may include reasoning tokens that are not visible to the user. Check the documentation and usage records for the chosen service. This expression is simplified: cache writes, audio, images, batch processing, and infrastructure may have separate billing categories.
+
+At hypothetical rates of 2 per million input tokens and 10 per million output tokens, a request with 2,000 input and 500 output tokens costs 0.009 before other expenses. One hundred requests cost 0.9. If they resolve 75 tasks, the model-call cost per success is 0.012. These figures illustrate arithmetic, not a price quote. A higher output rate does not prove that output dominates cost: a very long input may cost more than a short answer.
+
+For self-hosting, account for hardware rental or depreciation, utilization, redundancy, operations, and model quality. Hosting the model yourself does not automatically guarantee privacy: logs, external dependencies, and operator access still matter. Open weights do not necessarily come with an unrestricted license. [Local LLMs and self-hosting](../05-production/local-llms-self-hosting.md) develops deployment considerations.
+
+## Official catalog snapshot: December 26, 2026
+
+This table records current frontier API lineups and open-weight families verified against official provider documentation on **2026-12-26**. Availability in a particular account and exact per-token rates change frequently—verify the exact API model ID, supported endpoints, rate limits, and pricing page before deployment.
+
+| Provider / Ecosystem | Entries verified on 2026-12-26 | Primary reference & selection guidance |
 |---|---|---|
-| Задержка | Низкая, предсказуемая | Высокая, плавающая — зависит от трудности входа |
-| Стоимость | Пропорциональна видимому ответу | Плюс невидимые токены рассуждения |
-| Где выигрывает | Извлечение, классификация, переписывание, диалог | Многошаговая логика, математика, планирование, сложный отладочный анализ |
-| Главный риск | Уверенная чушь на многошаговых задачах | Переплата и лаг там, где хватило бы одного прохода |
+| OpenAI (API) | GPT-6.3 Astra (`gpt-6.3-astra`), GPT-6.2 Sol (`gpt-6.2-sol`), GPT-6.1 Terra (`gpt-6.1-terra`), GPT-6 Luna (`gpt-6-luna`), GPT-Live-1.2 | [OpenAI Models](https://developers.openai.com/api/docs/models) distinguishes flagship reasoning/coding (`Astra`), balanced agentic/large-context (`Sol`), vision/fast multimodal (`Terra`), and low-cost high-volume (`Luna`) tiers. |
+| Anthropic (API) | Claude Fable 5.2 (`claude-fable-5-2`), Claude Opus 5.6 (`claude-opus-5-6`), Claude Sonnet 5.6 (`claude-sonnet-5-6`), Claude Haiku 5.5 (`claude-haiku-5-5`) | [Anthropic Models Overview](https://platform.claude.com/docs/en/models/overview) maps each family across ultra-deep architecture (`Fable`), flagship coding/reasoning (`Opus`), everyday workhorse (`Sonnet`), and low-latency routing/extraction (`Haiku`). |
+| Google (Gemini API) | Gemini 4 Neon (`gemini-4-neon`), Gemini 4 Carbon (`gemini-4-carbon`), Gemini Helium / Hydrogen, Gemini 3.8 Flash | [Google Gemini API Models](https://ai.google.dev/gemini-api/docs/models) distinguishes frontier multimodal (`Neon` 1M context), heavy analytical (`Carbon`), and fast high-volume tiers. Note: `gemini-4-argon` was deprecated and existing-project traffic routes to Carbon effective December 15, 2026. |
+| Open-weight families (Self-hosted / Managed) | **DeepSeek** (V3 / R1 MoE lineage, mostly MIT), **Alibaba Qwen** (dense + Coder + VL, mostly Apache 2.0), **Meta Llama** (Llama Community License with MAU cap), **Mistral** (Small Apache 2.0 / Large custom license), **Google Gemma** (compact local models, custom terms) | Evaluate via [Hugging Face Hub](https://huggingface.co/models): check the exact model card, weight revision, quantization format (FP8 / AWQ / GGUF / NVFP4), serving runtime (`vLLM`, `SGLang`, `llama.cpp`), and commercial license terms before adopting. |
 
-Подробно про механику — [[reasoning-models-guide]].
+## Keep the choice reversible without hiding differences
 
-### 2. Размерный тир внутри одного семейства
+Separate provider settings from business logic and record the model ID used in each experiment. A fixed snapshot, when available, helps reproducibility, although its support lifetime still needs monitoring. A moving alias is convenient, but reevaluation must detect changes in its behavior.
 
-Почти каждый вендор держит линейку из трёх ступеней: лёгкая, средняя, тяжёлая. Практическое правило: **начинать со средней, а не с тяжёлой**. Тяжёлая — это ответ на доказанную нехватку качества, а не стартовая позиция. Значительная доля «нам нужна самая большая модель» снимается нормальным промптом и подачей контекста.
+An API adapter reduces the code changes needed to switch providers. It does not make tool schemas, refusals, streaming, conversation state, retention, or billing identical. A fallback provider needs its own quality evaluation and authorization for the relevant data transfer. [Integrating LLM APIs](../02-core-skills/ai-api-integration.md) examines this boundary through a concrete request.
 
-### 3. Длина контекста — и почему заявленная не равна рабочей
+## Check your understanding
 
-Заявленное окно — это верхняя граница того, что примет API, а не объём, на котором модель сохраняет качество. Внимание распределяется неравномерно: середина длинного контекста прорабатывается хуже краёв. Практический вывод: длинное окно — это не замена извлечению нужного куска (RAG), а страховка. Отсюда же — [[rag-advanced-techniques]].
+<details>
+<summary>A stronger model solves all 20 trial tasks. Should you select it immediately?</summary>
 
-### 4. Модальности
+It is a candidate with a promising initial result. Check whether the cases are representative, whether mandatory constraints are satisfied, and what it costs in time and money. Then compare alternatives. Twenty successes do not establish the absence of rare failures.
 
-Текст, изображения на вход, аудио, генерация изображений, видео — набор различается не только между вендорами, но и между тирами одного вендора. Проверять надо не «поддерживает ли вендор», а «поддерживает ли конкретная модель, которую вы вызываете».
+</details>
 
-### 5. Способ размещения
+<details>
+<summary>Output costs more per token than input. Does that mean shortening the answer should be the first optimization?</summary>
 
-| | API вендора | Открытые веса у себя |
-|---|---|---|
-| Стоимость | За токен, ноль на старте | За железо/час, высокий порог входа |
-| Данные | Уходят наружу | Не покидают периметр |
-| Контроль версии | Вендор может депрецировать модель под вами | Версия заморожена, пока вы сами не обновите |
-| Потолок качества | Верхний доступный | Отстаёт от фронтира |
+No. Calculate actual token counts by category, including caching, reasoning, and retries. A long input can dominate despite a lower rate.
 
-Развёрнуто — [[local-llms-self-hosting]].
+</details>
 
----
+<details>
+<summary>Can one text request establish compatibility between providers?</summary>
 
-## Как устроена цена
+It checks only that scenario. Applications using refusals, errors, tools, streaming, structured output, or data restrictions need separate cases for those behaviors.
 
-Понимание формы прайса важнее знания текущих чисел, потому что форма стабильна.
-
-- **Раздельные ставки за вход и выход.** Выход стабильно дороже входа, обычно кратно. Значит, длинный системный промпт дёшев, а болтливый ответ дорог — и «отвечай кратко» это не про стиль, а про счёт.
-- **Кэширование входа.** Повторяющийся префикс (системный промпт, инструменты, документ) тарифицируется со скидкой при повторных обращениях. Для агентов с длинным неизменным префиксом это крупнейшая отдельная статья экономии.
-- **Невидимые токены рассуждения** тарифицируются как выход, хотя пользователю не показываются.
-- **Батч-режим** со сдвинутым SLA — существенно дешевле для всего, что терпит ожидание.
-- **Тир** внутри семейства меняет ставку на порядок, не на проценты.
-
-Как из этого строится реальная экономия — [[ai-cost-optimization]].
-
----
-
-## Процедура выбора
-
-1. **Сформулировать задачу как измеримую.** Не «пишет хорошо», а «извлекает 12 полей из счёта, точность по полю ≥ 98%».
-2. **Собрать 20–50 своих примеров** с эталонными ответами. Свой маленький набор полезнее любого публичного бенчмарка: он про вашу задачу.
-3. **Взять среднюю ступень и померить.** Это базовая линия.
-4. **Не хватило — сначала промпт и контекст, потом модель.** Порядок именно такой: смена модели дороже и маскирует настоящую причину.
-5. **Мерить две границы:** вниз — где лёгкая модель ещё проходит порог (это ваша экономия); вверх — даёт ли тяжёлая модель прирост, за который вы готовы платить.
-6. **Зафиксировать версию модели явно** в конфиге и вписать в план дату, когда её перепроверят. Вендоры депрецируют модели, и «мы жили на алиасе» — это отложенный инцидент.
-7. **Держать переключатель.** Абстракция над провайдером и возможность сменить модель конфигом, а не релизом.
-
-> Про типичные ошибки на шаге 2 (утечка ответов в набор, нерепрезентативные примеры) — [[agent-evaluation-testing]].
-
----
-
-## Как читать бенчмарки, не обманываясь
-
-- **Публичные наборы попадают в обучающие данные.** Высокий балл на старом популярном бенчмарке — слабое свидетельство.
-- **Разница в несколько пунктов внутри одной задачи обычно не значима** для вашего сценария.
-- **Условия замера редко совпадают с вашими**: другой промпт, другая температура, другое число попыток.
-- **Свой набор из 30 примеров** говорит о вашей задаче больше, чем любая публичная таблица лидеров.
-
----
-
-## Где смотреть актуальные модели и цены
-
-Единственные источники, которые не протухают, — страницы вендоров. База знаний на них ссылается, а не копирует:
-
-| Вендор | Модели и цены |
-|---|---|
-| Anthropic | [docs.anthropic.com — модели](https://docs.anthropic.com/en/docs/about-claude/models) · [цены](https://www.anthropic.com/pricing) |
-| OpenAI | [platform.openai.com/docs/models](https://platform.openai.com/docs/models) · [цены](https://openai.com/api/pricing/) |
-| Google | [ai.google.dev/gemini-api/docs/models](https://ai.google.dev/gemini-api/docs/models) · [цены](https://ai.google.dev/pricing) |
-| Открытые веса | [Hugging Face — Open LLM Leaderboard](https://huggingface.co/spaces/open-llm-leaderboard/open_llm_leaderboard) |
-| Сравнение цен/латентности между провайдерами | [Artificial Analysis](https://artificialanalysis.ai/) |
-
-> Правило базы: [[versions|версия — это не знание, а состояние мира на дату]]. Числа живут на страницах вендоров; здесь живёт метод.
-
----
-
-## Проверь себя
-
-> [!question]- Почему «взять самую большую модель» — плохая стартовая позиция?
-> Она маскирует настоящую причину недостаточного качества (обычно это промпт или подача контекста), фиксирует высокую ставку за токен на весь срок жизни фичи и лишает вас базовой линии, относительно которой можно было бы понять, нужна ли тяжёлая модель вообще. Правильный порядок: средний тир → измерить → чинить промпт и контекст → и только потом менять модель.
-
-> [!question]- Почему заявленное окно контекста нельзя приравнивать к рабочему?
-> Заявленное окно — предел того, что примет API. Качество внимания по окну неравномерно: середина длинного контекста прорабатывается хуже краёв. Поэтому длинное окно не отменяет извлечение релевантного куска, а служит страховкой.
-
-> [!question]- Какая часть прайса чаще всего доминирует в счёте агента и почему?
-> Токены выхода (включая невидимые токены рассуждения) — ставка за выход кратно выше входной. Второй по важности рычаг — кэширование неизменного входного префикса: у агента с длинным системным промптом и списком инструментов это самая крупная отдельная экономия.
-
----
-
-## Ключевые карточки
-
-Три оси, по которым различаются LLM при выборе?
-?
-1) Режим вывода: прямой ответ vs рассуждающая модель (разный профиль задержки и стоимости). 2) Тир внутри семейства: лёгкий / средний / тяжёлый. 3) Способ размещения: API вендора vs открытые веса у себя. Дополнительно: длина рабочего (не заявленного) контекста и набор модальностей у конкретной модели.
-
-Почему таблица «модель → цена» не годится как форма знания?
-?
-Протухает быстрее, чем читается, и протухает бесшумно — не ломает ни сборку, ни тест, просто тихо врёт. Правится по частям, из-за чего в одном списке оказываются разные поколения. Устойчивы не числа, а оси выбора и форма ценообразования.
-
-Порядок действий при нехватке качества?
-?
-Сначала промпт и подача контекста, только потом смена модели. Смена модели дороже и маскирует настоящую причину. И обязательно мерить обе границы: где лёгкая модель ещё проходит порог, и даёт ли тяжёлая прирост, за который вы платите.
-
----
-
-## Куда дальше
-
-| Направление | Материал | Зачем |
-|---|---|---|
-| Механика | [[llm-fundamentals]] | Токены, контекст, inference — фундамент под всеми осями выше |
-| Рассуждающие модели | [[reasoning-models-guide]] | Когда невидимые токены окупаются |
-| Деньги | [[ai-cost-optimization]] | Кэширование, батчи, маршрутизация между тирами |
-| Интеграция | [[ai-api-integration]] | Абстракция над провайдером и переключатель моделей |
-| Измерение | [[agent-evaluation-testing]] | Как собрать свой набор и не обмануться |
-| Архив | [[models-landscape-2024-2025]] | Как выглядел срез 2024–2025 (не для решений) |
+</details>

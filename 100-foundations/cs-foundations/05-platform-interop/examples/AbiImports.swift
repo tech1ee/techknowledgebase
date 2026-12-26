@@ -1,0 +1,15 @@
+var checks = 0
+@MainActor func check(_ condition: Bool) { precondition(condition); checks += 1 }
+check(abi_mix(1, 2, 3, 4) == 49)
+let q = abi_quad(0.5)
+check(q.a == 0.5 && q.b == 1.5 && q.c == 2.5 && q.d == 3.5)
+let p = abi_pair(42, 0.25)
+check(p.number == 42 && p.fraction == 0.25)
+let b = abi_big(UInt64.max)
+check(b.a == UInt64.max && b.b == 0 && b.c == 1)
+check(abi_add_int(5, 7) == 12)
+check(abi_add_double(0.25, 0.5) == 0.75)
+var output = AbiPair(number: 7, fraction: 0.25)
+check(abi_read_v1(1, MemoryLayout<AbiPair>.size, &output) == 0)
+check(output.number == 42 && output.fraction == 0.5)
+print("{\"Swift_checks\":\(checks)}")

@@ -1,11 +1,11 @@
 ---
-title: "Caching: быстро, но сложно"
+title: "Caching: Freshness, Invalidation, and Failure Recovery"
 created: 2025-11-24
-modified: 2026-01-02
+modified: 2026-10-29
+technical_review: 2026-10-29
 type: concept
 status: published
-confidence: high
-sources_verified: true
+lang: en
 tags:
   - topic/architecture
   - architecture/caching
@@ -14,1795 +14,299 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[microservices-vs-monolith]]"
-  - "[[api-design]]"
-  - "[[observability]]"
-  - "[[network-http-evolution]]"
+  - "microservices-vs-monolith.md"
+  - "api-design.md"
+  - "../devops/observability.md"
+  - "../networking/02-protocols/network-http-evolution.md"
 prerequisites:
-  - "[[api-design]]"
-  - "[[jvm-memory-model]]"
-reading_time: 55
+  - "api-design.md"
+  - "../databases/databases-fundamentals-complete.md"
+  - "../networking/02-protocols/network-http-evolution.md"
 difficulty: 6
 ---
 
-# Caching: быстро, но сложно
+# Caching: Freshness, Invalidation, and Failure Recovery
 
-> 150ms из БД → 2ms из кэша. При 95% hit rate нагрузка на БД падает в 20 раз. Edge HTML caching снижает нагрузку на origin на 60-90%. Инвалидация кэша — одна из двух сложных проблем в CS.
+A cache keeps a reusable result where a future request can obtain it more cheaply. That result might be a database page, a parsed template, a product response, or a model-generated answer. The benefit comes from avoiding work. The difficulty comes from deciding when the result is still the right one to reuse.
 
----
+Imagine a product catalog. Serving yesterday's photograph may be acceptable; using yesterday's stock count to approve a purchase may oversell. The same cached object can therefore be suitable for a display and unsuitable for a decision. Before choosing Redis, a TTL, or a CDN rule, define the operation, its authority, its cache key, and its acceptable freshness. The storage mechanism follows that contract.
 
-## Что нужно знать перед изучением
+Read [Databases Fundamentals Complete](../databases/databases-fundamentals-complete.md) for authoritative state and transactions, [Api Design](api-design.md) for operation boundaries, and [Network Http Evolution](../networking/02-protocols/network-http-evolution.md) for HTTP semantics. This chapter develops reuse, placement, update strategies, HTTP caching, invalidation, overload control, and verification. [Architecture Resilience Patterns](architecture-resilience-patterns.md) connects cache behavior to deadlines and failure budgets.
 
-Прежде чем изучать кэширование, убедитесь, что понимаете:
+> **Review and executable evidence:**
+> Reviewed October 29, 2026. The linked exercises include a bounded asynchronous Python cache, an owned Redis 8.10.3 server, and real browser HTTP-cache checks against a local fixture. They distinguish actual runtime observations from general protocol rules. They do not establish a shared CDN's behavior, a distributed lock's correctness, or a production performance target.
 
-- **Базы данных** — что такое запрос, почему они медленнее памяти
-- **HTTP** — как работают заголовки запросов и ответов → [[network-http-evolution]]
-- **Память vs Диск** — RAM работает в 100-1000 раз быстрее HDD/SSD
-- **Распределённые системы** (для advanced) — как несколько серверов работают вместе
+## What makes reuse worthwhile
 
----
+![Caching patterns (cache-aside, write-through, write-behind) and Singleflight plus jitter stampede defense](../figures/caching-and-stampede-defense.png)
 
-## Главная аналогия: Кухня vs Магазин
+**Temporal locality** means recently used data is likely to be used again. **Spatial locality** concerns nearby data used together. A buffer pool exploits access patterns to pages; an application cache often exploits repeated requests for the same logical object. Neither principle requires that exactly 20% of keys receive 80% of traffic. Measure the workload's popularity and reuse distance instead of assuming a universal distribution.
 
-Представьте, что вам нужен стакан воды:
+A **hit** means a lookup found a usable retained entry; a **miss** means the request needs another path. A present but expired, unauthorized, or incompatible object is not a useful hit. **Invalidation** withdraws an entry because its meaning or validity changed. **Eviction** removes an entry to manage resources. **Expiration** ends a time-based eligibility period. They can all cause misses, but they describe different causes and operating decisions.
 
-```
-БЕЗ КЭША (каждый раз идём в магазин):
-┌─────────────────────────────────────────────────────────────────┐
-│ Хочу воды → Одеваюсь → Еду в магазин → Покупаю → Еду домой     │
-│                                                                 │
-│ Время: 30 минут                                                 │
-│ Каждый раз заново!                                              │
-└─────────────────────────────────────────────────────────────────┘
+A cache can be slower than the work it replaces if the original is already cheap or if the cache adds network, serialization, and coordination overhead. A database query may hit a buffer pool rather than read disk; a remote in-memory server still requires a network exchange. Avoid universal latency tables that compare an ideal CPU access with an overloaded remote query and attribute the whole difference to “RAM versus disk.”
 
-С КЭШЕМ (бутылка воды на столе):
-┌─────────────────────────────────────────────────────────────────┐
-│ Хочу воды → Беру бутылку со стола                               │
-│                                                                 │
-│ Время: 5 секунд                                                 │
-│                                                                 │
-│ Раз в неделю: еду в магазин и покупаю запас бутылок             │
-└─────────────────────────────────────────────────────────────────┘
+Suppose an illustrative cache lookup takes 2 ms, and an origin lookup adds 150 ms on a miss. With a 95% useful hit rate, a serial cache-aside path has mean latency `2 + 0.05 × 150 = 9.5 ms`, ignoring other work and queueing. Five percent of requests still take about 152 ms. The improved mean does not imply a 9.5 ms p99. At 1,000 requests per second, this idealized one-lookup model sends 50 origin reads per second, a twentyfold reduction from 1,000, only if refreshes, retries, and other traffic add no extra origin reads.
+
+```python
+from decimal import Decimal
+
+requests_per_second = Decimal("1000")
+hit_fraction = Decimal("0.95")
+cache_ms, origin_extra_ms = Decimal("2"), Decimal("150")
+assert requests_per_second * (1 - hit_fraction) == Decimal("50")
+assert cache_ms + (1 - hit_fraction) * origin_extra_ms == Decimal("9.50")
 ```
 
-**Кэш = хранение часто нужных вещей поближе к себе.**
+This arithmetic is a scenario, not a promised benchmark. A low-hit cache can still be valuable if its hits avoid unusually expensive work. A high-hit cache can still fail its purpose if the few misses overload an origin or its hits return forbidden data. Evaluate saved work, freshness, and tail behavior together.
 
-Это работает потому, что:
-1. **80% времени** нам нужны одни и те же данные (80/20 правило)
-2. **Память** (RAM) в 100-1000 раз быстрее диска/сети
-3. **Повторные вычисления** — пустая трата ресурсов
+## Place each cache at a named boundary
 
----
+| Placement | Typical retained object | Boundary to understand |
+|---|---|---|
+| Browser/private HTTP cache | Responses and static assets | HTTP freshness, variants, browser profile and account changes |
+| Shared proxy or CDN | Public or explicitly shareable representations | Shared-cache rules, key configuration, invalidation and origin identity |
+| Process-local cache | Parsed objects and computed results | Per-process memory, duplicate copies, lifecycle and invalidation delivery |
+| Remote application cache | Shared objects or query results | Network failures, serialization, tenant keys, eviction and update ordering |
+| Database buffer pool / OS page cache | Pages and blocks | Engine/OS consistency and resource policy, not arbitrary response reuse |
 
-## Теоретические основы: формальный базис кэширования
+CPU cache coherence and language memory visibility are another layer again. They do not implement application-level invalidation or a business freshness policy. [Jvm Memory Model](../../200-platforms/jvm/memory/jvm-memory-model.md) and [Concurrency Fundamentals](../../100-foundations/programming/06-paradigms/concurrency-fundamentals.md) connect shared-memory visibility to the synchronization a process-local cache may need.
 
-### Принцип локальности (Denning, 1968)
+These layers need not form a simple ladder in every application. A service worker can maintain an application-controlled cache distinct from the browser's HTTP cache. A database buffer pool is not the same thing as a generic query-result cache. An application that combines local and remote entries must describe how freshness and permission state survive each transfer.
 
-> **Принцип локальности** — наблюдение, что программы обращаются к малому подмножеству адресного пространства в каждый момент времени. Формально: **temporal locality** (недавно использованные данные будут использованы снова) и **spatial locality** (данные рядом с использованными тоже будут нужны).
+An L1 local cache can reduce traffic to a hot remote key, but it creates an independent retained copy in every process. If L1 grants a fresh TTL whenever it reads a nearly expired L2 value, the old representation can live much longer than intended. Preserve the relevant source revision, observation time, or absolute freshness deadline rather than restart the freshness budget blindly at each layer. A TTL is a duration since a particular event; always name that event.
 
-Кэширование работает именно потому, что реальные workloads подчиняются закону локальности. Без локальности кэш бесполезен — random access к uniform distribution данных даёт hit rate = cache_size / total_size.
+Concrete company examples need equally concrete sources. [Netflix's EVCache repository](https://raw.githubusercontent.com/Netflix/EVCache/master/README.md) describes a memcached/spymemcached-based system. Calling it Redis, or attributing an entire company's uptime to one caching layer without an incident report, teaches the wrong architecture. Use documented mechanisms and reproducible scenarios instead of unverifiable success stories.
 
-### Cache Replacement Policies: формальный анализ
+## Capacity, admission, and replacement
 
-| Алгоритм | Механизм | Оптимальность | Сложность |
-|----------|----------|--------------|-----------|
-| **LRU** (Least Recently Used) | Вытеснение наименее недавно использованного | Оптимален для temporal locality | O(1) с doubly-linked list + HashMap |
-| **LFU** (Least Frequently Used) | Вытеснение наименее часто используемого | Лучше при stable popularity distribution | O(log n), O(1) с O'Neil LFU |
-| **FIFO** | Вытеснение самого старого | Прост, но подвержен Bélády's anomaly | O(1) |
-| **Bélády's OPT** | Вытеснение того, что понадобится позже всего | Теоретически оптимальный (offline) | Невычислим online |
+A cache needs a resource bound independently of its freshness policy. Expiring data after an hour does not stop a million distinct requests from creating a million entries in a minute. Bound entries, bytes, or a measured weight; account for object overhead, serialization buffers, concurrent loads, and retained stale values. A key-count bound alone may poorly approximate memory when value sizes vary.
 
-**Bélády's anomaly** (1969): для FIFO увеличение размера кэша может **ухудшить** hit rate. LRU и LFU свободны от этой аномалии (stack algorithms).
+An ideal **LRU** cache evicts the least recently used retained item. A hash map plus linked recency order can implement the basic operations efficiently. **FIFO** evicts in insertion order without promoting a hit. **LFU** uses frequency information, often with aging or approximation so old popularity does not dominate indefinitely. Admission policies can refuse a new low-value item rather than evict a useful resident on every miss. Do not call LRU universally optimal or treat all implementations called LFU as the same algorithm.
 
-### Cache Coherency в распределённых системах
+The offline optimum knows future accesses and evicts an item whose next use is furthest away. It is useful as an analytical baseline, not an implementable prediction oracle. With the access trace `1,2,3,4,1,2,5,1,2,3,4,5`, FIFO has nine misses at capacity three and ten at capacity four: extra capacity makes this trace worse. The local policy exercise reproduces this Bélády-anomaly example. LRU keeps one recency order and retains a capacity-sized prefix; its inclusion property under this idealized model explains why increasing capacity does not create that FIFO behavior.
 
-> **Cache Coherency Problem** — проблема обеспечения согласованности данных между несколькими кэшами. В CPU это решается протоколами MESI/MOESI; в distributed системах — протоколами инвалидации.
+Real libraries can deliberately depart from pure LRU. [Caffeine's eviction guide](https://github.com/ben-manes/caffeine/wiki/Eviction) distinguishes size/weight and time policies; its [population guide](https://github.com/ben-manes/caffeine/wiki/Population) covers manual and loading interfaces. [Redis eviction documentation](https://redis.io/docs/latest/develop/reference/eviction/) describes sampled approximations and policy choices. Choose from measurements of hit value, workload churn, and operating cost rather than assume a textbook policy name precisely describes an implementation.
 
-Две стратегии:
-- **Invalidation-based**: при изменении данных уведомить все кэши об инвалидации (pub/sub, Redis keyspace notifications)
-- **Update-based**: при изменении данных обновить все кэши (write-through to all replicas)
+## Choose a read and write strategy without inventing atomicity
 
-Инвалидация проще и предпочтительна в большинстве случаев. Phil Karlton: *"There are only two hard things in Computer Science: cache invalidation and naming things."*
+### Cache-aside and read-through
 
-> **Связь**: Принцип локальности → [[jvm-memory-model]], Cache coherency → [[concurrency-fundamentals]], LRU analysis → [[database-design-optimization]]
+In **cache-aside**, application code checks the cache and loads from the authority on a miss. It then publishes the result for future requests. The application explicitly owns both the fallback and invalidation paths. In **read-through**, a loading abstraction owns the miss-to-origin step for its caller. This changes where the logic lives, not what freshness or distributed atomicity the result enjoys. [AWS caching patterns](https://docs.aws.amazon.com/whitepapers/latest/database-caching-strategies-using-redis/caching-patterns.html) and [Azure's cache-aside guidance](https://learn.microsoft.com/en-us/azure/architecture/patterns/cache-aside) describe these patterns and their tradeoffs.
 
----
+A useful wrapper must distinguish absent entries from cached `null`, `false`, zero, or an empty collection. It must decide whether not-found is cacheable, how failures propagate, how loaders are bounded, and whether a caller can accept stale data. Deserializing arbitrary bytes should also be treated as a data-validation boundary. A generic `if (value)` check is not a reliable presence test across languages and cache APIs.
 
-## Почему это важно (Проблема латентности)
+### Write-through and write-behind
 
-### Разница в скорости операций
+In **write-through**, a layer updates its backing store as part of the write path. It can centralize update logic and improve the ordinary subsequent-read experience. It does not create an atomic transaction across an arbitrary cache and database. One write can succeed while the other fails; concurrent writers or delayed reads can still race. The acknowledgement and recovery protocol, not the name of the pattern, determine what the application may promise.
 
-| Операция | Время | Аналогия |
-|----------|-------|----------|
-| L1 Cache (CPU) | 0.5 нс | Моргнуть |
-| RAM | 100 нс | Вдохнуть |
-| SSD | 100,000 нс (0.1 мс) | Встать со стула |
-| **Redis GET** | **0.1-2 мс** | **Дойти до кухни** |
-| HDD | 10,000,000 нс (10 мс) | Выйти из дома |
-| **Database query** | **10-150 мс** | **Сходить в магазин** |
-| External API | 50-500 мс | Съездить в другой город |
-| Cold compute | 100-1000 мс | Слетать в другую страну |
+In **write-behind**, acknowledgement precedes later propagation to a backing store. If the only accepted copy is volatile memory, a failure can lose accepted work. A durable journal, replay protocol, ordering rules, and explicit recovery can provide a different contract. It is therefore inaccurate to define all write-behind as necessarily unrecoverable, or to declare any financial use safe merely because it is called write-through. Ask which durable authority accepted which operation, and what a retry or crash can duplicate or lose.
 
-**Вывод:** Разница между Redis (2 мс) и БД (150 мс) — это как разница между "дойти до кухни" и "съездить в магазин".
+For an order, the authoritative conditional reservation should enforce stock and idempotency. A cached stock number can help display availability without authorizing the purchase. [Databases Transactions Acid](../databases/databases-transactions-acid.md) develops the invariant, while [Distributed Transactions 2Pc Saga](distributed-transactions-2pc-saga.md) addresses ambiguous outcomes and external effects. Avoid assigning consistency properties solely from a business label such as “banking” or “likes.”
 
-### Реальный пример: Без кэша
+## Invalidation is an ordering protocol
 
-```
-Сценарий: Интернет-магазин, 1000 пользователей в секунду
-просматривают каталог товаров
+Deleting a cache entry after a database commit is useful, but it does not make every subsequent cache read current. Consider a loader that read revision 1 just before another transaction committed revision 2. The writer deletes the cache; the old loader then fills it with revision 1. The invalidation happened successfully, yet the next read can still return old data with a newly started TTL.
 
-Каждый запрос:
-User → API → Service → Database Query → 150ms
-                              ↑
-                        Каждый раз заново!
-
-Что происходит:
-• 1000 запросов к БД каждую секунду
-• БД начинает "захлёбываться"
-• Очередь запросов растёт
-• Latency: 150ms → 500ms → 2000ms → TIMEOUT
-• Пользователи уходят
-• Бизнес теряет деньги
-
-┌─────────────────────────────────────────────────────────────────┐
-│  Load: 1000 RPS                                                 │
-│                                                                 │
-│  DB Response Time:                                              │
-│  ████████████████████████████████████████████████  500ms        │
-│                                                                 │
-│  Error Rate:                                                    │
-│  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░█████  15%            │
-│                                                                 │
-│  Result: Users leaving, revenue dropping                        │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+sequenceDiagram
+    participant R as Slow reader
+    participant D as Source database
+    participant C as Cache
+    participant W as Writer
+    R->>D: Read revision 1
+    D-->>R: Old value
+    W->>D: Commit revision 2
+    W->>C: Delete cached value
+    R->>C: Fill cache with revision 1
+    Note over R,C: Successful deletion did not prevent a later stale fill
 ```
 
-### Реальный пример: С кэшем
+A transactional outbox or durable change stream can make an invalidation intent recoverable after the source commit. It does not independently solve stale fills, repeated or reordered events, missed dependencies, or disconnected local readers. Redis [keyspace notifications](https://redis.io/docs/latest/develop/pubsub/keyspace-notifications/) use Pub/Sub and explicitly lose events while a subscriber is disconnected. They are not a durable change log. [Event Driven Architecture](event-driven-architecture.md) supplies the missing delivery and replay vocabulary.
 
-```
-Тот же сценарий, но с Redis кэшем (95% hit rate):
+Version-aware approaches can refuse a fill from an older observed generation or route reads through a source/version identity. The comparison and publication must be atomic within the store that enforces them. A generation marker that is evicted or resets after restart can invalidate the reasoning. Treat a missing marker as unknown rather than silently assume generation zero, and obtain a new trustworthy generation from an appropriate authority. Ordinary evictable cache memory is not a durable monotonic epoch service.
 
-User → API → Cache Hit?
-              ↓ YES (95% случаев)
-              → Return from Redis → 2ms
+The [Redis fixture](examples/redis_cache_contract.py) checks publication against a generation marker in one Lua operation and refuses both a stale generation and a missing marker. This is a Redis-side gate, not a transaction with an external database. If source revision advances before its marker is updated, an application still has a visibility window. Stronger freshness requires a suitable authoritative read/version protocol; caches cannot invent knowledge they have not received.
 
-              ↓ NO (5% случаев)
-              → Service → DB → Store in Redis → Return
+Versioned keys also need a coherent way to choose the current version. Keeping `product:v1` and `product:v2` is helpful only if the reader knows which is valid for its operation. Reading a mutable version pointer and then a value can still encounter a concurrent update unless the protocol accounts for that possibility. Old-version garbage collection and cache-key cardinality also remain operating concerns.
 
-Что происходит:
-• 950 запросов обслуживаются из Redis (2ms)
-• 50 запросов идут в БД (150ms)
-• БД под контролем
-• Latency стабильный
+### Dependency invalidation needs real identities
 
-┌─────────────────────────────────────────────────────────────────┐
-│  Load: 1000 RPS (same)                                          │
-│                                                                 │
-│  Cache Hit Rate:                                                │
-│  ██████████████████████████████████████████████████  95%        │
-│                                                                 │
-│  DB Load (only misses):                                         │
-│  ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  50 RPS      │
-│                                                                 │
-│  Result: Happy users, stable system                             │
-└─────────────────────────────────────────────────────────────────┘
-```
+Updating a person's name may affect their profile, team-member lists, search results, and rendered pages. A pattern such as `team:*:members` is not automatically invalidated by substituting the person's ID for `*`; that position may represent a team ID. Maintain explicit dependency identities, tag/generation associations, or a bounded rebuild strategy. Regex-like key strings are documentation unless a real index or scan implements the intended relationship.
 
-### Реальные компании, которые столкнулись с проблемой
+Bulk scanning and deleting keys is not a universal atomic invalidation mechanism. Scan semantics, concurrent mutation, cluster placement, and command cost matter. In [Redis Cluster](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/), related multi-key operations also need a supported slot arrangement; a hash tag can colocate related keys but may concentrate hot traffic. The local Redis checks do not run a cluster or certify a broad invalidation sweep.
 
-**Twitter (2008-2009):**
-- "Fail Whale" — знаменитый кит ошибки
-- Причина: MySQL не справлялся с нагрузкой
-- Решение: Massive Redis/Memcached layer
-- Результат: 99.9% uptime
+## TTL, stale service, and bounded refresh work
 
-**GitHub (2012):**
-- Частые падения при всплесках трафика
-- Причина: Каждый запрос шёл напрямую в БД
-- Решение: Redis + Memcached + CDN
-- Результат: Обслуживает 100M+ разработчиков
+A TTL bounds an entry's lifetime since insertion or refresh under a particular API. It is not automatically a bound on the age of its source data. A replica can already be old when the cache loads it. A delayed loader can start a new TTL for an old snapshot. Multiple layers can restart that lifetime. Preserve the source observation and freshness contract when a true staleness bound matters.
 
-**Shopify (Black Friday):**
-- Нагрузка x100 в "чёрную пятницу"
-- Решение: Multi-tier caching (CDN + Redis + Local)
-- Результат: Миллионы транзакций без падений
+Even the value zero has API-specific meaning. [Memcached's protocol](https://docs.memcached.org/protocols/basic/) uses expiration zero for no scheduled expiry, and values beyond thirty days as absolute Unix times. Redis [`EXPIRE key 0`](https://redis.io/docs/latest/commands/expire/) deletes the key; an expiry-free `SET` and an application library's zero-duration entry follow different interfaces. “Always set TTL” and “TTL zero means eternal” are both too broad. Immutable, bounded retained data can be valid without a time-based refresh policy.
 
----
+A **fresh** entry can be served immediately. A **stale but permitted** entry can be served within a declared extra window while refresh proceeds. At a **hard deadline**, the old entry is no longer acceptable. A failed refresh must not silently extend that deadline forever. RFC [5861](https://www.rfc-editor.org/rfc/rfc5861.html) defines HTTP stale extensions; an application cache needs its own equally explicit implementation and failure behavior.
 
-## Терминология (с аналогиями)
-
-| Термин | Значение | Аналогия |
-|--------|----------|----------|
-| **Cache** | Быстрое хранилище данных | Холодильник на кухне |
-| **Cache hit** | Данные найдены в кэше | Нашёл еду в холодильнике |
-| **Cache miss** | Данных нет, идём в источник | Холодильник пуст, идём в магазин |
-| **Hit rate** | % запросов из кэша | Как часто еда есть дома |
-| **TTL** | Time To Live — время жизни | Срок годности молока |
-| **Invalidation** | Удаление устаревших данных | Выбросить испорченные продукты |
-| **Eviction** | Освобождение места | Выбросить старое, чтобы положить новое |
-| **Warm cache** | Кэш заполнен данными | Полный холодильник |
-| **Cold cache** | Кэш пуст (после рестарта) | Пустой холодильник после переезда |
-| **Origin** | Основной источник данных | Магазин, ферма |
-| **Edge** | Кэш ближе к пользователю | Мини-маркет в вашем доме |
-
-### Единицы измерения
-
-| Метрика | Хорошее значение | Плохое значение |
-|---------|------------------|-----------------|
-| Hit rate | 90-99% | < 70% |
-| P99 latency (Redis) | < 5 мс | > 50 мс |
-| Eviction rate | < 5%/час | > 20%/час |
-| Memory usage | 60-80% | > 95% |
-
----
-
-## Уровни кэширования
-
-Кэширование происходит на разных "расстояниях" от пользователя:
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                                                                         │
-│  ПОЛЬЗОВАТЕЛЬ                                                           │
-│       │                                                                 │
-│       ▼                                                                 │
-│  ┌─────────────────────────────────────────────────────────────────┐    │
-│  │ Level 1: BROWSER CACHE                                          │    │
-│  │                                                                 │    │
-│  │ Что: Статические файлы (JS, CSS, картинки)                      │    │
-│  │ Где: В браузере пользователя                                    │    │
-│  │ Скорость: 0ms (уже на устройстве)                               │    │
-│  │ Аналогия: Записная книжка в кармане                             │    │
-│  │                                                                 │    │
-│  │ Управление: Cache-Control headers, Service Workers              │    │
-│  └─────────────────────────────────────────────────────────────────┘    │
-│       │                                                                 │
-│       ▼                                                                 │
-│  ┌─────────────────────────────────────────────────────────────────┐    │
-│  │ Level 2: CDN CACHE (Edge)                                       │    │
-│  │                                                                 │    │
-│  │ Что: Статика + часто запрашиваемые API responses                │    │
-│  │ Где: Серверы по всему миру (ближе к пользователю)               │    │
-│  │ Скорость: 5-50ms                                                │    │
-│  │ Аналогия: Мини-маркет в вашем районе                            │    │
-│  │                                                                 │    │
-│  │ Примеры: Cloudflare, CloudFront, Fastly                         │    │
-│  └─────────────────────────────────────────────────────────────────┘    │
-│       │                                                                 │
-│       ▼                                                                 │
-│  ┌─────────────────────────────────────────────────────────────────┐    │
-│  │ Level 3: APPLICATION CACHE (In-Memory)                          │    │
-│  │                                                                 │    │
-│  │ Что: API responses, sessions, computed data                     │    │
-│  │ Где: В памяти сервера или Redis кластере                        │    │
-│  │ Скорость: 0.1-5ms                                               │    │
-│  │ Аналогия: Холодильник на кухне                                  │    │
-│  │                                                                 │    │
-│  │ Примеры: Redis, Memcached, in-process cache (Caffeine, Guava)   │    │
-│  └─────────────────────────────────────────────────────────────────┘    │
-│       │                                                                 │
-│       ▼                                                                 │
-│  ┌─────────────────────────────────────────────────────────────────┐    │
-│  │ Level 4: DATABASE CACHE                                         │    │
-│  │                                                                 │    │
-│  │ Что: Результаты запросов, индексы                               │    │
-│  │ Где: Внутри базы данных                                         │    │
-│  │ Скорость: Автоматически, прозрачно                              │    │
-│  │ Аналогия: Полки в магазине (не в подсобке)                      │    │
-│  │                                                                 │    │
-│  │ Примеры: Query cache, Buffer pool, Index cache                  │    │
-│  └─────────────────────────────────────────────────────────────────┘    │
-│       │                                                                 │
-│       ▼                                                                 │
-│  ┌─────────────────────────────────────────────────────────────────┐    │
-│  │ Level 5: DISK / ORIGIN DATABASE                                 │    │
-│  │                                                                 │    │
-│  │ Что: Все данные (source of truth)                               │    │
-│  │ Где: На жёстком диске                                           │    │
-│  │ Скорость: 10-150ms                                              │    │
-│  │ Аналогия: Склад на окраине города                               │    │
-│  └─────────────────────────────────────────────────────────────────┘    │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A[Entry loaded with known observation] --> B[Fresh interval]
+    B --> C[Optional bounded stale interval]
+    C --> D[Hard expiry: refresh or fail]
+    C --> E[One bounded refresh attempt]
+    E -->|Success| F[Publish a new entry]
+    E -->|Failure| C
+    F --> B
 ```
 
-### Multi-Tier Caching в реальности
+A **stampede** occurs when many requests independently load the same missing or expired value. A local single-flight abstraction shares one in-progress load among waiters. It should also prevent one cancelled waiter from cancelling the work for everyone else, observe background exceptions, bound distinct-key origin loads, and clean up at shutdown. Per-key coalescing alone does not stop a million different missing keys from overwhelming an origin.
 
-Netflix использует все уровни одновременно:
+The [asynchronous model](examples/cache_lifecycle_lab.py) makes those rules executable. It has a fresh and hard-stale deadline, a bounded number of active loaders, an owned loader timeout, per-key/generation single-flight work, cancellation shielding for waiters, and refusal of a fill whose local generation was invalidated. Stale reads return promptly while one refresh proceeds; failed refreshes leave the original hard deadline unchanged. When an invalidated in-flight result reaches a waiting caller, the caller receives a `Superseded` outcome rather than stale success.
 
-```
-Пользователь смотрит фильм:
+This model runs in one event loop with a monotonic clock and cooperative asynchronous loaders. It is not thread-safe, distributed, or a complete production cache: retained-entry memory and generation metadata are not capacity-bounded. Callers sharing a key must share its representation and loading policy; the first active loader supplies a coalesced result. A production implementation needs explicit admission/eviction and generation-lifecycle rules, not just an origin-concurrency cap. Blocking work or a loader that suppresses cancellation also needs separate containment; an asyncio deadline is not a process kill.
 
-1. Browser Cache — интерфейс приложения (HTML/JS/CSS)
-2. CDN (Open Connect) — сам видеоконтент с ближайшего сервера
-3. EVCache (Redis) — метаданные фильма, рекомендации
-4. Cassandra — история просмотров (когда нет в кэше)
+```python
+import asyncio
+from sys import path
+path.insert(0, "300-systems/architecture/examples")
+from cache_lifecycle_lab import Cache
 
-Результат: Видео начинается за < 2 секунды
-```
+async def example():
+    cache = Cache(lambda: 0.0)
+    calls = 0
+    async def load():
+        nonlocal calls
+        calls += 1
+        return None  # A deliberate negative result, not a missing cache entry.
+    try:
+        assert await cache.get("tenant-a:missing", load, ttl=5) is None
+        assert await cache.get("tenant-a:missing", load, ttl=5) is None
+        assert calls == 1
+    finally:
+        await cache.close()
 
----
-
-## Стратегии кэширования
-
-Есть 4 основные стратегии. Каждая — как разный подход к покупке продуктов:
-
-### 1. Cache-Aside (Lazy Loading) — "Покупаю когда нужно"
-
-**Аналогия:** Хотите перекусить → Смотрите в холодильник → Пусто → Идёте в магазин → Покупаете → Кладёте в холодильник → Едите
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                         CACHE-ASIDE PATTERN                             │
-│                                                                         │
-│   ┌──────────┐          ┌───────────┐          ┌───────────┐            │
-│   │   App    │          │   Cache   │          │ Database  │            │
-│   └────┬─────┘          └─────┬─────┘          └─────┬─────┘            │
-│        │                      │                      │                  │
-│        │ 1. GET user:123      │                      │                  │
-│        │─────────────────────▶│                      │                  │
-│        │                      │                      │                  │
-│        │     2a. HIT: return  │                      │                  │
-│        │◀─────────────────────│                      │                  │
-│        │                      │                      │                  │
-│   ─ ─ ─│─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ │ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ │─ ─ ─ ─ ─         │
-│        │                      │                      │                  │
-│        │     2b. MISS         │                      │                  │
-│        │◀ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ │                      │                  │
-│        │                      │                      │                  │
-│        │ 3. SELECT * FROM users WHERE id=123        │                  │
-│        │────────────────────────────────────────────▶│                  │
-│        │                      │                      │                  │
-│        │ 4. {id: 123, name: "John", ...}            │                  │
-│        │◀────────────────────────────────────────────│                  │
-│        │                      │                      │                  │
-│        │ 5. SET user:123      │                      │                  │
-│        │─────────────────────▶│                      │                  │
-│        │                      │                      │                  │
-│        │ 6. Return to caller  │                      │                  │
-│        │                      │                      │                  │
-└─────────────────────────────────────────────────────────────────────────┘
+asyncio.run(example())
 ```
 
-**Когда использовать:**
-- ✅ Read-heavy приложения (чтение >> записи)
-- ✅ Когда можно пережить первый медленный запрос
-- ✅ Когда нужен полный контроль над кэшированием
+The [24 tests](examples/test_cache_lifecycle_lab.py) exercise falsey values, exact expiration boundaries, coalesced waiters, cancellation, old fills, fresh generations, stale refreshes, failure deadlines, load rejection, timeout and shutdown behavior. They also reproduce FIFO/LRU traces, check scoped keys, and validate bounded jitter. The fixtures use synchronization events and an injected freshness clock; they are causal tests, not a timing-based performance benchmark.
 
-**Когда НЕ использовать:**
-- ❌ Когда критична мгновенная готовность данных
-- ❌ Когда данные меняются очень часто
+## Leases help coordinate refreshes but do not fence old workers
 
-**Плюсы:**
-- Кэшируем только то, что реально запрашивается
-- Падение кэша не ломает систему (fallback в БД)
-- Полный контроль
+A Redis `SET lease token NX PX duration` can admit one holder under that server's current state. Compare-and-delete release prevents an old holder from deleting a later holder's lease. It does not stop the old holder from resuming after its lease expires and writing elsewhere. Safe release and safe protected effects are different contracts.
 
-**Минусы:**
-- Первый запрос всегда медленный (cache miss)
-- Код сложнее — логика кэширования везде
+The [Redis lock guidance](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/) describes acquisition assumptions and release patterns. For cache refresh work, a late duplicate may be acceptable if publication is version-checked. For a consequential resource, the resource must enforce an appropriate fencing/version rule or another protocol. [Distributed Systems Quorum Conflicts](distributed-systems-quorum-conflicts.md) develops that distinction. Do not describe the presence of a lock key as proof that only one process can ever finish work.
 
-**Код с пошаговыми объяснениями:**
+Lease acquisition and retry also need a deadline and an overload policy. Recursively sleeping and retrying without a bound can retain arbitrarily many requests while an origin or cache is unavailable. A stale response, explicit busy result, bounded wait, or controlled failure can be safer than an unbounded queue. A timed-out response also does not prove that the original loader stopped; handle its eventual publication deliberately.
 
-```typescript
-// =============================================================
-// CACHE-ASIDE: Пошаговая реализация
-// =============================================================
+## Jitter, negative caching, Bloom filters, and hot keys
 
-class UserService {
-  // Инъекция зависимостей — Redis для кэша, Database для данных
-  constructor(
-    private cache: Redis,    // Наш "холодильник"
-    private db: Database     // Наш "магазин"
-  ) {}
+TTL jitter spreads refresh times across different keys when many were populated together. It does not stop a thousand requests for one already-expired key from loading simultaneously; that needs coalescing or another coordination mechanism. Positive jitter can also exceed a chosen freshness budget. If a TTL is a hard maximum, sample within a range below that maximum rather than casually add twenty percent above it.
 
-  async getUserById(id: string): Promise<User | null> {
-    // ШАГ 1: Формируем ключ кэша
-    // Конвенция: entity:id (например, user:123, product:456)
-    const cacheKey = `user:${id}`;
+**Negative caching** retains a deliberate not-found result briefly so repeated misses need not repeat origin work. Keep it distinct from a transient error, permission denial, or malformed request. A new entity may remain invisible until its negative entry is invalidated or expires. Scope the key to the relevant tenant and authorization context, validate input early, bound cardinality, and rate-limit abuse. Repeated requests for different nonexistent IDs can otherwise consume both memory and origin capacity.
 
-    // ШАГ 2: Проверяем кэш (смотрим в холодильник)
-    // Это ВСЕГДА первое действие в cache-aside
-    const cached = await this.cache.get(cacheKey);
+A Bloom filter can answer definitely absent relative to the set it represents, with possible false positives for membership. It does not know about a newly created object omitted from an out-of-date filter. To use a negative as an authoritative shortcut, the synchronization contract must preserve that property relative to the source. [Database Internals Complete](../databases/database-internals-complete.md) connects Bloom membership and allocation to storage behavior; an approximate filter's mathematical guarantees do not repair stale source synchronization.
 
-    // ШАГ 3: Если нашли — возвращаем (cache hit)
-    // Это быстрый путь: ~1-2ms
-    if (cached) {
-      // JSON.parse потому что Redis хранит только строки
-      // В реальности можно использовать бинарные форматы (msgpack, protobuf)
-      return JSON.parse(cached);
-    }
+A hot key can concentrate network, CPU, or shard traffic even with an excellent hit ratio. An L1 can reduce remote reads but multiplies copies and invalidation paths. Replicating a logical value under several keys may spread reads only if placement actually differs; it adds update and consistency work, and a common cluster hash tag can intentionally keep them on one slot. Measure the bottleneck before making more copies. Moving an operation to a local cache also changes its process and permission scope.
 
-    // ШАГ 4: Cache miss — идём в базу данных (в магазин)
-    // Это медленный путь: ~50-150ms
-    const user = await this.db.query(
-      'SELECT * FROM users WHERE id = $1',
-      [id]
-    );
+## Redis, Memcached, and library choices
 
-    // ШАГ 5: Если нашли — сохраняем в кэш для следующих запросов
-    if (user) {
-      await this.cache.set(
-        cacheKey,              // Ключ
-        JSON.stringify(user),  // Значение (сериализованное)
-        'EX',                  // EX = expiration в секундах
-        3600                   // TTL: 1 час
-      );
-    }
+[Redis](https://redis.io/docs/latest/develop/reference/eviction/) provides structures and operations useful beyond caching. Strings can hold serialized values; hashes can mutate selected fields; sets provide membership; sorted sets provide scored ordering; lists provide ordered insertion/removal. Data type selection should follow the operation. A hash may avoid rewriting an entire JSON object for one field, but it is not universally smaller or more correct. A set of permission names is not a complete authorization system merely because membership is fast.
 
-    // ШАГ 6: Возвращаем результат
-    return user;
-  }
+A Redis `GET` miss is a null response rather than every falsey serialized value. [`SET`](https://redis.io/docs/latest/commands/set/) options control replacement and expiry, and a plain overwrite normally removes an existing TTL unless its preservation is requested. Do not split a correctness-critical value/expiry requirement into independent commands without considering a failure between them. [`Pipelining`](https://redis.io/docs/latest/develop/using-commands/pipelining/) reduces round-trip overhead; it does not turn commands into a rollback transaction. [`WATCH`/transactions](https://redis.io/docs/latest/develop/using-commands/transactions/) have specific optimistic and execution-error semantics.
 
-  // При обновлении данных — ИНВАЛИДИРУЕМ кэш
-  async updateUser(id: string, data: Partial<User>): Promise<User> {
-    // ШАГ 1: Обновляем источник истины (БД)
-    // ВАЖНО: Сначала БД, потом кэш. Не наоборот!
-    const user = await this.db.query(
-      'UPDATE users SET name = $2, email = $3 WHERE id = $1 RETURNING *',
-      [id, data.name, data.email]
-    );
+The owned Redis fixture passes thirteen actual checks: missing versus serialized zero/null, expiry removal and preservation, zero-expiry deletion, actual expiry, watched-change refusal, stale/missing-generation publication refusal, pipeline error continuation, an expired-owner write, safe lease release, independent hash-field mutation, and hit/miss counter deltas. Its RESP2 adapter distinguishes an aborted null `EXEC` response from an empty successful array. TCP, persistence, replication, and cluster mode are disabled; temporary data is removed after the process exits.
 
-    // ШАГ 2: Инвалидируем кэш (удаляем старые данные)
-    // Почему удаляем, а не обновляем?
-    // - Проще (не нужно дублировать логику)
-    // - Безопаснее (меньше шансов на inconsistency)
-    // - Следующий GET подгрузит свежие данные
-    await this.cache.del(`user:${id}`);
+[Memcached](https://docs.memcached.org/) is a different cache-oriented system with its own protocol, expiration, CAS, resource, and client behavior. It is not defined adequately by saying it is “slightly faster Redis,” and one benchmark cannot decide that relationship for every workload. Redis also offers deployments intended for authoritative durable workloads; calling all such deployments disposable caches would be equally misleading. The role and acknowledgement contract determine whether data can safely disappear.
 
-    return user;
-  }
-}
+Licensing and compatibility are versioned product facts. The current [Redis licensing page](https://redis.io/legal/licenses/) lists Redis 8 and subsequent releases under a choice of RSALv2, SSPLv1, or AGPLv3, while proprietary offerings have their own terms. “Redis 8 is AGPL-only” is inaccurate. [Valkey](https://raw.githubusercontent.com/valkey-io/valkey/unstable/README.md), [KeyDB](https://raw.githubusercontent.com/Snapchat/KeyDB/main/README.md), and [Dragonfly](https://raw.githubusercontent.com/dragonflydb/dragonfly/main/README.md) are separate projects whose current compatibility and licensing must be assessed for the intended deployment. Do not assume every Redis-compatible command, module, cluster client, or managed-service feature transfers unchanged.
+
+## HTTP caching: representation reuse is a protocol
+
+[HTTP caching, RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html), defines storage, freshness, validation, and shared-cache restrictions. The cache key includes the relevant request target/method and variant selection, not an application's vague concept of “the product page.” Response headers direct compliant HTTP caches; they are not a universal erasure mechanism for application storage, logs, downloaded files, or a service worker's independent cache logic.
+
+| Response directive | Meaning relevant to a design |
+|---|---|
+| `max-age=60` | A freshness lifetime, evaluated with the response's age rather than a promise that the source never changed |
+| `s-maxage=60` | A shared-cache freshness control distinct from the private-cache lifetime |
+| `private` | Restricts storage by shared caches; does not define a distinct account namespace inside one browser profile |
+| `no-cache` | Allows storage but requires successful validation before reuse, under its specified semantics |
+| `no-store` | Directs compliant caches not to store the message; not a guarantee that all prior or non-cache copies are erased |
+| `must-revalidate` | Constrains reuse once stale; not a requirement to contact the origin on every fresh hit |
+
+[`immutable`, RFC 8246](https://www.rfc-editor.org/rfc/rfc8246.html), signals that a representation will not change during its freshness lifetime. It does not assign that lifetime or mean the resource can never change throughout history. A content-addressed asset URL with a long fresh lifetime is a good fit when the deployment publishes a new URL for new bytes. The HTML or manifest that points to the new URL needs its own update policy; a browser cannot discover a new asset name from an indefinitely old HTML page.
+
+`Vary` names request headers used to select a representation. If language or another header changes the response, the cache must distinguish the corresponding variants. Omitting a relevant dimension can serve the wrong bytes; adding broad dimensions such as every cookie can reduce reuse and increase cardinality. Provider-specific CDN key settings can add their own rules. A cookie's presence or an `Authorization` request header must be evaluated with the RFC's shared-storage rules and explicit response directives, not a universal assumption that every authenticated response is uncacheable or shareable.
+
+### Validators avoid transferring unchanged bodies
+
+An ETag is an opaque validator for a representation; it need not be a cryptographic hash. For a conditional GET with `If-None-Match`, [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) defines comparison and response behavior. A successful not-modified condition can produce `304` without the representation body. The cache uses retained bytes and updates the appropriate metadata. Weak validation suitable for a GET is not interchangeable with the strong comparison required by an `If-Match` update precondition.
+
+Validation saves transfer work but can still require an origin lookup or computation. A server should authenticate and authorize the operation before revealing a response or deciding a conditional result for protected content. A validator also belongs to the selected variant: a token that describes one user's private representation must not be blindly applied to another user's representation.
+
+For a public catalog, a policy might deliberately permit shared caching for a short interval. For a sensitive account screen, `no-store` may be the appropriate policy, or a carefully implemented private revalidation scheme may be required. Do not infer safety solely from how often the content changes. A static private document can be highly sensitive; a rapidly changing public counter can tolerate stale display.
+
+### Private does not mean separated by logged-in account
+
+A browser profile can switch from Alice to Bob while retaining a fresh private response at the same URL. If its reuse key does not distinguish the identity, `private, max-age=300` can let the browser reuse Alice's bytes without contacting the server. The server cannot authorize a request it never receives. Prevent this through an appropriate no-storage or validated variant policy and a coherent account-switch/logout design; `private` alone supplies neither.
+
+```mermaid
+sequenceDiagram
+    participant A as Browser profile
+    participant C as Private HTTP cache
+    participant S as Server fixture
+    A->>S: GET profile with Alice cookie
+    S-->>C: Alice bytes, private and fresh
+    C-->>A: Alice profile
+    A->>A: Switch cookie to Bob
+    A->>C: GET same profile URL
+    C-->>A: Fresh Alice bytes reused
+    Note over A,S: No new origin request means no new server authorization
 ```
 
-### 2. Write-Through — "Записываю везде сразу"
+The [HTTP fixture](examples/cache_http_fixture.mjs) and [browser checks](examples/cache_http_check.js) reproduce this with unsigned test identity labels in a real isolated browser. They also verify that fresh public content avoids an origin hit, `no-cache` sends an ETag conditional, the browser combines a `304` with retained content, `no-store` fetches again, and `Vary` distinguishes header-selected bodies. A private revalidated cookie-varying fixture returns the changed test identity. These are protocol demonstrations rather than production authentication, CDN, or logout-certification tests.
 
-**Аналогия:** Купили продукты → Одновременно кладёте в холодильник И записываете в список покупок. Всё синхронизировано!
+HTTP stale extensions also need explicit bounds. `max-age=60, stale-while-revalidate=30` permits the documented stale behavior after freshness within that additional interval; it is not permission to serve arbitrarily old content after repeated refresh failures. `stale-if-error` has a different error-related purpose. Shared and private implementations can differ in support, so test the deployed path. Use the [browser caching guide](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching) alongside the RFC rather than infer every CDN capability from a browser observation.
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        WRITE-THROUGH PATTERN                            │
-│                                                                         │
-│   ┌──────────┐          ┌───────────┐          ┌───────────┐            │
-│   │   App    │          │   Cache   │          │ Database  │            │
-│   └────┬─────┘          └─────┬─────┘          └─────┬─────┘            │
-│        │                      │                      │                  │
-│        │ 1. WRITE user:123    │                      │                  │
-│        │─────────────────────▶│                      │                  │
-│        │                      │                      │                  │
-│        │                      │ 2. WRITE to DB       │                  │
-│        │                      │─────────────────────▶│                  │
-│        │                      │                      │                  │
-│        │                      │ 3. Confirm           │                  │
-│        │                      │◀─────────────────────│                  │
-│        │                      │                      │                  │
-│        │ 4. Confirm (both)    │                      │                  │
-│        │◀─────────────────────│                      │                  │
-│        │                      │                      │                  │
-│   Кэш всегда актуален!        │                      │                  │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+## Key design, failure policy, and observability
 
-**Когда использовать:**
-- ✅ Когда консистентность данных критична
-- ✅ Банковские системы, инвентарь e-commerce
-- ✅ Когда записей относительно мало
+A cache key must distinguish every input that can change the authorized representation: relevant tenant, principal or permission scope, resource/query, locale, projection/schema, and generation. A delimiter-concatenated string can collide when values contain the delimiter. The local exercise uses a structured encoding to demonstrate namespace distinctions, but a verified identity and permission epoch must come from a trusted authority. Adding an untrusted user-supplied tenant string does not enforce access control.
 
-**Минусы:**
-- Запись медленнее (ждём и кэш, и БД)
-- Если одна система упадёт — inconsistency
+If the cache becomes unavailable, blindly sending all requests to the origin can turn a cache outage into a database outage. Classify whether each path may serve bounded stale data, perform a bounded origin read, degrade to a simpler answer, or fail closed. A cache that contains the only permission decision cannot be bypassed as casually as a cached product description. Separate optional acceleration from required state and apply [Architecture Rate Limiting](architecture-rate-limiting.md) and [Architecture Resilience Patterns](architecture-resilience-patterns.md) to the recovery path.
 
-**Реальный пример:** Баланс банковского счёта — после пополнения вы должны сразу видеть новый баланс.
+Track useful hit/miss rates by operation and layer, not just one global key counter. Report observation intervals, counter resets, request cardinality, bytes, eviction/expiry causes, active loaders, rejected loads, origin work, refresh failures, entry age, and end-to-end tail latency. Redis [`INFO`](https://redis.io/docs/latest/commands/info/) exposes useful server counters, but server lookups are not necessarily one-to-one with application requests. The Redis fixture verifies owned counter deltas, avoiding an average of unrelated cumulative ratios.
 
-### 3. Write-Behind (Write-Back) — "Записываю потом"
+Capacity alerts should consider headroom for buffers, replicas, snapshots and maintenance under the selected deployment. A growing cache can evict an important generation marker or overwhelm memory before any application TTL expires. A high-hit cache can still serve stale results after lost invalidations. Observe the freshness and recovery contract directly, including a cold start, a hot-key expiry, an unavailable cache, and an interrupted invalidation consumer. There is no universal target of 95% hit rate, 70% memory, or a five-millisecond p99 that fits every workload.
 
-**Аналогия:** Курьерская служба — вы отдаёте посылку в пункт выдачи (кэш), а они отправляют её в главный склад (БД) вечером, когда накопится партия.
+## Reproduce the exercises and read the roots
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        WRITE-BEHIND PATTERN                             │
-│                                                                         │
-│   ┌──────────┐          ┌───────────┐          ┌───────────┐            │
-│   │   App    │          │   Cache   │          │ Database  │            │
-│   └────┬─────┘          └─────┬─────┘          └─────┬─────┘            │
-│        │                      │                      │                  │
-│        │ 1. WRITE user:123    │                      │                  │
-│        │─────────────────────▶│                      │                  │
-│        │                      │                      │                  │
-│        │ 2. Confirm (fast!)   │                      │                  │
-│        │◀─────────────────────│                      │                  │
-│        │                      │                      │                  │
-│        │                      │  ┌─────────────────┐ │                  │
-│        │                      │  │ Background Job  │ │                  │
-│        │                      │  │ (async batch)   │ │                  │
-│        │                      │  └────────┬────────┘ │                  │
-│        │                      │           │          │                  │
-│        │                      │           │ 3. Batch │                  │
-│        │                      │           │   Write  │                  │
-│        │                      │           │─────────▶│                  │
-│        │                      │           │          │                  │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+Run `python3 -m unittest discover -s 300-systems/architecture/examples -p 'test_cache_lifecycle_lab.py'` from the vault root for the model and policy tests. Run `python3 300-systems/architecture/examples/redis_cache_contract.py --redis-server /path/to/owned/redis-server` for the private Unix-socket checks. The Redis runner starts and stops its own process and removes its data; it does not connect to an existing server.
 
-**Когда использовать:**
-- ✅ Высокая частота записей (лайки, просмотры, метрики)
-- ✅ Когда можно потерять несколько секунд данных
-- ✅ IoT данные с сенсоров
+For the HTTP experiment, [the browser runner](examples/check_cache_http.py) starts its own loopback server and uniquely named Playwright CLI session, runs the checks, and closes both. Supply the local CLI wrapper path through `--playwright-cli`; the fixture uses Node's built-in HTTP module. Its nine checks exercise a real browser cache without external services or real identities. Repeated runs use new ports and sessions rather than reuse another task's cookies or cached state.
 
-**ОПАСНОСТЬ:**
-- ⚠️ Если Redis упадёт до записи в БД — данные ПОТЕРЯНЫ
-- ⚠️ Нет автоматического recovery
-- ⚠️ Eventually consistent — не для финансов!
+Peter Denning's [*The Working Set Model for Program Behavior* (1968)](https://doi.org/10.1145/363095.363141) is a root for thinking about locality and active working sets. Sleator and Tarjan's [*Amortized Efficiency of List Update and Paging Rules* (1985)](https://doi.org/10.1145/2786.2793) develops formal paging/list-update analysis under explicit models. The local policy traces illustrate the models directly; distinguish their assumptions from a production cache's admission and eviction behavior.
 
-**Реальный пример:** Instagram лайки — если вы лайкнули пост и через 1 секунду сервер упал, лайк может не сохраниться. Это приемлемо для лайков, но не для денег.
+For system design, Kleppmann's *Designing Data-Intensive Applications* (2017) connects replicated derived state to consistency and failure, while Petrov's *Database Internals* (2019) provides storage and caching context. Read protocol and implementation documentation for current behavior. Continue with [Nosql Databases Complete](../databases/nosql-databases-complete.md) for actual Redis delivery and lease examples, [Aiml Databases Complete](../databases/aiml-databases-complete.md) for derived-index generations and evidence caches, and [Authentication Authorization](../security/authentication-authorization.md) for permission lifecycle. [Observability](../devops/observability.md) connects the measurements to operations.
 
-### 4. Read-Through — "Кэш сам всё достанет"
+<details>
+<summary>A writer commits, deletes a cache entry, and returns success. Is the next cache value necessarily current?</summary>
 
-**Аналогия:** Библиотекарь — вы просите книгу, и если её нет на полке, библиотекарь сам идёт на склад, приносит и выдаёт вам.
+No. A loader that read before the commit can fill old data after the delete. State the source-version/publication protocol and its failure windows; a successful deletion alone is insufficient.
 
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        READ-THROUGH PATTERN                             │
-│                                                                         │
-│   ┌──────────┐          ┌───────────┐          ┌───────────┐            │
-│   │   App    │          │   Cache   │          │ Database  │            │
-│   └────┬─────┘          └─────┬─────┘          └─────┬─────┘            │
-│        │                      │                      │                  │
-│        │ 1. GET user:123      │                      │                  │
-│        │─────────────────────▶│                      │                  │
-│        │                      │                      │                  │
-│        │                      │ Miss? Load from DB   │                  │
-│        │                      │─────────────────────▶│                  │
-│        │                      │                      │                  │
-│        │                      │◀─────────────────────│                  │
-│        │                      │ Store in cache       │                  │
-│        │                      │                      │                  │
-│        │ 2. Return data       │                      │                  │
-│        │◀─────────────────────│                      │                  │
-│        │                      │                      │                  │
-│   App не знает про DB!        │                      │                  │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+</details>
 
-**Отличие от Cache-Aside:** В Cache-Aside приложение само управляет и кэшем, и БД. В Read-Through приложение работает только с кэшем.
+<details>
+<summary>Does TTL guarantee that the displayed source data is at most that old?</summary>
 
-**Когда использовать:**
-- ✅ Когда хотите упростить код приложения
-- ✅ Когда используете специализированные caching решения
+It constrains the entry's lifetime from a particular cache event. Delayed reads, stale replicas and repeated layer promotion can make the source older. A source-age guarantee requires a corresponding observation/version contract.
 
-### Сравнение стратегий
+</details>
 
-| Стратегия | Скорость чтения | Скорость записи | Консистентность | Риск |
-|-----------|-----------------|-----------------|-----------------|------|
-| Cache-Aside | Первый miss медленный | Средняя | Eventually | Низкий |
-| Write-Through | Быстро | Медленно | Strong | Средний |
-| Write-Behind | Быстро | Очень быстро | Eventually | ВЫСОКИЙ |
-| Read-Through | Первый miss медленный | - | Eventually | Низкий |
+<details>
+<summary>Why are safe lease release and fencing different?</summary>
 
-**Рекомендация 2025:**
-```
-90% случаев → Cache-Aside
-Это самый гибкий и безопасный паттерн.
+Compare-and-delete prevents deleting another holder's lease. It does not stop an expired holder from writing to a resource that never checks its authority or version.
 
-Только если нужна консистентность → Write-Through
-Только для некритичных данных → Write-Behind
-```
+</details>
 
----
+<details>
+<summary>Can an outage fallback always bypass the cache?</summary>
 
-## Redis: Швейцарский нож кэширования
+Only if the operation's authority and origin-capacity policy permit it. A cache used as optional acceleration differs from required security or authoritative state. Test the degraded path under bounded load before relying on it.
 
-Redis (REmote DIctionary Server) — самый популярный кэш в мире. Это in-memory database с persistence.
-
-### Почему Redis?
-
-| Характеристика | Описание |
-|----------------|----------|
-| **Скорость** | 100,000+ операций/сек на одном ядре |
-| **Структуры данных** | Не только strings, но и lists, sets, hashes, sorted sets |
-| **Persistence** | RDB snapshots + AOF log |
-| **Pub/Sub** | Встроенная система сообщений |
-| **Lua scripting** | Атомарные операции |
-| **Cluster mode** | Горизонтальное масштабирование |
-
-### Redis vs Memcached (2025)
-
-| Критерий | Redis | Memcached |
-|----------|-------|-----------|
-| **Структуры данных** | Rich (10+ типов) | Только strings |
-| **Persistence** | ✅ RDB + AOF | ❌ Нет |
-| **Pub/Sub** | ✅ Есть | ❌ Нет |
-| **Multi-threading** | Single + I/O threads | ✅ Full multi-threaded |
-| **Скорость простых ops** | Очень быстро | Чуть быстрее |
-| **Лицензия (2025)** | AGPLv3 (Redis 8.0+) | BSD (open source) |
-| **Use case** | Универсальный | Простой high-throughput cache |
-
-**Важно 2025:** Redis 8.0+ перешёл на AGPLv3. Альтернативы:
-- **Valkey** — форк от Linux Foundation (полностью open source)
-- **KeyDB** — многопоточный форк
-- **Dragonfly** — современная альтернатива
-
-### Базовые операции Redis (с объяснениями)
-
-```typescript
-// =============================================================
-// ПОДКЛЮЧЕНИЕ К REDIS
-// =============================================================
-import Redis from 'ioredis';
-
-// Создаём подключение с настройками отказоустойчивости
-const redis = new Redis({
-  host: 'localhost',           // Адрес сервера Redis
-  port: 6379,                  // Стандартный порт Redis
-  password: process.env.REDIS_PASSWORD,  // Пароль (если есть)
-
-  // Настройки retry — что делать если Redis недоступен
-  retryDelayOnFailover: 100,   // Ждать 100ms перед повтором
-  maxRetriesPerRequest: 3      // Максимум 3 попытки
-});
-
-// =============================================================
-// ПРОСТЫЕ ОПЕРАЦИИ (Strings)
-// =============================================================
-
-// SET — сохранить значение
-await redis.set('key', 'value');
-// Результат: OK
-
-// SET с TTL — значение "умрёт" через 3600 секунд (1 час)
-await redis.set('key', 'value', 'EX', 3600);
-// EX = Expiration в секундах
-// PX = Expiration в миллисекундах
-
-// GET — получить значение
-const value = await redis.get('key');  // 'value'
-
-// DEL — удалить
-await redis.del('key');
-
-// EXISTS — проверить существование (1 = есть, 0 = нет)
-const exists = await redis.exists('key');
-
-// =============================================================
-// МНОЖЕСТВЕННЫЕ ОПЕРАЦИИ (эффективнее чем по одному)
-// =============================================================
-
-// MSET — установить несколько значений за один запрос
-await redis.mset('key1', 'val1', 'key2', 'val2', 'key3', 'val3');
-// Одна команда вместо трёх = меньше network round-trips
-
-// MGET — получить несколько значений
-const values = await redis.mget('key1', 'key2', 'key3');
-// Результат: ['val1', 'val2', 'val3']
-
-// =============================================================
-// АТОМАРНЫЕ СЧЁТЧИКИ
-// =============================================================
-
-// INCR — увеличить на 1 (атомарно!)
-await redis.incr('page_views');
-// Если ключа не было — создаст со значением 1
-// Если был "5" — станет "6"
-
-// INCRBY — увеличить на N
-await redis.incrby('page_views', 10);
-
-// Почему это важно?
-// В многопоточной среде без атомарности:
-// Thread 1: read 5, add 1, write 6
-// Thread 2: read 5, add 1, write 6  <- потеряли инкремент!
-//
-// С INCR:
-// Thread 1: INCR → 6
-// Thread 2: INCR → 7  <- всё правильно!
-```
-
-### Структуры данных Redis (с примерами)
-
-```typescript
-// =============================================================
-// HASH — для хранения объектов
-// =============================================================
-// Аналогия: Папка с именованными документами внутри
-
-// Сохраняем пользователя как hash
-await redis.hset('user:123', {
-  name: 'John',
-  email: 'john@example.com',
-  role: 'admin',
-  loginCount: '42'
-});
-
-// Получаем одно поле
-const name = await redis.hget('user:123', 'name');  // 'John'
-
-// Получаем все поля
-const user = await redis.hgetall('user:123');
-// { name: 'John', email: 'john@example.com', role: 'admin', loginCount: '42' }
-
-// Увеличиваем поле (атомарно)
-await redis.hincrby('user:123', 'loginCount', 1);  // Теперь 43
-
-// ПОЧЕМУ Hash лучше JSON строки?
-// 1. Можно обновить одно поле без чтения всего объекта
-// 2. Меньше памяти (Redis оптимизирует маленькие hash)
-// 3. Атомарные операции над полями
-
-// =============================================================
-// SET — уникальные значения (без порядка)
-// =============================================================
-// Аналогия: Мешок с уникальными шариками
-
-// Добавляем права пользователя
-await redis.sadd('user:123:permissions', 'read', 'write', 'delete');
-// Повторное добавление 'read' ничего не изменит
-
-// Проверяем есть ли право
-const canDelete = await redis.sismember('user:123:permissions', 'delete');
-// 1 (true) или 0 (false)
-
-// Все права
-const permissions = await redis.smembers('user:123:permissions');
-// ['read', 'write', 'delete'] (порядок не гарантирован)
-
-// Полезно для:
-// - Теги товаров
-// - Права доступа
-// - Уникальные посетители (сегодня)
-
-// =============================================================
-// SORTED SET (ZSET) — упорядоченные уникальные значения
-// =============================================================
-// Аналогия: Таблица рейтингов
-
-// Добавляем игроков с их очками
-await redis.zadd('leaderboard',
-  100, 'player1',   // score, member
-  85, 'player2',
-  120, 'player3',
-  95, 'player4'
-);
-
-// Топ 3 игрока (по убыванию очков)
-const top3 = await redis.zrevrange('leaderboard', 0, 2);
-// ['player3', 'player1', 'player4']  (120, 100, 95)
-
-// С очками
-const top3WithScores = await redis.zrevrange('leaderboard', 0, 2, 'WITHSCORES');
-// ['player3', '120', 'player1', '100', 'player4', '95']
-
-// Позиция конкретного игрока (0-based, по возрастанию)
-const rank = await redis.zrank('leaderboard', 'player1');  // 2 (третий снизу)
-const revRank = await redis.zrevrank('leaderboard', 'player1');  // 1 (второй сверху)
-
-// Полезно для:
-// - Лидерборды игр
-// - Trending topics
-// - Rate limiting с timestamps
-
-// =============================================================
-// LIST — упорядоченный список
-// =============================================================
-// Аналогия: Очередь в магазине
-
-// Добавляем в начало (слева)
-await redis.lpush('queue', 'task3', 'task2', 'task1');
-// Очередь теперь: task1, task2, task3
-
-// Забираем с конца (справа) — FIFO очередь
-const task = await redis.rpop('queue');  // 'task3'
-
-// Забираем с начала — LIFO стек
-const lastTask = await redis.lpop('queue');  // 'task1'
-
-// Полезно для:
-// - Job queues
-// - Activity feeds
-// - Last N items
-```
-
-### Паттерны использования Redis
-
-```typescript
-// =============================================================
-// ПАТТЕРН 1: Универсальный Cache Wrapper
-// =============================================================
-
-async function getWithCache<T>(
-  key: string,
-  ttlSeconds: number,
-  fallback: () => Promise<T>  // Функция для получения данных если нет в кэше
-): Promise<T> {
-
-  // Шаг 1: Проверяем кэш
-  const cached = await redis.get(key);
-  if (cached) {
-    // Шаг 2a: Нашли — возвращаем (десериализуем из JSON)
-    return JSON.parse(cached);
-  }
-
-  // Шаг 2b: Не нашли — вызываем fallback (идём в БД/API)
-  const data = await fallback();
-
-  // Шаг 3: Сохраняем в кэш для следующих запросов
-  await redis.set(key, JSON.stringify(data), 'EX', ttlSeconds);
-
-  return data;
-}
-
-// Использование — элегантно и просто:
-const user = await getWithCache(
-  `user:${id}`,           // Ключ кэша
-  3600,                   // TTL: 1 час
-  () => db.users.findById(id)  // Fallback: запрос в БД
-);
-
-// =============================================================
-// ПАТТЕРН 2: Distributed Lock (Mutex)
-// =============================================================
-// Проблема: Только один процесс должен выполнять операцию
-// Пример: Обновление курса валют — не нужно 100 параллельных запросов к API
-
-async function withLock<T>(
-  lockKey: string,      // Имя лока
-  ttlMs: number,        // Максимальное время удержания
-  fn: () => Promise<T>  // Функция для выполнения
-): Promise<T> {
-
-  // Генерируем уникальный ID для этого держателя лока
-  // Нужен чтобы только владелец мог освободить лок
-  const lockValue = crypto.randomUUID();
-
-  // Пытаемся получить лок
-  // SET key value PX ttl NX — атомарная операция
-  const acquired = await redis.set(
-    lockKey,
-    lockValue,
-    'PX', ttlMs,  // PX = expire в миллисекундах
-    'NX'          // NX = Only if Not eXists
-  );
-
-  // Если лок уже занят — кто-то другой работает
-  if (!acquired) {
-    throw new Error('Could not acquire lock');
-  }
-
-  try {
-    // Выполняем защищённую операцию
-    return await fn();
-  } finally {
-    // КРИТИЧНО: Освобождаем лок только если это НАШ лок
-    // Используем Lua script для атомарности
-    const releaseLockScript = `
-      -- Проверяем что значение совпадает (это наш лок)
-      if redis.call("get", KEYS[1]) == ARGV[1] then
-        -- Удаляем лок
-        return redis.call("del", KEYS[1])
-      else
-        -- Это не наш лок — не трогаем
-        return 0
-      end
-    `;
-    await redis.eval(releaseLockScript, 1, lockKey, lockValue);
-  }
-}
-
-// Использование:
-const exchangeRates = await withLock(
-  'lock:exchange-rates',
-  30000,  // Максимум 30 секунд
-  async () => {
-    // Только один процесс выполнит этот код
-    return await fetchExchangeRatesFromAPI();
-  }
-);
-```
-
-**Почему Lua скрипт для освобождения лока?**
-
-```
-БЕЗ Lua (НЕ безопасно):
-┌────────────────────────────────────────────────────────────────┐
-│ Process A:                                                     │
-│   1. GET lock:mylock → "uuid-A" (мой!)                         │
-│   2. ... network delay ...                                     │
-│   3. DEL lock:mylock                                           │
-│                                                                │
-│ Process B (между шагами 1 и 3 процесса A):                     │
-│   1. Лок A истёк по TTL                                        │
-│   2. SET lock:mylock "uuid-B" NX → успех!                      │
-│   3. Начинает работу...                                        │
-│                                                                │
-│ Process A:                                                     │
-│   3. DEL lock:mylock — УДАЛИЛ ЛОК ПРОЦЕССА B!                  │
-│                                                                │
-│ Результат: Два процесса работают одновременно = BAD!           │
-└────────────────────────────────────────────────────────────────┘
-
-С Lua (безопасно):
-┌────────────────────────────────────────────────────────────────┐
-│ Lua скрипт атомарен — между GET и DEL никто не вклинится       │
-│                                                                │
-│ Process A:                                                     │
-│   EVAL "if get == myvalue then del" → 0 (не мой лок)           │
-│                                                                │
-│ Лок Process B не затронут!                                     │
-└────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## HTTP Caching
-
-Браузеры и CDN используют HTTP заголовки для кэширования.
-
-### Cache-Control заголовок
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    CACHE-CONTROL HEADER                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Cache-Control: max-age=3600, public                            │
-│                                                                 │
-│  Директивы:                                                     │
-│  ─────────                                                      │
-│  max-age=N     Кэшировать N секунд                              │
-│                Пример: max-age=86400 = 1 день                   │
-│                                                                 │
-│  public        Можно кэшировать везде                           │
-│                CDN, proxy, браузер                              │
-│                                                                 │
-│  private       ТОЛЬКО браузер пользователя                      │
-│                Для персональных данных                          │
-│                                                                 │
-│  no-cache      Можно кэшировать, но ВСЕГДА проверять свежесть   │
-│                Браузер спросит "изменилось?"                    │
-│                                                                 │
-│  no-store      НИКОГДА не кэшировать                            │
-│                Для sensitive данных (пароли, токены)            │
-│                                                                 │
-│  immutable     Контент НИКОГДА не изменится                     │
-│                Для файлов с хешем в имени (app.abc123.js)       │
-│                                                                 │
-│  stale-while-  Можно использовать stale, пока обновляется       │
-│  revalidate    Для лучшего UX                                   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### ETag — проверка изменений
-
-```
-ETag (Entity Tag) — "отпечаток" контента
-
-Первый запрос:
-┌─────────────────────────────────────────────────────────────────┐
-│ Client                         Server                           │
-│                                                                 │
-│ GET /api/product/123                                            │
-│ ─────────────────────────────▶                                  │
-│                                                                 │
-│                               HTTP/1.1 200 OK                   │
-│                               ETag: "abc123def456"              │
-│                               Content-Type: application/json    │
-│                               {"id": 123, "name": "Widget"}     │
-│ ◀─────────────────────────────                                  │
-│                                                                 │
-│ [Браузер сохраняет ETag]                                        │
-└─────────────────────────────────────────────────────────────────┘
-
-Следующий запрос (данные не изменились):
-┌─────────────────────────────────────────────────────────────────┐
-│ Client                         Server                           │
-│                                                                 │
-│ GET /api/product/123                                            │
-│ If-None-Match: "abc123def456"                                   │
-│ ─────────────────────────────▶                                  │
-│                                                                 │
-│                               Проверяет: ETag совпадает?        │
-│                               Да → данные не изменились         │
-│                                                                 │
-│                               HTTP/1.1 304 Not Modified         │
-│                               [Тело НЕ передаётся]              │
-│ ◀─────────────────────────────                                  │
-│                                                                 │
-│ [Браузер использует закэшированную версию]                      │
-│                                                                 │
-│ Экономия: не передаём тело ответа                               │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Примеры HTTP кэширования
-
-```typescript
-// =============================================================
-// EXPRESS: Настройка кэширования для разных типов данных
-// =============================================================
-
-// ПУБЛИЧНЫЙ КОНТЕНТ — кэшировать везде
-// Пример: Каталог товаров (одинаковый для всех)
-app.get('/api/products', (req, res) => {
-  const products = getProducts();
-
-  // public = CDN и браузер могут кэшировать
-  // max-age=3600 = кэш валиден 1 час
-  res.set('Cache-Control', 'public, max-age=3600');
-
-  // ETag для проверки изменений
-  res.set('ETag', generateETag(products));
-
-  res.json(products);
-});
-
-// ПРИВАТНЫЙ КОНТЕНТ — только браузер пользователя
-// Пример: Профиль пользователя
-app.get('/api/user/profile', authenticate, (req, res) => {
-  const profile = getUserProfile(req.user.id);
-
-  // private = ТОЛЬКО браузер этого пользователя
-  // НЕ CDN, НЕ shared proxy
-  res.set('Cache-Control', 'private, max-age=300');  // 5 минут
-
-  res.json(profile);
-});
-
-// НЕ КЭШИРОВАТЬ — sensitive или часто меняющиеся данные
-// Пример: Уведомления, баланс счёта
-app.get('/api/user/notifications', authenticate, (req, res) => {
-  const notifications = getNotifications(req.user.id);
-
-  // no-store = НИКОГДА не сохранять
-  res.set('Cache-Control', 'no-store');
-
-  res.json(notifications);
-});
-
-// СТАТИЧЕСКИЕ ФАЙЛЫ с версионированием
-// Файлы с хешем в имени: app.abc123.js
-app.use('/static', express.static('public', {
-  maxAge: '1y',      // Кэшировать год
-  immutable: true,   // Файл НИКОГДА не изменится (хеш гарантирует)
-  etag: false        // ETag не нужен — immutable достаточно
-}));
-
-// ВАЖНО: При изменении кода генерируется НОВЫЙ файл с НОВЫМ хешем
-// Старый: /static/app.abc123.js
-// Новый:  /static/app.def456.js
-// Браузер автоматически загрузит новый файл
-```
-
----
-
-## Инвалидация кэша
-
-> "There are only two hard things in Computer Science: cache invalidation and naming things."
-> — Phil Karlton
-
-### Почему это сложно?
-
-```
-Проблема:
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│  1. Пользователь меняет email в настройках                      │
-│                                                                 │
-│  2. База данных обновлена:                                      │
-│     users SET email = 'new@example.com' WHERE id = 123          │
-│                                                                 │
-│  3. В кэше всё ещё старый email:                                │
-│     user:123 = {"email": "old@example.com", ...}                │
-│                                                                 │
-│  4. Другой пользователь видит старый email на странице профиля  │
-│                                                                 │
-│  Результат: STALE DATA (устаревшие данные)                      │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Стратегии инвалидации
-
-#### 1. TTL (Time To Live) — самый простой
-
-```
-Идея: Данные автоматически устаревают через N секунд
-
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│  SET user:123 "{...}" EX 3600                                   │
-│                       ↑                                         │
-│                    1 час TTL                                    │
-│                                                                 │
-│  Timeline:                                                      │
-│  ─────────────────────────────────────────────────────────────  │
-│  T=0         T=30min       T=1h          T=1h+1s                │
-│  │           │             │             │                      │
-│  SET         GET (hit)     GET (hit)     GET (miss → DB)        │
-│  ↓           ↓             ↓             ↓                      │
-│  Cache:      Cache:        Cache:        Cache:                 │
-│  FRESH       FRESH         STALE         EMPTY → reload         │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-
-✅ Плюсы:
-   - Просто реализовать (одна строка кода)
-   - Не требует tracking зависимостей
-   - Гарантированное обновление
-
-❌ Минусы:
-   - Данные неактуальны до TTL
-   - Короткий TTL = больше нагрузки на БД
-   - Длинный TTL = дольше stale data
-```
-
-**Как выбрать TTL:**
-
-| Тип данных | TTL | Почему |
-|------------|-----|--------|
-| Статические (конфиги) | 24ч+ | Меняются редко |
-| Каталог товаров | 1-4ч | Обновления нечастые |
-| Профиль пользователя | 5-30 мин | Может измениться |
-| Live данные (акции) | 5-60 сек | Частые изменения |
-| Session data | Пока активен | Нельзя устареть |
-
-#### 2. Event-Based — инвалидация при изменении
-
-```
-Идея: При изменении данных — сразу удаляем/обновляем кэш
-
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│  UPDATE users SET email = '...' WHERE id = 123                  │
-│                   │                                             │
-│                   ▼                                             │
-│  After DB Update Trigger:                                       │
-│                   │                                             │
-│                   ▼                                             │
-│  DEL user:123    (удаляем старый кэш)                           │
-│                                                                 │
-│  Следующий GET → Cache miss → Загрузка свежих данных            │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-
-✅ Плюсы:
-   - Данные всегда актуальны
-   - Нет stale data
-
-❌ Минусы:
-   - Нужно знать ВСЕ зависимые ключи
-   - Сложнее реализовать
-   - Риск "забыть" инвалидировать что-то
-```
-
-```typescript
-// =============================================================
-// EVENT-BASED ИНВАЛИДАЦИЯ: Паттерн с регистрацией зависимостей
-// =============================================================
-
-class CacheInvalidator {
-  private redis: Redis;
-
-  // Карта: какие ключи инвалидировать при изменении какой сущности
-  private patterns: Map<string, string[]> = new Map();
-
-  constructor(redis: Redis) {
-    this.redis = redis;
-
-    // Регистрируем паттерны зависимостей
-    // Формат: entity → [ключи, которые нужно инвалидировать]
-
-    this.patterns.set('user', [
-      'user:*',              // Профиль пользователя
-      'team:*:members',      // Списки членов команд (содержат имена)
-      'feed:*',              // Ленты (могут показывать данные пользователя)
-      'leaderboard:*'        // Рейтинги (имена игроков)
-    ]);
-
-    this.patterns.set('post', [
-      'post:*',              // Сам пост
-      'feed:*',              // Ленты с постами
-      'user:*:posts',        // Списки постов пользователя
-      'search:posts:*'       // Результаты поиска
-    ]);
-
-    this.patterns.set('product', [
-      'product:*',           // Сам продукт
-      'category:*:products', // Списки продуктов в категориях
-      'cart:*',              // Корзины (цены могли измениться)
-      'search:*'             // Результаты поиска
-    ]);
-  }
-
-  async invalidate(entity: string, id: string) {
-    const patterns = this.patterns.get(entity) || [];
-
-    // Удаляем все зависимые ключи
-    for (const pattern of patterns) {
-      const key = pattern.replace('*', id);
-      await this.redis.del(key);
-    }
-
-    // Для распределённой системы: уведомляем другие инстансы
-    // через Pub/Sub
-    await this.redis.publish('cache:invalidate', JSON.stringify({
-      entity,
-      id,
-      timestamp: Date.now()
-    }));
-  }
-}
-
-// Использование в сервисе
-class UserService {
-  constructor(
-    private db: Database,
-    private cache: Redis,
-    private invalidator: CacheInvalidator
-  ) {}
-
-  async updateUser(id: string, data: UserUpdate) {
-    // 1. Обновляем БД (source of truth)
-    const user = await this.db.users.update(id, data);
-
-    // 2. Инвалидируем все зависимые кэши
-    await this.invalidator.invalidate('user', id);
-
-    return user;
-  }
-}
-```
-
-#### 3. Version-Based — версионирование ключей
-
-```
-Идея: Вместо удаления — увеличиваем версию, старые ключи игнорируются
-
-┌─────────────────────────────────────────────────────────────────┐
-│                                                                 │
-│  Старый подход:                                                 │
-│  user:123 → данные                                              │
-│  При изменении: DEL user:123                                    │
-│                                                                 │
-│  Version-based:                                                 │
-│  user:123:v1 → старые данные                                    │
-│  user:123:v2 → новые данные   ← текущая версия                  │
-│                                                                 │
-│  global:user:123:version = 2                                    │
-│                                                                 │
-│  При чтении:                                                    │
-│  1. Получить текущую версию: GET global:user:123:version → 2    │
-│  2. Читать ключ: GET user:123:v2                                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-
-✅ Плюсы:
-   - Инвалидация = просто увеличить версию (быстро)
-   - Старые данные сами "вымрутся" по TTL
-   - Можно откатиться на предыдущую версию
-
-❌ Минусы:
-   - Память заполняется старыми версиями
-   - Лишний запрос на получение версии
-   - Сложнее в реализации
-```
-
----
-
-## Подводные камни
-
-### Проблема 1: Thundering Herd (Cache Stampede)
-
-**Что это:** Популярный ключ истекает → тысячи запросов одновременно идут в БД → БД падает.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    CACHE STAMPEDE                               │
-│                                                                 │
-│  Время: 12:00:00 — Ключ "hot_product:123" истекает              │
-│                                                                 │
-│  12:00:00.001  Request 1 ──▶ Cache Miss ──▶ DB Query            │
-│  12:00:00.002  Request 2 ──▶ Cache Miss ──▶ DB Query            │
-│  12:00:00.003  Request 3 ──▶ Cache Miss ──▶ DB Query            │
-│  ...                                                            │
-│  12:00:00.100  Request 1000 ──▶ Cache Miss ──▶ DB Query         │
-│                                                                 │
-│                                        ▼                        │
-│                               ┌─────────────────┐               │
-│                               │   💥 DATABASE    │               │
-│                               │   OVERLOADED    │               │
-│                               │   TIMEOUT       │               │
-│                               └─────────────────┘               │
-│                                                                 │
-│  Все 1000 запросов делают ОДИНАКОВЫЙ запрос к БД!               │
-│  Это называется Thundering Herd — "стадо бизонов"               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Реальные случаи:**
-- Twitter, Reddit, Instagram публично описывали такие инциденты
-- Black Friday распродажи с "горячими" товарами
-- Выход популярного контента (Apple keynote, Game of Thrones)
-
-**Решения:**
-
-#### Решение 1: Distributed Lock (только один обновляет)
-
-```typescript
-// Только ОДИН запрос идёт в БД, остальные ждут
-
-async function getWithLock<T>(
-  key: string,
-  ttl: number,
-  fallback: () => Promise<T>
-): Promise<T> {
-
-  // Пробуем получить из кэша
-  const cached = await redis.get(key);
-  if (cached) {
-    return JSON.parse(cached);
-  }
-
-  // Cache miss — пробуем получить лок
-  const lockKey = `${key}:lock`;
-  const acquired = await redis.set(lockKey, '1', 'EX', 30, 'NX');
-
-  if (acquired) {
-    // МЫ получили лок — идём в БД
-    try {
-      const data = await fallback();
-      await redis.set(key, JSON.stringify(data), 'EX', ttl);
-      return data;
-    } finally {
-      await redis.del(lockKey);
-    }
-  } else {
-    // Кто-то другой обновляет — ждём и повторяем
-    await sleep(100);  // Ждём 100ms
-    return getWithLock(key, ttl, fallback);  // Рекурсия
-  }
-}
-```
-
-#### Решение 2: Stale-While-Revalidate (отдаём старое, обновляем в фоне)
-
-```typescript
-// Отдаём stale данные сразу, обновляем асинхронно
-
-async function getWithSWR<T>(
-  key: string,
-  ttl: number,
-  staleTtl: number,  // Дополнительное время для stale данных
-  fallback: () => Promise<T>
-): Promise<T> {
-
-  const cached = await redis.get(key);
-  if (cached) {
-    const { data, expireAt } = JSON.parse(cached);
-    const now = Date.now();
-
-    if (now < expireAt) {
-      // Данные свежие — отдаём
-      return data;
-    }
-
-    if (now < expireAt + staleTtl * 1000) {
-      // Данные stale, но ещё можно использовать
-      // Запускаем обновление в ФОНЕ
-      refreshInBackground(key, ttl, staleTtl, fallback);
-
-      // Отдаём stale данные СРАЗУ (пользователь не ждёт)
-      return data;
-    }
-  }
-
-  // Нет данных или совсем устарели — синхронное обновление
-  return refresh(key, ttl, staleTtl, fallback);
-}
-
-async function refreshInBackground<T>(...args) {
-  // Запускаем без await — не блокируем ответ
-  refresh(...args).catch(err => console.error('Background refresh failed:', err));
-}
-```
-
-#### Решение 3: TTL Jitter (рандомизация)
-
-```typescript
-// Добавляем случайность к TTL чтобы ключи не истекали одновременно
-
-function getRandomizedTTL(baseTTL: number): number {
-  // TTL ± 10-20%
-  const jitter = baseTTL * 0.1 * (Math.random() * 2 - 1);
-  return Math.floor(baseTTL + jitter);
-}
-
-// Вместо:
-await redis.set(key, value, 'EX', 3600);
-
-// Используем:
-await redis.set(key, value, 'EX', getRandomizedTTL(3600));
-// Результат: TTL от 3240 до 3960 секунд
-
-// Теперь 1000 ключей не истекут одновременно!
-```
-
-### Проблема 2: Cache Penetration
-
-**Что это:** Запросы несуществующих данных всегда идут в БД (кэш не помогает).
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    CACHE PENETRATION                            │
-│                                                                 │
-│  Атакующий или баг запрашивает несуществующие данные:           │
-│                                                                 │
-│  GET /api/user/999999999  → Cache miss → DB: not found          │
-│  GET /api/user/999999998  → Cache miss → DB: not found          │
-│  GET /api/user/999999997  → Cache miss → DB: not found          │
-│  ...                                                            │
-│                                                                 │
-│  Каждый запрос:                                                 │
-│  1. Смотрим в кэш → пусто                                       │
-│  2. Идём в БД → null                                            │
-│  3. Не кэшируем null                                            │
-│  4. Следующий запрос → repeat                                   │
-│                                                                 │
-│  Кэш НЕ ПОМОГАЕТ — 100% запросов идут в БД!                     │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Решения:**
-
-```typescript
-// Решение 1: Кэшировать NULL значения
-async function getUser(id: string): Promise<User | null> {
-  const cached = await redis.get(`user:${id}`);
-
-  // Проверяем на специальное NULL значение
-  if (cached === 'NULL') {
-    return null;  // Не идём в БД — мы знаем что там пусто
-  }
-
-  if (cached) {
-    return JSON.parse(cached);
-  }
-
-  const user = await db.users.findById(id);
-
-  if (user) {
-    await redis.set(`user:${id}`, JSON.stringify(user), 'EX', 3600);
-  } else {
-    // Кэшируем NULL с коротким TTL
-    await redis.set(`user:${id}`, 'NULL', 'EX', 300);  // 5 минут
-  }
-
-  return user;
-}
-
-// Решение 2: Bloom Filter для быстрой проверки "точно нет"
-// Bloom Filter — вероятностная структура данных
-// Говорит: "точно нет" или "возможно есть"
-const bloomFilter = new BloomFilter();
-bloomFilter.addAll(existingUserIds);
-
-async function getUserWithBloom(id: string): Promise<User | null> {
-  // Быстрая проверка — O(1), без сети
-  if (!bloomFilter.mightContain(id)) {
-    return null;  // 100% гарантия что нет
-  }
-
-  // Дальше обычная логика...
-}
-```
-
-### Проблема 3: Hot Key
-
-**Что это:** Один ключ получает непропорционально много запросов.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                       HOT KEY PROBLEM                           │
-│                                                                 │
-│  Распределение запросов:                                        │
-│                                                                 │
-│  product:iphone15  ████████████████████████████████  10,000 RPS │
-│  product:samsung   ████                                500 RPS  │
-│  product:pixel     ██                                  200 RPS  │
-│  product:others    █                                   100 RPS  │
-│                                                                 │
-│  Проблема:                                                      │
-│  - Один ключ = один Redis shard                                 │
-│  - 10,000 RPS на один сервер                                    │
-│  - Network bottleneck                                           │
-│  - Redis CPU saturated                                          │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Решения:**
-
-```typescript
-// Решение 1: Local Cache (L1) + Redis (L2)
-// Горячие ключи держим в памяти процесса
-
-import { LRUCache } from 'lru-cache';
-
-const localCache = new LRUCache<string, any>({
-  max: 1000,           // Максимум 1000 записей
-  ttl: 1000 * 60,      // TTL 1 минута
-});
-
-async function getWithL1L2<T>(key: string, fallback: () => Promise<T>): Promise<T> {
-  // L1: Проверяем локальный кэш (память процесса)
-  const local = localCache.get(key);
-  if (local) return local;  // 0ms, без сети
-
-  // L2: Проверяем Redis
-  const cached = await redis.get(key);
-  if (cached) {
-    const data = JSON.parse(cached);
-    localCache.set(key, data);  // Сохраняем в L1
-    return data;
-  }
-
-  // Cache miss — идём в БД
-  const data = await fallback();
-  await redis.set(key, JSON.stringify(data), 'EX', 3600);
-  localCache.set(key, data);
-  return data;
-}
-
-// Решение 2: Key Replication (несколько копий ключа)
-async function getHotKey(baseKey: string): Promise<any> {
-  // Случайно выбираем одну из реплик
-  const replicaNumber = Math.floor(Math.random() * 5);  // 0-4
-  const key = `${baseKey}:replica:${replicaNumber}`;
-
-  return await redis.get(key);
-}
-
-// При записи — обновляем все реплики
-async function setHotKey(baseKey: string, value: any): Promise<void> {
-  const pipeline = redis.pipeline();
-  for (let i = 0; i < 5; i++) {
-    pipeline.set(`${baseKey}:replica:${i}`, value, 'EX', 3600);
-  }
-  await pipeline.exec();
-}
-```
-
----
-
-## Мониторинг кэша
-
-### Ключевые метрики
-
-| Метрика | Что означает | Целевое значение |
-|---------|--------------|------------------|
-| **Hit Rate** | % запросов из кэша | > 90% |
-| **Miss Rate** | % запросов в БД | < 10% |
-| **Latency P50/P99** | Время ответа | P50 < 1ms, P99 < 5ms |
-| **Memory Usage** | Использование памяти | 60-80% |
-| **Eviction Rate** | Скорость вытеснения | < 5%/час |
-| **Connection Count** | Активные соединения | Стабильно |
-
-### Redis INFO команды
-
-```bash
-# Получить статистику по хитам/миссам
-redis-cli INFO stats | grep keyspace
-
-# Результат:
-# keyspace_hits:1234567    ← Количество hit
-# keyspace_misses:1234     ← Количество miss
-
-# Hit rate = hits / (hits + misses) = 99.9%
-
-# Память
-redis-cli INFO memory | grep used_memory_human
-# used_memory_human:1.5G
-
-# Подключения
-redis-cli INFO clients | grep connected_clients
-# connected_clients:150
-```
-
----
-
-## Actionable: С чего начать
-
-### Минимальный Redis wrapper
-
-```typescript
-// Скопируйте этот код и начните использовать
-
-const cache = {
-  // Получить с fallback
-  async get<T>(
-    key: string,
-    fallback: () => Promise<T>,
-    ttl = 3600
-  ): Promise<T> {
-    const cached = await redis.get(key);
-    if (cached) return JSON.parse(cached);
-
-    const data = await fallback();
-    await redis.set(key, JSON.stringify(data), 'EX', ttl);
-    return data;
-  },
-
-  // Инвалидация
-  async invalidate(...keys: string[]): Promise<void> {
-    if (keys.length) await redis.del(...keys);
-  },
-
-  // Установить напрямую
-  async set(key: string, data: any, ttl = 3600): Promise<void> {
-    await redis.set(key, JSON.stringify(data), 'EX', ttl);
-  }
-};
-
-// Использование:
-const user = await cache.get(
-  `user:${id}`,
-  () => db.users.findById(id),
-  3600
-);
-```
-
-### Чеклист внедрения кэширования
-
-```
-□ Определить что кэшировать
-  ├── Частые запросы (top 20% по трафику)
-  ├── Тяжёлые запросы (> 100ms)
-  └── Редко меняющиеся данные
-
-□ Выбрать TTL для каждого типа данных
-  ├── Статические данные: 1-24 часа
-  ├── Динамические данные: 1-30 минут
-  └── Добавить jitter ±10%
-
-□ Продумать инвалидацию
-  ├── Какие события требуют инвалидации?
-  ├── Какие ключи зависят друг от друга?
-  └── TTL + Event-based = надёжнее
-
-□ Настроить мониторинг
-  ├── Hit rate (цель: > 90%)
-  ├── Latency P99
-  └── Memory usage
-
-□ Подготовить план на случай падения кэша
-  ├── Приложение должно работать без кэша
-  ├── Rate limiting на БД
-  └── Graceful degradation
-```
-
----
-
-## Распространённые ошибки
-
-| Ошибка | Почему плохо | Как правильно |
-|--------|--------------|---------------|
-| Кэшировать всё подряд | Память не бесконечна | Только горячие данные |
-| TTL = 0 или нет TTL | Данные никогда не обновятся | Всегда ставить TTL |
-| Забыть про инвалидацию | Stale data | Event-based + TTL |
-| Кэш как source of truth | Потеря данных при падении | БД = source of truth |
-| Сложные ключи | Сложно инвалидировать | Простая структура: entity:id |
-| Игнорировать cache miss | Thundering herd | Locking или SWR |
-
----
-
-## Связи
-
-- Кэш в микросервисах: [[microservices-vs-monolith]]
-- API rate limiting: [[api-design]]
-- Мониторинг кэша: [[observability]]
-- HTTP кэширование: [[network-http-evolution]]
-- Память JVM: [[jvm-memory-model]]
-
----
-
-## Источники
-
-### Теоретические основы
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| T1 | Denning P.J. (1968). *The Working Set Model for Program Behavior.* Communications ACM. | Принцип локальности — формальное обоснование эффективности кэширования |
-| T2 | Bélády L. (1969). *A Study of Replacement Algorithms for a Virtual-Storage Computer.* IBM Systems Journal. | Anomaly: увеличение кэша может ухудшить hit rate для FIFO |
-| T3 | Sleator D., Tarjan R. (1985). *Amortized Efficiency of List Update and Paging Rules.* Communications ACM. | Доказательство k-competitiveness LRU: miss rate ≤ k × OPT |
-
-### Практические руководства
-
-| # | Источник | Тип | Достоверность | Вклад |
-|---|----------|-----|---------------|-------|
-| 1 | [AWS: Database Caching Strategies Using Redis](https://docs.aws.amazon.com/whitepapers/latest/database-caching-strategies-using-redis/caching-patterns.html) | Whitepaper | 0.95 | Caching patterns |
-| 2 | [Redis Documentation](https://redis.io/docs/) | Документация | 0.95 | Commands, data structures |
-| 3 | [Cache Strategies: A Complete Guide with Real-Life Examples](https://dev.to/jaiminbariya/cache-strategies-a-complete-guide-with-real-life-examples-416p) | Статья | 0.85 | Аналогии, примеры |
-| 4 | [ByteByteGo: A Crash Course in Caching](https://blog.bytebytego.com/p/a-crash-course-in-caching-final-part) | Статья | 0.90 | Stampede solutions |
-| 5 | [Azure: Caching Guidance](https://learn.microsoft.com/en-us/azure/architecture/best-practices/caching) | Документация | 0.95 | Best practices |
-| 6 | [Redis: Distributed Locks](https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/) | Документация | 0.95 | Redlock algorithm |
-| 7 | [Medium: Multi-Level Caching in Microservices](https://medium.com/@jazeem10/distributed-multi-level-caching-in-microservices-a0bc29221dcb) | Статья | 0.80 | L1/L2 architecture |
-| 8 | [Hazelcast: Caching Best Practices](https://hazelcast.com/foundations/caching/caching-best-practices/) | Руководство | 0.85 | Best practices |
-| 9 | [Redis Blog: Caching Strategies](https://redis.io/blog/why-your-caching-strategies-might-be-holding-you-back-and-what-to-consider-next/) | Статья | 0.90 | Modern patterns |
-| 10 | [Martin Fowler: Two Hard Things](https://martinfowler.com/bliki/TwoHardThings.html) | Статья | 0.95 | Cache invalidation |
-| 11 | [Thundering Herd Problem Solutions](https://howtech.substack.com/p/thundering-herd-problem-cache-stampede) | Статья | 0.85 | Stampede prevention |
-| 12 | [CodeAnalogies: Web Caching Explained](https://blog.codeanalogies.com/2018/06/11/web-caching-explained-by-buying-milk-at-the-supermarket/) | Статья | 0.80 | Beginner analogies |
-
----
-
-**Последняя верификация**: 2026-01-02
-**Уровень достоверности**: high
-
----
-
-*Проверено: 2026-01-09*
-
----
-
-## Проверь себя
-
-> [!question]- Black Friday: ваш интернет-магазин, 10,000 RPS. Самый популярный товар (iPhone) — 50% всех запросов. TTL истекает — 5000 запросов одновременно идут в БД. Какие 3 механизма защиты вы комбинируете и почему?
-> 1. **Distributed Lock:** Только один запрос идёт в БД, остальные ждут результат (SET key value NX PX 30000). 2. **TTL Jitter:** Добавить ±10-20% рандомизации к TTL всех ключей, чтобы они не истекали одновременно. 3. **L1 Local Cache (Caffeine/LRU) + L2 Redis:** Горячие ключи хранить в памяти процесса (0ms, без сети), Redis как L2. Дополнительно: Stale-While-Revalidate — отдавать stale данные мгновенно, обновлять в фоне. Для iPhone это приемлемо: цена не менялась за последние 5 секунд.
-
-> [!question]- Пользователь обновил email в профиле, но в ленте друзей его имя показывается со старым email ещё час. Какая проблема кэширования здесь и какие 2 подхода к инвалидации вы бы скомбинировали?
-> Проблема: **stale data** — кэш ленты содержит денормализованные данные пользователя, при обновлении профиля инвалидируется только user:123, но не feed:* где встроены данные пользователя. Комбинация: (1) **Event-based инвалидация** с картой зависимостей: при обновлении user инвалидировать user:*, feed:*, team:*:members. (2) **TTL как safety net:** даже если забыли зависимость, через TTL данные обновятся. Паттерн CacheInvalidator с регистрацией зависимостей entity→keys решает системно. Pub/Sub для уведомления всех инстансов в распределённой системе.
-
-> [!question]- Ваш API показывает Cache-Control: no-cache для профиля пользователя. Коллега говорит: "no-cache значит не кэшировать". Он прав? Объясните разницу между no-cache, no-store и private.
-> Коллега НЕ прав. **no-cache**: можно кэшировать, но ОБЯЗАТЕЛЬНО проверять свежесть перед использованием (If-None-Match / ETag). Браузер спросит "изменилось?" перед каждым использованием. **no-store**: НИКОГДА не сохранять — для sensitive данных (пароли, токены, баланс). **private**: кэшировать ТОЛЬКО в браузере пользователя, НЕ на CDN/proxy — для персональных данных (профиль, настройки). Для профиля пользователя правильно: `private, max-age=300` (5 мин, только в браузере) или `private, no-cache` (кэш с обязательной ревалидацией через ETag).
-
-> [!question]- Write-Behind кэширование для лайков Instagram — данные пишутся в Redis и асинхронно в БД. Какой риск это создаёт и для каких типов данных Write-Behind категорически недопустим?
-> Риск: если Redis упадёт до записи в БД — **данные ПОТЕРЯНЫ навсегда**. Нет автоматического recovery. Для лайков это приемлемо (потерять несколько лайков не критично). **Категорически недопустим для:** финансовых транзакций (деньги), заказов (e-commerce), медицинских записей, аутентификации (сессии). Для денег используется Write-Through (синхронная запись в оба хранилища) или даже БД-first с инвалидацией кэша. Правило: если потеря данных = юридические/финансовые последствия — Write-Through или Cache-Aside.
-
----
-
-## Ключевые карточки
-
-4 стратегии кэширования — когда какую?
-?
-Cache-Aside (90% случаев): read-heavy, app управляет кэшем и БД. Write-Through: консистентность критична (банки). Write-Behind: некритичные данные, высокая частота записи (лайки, метрики). Read-Through: упрощение кода, кэш сам ходит в БД.
-
-Что такое Cache Stampede (Thundering Herd) и 3 решения?
-?
-Популярный ключ истекает → тысячи запросов одновременно в БД → БД падает. Решения: (1) Distributed Lock — один обновляет, остальные ждут. (2) Stale-While-Revalidate — отдаём старое, обновляем в фоне. (3) TTL Jitter — рандомизация ±10% чтобы ключи не истекали одновременно.
-
-Cache Penetration — что это и как защититься?
-?
-Запросы несуществующих данных всегда проходят в БД (кэш не помогает). Решения: (1) Кэшировать NULL с коротким TTL (5 мин). (2) Bloom Filter — вероятностная структура, говорит "точно нет" за O(1) без обращения к сети.
-
-Redis vs Memcached — ключевые различия (2025)?
-?
-Redis: 10+ типов данных, persistence (RDB+AOF), Pub/Sub, Lua scripting, single-threaded + I/O threads. Лицензия AGPLv3 с v8.0. Memcached: только strings, нет persistence, full multi-threaded, BSD лицензия. Альтернативы Redis: Valkey (Linux Foundation), KeyDB, Dragonfly.
-
-L1 + L2 кэширование — зачем два уровня?
-?
-L1 = in-process cache (Caffeine/LRU), 0ms, без сети, ограничен памятью процесса. L2 = Redis, 1-2ms, shared между инстансами. L1 решает Hot Key проблему: 10K RPS на один Redis shard → bottleneck. С L1 большинство запросов не покидают процесс.
-
-ETag + If-None-Match — как экономят трафик?
-?
-Первый запрос: сервер отдаёт данные + ETag (хеш контента). Второй запрос: клиент отправляет If-None-Match с ETag. Если данные не изменились → 304 Not Modified (тело НЕ передаётся). Экономия: не передаём полный ответ, только заголовки.
-
-Cache-Control: immutable — когда использовать?
-?
-Для файлов с хешем в имени: app.abc123.js. Файл НИКОГДА не изменится — при изменении кода генерируется НОВЫЙ файл с НОВЫМ хешем. Можно кэшировать на 1 год. ETag не нужен. Браузер автоматически загрузит новый файл по новому URL.
-
-Почему при обновлении данных лучше DELETE из кэша, а не SET?
-?
-DELETE проще (не нужно дублировать логику формирования кэша) и безопаснее (меньше шансов на inconsistency между кэшем и БД). Следующий GET подгрузит свежие данные из БД. SET при обновлении создаёт риск race condition между параллельными записями.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[performance-optimization]] | Кэширование — один из инструментов оптимизации |
-| Углубиться | [[architecture-distributed-systems]] | Consistency модели влияют на стратегию кэширования |
-| HTTP кэширование | [[network-http-evolution]] | Детали Cache-Control, ETag, CDN |
-| Память | [[jvm-memory-model]] | Как in-process кэш (Caffeine/Guava) работает с GC |
-| Мониторинг | [[observability]] | Метрики кэша: hit rate, latency, eviction |
-| Смежная тема | [[architecture-rate-limiting]] | Rate limiting часто реализуется через Redis |
-| Обзор | [[architecture-overview]] | Карта всех архитектурных тем |
+</details>

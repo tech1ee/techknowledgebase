@@ -1,8 +1,9 @@
 ---
-title: "Композиция vs Наследование: когда что выбирать"
+title: "Composition and Inheritance: Choosing the Right Relationship"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-01
 type: concept
+status: published
 tags:
   - topic/programming
   - topic/oop
@@ -14,68 +15,67 @@ related:
   - "[[decorator-pattern]]"
   - "[[kotlin-oop]]"
   - "[[kotlin-advanced-features]]"
+prerequisites:
+  - "[[code-explained-from-zero]]"
+  - "[[testing-fundamentals]]"
+reading_time: 17
+difficulty: 3
 ---
 
-# Композиция vs Наследование: когда что выбирать
+# Composition and Inheritance: Choosing the Right Relationship
 
-Джо Армстронг, создатель Erlang, сформулировал проблему так: "Вы хотели банан, но получили гориллу, которая держит банан, и все джунгли в придачу." `Stack` в Java наследует `Vector` -- а значит, можно вызвать `add(index, element)` на стеке. `Properties` наследует `Hashtable` -- и принимает любые объекты, хотя работает только со строками. Эти ошибки из стандартной библиотеки Java живут десятилетиями, потому что сломать обратную совместимость нельзя. Kotlin учёл этот урок: классы `final` по умолчанию, а делегирование через `by` встроено в язык.
+Inheritance and composition solve different design problems. Inheritance creates a subtype relationship and may also reuse implementation. Composition builds behavior from objects that a type holds or receives as collaborators. Delegation forwards part or all of an interface to another object. Here, “composition” is the broad design sense; it does not assert that every collaborator shares the owner’s lifecycle in the stricter UML sense. Kotlin supports all three, but its syntax does not make their contracts interchangeable.
 
----
+A useful question is not simply whether a diagram looks like “is-a” or “has-a.” Ask what callers are entitled to expect from the type, which behavior may vary, and which implementation details could change independently. Inheritance can be the clearest answer when a subtype preserves its parent’s behavioral contract or a framework requires an extension point. Composition is useful when behavior is a replaceable part. Kotlin’s `by` syntax reduces forwarding code for interfaces, while still leaving the delegated object’s own behavior and state in control.
 
-## Теоретические основы
+The [[CompositionExamples.kt|complete Kotlin/JVM example module]] compiles the examples on the local Kotlin compiler and runs 25 assertions. Its [runner](../../cs-fundamentals/examples/check_composition_examples.py) verifies that every published Kotlin block is an exact excerpt from the complete source file. The observed `HashSet` example is scoped to the locally tested Oracle Java 17 runtime; the collection contract does not promise its internal call sequence.
 
-> **Композиция** — механизм построения сложных объектов из более простых через включение (has-a relationship). **Наследование** — механизм определения нового типа как расширения существующего (is-a relationship). Принцип «предпочитай композицию наследованию» формализован GoF (1994) и обоснован через **Fragile Base Class Problem** и **нарушение инкапсуляции**.
+The distinction matters in everyday APIs. A subtype can compile and still reject inputs that its parent accepted, return a weaker result, or leave required state behind after a call.
 
-### Формальная модель отношений
+## Separate the type relationship from implementation reuse
 
-| Отношение | Формальное определение | Семантика | Связанность |
-|-----------|----------------------|-----------|-------------|
-| **Наследование** (is-a) | S <: T — подтиповое отношение | S является разновидностью T | Высокая: S зависит от реализации T |
-| **Композиция** (has-a) | A содержит поле типа B | A использует B через интерфейс | Низкая: A зависит только от контракта B |
-| **Делегирование** (by) | A переадресует вызовы B | A имеет тот же интерфейс, реализация в B | Минимальная: зависимость от интерфейса |
+A subtype promises callers that the new type can be used wherever the parent type is expected. That promise concerns behavior: preconditions, results, invariants and observable side effects. Matching method names or inheriting fields does not prove that a subtype keeps the parent’s contract. The behavioral tests in [[solid-principles]] explain this as the Liskov Substitution Principle.
 
-### Fragile Base Class Problem (формально)
+Implementation inheritance is one way to reuse code. A child inherits accessible state and methods; its own constructors must initialize the child and invoke the parent constructor as required by the language. Its behavior can also depend on which parent methods call one another. That coupling is acceptable when the parent was designed and documented for extension. It becomes a maintenance risk when a child silently depends on implementation choices that the parent contract never guaranteed.
 
-Михаелис и Россберг (2001) формализовали проблему:
-- **Инвариант**: изменение реализации базового класса T не должно влиять на корректность подкласса S
-- **Нарушение**: наследование реализации создаёт **implicit coupling** — S зависит от внутренних деталей T
-- **Следствие**: безобидное изменение в T может нарушить контракт S без изменения интерфейса
+Composition means an object stores or receives another object and uses it to perform a task. The relationship may be expressed with a concrete class or an interface. Use an interface when an implementation must vary or a test needs a fake. Separate component ownership can justify the same boundary. Otherwise, direct construction may be simpler because a wrapper without a real seam adds indirection without reducing coupling.
 
-### Принцип GoF (1994)
+Picture a plugin system. Different providers may wrap libraries with unrelated inheritance trees, while a shared interface gives callers one stable contract. Each adapter preserves its provider’s semantics at the boundary, so consumers do not need to learn those internal types.
 
-> "Favor object composition over class inheritance"
+Delegation is a forwarding technique. In Kotlin, `class Wrapper(value: Service) : Service by value` asks the compiler to implement the interface by forwarding its members to `value`. A wrapper can override selected members, but those overrides do not change how the delegated object calls its own methods. This distinction matters when a default method calls another method on `this`.
 
-GoF обосновали: наследование = white-box reuse (подкласс видит внутренности), композиция = black-box reuse (используется только интерфейс). Black-box reuse предпочтительнее, т.к. не нарушает инкапсуляцию.
+| Technique | What it expresses | Coupling to consider |
+|---|---|---|
+| Subtyping | A value can honor a parent type’s behavioral contract | Changes to the parent’s contract and extension hooks affect every subtype |
+| Composition | One object owns or uses another collaborator | The owner still depends on that collaborator’s API and lifecycle |
+| Interface delegation | An object forwards interface members to a delegate | Calls forwarded to the delegate execute in the delegate’s context |
 
-> **См. также**: [[oop-fundamentals]] — основы ООП, [[solid-principles]] — LSP как формализация корректного наследования, [[decorator-pattern]] — композиция в действии
+The arrows represent different promises. A subtype participates in its parent’s contract. A composed owner controls how it uses a collaborator. A delegated wrapper exposes an interface while forwarding selected calls to another object.
 
----
+```mermaid
+flowchart LR
+  subgraph Inheritance
+    Child[Subtype] -->|must preserve| Parent[Parent contract]
+  end
+  subgraph Composition
+    Owner[Owner] -->|has or uses| Collaborator[Collaborator]
+  end
+  subgraph Delegation
+    Wrapper[Interface wrapper] -->|implements| API[Interface contract]
+    Wrapper -->|forwards calls to| Delegate[Delegate object]
+  end
+```
 
+Composition does not automatically make a design loosely coupled. An owner that constructs a large concrete dependency internally may be more difficult to replace than a small, documented subtype. Choose the seam that reflects real variation or an explicit ownership boundary, then test that boundary.
 
+Consider caching: it changes behavior. A wrapper can isolate that policy, so its contract must specify freshness, invalidation and what a call that bypasses the cache promises.
 
-Идея "предпочитай композицию наследованию" не нова:
+## A concrete fragile-base example
 
-| Год | Источник | Вклад |
-|-----|----------|-------|
-| **1994** | GoF "Design Patterns" | "Favor object composition over class inheritance" -- принцип #2 |
-| **2001** | Bloch "Effective Java" | Item 18: "Favor composition over inheritance" с примером `InstrumentedHashSet` |
-| **2004** | Армстронг (Erlang) | "Gorilla-Banana" метафора -- проблема транзитивных зависимостей |
-| **2016** | Kotlin 1.0 | Классы `final` по умолчанию + делегирование `by` на уровне языка |
-| **2017** | Москала "Effective Kotlin" | Item 36: "Prefer composition over inheritance" с Kotlin-примерами |
-
-GoF в 1994 году предупреждали: наследование реализации нарушает инкапсуляцию, потому что подкласс зависит от деталей реализации родителя. 30 лет спустя Kotlin сделал этот принцип частью синтаксиса.
-
----
-
-## Проблема: Fragile Base Class
-
-**Fragile Base Class Problem** -- фундаментальная проблема наследования реализации. Безобидное изменение в базовом классе ломает наследников, которые зависят от деталей реализации.
-
-### Классический пример Bloch (Item 18)
+A subclass can extend a collection and count each `add`, then also increment the counter before calling `addAll`. On the tested Oracle Java 17 runtime, the inherited `AbstractCollection.addAll` loops over its elements and calls `add` on the receiver. Virtual dispatch therefore reaches the subclass override as well as the manual increment:
 
 ```kotlin
-// ❌ Наследование от HashSet -- классическая ошибка
-open class InstrumentedHashSet<E> : HashSet<E>() {
+private class InstrumentedHashSet<E> : HashSet<E>() {
     var addCount = 0
         private set
 
@@ -86,569 +86,127 @@ open class InstrumentedHashSet<E> : HashSet<E>() {
 
     override fun addAll(elements: Collection<E>): Boolean {
         addCount += elements.size
-        return super.addAll(elements) // 💥 Проблема!
-    }
-}
-
-val set = InstrumentedHashSet<String>()
-set.addAll(listOf("A", "B", "C"))
-println(set.addCount) // Ожидаем 3, получаем 6!
-```
-
-**Почему 6?** Внутри `HashSet.addAll()` вызывает `add()` для каждого элемента. Наш `addAll()` прибавляет 3, затем `super.addAll()` трижды вызывает наш переопределённый `add()`, который прибавляет ещё 3. Итого: 6.
-
-Это и есть **Fragile Base Class**: мы зависим от внутренней реализации `HashSet`, которая может измениться в любой версии JDK.
-
-### Ещё хуже: скрытая ловушка
-
-```kotlin
-// ❌ Родитель добавляет новый метод в следующей версии
-open class BaseCollection<E> {
-    open fun add(element: E) { /* ... */ }
-    // В версии 2.0 добавили:
-    // open fun addChecked(element: E): Boolean { ... }
-}
-
-// Наш подкласс случайно имеет метод с тем же именем,
-// но ДРУГОЙ семантикой
-class MyCollection<E> : BaseCollection<E>() {
-    // Раньше это был наш метод, теперь он "переопределяет" базовый!
-    fun addChecked(element: E): Boolean {
-        // Наша логика, несовместимая с контрактом родителя
-        return true
+        return super.addAll(elements)
     }
 }
 ```
 
-> [!info] Kotlin-нюанс
-> Kotlin защищает от этой проблемы: если в базовом классе появляется метод с сигнатурой, совпадающей с методом наследника, компилятор **требует** явно указать `override`. Без `override` код не скомпилируется. В Java такой метод молча "переопределит" родительский.
+For three new elements, this example reports six calls while the set contains three values. Reviewers should trace the full dispatch path across inherited methods and exercise the public operation, because an override body alone can hide how a superclass routes work. This example does not make every inheritance relationship invalid. The subclass’s counter assumes how a parent implements bulk insertion, even though `Set.addAll` does not promise that a particular implementation will call the child’s `add` method. The Oracle JDK 17 source distributed with the local runtime confirms this call path. This observation supports the behavior of this runtime; it is not a guarantee about every Java or Kotlin collection.
 
----
+The counter also needs a precise name. `addCount` above records calls, including attempts to insert a value that may already exist. It does not count distinct values added. This matters because an example that looks like a subtype bug can also be an instrumentation contract bug.
 
-## Наследование в Kotlin: осознанный выбор
+The issue is often called the fragile base class problem: a child relies on behavior that the parent never made part of its contract. Not every change to a base implementation causes such a failure, and “inheritance always breaks encapsulation” is too broad. The risk is strongest when parent methods call overridable methods, a subclass changes their meaning, and the relationship was not designed for that extension. Leonid Mikhajlov and Emil Sekerinski’s 1998 paper is a source for further reading on the problem; the citation identifies the paper but does not claim this chapter reproduces its formal argument.
 
-### final по умолчанию -- революционное решение
+Java’s legacy `Stack` illustrates a different API-design tradeoff. In Java 17 it extends `Vector`, so the stack type also exposes list operations that do not follow a LIFO-only interface. The official documentation recommends the `Deque` interface for stack operations. The class remains part of Java’s API, so this example does not establish why it was originally designed that way or claim that compatibility is the only reason it remains. Likewise, `Properties` extends `Hashtable<Object, Object>` even though its property-list values are strings; its typed property methods should be used when the property contract is intended.
+
+## Kotlin inheritance is opt-in
+
+Kotlin classes and members are final unless declared `open`. A type author must choose which classes can be subclassed and which methods can be overridden:
 
 ```kotlin
-class User(val name: String)  // final! Нельзя наследовать
-
-// Для наследования нужен явный opt-in:
 open class Animal(val name: String) {
-    open fun speak() = "..."        // Явно разрешили override
-    fun breathe() = "Дышу"          // final метод -- нельзя override
+    open fun sound(): String = "unknown"
+    fun breathe(): String = "breathing"
 }
 
 class Dog(name: String) : Animal(name) {
-    override fun speak() = "Гав!"
-    // override fun breathe() = ...  // ❌ Ошибка компиляции!
+    override fun sound(): String = "bark"
 }
 ```
 
-Блох в "Effective Java" (Item 17) рекомендует: "Design and document for inheritance, or prohibit it." Kotlin следует этому: чтобы разрешить наследование, автор класса должен **осознанно** пометить его `open`, продумать контракт и задокументировать поведение.
+This default makes extension points visible in source, but it does not prove that an `open` class is safe to extend. A library that invites subclassing still needs to state constructor invariants, which methods can be overridden, what order methods run in, and whether callbacks may re-enter the object. An `open` class is an API commitment. Client subclasses may depend on protected state or callback order, so the author must document those hooks or keep them closed. Joshua Bloch’s *Effective Java* is a useful further reference on designing types for inheritance, but a book title or publisher page is not a substitute for the contract of the specific class.
 
-```
-    Java:  class = open by default     ← Нужно явно закрывать (final)
-    Kotlin: class = final by default   ← Нужно явно открывать (open)
-
-    Java-подход: "Всё открыто, пока не закроешь"
-    Kotlin-подход: "Всё закрыто, пока не откроешь"
-```
-
-### sealed class: контролируемая иерархия
-
-Когда наследование **нужно**, но набор наследников должен быть **фиксированным**:
+Kotlin also has interfaces with default method bodies. They can express shared behavior without imposing a class hierarchy, although an interface cannot store instance state. Use an abstract class when multiple implementations need shared state or a fixed algorithm with deliberate extension steps. Keep those steps narrow so an override cannot bypass required validation or cleanup.
 
 ```kotlin
-sealed class PaymentResult {
-    data class Success(val transactionId: String, val amount: Double) : PaymentResult()
-    data class Declined(val reason: String) : PaymentResult()
-    data class Error(val exception: Throwable) : PaymentResult()
-    data object Processing : PaymentResult()
-}
-
-fun handlePayment(result: PaymentResult): String = when (result) {
-    is PaymentResult.Success    -> "Оплачено: ${result.amount}₽"
-    is PaymentResult.Declined   -> "Отклонено: ${result.reason}"
-    is PaymentResult.Error      -> "Ошибка: ${result.exception.message}"
-    PaymentResult.Processing    -> "Обработка..."
-    // else не нужен -- компилятор знает все варианты!
-}
-```
-
-> [!info] Kotlin-нюанс
-> `sealed class` -- это **алгебраический тип** (Sum Type). Компилятор проверяет exhaustiveness в `when`: добавили новый подтип -- все `when`-выражения, где не обработан новый вариант, перестанут компилироваться. Это наследование, но **безопасное**: иерархия закрыта, контракт гарантирован.
-
-### abstract class: шаблонный метод
-
-Когда нужна **общая логика** с точками расширения:
-
-```kotlin
-abstract class DataProcessor<T> {
-    // Template Method: фиксированный алгоритм
-    fun process(input: String): T {
-        validate(input)
-        val parsed = parse(input)
-        val result = transform(parsed)
-        log(result)
-        return result
-    }
-
-    protected open fun validate(input: String) {
+abstract class TextProcessor {
+    fun process(input: String): String {
         require(input.isNotBlank()) { "Input must not be blank" }
+        return transform(parse(input.trim()))
     }
 
-    protected abstract fun parse(input: String): T
-    protected abstract fun transform(parsed: T): T
-
-    private fun log(result: T) {
-        println("Processed: $result")
-    }
+    protected abstract fun parse(input: String): String
+    protected abstract fun transform(parsed: String): String
 }
 
-class JsonProcessor : DataProcessor<Map<String, Any>>() {
-    override fun parse(input: String): Map<String, Any> = TODO("JSON parsing")
-    override fun transform(parsed: Map<String, Any>) = parsed.filterKeys { it != "internal" }
+class UppercaseProcessor : TextProcessor() {
+    override fun parse(input: String): String = input
+    override fun transform(parsed: String): String = parsed.uppercase()
 }
 ```
 
----
+The public `process` method keeps the required sequence together, while subclasses supply the two named steps. This is the Template Method pattern. It fits when that sequence is a stable part of the contract. If the steps need independent implementations, separate collaborators may communicate the boundaries more clearly.
 
-## Композиция в Kotlin: сила делегирования
+## Use sealed types to model a closed set of cases
 
-### Решение проблемы Bloch через композицию
+A sealed class or interface restricts where direct subclasses may be declared, and the compiler can see the hierarchy when checking an exhaustive `when` expression. Kotlin’s current rules scope direct subclasses to the same package and module. Adding a new case can therefore reveal a missing branch in code that relies on exhaustiveness; an `else` branch still intentionally accepts all cases not named.
+
+A sealed hierarchy is useful for a finite domain choice, especially when alternatives carry different data. It is not automatically “safe inheritance” for implementation reuse, and it need not use a class when an enum is enough.
 
 ```kotlin
-// ✅ Композиция вместо наследования
-class InstrumentedSet<E>(
-    private val inner: MutableSet<E> = mutableSetOf()
-) : MutableSet<E> by inner {
+sealed interface DeliveryResult {
+    data class Accepted(val receiptId: String) : DeliveryResult
+    data class Rejected(val reason: String) : DeliveryResult
+    data object Queued : DeliveryResult
+}
 
-    var addCount = 0
+fun describe(result: DeliveryResult): String = when (result) {
+    is DeliveryResult.Accepted -> "Accepted ${result.receiptId}"
+    is DeliveryResult.Rejected -> "Rejected: ${result.reason}"
+    DeliveryResult.Queued -> "Queued"
+}
+```
+
+Here the alternatives carry different information, so named variants help callers handle each outcome. An enum with three names would not hold the receipt identifier or rejection reason. Conversely, when every case has the same shape and behavior, adding a hierarchy can make a small enum harder to use.
+
+## Compose behavior behind an intentional interface
+
+A wrapper can instrument a set without promising that its wrapper type is a kind of `HashSet`. Kotlin’s interface delegation supplies the unchanged `MutableSet` operations, while the wrapper defines exactly what it wants to count:
+
+```kotlin
+class InstrumentedSet<E>(private val inner: MutableSet<E>) : MutableSet<E> by inner {
+    var successfulAdds = 0
         private set
 
     override fun add(element: E): Boolean {
-        addCount++
-        return inner.add(element)
+        val changed = inner.add(element)
+        if (changed) successfulAdds++
+        return changed
     }
 
     override fun addAll(elements: Collection<E>): Boolean {
-        addCount += elements.size
-        return inner.addAll(elements) // Вызывает inner.addAll, НЕ наш add!
-    }
-}
-
-val set = InstrumentedSet<String>()
-set.addAll(listOf("A", "B", "C"))
-println(set.addCount) // ✅ 3 -- корректно!
-```
-
-**Ключевое отличие:** `inner.addAll()` вызывает `inner.add()` -- метод самого `inner`, а не наш переопределённый. Мы больше не зависим от деталей реализации `HashSet`.
-
-> [!info] Kotlin-нюанс
-> Ключевое слово `by` генерирует все методы `MutableSet` с делегированием к `inner` **на этапе компиляции**. Это не рефлексия, не proxy -- прямые вызовы. Zero runtime overhead. В Java для аналогичного решения нужно вручную написать ~20 методов-делегатов (forwarding methods).
-
----
-
-## Kotlin `by` делегирование: deep dive
-
-### Делегирование классов (Class Delegation)
-
-```kotlin
-interface Logger {
-    fun log(message: String)
-    fun error(message: String)
-    fun setLevel(level: Int)
-}
-
-class ConsoleLogger : Logger {
-    override fun log(message: String) = println("[LOG] $message")
-    override fun error(message: String) = System.err.println("[ERR] $message")
-    override fun setLevel(level: Int) = println("Level set to $level")
-}
-
-// Декоратор: добавляем timestamp без наследования
-class TimestampLogger(
-    private val delegate: Logger
-) : Logger by delegate {
-    // Переопределяем только то, что нужно
-    override fun log(message: String) {
-        delegate.log("[${System.currentTimeMillis()}] $message")
-    }
-    // error() и setLevel() автоматически делегируются!
-}
-
-// Множественное делегирование: один класс, несколько интерфейсов
-interface Closeable {
-    fun close()
-}
-
-class ManagedLogger(
-    logger: Logger,
-    closeable: Closeable
-) : Logger by logger, Closeable by closeable
-// Все методы Logger → logger, метод close() → closeable
-```
-
-### Что генерирует компилятор
-
-```kotlin
-// Вы пишете:
-class TimestampLogger(private val delegate: Logger) : Logger by delegate {
-    override fun log(message: String) { /* ... */ }
-}
-
-// Компилятор генерирует:
-class TimestampLogger(private val delegate: Logger) : Logger {
-    override fun log(message: String) { /* ваш код */ }
-    override fun error(message: String) = delegate.error(message)  // ← сгенерировано
-    override fun setLevel(level: Int) = delegate.setLevel(level)   // ← сгенерировано
-}
-```
-
-### Делегирование свойств (Property Delegation)
-
-Kotlin позволяет делегировать не только интерфейсы, но и отдельные свойства:
-
-```kotlin
-import kotlin.properties.Delegates
-
-class UserSettings {
-    // lazy -- вычисляется один раз при первом доступе (thread-safe)
-    val config: Map<String, String> by lazy {
-        println("Загрузка конфига...")
-        loadConfigFromDisk() // Дорогая операция
-    }
-
-    // observable -- уведомляет при изменении
-    var theme: String by Delegates.observable("light") { prop, old, new ->
-        println("Тема изменена: $old → $new")
-        applyTheme(new)
-    }
-
-    // vetoable -- может отклонить изменение
-    var fontSize: Int by Delegates.vetoable(14) { _, _, new ->
-        new in 8..72 // Разрешаем только размеры от 8 до 72
-    }
-
-    // Делегирование к Map -- свойства из словаря
-    class User(properties: Map<String, Any?>) {
-        val name: String by properties
-        val age: Int by properties
-        val email: String by properties
-    }
-}
-
-// Использование Map delegation
-val user = UserSettings.User(
-    mapOf("name" to "Алиса", "age" to 28, "email" to "alice@example.com")
-)
-println(user.name)  // "Алиса"
-println(user.age)   // 28
-```
-
-### Пользовательский делегат
-
-```kotlin
-import kotlin.reflect.KProperty
-
-// Делегат с валидацией
-class Trimmed {
-    private var value: String = ""
-
-    operator fun getValue(thisRef: Any?, property: KProperty<*>): String = value
-
-    operator fun setValue(thisRef: Any?, property: KProperty<*>, newValue: String) {
-        value = newValue.trim()
-    }
-}
-
-// Делегат с логированием
-class Logged<T>(private var value: T) {
-    operator fun getValue(thisRef: Any?, property: KProperty<*>): T {
-        println("Чтение ${property.name}: $value")
-        return value
-    }
-
-    operator fun setValue(thisRef: Any?, property: KProperty<*>, newValue: T) {
-        println("Запись ${property.name}: $value → $newValue")
-        value = newValue
-    }
-}
-
-class RegistrationForm {
-    var username: String by Trimmed()       // Автоматический trim
-    var email: String by Trimmed()
-    var debugValue: Int by Logged(0)        // Логирование доступа
-}
-
-val form = RegistrationForm()
-form.username = "  Алиса  "
-println(form.username) // "Алиса" -- пробелы убраны автоматически
-```
-
----
-
-## Когда что выбирать: Decision Framework
-
-```
-                 Нужно повторно использовать поведение?
-                              │
-                    ┌─────────┴─────────┐
-                    │                   │
-                   ДА                  НЕТ → Не наследуй, не компонуй
-                    │
-             Это "is-a" отношение?
-            (Circle IS-A Shape?)
-                    │
-          ┌─────────┴─────────┐
-          │                   │
-         ДА                  НЕТ → Композиция
-          │                        (has-a, uses-a)
-     Ты контролируешь
-     базовый класс?
-          │
-    ┌─────┴─────┐
-    │           │
-   ДА          НЕТ → Композиция
-    │                 (нельзя гарантировать
-    │                  стабильность контракта)
-    │
-  Набор наследников
-  известен заранее?
-    │
-  ┌─┴────────┐
-  │          │
- ДА         НЕТ → abstract class + open
-  │               (Template Method)
-  │
-sealed class
-```
-
-### Когда наследование ПРАВИЛЬНО
-
-| Сценарий | Почему наследование | Kotlin-инструмент |
-|----------|--------------------|--------------------|
-| Закрытая иерархия состояний | Все варианты известны, exhaustive when | `sealed class` / `sealed interface` |
-| Шаблонный метод | Общий алгоритм + точки расширения | `abstract class` |
-| Фреймворк требует | Activity, Fragment, ViewModel | `open class` (framework contract) |
-| Истинное "is-a" | Circle IS-A Shape (Liskov) | `open class` + `override` |
-
-### Когда композиция ПРАВИЛЬНО
-
-| Сценарий | Почему композиция | Kotlin-инструмент |
-|----------|-------------------|--------------------|
-| "has-a" отношение | Car HAS-A Engine, не IS-A Engine | Поле + `by` делегирование |
-| Добавление поведения | Logging, caching, retry | Decorator через `by` |
-| Динамическая смена | Стратегия меняется в runtime | Interface + injection |
-| Множественное "наследование" | Нужны возможности нескольких классов | Multiple `by` delegation |
-| Нет контроля над базовым | Сторонняя библиотека | Wrapper через `by` |
-
----
-
-## Before/After: рефакторинг наследования в композицию
-
-### Пример 1: Логирование через наследование
-
-```kotlin
-// ❌ BEFORE: Наследование для переиспользования логирования
-abstract class BaseRepository {
-    protected fun logQuery(query: String) {
-        println("[${this::class.simpleName}] Query: $query")
-    }
-
-    protected fun logError(error: Throwable) {
-        System.err.println("[${this::class.simpleName}] Error: ${error.message}")
-    }
-}
-
-class UserRepository : BaseRepository() {
-    fun findById(id: Long): User? {
-        logQuery("SELECT * FROM users WHERE id = $id")
-        // ...
-        return null
-    }
-}
-
-class OrderRepository : BaseRepository() {
-    fun findByUserId(userId: Long): List<Order> {
-        logQuery("SELECT * FROM orders WHERE user_id = $userId")
-        // ...
-        return emptyList()
-    }
-}
-// Проблемы:
-// 1. UserRepository IS-A BaseRepository? Нет! Он ИСПОЛЬЗУЕТ логирование
-// 2. Одиночное наследование: нельзя наследовать ещё и BaseCache
-// 3. Все репозитории тащат логирование, даже если не нужно
-```
-
-```kotlin
-// ✅ AFTER: Композиция через интерфейс + делегирование
-interface RepositoryLogger {
-    fun logQuery(source: String, query: String)
-    fun logError(source: String, error: Throwable)
-}
-
-class ConsoleRepositoryLogger : RepositoryLogger {
-    override fun logQuery(source: String, query: String) {
-        println("[$source] Query: $query")
-    }
-    override fun logError(source: String, error: Throwable) {
-        System.err.println("[$source] Error: ${error.message}")
-    }
-}
-
-class UserRepository(
-    private val logger: RepositoryLogger
-) {
-    fun findById(id: Long): User? {
-        logger.logQuery("UserRepository", "SELECT * FROM users WHERE id = $id")
-        return null
-    }
-}
-
-// Легко подменить в тестах:
-class FakeLogger : RepositoryLogger {
-    val queries = mutableListOf<String>()
-    override fun logQuery(source: String, query: String) { queries.add(query) }
-    override fun logError(source: String, error: Throwable) {}
-}
-```
-
-### Пример 2: Android ViewModel с делегированием
-
-```kotlin
-// ❌ BEFORE: Базовый ViewModel со всем подряд
-abstract class BaseViewModel : ViewModel() {
-    protected val _loading = MutableStateFlow(false)
-    val loading: StateFlow<Boolean> = _loading.asStateFlow()
-
-    protected val _error = MutableSharedFlow<String>()
-    val error: SharedFlow<String> = _error.asSharedFlow()
-
-    protected fun launchSafe(block: suspend () -> Unit) {
-        viewModelScope.launch {
-            try {
-                _loading.value = true
-                block()
-            } catch (e: Exception) {
-                _error.emit(e.message ?: "Unknown error")
-            } finally {
-                _loading.value = false
-            }
+        var changed = false
+        for (element in elements) {
+            if (add(element)) changed = true
         }
+        return changed
     }
 }
-
-// Каждый ViewModel наследует ВСЁ, даже если не нужно:
-class ProfileViewModel : BaseViewModel() { /* ... */ }
-class SettingsViewModel : BaseViewModel() { /* ... */ }
 ```
 
-```kotlin
-// ✅ AFTER: Композиция через делегирование
-interface LoadingState {
-    val loading: StateFlow<Boolean>
-    fun setLoading(isLoading: Boolean)
-}
+This version counts successful insertions, so duplicates do not raise the counter. Its `addAll` deliberately calls the wrapper’s `add` and returns whether the set changed. A real collection may have a faster bulk operation, but if you use that method, define how instrumentation and the delegate’s implementation affect the result. Avoid claiming a performance advantage without measuring a named workload.
 
-class LoadingStateImpl : LoadingState {
-    private val _loading = MutableStateFlow(false)
-    override val loading: StateFlow<Boolean> = _loading.asStateFlow()
-    override fun setLoading(isLoading: Boolean) { _loading.value = isLoading }
-}
+The constructor accepts a mutable set, so the original owner can still mutate that same set without going through the wrapper. The test demonstrates this aliasing case. Production code can transfer ownership, accept a read-only abstraction where mutation is not needed elsewhere, make a defensive copy when that matches the required semantics, or document shared mutation. A defensive copy also changes identity and may cost memory, so it is a design choice rather than a universal fix.
 
-interface ErrorHandler {
-    val errors: SharedFlow<String>
-    suspend fun emitError(message: String)
-}
+Kotlin generates forwarding members for the declared interface; it does not use reflection to discover methods. That does not mean the call is guaranteed to have zero runtime cost. At minimum, the wrapper stores and calls a delegate. JIT optimization and inlining depend on the compiler and runtime. The complete code tests behavior, not speed.
 
-class ErrorHandlerImpl : ErrorHandler {
-    private val _errors = MutableSharedFlow<String>()
-    override val errors: SharedFlow<String> = _errors.asSharedFlow()
-    override suspend fun emitError(message: String) { _errors.emit(message) }
-}
+## A delegated method runs on its delegate
 
-// ViewModel берёт только то, что нужно:
-class ProfileViewModel(
-    loadingState: LoadingState = LoadingStateImpl(),
-    errorHandler: ErrorHandler = ErrorHandlerImpl()
-) : ViewModel(),
-    LoadingState by loadingState,
-    ErrorHandler by errorHandler {
+A default interface method may call another method on the same receiver. With `by` delegation, the forwarded default method executes on the delegate object; overriding the second method on the wrapper does not rewrite calls inside that delegate. In this example, `printAll` runs on the delegate, so its calls to `printHeader` and `printBody` stay there. A direct call to the wrapper’s override follows a different path:
 
-    fun loadProfile(userId: String) {
-        viewModelScope.launch {
-            setLoading(true)
-            try {
-                // загрузка профиля
-            } catch (e: Exception) {
-                emitError(e.message ?: "Ошибка загрузки")
-            } finally {
-                setLoading(false)
-            }
-        }
-    }
-}
-
-// SettingsViewModel может взять только LoadingState, без ErrorHandler
-class SettingsViewModel(
-    loadingState: LoadingState = LoadingStateImpl()
-) : ViewModel(), LoadingState by loadingState { /* ... */ }
+```mermaid
+sequenceDiagram
+  participant Caller
+  participant Wrapper as CustomPrinter
+  participant Delegate as CapturingPrinter
+  Caller->>Wrapper: printAll()
+  Wrapper->>Delegate: forwarded printAll()
+  Delegate->>Delegate: printHeader()
+  Delegate->>Delegate: printBody()
+  Note over Delegate: Internal calls use the delegate implementation
+  Caller->>Wrapper: printHeader()
+  Wrapper->>Delegate: append custom header to delegate storage
 ```
-
-### Пример 3: UseCase-композиция в Clean Architecture
-
-```kotlin
-// Каждый UseCase -- маленький, тестируемый, композируемый
-interface UseCase<in P, out R> {
-    suspend operator fun invoke(params: P): Result<R>
-}
-
-class ValidateEmailUseCase : UseCase<String, Boolean> {
-    override suspend fun invoke(params: String): Result<Boolean> {
-        return Result.success(params.contains("@") && params.contains("."))
-    }
-}
-
-class CreateUserUseCase(
-    private val validateEmail: ValidateEmailUseCase,
-    private val userRepository: UserRepository,
-    private val notificationService: NotificationService
-) : UseCase<CreateUserParams, User> {
-
-    override suspend fun invoke(params: CreateUserParams): Result<User> {
-        // Композиция: каждый шаг -- отдельный UseCase или сервис
-        val isValid = validateEmail(params.email).getOrElse { return Result.failure(it) }
-        if (!isValid) return Result.failure(InvalidEmailException(params.email))
-
-        val user = userRepository.create(params)
-        notificationService.sendWelcome(user)
-        return Result.success(user)
-    }
-}
-
-data class CreateUserParams(val name: String, val email: String)
-```
-
----
-
-## Паттерны проектирования: наследование vs композиция
-
-| Паттерн | Наследование (GoF) | Композиция (Kotlin) |
-|---------|--------------------|--------------------|
-| **Decorator** | `class LoggingList extends ListDecorator` | `class LoggingList(list: List) : List by list` |
-| **Strategy** | `abstract class Sorter` + подклассы | `fun sort(comparator: (T, T) -> Int)` |
-| **Template Method** | `abstract class` + `override` | `abstract class` (здесь наследование уместно) |
-| **Observer** | `extends Observable` | `Delegates.observable {}` или `Flow` |
-| **Adapter** | `class Adapter extends Target` | `class Adapter(adaptee: Adaptee) : Target by ...` |
-| **Proxy** | `class Proxy extends RealSubject` | `class Proxy(real: Subject) : Subject by real` |
-
----
-
-## Подводные камни
-
-### 1. Делегат не видит переопределённых методов
 
 ```kotlin
 interface Printer {
@@ -660,180 +218,146 @@ interface Printer {
     }
 }
 
-class DefaultPrinter : Printer {
-    override fun printHeader() = println("=== Header ===")
-    override fun printBody() = println("Body content")
+class CapturingPrinter : Printer {
+    val lines = mutableListOf<String>()
+    override fun printHeader() { lines += "=== Header ===" }
+    override fun printBody() { lines += "Body" }
 }
 
-class CustomPrinter(printer: Printer) : Printer by printer {
-    override fun printHeader() = println("*** Custom Header ***")
+class CustomPrinter(private val printer: CapturingPrinter) : Printer by printer {
+    override fun printHeader() { printer.lines += "*** Custom Header ***" }
 }
-
-val custom = CustomPrinter(DefaultPrinter())
-custom.printAll()
-// Выведет:
-// === Header ===     ← НЕ "*** Custom Header ***"!
-// Body content
 ```
 
-**Почему?** `printAll()` делегирован `DefaultPrinter`, и внутри `DefaultPrinter.printAll()` вызывается `DefaultPrinter.printHeader()`, а не `CustomPrinter.printHeader()`. Делегат не знает о переопределениях в обёртке.
+The call `custom.printAll()` is forwarded to `CapturingPrinter.printAll()`, which calls the delegate’s header and body methods. A direct `custom.printHeader()` uses the override. If the wrapper needs a different `printAll`, override that method too and explicitly call the intended wrapper or delegate members. This is not a hidden exception: it follows from forwarding the method call to a separate object.
 
-**Решение:** Переопределите `printAll()` тоже:
+Class delegation can implement interfaces, not an abstract class. If behavior must be selected or changed at runtime, store a strategy object and call it explicitly; static `by` syntax forwards through the delegate chosen when the wrapper is constructed. Multiple interfaces can be delegated to separate objects, but that remains composition with explicit contracts, not multiple inheritance of class state.
+
+## Property delegation has its own contract
+
+Kotlin also allows a property to delegate its getter and setter. The standard library provides common policies, but callers still need to know when they run and what state they own.
+
+| Delegate | Behavior | Check before choosing it |
+|---|---|---|
+| `lazy` | Computes on first access and caches the value | The default synchronization mode is thread-safe on the JVM; choose another mode only when its concurrency assumptions fit |
+| `Delegates.observable` | Runs a handler after every assignment and receives the old and new values | The callback observes a completed assignment and does not veto it |
+| `Delegates.vetoable` | Runs a handler before assignment and accepts or rejects the candidate | A rejected value leaves the previous value in place |
+| `Map` | Reads a property value by its name in a supplied map | Missing keys or incompatible value types fail at access time |
 
 ```kotlin
-class CustomPrinter(private val printer: Printer) : Printer by printer {
-    override fun printHeader() = println("*** Custom Header ***")
-    override fun printAll() {
-        printHeader()   // Наш метод
-        printer.printBody()
+class Settings {
+    var changes = mutableListOf<String>()
+    var theme: String by Delegates.observable("light") { _, old, new ->
+        changes += "$old->$new"
+    }
+    var fontSize: Int by Delegates.vetoable(14) { _, _, new -> new in 8..72 }
+    val configLoads = mutableListOf<String>()
+    val config: String by lazy {
+        configLoads += "loaded"
+        "ready"
     }
 }
 ```
 
-### 2. Наследование sealed class -- не от хорошей жизни
+This example makes each policy visible in the call site. `observable` receives the before/after values after each assignment; add an equality check in the handler if only unequal values should be recorded. `vetoable` accepts only the range used by this example, and `lazy` defers the configuration value until first access. It does not establish that every setting should use a property delegate; a property with an obvious explicit setter may be easier to debug.
+
+A map-backed property is concise when the input schema and types are validated elsewhere. Otherwise, a missing key or incompatible value can fail later than the code that built the map. Keep validation close to the boundary where untyped data becomes a domain object.
 
 ```kotlin
-// ❌ Sealed class как замена enum -- overkill
-sealed class Color {
-    data object Red : Color()
-    data object Green : Color()
-    data object Blue : Color()
+class MapUser(private val values: Map<String, Any?>) {
+    val name: String by values
 }
-// Если все варианты одинаковой структуры → используй enum class
 
-// ✅ Sealed class -- когда структура РАЗНАЯ
-sealed class Shape {
-    data class Circle(val radius: Double) : Shape()
-    data class Rectangle(val width: Double, val height: Double) : Shape()
-    data class Triangle(val a: Double, val b: Double, val c: Double) : Shape()
+private class TrimmedString {
+    private var value = ""
+
+    operator fun getValue(thisRef: Any?, property: KProperty<*>): String = value
+
+    operator fun setValue(thisRef: Any?, property: KProperty<*>, newValue: String) {
+        value = newValue.trim()
+    }
+}
+
+class RegistrationForm {
+    var username: String by TrimmedString()
 }
 ```
 
-### 3. `by` не работает с абстрактными классами
+The custom delegate belongs only where automatic trimming is a real property contract. Otherwise, an explicit setter can be easier to discover. Since the delegate owns state, each delegated property needs the right lifetime; sharing a stateful delegate instance between unrelated owners can couple them unexpectedly.
 
-```kotlin
-// ❌ Нельзя:
-// class MyList(list: AbstractList<Int>) : AbstractList<Int> by list
+## Choose by contract and expected variation
 
-// ✅ Можно только с интерфейсами:
-class MyList(list: MutableList<Int>) : MutableList<Int> by list
-```
+Use inheritance when the new type is genuinely substitutable for the parent and the parent was designed to expose the required extension points. Sealed hierarchies suit finite alternatives, and abstract classes suit stable shared algorithms or state. A framework may require a base class because lifecycle callbacks or construction rules are part of its contract. In that case, follow the framework’s documented hooks instead of creating a second informal base hierarchy around it.
 
-### 4. Утечка мутабельного состояния
+Use composition when a collaborator represents a part, policy or service whose implementation may vary independently. It is often a clearer fit for logging, caching, formatting, persistence and retry policies than inheriting a “base” class that happens to contain helper methods. Pass a dependency at the boundary where it can be replaced or tested; do not turn every private helper into an interface.
 
-```kotlin
-// ❌ Делегат мутабелен -- внешний код может его изменить
-val list = mutableListOf(1, 2, 3)
-val instrumentedList = InstrumentedSet(list)
-list.add(4) // Обходим InstrumentedSet! addCount не увеличился
+Use Kotlin’s `by` delegation when an object should expose an interface that another object already implements and most behavior should pass through unchanged. Use explicit forwarding when the wrapper needs to alter method semantics or preserve an invariant across calls. In both cases, ask which object receives self-calls, who owns the mutable delegate, and whether the forwarding layer is useful to a caller.
 
-// ✅ Защитная копия
-class InstrumentedSet<E>(
-    innerSet: MutableSet<E>
-) : MutableSet<E> by innerSet.toMutableSet() // Копия!
-```
+| Situation | A reasonable starting point | Why it may fit |
+|---|---|---|
+| A finite set of domain outcomes with different data | Sealed interface or class | Exhaustive handling exposes missing cases |
+| A fixed algorithm with a few documented customization steps | Abstract class | Shared sequence and state belong to one base contract |
+| Behavior varies by configuration, tenant or test | Interface or function collaborator | Implementations can be selected independently |
+| A wrapper adds logging or metrics to an existing interface | Composition, optionally `by` | Added behavior stays at a boundary instead of changing the wrapped type |
+| A platform framework requires subclassing | Required framework base type | Lifecycle and construction rules are defined by that framework |
+| A class inherits implementation from a third-party type | Reconsider the dependency | Uncontrolled extension hooks make assumptions harder to verify |
 
----
+These are starting points, not a rule engine. A design with a single stable implementation may be simpler with direct construction. A public extension point deserves more documentation and compatibility care than an internal implementation. Measure the change against the actual call sites and tests rather than counting the number of classes or interfaces.
 
-## Сравнение: наследование vs композиция vs делегирование
+## Patterns describe intent, not a migration quota
 
-```
-┌─────────────────────┬────────────────────┬────────────────────┬────────────────────┐
-│   Критерий          │   Наследование     │   Композиция       │   by-делегирование │
-├─────────────────────┼────────────────────┼────────────────────┼────────────────────┤
-│ Связность           │ Тесная             │ Слабая             │ Слабая             │
-│ Полиморфизм         │ Да (is-a)          │ Нет (has-a)        │ Да (реализует      │
-│                     │                    │                    │ интерфейс)         │
-│ Множественное       │ Нет (1 класс)      │ Да (N полей)       │ Да (N интерфейсов) │
-│ Runtime-замена      │ Нет                │ Да                 │ Нет*               │
-│ Boilerplate         │ Минимум            │ Много              │ Минимум            │
-│ Доступ к protected  │ Да                 │ Нет                │ Нет                │
-│ Fragile Base Class  │ Подвержено         │ Защищено           │ Защищено           │
-│ Overhead            │ Нулевой            │ Зависит            │ Нулевой            │
-└─────────────────────┴────────────────────┴────────────────────┴────────────────────┘
+The GoF book *Design Patterns: Elements of Reusable Object-Oriented Software* is useful further reading for recurring object collaborations. Its publisher page verifies bibliographic details, not every interpretation of a pattern. Many patterns can be expressed with different language features:
 
-* Делегат фиксируется в конструкторе, но можно обойти через var:
-  class Proxy(var delegate: Logger) : Logger by delegate  // ❌ Не работает!
-  // by захватывает delegate в момент создания, замена var не повлияет
-```
+| Intent | A Kotlin-friendly shape | When it helps |
+|---|---|---|
+| Strategy | An interface or function stored by a consumer | A choice changes independently of the consumer |
+| Decorator | A wrapper that implements the same interface | Added behavior belongs around a collaborator |
+| Adapter | A type translating one interface into another | The caller and existing service use different contracts |
+| Template Method | A documented abstract base with a fixed sequence | The algorithm is stable and only named steps vary |
+| Observer | A callback, flow or event interface | Consumers need updates without owning the source |
 
----
+A pattern name does not require a particular inheritance tree. A small function may express a strategy more clearly than a new class, while a framework extension point may legitimately be an abstract class. Choose the shape that preserves the intended behavior and is easiest for callers to understand.
 
-## Проверь себя
+## Review likely failure points
 
-> [!question]- 1. Почему `Stack extends Vector` в Java -- ошибка дизайна? Как бы вы сделали Stack в Kotlin?
-> Stack НЕ является Vector. Stack поддерживает LIFO (push/pop/peek), а Vector -- произвольный доступ по индексу. Наследование от Vector даёт Stack-у методы `add(index, element)`, `remove(index)`, `get(index)` -- все нарушают контракт LIFO. В Kotlin: `class Stack<T>(private val list: MutableList<T> = mutableListOf())` с методами `push()`, `pop()`, `peek()`. Не реализуем `MutableList`, не наследуем -- просто используем внутренне.
+- **The delegate cannot see wrapper overrides.** Forwarded methods execute on the delegate. Override the method that owns the whole behavior when its internal calls must use wrapper behavior.
+- **Shared mutable state bypasses instrumentation.** If callers retain another reference to the delegate, they can mutate it without passing through the wrapper. Document, control or deliberately isolate that alias.
+- **A sealed hierarchy is used where a simple enum would do.** A sum of differently shaped results needs distinct data; identical values with no extra state may not.
+- **Delegation hides runtime failures.** Map-backed properties rely on keys and types that should be validated near the map’s source.
+- **A base class grows into a hidden service container.** Subclasses acquire helpers and state they do not need, which makes future changes harder to localize.
+- **A wrapper duplicates an entire interface by hand.** If every method simply forwards and the contract matches, `by` may reduce boilerplate; if methods need transformation, explicit code keeps the behavior visible.
 
-> [!question]- 2. Чем делегирование `by` отличается от наследования с точки зрения вызова методов? В чём подводный камень?
-> При наследовании, если базовый метод `A()` вызывает виртуальный метод `B()`, и подкласс переопределяет `B()`, то `A()` вызовет переопределённый `B()`. При делегировании `by`, если делегат вызывает `B()` из `A()`, он вызывает **свой** `B()`, а не переопределённый в обёртке. Обёртка "не видна" делегату. Подводный камень: если вы переопределяете `B()` в обёртке, а делегат внутренне вызывает `B()` из другого метода -- ваше переопределение будет проигнорировано.
+A refactor from inheritance to composition is worthwhile when it repairs a specific contract or makes a real behavior boundary replaceable. The operation alone is not an improvement. Keep a characterization test for observable behavior, make one structural change, run the relevant tests, and compare the new dependency path with the old one.
 
-> [!question]- 3. Когда sealed class -- правильный выбор для наследования, а когда это overkill?
-> `sealed class` правилен когда: (1) набор вариантов фиксирован и полностью известен в compile-time; (2) каждый вариант несёт разную структуру данных; (3) нужен exhaustive `when`. Overkill когда: (1) все варианты имеют одинаковые поля → `enum class`; (2) набор должен расширяться внешними модулями → обычный `interface` или `abstract class`; (3) один вариант → обычный `data class`.
+## Check your understanding
 
-> [!question]- 4. Как бы вы переписали код, где 5 ViewModel наследуют BaseViewModel с 300 строками общей логики?
-> Выделить отдельные аспекты BaseViewModel в интерфейсы: `LoadingState`, `ErrorHandler`, `NavigationHandler`, `AnalyticsTracker`. Для каждого создать реализацию. Каждый ViewModel берёт только нужные интерфейсы через `by`-делегирование. Например: `class ProfileViewModel : ViewModel(), LoadingState by LoadingStateImpl(), ErrorHandler by ErrorHandlerImpl()`. Результат: каждый ViewModel декларирует свои зависимости, нет мёртвого кода, каждый аспект тестируется отдельно.
+1. What behavior must a subtype preserve before callers can safely use it in place of its parent?
+2. Which assumption causes the instrumented set to count six calls for three inserted values on the tested Java 17 runtime?
+3. Why does the `Set.addAll` contract not promise that the base implementation will call an overridden `add` method?
+4. What does Kotlin generate for `Interface by delegate`, and which calls still run on the delegate?
+5. Why is `custom.printAll()` different from a direct call to `custom.printHeader()`?
+6. When does an interface boundary enable useful substitution, and when is it an extra layer without a real use?
+7. What does a rejected `vetoable` assignment do to the stored value?
+8. What should be checked before trusting a map-backed delegated property?
+9. Name one case where an abstract base class is clearer than composition.
+10. Pick a base class in your code. Which parts of its behavior are guaranteed to subclasses, and which are only implementation details?
 
----
+## Connected chapters and references
 
-## Ключевые карточки
+| Goal | Resource | Connection |
+|---|---|---|
+| Learn the behavioral subtype contract | [[solid-principles]] | Substitution is a promise about behavior, not just an inheritance arrow |
+| Understand coupling and cohesive boundaries | [[coupling-cohesion]] | Composition still has dependency costs that should be visible |
+| See a wrapper pattern in use | [[decorator-pattern]] | A decorator adds behavior while preserving a caller-facing interface |
+| Review object-model basics | [[oop-fundamentals]] | Classes, interfaces, state and polymorphism |
+| Review Kotlin type and feature choices | [[kotlin-oop]], [[kotlin-advanced-features]] | Language rules that support these designs |
+| Study the design-pattern catalog | [Design Patterns](https://www.informit.com/store/design-patterns-elements-of-reusable-object-oriented-9780201633610) | Publisher record for the GoF book; the full text was not reviewed here |
+| Study inheritance and API contracts in Java | [Effective Java](https://www.pearson.com/en-us/subject-catalog/p/effective-java/P200000000138/9780134685991) | Publisher record for Joshua Bloch’s book; use its examples with the specific JDK contract in view |
+| Explore Kotlin design guidance | [Effective Kotlin](https://kt.academy/book/effectivekotlin) | Author/publisher reference for Kotlin practices; its rules are guidance to evaluate in context |
+| Read the fragile-base problem paper | [Mikhajlov and Sekerinski, “A Study of the Fragile Base Class Problem”](https://doi.org/10.1007/BFb0054099) | Bibliographic record and publisher page; this chapter does not reproduce the paper’s formal model |
 
-Что такое Fragile Base Class Problem?
-?
-Изменение базового класса ломает наследников, которые зависят от деталей реализации. Пример: `HashSet.addAll()` вызывает `add()` внутри -- переопределение `add()` в наследнике неожиданно удваивает счётчик. Решение: композиция вместо наследования -- обёртка делегирует вызовы, не зависит от внутренней реализации.
-
-Почему Kotlin делает классы final по умолчанию?
-?
-Следует принципу Bloch (Effective Java Item 17): "Design and document for inheritance, or prohibit it." Большинство классов не спроектированы для наследования. `final` по умолчанию заставляет автора осознанно открывать класс через `open`, продумывая контракт. Предотвращает Fragile Base Class Problem.
-
-Как работает `by`-делегирование классов в Kotlin?
-?
-`class Wrapper(delegate: Interface) : Interface by delegate` -- компилятор генерирует все методы Interface с перенаправлением к delegate. Не рефлексия -- прямые вызовы в байткоде. Можно переопределить отдельные методы. Ограничение: работает только с интерфейсами, не с абстрактными классами.
-
-В чём разница между `lazy`, `observable` и `vetoable` делегатами?
-?
-`by lazy { }` -- значение вычисляется один раз при первом доступе, потокобезопасно. `by Delegates.observable(initial) { _, old, new -> }` -- callback после каждого изменения значения. `by Delegates.vetoable(initial) { _, old, new -> boolean }` -- callback может отклонить изменение, вернув false.
-
-Когда наследование предпочтительнее композиции?
-?
-(1) Sealed class для закрытых иерархий с exhaustive when. (2) Abstract class для Template Method -- фиксированный алгоритм с переопределяемыми шагами. (3) Framework requirements -- Activity, Fragment, ViewModel. (4) Истинное is-a с гарантией Liskov Substitution Principle. Во всех остальных случаях -- композиция.
-
-Что такое Gorilla-Banana Problem?
-?
-Метафора Джо Армстронга: при наследовании вы получаете не только нужный метод ("банан"), но и весь класс ("гориллу") со всеми его зависимостями ("джунглями"). Наследование Stack от Vector даёт Stack все методы Vector, нарушая LIFO-контракт. Композиция берёт только нужное.
+For language details, consult Kotlin’s official guides to [inheritance](https://kotlinlang.org/docs/inheritance.html), [class delegation](https://kotlinlang.org/docs/delegation.html), [delegated properties](https://kotlinlang.org/docs/delegated-properties.html), [sealed classes and interfaces](https://kotlinlang.org/docs/sealed-classes.html), [interfaces](https://kotlinlang.org/docs/interfaces.html), and [collections](https://kotlinlang.org/docs/collections-overview.html). For the Java examples, compare the [Java 17 `Stack`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/Stack.html), [`Vector`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/Vector.html), [`Properties`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/Properties.html), [`HashSet`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/HashSet.html), and [`AbstractCollection`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/AbstractCollection.html) contracts. The local test’s observation about `AbstractCollection.addAll` comes from the tagged [OpenJDK 17.0.12 source](https://github.com/openjdk/jdk17u/blob/jdk-17.0.12-ga/src/java.base/share/classes/java/util/AbstractCollection.java); implementation details should not be generalized into a collection-interface guarantee.
 
 ---
 
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Фундамент | [[coupling-cohesion]] | Композиция снижает coupling -- разобраться почему |
-| Фундамент | [[solid-principles]] | LSP и OCP определяют границы наследования |
-| Паттерны | [[decorator-pattern]] | Главный паттерн, упрощённый через `by` |
-| Паттерны | [[design-patterns-overview]] | Как GoF-паттерны меняются в Kotlin |
-| Kotlin | [[kotlin-oop]] | Подробно о sealed class, data class, companion |
-| Kotlin | [[kotlin-advanced-features]] | Extension functions, inline, reified |
-| Практика | [[oop-fundamentals]] | Основы ООП: инкапсуляция, полиморфизм, абстракция |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Gamma E. et al. (1994). Design Patterns. Addison-Wesley.** — «Favor object composition over class inheritance» (принцип #2), white-box vs black-box reuse
-- **Liskov B. (1988). Data Abstraction and Hierarchy. OOPSLA.** — формальные требования к корректному наследованию (LSP)
-- **Mikhajlov L., Sekerinski E. (1998). A Study of the Fragile Base Class Problem. ECOOP.** — формализация Fragile Base Class Problem
-
-### Практические руководства
-- Gamma E., Helm R., Johnson R., Vlissides J. (1994). *Design Patterns: Elements of Reusable Object-Oriented Software*. -- Принцип "Favor object composition over class inheritance", паттерны Decorator, Strategy, Proxy.
-- Bloch J. (2018). *Effective Java, 3rd Edition*. -- Item 18: "Favor composition over inheritance"; Item 17: "Design and document for inheritance, or prohibit it". Пример `InstrumentedHashSet`.
-- Москала М. (2021). *Effective Kotlin*. -- Item 36: "Prefer composition over inheritance". Kotlin-специфичные примеры с `by`-делегированием.
-- Martin R. (2017). *Clean Architecture*. -- Принципы компонентного дизайна, направление зависимостей, Dependency Rule.
-- [Kotlin Documentation: Delegation](https://kotlinlang.org/docs/delegation.html) -- Официальная документация по class delegation.
-- [Kotlin Documentation: Delegated Properties](https://kotlinlang.org/docs/delegated-properties.html) -- lazy, observable, vetoable, map delegation.
-- [Composition over Inheritance -- Wikipedia](https://en.wikipedia.org/wiki/Composition_over_inheritance) -- Обзор принципа, исторические ссылки.
-- [Fragile Base Class -- Wikipedia](https://en.wikipedia.org/wiki/Fragile_base_class) -- Описание проблемы, примеры, решения.
-
----
-
-*Проверено: 2026-02-19 | Источники: Effective Java, GoF, Effective Kotlin, Kotlin Docs, Wikipedia*
+*English translation and substantive review completed 2026-11-01. The runnable module verifies selected Kotlin/JVM and Oracle Java 17 behavior; it is not a performance benchmark or a claim about every collection implementation.*

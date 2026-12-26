@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, cto, founder]
 teaches:
   - что такое культура
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 22
 difficulty: 5
 ---
-
 # Культура инженерной команды
 
 > **TL;DR:** Культура — не ping-pong столы и бесплатная еда. Это "как мы здесь делаем вещи". Определяется через behaviors, не values на стене. Создаётся action лидеров, не HR-программами. Netflix: "Adequate performance gets a generous severance." Это культура. "We value excellence" на стене — нет.

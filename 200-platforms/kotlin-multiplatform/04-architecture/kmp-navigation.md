@@ -23,8 +23,8 @@ cs-foundations:
 status: published
 reading_time: 39
 difficulty: 5
+type: concept
 ---
-
 # KMP Navigation
 
 > **TL;DR:** Три основных решения: Compose Navigation (официальный, type-safe с @Serializable, deep linking), Decompose (lifecycle-aware BLoC, навигация в shared code), Voyager (простой, Compose-first). Compose Navigation 2.9.1+ — рекомендуется для новых проектов с CMP. Decompose — если нужна навигация независимая от UI (SwiftUI + Compose). Voyager — быстрый старт, Compose-only. Все поддерживают nested navigation, tabs, back stack.

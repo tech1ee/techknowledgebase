@@ -25,8 +25,8 @@ cs-foundations:
 status: published
 reading_time: 46
 difficulty: 6
+type: concept
 ---
-
 # Compose Multiplatform Web
 
 > **TL;DR:** Compose Multiplatform for Web достиг Beta в сентябре 2025 (CMP 1.9.0). Canvas-based rendering через Skia — ~3x быстрее JS в UI scenarios. WasmGC поддерживается всеми major browsers с декабря 2024 (Safari 18.2+). Beta включает: type-safe navigation с deep linking, HTML interop, базовую accessibility, dark mode support. Ограничения: не для SEO (Canvas не индексируется), initial load 1-3 секунды, нет SSR. Production apps: Kotlin Playground, KotlinConf.

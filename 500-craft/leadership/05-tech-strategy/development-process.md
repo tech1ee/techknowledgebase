@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, tech-lead]
 teaches:
   - git workflows
@@ -23,7 +22,6 @@ prerequisites:
 reading_time: 8
 difficulty: 5
 ---
-
 # Процессы разработки
 
 > **TL;DR:** Process должен помогать, не мешать. Trunk-based development > Git Flow для большинства. Short-lived branches (<1 day), feature flags для incomplete work. Sprint planning: realistic commitments. Release: часто, маленькими частями, автоматизированно.

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="functional.FunctionalExamplesTest" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-11-06T04:19:58.064Z" hostname="Armans-MacBook-Pro-3.local" time="0.052">
+  <properties/>
+  <testcase name="maybeFlatMapObeysIdentityAndAssociativityForSampleValues()" classname="functional.FunctionalExamplesTest" time="0.011"/>
+  <testcase name="scopeFunctionsReturnTheDocumentedValues()" classname="functional.FunctionalExamplesTest" time="0.01"/>
+  <testcase name="maybeMapObeysFunctorLawsForSampleValues()" classname="functional.FunctionalExamplesTest" time="0.001"/>
+  <testcase name="maybeFlatMapDoesNotNestTheResult()" classname="functional.FunctionalExamplesTest" time="0.0"/>
+  <testcase name="arrowValidationReturnsAValueForValidFields()" classname="functional.FunctionalExamplesTest" time="0.004"/>
+  <testcase name="sequencePipelineTrimsFiltersAndLimitsResults()" classname="functional.FunctionalExamplesTest" time="0.01"/>
+  <testcase name="maybeMapAndFlatMapPreserveTheMissingCase()" classname="functional.FunctionalExamplesTest" time="0.001"/>
+  <testcase name="normalizingTheSameInputProducesTheSameValue()" classname="functional.FunctionalExamplesTest" time="0.0"/>
+  <testcase name="nullableDisplayPolicyIsExplicit()" classname="functional.FunctionalExamplesTest" time="0.001"/>
+  <testcase name="arrowValidationAccumulatesIndependentFailures()" classname="functional.FunctionalExamplesTest" time="0.003"/>
+  <testcase name="curryingCanFixOneArgument()" classname="functional.FunctionalExamplesTest" time="0.001"/>
+  <testcase name="firstShortCircuitConsumesOnlyRequiredElements()" classname="functional.FunctionalExamplesTest" time="0.001"/>
+  <testcase name="compositionRunsLeftFunctionBeforeRightFunction()" classname="functional.FunctionalExamplesTest" time="0.0"/>
+  <testcase name="eagerCollectionPipelineAndFoldHandleEmptyInput()" classname="functional.FunctionalExamplesTest" time="0.0"/>
+  <testcase name="inlineTypeCheckAndCallbacksWork()" classname="functional.FunctionalExamplesTest" time="0.001"/>
+  <testcase name="fibonacciSequenceProducesValuesOnlyAsRequested()" classname="functional.FunctionalExamplesTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

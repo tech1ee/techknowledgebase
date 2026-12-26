@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="690" viewBox="0 0 1140 690">
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#16202A"/></marker>
+  <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/></marker>
+  <marker id="arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/></marker>
+  <marker id="arrow-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/></marker>
+  <marker id="arrow-ctx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/></marker>
+  <marker id="arrow-api" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/></marker>
+  <marker id="arrow-obs" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/></marker>
+</defs>
+<rect x="0" y="0" width="1140" height="690" rx="12" fill="#FCFBF8" stroke="#E2E8F0" stroke-width="1"/>
+<text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="700" fill="#16202A">End-to-End Hybrid RAG Architecture: Offline Ingestion &amp; Online Grounded Retrieval</text>
+<text x="32" y="61" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" fill="#475569">Combining lexical exactness (BM25), semantic recall (Dense), Reciprocal Rank Fusion (RRF), and strict tenant/version gates.</text>
+<rect x="32" y="84" width="1076" height="162" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="48" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#16202A">Offline Ingestion Pipeline (Versioned &amp; Replayable)</text>
+<rect x="48" y="122" width="222" height="106" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="62" y="145" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">1. Parse &amp; Clean</text>
+<text x="62.0" y="165.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">PDF / HTML / Code / Docs</text>
+<text x="62.0" y="181.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Preserve headings, tables</text>
+<text x="62.0" y="198.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Attach tenant_id, ACLs,</text>
+<text x="75.0" y="214.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">doc_id &amp; source_version</text>
+<rect x="302" y="122" width="240" height="106" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+<text x="316" y="145" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">2. Chunk + Context</text>
+<text x="316.0" y="165.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Structure-aware chunks</text>
+<text x="316.0" y="181.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Parent-child ID links</text>
+<text x="316.0" y="198.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Optional Contextual prefix</text>
+<text x="329.0" y="214.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">(or late chunking)</text>
+<rect x="574" y="122" width="242" height="106" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+<text x="588" y="145" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">3. Dual Indexing</text>
+<text x="588.0" y="165.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Lexical: BM25 / inverted</text>
+<text x="601.0" y="181.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">index (SKUs, IDs, errors)</text>
+<text x="588.0" y="198.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Dense: Embedding vectors</text>
+<text x="601.0" y="214.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">pinned to encoder revision</text>
+<rect x="848" y="122" width="244" height="106" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+<text x="862" y="145" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">4. Atomic Publish</text>
+<text x="862.0" y="165.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Write new corpus version</text>
+<text x="862.0" y="181.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Switch read alias cleanly</text>
+<text x="862.0" y="198.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Retire/delete old vectors</text>
+<text x="875.0" y="214.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">&amp; derived summaries</text>
+<line x1="270" y1="175" x2="302" y2="175" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="542" y1="175" x2="574" y2="175" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="816" y1="175" x2="848" y2="175" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<rect x="32" y="264" width="1076" height="332" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+<text x="48" y="288" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#16202A">Online Query Pipeline (Authorization Enforced Before Ranking)</text>
+<rect x="48" y="308" width="206" height="128" rx="10" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1.8"/>
+<text x="62" y="331" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">1. Auth &amp; Query Prep</text>
+<text x="62.0" y="351.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Server-derived tenant_id</text>
+<text x="75.0" y="367.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">&amp; ACL filter (never LLM!)</text>
+<text x="62.0" y="384.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Optional rewrite / split</text>
+<text x="75.0" y="400.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">preserving original query</text>
+<text x="62.0" y="417.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Embed query with same model</text>
+<rect x="286" y="304" width="212" height="82" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+<text x="300" y="327" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">2a. Lexical (BM25)</text>
+<text x="300.0" y="347.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Pre-filtered by tenant/ACL</text>
+<text x="300.0" y="363.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Exact codes, symbols, names</text>
+<rect x="286" y="404" width="212" height="82" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+<text x="300" y="427" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">2b. Dense Vector Search</text>
+<text x="300.0" y="447.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Pre-filtered HNSW / IVF</text>
+<text x="300.0" y="463.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Paraphrases &amp; concepts</text>
+<rect x="532" y="336" width="236" height="126" rx="10" fill="#EEF2FF" stroke="#3730A3" stroke-width="1.8"/>
+<text x="546" y="359" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">3. RRF + Rerank + Pack</text>
+<text x="546.0" y="379.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Deduplicate &amp; merge via RRF:</text>
+<text x="559.0" y="395.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">sum 1 / (c + rank_j)</text>
+<text x="546.0" y="412.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Cross-encoder reranks top-K</text>
+<text x="546.0" y="428.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Pack bounded parent chunks</text>
+<text x="559.0" y="445.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">with provenance &amp; versions</text>
+<rect x="804" y="308" width="288" height="128" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+<text x="818" y="331" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">4. Generate &amp; Verify</text>
+<text x="818.0" y="351.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Treat chunks as untrusted data</text>
+<text x="818.0" y="367.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Cite doc_id + version per claim</text>
+<text x="818.0" y="384.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Abstain / clarify when evidence</text>
+<text x="831.0" y="400.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">is missing or conflicting</text>
+<text x="818.0" y="417.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Check claim entailment + latency</text>
+<path d="M 254 352 L 270 352 L 270 345 L 286 345" fill="none" stroke="#1D4ED8" stroke-width="1.9" marker-end="url(#arrow-ctx)"/>
+<path d="M 254 392 L 270 392 L 270 445 L 286 445" fill="none" stroke="#6D28D9" stroke-width="1.9" marker-end="url(#arrow-api)"/>
+<path d="M 498 345 L 516 345 L 516 382 L 532 382" fill="none" stroke="#1D4ED8" stroke-width="1.9" marker-end="url(#arrow-ctx)"/>
+<path d="M 498 445 L 516 445 L 516 418 L 532 418" fill="none" stroke="#6D28D9" stroke-width="1.9" marker-end="url(#arrow-api)"/>
+<line x1="768" y1="399" x2="804" y2="372" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<rect x="48" y="502" width="1044" height="78" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+<text x="62" y="525" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#16202A">Diagnostic Attribution Rule (Fix the Earliest Broken Stage)</text>
+<text x="62.0" y="545.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">Missing from index → fix parsing/chunking  |  Not in top-K candidates → fix filter, lexical/dense representation, or ANN recall</text>
+<text x="62.0" y="563.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.3" fill="#475569">In candidates but dropped → fix reranker/context packing  |  In context but misstated → fix prompt, version resolution, or generation check</text>
+<rect x="32" y="614" width="1076" height="60" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="46" y="637" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.8" font-weight="700" fill="#16202A">How to Read This Diagram</text>
+<text x="46.0" y="657.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" fill="#475569">Top panel runs asynchronously when source documents change; bottom panel runs per user question. Red (Auth) runs BEFORE retrieval so unauthorized chunks never enter reranking or model context.</text>
+</svg>

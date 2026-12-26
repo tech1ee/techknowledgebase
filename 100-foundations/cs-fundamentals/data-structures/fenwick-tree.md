@@ -1,861 +1,273 @@
 ---
-title: "Дерево Фенвика (Binary Indexed Tree)"
+title: Fenwick Trees and Cumulative Frequencies
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
+difficulty: advanced
+prerequisites:
+  - "[[arrays-strings]]"
+  - "[[bit-manipulation]]"
+  - "[[big-o-complexity]]"
+teaches:
+  - lowbit-block-invariant
+  - point-add-and-prefix-fold
+  - linear-construction
+  - difference-and-moment-trees
+  - cumulative-frequency-selection
+related:
+  - "[[segment-tree]]"
+  - "[[sparse-table]]"
+  - "[[binary-search-pattern]]"
 tags:
   - topic/cs-fundamentals
   - type/deep-dive
   - level/advanced
-related:
-  - "[[segment-tree]]"
-  - "[[sparse-table]]"
-prerequisites:
-  - "[[arrays-strings]]"
-  - "[[trees-binary]]"
-  - "[[bit-manipulation]]"
-
-reading_time: 31
-difficulty: 7
+reading_time: 34
 ---
 
-# Fenwick Tree (Binary Indexed Tree)
+# Fenwick Trees and Cumulative Frequencies
 
-## TL;DR
+A Fenwick tree stores selected blocks of an array so that a prefix can be assembled from a small number of blocks. A point addition changes only the stored blocks that contain that point. This gives logarithmic prefix queries and updates with linear storage, without retaining every node of a conventional segment-tree layout.
 
-Fenwick Tree (BIT) — структура для prefix sum queries и point updates за O(log n). **Проще и быстрее** Segment Tree для этих задач. Использует LSB (least significant bit) арифметику. Требует только O(n) памяти. Код: 8-10 строк.
+The representation is compact, but correctness still needs an indexing convention, an arithmetic domain and a clear update meaning. “Eight lines of code” is not a substitute for those contracts. Start with [[arrays-strings]] and [[bit-manipulation]]; compare the general ordered-fold alternative in [[segment-tree]].
 
----
+This chapter uses **zero-based public points** and **half-open ranges**. `prefix(end)` means the sum of `A[0:end]`, and `sum(left,right)` means the sum of `A[left:right]`. Internally, cells are numbered one through `n`. Public point zero becomes internal index one; internal cell zero is never updated.
 
-## Теоретические основы
+## The block ending at an internal index
 
-> **Binary Indexed Tree (BIT)** — структура данных, предложенная Питером Фенвиком в 1994 году, позволяющая вычислять prefix sum и выполнять point update за O(log n) с использованием O(n) памяти, основанная на разложении индекса по младшим битам двоичного представления.
+For positive internal index `i`, define `lowbit(i) = i & -i`. Cell `bit[i]` stores the half-open source interval `[i - lowbit(i), i)` in public coordinates. It ends just before position `i` and contains `lowbit(i)` elements.
 
-### Формальная модель префиксных сумм
+| Internal cell | Binary index | Block length | Public array interval |
+|---|---|---|---|
+| 1 | `0001` | 1 | `[0,1)` |
+| 2 | `0010` | 2 | `[0,2)` |
+| 3 | `0011` | 1 | `[2,3)` |
+| 4 | `0100` | 4 | `[0,4)` |
+| 6 | `0110` | 2 | `[4,6)` |
+| 8 | `1000` | 8 | `[0,8)` |
+| 11 | `1011` | 1 | `[10,11)` |
 
-Дан массив A[1..n]. Задача prefix sum: вычислить `sum(A[1..i])` для произвольного i и обновить `A[i] += delta`. Наивные подходы:
+The structure’s logical navigation is implicit in these blocks. It is not a complete binary tree whose explicit child pointers should be copied from a heap picture. The same cell can participate in different query or update paths without being duplicated in storage.
 
-| Подход | Prefix sum | Point update | Пространство |
-|--------|-----------|--------------|---------------|
-| Хранить массив A | O(n) | O(1) | O(n) |
-| Хранить prefix sums | O(1) | O(n) | O(n) |
-| **Fenwick Tree** | **O(log n)** | **O(log n)** | **O(n)** |
+### Why the low-bit expression works
 
-BIT достигает баланса: каждый элемент `tree[i]` хранит сумму блока элементов A, размер которого определяется наименее значимым битом i: `lowbit(i) = i & (-i)`.
+Write a positive integer as a higher-bit prefix, a lowest set bit, and trailing zeros. In two’s-complement arithmetic, negation complements the bits and adds one. Bits below that lowest set position become zero again, that position remains one, and the higher bits no longer overlap the original. Bitwise AND therefore isolates the lowest set bit.
 
-### Сравнение с деревом отрезков
+For twelve, `00001100 & 11110100 = 00000100`, so its block length is four. [Java’s integer-operation specification](https://docs.oracle.com/javase/specs/jls/se27/html/jls-4.html#jls-4.2.2) supplies the fixed-width arithmetic context, and [`Integer.lowestOneBit`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Integer.html#lowestOneBit(int)) exposes the equivalent operation. The example checks both expressions on positive indices. The index domain deliberately excludes zero from the update loop, because `lowbit(0)` is zero and cannot advance it.
 
-| Критерий | Fenwick Tree | Segment Tree |
-|----------|-------------|--------------|
-| Сложность кода | 8-10 строк | 30-50 строк |
-| Память | O(n) | O(4n) |
-| Point update + prefix query | O(log n) | O(log n) |
-| Range update + range query | Возможно (два BIT) | Lazy propagation |
-| Range min/max query | **Не поддерживает** | Поддерживает |
-| Константа | Меньше | Больше |
+A genuine zero-based Fenwick implementation is also possible, using different transitions such as `i | (i + 1)`. The mistake is mixing its formulas with a one-based low-bit loop, not exposing zero-based points in a validated public API.
 
-> **Ключевое ограничение:** Fenwick Tree работает только для обратимых операций (сложение, XOR). Для необратимых (min, max) используется [[segment-tree]] или [[sparse-table]].
+## Query removes a completed block; update visits containing blocks
 
-### Историческая справка
+To query `prefix(11)`, read `bit[11]` for `[10,11)`, subtract its block length to reach ten, read `[8,10)`, then read `[0,8)`. These disjoint blocks exactly cover the desired prefix. Each subtraction clears one set bit, so the number of cells read is the population count of the endpoint, bounded logarithmically in the array length.
 
-| Год | Событие | Значение |
-|-----|---------|----------|
-| 1989 | Рябко Б.Я., "Быстрый онлайн-код" | Первое описание аналогичной структуры в контексте теории кодирования |
-| 1994 | Fenwick P., "A New Data Structure for Cumulative Frequency Tables" | Независимое переоткрытие, популяризация в англоязычном сообществе |
-| 2000-е | Широкое применение в CP | BIT стал стандартным инструментом на Codeforces, ICPC, IOI |
+For a point addition at public index two, start at internal three. Its containing stored blocks are internal three, four and eight when `n=11`. Adding the current low bit finds the next such block. The next proposed jump after eight would leave the array, so stop.
 
-**Связанные темы:** [[segment-tree]] (более мощная альтернатива), [[sparse-table]] (O(1) для статических данных), [[bit-manipulation]] (LSB-арифметика, лежащая в основе BIT)
-
----
-
-## Интуиция
-
-### Аналогия 1: BIT как многоуровневая агрегация
-
-```
-БИБЛИОТЕКА С МНОГОУРОВНЕВЫМИ КАТАЛОГАМИ:
-
-Уровень 3 (8 книг):  [████████] Каталог всех книг 1-8
-Уровень 2 (4 книги): [████]     Каталоги 1-4, 5-8
-Уровень 1 (2 книги): [██]       Каталоги 1-2, 3-4, 5-6, 7-8
-Уровень 0 (1 книга): [█]        Отдельные книги
-
-"Сколько книг с 1 по 6?"
-→ Берём: каталог[1-4] + каталог[5-6] = 2 обращения = O(log n)
-
-Fenwick Tree делает то же самое с помощью LSB-арифметики!
+```mermaid
+flowchart LR
+    subgraph Query["prefix(11): collect disjoint blocks"]
+      Q11["bit[11]: [10,11)"] -->|"subtract 1"| Q10["bit[10]: [8,10)"]
+      Q10 -->|"subtract 2"| Q8["bit[8]: [0,8)"]
+      Q8 -->|"subtract 8"| Q0["zero: stop without reading bit[0]"]
+    end
+    subgraph Update["add at public point 2, n=11"]
+      U3["bit[3]: [2,3)"] -->|"add 1"| U4["bit[4]: [0,4)"]
+      U4 -->|"add 4"| U8["bit[8]: [0,8)"]
+      U8 --> G["next jump leaves array: stop"]
+    end
 ```
 
-### Аналогия 2: LSB как "шаг назад"
+The query walks blocks from right to left. Addition commutes, so adding them in that order is harmless. An ordered noncommutative prefix fold would need to prepend each block to the accumulated result; that distinction returns in the algebra section.
 
-```
-ВЫЧИСЛЕНИЕ СУММЫ [1..i]:
-i = 11 = 1011₂
+A validated update converts the point to a positive internal index before entering the loop. The Kotlin implementation also checks whether `lowbit(i) > n - i` **before** adding it to `i`. Computing `i + lowbit(i)` first can overflow a signed index near its limit even when the intended next position lies beyond the array. A synthetic arithmetic test verifies that guard without allocating a gigantic array.
 
-Шаг 1: bit[11] (элементы 11)      LSB(11)=1, 11-1=10
-Шаг 2: bit[10] (элементы 9-10)    LSB(10)=2, 10-2=8
-Шаг 3: bit[8]  (элементы 1-8)     LSB(8)=8, 8-8=0
-Готово!
+## Build and update under an explicit value domain
 
-Каждый шаг "отщипывает" LSB → O(log n) шагов
-```
+[The complete Kotlin implementation](../examples/FenwickAlgorithms.kt) stores copied `Int` leaves and `Long` block sums. A point replacement computes `newValue.toLong() - oldValue.toLong()`, then adds that difference to containing blocks. Widening only after subtracting two extreme `Int` values is too late.
 
----
-
-## Частые ошибки
-
-### Ошибка 1: 0-indexed вместо 1-indexed
-
-**СИМПТОМ:** Бесконечный цикл или неверные суммы
+`add(index,delta)` means addition, while `set(index,value)` means replacement. In this bounded-leaf API, adding past the `Int` leaf domain throws before any block is changed. Every aggregate remains an exact `Long` sum because an `Int`-sized collection of `Int` leaves has a mathematical sum within signed `Long`. That guarantee would not hold unchanged for arbitrary `Long` leaves.
 
 ```kotlin
-// НЕПРАВИЛЬНО: bit[0] нарушает LSB логику
-for (i in index downTo 0) { ... }  // LSB(0) = 0 → бесконечный цикл!
+import fenwicks.Fenwick
 
-// ПРАВИЛЬНО: 1-indexed массив
-for (i in index downTo 1 step { i - (i and -i) }) { ... }
-```
-
-### Ошибка 2: Range sum через два prefix sum без +1
-
-**СИМПТОМ:** Ответ меньше на один элемент
-
-```kotlin
-// НЕПРАВИЛЬНО:
-fun rangeSum(l: Int, r: Int) = prefixSum(r) - prefixSum(l)  // l не включён!
-
-// ПРАВИЛЬНО:
-fun rangeSum(l: Int, r: Int) = prefixSum(r) - prefixSum(l - 1)  // [l, r]
-```
-
-### Ошибка 3: Update вместо Add
-
-**СИМПТОМ:** Сумма содержит старые значения
-
-```kotlin
-// НЕПРАВИЛЬНО: "установить arr[i] = val"
-fun set(i: Int, val: Int) = add(i, val)  // добавляет, не заменяет!
-
-// ПРАВИЛЬНО: сначала вычесть старое
-fun set(i: Int, val: Int) {
-    val diff = val - arr[i]
-    arr[i] = val
-    add(i, diff)
+fun main() {
+    val source = intArrayOf(3, 2, -1, 6, 5, 4)
+    val tree = Fenwick(source)
+    check(tree.prefix(4) == 10L)
+    check(tree.sum(1, 5) == 12L)
+    tree.add(2, 5)
+    check(tree.sum(1, 5) == 17L)
+    check(source[2] == -1)
+    tree.validate()
 }
 ```
 
----
+An empty prefix returns zero, including for an empty structure. Empty ranges are valid; points and endpoints outside the public domain are rejected. Initial input is copied, so later external changes do not update the tree and tree changes do not mutate the source array.
 
-## Ментальные модели
+### Linear construction starts from empty cells
 
-### Модель 1: "LSB определяет ответственность"
+Repeatedly adding each input value builds a tree in `O(n log n)` block updates. A linear constructor instead processes internal cells in increasing order: add the current leaf contribution to its cell, then add the completed cell total to its next containing parent if one exists. Each cell forwards its completed total once.
 
-```
-ИНДЕКС → ДИАПАЗОН ОТВЕТСТВЕННОСТИ:
+Starting from zero is part of that argument. A public `build` method that merely repeats these additions over old data accumulates stale totals rather than rebuilding the same structure. The companion constructors allocate fresh storage, and their validators independently recompute each cell’s source interval.
 
-i      двоичн.   LSB    отвечает за
-1      0001      1      [1, 1]
-2      0010      2      [1, 2]
-3      0011      1      [3, 3]
-4      0100      4      [1, 4]
-5      0101      1      [5, 5]
-6      0110      2      [5, 6]
-7      0111      1      [7, 7]
-8      1000      8      [1, 8]
+The [authored Fenwick guide](https://cp-algorithms.com/data_structures/fenwick.html) develops linear construction and both indexing styles. [AtCoder’s API](https://atcoder.github.io/ac-library/production/document_en/fenwicktree.html) and [retrieved header](https://raw.githubusercontent.com/atcoder/ac-library/master/atcoder/fenwicktree.hpp) provide another concrete interface. Its fixed-width overflow behavior is documented modulo the type’s bit width; it must not be confused with this chapter’s exact bounded-leaf contract.
 
-ПРАВИЛО: bit[i] хранит сумму arr[i - LSB(i) + 1 ... i]
-```
+## Prefix folding and range subtraction require different algebra
 
-### Модель 2: "Query идёт влево, Update идёт вправо"
+For additive data, `sum(left,right) = prefix(right) - prefix(left)`. The subtraction cancels the excluded prefix. An analogous XOR structure cancels with XOR. This range-from-two-prefixes technique needs an appropriate inverse, but a **prefix query by itself** does not universally require one.
 
-```
-QUERY: sum[1..i] — двигаемся НАЗАД по LSB
-i -= i & -i  (отрезаем LSB)
+The checked Python `PrefixMin` supports prefix minimum with monotone decreases. Lowering a point lets every containing block keep the smaller of its old minimum and the new value. Increasing a former minimum may require rediscovering other elements, so this particular API rejects increases. Moreover, two prefix minima cannot determine every range minimum: arrays `[1,2,9]` and `[1,8,9]` have identical minima for the first one and first three entries, but different minima over `[1,3)`.
 
-UPDATE: add(i, delta) — двигаемся ВПЕРЁД по LSB
-i += i & -i  (добавляем LSB)
+```python
+from fenwick_models import PrefixMin, StaticFold
 
-Почему? Query собирает непересекающиеся диапазоны.
-Update обновляет все диапазоны, содержащие i.
+minimum = PrefixMin([5, 7, 3])
+minimum.decrease(1, 2)
+assert minimum.prefix(2) == 2
+ordered = StaticFold(list("abcdef"), "", lambda left, right: left + right)
+assert ordered.prefix(5) == "abcde"
 ```
 
----
+`StaticFold` demonstrates another boundary: precomputed Fenwick-shaped blocks can answer an associative **noncommutative** prefix fold when blocks are combined in order. It has no general dynamic-update API and uses a straightforward `O(n log n)` block construction under constant-cost combination. String concatenation itself costs output work. This does not imply that the ordinary “add delta to every containing block” update extends unchanged to arbitrary noncommutative replacements.
 
-## Зачем отдельная структура? Почему не Segment Tree?
+Use a segment tree when the needed general ordered updates or range summaries fit its algebra more naturally. Avoid the stronger, false claim that Fenwick-shaped structures can never support minimum or ordered operations in any form. The restrictions belong to a particular update/query interface.
 
-Segment Tree -- универсальный инструмент: sum, min, max, GCD, lazy propagation, range updates. Зачем тогда Fenwick Tree? По той же причине, по которой существует отвёртка, хотя есть универсальный мультитул: специализированный инструмент проще, легче и быстрее для СВОЕЙ задачи.
+## Interval addition through differences
 
-Fenwick Tree решает ОДНУ задачу: prefix sum + point update. Но решает её элегантнее Segment Tree по всем параметрам:
+Let `D[0]=A[0]` and `D[j]=A[j]-A[j-1]` for later positions. Adding `delta` to `[left,right)` changes only `D[left] += delta` and `D[right] -= delta`, with the second change omitted when `right == n`. Taking the prefix of `D` through a point recovers that point’s current value.
 
-| Критерий | Fenwick Tree | Segment Tree |
-|----------|-------------|--------------|
-| Код | 8-10 строк | 50-100 строк |
-| Память | O(n) | O(4n) |
-| Constant factor | Маленький | Больше (рекурсия, 2 ребёнка) |
-| Баги при реализации | Мало (код простой) | Много (границы, pushDown, размер 4n) |
-| Cache performance | Лучше (линейный массив) | Хуже (прыжки по дереву) |
+```python
+from fenwick_models import RangeAddPoint
 
-На практике Fenwick Tree в 2-3 раза быстрее Segment Tree для задач типа "prefix sum + point update". В олимпиадном программировании, где каждая миллисекунда на счету, это существенно.
-
-### Историческая справка
-
-Питер Фенвик опубликовал структуру в 1994 году в статье "A New Data Structure for Cumulative Frequency Tables". Оригинальное название -- Binary Indexed Tree (BIT), и оно точнее описывает суть: структура использует бинарное представление индексов для определения, какие элементы агрегирует каждая ячейка. Название "Fenwick Tree" прижилось в олимпиадном сообществе, хотя структура -- не дерево в классическом смысле (она хранится в массиве).
-
----
-
-### Когда Fenwick Tree НЕ подходит
-
-Fenwick Tree НЕ подходит для:
-
-- **Min/Max queries** -- невозможно эффективно "отменить" минимум при изменении элемента. Для min/max нужен Segment Tree.
-- **Non-commutative operations** -- Fenwick хранит не отдельные элементы, а кумулятивные суммы. Операция должна быть коммутативной и иметь обратный элемент.
-- **Range update + range query** -- возможно с двумя BIT, но код становится сложнее и теряется преимущество простоты.
-- **Сложные lazy-операции** -- для них Segment Tree c lazy propagation незаменим.
-
-> **Правило большого пальца:** Если задача сводится к "prefix sum + point update" (или range update + point query) -- используй Fenwick. Для всего остального -- Segment Tree.
-
----
-
-## Что это такое?
-
-### Идея
-
-Каждый индекс i отвечает за диапазон элементов, размер которого определяется LSB(i).
-
-```
-LSB(i) = i & (-i)  // Наименьший установленный бит
-
-i = 12 = 1100₂
-LSB(12) = 0100₂ = 4
-
-Индекс 12 отвечает за 4 элемента: [9, 10, 11, 12]
+values = RangeAddPoint(5)
+values.add(1, 4, 7)
+assert [values.get(i) for i in range(5)] == [0, 7, 7, 7, 0]
+values.add(0, 5, 2)
+assert [values.get(i) for i in range(5)] == [2, 9, 9, 9, 2]
 ```
 
-### Структура
+The cancellation position is `right` under this half-open public convention. A one-based **inclusive** API instead cancels at `right + 1`. Both are correct in their own coordinates. Copying the extra one from another convention introduces an off-by-one error, and forgetting cancellation makes the addition persist beyond the intended range.
 
-```
-Массив: [3, 2, -1, 6, 5, 4, -3, 3, 7, 2, 3, -2]
-Индексы: 1  2   3  4  5  6   7  8  9 10 11  12 (1-indexed)
+### Two prefix moments also recover range sums
 
-BIT[i] хранит сумму arr[i - LSB(i) + 1 ... i]
+An element `D[j]` contributes to exactly `x-j` of the first `x` array positions. Therefore
 
-BIT[1] = arr[1]           = 3      (LSB=1, диапазон [1,1])
-BIT[2] = arr[1] + arr[2]  = 5      (LSB=2, диапазон [1,2])
-BIT[3] = arr[3]           = -1     (LSB=1, диапазон [3,3])
-BIT[4] = arr[1..4]        = 10     (LSB=4, диапазон [1,4])
-BIT[5] = arr[5]           = 5      (LSB=1, диапазон [5,5])
-BIT[6] = arr[5] + arr[6]  = 9      (LSB=2, диапазон [5,6])
-BIT[7] = arr[7]           = -3     (LSB=1, диапазон [7,7])
-BIT[8] = arr[1..8]        = 19     (LSB=8, диапазон [1,8])
-...
-```
+$$
+P(x)=\sum_{i<x}A[i]
+=x\sum_{j<x}D[j]-\sum_{j<x}jD[j].
+$$
 
-### Визуализация
+Maintain one Fenwick tree for `D[j]` and another for `j*D[j]`. Each endpoint change updates both trees. Querying the two prefix moments yields `P(x)`, and a range sum is `P(right)-P(left)`. This is why compatible range additions and range sums do not always require lazy propagation in a segment tree.
 
-```
-              BIT[8] = sum[1..8]
-             /                  \
-    BIT[4]=sum[1..4]       BIT[6]=sum[5..6]  BIT[7]=arr[7]
-      /      \                 /      \
-BIT[2]     BIT[3]       BIT[5]     BIT[6]
- sum[1..2]  arr[3]       arr[5]    sum[5..6]
-  /   \
-BIT[1] BIT[2]
-arr[1] sum[1..2]
+```mermaid
+flowchart LR
+    R["Add delta on [left,right)"] --> E["Change D at left; cancel at right if right is in range"]
+    E --> A["BIT 0 stores D[j]"]
+    E --> B["BIT 1 stores j times D[j]"]
+    A --> P["P(x) = x times prefix0(x) minus prefix1(x)"]
+    B --> P
+    P --> S["Range sum = P(right) minus P(left)"]
 ```
 
----
-
-## Реализация (Kotlin)
+The weighted moment introduces a numeric hazard: `delta * index`, negation, or a difference of extreme input values can overflow even when a later cancellation makes the final answer small. [BigInteger’s contract](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/math/BigInteger.html) provides arbitrary-precision integer arithmetic. The Kotlin `RangeAddSum` converts before subtraction, weighting and negation, and uses `BigInteger` in both internal trees. The Python counterpart uses its [arbitrary-precision integer domain](https://docs.python.org/3/library/stdtypes.html#numeric-types-int-float-complex).
 
 ```kotlin
-/**
- * FENWICK TREE (Binary Indexed Tree / BIT)
- *
- * Структура данных для:
- * - Point update: O(log n)
- * - Prefix sum query: O(log n)
- *
- * Проще чем Segment Tree, но поддерживает только ассоциативные операции
- * с обратным элементом (сумма, XOR).
- */
-class FenwickTree(private val n: Int) {
-    // ВАЖНО: используем 1-based индексацию!
-    // При 1-based арифметика LSB работает корректно.
-    // tree[0] не используется, поэтому size = n + 1
-    private val tree = LongArray(n + 1)
+import fenwicks.RangeAddSum
+import java.math.BigInteger
 
-    /**
-     * LSB (Least Significant Bit) — ключ к магии Fenwick Tree
-     *
-     * LSB(i) = i & (-i) = самый младший установленный бит
-     * Примеры: LSB(12) = LSB(1100₂) = 4 = 100₂
-     *          LSB(6) = LSB(110₂) = 2 = 10₂
-     *          LSB(8) = LSB(1000₂) = 8 = 1000₂
-     *
-     * LSB определяет "размер ответственного диапазона" узла
-     */
-    private fun lsb(i: Int): Int = i and (-i)
-
-    /**
-     * POINT UPDATE — добавить delta к arr[i]
-     *
-     * Обновляем все узлы, которые "отвечают" за индекс i.
-     * i += LSB(i) — переход к следующему "родительскому" узлу.
-     */
-    fun update(i: Int, delta: Long) {
-        var idx = i
-        while (idx <= n) {
-            tree[idx] += delta
-            idx += lsb(idx)  // К следующему узлу выше
-        }
-    }
-
-    /**
-     * PREFIX SUM — сумма arr[1..i]
-     *
-     * Собираем сумму по "пути к корню".
-     * i -= LSB(i) — переход к предыдущему непересекающемуся диапазону.
-     */
-    fun prefixSum(i: Int): Long {
-        var sum = 0L
-        var idx = i
-        while (idx > 0) {
-            sum += tree[idx]
-            idx -= lsb(idx)  // К предыдущему диапазону
-        }
-        return sum
-    }
-
-    /**
-     * RANGE SUM — сумма arr[l..r]
-     *
-     * Формула: sum(l, r) = prefix(r) - prefix(l-1)
-     */
-    fun rangeSum(l: Int, r: Int): Long {
-        return prefixSum(r) - prefixSum(l - 1)
-    }
-
-    /**
-     * BUILD — инициализация из массива за O(n)
-     *
-     * Вместо n вызовов update (O(n log n)) используем
-     * свойство: каждый узел влияет на своего родителя.
-     */
-    fun build(arr: IntArray) {
-        for (i in 1..n) {
-            tree[i] += arr[i - 1].toLong()
-            val parent = i + lsb(i)
-            if (parent <= n) {
-                tree[parent] += tree[i]
-            }
-        }
-    }
+fun main() {
+    val values = RangeAddSum(longArrayOf(1, 2, 3))
+    values.add(0, 3, 5L)
+    check(values.sum(1, 3) == BigInteger.valueOf(15))
+    val delta = BigInteger.TEN.pow(40)
+    values.add(0, 3, delta)
+    check(values.sum(0, 3) == delta * BigInteger.valueOf(3) + BigInteger.valueOf(21))
 }
 ```
 
-### Использование
+Logarithmic navigation counts remain valid, while the cost of arithmetic grows with integer bit length. An application using fixed-width weighted trees instead needs a proven bound or an explicit overflow policy. Merely changing the cell type to `Long` does not establish that bound. [Checked arithmetic helpers](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Math.html) distinguish detected overflow from silent wrapping; the bounded point API uses them before committing a replacement.
+
+## Cumulative frequencies support direct rank selection
+
+If each array position stores a nonnegative count, prefix totals are monotone. The observation at one-based rank `k` belongs to the first position whose inclusive cumulative count reaches `k`. A position with count three occupies three ranks; this is a multiset operation, not selection among distinct keys.
+
+Binary-searching positions with a Fenwick prefix query costs `O(log² n)`: each of logarithmically many comparisons performs another logarithmic walk. Direct **binary lifting** inspects the stored blocks instead and costs `O(log n)` block checks. Start before the array and try descending powers of two. Skip a candidate block only when its count is strictly below the remaining rank, subtract that count, and retain the skipped prefix position.
+
+For counts `[0,2,0,3]` and rank three, the full block of five cannot be skipped. The first two positions contain two observations, so skip them and reduce the remaining rank to one. The next zero-count position can also be skipped. The answer is public index three, the first position containing that next observation. The implementation returns a zero-based position and rejects ranks below one or above total count.
 
 ```kotlin
-val arr = intArrayOf(3, 2, -1, 6, 5, 4)
-val bit = FenwickTree(arr.size)
-bit.build(arr)
+import fenwicks.Frequencies
+import fenwicks.inversionCount
 
-println(bit.prefixSum(4))    // 3 + 2 + (-1) + 6 = 10
-println(bit.rangeSum(2, 5))  // 2 + (-1) + 6 + 5 = 12
-
-bit.update(3, 5)             // arr[3] += 5 → arr[3] = 4
-println(bit.rangeSum(2, 5))  // 2 + 4 + 6 + 5 = 17
-```
-
----
-
-## Как работает LSB арифметика: магия бинарных чисел
-
-### Почему i & (-i) вычисляет LSB
-
-Это, пожалуй, самый красивый трюк в программировании с битами. Почему побитовое AND числа с его отрицанием даёт наименьший установленный бит?
-
-В двоичном дополнении (two's complement), -i = ~i + 1 (инверсия всех бит + 1). Рассмотрим пример:
-
-```
-i  = 12 = 0000 1100₂
-~i =       1111 0011₂
--i = ~i+1= 1111 0100₂
-
-i & (-i) = 0000 1100
-         & 1111 0100
-         = 0000 0100 = 4 = LSB(12)
-```
-
-Что происходит: при инверсии все биты переворачиваются. При добавлении 1 единица "прокатывается" через все нули в конце и останавливается на первом бите, который был 1 (теперь он стал 0 после инверсии). В результате ТОЛЬКО этот бит совпадает между i и -i.
-
-Аналогия: представьте номер дома. LSB -- это "масштаб ответственности" этого дома. Дом 8 (1000₂) отвечает за 8 домов (весь район). Дом 6 (110₂) отвечает за 2 дома. Дом 7 (111₂) отвечает только за себя. Чем больше нулей в конце двоичного представления, тем "важнее" узел -- тем за больший диапазон он отвечает.
-
-### Два направления: Query идёт "назад", Update идёт "вперёд"
-
-Это один из самых неинтуитивных аспектов Fenwick Tree. При query мы ВЫЧИТАЕМ LSB (двигаемся к началу массива), а при update ПРИБАВЛЯЕМ LSB (двигаемся к концу). Почему?
-
-**Query (prefix sum):** мы собираем непересекающиеся блоки, которые покрывают [1, i]. Каждый блок определяется своим индексом: tree[i] покрывает [i - LSB(i) + 1, i]. Убирая LSB, мы переходим к предыдущему непересекающемуся блоку. Блоки "склеиваются" слева направо и вместе покрывают весь [1, i].
-
-**Update (point add):** мы должны обновить ВСЕ узлы, чей блок содержит индекс i. Прибавляя LSB, мы переходим к следующему "родительскому" узлу с бОльшим блоком. Каждый такой узел -- это следующий узел выше в неявном дереве, который "отвечает" за наш индекс.
-
-### Prefix Sum Query
-
-```
-Query: prefixSum(7)
-
-i = 7 = 0111₂, LSB = 1 → sum += tree[7], i = 6
-i = 6 = 0110₂, LSB = 2 → sum += tree[6], i = 4
-i = 4 = 0100₂, LSB = 4 → sum += tree[4], i = 0
-STOP
-
-Визуально:
-    [1, 2, 3, 4, 5, 6, 7]
-     ├──────────┤         tree[4] = sum[1..4]
-                 ├──┤     tree[6] = sum[5..6]
-                     ├┤   tree[7] = arr[7]
-
-prefixSum(7) = tree[4] + tree[6] + tree[7]
-```
-
-### Point Update
-
-```
-Update: update(3, +5)
-
-i = 3 = 0011₂, LSB = 1 → tree[3] += 5, i = 4
-i = 4 = 0100₂, LSB = 4 → tree[4] += 5, i = 8
-i = 8 = 1000₂, LSB = 8 → tree[8] += 5, i = 16
-STOP (16 > n)
-
-Обновляем все узлы, которые включают индекс 3:
-tree[3], tree[4], tree[8], ...
-```
-
----
-
-## Расширенные операции
-
-### Range Update + Point Query
-
-```kotlin
-/**
- * Range Update + Point Query
- *
- * Идея: храним "разностный массив".
- * Если нужно добавить delta к [l..r]:
- * - diff[l] += delta (начинаем добавлять)
- * - diff[r+1] -= delta (перестаём добавлять)
- *
- * Значение arr[i] = сумма diff[1..i] = prefix sum!
- */
-class FenwickTreeRangeUpdate(private val n: Int) {
-    private val tree = LongArray(n + 1)
-
-    // Добавить delta к диапазону [l..r]
-    fun rangeUpdate(l: Int, r: Int, delta: Long) {
-        update(l, delta)       // +delta начиная с l
-        update(r + 1, -delta)  // Отменяем после r
-    }
-
-    // Значение arr[i] = prefix sum разностного массива
-    fun pointQuery(i: Int): Long = prefixSum(i)
-
-    private fun update(i: Int, delta: Long) { /* как выше */ }
-    private fun prefixSum(i: Int): Long { /* как выше */ }
+fun main() {
+    val counts = Frequencies(intArrayOf(0, 2, 0, 3))
+    check(counts.select(1) == 1)
+    check(counts.select(3) == 3)
+    counts.add(1, -2)
+    check(counts.select(1) == 3)
+    check(inversionCount(intArrayOf(3, 1, 2)) == 2L)
+    check(inversionCount(intArrayOf(2, 2, 1)) == 2L)
 }
 ```
 
-### Range Update + Range Query
+The `Frequencies` wrapper enforces nonnegative counts, including after deletions. A general additive Fenwick tree may correctly contain negative values, but its prefixes are then not necessarily monotone. Counts `[5,-3,4]` produce totals that cross a threshold, fall below it and cross again. Applying monotone rank selection to that data is invalid even if the final total is positive.
+
+### Inversions count strictly smaller observations to the right
+
+For each input value, count smaller values already encountered while scanning from right to left. Coordinate compression maps distinct sorted values to frequency positions. Querying `prefix(rank)` excludes the current rank under the half-open convention, so equal values are not counted as inversions. Then increment the current value’s frequency.
+
+The supplied function preserves input, supports negative values and duplicates, and returns `Long`. A descending array of 100,000 elements has `4,999,950,000` inversions, beyond signed `Int`. Native tests check that result as well as an independent all-pairs oracle on small inputs.
+
+Compression preserves ordering, not distances or multiplication. For reverse-pair conditions such as `A[i] > 2*A[j]`, compute the transformed comparison value in a safe numeric domain and search the appropriate boundary among original values. Doubling a compressed rank does not mean doubling the original value. Related smaller-after-self, range-sum-count and insertion-cost problems need their own inclusive/strict boundary analysis.
+
+## Two dimensions repeat the block rule
+
+A dense 2D Fenwick tree stores blocks with side lengths `lowbit(i)` and `lowbit(j)`. A point addition walks containing row and column blocks through nested update loops. A prefix query collects a rectangle through nested downward loops. With `P(x,y)` denoting rows `[0,x)` and columns `[0,y)`, a rectangle sum is
+
+$$
+P(x_2,y_2)-P(x_1,y_2)-P(x_2,y_1)+P(x_1,y_1).
+$$
+
+The shared corner was subtracted twice and is added back once. This is the same inclusion-exclusion reasoning as ordinary 2D prefix sums, with dynamic block maintenance. Point updates and rectangle queries use `O(log R * log C)` arithmetic operations and a dense representation occupies `O(RC)` cells.
 
 ```kotlin
-/**
- * Range Update + Range Query — требует 2 BIT!
- *
- * Математически сложнее. Используем формулу:
- * prefix(i) = bit1[i] * i - bit2[i]
- *
- * Где bit1 и bit2 — два отдельных Fenwick Tree.
- */
-class FenwickTreeRangeUpdateRangeQuery(private val n: Int) {
-    private val bit1 = LongArray(n + 1)
-    private val bit2 = LongArray(n + 1)
+import fenwicks.Fenwick2D
+import java.math.BigInteger
 
-    fun rangeUpdate(l: Int, r: Int, delta: Long) {
-        add(bit1, l, delta)
-        add(bit1, r + 1, -delta)
-        add(bit2, l, delta * (l - 1))
-        add(bit2, r + 1, -delta * r)
-    }
-
-    fun prefixSum(i: Int): Long {
-        return sum(bit1, i) * i - sum(bit2, i)
-    }
-
-    fun rangeSum(l: Int, r: Int): Long {
-        return prefixSum(r) - prefixSum(l - 1)
-    }
-
-    private fun add(tree: LongArray, i: Int, delta: Long) { /* ... */ }
-    private fun sum(tree: LongArray, i: Int): Long { /* ... */ }
+fun main() {
+    val grid = Fenwick2D(2, 3)
+    grid.add(0, 0, BigInteger.valueOf(2))
+    grid.add(1, 2, BigInteger.valueOf(5))
+    check(grid.rectangle(0, 0, 2, 3) == BigInteger.valueOf(7))
+    check(grid.rectangle(1, 1, 2, 3) == BigInteger.valueOf(5))
 }
 ```
 
-### 2D Fenwick Tree
+Both supplied 2D examples allow empty dimensions and empty query rectangles but reject out-of-range point updates. They use exact arithmetic rather than assume arbitrary accumulated deltas fit a machine word. Sparse coordinate sets can require offline compression or nested structures; a dense grid over an enormous mostly empty coordinate universe is a different storage decision. Point-add/rectangle-sum code does not automatically implement rectangle-add updates.
 
-```kotlin
-class FenwickTree2D(private val n: Int, private val m: Int) {
-    private val tree = Array(n + 1) { LongArray(m + 1) }
+## Compare implementations by the operations they actually support
 
-    /**
-     * POINT UPDATE в 2D — добавить delta к ячейке (x, y)
-     *
-     * Работает как два вложенных 1D Fenwick Tree:
-     * - Внешний цикл: идём по строкам (i += LSB(i))
-     * - Внутренний цикл: идём по столбцам (j += LSB(j))
-     *
-     * Пример update(3, 2, +5) в матрице 4x4:
-     * Обновляем: tree[3][2], tree[3][4], tree[4][2], tree[4][4]
-     *
-     * Визуально (X = обновлённые ячейки):
-     *     1   2   3   4
-     * 1   .   .   .   .
-     * 2   .   .   .   .
-     * 3   .   X   .   X  ← i=3: j=2,4
-     * 4   .   X   .   X  ← i=4: j=2,4
-     */
-    fun update(x: Int, y: Int, delta: Long) {
-        var i = x
-        while (i <= n) {
-            var j = y
-            while (j <= m) {
-                tree[i][j] += delta
-                j += j and (-j)  // К следующему столбцу
-            }
-            i += i and (-i)  // К следующей строке
-        }
-    }
+| Operation family | Fenwick approach | Important condition |
+|---|---|---|
+| Point addition, prefix or range sum | One additive tree | Correct endpoint and numeric contracts |
+| Point replacement | Add the difference from the old value | Retain or retrieve the old value safely |
+| Interval addition, point query | One tree over differences | Cancel at the excluded endpoint |
+| Interval addition, interval sum | Two weighted difference trees | Account for weighted arithmetic growth |
+| Nonnegative cumulative-frequency rank | Binary lifting | Monotone totals and valid one-based rank |
+| Monotone prefix minimum | Restricted minimum tree | Decreases only in this implementation |
+| General ordered fold or compatible complex interval actions | Often a segment tree | Appropriate monoid/action and summary cost |
 
-    /**
-     * PREFIX SUM в 2D — сумма прямоугольника [1,1]..[x,y]
-     *
-     * Аналогично update, но в обратном направлении:
-     * - Внешний цикл: идём к началу по строкам (i -= LSB(i))
-     * - Внутренний цикл: идём к началу по столбцам (j -= LSB(j))
-     *
-     * Пример prefixSum(3, 3):
-     * Собираем: tree[3][3] + tree[3][2] + tree[2][3] + tree[2][2]
-     *
-     * Каждый tree[i][j] хранит сумму прямоугольника, размер которого
-     * определяется LSB(i) × LSB(j)
-     */
-    fun prefixSum(x: Int, y: Int): Long {
-        var sum = 0L
-        var i = x
-        while (i > 0) {
-            var j = y
-            while (j > 0) {
-                sum += tree[i][j]
-                j -= j and (-j)  // К предыдущему столбцу
-            }
-            i -= i and (-i)  // К предыдущей строке
-        }
-        return sum
-    }
+The standard additive tree stores `n + 1` cells and has short loops, which often makes it an attractive starting point. A segment tree also has linear storage; `O(4n)` is still `O(n)`, and its exact slots depend on layout. Neither code-line counts nor a generic “two to three times faster” claim establish performance. Benchmark the actual operation mix, payload types and implementation if that distinction matters.
 
-    /**
-     * RANGE SUM в 2D — сумма прямоугольника [x1,y1]..[x2,y2]
-     *
-     * Используем принцип включения-исключения (Inclusion-Exclusion):
-     *
-     * ┌─────────────┬─────┐
-     * │      A      │  B  │
-     * ├─────────────┼─────┤ y1-1
-     * │      C      │  D  │
-     * └─────────────┴─────┘
-     *              x1-1   x2
-     *
-     * Нам нужен D = весь прямоугольник - A - B - C + пересечение A∩B∩C
-     *
-     * Формула: sum(x1,y1,x2,y2) =
-     *   prefix(x2,y2)       — весь прямоугольник до (x2,y2)
-     * - prefix(x1-1,y2)     — убираем левую часть
-     * - prefix(x2,y1-1)     — убираем верхнюю часть
-     * + prefix(x1-1,y1-1)   — добавляем обратно (вычли дважды)
-     */
-    fun rangeSum(x1: Int, y1: Int, x2: Int, y2: Int): Long {
-        return prefixSum(x2, y2) -
-               prefixSum(x1 - 1, y2) -
-               prefixSum(x2, y1 - 1) +
-               prefixSum(x1 - 1, y1 - 1)
-    }
-}
-```
+A static sum workload may need only prefix sums. Static idempotent range queries may suit [[sparse-table]]. One future update does not automatically rule out rebuilding or batching. General ordered updates, assignment actions and richer summaries can favor [[segment-tree]]. The structure should follow the required operations rather than a ranking of names.
 
----
+## Practice with an independent source of truth
 
-## Сложность операций
+Run `python3 check_fenwick.py` in the [examples directory](../examples/check_fenwick.py). The [verification receipt](../../../900-system/_audits/fenwick-checks-2026-10-31.json) records bounded naive-array, rectangle, pair-count and expanded-frequency oracles alongside native examples and inspected diagrams. Index-overflow guards are tested with arithmetic fixtures, not a claimed allocation of billions of elements.
 
-| Операция | Сложность |
-|----------|-----------|
-| Build | O(n) |
-| Point Update | O(log n) |
-| Prefix Sum | O(log n) |
-| Range Sum | O(log n) |
-| Range Update | O(log n) |
-| Space | O(n) |
+Begin by checking every internal block against its source slice, then every small prefix and interval. Mix addition with replacement so their meanings cannot be accidentally swapped. Cover point zero, the final point, empty arrays, empty ranges and rejected endpoints. For a range update, check both sides of the cancellation boundary and an update ending at `n`.
 
----
+Next compare rank selection against a fully expanded small multiset, including leading, middle and trailing zero counts. Validate frequency deletions before selection. For inversions, include equal keys and a direct pair-count reference. For 2D queries, compare every rectangle of a small matrix with a direct nested-loop sum. These tests expose indexing defects while the block invariant and arithmetic derivations explain why the algorithm generalizes.
 
-## Fenwick vs Segment Tree
-
-| Критерий | Fenwick | Segment Tree |
-|----------|---------|--------------|
-| Space | O(n) | O(4n) |
-| Code | 8-10 lines | 50+ lines |
-| Constant factor | Меньше | Больше |
-| Range Update | С 2 BIT | Lazy propagation |
-| Non-commutative | ❌ | ✓ |
-| Min/Max | Сложно | Легко |
-
-### Когда использовать
-
-```
-Fenwick Tree:
-✓ Prefix sum + point update
-✓ Нужен простой код
-✓ Важна скорость и память
-
-Segment Tree:
-✓ Нужны non-commutative операции
-✓ Range min/max queries
-✓ Сложная lazy propagation
-```
-
----
-
-## Применения
-
-### 1. Inversion Count
-
-```kotlin
-/**
- * ПОДСЧЁТ ИНВЕРСИЙ — количество пар (i, j) где i < j, но arr[i] > arr[j]
- *
- * Идея: используем BIT как "счётчик встреченных элементов".
- * Идём справа налево и для каждого элемента считаем,
- * сколько МЕНЬШИХ элементов мы уже видели справа.
- *
- * Пример: arr = [3, 1, 2]
- * Инверсии: (3,1), (3,2) = 2
- *
- * ПОШАГОВЫЙ ПРИМЕР:
- * arr = [3, 1, 2], ranks = [3, 1, 2] (после сжатия)
- *
- * i=2: rank=2, prefixSum(1)=0, update(2,1) → inversions=0
- *      BIT теперь знает: элемент с рангом 2 встретился
- *
- * i=1: rank=1, prefixSum(0)=0, update(1,1) → inversions=0
- *      BIT теперь знает: ранги 1 и 2 встретились
- *
- * i=0: rank=3, prefixSum(2)=2, update(3,1) → inversions=2
- *      Справа от 3 есть 2 меньших элемента (ранги 1 и 2)
- *
- * Ответ: 2 инверсии
- */
-fun countInversions(arr: IntArray): Long {
-    val n = arr.size
-    val bit = FenwickTree(n)
-    var inversions = 0L
-
-    // COORDINATE COMPRESSION (сжатие координат)
-    // Зачем? Значения могут быть до 10^9, но нам нужны индексы для BIT
-    // Сжимаем: [1000000, 1, 500] → [3, 1, 2] (ранги в отсортированном порядке)
-    // Теперь значения 1..n можно использовать как индексы BIT!
-    val sorted = arr.sorted()
-    val rank = arr.map { sorted.binarySearch(it) + 1 }
-
-    // Идём СПРАВА НАЛЕВО — так мы накапливаем информацию о "будущих" элементах
-    // Когда смотрим на arr[i], в BIT уже записаны все элементы справа от i
-    for (i in n - 1 downTo 0) {
-        // prefixSum(rank[i] - 1) = сколько элементов с рангом < rank[i]
-        // уже встретилось справа? Это и есть инверсии для arr[i]!
-        inversions += bit.prefixSum(rank[i] - 1)
-        // Помечаем: элемент с данным рангом встретился
-        bit.update(rank[i], 1)
-    }
-
-    return inversions
-}
-```
-
-### 2. Dynamic Order Statistics
-
-```kotlin
-// k-th smallest element с updates
-fun kthSmallest(bit: FenwickTree, k: Int, maxVal: Int): Int {
-    var lo = 1
-    var hi = maxVal
-
-    while (lo < hi) {
-        val mid = (lo + hi) / 2
-        if (bit.prefixSum(mid) >= k) {
-            hi = mid
-        } else {
-            lo = mid + 1
-        }
-    }
-
-    return lo
-}
-```
-
----
-
-## Распространённые ошибки
-
-### 1. 0-indexed vs 1-indexed
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: 0-indexed ломает LSB
-bit.update(0, delta)  // i & (-i) для 0 = 0 → бесконечный цикл!
-
-// ✅ ПРАВИЛЬНО: 1-indexed
-bit.update(i + 1, delta)  // сдвигаем индексы
-```
-
-### 2. Забыть про r+1 в range update
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: добавляем только в l
-fun rangeUpdate(l: Int, r: Int, delta: Long) {
-    update(l, delta)  // delta влияет на все элементы после l!
-}
-
-// ✅ ПРАВИЛЬНО: отменяем после r
-fun rangeUpdate(l: Int, r: Int, delta: Long) {
-    update(l, delta)
-    // update(l, delta) добавляет delta ко ВСЕМ элементам начиная с l
-    // Чтобы эффект был только на [l..r], "отменяем" его после r
-    // update(r+1, -delta) вычитает delta начиная с r+1
-    // Итого: элементы [l..r] получают +delta, остальные — ничего
-    update(r + 1, -delta)
-}
-```
-
-### 3. Overflow при большом n
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: Int может переполниться
-private val tree = IntArray(n + 1)
-
-// ✅ ПРАВИЛЬНО: Long для суммы
-private val tree = LongArray(n + 1)
-```
-
----
-
-## Практика
-
-### LeetCode задачи
-
-| # | Название | Сложность | Тип |
-|---|----------|-----------|-----|
-| 307 | Range Sum Query - Mutable | Medium | Basic BIT |
-| 315 | Count of Smaller Numbers After Self | Hard | BIT + coordinate compression |
-| 327 | Count of Range Sum | Hard | BIT + merge sort |
-| 493 | Reverse Pairs | Hard | BIT |
-| 1649 | Create Sorted Array | Hard | BIT |
-
-### Порядок изучения
-
-```
-1. 307. Range Sum Query - Mutable — базовый BIT
-2. 315. Count of Smaller Numbers — inversion counting
-3. 493. Reverse Pairs — modified inversions
-4. 2D BIT problems — range sum in matrix
-```
-
----
-
-## Связь с другими темами
-
-**[[segment-tree]]** -- Segment Tree решает все задачи Fenwick Tree и многие другие. Если вам нужен только prefix sum + point update, Fenwick проще и быстрее. Если нужен min/max, lazy propagation или сложные операции -- Segment Tree. На собеседовании: начните с Fenwick, если задача позволяет -- покажете знание более элегантного решения.
-
-**[[sparse-table]]** -- Sparse Table решает совсем другую задачу: статический RMQ за O(1). Fenwick решает динамическую задачу (с обновлениями). Они не взаимозаменяемы, но часто изучаются вместе как "альтернативные подходы к range queries".
-
-**[[bit-manipulation]]** -- Понимание побитовых операций (AND, OR, XOR, сдвиги) -- prerequisite для Fenwick Tree. Конкретно: two's complement и трюк i & (-i) для вычисления LSB. Без этого Fenwick Tree выглядит как магия; с этим -- как элегантное применение бинарной арифметики.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- **Fenwick, P. (1994). "A New Data Structure for Cumulative Frequency Tables."** Software: Practice and Experience. — Оригинальная статья. Фенвик представил структуру для задач подсчёта частот (cumulative frequency tables), но идея оказалась универсальнее — применима к любым prefix sum задачам.
-- **Рябко, Б.Я. (1989). "Быстрый онлайн-код."** Доклады АН СССР. — Первое описание аналогичной структуры в контексте теории кодирования; опередила работу Фенвика на 5 лет.
-- **Cormen, T. et al. (2009). "Introduction to Algorithms (CLRS)."** — CLRS не описывает Fenwick Tree напрямую, но глава о бинарных операциях и augmented data structures даёт теоретическую базу.
-
-### Практические руководства
-- **Halim, S. (2013). "Competitive Programming 3", Chapter 2.4.4.** — Лучшее практическое описание Fenwick Tree: от базовой реализации до 2D BIT и range update/range query с двумя BIT. Включает таблицу "Fenwick vs Segment Tree".
-- [CP-Algorithms — Fenwick Tree](https://cp-algorithms.com/data_structures/fenwick.html) — полное руководство с описанием всех вариантов: point update/prefix query, range update/point query, range update/range query, 2D BIT.
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Fenwick Tree использует i & (-i) для навигации и как это работает?
-> i & (-i) выделяет наименее значимый бит (LSB) числа i. В двоичном дополнении -i инвертирует биты и добавляет 1, поэтому AND даёт только LSB. При query вычитаем LSB (идём к предыдущему блоку), при update прибавляем LSB (обновляем следующий блок).
-
-> [!question]- Тебе нужны prefix sum queries и point updates. Почему Fenwick Tree лучше Segment Tree для этой задачи?
-> Fenwick Tree: код 8-10 строк, O(n) памяти, маленькая константа. Segment Tree: 30+ строк, O(4n) памяти, больший overhead. Для простых prefix queries + point updates Fenwick быстрее на практике из-за меньшего числа обращений к памяти.
-
-> [!question]- Может ли Fenwick Tree отвечать на range minimum queries? Почему?
-> Стандартный Fenwick Tree не может, потому что минимум не имеет обратной операции: prefix_min(r) - prefix_min(l-1) не даёт min на [l,r]. Fenwick работает только для обратимых операций (sum, xor). Для min нужен Segment Tree или Sparse Table.
-
----
-
-## Ключевые карточки
-
-Что такое Fenwick Tree (BIT)?
-?
-Структура для prefix sum queries и point updates за O(log n). Использует LSB-арифметику для навигации. Код: 8-10 строк. Память O(n). Проще и быстрее Segment Tree для этих задач.
-
-Какие операции поддерживает Fenwick Tree?
-?
-Point update + prefix query: O(log n). Range query через два prefix: sum(l,r) = prefix(r) - prefix(l-1). Range update + point query через модификацию. Не поддерживает min/max queries.
-
-Чем Fenwick Tree отличается от Segment Tree?
-?
-Fenwick: проще (8 строк), O(n) память, только обратимые операции (sum, xor). Segment Tree: сложнее, O(4n) память, но поддерживает min/max, lazy propagation, persistence. Fenwick быстрее для простых задач.
-
-Как работает 2D Fenwick Tree?
-?
-Два вложенных BIT: внешний по строкам, внутренний по столбцам. Point update и rectangle sum query за O(log^2 n). Память O(n*m). Расширение одномерного подхода на два измерения.
-
-Что такое LSB и зачем он нужен?
-?
-LSB (Least Significant Bit) = i & (-i) -- наименее значимый установленный бит. Определяет размер блока, за который отвечает узел i. Query: вычитаем LSB (i -= i & (-i)). Update: прибавляем LSB (i += i & (-i)).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-
-|-------------|------|-------|
-
-| Следующий шаг | [[data-structures/sparse-table]] | Статические range queries за O(1) |
-
-| Углубиться | [[data-structures/segment-tree]] | Более мощная альтернатива для complex queries |
-
-| Смежная тема | [[patterns/bit-manipulation]] | Битовые операции, лежащие в основе BIT |
-
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-
-*Последнее обновление: 2026-02-10 -- Добавлена глубокая теория: почему Fenwick Tree отдельная структура (сравнение с Segment Tree), историческая справка (Fenwick, 1994), когда НЕ подходит, объяснение LSB-магии (why i & (-i) works, two's complement), два направления движения (query назад, update вперёд)*
+Peter M. Fenwick’s 1994 *A New Data Structure for Cumulative Frequency Tables* is identified by the [retrieved bibliographic record](https://api.crossref.org/works?query.title=A%20new%20data%20structure%20for%20cumulative%20frequency%20tables&rows=2). The metadata supports attribution, not an exclusive historical-priority claim or a full-paper reading claim. The authored guide and official library specification provide inspectable contemporary implementations. Continue with [[sparse-table]] for the static-query contrast, and use [[bit-manipulation]] to connect the navigation rules to broader bitwise reasoning.

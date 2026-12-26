@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [cto, vpe, investor, acquirer]
 teaches:
   - technical assessment
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 14
 difficulty: 7
 ---
-
 # Техническое Due Diligence
 
 > **TL;DR:** Technical due diligence = assessing tech health before investment/acquisition. Focus: architecture, code quality, team, security, scalability. Goal: find hidden risks, validate claims. Prepare: documentation, clean code, honest assessment. Both sides benefit from transparency.

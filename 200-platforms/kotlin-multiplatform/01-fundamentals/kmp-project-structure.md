@@ -22,8 +22,8 @@ cs-foundations:
 status: published
 reading_time: 50
 difficulty: 3
+type: concept
 ---
-
 # KMP Project Structure: как устроен мультиплатформенный проект
 
 > **TL;DR:** KMP проект = targets (платформы) + source sets (папки с кодом) + Gradle конфигурация. `commonMain` — код для всех платформ, `<platform>Main` — платформо-специфичный. Default hierarchy template автоматически создаёт intermediate source sets (appleMain, nativeMain). Для multi-module используйте Convention Plugins. Kotlin компилятор из одного кода создаёт бинарники для каждой платформы.

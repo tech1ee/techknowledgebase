@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [director, vpe, cto]
 teaches:
   - mapping stakeholders
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 6
 difficulty: 7
 ---
-
 # Управление stakeholders
 
 > **TL;DR:** Stakeholder management — не политика ради политики. Это ability to get things done in organizations. Map stakeholders: who cares, what they want, how to influence. Managing up: make your boss successful. Cross-functional: shared goals > your agenda.

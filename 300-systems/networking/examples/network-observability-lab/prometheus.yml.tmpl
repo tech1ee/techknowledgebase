@@ -1,0 +1,26 @@
+global:
+  scrape_interval: 2s
+  scrape_timeout: 1500ms
+  evaluation_interval: 1s
+  scrape_native_histograms: true
+rule_files:
+  - ${RULES_FILE_JSON}
+scrape_configs:
+  - job_name: owned-probe
+    metrics_path: /probe
+    params:
+      module: [owned_http_2xx]
+    static_configs:
+      - targets: [${TARGET_URL_JSON}]
+        labels:
+          service: owned-lesson
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: ${BLACKBOX_ADDRESS_JSON}
+  - job_name: owned-exporter
+    static_configs:
+      - targets: [${BLACKBOX_ADDRESS_JSON}]

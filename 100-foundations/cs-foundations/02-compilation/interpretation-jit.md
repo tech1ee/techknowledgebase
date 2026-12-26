@@ -1,9 +1,11 @@
 ---
-title: "Интерпретация и JIT: от байткода к скорости"
+title: "Interpretation and JIT: profiles, guarded optimization and measurement"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 21
+area: cs-foundations
+confidence: high
+reading_time: 31
 difficulty: 7
 status: published
 tags:
@@ -17,680 +19,161 @@ related:
 prerequisites:
   - "[[compilation-pipeline]]"
   - "[[bytecode-virtual-machines]]"
+  - "[[native-compilation-llvm]]"
 ---
 
-# Интерпретация и JIT: от байткода к скорости
+# Interpretation and JIT: profiles, guarded optimization and measurement
 
-> **TL;DR:** Интерпретатор выполняет код построчно — быстрый старт, медленное исполнение. Компилятор транслирует весь код заранее — медленный старт, быстрое исполнение. JIT (Just-In-Time) — гибрид: начинает с интерпретации, компилирует "горячий" код во время работы. HotSpot JVM использует tiered compilation (5 уровней), V8 — 4-tier pipeline. Inline caching ускоряет dynamic dispatch. Деоптимизация возвращает к интерпретации при нарушении предположений. Для KMP критично: понимание JIT помогает писать "дружественный" к оптимизатору код.
+A runtime can interpret a program representation, compile selected code while the application runs, execute previously compiled native code, or combine these strategies. The choice changes where work occurs and which information is available to the optimizer. It does not divide languages permanently into “slow interpreted” and “fast compiled” categories.
 
----
+The important JIT mechanism is a controlled trade: spend compilation and profiling resources to improve future execution, sometimes using guarded assumptions about observed behavior. When an assumption stops holding, the runtime must preserve the program's semantics through a valid fallback, deoptimization or recompilation. A changed receiver type must not quietly produce the old receiver's result.
 
-## Теоретические основы
+This chapter builds on [[bytecode-virtual-machines]] and [[native-compilation-llvm]]. The [retained Java fixture](examples/JitDispatchLab.java) changes the receiver at a hot interface call. Its [runner](examples/check_jit_dispatch.py) compares interpreted and controlled C2 results and inspects actual runtime class-check traps. That is evidence about correctness and one observed compilation schedule, rather than a benchmark claiming a universal speedup.
 
-### Формальные определения
+## Interpretation executes a representation, not necessarily source lines
 
-> **Интерпретатор** — программа, которая напрямую исполняет инструкции исходного языка (или bytecode) без предварительной трансляции в машинный код.
+An interpreter may walk an AST, dispatch bytecode, execute threaded instructions or use specialized internal operations. Source parsing can already have occurred before execution begins. The small stack executor in [[bytecode-virtual-machines]] illustrates the bytecode case: it reads an opcode, obtains operands, performs the operation and advances or branches.
 
-> **JIT-компилятор (Just-In-Time)** — компилятор, который транслирует код в машинный **во время исполнения** программы, используя runtime-информацию для оптимизаций, недоступных AOT-компилятору.
+An implementation can reduce dispatch overhead with specialized instructions, inline caches and other techniques while remaining an interpreter for this discussion. Conversely, compiling code does not require producing a standalone executable file: a JIT can place native instructions in process-managed executable memory and connect them to the runtime.
 
-### Историческая атрибуция
+A baseline compiler usually prioritizes compilation cost and a straightforward mapping from the runtime's existing representation. An optimizing compiler spends more effort on analysis and transformations. Those categories describe engineering objectives, not fixed millisecond budgets or guaranteed performance ratios. Code generation, runtime integration and available optimization opportunities differ across engines.
 
-| Событие | Автор | Год | Вклад |
-|---------|-------|-----|-------|
-| **Первый JIT** | McCarthy, J. | 1960 | LISP eval — компиляция выражений во время исполнения |
-| **Threaded code** | Bell, J.R. | 1973 | Первая оптимизация dispatch: indirect threading |
-| **Self** | Chambers, Ungar | 1989 | Первая VM с adaptive optimization и inline caching |
-| **Inline Caching** | Deutsch & Schiffman | 1984 | Кэширование типов на call site — основа всех современных JIT |
-| **HotSpot** | Hölzle, Griesemer | 1999 | Adaptive JIT для Java: profile → compile hot code |
-| **Tiered Compilation** | Paleczny et al. | 2001 | Multi-tier JIT: интерпретатор → C1 → C2 |
-| **Tracing JIT** | Gal et al. | 2006 | Компиляция "горячих путей" (traces) вместо методов |
-| **GraalVM** | Würthinger et al. | 2013 | Meta-compilation: Truffle framework → automatic JIT |
+## Compilation has a break-even question
 
-### Спектр стратегий исполнения
+Suppose compilation costs 20 milliseconds and improves a particular repeated operation by two microseconds. In a simplified model with no other costs, it needs 10,000 future operations to recover that compilation cost:
 
-```
-        Startup speed →                    ← Peak performance
-┌──────────────────────────────────────────────────────────┐
-│ Interpreter   Baseline JIT   Optimizing JIT    AOT       │
-│ (мгновенный   (быстрая       (медленная         (всё      │
-│  старт,       компиляция,    компиляция,        заранее,  │
-│  медленный    средняя        максимальная       пик =     │
-│  пик)         скорость)      скорость)          старт)    │
-└──────────────────────────────────────────────────────────┘
+```python
+compilation_cost_us = 20_000
+saved_per_operation_us = 2
+break_even_operations = compilation_cost_us // saved_per_operation_us
+assert break_even_operations == 10_000
 ```
 
-### Фундаментальная теорема JIT-оптимизации
+These are hypothetical units for explaining the tradeoff, not a production hotness threshold. Real decisions include profiling overhead, code size, compilation queues, contention, future execution frequency and the possibility that a specialized version becomes invalid. A method can be hot because of loop backedges even if its entry count is small.
 
-> **Наблюдение (Hölzle et al., 1991):** ~90% call sites являются **мономорфными** (вызывают один конкретный метод). Это позволяет JIT заменять виртуальный вызов (vtable lookup) прямым вызовом с guard check.
+A short-lived process may spend a large share of its time initializing rather than executing a hot loop. A long-lived service can still have cold request paths, changing workloads or expensive compilation under load. Neither process lifetime alone nor the word JIT proves which strategy best serves the application.
 
-**Следствие:** Speculative optimization — JIT оптимизирует для наиболее вероятного случая и вставляет deoptimization trap для редких случаев. Если предположение нарушается — fallback к интерпретатору (деоптимизация).
+## Profiles supply observations; guards protect assumptions
 
-### Partial Evaluation (Futamura Projections, 1971)
+A runtime can record method entries, loop iterations, receiver types, branch outcomes and other events. The information helps choose compilation work and transformations. It is an observed history, not a proof that future requests will use the same types or values.
 
-Теоретический фундамент JIT основан на **частичных вычислениях** (partial evaluation):
+At an interface call, a compiler may see that one receiver implementation dominates and generate a fast path specialized for it. A guard checks that the assumptions required by that path still hold. Other implementations can take another valid path; the runtime may instead trigger deoptimization and reconsider the compiled version.
 
-> **Первая проекция Футамуры:** Специализация интерпретатора `I` для конкретной программы `P` эквивалентна компиляции `P`: `spec(I, P) = compiled_P`
-
-GraalVM/Truffle реализует именно эту идею: пишешь интерпретатор, Truffle автоматически генерирует JIT.
-
----
-
-## Зачем это знать
-
-Каждый раз, когда Android-приложение "подтормаживает" при первом запуске, а потом работает плавно — это JIT-компиляция в действии. Каждый раз, когда серверное приложение на JVM показывает посредственные бенчмарки в первые 30 секунд, а потом ускоряется в 5-10 раз — это JIT "прогрелся".
-
-JIT — одна из самых недопонятых технологий в разработке. Разработчики знают, что она существует, но редко понимают, *как* она работает — и это мешает писать код, который JIT может эффективно оптимизировать. Код с предсказуемыми типами может работать в 10 раз быстрее, чем polymorphic-код — и единственная разница в том, насколько JIT "дружелюбен" к вашему коду.
-
-Для KMP-разработчика это знание критично: один и тот же Kotlin-код исполняется через JIT (на JVM/Android) и через AOT (на iOS/Native). Понимание JIT объясняет, почему одна и та же логика может иметь разные характеристики производительности на разных платформах.
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Bytecode** | Что JIT компилирует | [[bytecode-virtual-machines]] |
-| **AOT compilation** | Альтернатива JIT | [[native-compilation-llvm]] |
-| **Compilation pipeline** | Фазы компиляции | [[compilation-pipeline]] |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Interpreter** | Выполняет код построчно | Синхронный переводчик |
-| **JIT** | Компиляция во время выполнения | Переводчик, записывающий частые фразы |
-| **Hot code** | Часто выполняемый код | Протоптанная тропинка |
-| **Warmup** | Период до peak performance | Разогрев двигателя |
-| **Deoptimization** | Откат оптимизаций | Возврат к базовой версии |
-| **Inline Caching** | Кэширование результатов lookup | Записная книжка номеров |
-| **Tiered Compilation** | Многоуровневая компиляция | Лестница оптимизаций |
-| **Profile-Guided Optimization** | Оптимизация на основе данных о работе | Навигатор, учащийся на пробках |
-
----
-
-## Спектр подходов: от интерпретации до AOT
-
-Прежде чем погружаться в JIT, важно увидеть полную картину. Между "чистой интерпретацией" и "полной AOT-компиляцией" существует целый спектр подходов. Каждый — компромисс между скоростью запуска и скоростью исполнения.
-
-### Чистый интерпретатор
-
-Интерпретатор читает инструкции одну за другой и выполняет каждую немедленно. Никакой предварительной обработки — как синхронный переводчик, который слышит фразу и тут же переводит её.
-
-**Преимущества:** мгновенный старт, простая реализация, лёгкая отладка (можно остановить на любой инструкции).
-
-**Недостатки:** медленное исполнение. Каждая инструкция требует: прочитать opcode, определить тип операции (dispatch), загрузить операнды, выполнить, сохранить результат. Для простого `a + b` интерпретатор тратит десятки машинных инструкций на overhead, тогда как native-код делает это за одну.
-
-**Кто использует:** CPython (Python), ранние Ruby-интерпретаторы, простые скриптовые языки.
-
-### Baseline compiler (быстрая компиляция без оптимизаций)
-
-Компилирует bytecode в native-код, но максимально просто — почти 1:1 трансляция. Не тратит время на анализ и оптимизации. Результат лучше интерпретации, но далёк от оптимума.
-
-**Преимущества:** быстрая компиляция (миллисекунды), код лучше интерпретатора в 5-10 раз.
-
-**Недостатки:** код хуже оптимизированного в 3-5 раз.
-
-**Кто использует:** V8 Sparkplug, JVM C1 (Level 1, без профилирования).
-
-### Оптимизирующий JIT-компилятор
-
-Компилирует bytecode в native-код с агрессивными оптимизациями: inlining, escape analysis, loop unrolling, dead code elimination. Использует данные профилирования для спекулятивных оптимизаций.
-
-**Преимущества:** производительность, сравнимая с AOT, а иногда выше (runtime-специфичные оптимизации).
-
-**Недостатки:** медленная компиляция (секунды), большое потребление памяти, непредсказуемые паузы.
-
-**Кто использует:** JVM C2, V8 TurboFan, JavaScriptCore FTL.
-
-### AOT-компилятор (Ahead-Of-Time)
-
-Компилирует весь код заранее — до запуска программы. Результат — native binary, не требующий VM.
-
-**Преимущества:** мгновенный старт, предсказуемая производительность, минимальное потребление памяти.
-
-**Недостатки:** нет runtime-оптимизаций, медленная сборка, бо'льший размер бинарника.
-
-**Кто использует:** GCC/Clang (C/C++), Kotlin/Native, Swift, GraalVM Native Image.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              СПЕКТР: ОТ ИНТЕРПРЕТАЦИИ ДО AOT                   │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Скорость    Интерпретатор  Baseline   JIT Opt.    AOT        │
-│   старта:     ★★★★★          ★★★★       ★★★         ★★         │
-│   Скорость    ★              ★★★        ★★★★★       ★★★★       │
-│   исполнения:                                                   │
-│   Потребление ★★★★★          ★★★★       ★★          ★★★★       │
-│   памяти:                                                       │
-│                                                                 │
-│   ◄────────────────────────────────────────────────────────►    │
-│   Мгновенный старт                    Максимальная скорость    │
-│                                                                 │
-│   JIT живёт посередине — и пытается дать лучшее из обоих.      │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A[Observe calls and receiver types] --> B[Compile a permitted specialized path]
+    B --> C{Guard still valid?}
+    C -->|Yes| D[Execute specialized code]
+    C -->|No| E[Fallback or deoptimize while preserving state]
+    E --> F[Update observations and possibly recompile]
+    F --> B
 ```
 
-> **Ключевая идея:** Не существует "лучшего" подхода. CLI-утилита, работающая 0.5 секунды, не нуждается в JIT — интерпретатор или AOT лучше. Серверное приложение с uptime в месяцы — идеальный кандидат для JIT. Мобильное приложение — требует гибрида.
+The [HotSpot deoptimization implementation](https://raw.githubusercontent.com/openjdk/jdk/jdk-17%2B35/src/hotspot/share/runtime/deoptimization.cpp) shows machinery for reconstructing execution state. Optimized code may have inlined several methods, eliminated allocations or moved values away from their original slots. Resuming a less specialized execution mode requires metadata and runtime work to recover a valid logical state, not simply jumping to bytecode offset zero and repeating all earlier effects.
 
-Мы увидели весь спектр. Теперь разберём, как работает JIT — самый сложный и интересный подход.
+The source link is pinned to a JDK 17 release tag for implementation reading. The installed runtime in the fixture is HotSpot 17.0.12; reading the pinned source does not reconstruct every patch or build option in that binary. Other runtimes can implement fallback and deoptimization differently.
 
----
+## Observe one real guard failure
 
-## КАК JIT "учится": профилирование → компиляция → деоптимизация
+The Java fixture defines `AddOne` and `SubtractOne` implementations and loads both before the warm phase. Its target method is deliberately small:
 
-### Аналогия: повар с новым рецептом
-
-Представь шеф-повара, который впервые готовит блюдо. Он открывает книгу рецептов и читает каждый шаг: "взять 200 г муки... просеять... добавить щепотку соли...". Это интерпретация — медленно, но надёжно.
-
-После десятого приготовления повар запоминает рецепт наизусть. Он больше не открывает книгу — руки делают всё автоматически. Это JIT-компиляция — рецепт "скомпилирован" в мышечную память.
-
-Но повар пошёл дальше. Он заметил, что клиенты всегда заказывают это блюдо без лука. Поэтому он перестал чистить лук заранее — спекулятивная оптимизация. Однажды клиент попросил блюдо *с* луком. Повар "деоптимизируется" — возвращается к книге, чтобы вспомнить, как готовить оригинальную версию.
-
-Этот процесс — точная аналогия JIT: начинаем с чтения инструкций (интерпретация), запоминаем частые операции (компиляция), оптимизируем под типичные случаи (спекуляция), откатываемся при нарушении предположений (деоптимизация).
-
-### Шаг 1: Интерпретация + профилирование
-
-JIT начинает с интерпретации bytecode — медленной, но немедленной. Одновременно собирает статистику (profile data):
-
-**Что именно собирает профайлер:**
-
-- **Invocation counts** — сколько раз вызван каждый метод. Метод, вызванный 10000 раз, — кандидат на компиляцию. Метод, вызванный 3 раза, — нет.
-
-- **Branch frequencies** — какие ветки if/else выполняются чаще. Если `if (x > 0)` срабатывает в 99% случаев, JIT может оптимизировать "быстрый путь" для true.
-
-- **Type information** — какие реальные типы приходят в аргументы. Если параметр `Any` всегда получает `Int`, JIT может сгенерировать специализированный код для `Int`.
-
-- **Call site targets** — какие конкретные реализации вызываются на каждом call site. Если `list.forEach { it.process() }` всегда вызывает `UserImpl.process()`, JIT может заинлайнить этот конкретный метод.
-
-Профилирование имеет cost — оно замедляет интерпретацию на 5-15%. Но без профиля JIT не может делать спекулятивные оптимизации, которые дают основной прирост скорости.
-
-### Шаг 2: Обнаружение "горячего" кода
-
-JVM считает метод "горячим", когда:
-- Метод вызван больше threshold раз (по умолчанию ~10000 вызовов для C2)
-- Или цикл внутри метода выполнил больше threshold итераций (OSR — On-Stack Replacement)
-
-OSR — особенно важная техника. Представь метод с циклом на миллион итераций. Без OSR JIT скомпилирует метод только после его *завершения*. С OSR — JIT может заменить интерпретируемый цикл на скомпилированный *прямо посреди выполнения*. Это как замена двигателя на ходу.
-
-### Шаг 3: Компиляция в native-код
-
-Когда метод признан "горячим", JIT-компилятор транслирует его bytecode в native-код. Это полноценная компиляция с оптимизациями — но с одним отличием от AOT: JIT использует данные профилирования.
-
-**Что JIT знает, а AOT — нет:**
-
-- Какие типы реально приходят в аргументы (не все возможные, а конкретные)
-- Какие ветки кода выполняются чаще (не все, а реальные)
-- Какие объекты "убегают" из метода, а какие — нет
-- Какие виртуальные вызовы monomorphic (один тип), какие polymorphic
-
-Именно эта информация делает JIT-код потенциально *быстрее* AOT-кода. AOT видит тип `Any` и генерирует универсальный код. JIT видит, что `Any` всегда `Int`, и генерирует специализированный.
-
-### Шаг 4: Деоптимизация
-
-Спекулятивные оптимизации могут оказаться неверными. Если JIT предположил, что `x` всегда `Int`, а пришёл `Double` — скомпилированный код неправильный.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    DEOPTIMIZATION FLOW                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Optimized Code                                                │
-│       │                                                         │
-│       ▼                                                         │
-│   ┌─────────────────┐                                           │
-│   │  Guard Check    │  ← "x instanceof Int?"                    │
-│   └────────┬────────┘                                           │
-│            │                                                    │
-│       ┌────┴────┐                                               │
-│       │         │                                               │
-│      YES       NO                                               │
-│       │         │                                               │
-│       ▼         ▼                                               │
-│   Fast Path   Bailout                                           │
-│   (optimized) (деоптимизация)                                   │
-│                 │                                               │
-│                 ▼                                               │
-│            Interpreter                                          │
-│            (сбор нового профиля)                                │
-│                 │                                               │
-│                 ▼                                               │
-│            Re-JIT с новым профилем                              │
-│            (теперь знает про Double)                            │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```java
+static int dispatch(Operation operation, int value) { return operation.apply(value); }
 ```
 
-JIT вставляет "guard'ы" (проверки) перед каждым спекулятивным участком. Guard — это быстрая проверка: "предположение всё ещё верно?" Если да — быстрый путь. Если нет — bailout: откат к интерпретации, сбор нового профиля, перекомпиляция.
+The first batch calls `AddOne`. The fixture then calls `SubtractOne`, checks the changed result, runs another batch and returns to `AddOne`. Bounded positive and negative inputs keep the example focused on dispatch semantics rather than arithmetic edge cases.
 
-Деоптимизация — не катастрофа. Это нормальная часть работы JIT. Обычно после деоптимизации JIT перекомпилирует метод с учётом новой информации, и код снова становится быстрым — но теперь для более широкого набора типов.
+The runner first uses `-Xint` as an interpreted reference, then launches a separate owned JVM with a controlled C2 schedule. It disables tiered compilation for this experiment, requests synchronous compilation and limits compilation to the selected method. These settings deliberately simplify the observation; they do not describe production defaults or every JVM's optimization policy.
 
-**Два типа деоптимизации:**
+Both modes pass the same six Java assertions and produce identical structured results. The compilation XML records C2 versions of `dispatch` and actual runtime `class_check` uncommon traps associated with that method. The parser reads runtime events directly under the log's `tty` container, so it does not mistake speculative trap sites inside compiler tasks for traps that occurred during execution.
 
-- **Synchronous** — guard сработал в текущем потоке. Текущий метод откатывается к интерпретации.
-- **Asynchronous** — другой поток изменил class hierarchy (загрузил новый класс, изменил наследование). Все скомпилированные методы, зависящие от старой иерархии, инвалидируются.
+A “made not entrant” record alone would be weaker evidence. It says that a compiled version should no longer accept new entries under that event's rules; it does not by itself demonstrate that an active optimized frame was reconstructed at that moment. The retained record distinguishes those events from the observed runtime class-check traps.
 
----
+## Tiered compilation is a policy, not a fixed staircase
 
-## ПОЧЕМУ существует "warmup" и что это значит для пользователей
+The [HotSpot level definitions](https://raw.githubusercontent.com/openjdk/jdk/jdk-17%2B35/src/hotspot/share/compiler/compilerDefinitions.hpp) identify these JDK 17 implementation categories:
 
-### Что происходит при старте JVM-приложения
+| Level | Implementation category | Profiling role |
+|---|---|---|
+| 0 | Interpreter | Collects runtime observations under the active policy. |
+| 1 | C1 simple compilation | A simpler compiled form. |
+| 2 | C1 with limited profiling | Includes invocation and backedge counters. |
+| 3 | C1 with fuller profiling | Adds richer method data. |
+| 4 | Full optimization | C2 or the configured JVMCI compiler under that implementation. |
 
-Когда вы запускаете Java/Kotlin приложение, первые секунды (иногда минуты) оно работает медленнее, чем потом. Это warmup — время, необходимое JIT для "разгона".
+The [compilation-policy source](https://raw.githubusercontent.com/openjdk/jdk/jdk-17%2B35/src/hotspot/share/compiler/compilationPolicy.cpp) uses invocation/backedge activity and policy decisions to choose work. A method need not visit every level in numeric order, and loop execution can use on-stack replacement to enter compiled code while a method is already active. Compilation can occur on runtime compiler threads rather than pausing all application work for every compilation.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              WARMUP: ЧТО ПРОИСХОДИТ ПО СЕКУНДАМ                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   0-1s:   Class loading + Bytecode verification                │
-│           Все классы загружаются, проверяются, инициализируются │
-│           Производительность: 10-20% от пика                   │
-│                                                                 │
-│   1-5s:   Интерпретация + начало профилирования                │
-│           Горячие методы начинают накапливать вызовы            │
-│           Производительность: 20-40% от пика                   │
-│                                                                 │
-│   5-15s:  C1 компиляция (быстрая, базовые оптимизации)         │
-│           Первые методы получают native-код                     │
-│           Производительность: 50-70% от пика                   │
-│                                                                 │
-│   15-60s: C2 компиляция (медленная, агрессивные оптимизации)   │
-│           Горячие методы перекомпилируются с полным профилем    │
-│           Производительность: 80-95% от пика                   │
-│                                                                 │
-│   60s+:   Стабильное состояние (steady state)                  │
-│           Основные методы скомпилированы                        │
-│           Производительность: ~100% от пика                    │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+The [current Java launcher manual](https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html) documents execution, diagnostic and compiler options. Exact availability, defaults and interactions depend on the JDK and distribution. The lab's threshold setting is merely a controlled input to one run; even its observed compile counts need not equal that number because policy uses more than a literal counter comparison.
 
-### Почему warmup — проблема
+Do not turn a historical inlining option into “all methods below 35 bytes always inline” or “all methods above 325 bytes never inline.” Decisions also depend on call context, profile, compiler tier, recursion, budgets and implementation constraints. Inspect the relevant compiler evidence when inlining is the actual question.
 
-Для long-running серверов warmup — мелкая неприятность. Сервер работает месяцами, 30 секунд прогрева — ничто.
+## Inline caches remember lookup information
 
-Но для других сценариев warmup — катастрофа:
+An inline cache associates a call or property-access site with information that speeds repeated lookup. A monomorphic site has seen one relevant receiver type or shape; a polymorphic cache can retain several alternatives. A more general strategy may be needed when the observed variety exceeds what that engine chooses to specialize.
 
-**Serverless функции** (AWS Lambda, Google Cloud Functions) — время жизни измеряется миллисекундами. JIT не успевает даже начать. Весь код выполняется интерпретатором. Решение: AOT (GraalVM Native Image) или pre-warming.
+This caches dispatch or lookup knowledge, not the business result of every method call. Two invocations on the same receiver type can return different values because inputs or object state change. Calling the cached target still has to perform the required operation unless a separate valid optimization removes it.
 
-**CLI-утилиты** — пользователь ожидает мгновенный результат. `kotlinc --help` не должно "прогреваться" 10 секунд.
+Urs Hölzle, Craig Chambers and David Ungar's [1991 polymorphic-inline-cache paper abstract](https://bibliography.selflanguage.org/pics.html) explains both reduced lookup work and the profiling information that can guide recompilation. Its reported SELF workload results are historical measurements. They do not establish that 90 percent of all modern call sites are monomorphic or that every engine becomes megamorphic after four or five types.
 
-**Мобильные приложения** — пользователь открывает приложение и ожидает мгновенный отклик. Android ART решает это гибридной моделью: AOT для hot path'ов + JIT для остального.
+V8's [hidden-classes documentation](https://v8.dev/docs/hidden-classes) demonstrates how observed object shapes and property assumptions connect to optimization and invalidation. Keep objects and APIs understandable first; a performance investigation can then test whether shape changes or receiver diversity matter at a measured site. A universal ban on polymorphism would discard useful design without establishing a workload benefit.
 
-### Решения проблемы warmup
+## Method compilation, tracing and interpreter specialization
 
-**CRaC (Coordinated Restore at Checkpoint):**
-"Замораживает" JVM в оптимизированном состоянии — со всеми JIT-скомпилированными методами, загруженными классами, warm cache'ами. При следующем запуске — восстановление из checkpoint'а за миллисекунды. Ограничение: требует Linux, не все ресурсы (файлы, сокеты) можно "заморозить".
+A method-oriented JIT commonly uses methods and their control-flow graphs as compilation units. A tracing approach records an observed path, often through repeated loop execution, and guards the conditions needed to continue along that trace. An unexpected branch or type can exit the trace; other paths can acquire their own compiled treatment. The strategies are families of implementations rather than an exhaustive binary classification.
 
-**AOT Method Profiling (JEP 515):**
-Сохраняет профили горячего кода между запусками. При следующем старте JIT не ждёт 10000 вызовов — он уже знает, какие методы горячие, и начинает компиляцию немедленно. Warmup сокращается с минуты до секунд.
+Partial evaluation offers another useful connection: specializing an interpreter with respect to a known program can leave a residual program that still accepts that program's runtime inputs. This explains why an interpreter can participate in a compiler architecture without requiring handwritten machine-code logic for every language construct.
 
-**GraalVM Native Image:**
-Полная AOT-компиляция: весь код компилируется до запуска. Instant startup, но теряются runtime-оптимизации JIT. Trade-off: мгновенный старт vs чуть ниже пиковая производительность.
+The current [Truffle framework overview](https://www.graalvm.org/latest/graalvm-as-a-platform/language-implementation-framework/) describes language implementations as self-modifying AST interpreters and deriving optimized execution with the Graal compiler. RPython's [JIT-generator motivation](https://rpython.readthedocs.io/en/latest/jit/overview.html) provides historical context for a reusable interpreter-based approach. That older discussion contains contemporary-at-the-time claims about other runtimes; its old speed ratios are not current performance evidence merely because the documentation site has a recent global update date.
 
-**Tiered Compilation Tuning:**
-`-XX:TieredStopAtLevel=1` — только C1 (быстрая компиляция). Warmup сокращается, но пиковая производительность ниже. Хорошо для short-lived процессов.
+## Different engines expose different tiers and build choices
 
----
+V8's [Sparkplug article](https://v8.dev/blog/sparkplug) explains a baseline compiler between interpretation and more expensive optimization. Its [Maglev article](https://v8.dev/blog/maglev) places a faster optimizing tier between Sparkplug and TurboFan. These architectural explanations are useful, but they are dated engine descriptions rather than a guarantee that every Chrome or Node build on every platform follows exactly four mandatory stages for each function.
 
-## JVM Tiered Compilation: пять уровней
+CPython also needs a version and build description. The [Python 3.14 `sys._jit` documentation](https://docs.python.org/3.14/library/sys.html) identifies an experimental implementation detail and separates JIT availability, process enablement and current-frame activity. The local Python 3.14.4 build exposes the API but reports availability and enablement false. That observation neither proves that Python never has a JIT nor measures PyPy or a differently configured CPython build.
 
-### Как работает лестница оптимизаций
+The distinction matters when making recommendations. “Use language X because it is interpreted” is not a complete performance analysis. Identify implementation, version, build, workload, libraries, native extensions, startup behavior and operational constraints, then test the properties the application actually needs.
 
-HotSpot JVM использует tiered compilation с 5 уровнями. Каждый метод поднимается по "лестнице" — от интерпретации к максимальной оптимизации.
+## Optimizations preserve semantics under their own conditions
 
-| Level | Компилятор | Что происходит | Зачем |
-|-------|-----------|----------------|-------|
-| **0** | Interpreter | Интерпретация + полное профилирование | Начальный сбор данных |
-| **1** | C1 | Быстрая компиляция, без профилирования | Для trivial-методов (getters, setters) |
-| **2** | C1 | Компиляция с лёгким профилированием | Когда C2 занят (очередь полна) |
-| **3** | C1 | Компиляция с полным профилированием | Основной путь: сбор данных для C2 |
-| **4** | C2 | Агрессивные оптимизации | Максимальная производительность |
+Inlining can expose constants, eliminate abstraction overhead and enable further analyses. Escape analysis can help remove eligible allocations or synchronization. The [current HotSpot performance guide](https://docs.oracle.com/en/java/javase/27/vm/java-hotspot-virtual-machine-performance-enhancements.html) explicitly distinguishes scalar replacement from allocating those objects on the stack; its described HotSpot implementation does not use stack allocation for that optimization. “Does not escape” is therefore not permission to label every eliminated object stack allocated.
 
-### Типичный путь метода
+Loop unrolling can reduce some loop-control work while increasing code size or pressure elsewhere. An unpredictable branch may be expensive, but a 50/50 branch does not make the whole method unoptimizable. Required exceptions, memory ordering and observable calls remain part of correctness, whether or not they occur in the most common profile.
 
-Большинство методов проходят путь `0 → 3 → 4`:
+Reflection is also more nuanced than an eternal optimization black box. [JEP 416](https://openjdk.org/jeps/416), delivered in JDK 18, reimplemented core reflection using method handles. It does not guarantee that every reflective operation is free or inlined, but it invalidates treating one old implementation story as a universal rule for all current JDKs. Inspect the actual reflective path and workload.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ТИПИЧНЫЙ ПУТЬ МЕТОДА ЧЕРЕЗ TIERED                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Level 0: Interpreter                                          │
-│   "Метод processUser() интерпретируется.                       │
-│    Профайлер считает: вызван 0 → 100 → 1000 раз..."           │
-│         │                                                       │
-│         │ [достигнут порог ~2000 вызовов]                       │
-│         ▼                                                       │
-│   Level 3: C1 с полным профилированием                         │
-│   "Скомпилирован за 1 мс. Работает в 5x быстрее.              │
-│    Продолжает собирать профиль: типы, ветки, call sites."      │
-│         │                                                       │
-│         │ [достигнут порог ~10000 вызовов + профиль готов]      │
-│         ▼                                                       │
-│   Level 4: C2 с агрессивными оптимизациями                     │
-│   "Скомпилирован за 100 мс. Работает в 20x быстрее.            │
-│    Inlining, escape analysis, loop unrolling, SIMD."           │
-│                                                                 │
-│   Маленькие методы (getters): 0 → 1 (C1, без профиля, навсегда)│
-│   Когда C2 занят: 0 → 2 → 4 (C1 с лёгким профилем)           │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+## AOT and JIT increasingly share preparation work
+
+The profile-guided native experiment in [[native-compilation-llvm]] already demonstrates that AOT can consume observations from an earlier run. On HotSpot, [JEP 483](https://openjdk.org/jeps/483), delivered in JDK 24, prepares classes in a loaded and linked state for a later execution. [JEP 515](https://openjdk.org/jeps/515), delivered in JDK 25, conveys method-execution profiles through an AOT cache so the JIT can begin useful work earlier. Those are different capabilities from persisting all optimized application machine code.
+
+As checked on October 30, 2026, [JEP 544](https://openjdk.org/jeps/544) is marked Integrated for JDK 28. It describes storing optimized native code from a training run in the AOT cache while retaining JIT adaptation when workloads change. Its stated non-goals include an AOT-only mode and cross-compilation. This is an upcoming-release capability, not a feature exercised by the Java 17 fixture or a claim that the proposal's future goals have already been measured here.
+
+[GraalVM Native Image](https://www.graalvm.org/latest/reference-manual/native-image/basics/) describes another approach: build-time reachability analysis and a native executable with its required runtime support. Dynamic features and metadata obligations need their own treatment. Native Image, a HotSpot class/profile cache and a JIT compiler are related tools with different artifact and execution contracts.
+
+## Measure the user-visible question
+
+Startup, warmup and steady-state behavior answer different questions. Separate process launch, class loading/initialization, dependency setup, data loading, application requests and compilation when investigating a slow first request. A latency improvement after repeated requests does not identify JIT as the sole cause, and warmup need not converge to one stable plateau under a changing production workload.
+
+```mermaid
+flowchart LR
+    A[Define workload and user-visible metric] --> B[Record runtime, build, flags and environment]
+    B --> C[Separate startup, warmup and measured work]
+    C --> D[Preserve results and use appropriate isolation]
+    D --> E[Inspect variance and compilation evidence]
+    E --> F[Check representative application behavior]
 ```
 
-### C1 vs C2: два компилятора внутри одной JVM
+The [JMH project](https://openjdk.org/projects/code-tools/jmh/) supplies a harness for JVM microbenchmarks. Its [dead-code example](https://raw.githubusercontent.com/openjdk/jmh/master/jmh-samples/src/main/java/org/openjdk/jmh/samples/JMHSample_08_DeadCode.java) and [constant-folding example](https://raw.githubusercontent.com/openjdk/jmh/master/jmh-samples/src/main/java/org/openjdk/jmh/samples/JMHSample_10_ConstantFold.java) explain why an apparently simple timing loop can measure optimized-away work or constants rather than the intended operation.
 
-**C1 (Client Compiler):**
-Быстрый компилятор с базовыми оптимизациями. Компилирует метод за 1-10 мс. Делает: inlining (маленьких методов), constant folding, dead code elimination. Не делает: escape analysis, loop unrolling, vectorization. Цель: быстро дать native-код, лучше интерпретатора.
+A meaningful benchmark needs observable results, appropriate inputs, process forks and enough inspection to understand warmup and variability. Warmup iterations are a harness feature, not proof that every relevant method reached the same tier or that the measured operation represents an entire service. The retained dispatch fixture deliberately collects no timing result: its controlled flags are for seeing a guard transition, not choosing a production compiler configuration.
 
-**C2 (Server Compiler):**
-Медленный компилятор с агрессивными оптимизациями. Компилирует метод за 50-500 мс. Использует sea-of-nodes IR для глубокого анализа. Делает всё, что C1, плюс: escape analysis, loop unrolling, vectorization, speculative inlining, range check elimination. Цель: максимальная производительность для горячего кода.
+## Run the fixture and finish the compilation path
 
-Два компилятора — не роскошь, а необходимость. C2 слишком медленный для всех методов: если компилировать каждый метод с агрессивными оптимизациями, компиляция займёт больше времени, чем интерпретация. C1 недостаточно быстрый для горячего кода. Tiered compilation даёт каждому методу уровень оптимизации, соответствующий его "температуре".
+From this chapter's directory, use an installed HotSpot JDK 17 and Python 3:
 
-### Graal Compiler: альтернативный C2
-
-Graal — оптимизирующий компилятор, написанный на Java (в отличие от C2, написанного на C++). Преимущества: проще разрабатывать и отлаживать, partial escape analysis, лучше для некоторых паттернов. Graal — основа GraalVM и может использоваться как замена C2 в HotSpot.
-
----
-
-## V8 Pipeline (Chrome/Node.js)
-
-### Четыре уровня (2023+)
-
-V8 эволюционировал в 4-tier систему. JavaScript — динамический язык, и его оптимизация требует других подходов, чем для Java/Kotlin.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    V8 COMPILATION PIPELINE                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   JavaScript Source                                             │
-│         ↓                                                       │
-│   ┌─────────────┐                                               │
-│   │   Parser    │ → AST                                         │
-│   └─────────────┘                                               │
-│         ↓                                                       │
-│   ┌─────────────┐                                               │
-│   │  Ignition   │ → Bytecode (interpreter)                      │
-│   └─────────────┘                                               │
-│         ↓ [warm]                                                │
-│   ┌─────────────┐                                               │
-│   │  Sparkplug  │ → Baseline native (быстрый, без оптимизаций) │
-│   └─────────────┘                                               │
-│         ↓ [hot]                                                 │
-│   ┌─────────────┐                                               │
-│   │   Maglev    │ → Mid-tier optimized (SSA, быстрая компиляция)│
-│   └─────────────┘                                               │
-│         ↓ [very hot]                                            │
-│   ┌─────────────┐                                               │
-│   │  TurboFan   │ → Fully optimized (sea-of-nodes, максимум)   │
-│   └─────────────┘                                               │
-│                                                                 │
-│   Каждый уровень = баланс между скоростью компиляции           │
-│   и качеством результата. Четыре ступени — плавная лестница.   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```bash
+python3 examples/check_jit_dispatch.py
 ```
 
-V8 добавил Sparkplug (2021) и Maglev (2023) потому, что разрыв между Ignition (интерпретатор) и TurboFan (оптимизирующий компилятор) был слишком большим. Sparkplug — "ступенька" между интерпретацией и оптимизированным кодом: почти мгновенная компиляция, но в 5-10 раз быстрее интерпретатора. Maglev заполняет промежуток между Sparkplug и TurboFan.
+The runner launches only owned children, stores the compilation log in an owned temporary directory and removes classes and logs after collecting evidence. It also reports the current Python build's JIT API state without changing it. The [chapter record](../../../900-system/_audits/interpretation-jit-checks-2026-10-30.json) records exact tool versions, six semantic checks repeated in two modes, actual C2/trap observations, primary sources and inspected diagrams.
 
----
-
-## Tracing JIT: альтернативный подход
-
-### Method JIT vs Tracing JIT
-
-Существуют два фундаментально разных подхода к определению того, "что компилировать":
-
-**Method JIT (JVM, V8):** единица компиляции — метод/функция. Компилируется весь метод целиком. Inlining — явное решение ("встроить вызываемый метод в вызывающий").
-
-**Tracing JIT (LuaJIT, PyPy):** единица компиляции — trace (горячий путь через один или несколько циклов). VM записывает реальный путь исполнения — последовательность операций одной итерации цикла — и компилирует этот путь.
-
-### Как работает Tracing JIT
-
-Аналогия: представь, что ты каждый день ходишь на работу. Method JIT — выучить наизусть все улицы города (компилировать весь метод). Tracing JIT — запомнить только маршрут, которым ты реально ходишь (скомпилировать только горячий trace).
-
-```
-1. Интерпретировать код
-2. Обнаружить горячий цикл (> threshold итераций)
-3. Начать "запись": следить за каждой операцией
-4. Записать все операции одной итерации (включая вызовы функций!)
-5. Скомпилировать записанный trace в native-код
-6. Исполнять native (с guard'ами на каждом ветвлении)
-```
-
-**Преимущество tracing:** автоматический inlining. Если внутри цикла вызывается функция, trace включает тело функции. Не нужно принимать решение "инлайнить или нет" — trace записывает реальный путь.
-
-**Недостаток tracing:** performance cliffs. Если цикл содержит непредсказуемые ветвления, guard'ы срабатывают часто → деоптимизация → перезапись trace → опять деоптимизация. Результат — непредсказуемые провалы производительности.
-
-LuaJIT — лучший пример tracing JIT. Для предсказуемых циклов он генерирует код, сравнимый с C. Для polymorphic-кода — может быть медленнее интерпретатора.
-
----
-
-## Inline Caching: как JIT ускоряет динамический dispatch
-
-### Проблема: виртуальные вызовы
-
-В объектно-ориентированном коде вызов метода через interface или abstract class требует lookup: "какая конкретная реализация у этого объекта?" Это называется dynamic dispatch.
-
-Аналогия: ты звонишь в call-центр (interface). Каждый раз тебя соединяют с оператором (конкретная реализация). Lookup: "какой оператор свободен?" занимает время. Если ты звонишь по одному вопросу каждый день и тебя соединяют с одним и тем же оператором — было бы быстрее звонить ему напрямую.
-
-Inline caching — это "записная книжка" с прямыми номерами. JIT записывает: "на этом call site обычно вызывается User.process()". При следующем вызове — проверяет: "объект — User? Да → вызвать User.process() напрямую, без lookup".
-
-### Три состояния inline cache
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    INLINE CACHING STATES                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   UNINITIALIZED                                                 │
-│   "Ещё не знаем, какой тип приходит."                          │
-│       ↓ [первый вызов с типом User]                            │
-│                                                                 │
-│   MONOMORPHIC (один тип)                                       │
-│   "Если тип = User → вызвать User.process() напрямую"          │
-│   Самый быстрый: одна проверка типа + прямой вызов.            │
-│       ↓ [вызов с типом Admin]                                  │
-│                                                                 │
-│   POLYMORPHIC (несколько типов, обычно 2-4)                    │
-│   "Если User → User.process()                                  │
-│    Если Admin → Admin.process()                                │
-│    Иначе → slow lookup"                                        │
-│   Быстрый: цепочка проверок (2-4) + прямой вызов.             │
-│       ↓ [вызовы с 5+ разными типами]                           │
-│                                                                 │
-│   MEGAMORPHIC (много типов)                                    │
-│   "Слишком много типов. Всегда slow lookup."                   │
-│   Медленный: виртуальная таблица (vtable) или hashtable lookup.│
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Статистика из реальных программ
-
-Эмпирические данные из исследований Smalltalk (Hölzle, Chambers, Ungar, 1991) и Java (Ishizaki et al., 2000):
-- **~90%** call sites — monomorphic (один тип). Почти бесплатный dispatch.
-- **~9%** — polymorphic (2-4 типа). Быстрый dispatch через цепочку проверок.
-- **~1%** — megamorphic (5+ типов). Медленный lookup.
-
-Вывод: подавляющее большинство вызовов в реальных программах — monomorphic. JIT оптимизирует под этот случай, и 90% вызовов становятся почти бесплатными.
-
-### Влияние на код
-
-Зная это, можно писать JIT-friendly код:
-
-Код с предсказуемыми типами позволяет JIT использовать monomorphic inline cache — самый быстрый вариант dispatch. Когда в коллекции один конкретный тип объектов, каждый вызов метода — прямой, без lookup.
-
-```kotlin
-// Monomorphic: JIT видит только User
-// Один тип → прямой вызов → максимальная скорость
-val users: List<User> = getUsers()
-users.forEach { it.process() }
-```
-
-Когда типов много, JIT не может предсказать, какой метод вызывать, и вынужден использовать медленный lookup каждый раз. Это megamorphic call site — самый медленный вариант.
-
-```kotlin
-// Megamorphic: JIT видит 10+ разных типов
-// Каждый вызов — lookup через vtable → медленно
-val items: List<Processable> = getMixedItems()
-items.forEach { it.process() }
-```
-
-Разница в производительности может составлять 5-10x для горячих циклов.
-
----
-
-## Оптимизации JIT
-
-### Inlining — ключ к другим оптимизациям
-
-Inlining — подстановка тела вызываемой функции вместо вызова. Это самая важная оптимизация JIT, потому что она открывает двери для всех остальных.
-
-Без inlining'а JIT видит: "вызвать функцию sum(a, b)". Он не знает, что внутри. С inlining'ом JIT видит: "a + b" — и может применить constant folding, dead code elimination, и другие оптимизации.
-
-JVM контролирует inlining через bytecode-размер метода: методы меньше 35 байт bytecode инлайнятся "бесплатно" (always inline), от 35 до 325 байт — по решению JIT на основе профиля. Больше 325 байт — никогда.
-
-### Escape Analysis — устранение аллокаций
-
-JIT анализирует, "убегает" ли объект из метода. Если нет — объект можно аллоцировать на стеке (или вообще разложить на скалярные поля). Это устраняет GC-давление.
-
-Аналогия: если ты берёшь книгу с полки, читаешь главу и ставишь обратно — книгу не нужно выносить из библиотеки. Escape analysis определяет: объект "остаётся в библиотеке" (на стеке) или "выносится" (в heap).
-
-### Loop Unrolling — уменьшение overhead циклов
-
-Каждая итерация цикла имеет overhead: проверка условия, инкремент счётчика, jump. Loop unrolling "разворачивает" цикл: вместо 1000 итераций по 1 операции — 250 итераций по 4 операции. Overhead делится на 4.
-
-### Constant Folding + Propagation
-
-Вычисление константных выражений при компиляции и распространение известных значений. Часто работает в паре с inlining'ом: после подстановки тела функции JIT видит конкретные значения аргументов и может свернуть выражения.
-
----
-
-## Подводные камни
-
-### 1. Megamorphic call sites
-
-Главный враг JIT-оптимизации. Когда на одном call site встречается больше 4-5 разных типов, inline cache "сдаётся" и переходит в megamorphic-режим. Все последующие вызовы — через медленный vtable lookup.
-
-### 2. Reflection ломает оптимизации
-
-JIT не может инлайнить вызов через reflection. `method.invoke(obj, args)` — чёрный ящик для оптимизатора. Если горячий код использует reflection, JIT не может его оптимизировать.
-
-### 3. Непредсказуемые branches
-
-JIT оптимизирует предсказуемые ветвления: если `if (condition)` срабатывает в 99% случаев, JIT помещает "быстрый путь" первым. Ветвление 50/50 — не поддаётся оптимизации.
-
-### 4. Warmup в бенчмарках
-
-Классическая ошибка: измерить производительность JVM-кода без warmup'а. Первые 1000 вызовов — интерпретация. Следующие 10000 — C1. Только после этого — C2. Правильный бенчмарк включает фазу warmup'а (JMH делает это автоматически).
-
-### Распространённые заблуждения
-
-| Миф | Реальность | Почему так думают |
-|-----|------------|-------------------|
-| JIT всегда быстрее AOT | JIT имеет warmup overhead. Для short-lived processes AOT лучше | JIT даёт высокую пиковую производительность |
-| Больше оптимизаций = лучше | Каждая оптимизация имеет cost. Иногда C1 достаточно | Кажется логичным |
-| JIT работает одинаково на всех JVM | HotSpot, OpenJ9, GraalVM — разные JIT с разными оптимизациями | JVM воспринимается как единая сущность |
-| `final` и `sealed` ускоряют JIT | JIT и без них определяет monomorphic call sites по профилю | `final` ограничивает наследование |
-
----
-
-## Связь с другими темами
-
-**[[bytecode-virtual-machines]]** — prerequisite. JIT компилирует *bytecode* — без понимания bytecode невозможно понять, что именно JIT оптимизирует. Stack-based инструкции JVM и register-based инструкции Dalvik — это "вход" для JIT-компилятора. Рекомендуется прочитать перед этой статьёй.
-
-**[[compilation-pipeline]]** — JIT-компилятор — это полноценный компилятор, работающий в runtime. Он проходит те же этапы pipeline: parsing IR → optimization → code generation. Разница: вместо исходного кода на входе — bytecode, а вместо файла на выходе — код в памяти. Знание pipeline помогает понять, почему JIT-компиляция требует времени и ресурсов.
-
-**[[native-compilation-llvm]]** — альтернатива JIT. AOT через LLVM даёт мгновенный старт, но без runtime-оптимизаций. Kotlin/Native использует LLVM для iOS — понимание JIT объясняет, почему один и тот же Kotlin-код может вести себя по-разному на JVM (с JIT) и на Native (без JIT). GraalVM Native Image — попытка дать JVM-программам AOT, сохранив часть оптимизаций.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Futamura, Y. (1971). "Partial Evaluation of Computation Process" — Systems, Computers, Controls; Futamura projections
-- Deutsch, L.P. & Schiffman, A. (1984). "Efficient Implementation of the Smalltalk-80 System" — POPL; inline caching
-- Hölzle, U. et al. (1991). "Optimizing Dynamically-Typed OO Languages With Polymorphic Inline Caches" — ECOOP; 90% monomorphic
-- Aycock, J. (2003). "A Brief History of Just-In-Time" — ACM Computing Surveys; история JIT от 1960-х
-- Würthinger, T. et al. (2013). "One VM to Rule Them All" — Onward!; GraalVM/Truffle meta-compilation
-
-### Практические руководства
-- Nystrom, R. (2021). *Crafting Interpreters* — реализация интерпретатора шаг за шагом
-- [Oracle: JIT in HotSpot](https://docs.oracle.com/en/java/javase/21/vm/java-hotspot-virtual-machine-performance-enhancements.html) — tiered compilation
-- [V8 Blog](https://v8.dev/blog) — Ignition, Sparkplug, Maglev, TurboFan
-
----
-
-## Проверь себя
-
-> [!question]- Ты замеряешь производительность Kotlin-кода на JVM, и первые 1000 итераций в 10 раз медленнее последующих. Почему это происходит и как правильно делать бенчмарки?
-> Это warmup-эффект JIT-компиляции. Первые итерации выполняются интерпретатором (Level 0), затем C1 компилирует горячие методы с базовыми оптимизациями (Level 3), и только после ~10000 вызовов C2 применяет агрессивные оптимизации (Level 4). Правильный бенчмарк включает фазу прогрева — JMH (Java Microbenchmark Harness) делает это автоматически, запуская warmup-итерации перед измерением.
-
-> [!question]- Почему inline cache переходит в megamorphic-состояние и как это влияет на производительность горячего цикла?
-> Inline cache отслеживает типы на каждом call site. Если на одном call site встречается 1 тип — monomorphic (прямой вызов), 2-4 типа — polymorphic (цепочка проверок), 5+ типов — megamorphic (медленный vtable lookup). В megamorphic-состоянии JIT не может кэшировать конкретные реализации, и каждый вызов требует полного lookup. Разница может составлять 5-10x для горячих циклов. Решение: группировать объекты по типу или использовать конкретные типы вместо интерфейсов.
-
-> [!question]- Один и тот же Kotlin-код на JVM показывает пиковую производительность через 30 секунд, а на iOS (Kotlin/Native) — сразу при запуске, но чуть ниже пика JVM. Почему?
-> JVM использует JIT-компиляцию: начинает с интерпретации, собирает профиль, компилирует горячий код с агрессивными оптимизациями (C2). Через 30 секунд пик достигнут, потому что C2 использовал runtime-данные для спекулятивных оптимизаций. Kotlin/Native использует AOT через LLVM: код скомпилирован до запуска — мгновенный старт, предсказуемая производительность, но без runtime-профилирования. JIT может обогнать AOT по пиковой скорости, потому что знает реальные типы и горячие пути.
-
-> [!question]- Что такое деоптимизация и почему она не является катастрофой для JIT?
-> Деоптимизация — откат от скомпилированного native-кода к интерпретации, когда спекулятивные предположения JIT оказались неверными (например, предполагал тип Int, а пришёл Double). JIT вставляет guard-проверки перед спекулятивным кодом. При срабатывании guard'а происходит bailout. Это не катастрофа, потому что JIT перекомпилирует метод с учётом новой информации — теперь для более широкого набора типов. Обычно после re-JIT код снова становится быстрым.
-
----
-
-## Ключевые карточки
-
-Какие 5 уровней tiered compilation использует HotSpot JVM?
-?
-Level 0 — Interpreter (полное профилирование). Level 1 — C1 без профилирования (для trivial-методов). Level 2 — C1 с лёгким профилированием (когда C2 занят). Level 3 — C1 с полным профилированием (основной путь). Level 4 — C2 с агрессивными оптимизациями (максимальная производительность). Типичный путь: 0 -> 3 -> 4.
-
----
-
-Чем отличается C1 от C2 компилятора в HotSpot JVM?
-?
-C1 (Client) — быстрая компиляция за 1-10 мс, базовые оптимизации (inlining маленьких методов, constant folding, DCE). C2 (Server) — медленная компиляция за 50-500 мс, агрессивные оптимизации (escape analysis, loop unrolling, vectorization, speculative inlining). C2 использует sea-of-nodes IR для глубокого анализа.
-
----
-
-Какие три состояния имеет inline cache?
-?
-Monomorphic (1 тип) — одна проверка + прямой вызов, самый быстрый. Polymorphic (2-4 типа) — цепочка проверок + прямые вызовы, быстрый. Megamorphic (5+ типов) — vtable/hashtable lookup, медленный. Эмпирические данные: ~90% call sites monomorphic, ~9% polymorphic, ~1% megamorphic.
-
----
-
-Что такое OSR (On-Stack Replacement) и зачем он нужен?
-?
-OSR позволяет заменить интерпретируемый цикл на скомпилированный JIT-код прямо посреди выполнения. Без OSR метод с циклом на миллион итераций компилируется только после завершения метода. С OSR — JIT может подменить код "на ходу" после достижения порога итераций. Это как замена двигателя во время движения.
-
----
-
-Чем method JIT отличается от tracing JIT?
-?
-Method JIT (JVM, V8) компилирует целые методы/функции. Tracing JIT (LuaJIT, PyPy) записывает реальный путь исполнения одной итерации горячего цикла и компилирует этот trace. Tracing автоматически инлайнит все вызовы на пути, но страдает от performance cliffs при непредсказуемых ветвлениях.
-
----
-
-Какие четыре уровня компиляции использует V8?
-?
-Ignition (интерпретатор bytecode), Sparkplug (baseline native без оптимизаций, почти мгновенная компиляция), Maglev (mid-tier с SSA, быстрая компиляция), TurboFan (fully optimized, sea-of-nodes, максимум). Sparkplug и Maglev добавлены для заполнения разрыва между интерпретацией и полной оптимизацией.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[native-compilation-llvm]] | Понять AOT-альтернативу JIT — как Kotlin/Native компилирует через LLVM |
-| Углубиться | [[jvm-profiling]] | Практика профилирования JVM-приложений и анализ JIT-поведения |
-| Смежная тема | [[bytecode-virtual-machines]] | Вернуться к основам — что именно JIT компилирует |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+For practice, explain why the changed receiver must produce a different result, why a runtime class-check trap is stronger evidence than a speculative trap site in compiler output, and why the example is still not a benchmark. Then compare its live adaptation with the profile-guided AOT workflow in [[native-compilation-llvm]]. Return to [[cs-foundations-overview]] to connect compilation with the remaining type-system, runtime and graphics chapters.

@@ -1,9 +1,11 @@
 ---
-title: "Memory Safety: от багов к гарантиям"
+title: "Memory safety and ownership: what the compiler and runtime establish"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 20
+area: cs-foundations
+confidence: high
+reading_time: 28
 difficulty: 7
 status: published
 tags:
@@ -20,652 +22,166 @@ prerequisites:
   - "[[reference-counting-arc]]"
 ---
 
-# Memory Safety: от багов к гарантиям
+# Memory safety and ownership: what the compiler and runtime establish
 
-> **TL;DR:** Memory safety предотвращает классы багов: use-after-free, double-free, dangling pointers. Подходы: GC (pauses), Reference Counting (overhead), Ownership (compile-time, Rust). Rust: один owner, borrowing правила, borrow checker. Swift добавил Sendable/Actors для concurrency safety. Kotlin/Native использовал freeze (shared XOR mutable), новая модель проще. Для KMP критично: разные модели на разных targets требуют понимания ограничений.
+A program can compile, avoid invalid memory access, and still leak objects, deadlock or reserve the same item twice. Conversely, a safe runtime can stop a program with a bounds or borrowing error instead of allowing memory corruption. Understanding a guarantee requires naming the property, the assumptions behind it and the mechanism enforcing it.
 
----
+Read [[memory-model-fundamentals]], [[garbage-collection-explained]] and [[reference-counting-arc]] first. This chapter connects their lifetime rules to ownership, borrowing, cleanup and concurrency. The [compiler runner](examples/check_ownership_compilers.py) checks accepted programs, intentionally rejected programs and a separate runtime borrowing panic; those outcomes establish different things.
 
-## Теоретические основы
+## Identify the invalid operation
 
-### Формальное определение
+Spatial safety concerns whether an access is within the permitted object or range. Temporal safety concerns whether the target remains alive at the time of access. Initialization, alignment, valid representation and aliasing rules can add obligations beyond simply checking that a numeric address falls inside an allocated region. A raw address is not a complete permission to access an object.
 
-> **Memory Safety** — свойство программы, гарантирующее отсутствие следующих ошибок: доступ к невыделенной/освобождённой памяти, выход за границы буфера, использование неинициализированных данных, гонки данных при конкурентном доступе.
+The [Rust undefined-behavior reference](https://doc.rust-lang.org/reference/behavior-considered-undefined.html) includes data races, invalid pointer access and other validity violations. Other discussions treat race freedom separately from spatial and temporal memory safety; state which meaning is intended. In particular, a logical race can occur without the data race that a language forbids.
 
-Формально: программа memory-safe, если каждое обращение к памяти через указатель `p` удовлетворяет: (1) `p` указывает на валидно выделенный блок, (2) этот блок не был освобождён, (3) обращение в пределах границ блока.
+A bounds failure can disclose information even when no write overwrites a return address. The historical [OpenSSL advisory of April 7, 2014](https://openssl-library.org/news/secadv/20140407.txt) describes Heartbleed as a missing bounds check in TLS heartbeat handling that could reveal process memory. That concrete read-overrun example is more informative than a timeless claim that a fixed percentage of all vulnerabilities has one cause.
 
-### Историческая атрибуция
+The isolated C sanitizer counterexamples in [[memory-model-fundamentals]] demonstrate use-after-free, stack use-after-return and double release. Their undefined behavior is different from the controlled refusal of a checked language operation. A compiler rejection, runtime panic, checked-unowned trap and sanitizer report should not all be described as the same proof of safety.
 
-| Концепция | Автор | Год | Вклад |
-|-----------|-------|-----|-------|
-| **RAII** | Stroustrup | 1984 | Resource Acquisition Is Initialization — связь жизни ресурса с scope объекта |
-| **Linear Types** | Girard | 1987 | Формальная система типов: каждое значение используется ровно один раз |
-| **Affine Types** | — | 1990s | Значение используется **не более** одного раза (основа Rust ownership) |
-| **Region-based memory** | Tofte & Talpin | 1994 | Статическое определение lifetime через регионы |
-| **Ownership Types** | Clarke, Potter, Noble | 1998 | Формализация владения объектами для encapsulation |
-| **Rust Ownership** | Hoare & Rust team | 2010-15 | Практическая реализация affine types + borrowing в системном языке |
+## Ownership, reclamation and checking can coexist
 
-### Теоретический базис: линейные и аффинные типы
+Tracing GC finds reachable objects; ARC tracks retaining relationships; ownership and borrowing constrain who may use or transfer values. Bounds checks, dynamic borrowing, locks and access rules add other enforcement. These mechanisms are not three mutually exclusive boxes that permanently classify every language.
 
-Ownership в Rust основан на **аффинных типах** (Girard, 1987):
+Rust supports unique ownership as well as `Rc` and `Arc` shared ownership. Swift uses ARC for class instances and also supports noncopyable values and borrowing/consuming parameters. A managed language can use tracing GC while requiring explicit close for files or careful lifetime management at an unsafe foreign boundary. Choose the contract of the actual type and API rather than inferring every property from the language name.
 
-```
-Линейная логика:    каждый ресурс используется РОВНО один раз
-Аффинные типы:      каждый ресурс используется НЕ БОЛЕЕ одного раза
-Ownership (Rust):   каждое значение имеет ОДНОГО владельца; move = передача ownership
-```
+A useful distinction from substructural type systems is whether a value may be used exactly once or at most once. Noncopyable ownership takes an affine-like approach to particular values: transferring ownership prevents continued use of the old owner, while discarding a value is permitted. This does not establish that an entire language is one small formal calculus. Jean-Yves Girard's *Linear logic* is a theoretical root; its [1987 bibliographic record](https://api.crossref.org/works/10.1016/0304-3975%2887%2990045-4) is verified here, rather than a claim that the complete proof was reviewed.
 
-> **Ключевая идея:** вместо runtime-управления памятью (GC, RC) — **статические гарантии** через систему типов. Компилятор доказывает корректность на этапе компиляции.
+## Moves transfer ownership; borrows preserve a relationship
 
-### Спектр подходов к memory safety
+Moving a Rust `String` transfers its owning value to another binding. It does not necessarily copy every byte of its backing allocation. Types implementing `Copy` have a different contract, so “assignment always moves everything” is also too broad. The [Rust ownership chapter](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html) develops the distinction.
 
-| Подход | Механизм | Гарантии | Цена | Примеры |
-|--------|----------|----------|------|---------|
-| **Manual** | Программист вручную | Никаких | Баги: UAF, double-free | C, C++ (без RAII) |
-| **RAII** | Деструктор при выходе из scope | Нет утечек в single-owner | Не решает shared ownership | C++ с smart ptr |
-| **Reference Counting** | Счётчик ссылок | Нет утечек (кроме циклов) | Runtime overhead (+20-30%) | Swift ARC, Python |
-| **Tracing GC** | Reachability analysis | Полная автоматизация | Паузы, overhead памяти | Java, Kotlin/JVM, Go |
-| **Ownership** | Affine types + borrowing | Compile-time safety | Сложность для программиста | Rust |
-
-### Формальные правила Rust Ownership
-
-Три правила, гарантирующие memory safety без GC:
-1. **Каждое значение имеет ровно одного владельца** (unique ownership)
-2. **Когда владелец выходит из scope, значение уничтожается** (RAII)
-3. **Borrowing:** либо `&T` (множество иммутабельных ссылок), либо `&mut T` (одна мутабельная), но не оба одновременно
-
-> **Следствие правила 3:** Data race невозможен на уровне типов. Data race = shared access + mutation + no synchronization. Borrow checker исключает комбинацию shared + mutation.
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Stack vs Heap** | Понять где происходят баги | [[memory-model-fundamentals]] |
-| **GC** | Альтернатива ownership | [[garbage-collection-explained]] |
-| **ARC** | iOS модель | [[reference-counting-arc]] |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Use-After-Free** | Обращение к освобождённой памяти | Звонок на отключённый номер |
-| **Double-Free** | Повторное освобождение памяти | Сдать ключи дважды |
-| **Dangling Pointer** | Указатель на freed память | Адрес снесённого дома |
-| **Buffer Overflow** | Запись за границы выделенного блока | Писать за полями бланка |
-| **Ownership** | Единоличное владение ресурсом | Один хозяин вещи |
-| **Borrowing** | Временное заимствование | Взять на время, вернуть |
-| **Lifetime** | Время жизни ссылки | Срок аренды |
-| **RAII** | Автоматическое освобождение в деструкторе | Уборка при выезде |
-
----
-
-## ЧТО такое memory safety
-
-### Определение
-
-Memory safety — это свойство программы (или языка программирования), гарантирующее, что программа обращается только к той памяти, которая ей законно выделена, и только в течение того времени, когда эта память действительно принадлежит программе.
-
-Проще говоря: ты можешь читать и писать только в свои комнаты, и только пока ты их арендуешь. Зашёл в чужую комнату — нарушение. Зашёл в свою бывшую комнату после окончания аренды — тоже нарушение.
-
-Это определение кажется очевидным, но на практике его нарушение — источник 70% всех security-уязвимостей в крупном системном софте. Отчёт Microsoft за 2019 год показал: 70% CVE (Common Vulnerabilities and Exposures) в Windows — memory safety баги. Google сообщает аналогичные цифры для Chrome. NSA, CISA и Белый Дом рекомендовали переход на memory-safe языки в 2022-2024 годах.
-
-### Виды нарушений memory safety
-
-Нарушения делятся на две категории: **пространственные** (spatial) — обращение по неверному адресу, и **временные** (temporal) — обращение в неверное время.
-
-**Пространственные нарушения:**
-
-**Buffer Overflow** — запись данных за границы выделенного буфера. Это самая известная атака в истории компьютерной безопасности. Червь Морриса (1988), первый в истории интернет-червь, использовал именно buffer overflow в функции `gets()` программы fingerd.
-
-Представь, что тебе выделили в тетради строки 5-10 для записей. Buffer overflow — это когда ты пишешь на строках 11, 12, 13... затирая чужие записи. Если на строке 12 был записан адрес возврата функции, атакующий может перенаправить выполнение программы на свой код.
-
-**Out-of-Bounds Read** — чтение за границами массива. Heartbleed (2014), одна из крупнейших уязвимостей в OpenSSL, позволяла читать до 64 КБ памяти сервера. Пароли, приватные ключи, сессии — всё утекало из-за одной непроверенной длины буфера.
-
-**Временные нарушения:**
-
-**Use-After-Free** — обращение к памяти после её освобождения. Представь, что ты выселился из гостиничного номера, но вернулся ночью и залез через окно. В номере уже может жить кто-то другой. Ты можешь прочитать чужие документы (information leak) или подменить их (code execution).
-
-**Double-Free** — повторное освобождение одной и той же области памяти. Как если бы ты дважды сдал ключи от номера на ресепшен. Система думает, что номер свободен, и выдаёт его двум разным гостям одновременно. Результат — коррупция данных.
-
-**Dangling Pointer** — указатель на память, которая уже освобождена. Старый адрес, по которому уже никто не живёт. Любое обращение — undefined behavior.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│           КЛАССИФИКАЦИЯ MEMORY SAFETY НАРУШЕНИЙ                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ПРОСТРАНСТВЕННЫЕ (spatial)    ВРЕМЕННЫЕ (temporal)            │
-│   ─────────────────────────    ────────────────────             │
-│                                                                 │
-│   Buffer Overflow               Use-After-Free                  │
-│   (запись за границы)           (доступ после free)             │
-│                                                                 │
-│   Out-of-Bounds Read            Double-Free                     │
-│   (чтение за границы)          (повторный free)                │
-│                                                                 │
-│   Null Pointer Deref            Dangling Pointer                │
-│   (доступ через null)           (указатель на freed)            │
-│                                                                 │
-│   Stack Buffer Overflow         Use-After-Return                │
-│   (запись за stack-буфер)       (возврат указателя на stack)    │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-> **Ключевая идея:** Memory safety — не академическая прихоть. Это вопрос безопасности миллиардов пользователей. Большинство взломов, червей и эксплойтов за последние 30 лет эксплуатируют именно нарушения memory safety.
-
----
-
-## Подходы к Memory Safety
-
-### Три фундаментальных стратегии
-
-Все языки программирования решают проблему memory safety одним из трёх способов. Каждый способ — это компромисс между безопасностью, производительностью и удобством. Нет "лучшего" подхода — есть подходящий для конкретной задачи.
-
-**Стратегия 1: Автоматическое управление в runtime (GC)**
-
-Язык берёт управление памятью на себя. Программист не может вызвать free(), не может получить "сырой" указатель, не может выйти за границы массива. Runtime проверяет всё.
-
-Примеры: Java, Kotlin/JVM, Go, Python, JavaScript.
-
-Преимущество: невозможны use-after-free, double-free, dangling pointer. Программист не думает о памяти вообще.
-
-Цена: GC pauses, overhead памяти (3-6x от live data для оптимальной работы GC), bounds checking на каждое обращение к массиву (несколько тактов CPU).
-
-**Стратегия 2: Полуавтоматическое управление (Reference Counting)**
-
-Компилятор вставляет retain/release автоматически, но программист отвечает за разрыв циклов.
-
-Примеры: Swift (ARC), Objective-C (ARC), Rust (Rc/Arc в ограниченных случаях).
-
-Преимущество: детерминистичное освобождение, нет GC пауз, низкий overhead памяти.
-
-Цена: retain cycles = memory leaks, overhead при каждом присваивании ссылки (atomic increment/decrement), программист должен думать о weak/unowned.
-
-**Стратегия 3: Compile-time гарантии (Ownership)**
-
-Компилятор доказывает безопасность на этапе компиляции. Если код компилируется — memory safety нарушения невозможны. Никакого runtime overhead.
-
-Примеры: Rust (ownership + borrow checker).
-
-Преимущество: нулевой runtime overhead, нет пауз, нет утечек (кроме явных через `mem::forget`).
-
-Цена: крутая learning curve, "борьба с borrow checker", некоторые паттерны (графы, деревья с обратными ссылками) выражаются сложнее.
-
-### Сравнение стратегий
-
-| Критерий | GC (Java) | RC (Swift ARC) | Ownership (Rust) | Ручное (C) |
-|----------|-----------|-----------------|-------------------|------------|
-| **Safety** | Высокая | Высокая (кроме циклов) | Высокая | Низкая |
-| **Runtime overhead** | GC pauses, memory overhead | Atomic inc/dec | Нет | Нет |
-| **Compile-time overhead** | Нет | Минимальный | Высокий (borrow checker) | Нет |
-| **Learning curve** | Низкий | Средний | Высокий | Средний |
-| **Циклические структуры** | Автоматически | Ручной разрыв (weak) | Явное управление (Rc + Weak) | Ручное |
-| **Ресурсы (файлы, сокеты)** | Finalize (непредсказуемо) | deinit (детерминистично) | Drop (детерминистично) | Ручное |
-| **Области применения** | Серверы, Android, enterprise | iOS, macOS | Системы, embedded, WASM | Ядра ОС, драйверы |
-
-Каждая строка этой таблицы заслуживает отдельного разбора.
-
-**Safety:** GC и Ownership дают полные гарантии (разные механизмы, одинаковый результат). RC оставляет "дыру" — циклические ссылки. Ручное управление не даёт никаких гарантий.
-
-**Runtime overhead:** GC имеет паузы и нуждается в запасной памяти. RC тратит несколько тактов на каждый retain/release. Ownership проверяет всё при компиляции — в runtime нет overhead. Ручное управление тоже без overhead, но ценой безопасности.
-
-**Learning curve:** Это самый субъективный критерий, но данные реальных команд подтверждают: Rust требует значительно больше времени на освоение. Программисты, привыкшие к GC, начинают продуктивно писать на Java/Kotlin за недели. На Rust — за месяцы. Причина: borrow checker заставляет думать о памяти явно, чего GC-программисты не делали никогда.
-
----
-
-## Ownership Model (Rust): формальная система безопасности
-
-### Почему Rust — революция
-
-До Rust было два варианта: либо безопасность с runtime overhead (GC/RC), либо производительность без безопасности (C/C++). Rust предложил третий путь: **безопасность через compile-time проверки**, без какого-либо runtime overhead.
-
-Это стало возможным благодаря системе типов, вдохновлённой работами Бенджамина Пирса ("Types and Programming Languages", 2002) и исследованиями region-based memory management. Rust не изобрёл ownership — идеи существовали в академии десятилетиями. Заслуга Rust — в том, что он сделал эти идеи практичными и доступными.
-
-### Три правила ownership
-
-Система ownership в Rust строится на трёх правилах, которые выглядят простыми, но имеют глубокие последствия.
-
-**Правило 1: Каждое значение имеет ровно одного владельца (owner).**
-
-В реальной жизни у каждой вещи есть хозяин. Книга лежит на твоей полке — ты хозяин. Не "вы с соседом владеете ей совместно" (это создаёт споры) и не "она ничья" (тогда кто за ней следит?). Один объект — один владелец. Это устраняет неоднозначность: всегда ясно, кто отвечает за ресурс.
+A borrow lets an operation use a value without taking its ownership. The borrowing relationship must remain valid for its uses. Shared references and exclusive mutable references impose different access constraints, but the constraints apply to relevant overlapping places and lifetimes, not a universal ban on two mutable operations anywhere in a program.
 
 ```rust
-let s = String::from("hello");  // s — единственный владелец строки
+fn main() {
+    let mut name = String::from("Ada");
+    let view = &name;
+    assert_eq!(view.len(), 3);
+    // No later use of view: its shared borrow need not last to this brace.
+    name.push('!');
+    assert_eq!(name, "Ada!");
+}
 ```
 
-**Правило 2: В любой момент может быть только один владелец.**
+The compiler accepts the mutation because the earlier shared borrow has no remaining uses at that point. This is more precise than equating every loan with the entire lexical block. By contrast, the rejected `alias.rs` fixture creates two overlapping mutable borrows and uses both afterward; the runner requires the relevant `E0499` diagnostic. [References and borrowing](https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html) explains these rules and the compiler's role.
 
-Когда ты передаёшь значение — оно **перемещается** (move), а не копируется. Оригинальная переменная больше недействительна. Как если бы ты передал другу книгу: она теперь у него, а не у тебя. Ты не можешь "передать" книгу и одновременно "оставить" её.
+Two disjoint mutable slices can also be valid. The accepted fixture splits a caller-owned array with `split_at_mut`, then lends each half to a different scoped worker. Each worker changes only its own half, and the scope waits before the caller uses the complete array again. This combines disjoint access with a lifetime-preserving thread API; it does not require copying the array into a separate heap object for each worker.
+
+## Lifetime annotations do not prolong storage
+
+A lifetime parameter expresses a relationship the compiler must validate. It does not keep an allocation alive, allocate replacement storage or make a local borrow static. This deliberately rejected example is included in the runner:
 
 ```rust
-let s1 = String::from("hello");
-let s2 = s1;  // Ownership перешёл к s2 (MOVE)
-// println!("{}", s1);  // ОШИБКА КОМПИЛЯЦИИ! s1 больше не владеет
+fn invalid<'a>() -> &'a str {
+    let local = String::from("temporary");
+    &local // E0515: returned borrow would refer to a destroyed local owner.
+}
+fn main() {
+    let _view = invalid();
+}
 ```
 
-Почему это важно? Move предотвращает double-free. Если бы и s1, и s2 владели строкой, обе переменные попытались бы освободить одну память при выходе из scope. Double-free — corruption heap — crash.
+Returning an owned `String` can transfer ownership of the allocation to the caller; returning a borrow needs a valid owner that outlives the permitted use. Naming an arbitrary `'a` cannot turn the second operation into the first. The [lifetime chapter](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html) explains annotations as constraints on relationships.
 
-**Правило 3: Когда владелец выходит из scope — значение освобождается.**
+The rejected `thread_borrow.rs` makes another API boundary visible. An ordinary spawned thread receives a borrowed view into a local `String`. Even though the example later joins, `thread::spawn`'s required lifetime is not changed by that later call. A `move` closure captures the reference value; it does not automatically move the referenced owner or extend that owner's lifetime. The runner checks `E0597` for this case.
 
-Это правило RAII (Resource Acquisition Is Initialization), но с гарантиями на уровне типов. Компилятор вставляет вызов `drop()` (аналог деструктора) в точке выхода владельца из scope. Не "когда-нибудь" (как GC), не "когда count обнулится" (как RC), а в точно определённой точке кода.
+The accepted [scoped-thread API](https://doc.rust-lang.org/std/thread/fn.scope.html) supplies a different contract: its scoped threads are joined before the scope returns. That allows suitable borrows of caller-owned data. The lab demonstrates this distinction with two workers and disjoint array slices. Memory allocated in a caller's automatic storage can be shared safely when the lifetime and access rules are established.
 
-```rust
-{
-    let s = String::from("hello");
-    // s используется
-}  // s выходит из scope → drop() → память освобождена
+```mermaid
+flowchart LR
+    A["Caller owns an array"] --> B["Split into disjoint mutable views"]
+    B --> C["Scoped worker uses left view"]
+    B --> D["Scoped worker uses right view"]
+    C --> E["Scope joins workers before returning"]
+    D --> E
+    E --> F["Caller uses complete array again"]
 ```
 
-### Move Semantics: почему присваивание — не копирование
+The borrow checker is conservative about what an API and program structure establish. A rejected program can require a different representation, shorter borrow or API rather than being inherently impossible. Reaching for raw pointers merely to silence the compiler trades a checked relationship for obligations the programmer must then prove.
 
-В большинстве языков `let b = a` создаёт копию значения (для примитивов) или копию ссылки (для объектов). В Rust для heap-данных это **перемещение**: данные не копируются, указатель передаётся, оригинальная переменная инвалидируется.
+## Some borrowing rules are enforced at runtime
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    MOVE SEMANTICS                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   let s1 = String::from("hello");                               │
-│                                                                 │
-│   Stack:         Heap:                                          │
-│   ┌─────────┐   ┌─────────────────┐                             │
-│   │ s1      │──>│ "hello"         │                             │
-│   │ ptr     │   │                 │                             │
-│   │ len: 5  │   └─────────────────┘                             │
-│   │ cap: 5  │                                                   │
-│   └─────────┘                                                   │
-│                                                                 │
-│   let s2 = s1;  // MOVE!                                        │
-│                                                                 │
-│   Stack:         Heap:                                          │
-│   ┌─────────┐                                                   │
-│   │ s1      │   (invalid - moved from)                          │
-│   │ ----    │                                                   │
-│   └─────────┘                                                   │
-│   ┌─────────┐   ┌─────────────────┐                             │
-│   │ s2      │──>│ "hello"         │                             │
-│   │ ptr     │   │                 │                             │
-│   │ len: 5  │   └─────────────────┘                             │
-│   │ cap: 5  │                                                   │
-│   └─────────┘                                                   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+Interior-mutability types permit selected mutation through interfaces that do not use ordinary exclusive reference syntax at every call site. Their contracts supply the missing enforcement. `RefCell` checks borrowing dynamically within its supported use; it does not turn arbitrary shared cross-thread mutation into safe concurrent access.
 
-Move предотвращает double-free: только s2 освободит память. s1 больше не существует с точки зрения компилятора.
+The fixture holds a `RefCell` shared-borrow guard and verifies that `try_borrow_mut` reports a conflict. After dropping the guard, mutation succeeds. A separate child deliberately calls `borrow_mut` during the conflict and panics with the expected borrowing error. This is a safe runtime refusal, not an out-of-bounds or use-after-free operation. See the [`RefCell` contract](https://doc.rust-lang.org/std/cell/struct.RefCell.html).
 
-### Borrowing: использование без передачи владения
+Shared ownership is another independent choice. The accepted program clones an `Rc`, observes its public strong-count API, drops the clone, and verifies that its weak handle cannot revive the released payload. [`Rc`](https://doc.rust-lang.org/std/rc/struct.Rc.html) supplies shared ownership with its documented single-thread restrictions; it does not eliminate every strong cycle.
 
-Move — слишком строгий для многих ситуаций. Если ты хочешь показать другу книгу, не обязательно её дарить. Можно дать почитать (borrow) и забрать обратно.
+For cross-thread ownership, `Arc` uses atomic reference-count machinery, while the wrapped value still needs its own access safety. The fixture uses `Arc<Mutex<Vec<_>>>` so joined workers retain the data and coordinate mutation. Its counterexample `Arc<RefCell<_>>` is rejected because the required `Sync` condition is not satisfied. Atomic ownership bookkeeping does not make every payload type thread-safe. The [`Arc` documentation](https://doc.rust-lang.org/std/sync/struct.Arc.html) explains the conditional `Send`/`Sync` relationships.
 
-Rust различает два типа заимствования:
+The runner also rejects sending a plain `Rc` into an ordinary spawned thread. Both examples use `E0277`, but the recorded diagnostic must mention the relevant type and trait relationship, rather than merely showing that some unrelated compilation step failed.
 
-**Immutable borrow (&T)** — "можно посмотреть, нельзя менять". Можно создать сколько угодно одновременных immutable borrows. Это безопасно, потому что никто не модифицирует данные.
+## Scoped cleanup is a protocol, not universal leak freedom
 
-**Mutable borrow (&mut T)** — "можно менять, но только один". В каждый момент может существовать ровно один mutable borrow. Это предотвращает data races: если два потока одновременно пишут в одну переменную — undefined behavior. Один mutable borrow гарантирует эксклюзивный доступ.
+RAII couples a resource with an owning object's cleanup behavior. On the relevant normal scope-exit or unwinding path, destruction releases what that object owns. The Rust fixture uses a `Drop` guard and observes one cleanup event after its scope ends. That is a useful local lifecycle property; it does not validate every borrowed reference or every process-termination path.
 
-### Правила заимствования
+Safe Rust also permits `mem::forget`, which takes an owned value without running its destructor. The lab deliberately forgets one tiny guard and confirms that its cleanup counter remains zero and its ownership remains retained until the child exits. This is a counterexample to “memory safe means leak free” and to assuming that every destructor must run. The [forget documentation](https://doc.rust-lang.org/std/mem/fn.forget.html) explains why this operation is safe under Rust's guarantees.
 
-Эти правила — формальная основа memory safety в Rust:
+The intentional retained allocation holds only in-process memory; it is not a forgotten file, service lease or lock in a shared system. For real resources, specify transfer, release, failure and cancellation behavior explicitly. A destructor alone does not establish a complete shutdown protocol for every use of its type. [[os-synchronization]] and [[os-io-devices]] show why joins, drain and buffer release are separate milestones.
 
-1. В любой момент можно иметь **ЛИБО** одну mutable ссылку, **ЛИБО** любое количество immutable ссылок. Не оба одновременно.
-2. Ссылки всегда должны быть **валидными** — нельзя создать ссылку на значение, которое может быть удалено.
+## Swift combines ARC, noncopyable values and isolation
 
-Почему "или-или"? Это формализация принципа "readers-writer lock" из concurrency: много читателей безопасно, один писатель безопасен, читатель + писатель одновременно — гонка данных.
-
-### Borrow Checker: компилятор как верификатор
-
-Borrow checker — компонент компилятора Rust, который статически (при компиляции, без запуска программы) проверяет все правила ownership и borrowing. Если код не проходит проверку — он не скомпилируется.
-
-Borrow checker анализирует **lifetimes** — временные интервалы, в течение которых ссылки валидны. Он гарантирует, что ни одна ссылка не переживёт данные, на которые указывает.
-
-```
-Borrow Checker: предотвращение dangling reference
-
-  fn dangling() -> &String {
-      let s = String::from("hello");   // s создан
-      &s                                // ссылка на s
-  }  // s удалён, но ссылка возвращается! → ОШИБКА КОМПИЛЯЦИИ
-
-  Borrow checker видит:
-  - s живёт до конца функции (scope = {})
-  - Возвращаемая ссылка живёт ДОЛЬШЕ s (caller получит её)
-  - ссылка outlives s → dangling → ЗАПРЕЩЕНО
-```
-
-В C/C++ аналогичный код скомпилируется (возможно с предупреждением), но приведёт к undefined behavior. В Rust — это ошибка компиляции. Программа не запустится, пока проблема не исправлена.
-
----
-
-## ПОЧЕМУ Ownership подходит не всем
-
-### Trade-offs системы ownership
-
-Ownership — не серебряная пуля. Система решает проблему memory safety ценой других компромиссов, и для многих типов приложений эта цена слишком высока.
-
-**1. Крутая learning curve.**
-
-Rust требует от программиста явного мышления о владении, заимствовании и lifetime'ах. Для разработчика, который 10 лет писал на Java/Kotlin (где GC берёт всё на себя), это фундаментальный сдвиг в мышлении. По данным Rust Survey 2023, "difficulty of learning" — причина номер один, по которой люди прекращают изучать Rust.
-
-Аналогия: ownership — как механическая коробка передач. Даёт полный контроль, но требует постоянного внимания. GC — как автомат: менее эффективен в пределе, но освобождает когнитивные ресурсы для решения бизнес-задач.
-
-**2. Некоторые паттерны выражаются сложнее.**
-
-Двусвязные списки, графы, деревья с обратными ссылками parent-child — всё это создаёт множественное владение, которое ownership запрещает. В Rust приходится использовать `Rc<RefCell<T>>` (reference counting + runtime borrow checking) или `unsafe` блоки. Это нивелирует преимущества ownership для данных структур.
-
-Бьёрн Страуструп ("The C++ Programming Language") отмечал: "Ownership model works beautifully for trees. For graphs, you need garbage collection or manual management." Rust нашёл промежуточные решения (`Rc`, `Arena`), но они сложнее, чем простое создание объектов в GC-языке.
-
-**3. Скорость разработки.**
-
-Для быстрого прототипирования, CRUD-приложений, скриптов ownership — чрезмерная инженерия. Если приложение будет переписано через 6 месяцев, гарантии compile-time safety не оправдывают потраченного времени. GC-языки позволяют "сначала сделать, потом оптимизировать".
-
-**4. Экосистема и наём.**
-
-Найти Rust-разработчика сложнее и дороже, чем Java/Kotlin/Swift-разработчика. Библиотечная экосистема, хотя и растёт быстро, меньше, чем у JVM или npm. Для бизнес-критичных проектов это реальный фактор.
-
-> **Ключевой принцип:** Выбирай модель памяти, которая соответствует constraints проекта. Для embedded и systems programming — Rust (ownership). Для мобильных приложений — Swift (ARC) и Kotlin (GC). Для серверов — Go/Java (GC). Нет универсального ответа.
-
----
-
-## RAII: Resource Acquisition Is Initialization
-
-### Идея
-
-RAII — паттерн из C++, формализованный Страуструпом: ресурс привязан к объекту. Объект создан — ресурс захвачен. Объект уничтожен — ресурс освобождён.
-
-В C++ деструктор вызывается автоматически при выходе из scope. Это позволяет управлять не только памятью, но и файлами, сокетами, мьютексами — любым ресурсом, требующим cleanup.
-
-```cpp
-class File {
-    FILE* handle;
-public:
-    File(const char* name) {
-        handle = fopen(name, "r");  // Ресурс захвачен при создании
-    }
-    ~File() {
-        if (handle) fclose(handle);  // Ресурс освобождён при уничтожении
-    }
-};
-
-void process() {
-    File f("data.txt");
-    // работаем с файлом
-}  // Деструктор вызовется, файл закроется автоматически
-```
-
-Этот код показывает элегантность RAII: программист не может "забыть" закрыть файл, потому что закрытие привязано к выходу из scope. Даже при исключении деструктор вызывается.
-
-### Проблема C++: RAII без borrow checker
-
-RAII решает проблему утечки ресурсов, но не решает проблему dangling references. C++ позволяет скомпилировать код, который возвращает ссылку на локальный объект:
-
-```cpp
-std::string& dangerous() {
-    std::string local = "hello";
-    return local;  // Ссылка на объект, который будет уничтожен
-}  // local уничтожен, ссылка — dangling
-```
-
-Компилятор может предупредить (warning), но не запретит (error). Rust добавляет borrow checker к RAII, превращая warning в error и делая dangling ссылки невозможными на уровне системы типов.
-
----
-
-## Swift: ARC + Concurrency Safety
-
-### ARC как основа
-
-Swift использует Automatic Reference Counting (подробно в [[reference-counting-arc]]) для управления памятью. ARC даёт memory safety для одного потока: нет use-after-free, нет double-free.
-
-### Sendable и Actors
-
-Но memory safety в однопоточном мире недостаточна. В многопоточном коде data races — ещё один класс memory safety нарушений: два потока одновременно пишут в одну переменную. Swift 5.5+ добавил compile-time concurrency safety:
-
-**Sendable:** маркер типов, безопасных для передачи между потоками. Если тип Sendable — его можно передать в другой поток без data race.
+Swift class ARC and noncopyable value ownership address different relationships. A `~Copyable` value cannot be freely duplicated through the default copyable contract. A borrowing parameter uses it without taking ownership; a consuming parameter takes its value for the operation. The native Swift fixture exercises this minimal sequence:
 
 ```swift
-struct User: Sendable {  // Можно передавать между actors
-    let id: Int          // let-поля безопасны (immutable)
-    let name: String
-}
-```
-
-**Actors:** изолируют mutable state. Actor гарантирует, что только один task выполняет его код в каждый момент. Это как mutex, но встроенный в систему типов.
-
-```swift
-actor BankAccount {
-    private var balance: Int = 0
-
-    func deposit(_ amount: Int) {
-        balance += amount  // Безопасно — actor сериализует доступ
-    }
-
-    func getBalance() -> Int {
-        return balance
-    }
-}
-
-// Вызов из другого контекста — await указывает на переключение
-let account = BankAccount()
-await account.deposit(100)
-```
-
-Этот код демонстрирует, как Swift расширяет memory safety от управления временем жизни объектов (ARC) к управлению конкурентным доступом (actors). Компилятор проверяет isolation нарушения — попытка обратиться к actor-свойству без await не скомпилируется.
-
----
-
-## Kotlin/Native Memory Model
-
-### Старая модель: Freeze (shared XOR mutable)
-
-Kotlin/Native (до 2021) использовал правило, вдохновлённое принципом ownership: **объект либо мутабельный и принадлежит одному потоку, либо иммутабельный и может быть разделён**.
-
-```kotlin
-// Объект мог быть:
-// 1. Mutable и принадлежит одному потоку
-// 2. Frozen (immutable) и доступен из любого потока
-
-val data = mutableListOf("a", "b")
-data.freeze()  // Теперь immutable НАВСЕГДА!
-data.add("c")  // InvalidMutabilityException!
-```
-
-Это предотвращало data races: если объект разделён — он не может быть изменён. Но на практике freeze создавал много проблем: случайное замораживание графов объектов, невозможность использовать привычные паттерны (mutable state через dependency injection), необходимость в специальных concurrent-структурах данных.
-
-### Новая модель (2021+): свобода и ответственность
-
-Kotlin/Native перешёл на tracing GC и убрал обязательный freeze:
-
-```kotlin
-// Теперь можно разделять mutable state между потоками
-val sharedList = mutableListOf<String>()
-// Работает без freeze, но data races возможны!
-```
-
-Новая модель ближе к JVM: разработчик сам отвечает за синхронизацию (через Mutex, AtomicReference, coroutines и т.д.). Это проще в использовании, но перекладывает ответственность за data race safety на программиста.
-
----
-
-## Практическое значение для KMP
-
-### Разные модели на разных targets
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                KMP TARGETS MEMORY MODELS                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   JVM (Android)                                                 │
-│   └── GC, thread-safe standard library                         │
-│                                                                 │
-│   Native (iOS)                                                  │
-│   └── New GC model, Objective-C interop with ARC               │
-│                                                                 │
-│   JavaScript                                                    │
-│   └── GC, single-threaded (mostly)                             │
-│                                                                 │
-│   WASM                                                          │
-│   └── Linear memory, manual-ish                                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Что это значит для разработчика
-
-1. **Shared code должен быть thread-safe** — работает на всех targets
-2. **iOS interop**: понимать ARC, weak references, retain cycles на границе Kotlin/Swift
-3. **Concurrency**: использовать coroutines как абстракцию, скрывающую разницу моделей
-4. **Тестировать на всех targets** — поведение может различаться (timing, finalization order)
-
----
-
-## Подводные камни
-
-### 1. Retain cycles (ARC)
-
-```kotlin
-// iOS interop: осторожно с циклическими ссылками
-class Parent {
-    var child: Child? = null
-}
-
-class Child {
-    var parent: Parent? = null  // Retain cycle на iOS!
-}
-```
-
-На JVM это не проблема (GC обрабатывает циклы). На iOS через Swift interop — memory leak. Решение: weak references на Swift стороне.
-
-### 2. Data races без синхронизации
-
-```kotlin
-// Новая K/N модель НЕ защищает от data races:
-var counter = 0
-thread { counter++ }
-thread { counter++ }
-// counter может быть 1, 2, или что угодно
-```
-
-Решение: AtomicInt, Mutex, или coroutines.
-
-### 3. Memory leaks в shared code
-
-```kotlin
-// Кэш без лимита — растёт бесконечно
-object Cache {
-    private val items = mutableMapOf<String, Data>()
-    fun put(key: String, data: Data) {
-        items[key] = data  // На всех платформах: GC не поможет
+struct Ticket: ~Copyable { let id: Int }
+func inspect(_ ticket: borrowing Ticket) -> Int { ticket.id }
+func finish(_ ticket: consuming Ticket) -> Int { ticket.id }
+@main
+struct Demo {
+    static func main() {
+        let ticket = Ticket(id: 7)
+        precondition(inspect(ticket) == 7)
+        let result = finish(ticket)
+        precondition(result == 7)
     }
 }
 ```
 
-Решение: LRU cache с ограничением размера, WeakReference.
+The rejected Swift fixture tries to read `ticket.id` after consuming the whole value; the compiler reports use after consume. [SE-0390](https://raw.githubusercontent.com/swiftlang/swift-evolution/main/proposals/0390-noncopyable-structs-and-enums.md) and [SE-0377](https://raw.githubusercontent.com/swiftlang/swift-evolution/main/proposals/0377-parameter-ownership-modifiers.md) provide the authored language design. These mechanisms complement ARC rather than declaring every Swift object uniquely owned or every value stack allocated.
 
-### Мифы
+Concurrency checking supplies another layer. In Swift 6 language mode, the runner rejects direct mutation of actor-isolated state from a nonisolated function. The accepted program accesses actor state through its permitted methods. The [Swift concurrency guide](https://raw.githubusercontent.com/swiftlang/swift-book/main/TSPL.docc/LanguageGuide/Concurrency.md) explains actors and isolation; [[reference-counting-arc]] explains why reference retention alone does not synchronize arbitrary fields.
 
-**Миф:** GC решает все проблемы памяти.
-**Реальность:** GC предотвращает use-after-free и double-free, но не memory leaks (удерживаемые ссылки) и не data races (конкурентный доступ). GC — один инструмент, не панацея.
+Actor isolation still does not make an entire suspending method one indivisible transaction. In the controlled stock example, two calls each observe one remaining item, then suspend at a gate. Releasing both lets them each reserve from their earlier observation, producing two acceptances and a remaining count of −1. The actor-isolated field accesses remain serialized, while the logical invariant is wrong despite that isolation.
 
-**Миф:** Rust сложнее, чем стоит.
-**Реальность:** Learning curve высокий, но для systems programming (ОС, браузеры, базы данных) баги memory safety стоят миллионы. Rust окупается на длинной дистанции. Для мобильных и веб-приложений — чаще всего не стоит усилий.
+```mermaid
+flowchart LR
+    subgraph Flawed["Suspension splits the logical operation"]
+        A["Remaining = 1"] --> B["Call A checks, then awaits"]
+        B --> C["Call B checks same availability, then awaits"]
+        C --> D["Gate resumes both calls"]
+        D --> E["Both use stale checks: remaining = -1"]
+    end
+    subgraph Correct["Check and transition stay together"]
+        F["Correct actor method"] --> G["Check and decrement without suspension"]
+        G --> H["One acceptance; remaining = 0"]
+    end
+```
 
-**Миф:** Kotlin/Native freeze делал код безопасным.
-**Реальность:** Freeze предотвращал data races ценой неудобства. Новая модель удобнее, но требует явной синхронизации — как в Java.
+The corrected method checks and decrements without an intervening suspension. Two concurrent callers then produce exactly one acceptance and leave zero remaining. If a real workflow must suspend, it needs a reservation, version check or other explicit protocol for the state it releases and later resumes. Actor memory safety and business-state correctness are distinct properties that can both be tested.
 
----
+## Safe interfaces still depend on unsafe and foreign contracts
 
-## Связь с другими темами
+Unsafe mechanisms permit operations that need additional proof obligations; they do not grant permission to violate the language's memory rules. Rust's reference lists undefined behaviors and notes complexity in aliasing rules. A safe wrapper around an unsound unsafe implementation can invalidate assumptions its callers rely on, so “my function uses no unsafe keyword” is not an audit of the entire dependency graph.
 
-### [[memory-model-fundamentals]] — Где происходят баги
+Foreign calls must agree on representation, alignment, pointer validity, initialization, ownership and callback lifetime. A correctly typed managed wrapper can still refer to an expired foreign buffer. A long-lived foreign registration can retain an object after the application believes it has stopped. Continue through [[abi-calling-conventions]], [[ffi-foreign-function-interface]] and [[memory-layout-marshalling]] to study these boundaries.
 
-Memory safety баги происходят на границе stack и heap: возврат указателя на stack-переменную (dangling), запись за границы heap-буфера (overflow), обращение к freed heap-блоку (use-after-free). Без понимания stack/heap из этого материала невозможно понять, почему эти баги существуют и что именно происходит при нарушении. Является prerequisite для данного материала.
+Kotlin/Native's current shared heap and tracing GC do not impose the old mandatory freezing model. The new manager became the default in 1.7.20 and legacy support was removed in 1.9.20; the [migration guide](https://kotlinlang.org/docs/native-migration-guide.html) supplies those version boundaries. Sharing an object still requires correct synchronization for mutable state, as the [current Native memory documentation](https://kotlinlang.org/docs/native-memory-manager.html) and [[os-synchronization]] make clear.
 
-### [[garbage-collection-explained]] — GC как одна из трёх стратегий
+Kotlin `val`, coroutine syntax and a platform-specific collector are not substitutes for one another. A read-only binding can refer to mutable data; a suspension can permit another operation to change state; a collector preserves lifetime under its own roots rather than proving an application transaction. For KMP, test the concrete export, callback, task and ownership path on relevant targets rather than assuming one shared source file erases every platform contract.
 
-GC — первая стратегия memory safety в нашей классификации. Материал объясняет, как tracing GC устраняет use-after-free и double-free: программист не вызывает free() вообще. Также объясняет цену: STW паузы, overhead памяти. Понимание GC необходимо для сравнения с ownership-моделью. Читать перед данным материалом.
+## Read the evidence at the right level
 
-### [[reference-counting-arc]] — RC как вторая стратегия
+The combined runner uses the installed ARM64 macOS Rust toolchain and Xcode Swift; the retained language sources can also be checked separately with matching compilers. From this chapter's directory:
 
-ARC — вторая стратегия, находящаяся между GC и ownership. Детерминистична как ownership, но с overhead при каждом присваивании (как GC). Имеет проблему циклов (чего нет ни у GC, ни у ownership). Особенно важна для KMP, где iOS-target живёт в мире ARC. Читать перед данным материалом.
+```bash
+python3 examples/check_ownership_compilers.py
+```
 
----
+The accepted Rust program makes thirteen observations covering moves, shared/exclusive borrows, disjoint scoped workers, dynamic borrowing, shared counts, weak expiration, synchronized cross-thread mutation, normal cleanup and deliberate forgetting. Six Rust files are intentionally rejected with checked error codes and relevant diagnostic text: moved use, mutable aliasing, escaped local, `Rc` transfer, `Arc<RefCell<_>>` transfer and an ordinary spawned borrowed thread.
 
-## Источники и дальнейшее чтение
+The Swift program makes six observations for borrowing/consuming and the flawed/corrected actor schedules. Two separate files are rejected for consumed-value reuse and actor-isolation violation. The independent `RefCell` child produces an expected runtime panic. These outcomes do not become additional Python unit cases or a proof of every program in either language. The [execution record](../../../900-system/_audits/ownership-checks-2026-10-30.json) retains exact compiler outputs and classifications.
 
-### Теоретические основы
-- Girard, J.-Y. (1987). "Linear Logic" — Theoretical Computer Science; формальная основа linear/affine types
-- Tofte, M. & Talpin, J.-P. (1994). "Implementation of the Typed Call-by-Value λ-calculus using a Stack of Regions" — region-based memory management
-- Clarke, D., Potter, J., Noble, J. (1998). "Ownership Types for Flexible Alias Protection" — OOPSLA; формализация ownership types
-- Pierce, B. (2002). *TAPL* — главы о линейных и аффинных типах — формальный фундамент borrow checker
+The local compiler is Rust 1.95.0 with edition 2024; the retrieved standard-library pages identify Rust 1.99.1, and the current book states its own minimum-version assumptions. These exercises use established interfaces and are compiled against the recorded local toolchain. Swift 6.4 runs in Swift 6 language mode. No toolchain download or global compiler change is part of the runner. Owned workers finish, child processes exit and temporary artifacts are removed; the small intentionally forgotten allocation lasts only until its owned process exits.
 
-### Практические руководства
-- Stroustrup, B. (2013). *The C++ Programming Language*, 4th ed. — RAII, move semantics
-- Klabnik, S. & Nichols, C. (2023). *The Rust Programming Language* — ownership, borrowing, lifetimes
-- [Rust Book: Ownership](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html) — официальная документация
-- [Stanford CS242: Rust Memory Safety](https://stanford-cs242.github.io/f18/lectures/05-1-rust-memory-safety.html) — академический взгляд
-- [Apple WWDC: Swift Actors](https://developer.apple.com/videos/play/wwdc2021/10133/) — actors и Sendable
-
----
-
-## Проверь себя
-
-> [!question]- Почему ownership system в Rust предотвращает data races на уровне компилятора?
-> В Rust действует правило: либо одна мутабельная ссылка (&mut T), либо любое количество иммутабельных (&T), но не оба одновременно. Data race требует: (1) общий доступ + (2) мутабельность + (3) отсутствие синхронизации. Ownership system исключает комбинацию (1)+(2) на уровне компилятора — если есть мутабельный доступ, он единственный. Программа с data race просто не скомпилируется.
-
-> [!question]- Как менялась модель потокобезопасности в Kotlin/Native и почему?
-> Исходная модель (до 1.7.20): freeze model — объект "замораживался" перед передачей между потоками, становясь полностью иммутабельным. Проблема: сложно работать с мутабельным состоянием. Новая модель: tracing GC с полной поддержкой многопоточности, как на JVM. Объекты можно передавать между потоками без freeze. JetBrains отказались от freeze, потому что он создавал слишком много friction для разработчиков.
-
-> [!question]- Ты проектируешь библиотеку для KMP. Какой подход к memory safety ты бы выбрал и почему?
-> Для KMP-библиотеки: использовать иммутабельные data-структуры (Kotlin immutable collections), structured concurrency через coroutines, избегать глобального мутабельного состояния. Причина: код работает на JVM (GC), Native (tracing GC) и JS (GC). Иммутабельность безопасна на всех платформах. Для мутабельного состояния — Mutex или AtomicReference из kotlinx.atomicfu.
-
----
-
-## Ключевые карточки
-
-Что такое Memory Safety?
-?
-Гарантия отсутствия определённых классов ошибок: use-after-free (доступ к освобождённой памяти), buffer overflow (выход за границы), double free (двойное освобождение), dangling pointer (указатель на освобождённую память). Достигается через GC, ARC, ownership или runtime checks.
-
----
-
-Что такое Ownership в Rust?
-?
-Каждое значение имеет ровно одного владельца. Когда владелец выходит из scope — значение уничтожается. Владение можно передать (move) или одолжить (borrow). Компилятор проверяет правила на этапе компиляции без runtime overhead.
-
----
-
-Что такое RAII?
-?
-Resource Acquisition Is Initialization — паттерн из C++, где ресурс привязан к времени жизни объекта. Конструктор захватывает ресурс, деструктор освобождает. Гарантирует освобождение при выходе из scope. Kotlin use{}, Java try-with-resources — аналоги.
-
----
-
-Что такое Sendable в Swift?
-?
-Протокол, маркирующий типы как безопасные для передачи между actors/потоками. Компилятор проверяет: value types, final immutable classes, actors — Sendable. Mutable classes без синхронизации — не Sendable. Аналог Send/Sync в Rust.
-
----
-
-Чем freeze модель K/N отличалась от новой модели?
-?
-Freeze (до 1.7.20): объект замораживался — становился полностью иммутабельным, но мог передаваться между потоками. Новая модель: объекты свободно передаются между потоками, tracing GC работает concurrently. Ограничения freeze сняты, модель аналогична JVM.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[compilation-pipeline]] | Перейти к изучению компиляции |
-| Углубиться | [[synchronization-primitives]] | Изучить примитивы синхронизации для concurrent-кода |
-| Смежная тема | [[reference-counting-arc]] | Сравнить ownership с ARC |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+For deeper study, Steve Klabnik, Carol Nichols and Chris Krycho's [official Rust book](https://doc.rust-lang.org/book/) connects ownership, references, lifetimes and concurrency through the Rust community's current text. Read those chapters alongside the concrete compiler cases, then use the type-system and interop sections of [[cs-foundations-overview]] to explain what the language is establishing and what the surrounding system still has to preserve.

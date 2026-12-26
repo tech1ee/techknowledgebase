@@ -1,7 +1,8 @@
 ---
-title: "LeetCode Roadmap: планы и стратегия подготовки"
+title: "LeetCode Roadmap: Building Transferable Problem-Solving Skills"
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-11-01
+sources_checked: 2026-11-01
 type: guide
 status: published
 tags:
@@ -20,827 +21,298 @@ reading_time: 35
 difficulty: 3
 ---
 
-# LeetCode Roadmap: Study Plans & Strategy
+# LeetCode Roadmap: Building Transferable Problem-Solving Skills
 
-## TL;DR
+A useful study plan makes unfamiliar problems easier to reason about. Start with a diagnosis. Completing a list is a record of exposure; explaining why a method applies, implementing it without a hidden assumption, and adapting it when the contract changes provide stronger evidence of learning. This chapter turns curated problem lists into a route through those skills, with complete Kotlin examples and a review process that reveals gaps.
 
-Три главных списка: **Blind 75** (4-6 недель, essentials), **NeetCode 150** (8+ недель, comprehensive), **LeetCode Top 150** (official). Качество > количество: лучше глубоко понять 75 задач, чем поверхностно 300. Используй **UMPIRE метод** для каждой задачи. Spaced repetition для закрепления.
+Before starting, become comfortable with your language's arrays, maps, functions and debugger. You should be able to trace a loop, distinguish an index from a value, and use [[big-o-complexity]] to describe a growing input. If those operations still consume most of your attention, begin with small examples and [[problem-solving-framework]] rather than racing a timed list. The intended outcome here is a defensible preparation plan, not a guarantee of employment or professional engineering competence.
 
----
+## Choose a collection for its purpose
 
-## Теоретические основы
+Blind 75, NeetCode 150 and LeetCode's Top Interview 150 are recognizable starting points. Their names are useful navigation. They do not establish a statistically representative sample of interviews, a mathematically minimal cover of algorithm families, or an optimal number of exercises for every learner. A compact list can expose a missing graph topic, but several solved graph questions can still leave shortest-path assumptions unclear.
 
-> **Pattern-based learning** — подход к подготовке к coding интервью, основанный на изучении алгоритмических паттернов (а не отдельных задач). Каждый паттерн — это шаблон решения, применимый к целому классу задач.
+[Yangshun's own account](https://www.techinterviewhandbook.org/best-practice-questions/) identifies him as the creator of Blind 75 and explains how the collection grew from his preparation material. It also describes a later 50-question, five-week revision schedule and Grind 75 as a customizable successor. Those schedules are the author's planning suggestions, not measured completion times for a beginner. [NeetCode's current practice page](https://neetcode.io/practice/practice/neetcode150) describes its 150 list as Blind 75 plus 75 additional problems and addresses people already familiar with basic algorithms and data structures.
 
-### Прогрессия сложности
+| Collection | Useful role | What to inspect before choosing |
+|---|---|---|
+| Blind 75 | Compact revision across recurring algorithm families | Which prerequisites you already have, and which categories remain unfamiliar |
+| NeetCode 150 | More opportunities to distinguish related techniques | Whether you can explain a representative example before adding variants |
+| Top Interview 150 | A named official LeetCode study-plan route | The current platform page, access conditions and topic ordering |
+| CSES Problem Set | Broader contest-oriented algorithm practice | Input/output conventions, mathematical prerequisites and categories outside your interview scope |
+| Grind 75 | An author-maintained route intended for customization | The actual topics retained when your available time is reduced |
 
-Эффективная подготовка следует принципу **deliberate practice** (Ericsson, 1993): задачи должны быть на границе текущего уровня — не слишком лёгкие (нет обучения) и не слишком сложные (демотивация).
+The [CSES index](https://cses.fi/problemset/) contains considerably more structure than an interview checklist, including introductory work, range queries, graphs, dynamic programming and mathematics. Use it when those capabilities serve your goals. Its live catalogue should determine the current inventory; an old fixed “300 problems” label should not become a permanent fact in a roadmap.
 
-| Этап | Сложность | Цель | Критерий перехода |
-|------|-----------|------|-------------------|
-| Foundation | Easy (1-2 недели) | Освоить базовые паттерны: Two Pointers, HashMap, Binary Search | Стабильно < 15 мин на Easy |
-| Core | Medium (3-4 недели) | Углубить паттерны: DP, Graph, Backtracking, Sliding Window | Стабильно < 25 мин на Medium |
-| Advanced | Hard (по необходимости) | Комбинации паттернов, продвинутые структуры | Для L5+/Staff позиций |
+An experienced programmer with little time can diagnose weak topics and select a small route through them, while a beginner may first need the easy exercises that establish array traversal, state updates and simple invariants. Restricting a short plan to Medium and Hard can remove precisely the prerequisites that make the remaining work intelligible. For a longer preparation period, add alternate formulations, mixed practice and feedback rather than expanding the list indefinitely.
 
-### Основные списки задач
+Paid products can supply useful explanations or organization, but evaluate a sample against a concrete need: does it explain the invariant you missed, provide an accessible judge, or support the practice format you need? Compare the current price and access terms on the product's own site. Company tags and reported frequencies can be incomplete or affected by selection and reporting; they do not reveal a future interview distribution. A role description and an explicitly communicated interview format are better inputs to a plan than a universal table of company stereotypes.
 
-| Список | Количество | Время | Фокус |
-|--------|-----------|-------|-------|
-| **Blind 75** | 75 задач | 4-6 недель | Минимальный покрывающий набор всех паттернов |
-| **NeetCode 150** | 150 задач | 8-12 недель | Расширенный Blind 75, видео-разборы |
-| **LeetCode Top Interview 150** | 150 задач | 8-12 недель | Официальный список LeetCode |
-| **CSES Problem Set** | 300 задач | 12+ недель | CP-ориентированный, теоретическая глубина |
+## Build a route through dependencies
 
-### Метод spaced repetition для алгоритмов
+A pattern is a reusable relationship between a contract, a representation and an invariant. Recognizing a familiar name is only the beginning. “Subarray” does not imply that a variable sliding window is valid, and “optimal” does not establish a greedy exchange argument. Study a small family together until its state changes make sense, then mix it with alternatives so the topic label stops revealing the answer.
 
-> **Spaced repetition** (Ebbinghaus, 1885) — повторение материала через увеличивающиеся интервалы для переноса из краткосрочной в долгосрочную память.
+| Stage | Capabilities to develop | Evidence that supports moving onward |
+|---|---|---|
+| Foundations | Array/string traversal, maps, sets, sorting and simple index boundaries | You can trace empty, duplicate and negative-value cases and explain the state after each iteration |
+| Core structures | Stacks, queues, binary search, linked structures, trees and heaps | You can state what is preserved, what shrinks, and which operation costs depend on the representation |
+| Search and dependencies | Backtracking, graph traversal, topological order and basic DP | You can identify the state, legal transitions, termination condition and repeated work |
+| Selection and combinations | Greedy proofs, intervals, richer DP and combined patterns | You can reject a tempting invalid method with a small counterexample |
+| Interview rehearsal | Unfamiliar mixed problems under an agreed format | You can communicate a workable baseline, use feedback and validate the final contract |
 
-Применение к LeetCode: после решения задачи — повторить подход (не код) через 1, 3, 7, 14, 30 дней. Записать для каждой задачи: паттерн, ключевая идея, edge cases. Ревизия 10-15 задач занимает 15-20 минут.
+These are overlapping stages, not a rule that every easy problem must precede every medium problem. Someone fluent with maps can begin a graph traversal while revisiting binary-search boundaries separately. Hard questions can deepen a specific idea; their platform label does not identify a universal Staff-level hiring requirement.
 
-**Связанные темы:** [[mock-interview-guide]] (практика в формате интервью), [[common-mistakes]] (типичные ошибки), [[patterns-overview]] (все паттерны), [[problem-solving-framework]] (фреймворк UMPIRE)
+The following inventory preserves the breadth of a larger practice collection without pretending that a site's categories have immutable counts. Use [[patterns-overview]] to select the detailed local chapter for a weak area.
 
----
+| Family | Representative capability or question | Prerequisite or important distinction |
+|---|---|---|
+| Arrays and hashing | Two Sum, grouping, frequency counts | Distinct indices versus distinct values; expected hash-table cost |
+| Two pointers | 3Sum, pair elimination after sorting | A monotone direction in which candidates can be discarded |
+| Sliding windows | Fixed-size aggregation, constrained substrings | A valid rule for repairing a window; negative sums can break it |
+| Stacks | Nested brackets, pending operations | LIFO state; monotonic stacks preserve a different ordering invariant |
+| Binary search | Exact positions, insertion boundaries, feasible answers | A sorted domain or monotone predicate, with a precise boundary contract |
+| Linked lists | Reversal, merging, cycle detection | Ownership of nodes, pointer preservation and cycle assumptions |
+| Trees | Traversal, depth, ancestry, BST operations | Finite tree versus graph; BST order versus arbitrary binary structure |
+| Tries | Prefix lookup, dictionary-guided search | The chosen text unit, alphabet and storage representation |
+| Heaps and priority queues | Top-k selection, repeated minimum extraction | A bounded top-k heap differs from two heaps for a running median |
+| Backtracking | Subsets, permutations, constrained placements | Restore local state and account for potentially exponential output |
+| Graphs | Connectivity, unweighted paths, prerequisites | Direction, cycles, visited-state meaning and edge weights |
+| Advanced graphs | Weighted shortest paths, spanning trees | Nonnegative weights for Dijkstra; connectivity versus minimum cost |
+| One-dimensional DP | House robber, sequence recurrence | A state sufficient to describe the remaining decision |
+| Two-dimensional DP | Grid paths, edit distance, subsequences | Dependency order and which previous states must remain available |
+| Greedy methods | Scheduling, reachability, interval selection | A proof that the local choice preserves an optimum |
+| Intervals | Merging, overlap, compatible activities | Closed versus half-open endpoints and the objective being optimized |
+| Mathematics and geometry | Rotation, coordinate transforms, modular reasoning | Numeric domains and a representation that preserves the operation |
+| Bit manipulation | Masks, parity, subset state | Fixed-width signed arithmetic versus an abstract unbounded integer |
 
-## Интуиция
+A stream does not automatically require two heaps: maintain a size-k heap for an appropriate top-k task, or a count map for frequency tracking. A shortest path in an unweighted graph suggests BFS; arbitrary weighted edges require a different argument. Union–find can detect undirected connectivity, but it does not replace directed-cycle or topological reasoning. These distinctions are the reason to study families instead of memorizing a keyword dictionary.
 
-### Аналогия 1: Паттерны как шахматные дебюты
+## Make each attempt produce useful evidence
 
-```
-ШАХМАТЫ = CODING INTERVIEW:
+[CodePath's UMPIRE guide](https://guides.codepath.org/compsci/UMPIRE-Interview-Strategy) organizes an attempt into Understand, Match, Plan, Implement, Review and Evaluate. Use these as activities you can return to when an assumption changes. They are not fixed minute allocations, and “Match” should produce a hypothesis to justify rather than a compulsory template.
 
-3000+ задач LeetCode    =    Бесконечные позиции
-~20 основных паттернов  =    ~50 основных дебютов
+For Two Sum, understanding means deciding whether the output contains indices or values, whether two different positions are required, what to return when no answer exists, and what numeric bounds apply. A quadratic baseline examines distinct index pairs. Its repeated work is searching for a complement. Retain that information. The invariant is that every stored index precedes the current index, so looking up before inserting prevents the current element from matching itself.
 
-Гроссмейстер не считает все ходы —
-он узнаёт знакомые паттерны и применяет изученные идеи.
-
-Two Sum → "Это HashMap паттерн"
-Binary Search → "Это монотонная функция"
-Subarray Sum → "Это Sliding Window"
-
-Изучи паттерны, не зубри задачи.
-```
-
-### Аналогия 2: Blind 75 как MVP подготовки
-
-```
-STARTUP = ПОДГОТОВКА К ИНТЕРВЬЮ:
-
-Не нужно:                   Нужно:
-300 задач                   75 правильных задач
-Все паттерны               Ключевые паттерны
-12 месяцев                 4-6 недель
-
-Blind 75 = MVP (Minimum Viable Preparation)
-• Покрывает 80% интервью
-• Минимум времени
-• Максимум ROI
-
-"Perfect is the enemy of good"
-```
-
----
-
-## Частые ошибки
-
-### Ошибка 1: Решать задачи по порядку сложности
-
-**СИМПТОМ:** Месяц на Easy, не дошёл до Medium
-
-```
-// НЕПРАВИЛЬНО:
-Easy 1, Easy 2, Easy 3... Easy 100 → "Теперь Medium!"
-
-// ПРАВИЛЬНО: По паттернам
-Arrays: Easy → Medium → Hard
-Trees: Easy → Medium → Hard
-DP: Easy → Medium → Hard
-
-Каждый паттерн от простого к сложному.
-```
-
-### Ошибка 2: Смотреть решение сразу после затруднения
-
-**СИМПТОМ:** "Понял решение" ≠ "Могу решить сам"
-
-```
-// НЕПРАВИЛЬНО:
-5 минут думал → не понял → смотрю решение → "Понятно!" → следующая
-
-// ПРАВИЛЬНО (UMPIRE):
-U - Understand: 10+ минут разбираться
-M - Match: какой паттерн похож?
-P - Plan: псевдокод без кода
-I - Implement: только теперь код
-R - Review: работает?
-E - Evaluate: сложность?
-
-Застрял? 30+ минут борьбы, ПОТОМ подсказка.
-```
-
-### Ошибка 3: Не повторять решённые задачи
-
-**СИМПТОМ:** Решил месяц назад, забыл как
-
-```
-КРИВАЯ ЗАБЫВАНИЯ:
-День 1: помню 100%
-День 3: помню 70%
-День 7: помню 40%
-День 30: помню 10%
-
-SPACED REPETITION:
-День 1: решил задачу
-День 3: повтори (5 минут)
-День 7: повтори (3 минуты)
-День 14: повтори (2 минуты)
-```
-
----
-
-## Ментальные модели
-
-### Модель 1: "Паттерн → Распознавание → Применение"
-
-```
-WORKFLOW ДЛЯ КАЖДОЙ ЗАДАЧИ:
-
-1. РАСПОЗНАЙ ПАТТЕРН:
-   "Найти пару элементов" → HashMap / Two Pointers
-   "Минимум/максимум на отрезке" → Sliding Window / Monotonic Stack
-   "Оптимальный путь" → DP / BFS
-
-2. ПРИМЕНИ ШАБЛОН:
-   HashMap паттерн:
-   for num in array:
-       if target - num in seen:
-           return [seen[target-num], i]
-       seen[num] = i
-
-3. АДАПТИРУЙ ПОД ЗАДАЧУ
-```
-
-### Модель 2: "Time Boxing для каждой задачи"
-
-```
-ТАЙМЕР НА КАЖДУЮ ЗАДАЧУ:
-
-Easy:   20 минут (10 думать, 10 кодить)
-Medium: 30 минут (15 думать, 15 кодить)
-Hard:   45 минут (20 думать, 25 кодить)
-
-НЕ УЛОЖИЛСЯ → Смотри подсказку/решение
-             → Через 3 дня повтори БЕЗ решения
-
-Цель: научиться решать за время интервью,
-      а не за 2 часа дома.
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-LeetCode имеет 3000+ задач. Без структуры можно потратить месяцы и не подготовиться к интервью. Правильный roadmap экономит время и даёт системное покрытие всех паттернов.
-
-**Статистика:**
-- 87% задач на интервью построены на ~20 паттернах
-- Blind 75 покрывает ~80% вопросов FAANG
-- NeetCode 150 покрывает ~95% вопросов
-
----
-
-## Выбор Study Plan
-
-### Decision Tree
-
-```
-Сколько времени на подготовку?
-│
-├─ < 4 недель: Blind 75 (только Medium/Hard)
-│
-├─ 4-6 недель: Blind 75 полностью
-│
-├─ 8-12 недель: NeetCode 150
-│
-└─ > 12 недель: NeetCode 150 + LeetCode Premium company tags
-```
-
-### Сравнение списков
-
-| Критерий | Blind 75 | NeetCode 150 | LC Top 150 |
-|----------|----------|--------------|------------|
-| Задач | 75 | 150 | 150 |
-| Время | 4-6 нед | 8-12 нед | 8-12 нед |
-| Уровень | Experienced | All levels | All levels |
-| Видео | Частично | Все | Нет |
-| Сложность | Medium-Hard | Easy-Hard | Easy-Hard |
-| Coverage | Core patterns | Comprehensive | Official |
-
-### Рекомендация
-
-```
-1. Новичок в алгоритмах:
-   → NeetCode 150 (есть Easy задачи, видео объяснения)
-
-2. Опытный, нужен refresh:
-   → Blind 75 (быстро, только essentials)
-
-3. Targeting FAANG:
-   → NeetCode 150 → Company-specific на LC Premium
-
-4. Мало времени:
-   → Tech Interview Handbook "50 questions in 5 weeks"
-```
-
----
-
-## UMPIRE Method
-
-Каждую задачу решай по этому framework:
-
-### U — Understand (5-7 минут)
-
-```
-Вопросы для уточнения:
-□ Какие constraints на input? (size, range, type)
-□ Может ли быть пустой input?
-□ Есть ли дубликаты?
-□ Sorted или unsorted?
-□ Что возвращать если нет решения?
-□ Какой формат output?
-
-Пример для Two Sum:
-- "Может ли target быть отрицательным?"
-- "Гарантирован ли ровно один ответ?"
-- "Можно ли использовать один элемент дважды?"
-```
-
-### M — Match (2-3 минуты)
-
-```
-Определи паттерн:
-□ Sorted array? → Binary Search / Two Pointers
-□ Substring/Subarray? → Sliding Window
-□ Tree/Graph traversal? → DFS/BFS
-□ Find optimal? → DP / Greedy
-□ Connected components? → Union-Find
-□ Dependencies? → Topological Sort
-□ Next greater? → Monotonic Stack
-```
-
-### P — Plan (3-5 минут)
-
-```
-1. Опиши brute force
-2. Определи bottleneck
-3. Оптимизируй
-4. Напиши псевдокод
-
-Пример:
-"Brute force: O(n²) — проверить все пары.
-Bottleneck: поиск complement за O(n).
-Optimization: HashMap для O(1) lookup.
-Итого: O(n) time, O(n) space."
-```
-
-### I — Implement (15-20 минут)
+This reusable version accepts the full Kotlin `Int` value domain and a mathematical target represented as `Long`. It returns one pair of distinct increasing indices, or `null`; it makes no global tie-breaking promise among several valid pairs. The function also appears in the complete [[common-mistakes]] companion.
 
 ```kotlin
-// Важно комментировать ПОЧЕМУ вы делаете каждый шаг!
-fun twoSum(nums: IntArray, target: Int): IntArray {
-    // Используем HashMap: ключ = число, значение = его индекс
-    // HashMap даёт O(1) поиск — вместо O(n) перебора второго числа
-    val map = mutableMapOf<Int, Int>()
-
-    for ((i, num) in nums.withIndex()) {
-        val complement = target - num
-
-        // ВАЖНО: сначала проверяем, потом добавляем текущее число!
-        // Если добавить сначала, то num может найти сам себя как complement
-        // Пример: [3, 3], target=6 → 3 не должен использоваться дважды
-        map[complement]?.let { return intArrayOf(it, i) }
-
-        map[num] = i
+fun twoSumIndices(values: IntArray, target: Long): Pair<Int, Int>? {
+    if (target < 2L * Int.MIN_VALUE || target > 2L * Int.MAX_VALUE) return null
+    val firstIndex = HashMap<Int, Int>()
+    for (right in values.indices) {
+        val complement = target - values[right].toLong()
+        if (complement in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+            val left = firstIndex[complement.toInt()]
+            if (left != null) return left to right
+        }
+        firstIndex.putIfAbsent(values[right], right)
     }
-
-    // По условию задачи решение ВСЕГДА существует
-    // Этот код никогда не выполнится, но компилятору нужен return
-    throw IllegalArgumentException("No solution")
+    return null
 }
 ```
 
-### R — Review (3-5 минут)
+Widening happens before subtraction, and a complement is narrowed only after its range is checked. The initial target bound is the possible sum range of two `Int` values, so the subsequent `Long` subtraction cannot overflow. On `[3, 3]` with target `6L`, the second value finds the first position. On two `Int.MIN_VALUE` values with target `0L`, the answer is absent: their exact sum is −4,294,967,296, even though an unchecked `Int` computation can wrap to zero.
 
-```
-Checklist:
-□ Синтаксические ошибки?
-□ Off-by-one errors?
-□ Правильные границы циклов?
-□ Все переменные инициализированы?
-□ Return statement во всех ветках?
-□ Edge cases:
-  - Empty input
-  - Single element
-  - All same elements
-  - Negative numbers
-```
+Those extreme values are a deliberate generalization beyond the narrower bounds in the cited [NeetCode Two Sum variant](https://neetcode.io/problems/two-integer-sum/question). A failure outside a platform's declared input domain does not establish that a solution is wrong for that platform. Read the actual task before changing its signature or answer convention; our broader optional-result contract is useful for learning and reuse.
 
-### E — Evaluate (2-3 минуты)
+With fixed-width keys and expected constant-time hashing, the scan has expected O(n) time and O(n) additional storage. Sorting and using two pointers changes the trade-off: recovering original indices requires retaining their association with values, and sorting itself has representation-dependent workspace. It is not automatically an O(1)-space substitute for an index-returning map solution.
 
-```
-Time Complexity:
-- Какие операции в цикле?
-- Nested loops?
-- Sorting? → O(n log n)
-- Heap operations? → O(log n) each
+During review, trace a no-answer case, repeated values and a smallest legal instance. During evaluation, explain the input model, why each element is visited once, and what the map retains. If a hint supplies the key observation, record that help; later reconstruction is a different achievement from an unaided first attempt.
 
-Space Complexity:
-- Дополнительные структуры?
-- Рекурсия? → Stack space O(depth)
+## Three worked problems: from state to proof
 
-Trade-offs:
-"Можно O(1) space с сортировкой, но тогда O(n log n) time"
+The next examples deliberately retain different kinds of reasoning: a stack encodes unfinished obligations, sorted pointers eliminate impossible pairs, and water depth depends on context at both ends. The complete [Kotlin study file](../examples/RoadmapStudy.kt) contains all three functions and a batch runner. The local [checker](../examples/check_roadmap_study.py) compares their actual JVM results with independent bounded reference models: repeated deletion for brackets, index combinations for triples and direct per-column maxima for water.
+
+### Valid Parentheses: count is not order
+
+Suppose the input alphabet consists of the six bracket characters. A valid string closes the most recently opened pair first. Counts alone accept `([)]`, even though its first closing parenthesis attempts to cross an unfinished square bracket; a stack preserves the missing information because it records the order of the obligations still outstanding.
+
+Instead of storing opening characters and repeatedly mapping them later, the function stores the closing characters it expects. Its invariant is that the stack, read from top downward, gives the required closing order for the processed prefix. A closing character with no obligation, or with a different top obligation, proves invalidity immediately. Finishing with a nonempty stack leaves an unclosed opening character.
+
+```mermaid
+flowchart LR
+  A["Read ( : expect )"] --> B["Read [ : expect ] then )"]
+  B --> C["Read ) : top expectation is ]"]
+  C --> D["Reject crossing order"]
 ```
 
----
-
-## Три разбора задач: от Easy до Hard
-
-Теория паттернов бесполезна без практики РАССУЖДЕНИЙ. Ниже -- три задачи разного уровня. Для каждой разбираем не код, а МЫШЛЕНИЕ: как подступиться, какие ловушки, почему именно этот паттерн.
-
----
-
-### Разбор 1 (Easy): Valid Parentheses (LeetCode #20)
-
-**Условие:** Дана строка из символов `()[]{}`. Определить, является ли она валидной (каждая открывающая скобка имеет соответствующую закрывающую, и порядок правильный).
-
-**Шаг 1: Понять задачу глубже, чем кажется.**
-
-На первый взгляд кажется, что нужно просто посчитать скобки. Строка `"()"` -- валидна, `")("` -- нет. Но простой подсчёт не работает: строка `"([)]"` имеет равное количество открывающих и закрывающих скобок каждого типа, но невалидна. Почему? Потому что скобки должны закрываться в правильном ПОРЯДКЕ: последняя открытая должна закрыться первой. Это принцип LIFO -- Last In, First Out.
-
-**Шаг 2: Распознать паттерн.**
-
-LIFO -- это стек. Каждый раз, когда мы видим открывающую скобку, мы "откладываем" её на стек (ожидаем соответствующую закрывающую). Когда видим закрывающую -- проверяем, совпадает ли она с верхушкой стека. Если нет -- невалидно. Если стек пуст, а закрывающая пришла -- невалидно. Если в конце стек не пуст -- остались незакрытые скобки, невалидно.
-
-**Шаг 3: Ловушки.**
-
-Ловушка 1: Пустая строка. Это валидный ввод? По условию LeetCode -- да, пустая строка считается валидной. Ловушка 2: Строка из одного символа -- всегда невалидна. Ловушка 3: Только открывающие скобки `"((("` -- стек не пуст в конце, невалидно. Ловушка 4: Закрывающая без пары `")(` -- стек пуст, когда приходит `")"`.
-
-**Шаг 4: Сложность.**
-
-O(n) по времени (один проход по строке), O(n) по памяти (стек в худшем случае хранит все символы). Можно ли лучше? Нет: мы должны посмотреть на каждый символ хотя бы раз.
-
-> **Инсайт:** Stack -- не просто структура данных. Это способ мышления: "отложи текущую задачу и вернись к ней позже". Скобки, вызовы функций, undo-операции -- везде стек.
-
----
-
-### Разбор 2 (Medium): 3Sum (LeetCode #15)
-
-**Условие:** Дан массив целых чисел. Найти все уникальные тройки (a, b, c), такие что a + b + c = 0.
-
-**Шаг 1: Начать с brute force.**
-
-Три вложенных цикла: для каждой пары (i, j) ищем k такой, что nums[i] + nums[j] + nums[k] = 0. Сложность O(n^3). Для n = 3000 (типичный constraint) это 2.7 * 10^10 операций -- слишком медленно.
-
-**Шаг 2: Сократить измерение задачи.**
-
-Two Sum решается за O(n) с HashMap. 3Sum можно свести к Two Sum: фиксируем первый элемент a = nums[i], и ищем пару (b, c) такую что b + c = -a. Это превращает 3Sum в n вызовов Two Sum, т.е. O(n^2). Но Two Sum с HashMap возвращает индексы, а нам нужны уникальные значения -- возникает проблема дубликатов.
-
-**Шаг 3: Почему Two Pointers лучше HashMap здесь.**
-
-Если отсортировать массив (O(n log n), что не ухудшает общий O(n^2)), можно использовать Two Pointers вместо HashMap. Для каждого i фиксируем left = i + 1, right = n - 1. Если сумма меньше нуля -- двигаем left вправо (увеличиваем сумму). Если больше -- двигаем right влево (уменьшаем). Если равна нулю -- нашли тройку.
-
-Преимущество сортировки: дубликаты стоят рядом. Чтобы избежать повторных троек, пропускаем одинаковые значения: если nums[i] == nums[i-1], пропускаем i. Аналогично для left и right после нахождения решения.
-
-**Шаг 4: Ловушки.**
-
-Ловушка 1: Не пропустить дубликаты. Массив [-1, -1, -1, 2] должен вернуть одну тройку [-1, -1, 2], не три. Ловушка 2: Отрицательные числа. Многие забывают, что все три элемента могут быть отрицательными (если target != 0 в обобщённой задаче). Ловушка 3: Overflow. Для больших значений сумма трёх int может выйти за пределы int. На LeetCode это обычно не проблема, но на интервью стоит спросить.
-
-**Шаг 5: Сложность.**
-
-O(n^2) по времени (сортировка + n * two-pointer проход), O(1) или O(n) по памяти (зависит от алгоритма сортировки). Для n = 3000 это 9 * 10^6 операций -- комфортно.
-
-> **Инсайт:** Когда задача требует найти k элементов с определённым свойством, попробуйте свести kSum к (k-1)Sum. 3Sum → 2Sum, 4Sum → 3Sum → 2Sum. Сортировка -- ваш друг для устранения дубликатов.
-
----
-
-### Разбор 3 (Hard): Trapping Rain Water (LeetCode #42)
-
-**Условие:** Дан массив неотрицательных целых чисел, представляющих карту высот (ширина каждого столбца = 1). Вычислить, сколько воды может быть собрано после дождя.
-
-**Шаг 1: Визуализировать.**
-
-Это задача, где рисунок решает всё. Массив [0,1,0,2,1,0,1,3,2,1,2,1] выглядит как:
-
-```
-      #
-  #   ## #
- ## ####_##
-____________
- 0102101 3212 1
+```kotlin
+fun validBrackets(text: String): Boolean {
+    val expected = ArrayDeque<Char>()
+    for (ch in text) {
+        when (ch) {
+            '(' -> expected.addLast(')')
+            '[' -> expected.addLast(']')
+            '{' -> expected.addLast('}')
+            ')', ']', '}' -> if (expected.isEmpty() || expected.removeLast() != ch) return false
+            else -> return false
+        }
+    }
+    return expected.isEmpty()
+}
 ```
 
-Вода заполняет "ямы" между стенками. Сколько воды над каждым столбцом? Интуитивно: над столбцом i помещается столько воды, сколько позволяет НИЖНЯЯ из двух стен -- максимальная высота слева и максимальная высота справа. Вода "стекает" через более низкую стену.
+Our function treats the empty string as valid and rejects characters outside the bracket alphabet. Those are explicit study contracts, not assertions that a judge supplies empty or arbitrary-text input. The cited [NeetCode statement](https://neetcode.io/problems/validate-parentheses/question) starts its allowed length at one. A one-character bracket string is invalid. The string `(((` is invalid because obligations remain unresolved.
 
-**Шаг 2: Формализовать.**
+For a processed string of n bracket units, time is O(n) and worst-case stack storage is O(n). Early rejection can finish sooner. A valid long input still requires examining every character in the worst case; a single unseen replacement could invalidate it. This does not prove that every possible validator must use linear storage under every alphabet or computational model.
 
-Для каждого столбца i: `water[i] = min(max_left[i], max_right[i]) - height[i]`. Если результат отрицательный -- воды нет (столбец выше стен). max_left[i] = максимальная высота среди height[0..i]. max_right[i] = максимальная высота среди height[i..n-1].
+### 3Sum: preserve index multiplicity while removing value duplicates
 
-**Шаг 3: Три подхода -- от O(n^2) к O(n).**
+Return unique sorted value triples whose elements come from three different positions and sum to zero. Two copies of a value may therefore be necessary: `[-1, -1, 2]` is a legitimate triple. Four zeroes yield one value triple, `[0, 0, 0]`, rather than four copies of the same answer. This distinction separates selection by position from deduplication of output values.
 
-Подход 1 (Brute Force): Для каждого i вычисляем max_left и max_right двумя проходами. O(n) на столбец, O(n^2) всего. Работает, но медленно.
+An exact baseline enumerates all index triples and normalizes the value triples it finds. It takes Θ(n³) time, but n³ is a growth model rather than an exact instruction count. For n = 3,000, n³ is 27,000,000,000 while the number of unordered distinct index triples is 4,495,501,000. Neither number alone predicts a wall-clock duration on an unspecified machine.
 
-Подход 2 (Prefix/Suffix Arrays): Предвычисляем max_left[] одним проходом слева направо, max_right[] -- справа налево. Третий проход считает воду. O(n) по времени, O(n) по памяти.
+Sort a copy, fix an anchor, and place two pointers in the suffix. If the sum is too small, every pair using the current left value and a right position no farther right is also too small; that left position can be discarded. The symmetric argument discards the right position when the sum is too large. Each move removes candidates that cannot work, while the sorted order makes repeated output values adjacent.
 
-Подход 3 (Two Pointers): Можно ли O(n) по времени и O(1) по памяти? Да! Ключевое наблюдение: если max_left[i] < max_right[i], вода определяется max_left[i] (более низкая стена). И наоборот. Мы не обязаны знать ТОЧНУЮ максимальную высоту с обеих сторон -- достаточно знать, какая сторона ниже.
-
-Ставим left = 0, right = n - 1. Поддерживаем left_max и right_max. Если left_max < right_max, вода над left определяется left_max -- обрабатываем left и двигаем вправо. Иначе обрабатываем right и двигаем влево.
-
-**Шаг 4: Почему Two Pointers работает.**
-
-Это самая трудная часть для понимания. Когда left_max < right_max, мы ЗНАЕМ, что правая стена достаточно высокая, чтобы удержать воду высотой left_max. Неважно, что справа от right -- мы уже знаем, что right_max >= left_max. Вода определяется более НИЗКОЙ стеной, и она слева.
-
-**Шаг 5: Ловушки.**
-
-Ловушка 1: height[i] может быть 0 -- столбца нет, но вода всё равно может быть. Ловушка 2: Массив из 1-2 элементов -- воды быть не может (нужны минимум 3 элемента). Ловушка 3: Монотонно возрастающий/убывающий массив -- воды тоже нет. Ловушка 4: Все элементы одинаковые -- воды нет.
-
-> **Инсайт:** Задачи с "ловушкой воды" учат важному приёму -- вычислять свойство каждого элемента через его КОНТЕКСТ (что слева и справа). Prefix/suffix arrays -- мощный паттерн для таких задач. Two Pointers -- элегантная оптимизация, когда нужна информация с обоих концов.
-
----
-
-## Как распознать паттерн по условию задачи
-
-Одна из главных трудностей на интервью -- понять КАКОЙ паттерн применить. Вот фреймворк принятия решений, основанный на ключевых сигналах в условии:
-
-```
-DECISION FRAMEWORK: Сигнал → Паттерн
-
-"Найти пару/тройку с суммой X"
-  → Sorted? → Two Pointers
-  → Unsorted? → HashMap (complement lookup)
-
-"Найти подстроку/подмассив с условием"
-  → Фиксированный размер? → Sliding Window (fixed)
-  → Переменный размер? → Sliding Window (variable)
-  → Нужны все подстроки? → Возможно, DP
-
-"Оптимальный путь / минимальная стоимость"
-  → Дерево решений? → DFS/BFS
-  → Подзадачи перекрываются? → DP
-  → Жадный выбор оптимален? → Greedy
-
-"K-й элемент / top K"
-  → Несортированный массив? → Heap (PQ) или Quick Select
-  → Stream данных? → Два Heap'а
-
-"Все комбинации / перестановки"
-  → Backtracking (DFS с откатом)
-
-"Связные компоненты / циклы"
-  → Union-Find или DFS
-
-"Следующий больший / предыдущий меньший"
-  → Monotonic Stack
-
-"Зависимости / порядок выполнения"
-  → Topological Sort (Kahn's BFS или DFS)
-
-"Поиск в отсортированном"
-  → Binary Search
-  → "Отсортированное" может быть неявным:
-    монотонная функция → Binary Search by answer
-
-"Дерево: обход / свойство"
-  → DFS (preorder/inorder/postorder)
-  → Уровни? → BFS (level-order)
+```mermaid
+flowchart TD
+  A["Sorted suffix; fixed anchor"] --> B{"Sum compared with zero"}
+  B -->|Smaller| C["Discard current left position"]
+  B -->|Larger| D["Discard current right position"]
+  B -->|Equal| E["Emit triple; skip repeated endpoint values"]
+  C --> F["Continue while left is before right"]
+  D --> F
+  E --> F
 ```
 
-Этот фреймворк -- не волшебная палочка. Многие задачи комбинируют паттерны: Binary Search + Greedy, BFS + DP, Stack + Two Pointers. Но он даёт отправную точку для размышлений.
-
-> **Практический совет:** После каждой решённой задачи запишите: "Какой сигнал в условии указывал на паттерн?" Через 50-100 задач распознавание станет автоматическим, как у шахматиста, который видит знакомую позицию.
-
----
-
-## Распределение по паттернам
-
-### NeetCode 150 Breakdown
-
-| Категория | Задач | Приоритет | Ключевые проблемы |
-|-----------|-------|-----------|-------------------|
-| Arrays & Hashing | 9 | P0 | Two Sum, Top K Frequent |
-| Two Pointers | 5 | P0 | 3Sum, Container With Water |
-| Sliding Window | 6 | P0 | Longest Substring, Min Window |
-| Stack | 7 | P0 | Valid Parentheses, Daily Temps |
-| Binary Search | 7 | P0 | Search Rotated, Koko Bananas |
-| Linked List | 11 | P1 | Reverse, Merge K Lists |
-| Trees | 15 | P0 | Invert, Max Depth, LCA |
-| Tries | 3 | P2 | Implement Trie, Word Search II |
-| Heap/PQ | 7 | P1 | Find Median, Task Scheduler |
-| Backtracking | 9 | P1 | Subsets, Permutations, N-Queens |
-| Graphs | 13 | P1 | Clone Graph, Course Schedule |
-| Advanced Graphs | 6 | P2 | Dijkstra, MST |
-| 1D DP | 12 | P0 | Climbing Stairs, House Robber |
-| 2D DP | 11 | P1 | Unique Paths, LCS |
-| Greedy | 8 | P1 | Jump Game, Gas Station |
-| Intervals | 6 | P1 | Merge Intervals, Meeting Rooms |
-| Math & Geometry | 8 | P2 | Rotate Image, Spiral Matrix |
-| Bit Manipulation | 7 | P2 | Single Number, Counting Bits |
-
-### Weekly Study Plan (8 weeks)
-
-```
-Week 1: Arrays & Hashing + Two Pointers
-  - 14 problems
-  - Focus: HashMap, sorting, pointer techniques
-
-Week 2: Sliding Window + Stack
-  - 13 problems
-  - Focus: Window expansion/contraction, monotonic stack
-
-Week 3: Binary Search + Linked List
-  - 18 problems
-  - Focus: Search space, list manipulation
-
-Week 4: Trees (Part 1)
-  - 8 problems
-  - Focus: Traversals, recursion patterns
-
-Week 5: Trees (Part 2) + Tries
-  - 10 problems
-  - Focus: BST operations, prefix trees
-
-Week 6: Heap + Backtracking
-  - 16 problems
-  - Focus: Priority queue, exhaustive search
-
-Week 7: Graphs + DP (Part 1)
-  - 19 problems
-  - Focus: DFS/BFS, basic DP
-
-Week 8: DP (Part 2) + Greedy + Review
-  - 17 problems + weak areas
-  - Focus: 2D DP, greedy proofs
-
-Week 9+: Mock interviews + Company-specific
+```kotlin
+fun zeroTriples(nums: IntArray): List<List<Int>> {
+    val a = nums.sortedArray()
+    val result = mutableListOf<List<Int>>()
+    var i = 0
+    while (i < a.size - 2) {
+        if (i > 0 && a[i] == a[i - 1]) { i++; continue }
+        if (a[i] > 0) break
+        var left = i + 1
+        var right = a.lastIndex
+        while (left < right) {
+            val sum = a[i].toLong() + a[left] + a[right]
+            when {
+                sum < 0 -> left++
+                sum > 0 -> right--
+                else -> {
+                    result.add(listOf(a[i], a[left], a[right]))
+                    val low = a[left]
+                    val high = a[right]
+                    while (left < right && a[left] == low) left++
+                    while (left < right && a[right] == high) right--
+                }
+            }
+        }
+        i++
+    }
+    return result
+}
 ```
 
----
+The anchor skips only repetitions of an already considered anchor value. Within a successful pair, skipping equal endpoint values prevents duplicate triples without removing a new value combination. Because pointers start after the anchor and remain distinct, values never reuse a position. Widening the first addend makes the entire sum a `Long`, including examples beyond the narrow numeric range of the [published practice variant](https://neetcode.io/problems/three-integer-sum/question).
 
-## Spaced Repetition System
+For `[-1, 0, 1, 2, -1, -4]`, sorting gives `[-4, -1, -1, 0, 1, 2]`. The anchor `-4` finds no suffix pair; the first `-1` finds `[-1, -1, 2]` and `[-1, 0, 1]`; the next `-1` anchor is redundant. For a zero target, three strictly negative values cannot form a solution. A generalized nonzero-target problem changes that conclusion and the positive-anchor early exit.
 
-### Leitner System для LeetCode
+The worst-case bound is O(n²) after sorting and suffix scans are included. This implementation deliberately copies the input and requires O(n) storage before counting q output triples, for O(n + q) space overall. A general tutorial label of “two pointers, O(1) space” would conceal that copy and the potentially large output. Reducing k-sum to a smaller sum problem is a useful design direction, but its deduplication and cost still need a separate argument.
 
-```
-Box 1: Новые задачи → Review каждый день
-Box 2: Решил 1 раз → Review через 3 дня
-Box 3: Решил 2 раза → Review через 1 неделю
-Box 4: Решил 3 раза → Review через 2 недели
-Box 5: Mastered → Review через месяц
+### Trapping Rain Water: establish the limiting boundary
 
-Если не решил без подсказок → вернуть в Box 1
-```
+For unit-width nonnegative bars, water above position i is limited by the smaller of the highest left and right barriers. Define `L[i] = max(height[0..i])` and `R[i] = max(height[i..n−1])`; both maxima include the current bar. The depth is `min(L[i], R[i]) − height[i]`. It is already nonnegative with these inclusive definitions; a negative value would indicate that different boundaries or definitions were used.
 
-### Tracking Template
+| Position | 0 | 1 | 2 | 3 | 4 |
+|---|---:|---:|---:|---:|---:|
+| Height | 3 | 0 | 1 | 0 | 2 |
+| Inclusive left maximum | 3 | 3 | 3 | 3 | 3 |
+| Inclusive right maximum | 3 | 2 | 2 | 2 | 2 |
+| Water depth | 0 | 2 | 1 | 2 | 0 |
 
-```markdown
-| Problem | Pattern | Box | Last Review | Next Review |
-|---------|---------|-----|-------------|-------------|
-| Two Sum | HashMap | 4 | 2025-12-20 | 2025-01-03 |
-| 3Sum | Two Ptr | 2 | 2025-12-28 | 2025-12-31 |
-| ...     | ...     | ... | ...         | ...         |
-```
+The table accounts for five units of water. The left wall is taller, but the right wall at height two limits the middle basin. Recomputing both maxima independently at every position takes O(n²) time. Prefix/suffix arrays make the shared work explicit and give O(n) time with O(n) storage. That version is an excellent intermediate solution because every depth can be inspected separately.
 
----
+The constant-storage version keeps maxima only for positions already processed from each end. At the loop boundary, `left..right` is the unprocessed range. If `leftMax <= rightMax`, a processed right barrier is already at least as high as the known left barrier. A new left bar below `leftMax` therefore has its depth fixed by that left barrier; a new bar above it establishes a new maximum and contributes zero. The symmetric argument applies when the right maximum is smaller. Updating the chosen maximum before subtraction handles both cases safely.
 
-## Время на одну задачу
-
-### По сложности
-
-| Difficulty | Target Time | Reality Check |
-|------------|-------------|---------------|
-| Easy | 15-20 min | Если > 30 min → изучи паттерн |
-| Medium | 25-35 min | Если > 45 min → допустима подсказка |
-| Hard | 40-60 min | Если > 60 min → смотри решение |
-
-### Правило 20 минут
-
-```
-Застрял > 20 минут без прогресса?
-│
-├─ Не понимаю задачу → Перечитай, нарисуй пример
-│
-├─ Не вижу подход → Посмотри hint / подумай о паттерне
-│
-└─ Знаю подход, не могу реализовать → Посмотри решение
-
-ВАЖНО: После подсказки — реши заново через 3 дня
+```kotlin
+fun trappedWater(height: IntArray): Long {
+    require(height.all { it >= 0 }) { "Heights must be nonnegative" }
+    var left = 0
+    var right = height.lastIndex
+    var leftMax = 0
+    var rightMax = 0
+    var total = 0L
+    while (left <= right) {
+        if (leftMax <= rightMax) {
+            leftMax = maxOf(leftMax, height[left])
+            total += leftMax.toLong() - height[left]
+            left++
+        } else {
+            rightMax = maxOf(rightMax, height[right])
+            total += rightMax.toLong() - height[right]
+            right--
+        }
+    }
+    return total
+}
 ```
 
----
+Starting both maxima at zero is consistent with nonnegative heights, including the first iteration before any right barrier has been processed: the first left bar simply contributes zero. Each iteration removes one unprocessed position, so the loop terminates in O(n) time with O(1) additional storage. The separate nonnegative-input validation is another linear pass and does not change that bound.
 
-## Распространённые ловушки
+The total is `Long` because several legal `Int`-height columns can exceed an `Int` total. Even the product of an `Int`-sized array length and its maximum nonnegative `Int` height fits in `Long`. Empty input, fewer than three columns, a monotone profile and equal heights all yield zero. The familiar profile `[0,1,0,2,1,0,1,3,2,1,2,1]` yields six; `[3,0,1,0,2]` yields five. Compare the [authored practice statement and prefix/suffix explanation](https://neetcode.io/problems/trapping-rain-water/question) with the explicit invariant here rather than relying on the name “two pointers.”
 
-### 1. Random grinding
+## Schedule practice around feedback
 
-```
-❌ НЕПРАВИЛЬНО: Решать задачи случайно
+A calendar is a capacity estimate. To sketch an eight-block route, allocate arrays/hashing and pointers first; windows and stacks second; binary search and linked structures third; tree traversals fourth; tree properties and tries fifth; heaps and backtracking sixth; graphs and introductory DP seventh; richer DP and greedy reasoning eighth. Intervals, bit operations, mathematics and advanced graph topics still need explicit places if they are in scope. The former eight-week example listed only 115 problem slots despite presenting a 150-question inventory; a plausible-looking schedule can silently omit material.
 
-✅ ПРАВИЛЬНО: Группировать по паттернам
-   Week 1: Все Two Pointers задачи
-   Week 2: Все Sliding Window задачи
-   → Паттерн закрепляется
-```
+Treat those blocks as movable units rather than guaranteed weeks. Reserve capacity for review and unfinished work before adding new questions. For example, with four available sessions, you could use two for a new family, one for reconstructing earlier work, and one for mixed practice or feedback; the purpose of this illustrative allocation is to reserve attention for feedback, rather than to prescribe an experimentally optimal ratio. Reduce the number of new topics when the review session reveals fragile prerequisites.
 
-### 2. Смотреть решение слишком быстро
+Initial grouped practice can make the mechanism easier to see; later, hide topic labels and choose among plausible methods so that you must recover the relevant condition from the problem rather than from its category. For a signed array `[1, -1, 1]`, two positive-length subarrays starting at the first position can share the same sum; counting target-sum subarrays needs different reasoning from advancing a window over nonnegative values. A good transfer exercise changes one important assumption and asks which part of the original proof survives.
 
-```
-❌ НЕПРАВИЛЬНО: Застрял 5 минут → смотрю решение
+Time limits should match the activity. Exploration can include drawing, a brute-force model and an instructive false start. Rehearsal should use the actual agreed interview format and permitted tools. When stuck, identify whether the obstacle is the statement, representation, invariant or implementation; use the smallest hint that resolves that obstacle, then close the explanation and rebuild. Persisting without a new hypothesis is not automatically productive, and a universal twenty-minute rule cannot diagnose the cause of a stall.
 
-✅ ПРАВИЛЬНО:
-   1. Подумай 20+ минут
-   2. Попробуй brute force
-   3. Посмотри hint (не решение)
-   4. Если всё ещё нет → решение
-   5. Закрой и реши сам
-   6. Вернись через 3 дня
-```
+## Review by reconstructing and testing
 
-### 3. Не анализировать ошибки
+Spaced practice separates encounters in time. Retrieval practice asks you to produce an explanation or solution before seeing it again. A brief glance at yesterday's code can feel familiar while concealing an inability to reconstruct the invariant. Review can therefore begin with a blank page: state the contract, derive the key move, identify a counterexample to an alternative, and implement the delicate part when implementation was the original weakness.
 
-```
-❌ НЕПРАВИЛЬНО: Решил → забыл
+[Dunlosky and colleagues' 2013 review abstract](https://doi.org/10.1177/1529100612453266) rates practice testing and distributed practice highly across the educational outcomes it surveys. It does not establish a universal coding-interview review calendar. [Ebbinghaus's historical chapter on repeated learning](https://psychclassics.yorku.ca/Ebbinghaus/memory8.htm) reports specific relearning conditions and explicitly limits their interpretation; it does not supply fixed day-by-day retention percentages for modern algorithm problems.
 
-✅ ПРАВИЛЬНО: После каждой задачи записать:
-   - Какой паттерн?
-   - Где застрял?
-   - Какой insight помог?
-   - Что сделал бы по-другому?
+A simple Leitner-style adaptation can place a failed reconstruction in an early-review group and move a convincingly reconstructed solution into a later-review group. Use intervals such as one, three, seven, fourteen or thirty days only as adjustable reminders. If you recall the code but cannot explain why it works, choose an altered problem instead of rewarding a memorized answer with a “mastered” label.
+
+| Problem or family | Last attempt | Help used | Evidence or unresolved issue | Next review |
+|---|---|---|---|---|
+| Two Sum | 2026-11-01 | None | Distinct indices explained; adapt to all pairs next | 2026-11-04 |
+| 3Sum | 2026-11-01 | Duplicate-skip hint | Reconstruct why anchor and endpoint skips differ | 2026-11-02 |
+| Rain water | 2026-11-01 | Prefix/suffix explanation | Derive smaller-boundary invariant without notes | 2026-11-03 |
+
+The dates are a constructed example and move forward chronologically. Record the reason for a failure. A correction such as “I used sorted order without establishing it” is actionable; “bad at Medium” is too broad to guide the next session. After a successful reconstruction, record whether the success came from understanding, a remembered outline or substantial help.
+
+```mermaid
+flowchart TD
+  A["Attempt without the prior solution"] --> B{"Can explain and validate the invariant?"}
+  B -->|No| C["Identify the missing assumption; use targeted feedback"]
+  C --> D["Reconstruct, then schedule an earlier review"]
+  B -->|Yes| E["Change a constraint or mix with another family"]
+  E --> F["Record transfer evidence; choose a later review"]
 ```
 
-### 4. Игнорировать Easy задачи
+## Judge readiness with representative work
 
-```
-❌ НЕПРАВИЛЬНО: Easy слишком простые, пропускаю
+Use a mixed set that resembles the communicated interview format, with a record of novelty and help. Look for a coherent baseline, a justified improvement, code that respects its numeric and boundary contract, and an explanation of time and storage that names its assumptions. A single remembered solution under thirty minutes cannot establish those capabilities across topics.
 
-✅ ПРАВИЛЬНО: Easy задачи учат:
-   - Базовые паттерны
-   - Edge cases handling
-   - Clean code practices
-   - Скорость реализации
-```
+Watch where effort goes. If deriving the method is reliable but debugging consumes the session, practice small implementation traces and adversarial examples. If familiar solutions are quick but small changes cause failure, revisit their proofs and representations. If explaining while coding is difficult, use [[mock-interview-guide]] for external feedback and compare the feedback with your own assessment. There is no fixed number of mocks or completed lists that certifies readiness.
 
----
+Interview algorithms develop a useful part of engineering judgment. Continue into the wider vault for APIs, databases, testing, deployment, observability and system trade-offs; a successful 3Sum implementation does not establish competence in those areas. Likewise, senior roles can assess architecture, collaboration and operational reasoning alongside coding, with different expectations across teams.
 
-## Company-Specific Preparation
+## Questions that expose hidden assumptions
 
-### FAANG Focus Areas
+> [!question]- A task asks for all index triples rather than unique value triples. Can the same duplicate skips be retained?
+> No. Equal values at different positions can produce different requested outputs. Decide whether multiplicity belongs to the result before reusing the value-deduplicating algorithm; the output itself may be cubic in size.
 
-| Company | Focus | Top Problems |
-|---------|-------|--------------|
-| Google | Graphs, DP, Strings | LRU Cache, Word Ladder, Merge K Lists |
-| Meta | Arrays, Trees, Design | Add Two Numbers, Merge Intervals, LCA |
-| Amazon | Arrays, Design, Greedy | Two Sum, LRU Cache, Merge Intervals |
-| Apple | Strings, Arrays, Trees | Valid Palindrome, Binary Tree Level Order |
-| Microsoft | Arrays, Trees, DP | Two Sum, LCA, Maximum Subarray |
+> [!question]- Can a single bracket-depth counter replace the stack in this chapter?
+> For one bracket type, balance and a nonnegative-prefix condition are sufficient. With several bracket types, the counter loses the required closing order. Changing the alphabet changes the state that must be retained.
 
-### LeetCode Premium Value
+> [!question]- A learner knows the rainwater formula but cannot derive the two-pointer loop. Which task comes next?
+> Implement and inspect the prefix/suffix arrays, then explain which already established barrier makes one position decidable. Reducing storage before that argument is understood hides the key dependency.
 
-```
-Worth it if:
-+ Targeting specific company
-+ 8+ weeks to prepare
-+ Need company-specific questions
-+ Want frequency data
+> [!question]- Does solving the same question faster prove transfer?
+> It provides evidence about that reconstruction under those conditions. Transfer needs a meaningful change, such as a different output convention, numeric range or graph edge model, together with a new justification.
 
-Not worth if:
-- General preparation
-- < 4 weeks time
-- Already know patterns well
-```
+## Sources and further study
 
----
+Use the linked authored collection pages for their current purpose and navigation. The direct LeetCode study-plan and problem pages remain the authority for their own current contracts; the walkthroughs above name independently readable NeetCode variants and explicitly define broader study behavior. Platform labels, company reports and catalogue descriptions should not be treated as a representative hiring study.
 
-## Progress Tracking
+For deeper algorithm study, [Cormen, Leiserson, Rivest and Stein's *Introduction to Algorithms*, fourth edition](https://www.cs.dartmouth.edu/~thc/) provides a systematic textbook route; Cormen's own page identifies the 2022 edition and its errata. [Steven Skiena's *The Algorithm Design Manual*, third edition](https://www.algorist.com/) is a useful source of design examples and a problem catalogue. [Steven Halim, Felix Halim and Suhendry Effendy's *Competitive Programming 4* companion](https://cpbook.net/) supplies contest-oriented material and errata; the old third-edition citation should not imply that it is the only available edition. These are further-reading directions, not claims that the books were read in full during this chapter's review.
 
-### Weekly Metrics
-
-```
-Track each week:
-□ Problems solved: ___ / target
-□ New patterns learned: ___
-□ Problems reviewed (spaced rep): ___
-□ Mock interviews done: ___
-□ Weak areas identified: ___
-```
-
-### Readiness Checklist
-
-```
-Ready for interviews when:
-□ Can solve Medium in < 30 min consistently
-□ Recognize patterns in < 3 min
-□ Know time/space complexity without thinking
-□ Can explain approach clearly
-□ Handle edge cases automatically
-□ Done 3+ mock interviews
-□ Completed target list (75/150)
-```
-
----
-
-## Ресурсы
-
-### Обязательные
-
-| Ресурс | Тип | Описание |
-|--------|-----|----------|
-| [NeetCode.io](https://neetcode.io) | Platform | 150 задач с видео |
-| [Blind 75](https://neetcode.io/practice/practice/blind75) | List | Original Blind 75 |
-| [Tech Interview Handbook](https://www.techinterviewhandbook.org) | Guide | Best practices |
-| [LeetCode Patterns](https://seanprashad.com/leetcode-patterns/) | Reference | Grouped by pattern |
-
-### Дополнительные
-
-| Ресурс | Тип | Когда |
-|--------|-----|-------|
-| LeetCode Premium | Platform | Company-specific prep |
-| AlgoExpert | Course | Prefer video learning |
-| Grokking Coding Interview | Course | Pattern-first approach |
-| LeetCode Discuss | Forum | Alternative solutions |
-
----
-
-## Связь с другими темами
-
-**[[common-mistakes]]** -- типичные ошибки на интервью. После изучения roadmap'а и паттернов, перед mock-интервью обязательно разберите самые частые причины провалов. Многие кандидаты знают паттерны, но теряются из-за плохой коммуникации или игнорирования edge cases.
-
-**[[mock-interview-guide]]** -- практика с обратной связью. Решение задач в одиночку -- это только половина подготовки. Mock-интервью тренируют навыки, которые невозможно развить одному: объяснение хода мысли, работа под давлением, реакция на подсказки.
-
-**[[problem-solving-framework]]** -- общая методология решения задач. UMPIRE -- это специализация этого фреймворка для coding-интервью. Понимание общих принципов problem solving помогает в незнакомых ситуациях, когда ни один паттерн не подходит напрямую.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- **Ericsson, K.A. et al. (1993). "The Role of Deliberate Practice in the Acquisition of Expert Performance."** Psychological Review. — Научное обоснование pattern-based learning: целенаправленная практика на границе способностей эффективнее случайного решения задач.
-- **Ebbinghaus, H. (1885). "Uber das Gedachtnis."** — Кривая забывания и принцип spaced repetition, лежащий в основе эффективного повторения решённых задач.
-- **Cormen, T. et al. (2009). "Introduction to Algorithms (CLRS)."** — Теоретическая база всех алгоритмических паттернов: доказательства корректности и анализ сложности.
-
-### Практические руководства
-- **Halim, S. (2013). "Competitive Programming 3."** — Наиболее полная классификация задач по паттернам. Главы 3-4 покрывают все основные алгоритмические техники с сотнями задач.
-- **Skiena, S. (2020). "The Algorithm Design Manual", 3rd Ed.** — Мост между теоретическими алгоритмами и практическим решением задач.
-- [NeetCode](https://neetcode.io) — видео-разборы 150 задач с объяснением рассуждений; лучший ресурс для распознавания паттернов
-- [Tech Interview Handbook](https://techinterviewhandbook.org) — создатели Blind 75; практические советы по тайм-менеджменту и выбору задач
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Blind 75 считается минимально достаточным набором и чем он лучше случайных 75 задач?
-> Blind 75 покрывает все основные паттерны (Two Pointers, Binary Search, DP, Trees, Graphs, etc.) с минимальным пересечением. Каждая задача — представитель класса. Случайные 75 могут пропустить целый паттерн или дать 10 задач одного типа. Blind 75 = минимальный покрывающий набор для интервью.
-
-> [!question]- Как спaced repetition помогает в подготовке к LeetCode и какой оптимальный интервал?
-> Кривая забывания: без повторения решение забывается за 3-7 дней. SR: повтор через 1, 3, 7, 14, 30 дней. Не перерешивать, а пересмотреть подход и ключевую идею. Для каждой задачи: записать паттерн + trick + edge cases. Ревизия 10 задач за 15 мин (только подход, не код).
-
-> [!question]- Задача решена, но за 45 минут вместо 20. Стоит ли идти дальше или практиковать скорость?
-> Скорость критична: на интервью 20-25 мин на задачу. Повторять задачи для скорости: re-solve через 3 дня, цель < 15 мин. Скорость приходит от understanding, не от memorization. Если 45 мин из-за debugging — практикуй чистый код. Если из-за approach — углуби понимание паттерна.
-
-## Ключевые карточки
-
-Что такое Blind 75?
-?
-75 задач LeetCode, покрывающих все основные паттерны. Создан разработчиком из Meta. Категории: Array, Binary, DP, Graph, Interval, Linked List, Matrix, String, Tree, Heap. 4-6 недель интенсивной подготовки. Достаточно для большинства FAANG интервью.
-
-Чем NeetCode 150 отличается от Blind 75?
-?
-NeetCode 150 = расширенный Blind 75: больше задач на каждый паттерн, добавлены категории (Backtracking, Tries, Math). Видео-объяснения для каждой задачи. 8+ недель подготовки. Лучше для глубокого понимания. Порядок: Blind 75 сначала, потом NeetCode 150.
-
-Что такое UMPIRE метод?
-?
-U: Understand (уточнить условия). M: Match (определить паттерн). P: Plan (описать алгоритм). I: Implement (написать код). R: Review (проверить). E: Evaluate (сложность). Используй для каждой задачи на интервью. Предотвращает 'jump to code' ошибку.
-
-Как организовать подготовку по неделям?
-?
-Неделя 1-2: Array, String, Two Pointers, Sliding Window. Неделя 3-4: Stack, Binary Search, Linked List. Неделя 5-6: Trees, Graphs, BFS/DFS. Неделя 7-8: DP, Backtracking, Heap. Ежедневно: 2-3 задачи + review предыдущих. Mock interview раз в неделю.
-
-Когда переходить от Easy к Medium?
-?
-Easy < 15 мин стабильно -> переходи к Medium. Medium покрывает 70% интервью. Easy для фундамента, Medium для подготовки, Hard для продвинутых позиций. Соотношение: 30% Easy, 50% Medium, 20% Hard. На интервью: обычно 1 Medium или Easy+Medium.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[interview-prep/mock-interview-guide]] | Mock интервью для практики |
-| Углубиться | [[interview-prep/common-mistakes]] | Типичные ошибки на интервью |
-| Смежная тема | [[patterns/patterns-overview]] | Паттерны для решения задач |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-
----
-
-*Последнее обновление: 2026-02-10 -- Добавлены 3 полных разбора задач (Easy: Valid Parentheses, Medium: 3Sum, Hard: Trapping Rain Water) с рассуждениями и ловушками, Decision Framework для распознавания паттернов по условию задачи*
+Ericsson, Krampe and Tesch-Römer's [1993 deliberate-practice paper](https://doi.org/10.1037/0033-295X.100.3.363) is historical context for discussions of structured practice. Its publication identity does not by itself validate a particular LeetCode list, difficulty ladder or completion promise. For the next practical step, use [[common-mistakes]] to investigate implementation and communication failures, then [[mock-interview-guide]] to obtain feedback on an actual rehearsal. Return to [[cs-fundamentals-overview]] when a prerequisite needs a different route.

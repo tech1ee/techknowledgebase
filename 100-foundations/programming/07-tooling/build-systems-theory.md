@@ -1,16 +1,20 @@
 ---
-title: "Build Systems: от Make до Gradle"
+title: "Build Systems: Dependency Graphs, Incrementality, and Caching"
 created: 2026-01-09
-modified: 2026-02-19
-type: concept
-status: published
+modified: 2026-11-06
+aliases:
+  - "Build Systems: от Make до Gradle"
+type: deep-dive
+status: reviewed
 confidence: high
+lang: en
+sources_checked: 2026-11-06
 tags:
   - programming/build
   - topic/devops
   - gradle
   - make
-  - type/concept
+  - type/deep-dive
   - level/intermediate
 related:
   - "[[module-systems]]"
@@ -19,622 +23,222 @@ related:
 prerequisites:
   - "[[module-systems]]"
   - "[[dependency-resolution]]"
-reading_time: 14
+reading_time: 18
 difficulty: 5
 ---
 
-# Build Systems: от Make до Gradle
+# Build systems: dependency graphs, incrementality, and caching
 
-> **TL;DR:** Build system автоматизирует превращение исходного кода в исполняемый артефакт. Make (1976) — первая система, работает с файлами и timestamps. Gradle (современный) — декларативный DSL, умный кэш, инкрементальная сборка. Главная задача: собрать МИНИМУМ того, что изменилось.
+A build system coordinates the work that turns source inputs into useful outputs: compiled classes, test reports, archives, generated code, container images, or documentation. The compiler may know how to translate a file, and a package manager may know how to retrieve a library, but neither alone necessarily knows which work is safe to skip, which steps can run together, or how to reuse an output from another machine. The build system connects those pieces into a repeatable workflow.
 
----
+A practical build can be understood through three questions:
 
-## Теоретические основы
+1. **What work must happen?** The build graph says which outputs depend on which inputs and tasks.
+2. **What has changed?** The invalidation strategy decides whether an existing output is still usable.
+3. **Can a previous result be reused safely?** The cache contract determines whether an earlier result matches the complete inputs and execution environment.
 
-> **Build system** — инструмент, автоматизирующий трансформацию исходного кода в исполняемые артефакты. Формально: build = применение DAG (directed acyclic graph) зависимостей между задачами с минимальным пересчётом при инкрементальных изменениях.
+These questions are related, but they are not interchangeable. A graph can be correct while a cache key is incomplete. A build can be incremental without being reproducible. A remote cache can make correct builds faster, or distribute a stale result if the task failed to declare an input. “Rebuild the minimum” is therefore a goal constrained by correctness, not a guarantee every build system can make for every task.
 
-### Формальная модель сборки
+## Start with one dependency
 
-Build system оперирует **DAG зависимостей**:
-- **Узлы** = задачи (compile, link, test, package)
-- **Рёбра** = зависимости (task B зависит от task A)
-- **Инвариант**: DAG = нет циклов → существует топологический порядок выполнения
+Suppose `src/message.txt` is copied into `build/message.txt`. The output depends on the source file, and the build directory must exist before the copy runs. In GNU Make, a normal prerequisite communicates both ordering and freshness: if the prerequisite is newer than the target, the recipe needs to run. An order-only prerequisite communicates ordering without making the directory timestamp invalidate the output.
 
-### Эволюция build-систем
+```make
+.PHONY: all clean
 
-| Год | Система | Ключевая инновация |
-|-----|---------|-------------------|
-| 1976 | **Make** (Feldman, Bell Labs) | Правила на основе файлов + timestamps |
-| 2000 | **Ant** (Apache) | XML-описание, кроссплатформенность |
-| 2004 | **Maven** | Convention over configuration + dependency management |
-| 2007 | **Gradle** (первый релиз; 1.0 — 2012) | Декларативный DSL + инкрементальная сборка |
-| 2015 | **Bazel** (Google открывает внутренний Blaze) | Герметичные сборки, remote execution |
-| 2017 | **Gradle Build Cache** (Gradle 3.5) | Переиспользование результатов задач, remote cache |
-| 2023 | **Configuration cache** стабилизирован (Gradle 8.1) | Кэш самой фазы конфигурации |
+all: build/message.txt
 
-### Три модели инвалидации
+build:
+	mkdir -p $@
 
-| Модель | Как определяет «устарело» | Пример |
-|--------|--------------------------|--------|
-| **Timestamp** | Время модификации файла | Make |
-| **Content hash** | SHA-256 содержимого | Bazel, Gradle |
-| **Task input/output** | Хэш всех входов задачи | Gradle (up-to-date checks) |
+build/message.txt: src/message.txt | build
+	cp $< $@
 
-> **См. также**: [[dependency-resolution]] — разрешение зависимостей, [[module-systems]] — модульность, [[ci-cd-pipelines]] — CI/CD
-
----
-
-
-
-### 1. Build как рецепт приготовления
-
-```
-РЕЦЕПТ ТОРТА:
-  1. Взбить яйца (если не взбиты)
-  2. Добавить муку (зависит от шага 1)
-  3. Испечь (зависит от шага 2)
-  4. Украсить (зависит от шага 3)
-
-BUILD ФАЙЛ:
-  1. Скомпилировать src/*.kt (если изменились)
-  2. Создать JAR (зависит от .class файлов)
-  3. Запустить тесты (зависит от JAR)
-  4. Создать Docker image (зависит от тестов)
-
-Build система = повар, который знает рецепт и не делает лишнего
+clean:
+	rm -rf build
 ```
 
-### 2. Incremental build как умный повар
+Run `make` once to create the output, then run it again without changing the source. The second run should have no recipe to execute. Change `src/message.txt` and the copy runs again. The `| build` edge ensures the directory is present, while a newly created file inside `build/` does not make the directory's timestamp appear to be a changed content input. This is a small file-oriented example; the `build` target is deliberately a directory, and a larger project needs careful naming and escaping rules.
 
-```
-ГЛУПЫЙ ПОВАР:
-  Гость: "Добавь соль в суп"
-  Повар: Выливает суп, готовит заново с нуля
+The same idea generalizes beyond files. A task can compile a module, run tests, generate a schema, or publish an artifact. A useful conceptual model is:
 
-УМНЫЙ ПОВАР (инкрементальная сборка):
-  Гость: "Добавь соль в суп"
-  Повар: Добавляет соль (только то, что нужно)
-
-Gradle/Bazel = умный повар
-- Отслеживает что изменилось
-- Пересобирает ТОЛЬКО изменённое
-- Кэширует результаты
+```text
+Declared inputs + tool/action contract → task execution → declared outputs
 ```
 
-### 3. Dependency graph как дерево сборки
+A task graph is usually modeled as a directed acyclic graph (DAG). An edge from `compile` to `package` means that packaging needs the compilation result first. Once a required predecessor finishes, independent tasks may be eligible to run concurrently. The graph captures dependencies; the scheduler chooses an execution order consistent with those dependencies and resource limits.
 
-```
-                        APP.jar
-                           │
-              ┌────────────┼────────────┐
-              │            │            │
-          core.jar    data.jar     ui.jar
-              │            │            │
-         kotlin-std    room.jar   compose.jar
-              │            │            │
-              └────────────┼────────────┘
-                           │
-                      kotlin-std
-
-Изменился core.jar → пересобрать core.jar + APP.jar
-Изменился kotlin-std → пересобрать ВСЁ
+```mermaid
+flowchart LR
+    SRC[Source and schema files] --> GEN[Generate sources]
+    GEN --> COMPILE[Compile module]
+    COMPILE --> TEST[Run tests]
+    COMPILE --> ARCHIVE[Create archive]
+    TEST --> VERIFY[Verification result]
+    ARCHIVE --> VERIFY
+    DOCS[Documentation sources] --> DOC[Build documentation]
 ```
 
-### 4. Task как единица работы
+The graph is a contract about prerequisites. If `package` reads a generated file but the graph omits the edge from `generate`, a warm build may succeed only because the file happens to be left over from a previous run. A clean checkout or parallel build can then fail. A successful build on one machine is evidence about that run, not proof that the dependency graph is complete.
 
-```
-┌─────────────────────────────────────────────────┐
-│                    TASK                          │
-│                                                  │
-│  Inputs:     src/main/kotlin/*.kt               │
-│  Outputs:    build/classes/*.class              │
-│  Action:     kotlinc (компилятор)               │
-│                                                  │
-│  Если inputs не изменились → UP-TO-DATE         │
-│  Если outputs в кэше → FROM-CACHE               │
-│  Иначе → выполнить action                       │
-│                                                  │
-└─────────────────────────────────────────────────┘
-```
+This graph illustrates data and prerequisite relationships, not an exact Gradle task graph. For example, a project may run documentation alongside tests if neither depends on the other's outputs. In Gradle, `dependsOn` models a dependency; ordering rules such as `mustRunAfter` impose relative order only when both tasks are already scheduled. Adding order without a data dependency can hide an incorrect graph rather than fix it.
 
-### 5. Build cache как общая память
+A cycle such as `A depends on B` and `B depends on A` has no valid topological execution order. The remedy is usually to identify the real shared input or prerequisite and represent it once, rather than adding more ordering constraints. Cycles are not merely a scheduler inconvenience: they often reveal that task responsibilities or module boundaries are tangled.
 
-```
-ЛОКАЛЬНЫЙ КЭШ:
-  Я вчера собирал module A → результат в ~/.gradle/caches
-  Сегодня module A не изменился → взять из кэша
+## Invalidation is the correctness hinge
 
-REMOTE КЭШ (CI):
-  Коллега собрал module A → результат на сервере
-  Я pull → взять из remote cache
-  → Экономия времени всей команды
+The build system needs a rule for deciding when an output is stale. GNU Make's ordinary file rule compares modification times: a normal prerequisite newer than its target makes the target out of date. This is simple and effective, but timestamps are an approximation of content. A replaced file with preserved or coarse-grained timestamps may not be recognized as changed; an extracted archive can also make many files appear newer even when their contents did not change. Make offers order-only prerequisites for directory-like ordering edges that should not affect freshness.
 
-  Developer 1 ──────► Remote Cache ◄────── Developer 2
-       │                   │                    │
-       │                   │                    │
-       └─────── CI Server ─┴────────────────────┘
-```
+Modern task-based tools can use declared task inputs and outputs, file snapshots, implementation identity, toolchains, and other task properties. Gradle's **up-to-date check** decides whether outputs already in the current build workspace remain valid for the declared task state. Its **build cache** can restore an output produced by a previous execution when the cache key matches. Bazel's action cache similarly associates actions and their declared inputs with results. The exact key calculation and task model vary by tool; it is inaccurate to describe every modern system as “just hashing all files with SHA-256.”
 
----
+The key design rule is simpler: the task must declare every value that can change its output. Consider a generator whose output depends on a schema, a template, a generator version, a locale, and an environment variable. If it declares only the schema, changing the template or locale may leave the task marked up to date or produce a cache hit with the wrong result. A cache cannot compensate for an incomplete dependency model.
 
-## Исторический контекст
+This is a correctness counterexample to “no changed source files means the output is unchanged”:
 
-Первой build-системой стал **Make**, созданный Stuart Feldman в Bell Labs в 1976 году. Make решал конкретную проблему: при изменении одного файла пересобирать только зависящие от него части, используя timestamps файлов и граф зависимостей (Makefile). За Make Feldman получил ACM Software System Award (2003).
+- the task reads `API_TOKEN` or `TARGET_PLATFORM` from the environment without declaring it;
+- the task reads a file outside its declared input tree;
+- the task embeds the current time or a random value in the output;
+- the toolchain or generator binary changes but is not represented in the task state;
+- a network response influences the output but is not pinned or captured as an input.
 
-В Java-мире build-системы прошли три поколения. **Apache Ant** (2000) перенёс идеи Make в XML-формат, но остался императивным — разработчик описывал "как" собирать. **Maven** (Jason van Zyl, 2004) совершил revolution, введя convention-over-configuration: стандартная структура каталогов, lifecycle phases и централизованные репозитории артефактов (Maven Central). **Gradle** (Hans Dockter, 2007) объединил декларативность Maven с гибкостью Groovy/Kotlin DSL, добавив incremental build и build cache.
+For each case, a cached result can be wrong even when tracked source files are identical. Either make the value an explicit, tracked input, remove the hidden dependency, or disable reuse for that work. Inputs that contain secrets should not be added to a cache key or artifact in a way that exposes the secret; model the output and credential boundary deliberately.
 
-Параллельно Google внутренне разработал Blaze (середина 2000-х), опубликованный как **Bazel** (2015) — build-систему с hermetic builds (полная изоляция от окружения) и remote execution, рассчитанную на монорепозитории с миллионами файлов. Facebook создал **Buck** (2013) для мобильной разработки. В JavaScript-экосистеме появились **Turborepo** и **Nx** (2020+) для управления монорепозиториями.
+An output also needs a clear owner. If two tasks write the same file, task ordering may not be sufficient to make the build safe: parallel execution can expose races, and one task can overwrite another's result. Prefer one producer per output path and pass the artifact through declared dependencies.
 
-```
-1976: Make (файлы, timestamps)
-        │
-2000: Ant (XML, Java-centric)
-        │
-2004: Maven (conventions, dependency management)
-        │
-2007: Gradle (DSL, incremental, flexible)
-        │
-2015: Bazel (Google, hermetic, remote execution)
-        │
-2020+: Turborepo, Nx (monorepo, JS ecosystem)
+```mermaid
+flowchart LR
+    DECL[Declared inputs and tool identity] --> KEY[Cache key or freshness decision]
+    KEY --> HIT{Matching prior result?}
+    HIT -->|yes| RESTORE[Restore or retain output]
+    HIT -->|no| RUN[Execute action]
+    RUN --> OUT[Declared outputs]
+    HIDDEN[Clock, ambient environment, network, undeclared file] -. changes result .-> RUN
+    HIDDEN -. missing from key .-> KEY
 ```
 
-### Сравнение
+The dashed edges show the failure case. If an undeclared value affects the result but is absent from the key, identical declared inputs can incorrectly select a previous output. Adding more cache capacity does not fix this; a complete task contract does.
 
-| Система | Парадигма | Сильные стороны | Слабые стороны |
-|---------|-----------|-----------------|----------------|
-| **Make** | Императивная | Простота, везде есть | Нет dependency management |
-| **Maven** | Декларативная | Conventions, репозитории | Негибкий, XML |
-| **Gradle** | Декларативная + scripting | Гибкость, кэш, KTS | Сложность, learning curve |
-| **Bazel** | Декларативная, hermetic | Масштаб, воспроизводимость | Сложность настройки |
+## Incremental build, output cache, and reproducibility
 
----
+**Incrementality** means the tool can avoid work based on the current workspace's previous state. A task shown as up to date has not necessarily produced an artifact that can be reused on another machine.
 
-## Gradle: современный стандарт
+A **build cache** stores task outputs and can reuse them when the relevant task identity and inputs match. Local caches reuse results from earlier workspaces on one machine; remote caches let other workers request shared results. In Gradle, task caching requires the task to declare inputs and outputs and be designed for cacheability. Not every task should be cached: a task that uploads a release or sends a notification has externally visible effects and cannot safely be treated as a pure file transformation.
 
-### Основные концепции
+**Hermeticity** means that an action depends only on declared, controlled inputs rather than accidental properties of the host machine or the wider network. A hermetic action is easier to cache, parallelize, and repeat in an isolated environment. It is a design property, not something obtained merely by running a command inside a container. The container image, mounted files, environment, network access, locale, clock, and toolchain may still introduce undeclared dependencies.
+
+**Reproducibility** asks whether the same declared inputs and controlled toolchain produce the same output, often byte for byte. A build can be incremental but non-reproducible if it embeds a timestamp. A hermetic action can still be nondeterministic if it uses random data without a fixed seed. Pinning a dependency version helps, but full reproducibility may also require locking the resolved graph, pinning plugins and toolchains, controlling generated metadata, and preserving artifact provenance.
+
+These properties form a practical chain:
+
+```text
+Complete input declaration → trustworthy invalidation → safe cache reuse
+                                      ↓
+                    controlled environment + deterministic action
+                                      ↓
+                          repeatable/reproducible output
+```
+
+Remote caching and remote execution are separate capabilities. A remote cache stores or serves prior action outputs. Remote execution runs an action on another worker. A tool can support one without the other. Both require a deliberate trust boundary: decide which jobs may write cache entries, who may read them, how credentials are supplied, and how artifacts are validated. A pull request from untrusted code should not automatically gain write access to a cache later consumed by a release build.
+
+## Gradle's build model
+
+Gradle separates **initialization**, **configuration**, and **execution**. Initialization discovers the participating projects; configuration evaluates build logic and constructs the task graph; execution runs the requested task actions. Registering tasks lazily and using providers can avoid configuring work that is not requested. The configuration cache stores configuration results under its own rules. It is distinct from the build cache, which stores outputs of cacheable tasks.
+
+The following `Copy` task is a simple example of a typed task with well-defined source and destination properties. The built-in task type already models the files it reads and writes; do not replace a specialized task with an opaque `doLast` action just to make the build script shorter.
+
+The example runs in the [companion lab](build-systems-lab/README.txt). Run it once with `./gradlew copyDocs --configuration-cache --no-daemon`, then run the same command again. In the tested Gradle 9.0.0 project, the second invocation reuses the configuration cache and marks `copyDocs` up to date. These statuses demonstrate two separate forms of reuse; they do not benchmark speed or show a remote output-cache hit.
 
 ```kotlin
-// build.gradle.kts
-
-// 1. Plugins — расширяют функциональность
 plugins {
-    kotlin("jvm") version "2.0.0"
-    application
+    base
 }
-
-// 2. Dependencies — внешние библиотеки
-dependencies {
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
-    testImplementation(kotlin("test"))
-}
-
-// 3. Tasks — единицы работы
-tasks.register("hello") {
-    doLast {
-        println("Hello from Gradle!")
-    }
-}
-
-// 4. Configurations — группы зависимостей
-configurations {
-    create("myConfig") {
-        extendsFrom(configurations.implementation.get())
-    }
-}
-```
-
-### Task Dependencies
-
-```kotlin
-// Явные зависимости
-tasks.named("build") {
-    dependsOn("test", "assemble")
-}
-
-// Неявные через inputs/outputs
-tasks.register("generateCode") {
-    inputs.file("schema.json")
-    outputs.dir("generated/")
-
-    doLast {
-        // Генерация кода
-    }
-}
-
-tasks.named("compileKotlin") {
-    dependsOn("generateCode")  // Сначала генерация
-}
-```
-
-### Incremental Build
-
-```kotlin
-// Gradle отслеживает:
-// 1. Inputs — если не изменились, task UP-TO-DATE
-// 2. Outputs — если в кэше, task FROM-CACHE
 
 tasks.register<Copy>("copyDocs") {
-    from("src/docs")           // Input
-    into("build/docs")          // Output
+    from(layout.projectDirectory.dir("src/docs"))
+    into(layout.buildDirectory.dir("docs"))
     include("**/*.md")
-
-    // Gradle автоматически:
-    // - Копирует только изменённые файлы
-    // - Пропускает, если ничего не изменилось
 }
 ```
 
-### Build Cache
+If a developer adds a task action that reads arbitrary files through `File.readText()` or calls `System.getenv()` during configuration, the build system may not see the dependency or may make configuration slower and less reusable. Use task properties, provider APIs, and supported task types to express values at the correct phase. Reading a provider inside a task action can make the value available when the task runs, but a task that uses that value to produce output must still model the relevant value as an input when required for correct invalidation and caching.
 
-```kotlin
-// settings.gradle.kts
-buildCache {
-    local {
-        directory = File(rootDir, ".gradle/build-cache")
-        removeUnusedEntriesAfterDays = 30
-    }
+Gradle's version catalogs (usually `gradle/libs.versions.toml`) provide aliases for dependency coordinates and plugin versions. They make declarations easier to share, but they do not by themselves force every transitive dependency to the same version or replace dependency locking and constraints. Dependency resolution is a related subsystem with its own rules; see [[dependency-resolution]].
 
-    remote<HttpBuildCache> {
-        url = uri("https://cache.example.com/")
-        isPush = System.getenv("CI") != null
-        credentials {
-            username = System.getenv("CACHE_USER")
-            password = System.getenv("CACHE_PASS")
-        }
-    }
-}
-```
+A cache configuration is a policy decision, not simply an optimization switch. A common setup lets continuous integration publish results and lets developer machines read them. Store credentials in the CI secret manager or an equivalent protected facility; do not commit tokens to `settings.gradle.kts`, print them into logs, or allow untrusted jobs to write entries used by trusted builds. Start with a local cache and measured build outcomes before introducing a shared cache.
 
----
+## Tool families and trade-offs
 
-## Частые ошибки: 6 проблем
+The table compares common approaches at a high level. These are tendencies, not complete descriptions of every plugin or project setup.
 
-### ❌ Ошибка 1: Task не кэшируется
+| Tool or family | Typical model | Useful when | Cost or limit to understand |
+|---|---|---|---|
+| GNU Make | File targets, prerequisites, recipes; timestamp freshness for ordinary file rules | Small native builds, shell-driven automation, or a transparent file graph | Shell/platform assumptions and manually maintained dependencies can make large graphs fragile. |
+| Maven | Lifecycle phases execute plugin goals in a conventional project structure | JVM projects that benefit from standardized conventions and plugin ecosystems | Lifecycle and plugin behavior need to be understood; XML verbosity is only one trade-off. |
+| Gradle | Task graph with a programmable Kotlin/Groovy DSL, lazy configuration, input/output tracking, and optional caches | Multi-language/JVM builds that need flexible task composition and incremental work | Flexible build logic can become a second application with its own complexity and compatibility surface. |
+| Bazel | Declared targets/actions designed for scalable graph analysis, caching, and optional remote execution | Large repositories that need explicit dependency boundaries and coordinated distributed builds | Teams must invest in rules, toolchains, repository setup, and hermeticity discipline. |
+| Nx or Turborepo | Workspace/task orchestration with project graphs and task caching | JavaScript/TypeScript monorepos where package boundaries and affected targets matter | Their graph and cache semantics depend on workspace configuration and plugins; inspect what the tool actually tracks. |
 
-**Симптом:** Task всегда выполняется, даже без изменений
+A build system is not “faster” merely because it has a daemon or cache. The same project can make Gradle, Maven, Bazel, or Make appear faster or slower depending on dependency analysis, configuration work, task granularity, compiler behavior, cache hit rate, storage, parallel capacity, and how the benchmark is measured. Compare clean builds, no-op builds, and representative one-file changes separately. Record the machine, tool versions, and cache state; avoid quoting one elapsed time as a universal property of a tool.
 
-```kotlin
-// ПЛОХО — нет inputs/outputs:
-tasks.register("badTask") {
-    doLast {
-        val timestamp = System.currentTimeMillis()  // Каждый раз разный!
-        File("output.txt").writeText("Generated at $timestamp")
-    }
-}
+### A research lens: scheduling and rebuilding are separate choices
 
-// ХОРОШО — детерминированные inputs/outputs:
-tasks.register("goodTask") {
-    inputs.files(fileTree("src"))
-    outputs.file("build/output.txt")
+Mokhov, Mitchell, and Peyton Jones analyze build systems by separating the task model, scheduling algorithm, and rebuilding strategy. For example, their paper describes Make's familiar file-time approach with a topological scheduler, and studies Bazel as a system that may restart work when dependencies are discovered dynamically. These are classifications of the implementations and abstractions examined in that paper, not permanent labels for every future release of either product. The useful lesson is that two tools can both expose a DAG yet differ in how they discover dependencies, decide what became dirty, and respond when a task reveals new prerequisites.
 
-    doLast {
-        val content = inputs.files.joinToString("\n") { it.readText() }
-        outputs.files.singleFile.writeText(content)
-    }
-}
-```
+This research model explains why “incremental build” is not one algorithm. A timestamp-based file graph, task input snapshots, and a dynamic dependency trace each carry different metadata and make different trade-offs. A topological scheduler can run known independent work without waiting for dynamically discovered edges; a restarting scheduler can accommodate dependencies found during evaluation but may redo work. Real systems combine techniques, so use the paper to understand the design space and current official manuals to verify today's behavior.
 
-**Решение:** Всегда объявляй inputs и outputs. Task без них не кэшируется.
+## Diagnose the common failure modes
 
----
+**A task runs every time.** Check whether it declares its actual inputs and outputs, whether an output is recreated nondeterministically, whether a task is intentionally non-cacheable, and whether a preceding step deletes the output. Do not add fake outputs to trick the build system into skipping work.
 
-### ❌ Ошибка 2: Configuration time vs Execution time
+**A task is skipped or restored when it should have changed.** Look for undeclared files, environment variables, generated sources, compiler flags, toolchain versions, locale, and network inputs. This is a correctness bug before it is a performance bug. Add the dependency to the task model and test the invalidation case.
 
-**Симптом:** Build медленный даже для `./gradlew help`
+**A build is slow even for a help or inspection command.** Separate configuration-time work from task actions. Avoid eagerly scanning large source trees, resolving unrelated configurations, or performing network I/O while configuring the project. Use lazy task registration and providers, then measure configuration separately from task execution.
 
-```kotlin
-// ПЛОХО — код выполняется при конфигурации:
-tasks.register("slowConfig") {
-    val files = fileTree("src").files  // ❌ Сканирует FS сейчас!
-    println("Found ${files.size} files")  // ❌ Каждый build!
-}
+**A cycle appears in the task graph.** Draw the actual data flow. If two tasks need a common generated input, create one producer for it; if tasks only require ordering, use an ordering rule only when that is truly the contract. A task graph should represent artifact dependencies, not encode an imagined step-by-step script.
 
-// ХОРОШО — ленивое выполнение:
-tasks.register("fastConfig") {
-    val files = fileTree("src")  // Ленивый, не сканирует сразу
+**The build is fast locally but fails on CI or another developer's machine.** Compare the toolchain, operating system, locale, environment, filesystem case behavior, dependency resolution, and network access. Reproduction in a clean checkout or isolated worker can expose hidden host dependencies. Record the exact command and tool versions rather than relying on “works on my machine.”
 
-    doLast {  // Выполняется только когда task запущен
-        println("Found ${files.files.size} files")
-    }
-}
-```
+**The remote cache gives surprising results.** First verify the input contract and writer trust. Then inspect task identity, plugin/toolchain changes, cache configuration, and output ownership. Deleting all caches can hide the diagnosis and impose a large cost; invalidate narrowly after understanding why an entry was wrong.
 
-**Решение:** Тяжёлые операции — в `doLast {}` или `doFirst {}`.
+## A design and review checklist
 
----
+For each custom task or build step, answer these questions before optimizing it:
 
-### ❌ Ошибка 3: Циклические зависимости tasks
+- What exact files, values, tools, environment variables, and network data can affect the output?
+- Are all of those dependencies declared, and are the outputs written only to owned paths?
+- Is the action deterministic for that declared state? If not, should it be cached at all?
+- Does this edge mean “needs the output,” or only “must run after”? Is there an actual dependency?
+- Can independent tasks run concurrently without writing the same outputs or sharing mutable state?
+- Does a second identical invocation do less work, and does a relevant input change invalidate exactly the expected outputs?
+- Is configuration work paid on commands that do not need the task?
+- Who can write to a remote cache, who can read it, and can an untrusted job influence a trusted release?
+- Are toolchains, plugins, dependency versions, and the resolved dependency graph controlled sufficiently for the repeatability the project requires?
 
-**Симптом:** `Circular dependency between tasks`
+A useful test has two parts: a positive case (the output changes when a relevant input changes) and a negative case (an unrelated change does not force unnecessary work). A cache test should also compare a clean execution with a cache-restored execution. If they differ, the task contract or tool behavior is wrong; do not suppress the mismatch.
 
-```kotlin
-// ПЛОХО:
-tasks.named("taskA") {
-    dependsOn("taskB")
-}
-tasks.named("taskB") {
-    dependsOn("taskA")  // ❌ Цикл!
-}
+## Check your understanding
 
-// ХОРОШО — выделить общую часть:
-tasks.register("sharedSetup") {
-    // Общая подготовка
-}
+1. In the Make example, why is `src/message.txt` a normal prerequisite but `build` an order-only prerequisite?
+2. What is the difference between a dependency edge and an ordering-only constraint in a task graph?
+3. Name two values other than source files that could make a code generator's output change.
+4. Why can a task with missing inputs produce an incorrect remote-cache hit even when its cached output has a valid content hash?
+5. How does Gradle's build cache differ from its configuration cache?
+6. Can a hermetic build still be nondeterministic? Give an example.
+7. Why are remote caching and remote execution different features?
+8. What should you benchmark separately when evaluating whether a build-system change helped?
 
-tasks.named("taskA") {
-    dependsOn("sharedSetup")
-}
-tasks.named("taskB") {
-    dependsOn("sharedSetup")
-}
-```
+## Connections and further reading
 
-**Решение:** Разбить циклические зависимости на отдельные tasks.
+- [[module-systems]] explains how module boundaries affect dependency graphs, compilation units, and visibility. A module graph informs the build graph, but the two are not the same abstraction.
+- [[dependency-resolution]] covers repositories, version constraints, transitive dependencies, locking, and reproducible dependency selection.
+- [[ci-cd-pipelines]] shows how the build becomes one stage in a delivery pipeline, where artifact identity, provenance, credentials, and untrusted changes matter.
+- Mokhov, Mitchell, and Peyton Jones, [“Build Systems à la Carte: Theory and Practice”](https://www.microsoft.com/en-us/research/publication/build-systems-a-la-carte/) ([full journal paper](https://www.microsoft.com/en-us/research/wp-content/uploads/2020/04/build-systems-jfp.pdf)) — a research framework for comparing build systems as combinations of task models, scheduling and rebuilding choices. Read the paper rather than reducing the design space to one tool ranking.
+- The [GNU Make manual: rule syntax](https://www.gnu.org/software/make/manual/html_node/Rule-Syntax.html) and [prerequisite types](https://www.gnu.org/software/make/manual/html_node/Prerequisite-Types.html) document file dependencies and order-only edges.
+- The [Gradle build lifecycle](https://docs.gradle.org/current/userguide/build_lifecycle.html), [incremental build](https://docs.gradle.org/current/userguide/incremental_build.html), [build cache](https://docs.gradle.org/current/userguide/build_cache.html), [configuration cache](https://docs.gradle.org/current/userguide/configuration_cache.html), [task configuration avoidance](https://docs.gradle.org/current/userguide/task_configuration_avoidance.html), [task best practices](https://docs.gradle.org/current/userguide/best_practices_tasks.html), [dependency management](https://docs.gradle.org/current/userguide/dependency_management.html), and [version catalogs](https://docs.gradle.org/current/userguide/version_catalogs.html) explain the current Gradle contracts cited here.
+- The [Maven build lifecycle guide](https://maven.apache.org/guides/introduction/introduction-to-the-lifecycle.html) distinguishes lifecycle phases and plugin goals.
+- Bazel's current guides to [remote caching](https://bazel.build/remote/caching) and [hermeticity](https://bazel.build/basics/hermeticity) describe declared actions, shared results, and environment isolation.
+- The companion Make and Gradle examples are small executable contracts, not a comparative performance study.
 
 ---
 
-### ❌ Ошибка 4: Игнорирование configuration cache
-
-**Симптом:** Build медленный, configuration занимает много времени
-
-```kotlin
-// ПЛОХО — нарушение configuration cache:
-tasks.register("broken") {
-    val env = System.getenv("MY_VAR")  // ❌ Читает environment в configuration time
-
-    doLast {
-        println(env)
-    }
-}
-
-// ХОРОШО — через Provider:
-tasks.register("correct") {
-    val env = providers.environmentVariable("MY_VAR")
-
-    doLast {
-        println(env.get())  // Читает в execution time
-    }
-}
-```
-
-**Решение:** Используй `providers.*` для environment, properties, files.
-
----
-
-### ❌ Ошибка 5: Monolithic build.gradle
-
-**Симптом:** 1000+ строк в одном файле, сложно понять
-
-```kotlin
-// ПЛОХО — всё в одном файле
-// build.gradle.kts (1500 строк)
-plugins { /* 20 плагинов */ }
-dependencies { /* 100 зависимостей */ }
-tasks.register("task1") { /* ... */ }
-// ... ещё 50 tasks
-
-// ХОРОШО — разбить на convention plugins:
-// buildSrc/src/main/kotlin/my-kotlin-library.gradle.kts
-plugins {
-    kotlin("jvm")
-}
-
-dependencies {
-    testImplementation(kotlin("test"))
-}
-
-// build.gradle.kts
-plugins {
-    id("my-kotlin-library")  // Чистый, понятный
-}
-```
-
-**Решение:** Convention plugins в buildSrc или отдельном проекте.
-
----
-
-### ❌ Ошибка 6: Неправильное использование version catalogs
-
-**Симптом:** Дублирование версий, конфликты
-
-```toml
-# ПЛОХО — версии везде разные:
-# module-a/build.gradle.kts
-implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.0")
-# module-b/build.gradle.kts
-implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")  # Конфликт!
-
-# ХОРОШО — централизованный version catalog:
-# gradle/libs.versions.toml
-[versions]
-coroutines = "1.8.0"
-
-[libraries]
-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
-
-# build.gradle.kts
-dependencies {
-    implementation(libs.coroutines.core)  # Единая версия везде
-}
-```
-
-**Решение:** Используй Version Catalog (libs.versions.toml).
-
----
-
-## Ментальные модели
-
-### 1. DAG (Directed Acyclic Graph)
-
-```
-Build = DAG of tasks
-
-        ┌─────────┐
-        │  clean  │
-        └────┬────┘
-             │
-        ┌────▼────┐
-        │ compile │
-        └────┬────┘
-             │
-    ┌────────┼────────┐
-    │        │        │
-┌───▼───┐┌───▼───┐┌───▼───┐
-│ test  ││  jar  ││ docs  │
-└───┬───┘└───┬───┘└───┬───┘
-    │        │        │
-    └────────┼────────┘
-             │
-        ┌────▼────┐
-        │  build  │
-        └─────────┘
-
-Gradle выполняет в правильном порядке
-Параллельно где возможно
-```
-
-### 2. Inputs → Action → Outputs
-
-```
-Каждый task:
-
-  INPUTS          ACTION          OUTPUTS
-  ┌─────┐        ┌──────┐        ┌─────┐
-  │.kt  │───────►│kotlinc│───────►│.class│
-  │files│        │       │        │files │
-  └─────┘        └──────┘        └─────┘
-
-Если INPUTS не изменились → не выполнять ACTION
-Если OUTPUTS в кэше → взять из кэша
-```
-
-### 3. Configuration vs Execution phases
-
-```
-GRADLE BUILD LIFECYCLE:
-
-1. INITIALIZATION
-   - Читает settings.gradle.kts
-   - Определяет какие проекты участвуют
-
-2. CONFIGURATION
-   - Выполняет build.gradle.kts
-   - Строит DAG tasks
-   - НЕ выполняет task actions!
-
-3. EXECUTION
-   - Выполняет запрошенные tasks
-   - В порядке зависимостей
-   - Параллельно где можно
-```
-
----
-
-## Проверь себя
-
-**Вопрос 1:** Почему Gradle быстрее Maven для повторных сборок?
-
-<details>
-<summary>Ответ</summary>
-
-1. **Incremental build:** Gradle отслеживает inputs/outputs каждого task и пропускает UP-TO-DATE tasks.
-
-2. **Build cache:** Результаты tasks кэшируются локально и удалённо.
-
-3. **Daemon:** Gradle daemon держит JVM "тёплой" между сборками.
-
-4. **Parallel execution:** Tasks без зависимостей выполняются параллельно.
-
-Maven перевыполняет все фазы lifecycle каждый раз.
-</details>
-
-**Вопрос 2:** Что произойдёт, если task не объявит outputs?
-
-<details>
-<summary>Ответ</summary>
-
-Task без outputs:
-- Не будет кэшироваться
-- Будет выполняться КАЖДЫЙ раз
-- Не может быть UP-TO-DATE
-
-Gradle не знает, что считать результатом работы task, поэтому не может определить, нужно ли его перевыполнять.
-</details>
-
----
-
-## Связь с другими темами
-
-**[[module-systems]]** — Build system и module system тесно связаны: build system должна понимать границы модулей, порядок компиляции и visibility rules. Gradle multi-project build напрямую отражает модульную структуру проекта. JPMS (Java Platform Module System) добавляет module-info.java, который build system обрабатывает при компиляции. Правильная модульность — prerequisite для эффективного incremental build.
-
-**[[dependency-resolution]]** — Dependency resolution является подсистемой build system. Gradle, Maven и npm решают задачу: какие версии библиотек включить в сборку, как разрешить конфликты транзитивных зависимостей, когда кэшировать артефакты. Без понимания resolution-алгоритмов (newest wins, nearest wins) невозможно диагностировать проблемы сборки.
-
-**[[ci-cd-pipelines]]** — Build system — это ядро CI/CD pipeline. Jenkins, GitHub Actions, GitLab CI вызывают Gradle/Maven/npm для сборки, тестирования и упаковки. Remote build cache (Gradle Enterprise, Bazel Remote Cache) ускоряет CI в разы, разделяя результаты между разработчиками и CI-серверами. Понимание build lifecycle критично для оптимизации pipeline time.
-
----
-
-## Источники и дальнейшее чтение
-
-Humble J., Farley D. (2010). *"Continuous Delivery."* — Фундаментальная книга о pipeline от коммита до production. Объясняет почему reproducible builds, artifact management и deployment automation критичны для надёжной поставки софта. Build system рассматривается как первое звено delivery pipeline.
-
-Mokhov A., Mitchell N., Peyton Jones S. (2018). *"Build Systems a la Carte."* — Академическая статья (Microsoft Research), систематизирующая теорию build-систем. Классифицирует Make, Shake, Bazel и др. по двум осям: scheduling (topological vs restarting) и rebuilding (dirty bit vs traces). Даёт глубокое понимание "почему" системы устроены именно так.
-
-Aho A.V., Lam M.S., Sethi R., Ullman J.D. (2006). *"Compilers: Principles, Techniques, and Tools"* (Dragon Book). — Хотя фокус на компиляторах, главы о dependency analysis, intermediate representations и code generation объясняют что происходит "внутри" шага compilation, который build system оркестрирует.
-
-- [Gradle User Manual](https://docs.gradle.org/current/userguide/userguide.html) — официальная документация Gradle
-- [Gradle Build Cache](https://docs.gradle.org/current/userguide/build_cache.html) — руководство по кэшированию
-- [Configuration Cache](https://docs.gradle.org/current/userguide/configuration_cache.html) — оптимизация configuration phase
-
----
-
----
-
-## Ключевые карточки
-
-Что такое incremental build и зачем он нужен?
-?
-Incremental build — стратегия сборки, при которой пересобираются ТОЛЬКО изменившиеся части проекта. Gradle отслеживает inputs/outputs каждого task: если inputs не изменились, task помечается UP-TO-DATE и пропускается. Это сокращает время сборки с минут до секунд для локальных изменений.
-
-Чем Configuration phase отличается от Execution phase в Gradle?
-?
-Configuration phase — выполняет build.gradle.kts, строит DAG tasks, НЕ выполняет task actions. Execution phase — выполняет запрошенные tasks в порядке зависимостей. Тяжёлые операции (чтение файлов, сетевые вызовы) в Configuration phase замедляют КАЖДЫЙ запуск Gradle, даже `./gradlew help`.
-
-Почему task без объявленных inputs/outputs не кэшируется?
-?
-Gradle определяет UP-TO-DATE/FROM-CACHE статус по хешам inputs и outputs. Без объявленных outputs Gradle не знает, что считать результатом работы, и не может определить, нужно ли перевыполнять task. Такой task выполняется КАЖДЫЙ раз, что убивает производительность сборки.
-
-Что такое remote build cache и какую проблему он решает?
-?
-Remote build cache — общий кэш результатов tasks, доступный всей команде и CI. Когда один разработчик (или CI) собирает модуль, результат сохраняется на сервере. Другие разработчики получают готовый результат из кэша вместо повторной сборки. Это ускоряет CI и локальную разработку в разы.
-
-Что такое Version Catalog в Gradle и зачем он нужен?
-?
-Version Catalog (libs.versions.toml) — централизованное место для объявления версий всех зависимостей. Решает проблему дублирования: вместо повторения "kotlinx-coroutines:1.8.0" в каждом модуле, версия объявляется один раз в каталоге и используется как `libs.coroutines.core`. Предотвращает конфликты версий между модулями.
-
-Чем Make принципиально отличается от Gradle?
-?
-Make (1976) — императивный, работает с файлами и timestamps, нет dependency management, разработчик описывает "как" собирать. Gradle (2007) — декларативный DSL с Kotlin/Groovy, smart caching (content hashing вместо timestamps), incremental build, встроенный dependency management (Maven Central), daemon для тёплой JVM, параллельное выполнение tasks.
-
-Что такое convention plugin и зачем выносить конфигурацию в buildSrc?
-?
-Convention plugin — переиспользуемый набор настроек Gradle в buildSrc или отдельном проекте. Решает проблему монолитного build.gradle.kts (1000+ строк): общая конфигурация (plugins, dependencies, tasks) выносится в именованный плагин (`id("my-kotlin-library")`), который применяется одной строкой. Обеспечивает консистентность между модулями.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[dependency-resolution]] | Как build system разрешает конфликты транзитивных зависимостей |
-| Углубиться | [[android-gradle-fundamentals]] | Gradle в контексте Android — плагины, build variants, signing |
-| Смежная тема | [[ci-cd-pipelines]] | Build system как ядро CI/CD pipeline: автоматизация сборки и деплоя |
-| Обзор | [[programming-overview]] | Вернуться к карте раздела Programming |
-
----
-
-*Проверено: 2026-01-09*
-
----
-
-[[programming-overview|← Programming]] | [[dependency-resolution|Dependency Resolution →]]
+*Last substantively reviewed: 2026-11-06.*

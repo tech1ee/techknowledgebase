@@ -28,8 +28,8 @@ cs-foundations:
 status: published
 reading_time: 35
 difficulty: 5
+type: concept
 ---
-
 # KMP Desktop/JVM
 
 > **TL;DR:** Compose Desktop (Stable) позволяет создавать нативные приложения для macOS, Windows, Linux из одного Kotlin кода. Рендеринг через Skia, hardware-accelerated. Desktop-specific APIs: Window management, MenuBar, Tray, Notifications, Shortcuts. Packaging через jpackage: .dmg/.pkg (macOS), .exe/.msi (Windows), .deb/.rpm (Linux). jlink минимизирует размер, bundling JDK modules. Code signing и notarization для macOS.

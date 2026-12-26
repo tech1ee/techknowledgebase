@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [director, vpe, cto]
 teaches:
   - strategic vs tactical
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 7
 difficulty: 8
 ---
-
 # Стратегическое мышление
 
 > **TL;DR:** Strategy ≠ goals. Strategy = coherent set of choices about WHERE to play and HOW to win. Tactical: решаем текущие проблемы. Strategic: создаём будущее. 80% времени VP+ — strategy и politics, не execution. Learn to zoom out.

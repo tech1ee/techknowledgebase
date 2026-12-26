@@ -1,11 +1,9 @@
 ---
 title: "GraphQL: schema-first API design"
 created: 2026-02-10
-modified: 2026-02-10
+modified: 2026-10-28
 type: deep-dive
 status: published
-confidence: high
-sources_verified: true
 tags:
   - topic/architecture
   - architecture/api
@@ -14,13 +12,13 @@ tags:
   - type/deep-dive
   - level/intermediate
 related:
-  - "[[api-design]]"
-  - "[[api-rest-deep-dive]]"
-  - "[[api-grpc-deep-dive]]"
-  - "[[api-modern-patterns]]"
-  - "[[network-http-evolution]]"
-  - "[[network-realtime-protocols]]"
-  - "[[caching-strategies]]"
+  - "api-design.md"
+  - "api-rest-deep-dive.md"
+  - "api-grpc-deep-dive.md"
+  - "api-modern-patterns.md"
+  - "../networking/02-protocols/network-http-evolution.md"
+  - "../networking/02-protocols/network-realtime-protocols.md"
+  - "caching-strategies.md"
 cs-foundations:
   - type-system
   - graph-theory
@@ -28,1062 +26,246 @@ cs-foundations:
   - caching
   - compiler-theory
   - schema-validation
-reading_time: 23
 difficulty: 6
+reviewed: 2026-10-28
+reading_time: 24
+lang: en
 ---
 
-# GraphQL: schema-first API design
+# GraphQL: from a typed query to a running system
 
-2012 год. Facebook Mobile — провал. Приложение на HTML5 тормозит. Марк Цукерберг позже назовёт ставку на HTML5 «самой большой стратегической ошибкой». Команда переписывает на native. Но REST API, спроектированное для веба, не справляется: News Feed требует 15 roundtrips для одного экрана. Ли Байрон, Дэн Шафер и Ник Шрок создают внутренний инструмент, который позволяет клиенту запросить ровно те данные, которые нужны, в одном запросе. В 2015 году Facebook открывает его миру. Это GraphQL.
+A product page needs a title, a price, three reviews, and each reviewer's display name. A mobile card needs only the title and price. GraphQL lets both clients describe those selections against one typed API. The server decides how to obtain the selected data: a database join, several service calls, a cache, or a combination. The client chooses the shape of its result; it does not receive direct control over SQL or permission to read every field.
 
----
+This distinction explains both the attraction and the engineering cost. A query can reduce client round trips, yet cause hundreds of backend calls. A schema can reject an unknown field before execution, yet a valid field can fail while reading a database. To operate GraphQL well, follow a request all the way from its document to its data sources and back to the client's cache.
 
-## Теоретические основы
+Start with [Api Design](api-design.md) for contracts, authorization, pagination, and protocol selection. [Api Rest Deep Dive](api-rest-deep-dive.md) supplies the HTTP comparison. You need basic functions, JSON, and asynchronous programming for the first half; database access and service boundaries become useful in the sections on batching and federation. The running examples use GraphQL.js 17.0.2 and DataLoader 2.2.3, checked on 2026-10-28. The language reference is the [September 2025 GraphQL specification](https://spec.graphql.org/September2025/); HTTP mapping and streaming protocols have separate specifications.
 
-> **GraphQL** — декларативный язык запросов для API, основанный на типизированной схеме (type system), где клиент специфицирует точную форму ответа, а сервер гарантирует соответствие через статическую валидацию.
+## Design a graph people can use
 
-### Формальная модель
+GraphQL is a language, type system, and execution model. It is not a database, storage model, or particular server product. A schema models capabilities that clients may request. Exposing every database column makes migrations and permissions part of the public contract; a domain-oriented schema can keep a stable `Product` while the server changes its tables.
 
-GraphQL формально определяется через три компонента:
-1. **Type System** — описание возможных данных (схема)
-2. **Query Language** — синтаксис запросов (selection sets)
-3. **Execution Engine** — алгоритм разрешения запроса (resolver chain)
-
-Запрос GraphQL — это **проекция на типизированный граф данных**. В отличие от REST (ресурсы с фиксированной структурой) и SQL (произвольные join-ы), GraphQL позволяет клиенту выбрать подграф определённой формы.
-
-### Историческая хронология
-
-| Год | Событие | Значение |
-|-----|---------|----------|
-| 1984 | Birrell & Nelson — RPC | Формализация удалённых вызовов |
-| 2000 | Fielding — REST | Архитектурный стиль на основе ресурсов |
-| 2012 | Facebook создаёт GraphQL | Решение проблемы N+1 roundtrips в мобильном приложении |
-| 2015 | Open source релиз GraphQL | Спецификация + reference implementation (graphql-js) |
-| 2016 | GitHub переходит на GraphQL | Первый крупный публичный API на GraphQL |
-| 2020 | Apollo Federation v1 | Распределённая схема для микросервисов |
-| 2022 | Apollo Federation v2 | @shareable, @override — гибкая граница владения |
-
-### Ключевые теоретические концепции
-
-| Концепция | Формальное определение | Практическое следствие |
-|-----------|----------------------|----------------------|
-| **Schema-first** | API определяется типами до реализации (Design by Contract, Meyer 1988) | Клиент и сервер могут развиваться независимо |
-| **Декларативность** | Клиент описывает ЧТО нужно, не КАК получить | Оптимизация выполнения — ответственность сервера |
-| **Introspection** | Схема — метаданные, доступные через сам API | Автоматическая генерация документации и tooling |
-| **Type safety** | Каждое поле имеет тип, валидируемый до выполнения | Ошибки обнаруживаются на этапе компиляции запроса |
-
-### Фундаментальная проблема: over-fetching и under-fetching
-
-REST возвращает фиксированные структуры → два антипаттерна:
-- **Over-fetching**: GET /users возвращает 50 полей, клиенту нужно 3
-- **Under-fetching**: для экрана нужно 5 последовательных запросов к разным endpoint-ам
-
-GraphQL решает оба: клиент запрашивает ровно нужные поля в одном запросе. Цена — **сложность выполнения** (query complexity analysis, N+1 problem через DataLoader).
-
-> **См. также**: [[api-design]] — обзор парадигм API, [[api-rest-deep-dive]] — REST в деталях, [[api-grpc-deep-dive]] — альтернатива для межсервисной коммуникации
-
----
-
-
-
-| Тема | Зачем нужна | Где изучить |
-|------|-------------|-------------|
-| **REST API** | Понимание request/response, over/under-fetching | [[api-rest-deep-dive]] |
-| **HTTP протокол** | GraphQL работает поверх HTTP | [[network-http-evolution]] |
-| **JSON** | Формат запросов и ответов GraphQL | Базовые знания |
-| **Типизация** | GraphQL строго типизирован | Основы TypeScript/любого типизированного языка |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Schema** | Описание всех типов и операций API | Меню ресторана: все блюда и ингредиенты |
-| **Query** | Операция чтения данных | «Покажи мне вот это и вот это» |
-| **Mutation** | Операция изменения данных | «Создай/обнови/удали это» |
-| **Subscription** | Подписка на изменения в реальном времени | «Сообщи мне, когда что-то изменится» |
-| **Resolver** | Функция, получающая данные для конкретного поля | Повар: получает заказ, готовит блюдо |
-| **SDL** | Schema Definition Language | Язык описания «меню» |
-| **Type** | Описание структуры данных (Object, Scalar, Enum...) | Карточка товара с полями |
-| **Field** | Конкретное свойство типа | Одна строка в карточке товара |
-| **DataLoader** | Утилита для batch-загрузки данных | Курьер: ждёт все заказы и везёт одной ходкой |
-| **Introspection** | Возможность запросить схему у сервера | «Покажи мне всё меню» |
-| **Fragment** | Переиспользуемый набор полей | Шаблон заказа: «как обычно» |
-| **Directive** | Инструкция для изменения поведения (@skip, @include) | Примечание к заказу: «без лука» |
-| **Federation** | Архитектура для объединения нескольких GraphQL-сервисов | Фудкорт: разные кухни, один заказ |
-| **Persisted Query** | Предварительно зарегистрированный запрос (по хешу) | Заказ по номеру вместо полного описания |
-
----
-
-## Зачем GraphQL существует: проблема и решение
-
-### Проблема Facebook (2012-2015)
-
-News Feed — сложный UI. Один экран показывает посты, авторов, комментарии, лайки, фото, рекомендации. С REST API это выглядело так:
-
-```
-ЭКРАН NEWS FEED (REST):
-───────────────────────
-GET /feed                   → Список постов (id, text, author_id)
-GET /users/42               → Автор поста 1
-GET /users/43               → Автор поста 2
-...
-GET /posts/1/comments       → Комментарии к посту 1
-GET /posts/2/comments       → Комментарии к посту 2
-...
-GET /posts/1/likes          → Лайки поста 1
-GET /posts/1/media          → Медиа поста 1
-...
-
-Итого: 10-15 HTTP-запросов для одного экрана.
-На 3G: 2-3 секунды на каждый roundtrip.
-Пользователь ждёт 10+ секунд.
-```
-
-**Over-fetching:** API возвращает 50 полей пользователя, мобильному приложению нужны 3 (имя, аватар, id). Трафик на мобильных сетях 2012 года — на вес золота.
-
-**Under-fetching:** Для связанных данных нужны отдельные запросы. Один экран = десятки roundtrips.
-
-### Решение GraphQL
-
-```
-ЭКРАН NEWS FEED (GraphQL):
-──────────────────────────
-POST /graphql
-
-query {
-  feed(first: 10) {
-    posts {
-      text
-      createdAt
-      author {             ← Связанные данные
-        name               ← Только нужные поля
-        avatarUrl
-      }
-      comments(first: 3) { ← Вложенный запрос
-        text
-        author { name }
-      }
-      likesCount
-      media { url, type }
-    }
-  }
-}
-
-Итого: 1 HTTP-запрос.
-Ответ содержит ровно то, что запросил клиент.
-Ни больше, ни меньше.
-```
-
-### Хронология
-
-| Год | Событие |
-|-----|---------|
-| **2012** | Lee Byron, Dan Schafer, Nick Schrock создают GraphQL внутри Facebook |
-| **2015** | Facebook открывает GraphQL (open source, спецификация) |
-| **2016** | GitHub запускает GraphQL API v4 |
-| **2017** | Airbnb, Shopify, Twitter начинают использовать |
-| **2018** | GraphQL Foundation (под Linux Foundation) |
-| **2020** | Apollo Federation для микросервисов |
-| **2023** | Shopify обрабатывает 90% API-запросов через GraphQL |
-| **2025** | GraphQL — стандарт для сложных клиентских приложений |
-
----
-
-## Schema Definition Language (SDL)
-
-Schema — центральный элемент GraphQL. Она определяет, какие данные доступны и как к ним обращаться. SDL — язык описания схемы. Знание SDL = понимание любого GraphQL API.
-
-### Скалярные типы
+Here is a complete small schema in the Schema Definition Language, or SDL:
 
 ```graphql
-# Встроенные скалярные типы GraphQL
-# Это «атомы» — неделимые значения
+schema { query: Query, mutation: Mutation }
 
-String    # Текст (UTF-8)
-Int       # Целое число (32-bit signed)
-Float     # Число с плавающей точкой
-Boolean   # true/false
-ID        # Уникальный идентификатор (строка, но семантически — ID)
+enum ReviewState { PENDING PUBLISHED REJECTED }
+interface Node { id: ID! }
 
-# Пользовательские скаляры (часто нужны в production):
-scalar DateTime   # ISO 8601: "2026-02-10T14:30:00Z"
-scalar JSON       # Произвольный JSON (используй редко!)
-scalar URL        # Валидный URL
-scalar Email      # Валидный email
-```
-
-### Object Types
-
-```graphql
-# Тип описывает структуру данных
-# Каждое поле имеет тип
-
-type User {
-  id: ID!              # ! означает non-null (обязательное поле)
-  name: String!
-  email: String!
-  age: Int             # Без ! — может быть null
-  posts: [Post!]!      # Список постов. Не-null список, не-null элементы
-  role: Role!          # Enum
-  address: Address     # Связанный объект (может быть null)
-}
-
-type Post {
+type Product implements Node {
   id: ID!
   title: String!
-  content: String!
-  author: User!        # Связь: каждый пост имеет автора
-  comments: [Comment!]!
-  tags: [String!]!
-  createdAt: DateTime!
-  updatedAt: DateTime!
+  priceMinor: Int!
+  reviews(first: Int! = 3): [Review!]!
 }
-
-type Comment {
+type Review implements Node {
   id: ID!
   text: String!
+  state: ReviewState!
   author: User!
-  post: Post!
-  createdAt: DateTime!
 }
+type User implements Node { id: ID!, displayName: String! }
+union SearchResult = Product | User
+
+input RenameProductInput { id: ID!, title: String! }
+type Query {
+  product(id: ID!): Product
+  search(text: String!, first: Int! = 10): [SearchResult!]!
+}
+type Mutation { renameProduct(input: RenameProductInput!): Product }
 ```
 
-### Nullability — философия GraphQL
+`Query` exposes reads, while `Mutation` names operations with effects. Objects group fields; an interface specifies fields shared by implementing types. A union permits several object types without requiring common fields. Input objects describe argument structure and cannot be substituted with output object types. Enums limit the vocabulary without relying on arbitrary strings.
 
-```
-ПРАВИЛО: Поля nullable по умолчанию.
-         ! делает поле обязательным.
+The built-in scalars are `Int`, `Float`, `String`, `Boolean`, and `ID`. `Int` is a signed 32-bit integer, so an amount in minor currency units needs a documented currency and range; large financial values may require a custom representation. `ID` communicates identity and serializes as a string. It does not make an identifier secret or authorize access. A declaration such as `scalar DateTime` adds a name, but its parser and serializer still need a specified format and implementation.
 
-Почему так:
-─────────
-В REST если одно поле вернуло ошибку — весь запрос 500.
-
-В GraphQL — ошибка в одном поле не ломает весь ответ:
-поле возвращает null + ошибка в массиве errors.
-
-Пример:
-query {
-  user(id: 123) {
-    name                ← "Иван" (ок)
-    expensiveField      ← null (сервис недоступен)
-  }
-}
-
-Ответ:
-{
-  "data": {
-    "user": {
-      "name": "Иван",
-      "expensiveField": null     ← Частичный ответ, не полная ошибка
-    }
-  },
-  "errors": [
-    {"message": "Service unavailable", "path": ["user", "expensiveField"]}
-  ]
-}
-
-ПРАВИЛА NULLABILITY:
-────────────────────
-String   → может быть null (безопасно)
-String!  → никогда null (если resolver упадёт — null «всплывёт» к родителю)
-[Post]   → список может быть null, элементы могут быть null
-[Post!]  → список может быть null, но элементы — нет
-[Post!]! → список не null И элементы не null (самый строгий)
-```
-
-### Enum, Interface, Union, Input
+A query names fields and arguments:
 
 ```graphql
-# ENUM — фиксированный набор значений
-enum Role {
-  ADMIN
-  EDITOR
-  VIEWER
-}
-
-# INTERFACE — общие поля для нескольких типов
-# Как интерфейс в ООП: определяет контракт
-interface Node {
-  id: ID!
-}
-
-type User implements Node {
-  id: ID!
-  name: String!
-}
-
-type Post implements Node {
-  id: ID!
-  title: String!
-}
-
-# UNION — «один из» (без общих полей)
-# Полезен для поиска, который возвращает разные типы
-union SearchResult = User | Post | Comment
-
-type Query {
-  search(query: String!): [SearchResult!]!
-}
-
-# Запрос к Union — нужны inline fragments:
-# query {
-#   search(query: "GraphQL") {
-#     ... on User { name, email }
-#     ... on Post { title, author { name } }
-#     ... on Comment { text }
-#   }
-# }
-
-
-# INPUT — специальный тип для аргументов мутаций
-# Нельзя использовать обычные object types как аргументы
-input CreateUserInput {
-  name: String!
-  email: String!
-  role: Role = VIEWER   # Значение по умолчанию
-}
-
-type Mutation {
-  createUser(input: CreateUserInput!): User!
-}
-```
-
----
-
-## Как GraphQL работает под капотом
-
-### Execution Model: от запроса до ответа
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│              GRAPHQL EXECUTION PIPELINE                        │
-├──────────────────────────────────────────────────────────────┤
-│                                                               │
-│  1. PARSING                                                   │
-│  ─────────                                                    │
-│  Строка запроса → AST (Abstract Syntax Tree)                  │
-│  "query { user(id: 1) { name } }"                             │
-│       ↓                                                       │
-│  Document → SelectionSet → Field("user") → Field("name")     │
-│                                                               │
-│  2. VALIDATION                                                │
-│  ──────────                                                   │
-│  AST проверяется против Schema:                               │
-│  • Существует ли тип User?                                    │
-│  • Есть ли у User поле name?                                  │
-│  • Аргумент id — правильного типа?                            │
-│  • Нет циклических фрагментов?                                │
-│                                                               │
-│  3. EXECUTION                                                 │
-│  ─────────                                                    │
-│  Resolver chain — каждое поле вызывает свой resolver:         │
-│                                                               │
-│  Query.user(id: 1)     → DB: SELECT * FROM users WHERE id=1  │
-│    └─ User.name        → Возвращает user.name из результата   │
-│    └─ User.posts       → DB: SELECT * FROM posts WHERE...     │
-│       └─ Post.title    → post.title                           │
-│       └─ Post.author   → DataLoader.load(post.author_id)     │
-│                                                               │
-│  4. RESPONSE                                                  │
-│  ────────                                                     │
-│  Результаты собираются в JSON, форма = форма запроса          │
-│  { "data": { "user": { "name": "Иван", "posts": [...] } } } │
-│                                                               │
-└──────────────────────────────────────────────────────────────┘
-```
-
-### Resolver chain — как данные загружаются
-
-Каждое поле в схеме может иметь resolver — функцию, которая возвращает данные для этого поля. Resolver получает 4 аргумента:
-
-```javascript
-// Resolver для поля User.posts
-
-const resolvers = {
-  User: {
-    // parent  — родительский объект (User)
-    // args    — аргументы поля (first, after)
-    // context — общий контекст (db, auth, dataloaders)
-    // info    — метаданные запроса (AST, имя поля)
-
-    posts: (parent, args, context, info) => {
-      return context.db.posts.findMany({
-        where: { authorId: parent.id },
-        take: args.first || 10
-      });
+query ProductCard($id: ID!) {
+  card: product(id: $id) {
+    id
+    title
+    priceMinor
+    reviews(first: 3) {
+      text
+      author { displayName }
     }
   }
-};
-
-// Если resolver не указан — GraphQL использует default resolver:
-// (parent) => parent[fieldName]
-// Это значит: User.name → user.name (просто берёт свойство)
+}
 ```
 
-**Resolver chain** работает сверху вниз. Query.user → User.name, User.posts → Post.title, Post.author. Каждый уровень вложенности — отдельный resolver.
+The variables might be `{"id":"p-17"}`. The alias `card` becomes the response key instead of `product`. Reusable fragments express selections; inline fragments select fields for a particular member of a union. For example, a search result can request `__typename` and use `... on Product { title }` or `... on User { displayName }`. Fragments organize a document; they do not create a new authorization boundary.
 
----
+SDL-first development is one way to define the schema. Code-first libraries construct the same kind of schema from program definitions. The choice affects the development workflow, not the requirement to validate and execute against a coherent type system. Generated client types improve tooling, but they do not remove the possibility of network failures, stale clients, or partial results.
 
-## N+1 проблема и DataLoader
+## Follow the execution boundary
 
-N+1 — самая частая проблема производительности в GraphQL. Базовое объяснение есть в [[api-design]]. Здесь разберём механизм DataLoader глубже.
+A server parses the document into an abstract syntax tree, validates it against the schema, chooses the requested operation, and coerces variables. Validation rejects an unknown field, incompatible selection, or invalid fragment relationship. Variable coercion separately rejects a missing required variable or incompatible value. Only then should execution call resolvers. A parser accepting a document says nothing about whether that document is valid for this schema.
 
-### Почему N+1 возникает
-
-Resolver chain выполняется поле за полем. Для списка из 100 постов:
-
-```
-Query.posts → 1 SQL: SELECT * FROM posts LIMIT 100
-
-Для каждого поста вызывается Post.author:
-Post.author(post[0]) → SELECT * FROM users WHERE id = 42
-Post.author(post[1]) → SELECT * FROM users WHERE id = 43
-Post.author(post[2]) → SELECT * FROM users WHERE id = 42  ← Дубликат!
-...
-Post.author(post[99]) → SELECT * FROM users WHERE id = 71
-
-Итого: 1 + 100 = 101 SQL-запрос.
-Многие из них дублируются (один автор у нескольких постов).
+```mermaid
+flowchart LR
+  A[Document and variables] --> B[Parse and validate]
+  B --> C[Coerce variables]
+  C --> D[Execute authorized resolvers]
+  D --> E[Complete typed values]
+  E --> F[Data and errors]
+  B --> G[Request errors]
+  C --> G
+  D -. failure .-> E
 ```
 
-### DataLoader: как работает батчинг
+Each field resolver receives the parent value, field arguments, request context, and execution information in the usual GraphQL.js resolver API. The context commonly carries authenticated identity, database access, and request-scoped loaders. A default resolver can read a property from the parent; GraphQL.js also supports function-valued properties. Libraries differ in how explicit resolver maps are attached, so examples must match the chosen server's actual API.
 
-DataLoader решает N+1, используя два механизма: **батчинг** и **кэширование** в рамках одного запроса.
+A resolver for `Product.reviews` can load reviews using the product's identifier. Each resulting `Review.author` field can then resolve its user. This is dependency-driven execution: child fields need their parent's value, and independent query fields may proceed concurrently. Describing every request as a strictly sequential depth-first traversal gives the wrong model for both latency and batching. The [execution guide](https://graphql.org/learn/execution/) explains the distinction between field selection and data fetching.
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│                   DATALOADER МЕХАНИЗМ                         │
-├──────────────────────────────────────────────────────────────┤
-│                                                               │
-│  Event Loop Tick 1:                                           │
-│  ┌─────────────────────────────────────────────────┐         │
-│  │ Post.author(post[0]) → loader.load(42)          │         │
-│  │ Post.author(post[1]) → loader.load(43)          │         │
-│  │ Post.author(post[2]) → loader.load(42) ← дубль! │         │
-│  │ Post.author(post[3]) → loader.load(44)          │         │
-│  │ ...                                              │         │
-│  └─────────────────────────────────────────────────┘         │
-│  DataLoader собирает ВСЕ .load() за один тик event loop      │
-│                                                               │
-│  End of Tick:                                                 │
-│  ┌─────────────────────────────────────────────────┐         │
-│  │ Уникальные ID: [42, 43, 44, ...]               │         │
-│  │ Один SQL: SELECT * FROM users                   │         │
-│  │           WHERE id IN (42, 43, 44, ...)         │         │
-│  └─────────────────────────────────────────────────┘         │
-│                                                               │
-│  DataLoader распределяет результаты:                          │
-│  loader.load(42) → User{id:42}                               │
-│  loader.load(43) → User{id:43}                                │
-│  loader.load(42) → User{id:42} (из кэша, не из БД!)          │
-│                                                               │
-│  КЭШИРОВАНИЕ:                                                 │
-│  • Per-request: новый DataLoader на каждый GraphQL-запрос     │
-│  • Повторный load(42) → из кэша, не из БД                    │
-│  • НЕ глобальный кэш! Только в рамках одного запроса         │
-│                                                               │
-└──────────────────────────────────────────────────────────────┘
-```
+Authorization belongs in the data-access and domain operations that these paths reach. Securing `Query.user(id:)` while leaving `Review.author` unrestricted exposes a second route to the same user. Collection filters, direct lookups, loaders, nested relationships, and subscriptions must all respect the relevant tenant and permission. Authentication supplies a verified identity; clients must not be allowed to invent the context's tenant identifier.
+
+## Nullability determines the boundary of a failure
+
+Fields are nullable unless wrapped in `!`. Null can be a normal domain result, such as an absent optional biography, or the result of a field error. These cases are distinguishable because an execution error also appears in `errors`, normally with a response path. An alias appears in that path, so a failure under `card` is reported using `card`, not the schema field name `product`.
+
+| Declared type | Can the list itself be null? | Can an item be null? | An item violates its non-null contract |
+|---|---|---|---|
+| `[String]` | Yes | Yes | No item non-null contract exists |
+| `[String!]` | Yes | No | The list becomes null |
+| `[String]!` | No | Yes | A null item is permitted |
+| `[String!]!` | No | No | The error propagates to the nearest nullable ancestor |
+
+Suppose `User.email` is nullable and its resolver rejects the caller's permission. A response may contain the user's name, `email: null`, and an error whose path ends in `email`. If `email` were non-null, the failure would null the enclosing user; if every enclosing boundary were non-null, `data` could become null for the entire operation. Non-null is therefore a promise with consequences for availability, not simply a stronger documentation style. The [GraphQL.js nullability guide](https://www.graphql-js.org/docs/nullability/) illustrates this propagation.
+
+Nullability also matters for inputs. An omitted optional patch field can mean “leave unchanged,” while an explicit null can mean “clear the value.” GraphQL preserves that distinction when no default replaces the omission. Your resolver must check presence, not just truthiness: an empty string, zero, and false are values. A required field with no suitable default rejects omission before the domain operation runs.
+
+A REST service can also design partial responses; partial success is not exclusive to GraphQL. Conversely, GraphQL does not guarantee useful partial data when its schema makes all ancestors non-null. The appropriate schema depends on whether the client can use the surviving information and whether the business operation remains meaningful.
+
+## Mutations have ordering, not automatic transactions
+
+The top-level fields of a mutation execute serially. This permits the next top-level mutation field to observe the effects of the previous one. Nested fields resolving the returned payload do not inherit a general license to mutate state, and query resolvers should not hide business writes behind read-shaped fields.
+
+Serial execution is weaker than atomic execution. Consider `mutation { first fail last }`, where `first` records a change and `fail` throws for a nullable field. The first change remains, `fail` becomes null with an error, and `last` may still execute. If the failed field is non-null, propagation can terminate the operation's useful result, but that still does not roll back the first change.
+
+For an operation that must succeed or fail as a unit, expose a domain mutation such as `placeOrder(input:)` and implement its database transaction inside the service. A request identifier can support retry deduplication, but coordinating a payment provider and a local database still requires an explicit recovery design. [Databases Transactions Acid](../databases/databases-transactions-acid.md) and the order-receipt lab in [Api Design](api-design.md) develop these mechanisms. GraphQL chooses how to invoke the operation; it does not implement distributed transactions.
+
+## Turn N+1 into a measured data-access problem
+
+If one query fetches 100 reviews and every author resolver independently reads a user, the backend may perform 101 reads. The count is about data-access calls, not HTTP requests visible to the client. Repeated authors waste additional work. A join or a bulk fetch may solve the problem directly; DataLoader is useful when independent resolvers need a shared batching boundary.
+
+DataLoader combines nearby `.load(key)` calls and memoizes results within the loader instance. Its batch function must return one result for every input key, in the same order. A SQL query does not guarantee that order merely because it uses `IN` or `ANY`. Build a lookup and reconstruct the requested sequence:
 
 ```javascript
-// Создание DataLoader (один на запрос!)
-
 const DataLoader = require('dataloader');
 
-// Batch-функция: получает массив ключей, возвращает массив результатов
-// ВАЖНО: порядок результатов должен совпадать с порядком ключей!
-const userLoader = new DataLoader(async (userIds) => {
-  // userIds = [42, 43, 44] — уникальные ID, собранные за один тик
-
-  const users = await db.query(
-    'SELECT * FROM users WHERE id = ANY($1)',
-    [userIds]
-  );
-
-  // Создаём Map для быстрого поиска
-  const userMap = new Map(users.map(u => [u.id, u]));
-
-  // Возвращаем в ТОЧНОМ порядке входных ID
-  // Если пользователь не найден — null (не undefined!)
-  return userIds.map(id => userMap.get(id) || null);
-});
-
-// Использование в resolver:
-const resolvers = {
-  Post: {
-    author: (post, _, context) => context.loaders.user.load(post.authorId)
-  }
-};
-
-// ВАЖНО: новый DataLoader на КАЖДЫЙ GraphQL-запрос
-// Иначе кэш утечёт между разными пользователями
-const server = new ApolloServer({
-  context: () => ({
-    loaders: {
-      user: new DataLoader(batchUsers),
-      post: new DataLoader(batchPosts)
-    }
-  })
-});
-```
-
----
-
-## Apollo Federation: распределённый GraphQL
-
-### Проблема монолитной схемы
-
-Когда схема растёт (сотни типов, десятки команд), один GraphQL-сервер становится bottleneck:
-- Одна команда блокирует деплой другой
-- Одна ошибка ломает весь API
-- Схема в тысячи строк — невозможно поддерживать
-
-### Архитектура Federation
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                  APOLLO FEDERATION                             │
-├──────────────────────────────────────────────────────────────┤
-│                                                               │
-│  Клиенты                                                      │
-│  ┌──────┐  ┌──────┐  ┌──────┐                                │
-│  │ Web  │  │Mobile│  │ CLI  │                                │
-│  └──┬───┘  └──┬───┘  └──┬───┘                                │
-│     │         │         │                                     │
-│     └─────────┼─────────┘                                     │
-│               │                                               │
-│     ┌─────────▼─────────┐                                     │
-│     │  Gateway / Router  │  ← Единая точка входа              │
-│     │  (Apollo Router)   │  ← Составляет supergraph           │
-│     │                    │  ← Query planning                  │
-│     └────┬────┬────┬────┘                                     │
-│          │    │    │                                           │
-│     ┌────▼──┐│┌───▼────┐                                      │
-│     │Users  │││Products│                                      │
-│     │Subgraph││Subgraph│                                      │
-│     │       │││        │                                      │
-│     │type User         │                                      │
-│     │  id: ID!         │  type Product                        │
-│     │  name: String    │    id: ID!                           │
-│     │  email: String   │    title: String                     │
-│     │                  │    reviews: [Review]                 │
-│     └────────┘└────────┘                                      │
-│          │                                                    │
-│     ┌────▼──────┐                                              │
-│     │  Reviews   │                                             │
-│     │  Subgraph  │                                             │
-│     │            │                                             │
-│     │ type Review│                                             │
-│     │   id: ID!  │                                             │
-│     │   text: String                                          │
-│     │   author: User  ← Ссылка на User из другого subgraph   │
-│     └────────────┘                                             │
-│                                                               │
-└──────────────────────────────────────────────────────────────┘
-```
-
-### Ключевые директивы Federation
-
-```graphql
-# Users Subgraph
-# @key — «ключ» для идентификации сущности между subgraphs
-type User @key(fields: "id") {
-  id: ID!
-  name: String!
-  email: String!
-}
-
-# Reviews Subgraph
-# Расширяет User из другого subgraph
-type User @key(fields: "id") {
-  id: ID!
-  reviews: [Review!]!  # Reviews subgraph добавляет это поле к User
-}
-
-type Review {
-  id: ID!
-  text: String!
-  rating: Int!
-  author: User!        # Ссылка на User (resolver через @key)
-}
-
-# Products Subgraph
-type Product @key(fields: "id") {
-  id: ID!
-  title: String!
-  price: Float!
-}
-
-# Запрос клиента (не знает о subgraphs!):
-query {
-  user(id: 123) {
-    name              # ← из Users Subgraph
-    email             # ← из Users Subgraph
-    reviews {         # ← из Reviews Subgraph
-      text
-      rating
-    }
-  }
-}
-
-# Router сам разбивает запрос на части и отправляет в нужные subgraphs.
-```
-
-**Federation 2 (текущая версия):** Улучшенная композиция схем, обратная совместимость с v1, подсказки при несогласованности схем между subgraphs. Apollo рекомендует Apollo Router (Rust) вместо Node.js Gateway для производительности.
-
----
-
-## Subscriptions: real-time GraphQL
-
-### Когда использовать
-
-Subscriptions подходят для данных, которые меняются часто и инкрементально: чат, уведомления, биржевые котировки, статус доставки. Для редких обновлений — polling или push-уведомления проще и надёжнее.
-
-### Транспорт: WebSocket vs SSE vs Multipart HTTP
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│           ТРАНСПОРТ ДЛЯ SUBSCRIPTIONS                         │
-├──────────────────────────────────────────────────────────────┤
-│                                                               │
-│  WEBSOCKET (классический подход)                              │
-│  ────────────────────────────────                             │
-│  • Библиотека: graphql-ws (замена subscriptions-transport-ws) │
-│  • Bidirectional, low latency                                 │
-│  • Проблема: stateful! Сложно масштабировать                  │
-│  • Проблема: браузер откатывается на HTTP/1.1                 │
-│  • Проблема: auth-токен виден клиенту                         │
-│                                                               │
-│  SSE (Server-Sent Events)                                     │
-│  ────────────────────────                                     │
-│  • Однонаправленный (сервер → клиент)                         │
-│  • Работает поверх обычного HTTP (HTTP/2 мультиплексинг!)     │
-│  • Автоматический реконнект                                   │
-│  • WunderGraph и другие рекомендуют SSE вместо WebSocket      │
-│                                                               │
-│  MULTIPART HTTP (Apollo GraphOS)                              │
-│  ───────────────────────────────                              │
-│  • Chunks в HTTP response                                     │
-│  • Не требует отдельного соединения                           │
-│  • Apollo Router поддерживает нативно                         │
-│                                                               │
-│  РЕКОМЕНДАЦИЯ (2025):                                         │
-│  SSE или Multipart HTTP для клиентов.                         │
-│  WebSocket — если нужен bidirectional (чат с typing indicator).│
-│                                                               │
-└──────────────────────────────────────────────────────────────┘
-```
-
-### Масштабирование subscriptions
-
-```
-ПРОБЛЕМА: 10,000 пользователей подписаны на обновления цен
-
-Сервер 1: 3,000 WebSocket-соединений
-Сервер 2: 3,000 WebSocket-соединений
-Сервер 3: 4,000 WebSocket-соединений
-
-Событие "цена изменилась" происходит на Сервере 1.
-Как доставить его подписчикам на Серверах 2 и 3?
-
-РЕШЕНИЕ: Redis Pub/Sub
-
-┌─────────┐     ┌─────────┐     ┌─────────┐
-│Server 1 │────→│  Redis   │←────│Server 2 │
-│ (event) │     │  Pub/Sub │     │         │
-└─────────┘     └────┬─────┘     └─────────┘
-                     │
-                ┌────▼─────┐
-                │ Server 3  │
-                └──────────┘
-
-1. Сервер 1 публикует событие в Redis
-2. Redis рассылает всем подписчикам (серверам)
-3. Каждый сервер отправляет данные своим клиентам
-
-ВАЖНО: In-memory PubSub (graphql-subscriptions) — только для одного сервера.
-Для production — Redis, Kafka или managed service.
-```
-
----
-
-## Безопасность и производительность
-
-### Глубина и сложность запросов
-
-В GraphQL клиент контролирует запрос — это мощно, но опасно. Атакующий может создать запрос, который положит сервер:
-
-```graphql
-# Атака: бесконечная вложенность
-query {
-  users {
-    posts {
-      author {
-        posts {
-          author {
-            posts {
-              author { ... }  # 50 уровней глубины
-            }
-          }
-        }
-      }
-    }
-  }
+function makeUserLoader(db, authenticatedTenant) {
+  return new DataLoader(async ids => {
+    const result = await db.query(
+      'SELECT id, display_name FROM users WHERE tenant_id = $1 AND id = ANY($2)',
+      [authenticatedTenant, ids]
+    );
+    const byId = new Map(result.rows.map(row => [String(row.id), row]));
+    return ids.map(id => byId.get(String(id)) ?? null);
+  });
 }
 ```
 
-Базовые защиты (depth limiting, cost analysis) описаны в [[api-design]]. Здесь — дополнительные стратегии.
+This is a PostgreSQL adapter sketch, not the executable fixture's database. The tenant predicate is as important as the batching. Create loaders per authenticated request or another deliberately bounded authorization scope. A global loader keyed only by user ID can reuse another caller's data, accumulate stale entries, and grow indefinitely. If a mutation changes a previously loaded object, clear or replace its cached entry before reading it again in the same operation.
 
-### Persisted Queries: безопасность в production
+Batching does not turn arbitrary graph traversal into constant work. A deep dependency chain creates multiple dispatch waves, separate fields may use separate loaders, and maximum batch sizes can split a group. Fetching a million rows in one call is still expensive. Measure database calls, returned rows, batch sizes, and resolver latency together. The executable [boundary lab](examples/graphql_boundary_contract.cjs) checks key ordering, deduplication, tenant isolation, and partial errors using real DataLoader and GraphQL.js with an in-memory backend. The [DataLoader maintainers' documentation](https://github.com/graphql/dataloader) defines its scheduling and cache contract.
 
-**Идея:** Вместо произвольных запросов клиент отправляет только хеш предварительно зарегистрированного запроса. Сервер выполняет только «одобренные» запросы.
+## Put a budget around client-selected work
 
-```
-БЕЗ PERSISTED QUERIES:
-──────────────────────
-Клиент → POST /graphql
-         body: { query: "{ users { name posts { title } } }" }
+A finite query can request excessive work without being deeply nested. A thousand aliases of a costly root field can overwhelm a service at depth one. A shallow list with a huge page size can allocate more memory than a deeply nested query with tightly bounded lists. Reused fragments and repeated field selections must be analyzed according to execution semantics, rather than by counting lines of query text.
 
-Любой может отправить любой запрос. Включая вредоносные.
+Use bounded pagination arguments and enforce their bounds in resolvers. A default such as `first: 10` does not stop a caller requesting ten million. Combine input-size and parser limits with depth, breadth, operation batching, estimated complexity, and concurrent-work limits. Database timeouts and cancellation constrain actual execution when an estimate is wrong. Per-principal quotas need a defined behavior for expensive but legitimate operations. These controls are complementary in the [official security guide](https://graphql.org/learn/security/).
 
-С PERSISTED QUERIES:
-────────────────────
-1. При сборке приложения:
-   Все запросы хешируются → SHA-256
-   Хеши регистрируются на сервере
+A simple illustrative cost model is `10 × (1 + 3 × 2) = 70`: ten products, one unit of base work per product, and three reviews at two units each. The number is a planning score, not milliseconds or a universal GraphQL formula. Calibrate weights against measured work, account for argument multipliers, and cap the variables even for a known document. Two operations with the same shape can differ sharply because of cache hits, authorization filters, or downstream latency.
 
-2. В runtime:
-   Клиент → POST /graphql
-            body: { extensions: { persistedQuery: { sha256Hash: "abc123" } } }
+Persisted operations move document text into a registry and identify it by a hash or assigned identifier. An enforced allowlist accepts only registered operations, which is useful when you control all clients. Automatic Persisted Queries, or APQ, can register a document on a cache miss; that optimizes transfer and caching but does not by itself restrict which documents may execute. Public exploratory APIs may intentionally accept arbitrary valid queries. Their safety depends on demand control and authorization rather than a rule that every production API must use an allowlist.
 
-   Сервер ищет хеш в реестре.
-   Нашёл → выполняет.
-   Не нашёл → 400 Bad Request.
+Disabling introspection can limit schema discovery, but cannot protect an exposed operation from an unauthorized caller. Developer tooling and public integrations may need introspection. Choose a policy based on the audience, restrict sensitive metadata and error details, and test actual field permissions. A hidden schema with a broken tenant predicate is still a broken API.
 
-   Произвольные запросы невозможны!
-```
+## Distinguish the caches
 
-**Два варианта:**
+A request loader, an HTTP response cache, and a client entity cache store different things. The loader reuses a backend result within one operation. An HTTP cache reuses a representation under a cache key and freshness policy. A normalized client cache merges objects from multiple responses under an entity identity, often derived from `__typename` and an identifier.
 
-| | APQ (Automatic Persisted Queries) | Strict Persisted Queries |
-|---|---|---|
-| **Регистрация** | Автоматическая (первый запрос) | Build-time (CI/CD) |
-| **Безопасность** | Нет (любой запрос зарегистрируется) | Да (whitelist) |
-| **Производительность** | Да (GET + CDN кэширование) | Да |
-| **Для чего** | Development, внутренние API | Production, публичные API |
+Suppose a product appears in a search result and a detail page. If both responses identify the same product, a normalized cache can let an update to its title appear in both views. This does not automatically insert a newly created product into every search result, remove it from every filtered list, or infer that an aggregate count changed. Pagination merge policies, mutation updates, and refetch decisions remain application work. Tenant-local IDs also require a cache identity that cannot collide across tenants, or a safely reset cache when identity changes.
 
-**Рекомендация:** APQ для разработки. Strict persisted queries для production. Сначала включить в audit mode (логировать незарегистрированные запросы), потом — в enforcement mode (блокировать).
+HTTP caching is possible for suitable GraphQL reads, including GET operations with a stable query or persisted-operation identifier. The cache key must include all representation-affecting variables and relevant authorization context. A personalized response must never become publicly reusable merely because the URL is stable. Mutations must not execute through GET. The [GraphQL-over-HTTP draft](https://graphql.github.io/graphql-over-http/draft/) specifies HTTP behavior; it should not be confused with the core language specification or with a particular server's defaults.
 
-### Rate Limiting для GraphQL
+Apollo Client, Relay, and urql offer different client workflows. Compare the cache model, framework integration, pagination conventions, offline persistence requirements, and debugging behavior against your application. A bundle-size table without pinned versions and a build configuration is not useful evidence. Nor does choosing Apollo on the client require Apollo Federation on the server.
 
-REST rate limiting считает запросы: «100 запросов в минуту». Для GraphQL это не работает — один запрос может быть дешёвым или дорогим:
+## Split ownership without hiding distributed costs
 
-```graphql
-# Дешёвый запрос (cost: 1)
-query { viewer { name } }
+A federation architecture lets teams contribute subgraphs to one composed schema. A router plans a client operation across those subgraphs. For example, the catalog owns product titles and the reviews service owns product reviews. Entity keys identify the same product when the router moves between those ownership boundaries. A key is a join contract; it does not grant permission to see the entity.
 
-# Дорогой запрос (cost: 5000+)
-query {
-  organization(login: "facebook") {
-    repositories(first: 100) {
-      nodes {
-        issues(first: 100) {
-          nodes { title body comments(first: 50) { nodes { body } } }
-        }
-      }
-    }
-  }
-}
+A simplified plan is: fetch the product and its key from the catalog, then use that key to fetch reviews. The second step depends on the first, so its latency adds to the critical path. Other independent fetches may run in parallel. The [Apollo query-plan documentation](https://www.apollographql.com/docs/graphos/reference/federation/query-plans) exposes these fetch, sequence, parallel, and flatten operations. This is a useful analogy to query planning, but the router cannot make remote services behave like one transactional database.
+
+Federation uses additional schema conventions and directives, including entity keys; a standalone GraphQL server does not understand those extensions automatically. A real subgraph needs the federation version/import declarations and supporting entity resolution expected by its tooling. Composition checks whether the subgraph contracts fit together. It cannot prove that a deployed resolver is authorized, fast, or available. Treat composition, operation compatibility, runtime tests, and rollout order as distinct checks.
+
+Start with federation when independent ownership and deployment justify its cost. A large schema alone does not require multiple services: a modular monolith can have separate resolver modules behind one process. Once split, monitor per-subgraph latency, partial failures, and fan-out. Propagate identity through a trusted mechanism, constrain what clients can supply, and prevent a subgraph from becoming a route around gateway policy. [Microservices Vs Monolith](microservices-vs-monolith.md) supplies the organizational and operational tradeoffs.
+
+## Subscriptions are event execution, not durable delivery
+
+A subscription establishes a source event stream. For each event, GraphQL executes the subscribed selection to produce a result. The core model does not require WebSocket. Implementations use transports such as the `graphql-transport-ws` WebSocket subprotocol, SSE-based protocols, or supported HTTP streaming formats. Choose one that your client, server, and intermediaries implement; similarly named legacy WebSocket protocols are not interchangeable. The [graphql-ws protocol](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md) defines connection acknowledgement, operation identifiers, results, and completion.
+
+Transport choice does not solve fan-out. With several application instances, an in-process event emitter reaches only subscribers attached to that process. A shared broker can distribute events, but different broker topologies have different semantics: a competing-consumer group is not automatically a broadcast to every instance. A volatile pub/sub system also does not provide replay to a disconnected client. Define event identifiers, ordering scope, retention, replay cursors, and snapshot reconciliation if missed updates matter.
+
+A slow consumer needs a bounded queue and a policy: disconnect it, coalesce replaceable state, or apply backpressure where the source permits. Keeping every event forever in connection memory is an eventual failure. Cancellation must release the subscription iterator and its broker resources. Authorization may change during a long-lived connection, so authenticate establishment and define when permissions are rechecked or a stream is revoked.
+
+For an occasional status update, polling may be easier. For a stream of generated model tokens, a simple streaming endpoint may fit better than a graph subscription. For updates that must survive disconnects, combine the transport with durable event storage. [Network Realtime Protocols](../networking/02-protocols/network-realtime-protocols.md) and [Event Driven Architecture](event-driven-architecture.md) develop these separate concerns.
+
+## Run the execution laboratory
+
+[graphql_execution_lab.cjs](examples/graphql_execution_lab.cjs) builds a schema and executes real GraphQL operations. It checks ten scenarios: pre-execution validation, variable coercion, omitted versus null inputs, alias-aware error paths, authorization through two entry points, all four list/null combinations, serial mutations without rollback, and subscription cleanup. The fixture's authenticated context is supplied directly; it does not implement HTTP authentication or WebSocket transport.
+
+From the vault root, use a disposable dependency directory:
+
+```bash
+mkdir -p /tmp/tech-graphql-learning
+npm install --prefix /tmp/tech-graphql-learning graphql@17.0.2 dataloader@2.2.3
+NODE_PATH=/tmp/tech-graphql-learning/node_modules node 300-systems/architecture/examples/graphql_execution_lab.cjs
+NODE_PATH=/tmp/tech-graphql-learning/node_modules node 300-systems/architecture/examples/graphql_boundary_contract.cjs
 ```
 
-**Complexity-based rate limiting:**
-
-```
-Каждое поле имеет «стоимость»:
-─────────────────────────────
-
-Скалярное поле:    cost = 1
-Объект:            cost = 2
-Список:            cost = multiplier × child_cost
-
-Пример:
-query {
-  users(first: 10) {      ← 10 × (2 + 1 + 1) = 40
-    name                   ← 1
-    email                  ← 1
-  }
-}
-Total cost: 40
-
-Бюджет: 10,000 points / hour
-Этот запрос «стоит» 40 points.
-```
-
-GitHub GraphQL API использует именно этот подход — Node limit (500,000 nodes per request).
-
-### Introspection в production
-
-```
-⚠️ Introspection позволяет запросить ВСЮ схему API:
-
-query {
-  __schema {
-    types { name fields { name type { name } } }
-  }
-}
-
-Это открывает всю структуру данных для потенциального атакующего.
-
-РЕКОМЕНДАЦИЯ:
-─────────────
-Development: introspection ON  (для инструментов: GraphiQL, Playground)
-Production:  introspection OFF (или только для авторизованных)
-
-// Apollo Server
-const server = new ApolloServer({
-  introspection: process.env.NODE_ENV !== 'production'
-});
-```
-
----
-
-## Клиентское кэширование
-
-### Apollo Client: normalized cache
-
-Apollo Client хранит данные в **нормализованном кэше** — как мини-база данных в браузере:
-
-```
-ОТВЕТ СЕРВЕРА:
-{
-  "user": {
-    "__typename": "User",
-    "id": "123",
-    "name": "Иван",
-    "posts": [
-      {"__typename": "Post", "id": "1", "title": "Первый пост"},
-      {"__typename": "Post", "id": "2", "title": "Второй пост"}
-    ]
-  }
-}
-
-NORMALIZED CACHE:
-┌────────────────────────────────────────────┐
-│ "User:123" → { name: "Иван", posts: [...] }│
-│ "Post:1"   → { title: "Первый пост" }      │
-│ "Post:2"   → { title: "Второй пост" }      │
-└────────────────────────────────────────────┘
-
-Ключ = __typename + id.
-Если другой запрос вернёт Post:1 с обновлённым title —
-ВСЕ компоненты, использующие Post:1, получат обновление.
-Автоматически. Без ручной инвалидации.
-```
-
-### Сравнение GraphQL-клиентов
-
-| Критерий | Apollo Client | Relay | urql |
-|----------|:---:|:---:|:---:|
-| **Bundle size** | ~31KB | Compile-time (0KB runtime parser) | ~12KB |
-| **Кэш** | Normalized (настраиваемый) | Normalized (strict, по global ID) | Document (default) + normalized (plugin) |
-| **Learning curve** | Средний | Высокий | Низкий |
-| **React support** | Отличный | Нативный (Facebook) | Отличный |
-| **Vue/Svelte** | Через community | Нет | Нативный |
-| **Offline** | Встроенный | Community | Plugin |
-| **Оптимистичные обновления** | Встроенный | Встроенный | Plugin |
-| **Подходит для** | Большие приложения, полный контроль | Огромные React-приложения (Facebook-scale) | Лёгкие проекты, мультифреймворк |
-
-**Выбор:**
-- **Apollo Client** — если нужен полный контроль и экосистема (Apollo Studio, Federation)
-- **Relay** — если React + огромная схема + готовы к строгим требованиям (Relay-compliant schema)
-- **urql** — если нужна лёгкость, быстрый старт, или не React
-
----
-
-## Когда НЕ использовать GraphQL
-
-| Сценарий | Почему GraphQL плохой выбор | Альтернатива |
-|----------|----------------------------|-------------|
-| **Простой CRUD** | 5 endpoints — не проблема. GraphQL = оверинжиниринг | REST |
-| **File uploads** | GraphQL не для бинарных данных. Multipart upload — костыль | REST + presigned URLs |
-| **Public API для третьих лиц** | GraphQL сложнее для интеграции. Больше документации. Меньше инструментов | REST + OpenAPI |
-| **Heavy caching** | REST кэшируется через HTTP (CDN, прокси). GraphQL — один endpoint, POST | REST |
-| **Команда без опыта** | GraphQL learning curve: schema design, resolvers, N+1, caching | REST |
-| **Микросервисы (только внутренняя связь)** | gRPC в 5-7 раз быстрее, binary format, streaming | gRPC |
-| **Real-time intensive** | WebSocket/SSE проще без GraphQL subscription overhead | WebSocket напрямую |
-
-### Сигналы, что REST достаточно
-
-1. API обслуживает один тип клиента (только web или только mobile)
-2. Данные плоские, без глубокой вложенности
-3. Клиент использует все или почти все поля ответа
-4. Кэширование критично для производительности
-5. Команда уже имеет REST-экспертизу
-
-### Сигналы, что GraphQL нужен
-
-1. Множество клиентов с разными потребностями (web, mobile, IoT)
-2. Данные сильно связаны (граф зависимостей)
-3. Клиенты нуждаются в разных подмножествах данных
-4. Частые изменения в требованиях к API
-5. Схема как контракт между frontend и backend команд
+The new execution lab prints ten `PASS` lines. Read the nullable `fail` mutation carefully: the recorded effects remain `first`, `failed`, and `last`, while the returned `fail` field is null. Change its type to non-null and predict the result before running again. Then change an input from omitted to explicitly null and explain why a truthiness check would erase the distinction.
 
----
-
-## Мифы и заблуждения
+To investigate performance, instrument the boundary lab's batch function and compare a list containing repeated authors with a list of unique authors. The exercise is to count backend calls and inspect key order, not to infer production speed from an in-memory fixture. For a deployment, add HTTP conformance, authentication, real database behavior, load testing, and cancellation tests through the actual proxy chain.
 
-| Миф | Реальность |
-|-----|------------|
-| **«GraphQL заменяет REST»** | GraphQL и REST решают разные задачи. GitHub, Shopify, Netflix используют оба. REST — для публичных API, простого CRUD, кэширования. GraphQL — для сложных клиентских данных |
-| **«GraphQL всегда быстрее REST»** | GraphQL экономит roundtrips (один запрос вместо нескольких). Но каждый запрос может быть тяжелее. Без DataLoader — N+1 делает GraphQL медленнее REST. Закэшированный REST-ответ быстрее любого GraphQL-запроса |
-| **«GraphQL решает over-fetching»** | Решает для клиента. Но на сервере resolver может загружать ВСЕ поля из БД, даже если клиент запросил одно. Нужна оптимизация: look-ahead, field selection |
-| **«Нужен Apollo для GraphQL»** | Apollo — самый популярный, но не единственный. Yoga (The Guild), Mercurius (Fastify), graphql-http — легковесные альтернативы для сервера. urql, Relay — для клиента |
-| **«GraphQL — только для React»** | GraphQL — спецификация, не библиотека. Работает с любым языком и фреймворком. Vue (urql/Apollo), Angular (Apollo), Python (Strawberry), Go (gqlgen), Java (DGS) |
-| **«GraphQL нельзя кэшировать»** | Сложнее, чем REST, но возможно. Persisted queries + GET + CDN. Normalized cache на клиенте. @cacheControl директива в Apollo. Dataloader — per-request cache |
-| **«Schema = база данных»** | Schema — API contract, не database schema. Никогда не экспонируй структуру БД напрямую. Schema — то, что нужно клиенту, не то, как хранятся данные |
-| **«Subscriptions = WebSocket»** | WebSocket — один из транспортов. SSE, multipart HTTP — легче масштабируются. Apollo GraphOS поддерживает federated subscriptions через HTTP |
+## Choose an API and continue learning
 
----
+GraphQL is attractive when clients need different selections over related data and a maintained schema can coordinate those needs. A cacheable public resource API can remain simpler over HTTP. Generated RPC clients can suit tightly controlled service-to-service contracts. File bytes often belong in an object-storage upload flow, with GraphQL managing the metadata and authorization around it. None of these choices implies a universal speed ranking.
 
-## CS-фундамент
+<details>
+<summary>A query validates successfully but returns `data: null`. What can explain it?</summary>
 
-| Концепция | Применение в GraphQL |
-|-----------|---------------------|
-| **Type System** | Строгая типизация: каждое поле, аргумент, ответ имеет тип. Ошибки ловятся при валидации до выполнения. Как статическая типизация в компиляторах |
-| **Graph Theory** | Данные — граф с узлами (типы) и рёбрами (связи). Query — обход графа. Resolver chain — DFS по графу типов |
-| **Query Optimization** | DataLoader батчит запросы. Query planner в Federation разбивает запрос на подзапросы. Аналогия с SQL query planner |
-| **Compiler Theory** | Parsing → AST → Validation → Execution. Тот же pipeline, что в компиляторах. GraphQL-запрос — мини-программа |
-| **Schema Validation** | Schema — контракт. Любое изменение проверяется на совместимость. Schema registry — как type checker |
-| **Caching** | Normalized cache (Apollo) — денормализация как в БД. Ключ = typename + id. Автоматическая инвалидация при обновлении |
-| **Batching** | DataLoader: собрать N запросов за один тик event loop → один batch. Амортизация: O(N) запросов → O(1) |
+A resolver or value-completion failure can propagate through non-null fields to the root. Validation checked the operation against the schema; it did not prove that every resolver would fulfill its runtime contract. Inspect the error path and the schema's nullable boundaries.
 
----
+</details>
 
-## Куда дальше
+<details>
+<summary>An allowlisted query takes `first` as a variable. Is its cost bounded?</summary>
 
-Если начинаешь с API:
-→ [[api-design]] — обзор REST, GraphQL, gRPC: когда что выбрать, базовые паттерны
+Only if the server bounds that argument and the work it controls. Registering the document does not constrain an arbitrary page-size variable or fix an expensive backend plan.
 
-Если ищешь альтернативы GraphQL:
-→ [[api-rest-deep-dive]] — REST для публичных API: constraints Филдинга, HATEOAS, идемпотентность
-→ [[api-grpc-deep-dive]] — gRPC для межсервисной коммуникации: бинарный формат, streaming, 5-7x быстрее
+</details>
 
-Современные паттерны:
-→ [[api-modern-patterns]] — tRPC (type-safe без codegen), Webhooks, API Gateway, BFF
+<details>
+<summary>A product title updates everywhere, but a filtered product list stays stale. Is normalized caching broken?</summary>
 
-Real-time протоколы (транспорт для subscriptions):
-→ [[network-realtime-protocols]] — WebSocket, SSE, WebRTC глубже: механизмы, масштабирование
+Entity merging updates known records. Membership in a filtered or paginated collection requires additional logic or a refetch; the cache cannot infer every server-side query predicate.
 
-Кэширование (слабое место GraphQL):
-→ [[caching-strategies]] — Redis, CDN, HTTP-кэширование — стратегии, актуальные для GraphQL
+</details>
 
----
+<details>
+<summary>Can switching a subscription from WebSocket to SSE recover missed events?</summary>
 
-## Источники
+A transport change alone provides no durable event history. Recovery needs identifiers, retained events or snapshots, and an application-level resumption contract.
 
-### Теоретические основы
-- **Lee B., Voss N., Schäfer M. et al. (2015-2024). GraphQL Specification.** — формальное определение type system, execution model, validation rules
-- **Birrell A., Nelson B. (1984). Implementing Remote Procedure Calls. ACM TOCS.** — формализация RPC, на фоне которой GraphQL предлагает декларативную альтернативу
-- **Hartig O., Pérez J. (2018). Semantics and Complexity of GraphQL. WWW Conference.** — первый формальный анализ семантики и вычислительной сложности GraphQL
+</details>
 
-### Практические руководства
+For the theoretical connection, query validation resembles compiler type checking, while execution schedules dependencies across data sources. Cost analysis asks how a compact operation expands over a data graph. Olaf Hartig and Jorge Pérez's [*Semantics and Complexity of GraphQL*](https://doi.org/10.1145/3178876.3186014) is a further reading on the formal perspective. Its bibliographic identity was checked; the lab does not reproduce the paper's proofs.
 
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [GraphQL Official Specification](https://spec.graphql.org/) | Спецификация | Формальное определение языка |
-| 2 | [GraphQL.org: Learn](https://graphql.org/learn/) | Документация | Официальные гайды, best practices |
-| 3 | [Apollo Federation Docs](https://www.apollographql.com/docs/federation/) | Документация | Federation 2, Router, subgraphs |
-| 4 | [Apollo Client Docs](https://www.apollographql.com/docs/react/) | Документация | Normalized cache, persisted queries |
-| 5 | [Federated Subscriptions in GraphOS](https://www.apollographql.com/blog/federated-subscriptions-in-graphos-real-time-data-at-scale) | Блог | Масштабирование subscriptions через HTTP |
-| 6 | [WunderGraph: Deprecate Subscriptions over WebSockets](https://wundergraph.com/blog/deprecate_graphql_subscriptions_over_websockets) | Блог | SSE vs WebSocket для subscriptions |
-| 7 | [GraphQL Subscriptions at Scale — Medium](https://techpreneurr.medium.com/graphql-subscriptions-at-scale-the-websocket-problem-a6f4e007adb2) | Статья | 50K concurrent users, lessons learned |
-| 8 | [Hasura: Apollo vs Relay vs urql](https://hasura.io/blog/exploring-graphql-clients-apollo-client-vs-relay-vs-urql) | Статья | Детальное сравнение клиентов |
-| 9 | [urql Documentation: Comparison](https://nearform.com/open-source/urql/docs/comparison/) | Документация | urql vs Apollo, подход к кэшированию |
-| 10 | [StackHawk: GraphQL Security](https://www.stackhawk.com/blog/graphql-security/) | Статья | Depth limiting, cost analysis, persisted queries |
-| 11 | [Apollo: Safelisting with Persisted Queries](https://www.apollographql.com/docs/graphos/platform/security/persisted-queries) | Документация | Strict mode, audit mode, PQL |
-| 12 | [Codecentric: Secure GraphQL with Persisted Queries](https://www.codecentric.de/en/knowledge-hub/blog/how-to-secure-a-graphql-service-using-persisted-queries) | Статья | Whitelist подход, build pipeline |
-| 13 | [GraphQL: Lessons After 4 Years — Scaling Subscriptions](https://mattkrick.medium.com/graphql-after-4-years-scaling-subscriptions-d6ea1a8987be) | Блог | Production опыт, Redis Pub/Sub |
-| 14 | [LogRocket: Federated GraphQL](https://blog.logrocket.com/the-what-when-why-and-how-of-federated-graphql/) | Статья | Federation vs Stitching, архитектура |
-| 15 | [Schema Stitching: Approaches](https://the-guild.dev/graphql/stitching/docs/approaches) | Документация | Альтернатива Federation (The Guild) |
-| 16 | [GitHub GraphQL API](https://docs.github.com/en/graphql) | Документация | Node limit, cost-based rate limiting |
-| 17 | [Shopify GraphQL Design Tutorial](https://shopify.dev/docs/api/usage/graphql-basics) | Документация | Production GraphQL для e-commerce |
-| 18 | [DataLoader GitHub](https://github.com/graphql/dataloader) | Библиотека | Batch loading, per-request caching |
-| 19 | [How to GraphQL](https://www.howtographql.com/) | Туториал | Полный курс по GraphQL |
-| 20 | [GraphQL: The Documentary (YouTube)](https://www.youtube.com/watch?v=783ccP__No8) | Видео | История создания GraphQL в Facebook |
+Continue to [Api Grpc Deep Dive](api-grpc-deep-dive.md) for generated messages, streaming, deadlines, and uncertain remote outcomes. [Caching Strategies](caching-strategies.md) extends the cache discussion; [Databases Sql Fundamentals](../databases/databases-sql-fundamentals.md) helps turn resolver traffic into efficient queries. [Api Modern Patterns](api-modern-patterns.md) connects these APIs to gateways, backend-for-frontend services, and webhooks.
 
----
+## Sources and verification boundary
 
-**Последняя верификация**: 2026-02-10
-**Уровень достоверности**: high
-
----
-
-*Проверено: 2026-02-10*
-
----
-
-## Проверь себя
-
-> [!question]- Почему DataLoader создаётся заново на каждый GraphQL-запрос, а не переиспользуется глобально?
-> DataLoader кэширует результаты в рамках одного запроса. Если переиспользовать его глобально, кэш будет утекать между разными пользователями: пользователь A может увидеть данные пользователя B из кэша. Кроме того, глобальный кэш не знает, когда данные устарели — он превращается в неконтролируемый stale cache без стратегии инвалидации. Per-request кэш решает обе проблемы: изоляция данных между запросами и автоматическая очистка после завершения запроса.
-
-> [!question]- В e-commerce приложении каталог товаров запрашивается с мобильного, веб- и IoT-клиента. Каждый клиент показывает разный набор полей. Команда обсуждает выбор между REST и GraphQL. Какие аргументы перевешивают в пользу GraphQL, а при каком условии REST всё же будет лучше?
-> В пользу GraphQL: три разных клиента с разными потребностями — классический сценарий over-fetching/under-fetching. GraphQL позволяет каждому клиенту запрашивать ровно те поля, которые нужны, одним запросом. Не нужно создавать три версии эндпоинтов или BFF-слой. Однако если каталог — публичный API для сторонних интеграторов, или если критично HTTP-кэширование через CDN (например, страницы каталога почти не меняются), REST с OpenAPI будет проще в поддержке, интеграции и кэшировании.
-
-> [!question]- Сервис чата использует GraphQL Subscriptions через WebSocket. При масштабировании до 5 серверов сообщения перестают доходить до части пользователей. В чём причина и как решить?
-> WebSocket-соединение привязано к конкретному серверу. Когда пользователь A на сервере 1 отправляет сообщение, событие публикуется локально — подписчики на серверах 2-5 его не получают. Решение — вынести Pub/Sub за пределы серверов: Redis Pub/Sub или Kafka. Сервер 1 публикует событие в Redis, Redis рассылает его всем подписанным серверам, каждый сервер доставляет данные своим WebSocket-клиентам. Альтернативно можно рассмотреть SSE вместо WebSocket — он проще масштабируется поверх HTTP/2.
-
-> [!question]- Разработчик спроектировал GraphQL-схему, которая один к одному повторяет структуру таблиц в базе данных. Оцените это решение. Какие проблемы возникнут?
-> Это антипаттерн. GraphQL-схема — это API-контракт для клиента, а не отражение внутренней структуры БД. Проблемы: (1) изменение структуры БД ломает API — миграции базы становятся breaking changes; (2) клиенту экспонируются внутренние детали (технические ID, join-таблицы, внутренние статусы); (3) невозможно оптимизировать схему под клиентские сценарии — например, агрегировать данные из нескольких таблиц в один тип; (4) потенциальная утечка чувствительных данных. Schema должна моделировать домен с точки зрения клиента, а не хранилища.
-
----
-
-## Ключевые карточки
-
-GraphQL решает две главные проблемы REST API — какие?
-?
-Over-fetching (сервер возвращает больше данных, чем нужно клиенту) и under-fetching (для связанных данных нужны дополнительные roundtrips). GraphQL позволяет клиенту запросить ровно те поля и связи, которые нужны, в одном запросе.
-
-Что такое N+1 проблема в GraphQL и как DataLoader её решает?
-?
-N+1 — это когда для списка из N элементов каждый resolver делает отдельный запрос к БД (1 + N запросов). DataLoader собирает все вызовы `.load(id)` за один тик event loop и выполняет один batch-запрос (например, `WHERE id IN (...)`) вместо N отдельных. Дополнительно кэширует результаты в рамках одного запроса.
-
-Чем Persisted Queries отличаются от обычных GraphQL-запросов и зачем они нужны?
-?
-При Persisted Queries клиент отправляет не текст запроса, а его SHA-256 хеш. Сервер выполняет только предварительно зарегистрированные запросы. Это закрывает возможность отправки произвольных (в том числе вредоносных) запросов и позволяет использовать GET + CDN-кэширование.
-
-Почему поля в GraphQL nullable по умолчанию (без `!`)?
-?
-Это обеспечивает partial response: если resolver одного поля упал, поле вернёт null и ошибку в массиве errors, но остальные данные ответа доставляются клиенту. В REST аналогичная ошибка привела бы к полному 500. Знак `!` делает поле обязательным, и если оно не может вернуть значение, null «всплывает» к ближайшему nullable родителю.
-
-Что такое Apollo Federation и какую проблему решает?
-?
-Federation позволяет разделить одну большую GraphQL-схему на независимые subgraphs, которыми владеют разные команды. Apollo Router (Gateway) объединяет subgraphs в единый supergraph. Клиент отправляет один запрос, не зная о разделении, а Router разбивает его на подзапросы к нужным subgraphs.
-
-Какой транспорт рекомендуется для GraphQL Subscriptions в 2025 году?
-?
-SSE (Server-Sent Events) или Multipart HTTP вместо WebSocket. SSE работает поверх обычного HTTP/2 с мультиплексингом, автоматическим реконнектом и проще масштабируется. WebSocket оправдан только для bidirectional сценариев (чат с typing indicator).
-
-Как работает complexity-based rate limiting в GraphQL?
-?
-Каждому полю назначается «стоимость» (скаляр — 1, объект — 2, список — multiplier x child_cost). Общая стоимость запроса вычисляется до выполнения. Клиенту выдаётся бюджет (например, 10 000 points/час). Это решает проблему REST-подхода, где один «тяжёлый» GraphQL-запрос стоит столько же, сколько простой.
-
-Чем normalized cache Apollo Client отличается от обычного кэша?
-?
-Apollo Client разбирает ответ и хранит каждый объект отдельно по ключу `__typename:id`. Если другой запрос вернёт тот же объект с обновлёнными данными, все компоненты, использующие этот объект, автоматически получат обновление без ручной инвалидации.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Обзор | [[architecture-overview]] | Общая карта архитектурных тем и навигация по разделу |
-| Следующий шаг | [[api-grpc-deep-dive]] | gRPC для high-performance inter-service communication: бинарный формат, streaming |
-| Альтернатива | [[api-rest-deep-dive]] | REST API глубже: constraints Филдинга, HATEOAS, идемпотентность, HTTP-кэширование |
-| Современные паттерны | [[api-modern-patterns]] | tRPC, Webhooks, API Gateway, BFF — дополнение к REST/GraphQL/gRPC |
-| Кэширование | [[caching-strategies]] | Стратегии кэширования (Redis, CDN, HTTP cache) — слабое место GraphQL |
-| Real-time | [[network-realtime-protocols]] | WebSocket, SSE, WebRTC — транспорт для subscriptions глубже |
-| Микросервисы | [[microservices-vs-monolith]] | Архитектурный контекст для Federation: когда нужны микросервисы |
+The specification and guides linked beside the explanations are the primary references. Additional implementation references are [Apollo Federation](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/federation), [Apollo normalized caching](https://www.apollographql.com/docs/react/caching/overview), and [Automatic Persisted Queries](https://www.apollographql.com/docs/apollo-server/performance/apq). Library versions and execution behavior were checked locally on 2026-10-28. The labs exercise GraphQL.js and DataLoader; no federated router, production cache, broker, or Internet performance measurement is implied.

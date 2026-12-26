@@ -19,8 +19,8 @@ related:
   - "[[ios-gcd-deep-dive]]"
   - "[[android-handler-looper]]"
   - "[[concurrency-vs-parallelism]]"
+modified: 2026-12-26
 ---
-
 # Legacy Concurrency: GCD vs Handler/Looper
 
 ## TL;DR

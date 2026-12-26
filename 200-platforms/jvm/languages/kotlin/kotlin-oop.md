@@ -20,8 +20,8 @@ related:
   - "[[kotlin-basics]]"
   - "[[kotlin-functional]]"
   - "[[design-patterns-overview]]"
+type: concept
 ---
-
 # Kotlin ООП: классы без boilerplate
 
 > **TL;DR:** Data class заменяет 50 строк Java POJO: `data class User(val name: String)` — equals, hashCode, toString, copy автоматически. Sealed class — закрытая иерархия, when проверяет все варианты в compile-time. Value class — type-safe обёртка без runtime overhead. Delegation `by` вместо наследования: `class Printer(writer: Writer) : Writer by writer`.

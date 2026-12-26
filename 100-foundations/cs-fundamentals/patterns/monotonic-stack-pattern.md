@@ -1,7 +1,7 @@
 ---
-title: "Паттерн монотонного стека (Monotonic Stack)"
+title: "Monotonic Stack Pattern"
 created: 2025-12-29
-modified: 2026-02-13
+modified: 2026-11-01
 type: deep-dive
 status: published
 difficulty: intermediate
@@ -25,1210 +25,332 @@ related:
   - "[[sliding-window-pattern]]"
   - "[[two-pointers-pattern]]"
 reading_time: 50
-difficulty: 5
 ---
 
 # Monotonic Stack Pattern
 
-## Теоретические основы
+A monotonic stack retains an ordered set of positions or summaries because some candidates become permanently irrelevant, and its correctness proof must justify every permanent removal. Sometimes the arriving value answers that entry’s pending query; sometimes it replaces a worse future candidate; sometimes it closes a geometric span whose area can now be computed.
 
-> **Монотонный стек** — стек, поддерживающий инвариант: элементы в стеке всегда упорядочены (строго возрастают или строго убывают). При добавлении нового элемента, нарушающего монотонность, все «лишние» элементы извлекаются — именно в этот момент для них вычисляется ответ.
+Start with [[stacks-queues]], [[arrays-strings]] and [[big-o-complexity]]. [[sliding-window-pattern]] supplies the related distinction between dominance and expiration. This chapter develops nearest neighbours, temperature distances, histogram rectangles, water layers and online spans, then connects duplicate ownership to contribution sums and Cartesian trees.
 
-### Инвариант стека
+## Two directions give a pop different meanings
 
-- **Возрастающий стек (снизу вверх):** при push нового элемента `x` — pop все элементы `>= x`. Решает задачу *Next Smaller Element*.
-- **Убывающий стек (снизу вверх):** при push нового элемента `x` — pop все элементы `<= x`. Решает задачу *Next Greater Element*.
+For each position in `[2,1,2,4,3]`, the next strictly greater position is `[3,2,3,None,None]`; the corresponding values are `[4,2,4,None,None]`. “Next” means the nearest qualifying position to the right, rather than the largest value anywhere to the right. A positional answer also permits distances and distinguishes absence from an actual value of -1.
 
-### Amortized-анализ: почему O(n)?
+In a left-to-right scan, the stack contains positions still waiting for an answer. When value `x` arrives, pop waiting positions with values strictly smaller than `x` and assign the current index to them. Each popped position had no qualifying intervening value, or it would already have been resolved; the arriving position is therefore its first strictly greater successor.
 
-Каждый из `n` элементов выполняет ровно один push и не более одного pop. Суммарно: не более `2n` операций со стеком. Следовательно, амортизированная сложность — `O(n)`, несмотря на то что отдельный push может вызвать цепочку pop'ов.
+In a right-to-left scan, the stack instead contains future candidates. Pop candidates whose values are at most the current value before querying the top. Such a candidate cannot answer the current query, and the current position is closer and at least as useful for every still-unprocessed position on the left. The two removal proofs differ because one pop answers a waiting query whereas the other discards a candidate, so their inequalities cannot be interchanged.
 
-### Классические применения
-
-| Задача | Тип стека | Что вычисляется при pop |
-|--------|-----------|------------------------|
-| Next Greater Element | Убывающий | Ближайший правый больший элемент |
-| Largest Rectangle in Histogram | Возрастающий | Площадь с popped bar как высотой |
-| Stock Span | Убывающий | Количество дней с ценой <= текущей |
-| Trapping Rain Water | Убывающий | Объём воды во впадине |
-
-См. также: [[stacks-queues]], [[sliding-window-pattern]] (Monotonic Deque).
-
----
-
-## TL;DR
-
-Monotonic Stack решает задачи "следующий больший/меньший элемент" за O(n). **Ключевая идея: поддерживать монотонность стека** — элементы всегда возрастают или убывают. Превращает O(n²) вложенных циклов в O(n) однопроходный алгоритм. Оптимально для: гистограмм, температур, цен акций.
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: Очередь к окну кинотеатра
-
-Представь очередь людей, стоящих к окну кинотеатра. Каждый хочет видеть кассира. Но высокий человек **загораживает вид** всем, кто ниже и стоит за ним.
-
-```
-Очередь к окошку (→ направление взгляда):
-
-Кассир ← [Петя 160см] [Маша 150см] [Вова 180см] [Аня 155см]
-               ↑            ↑            ↑            ↑
-           видит!     не видит     видит!      не видит
-                      (Петя         (Вова        (Вова
-                      загородил)    выше!)       загородил)
+```mermaid
+flowchart LR
+  A["Input 2,1,2,4,3; arriving index 3 has value 4"] --> B["Forward waiting stack: indices [0,2], values [2,2]"]
+  B --> C["Pop index 2 then 0; both get next-greater index 3"]
+  D["Reverse candidate scan of 2,2,3"] --> E["For index 0, discard equal candidate index 1"]
+  E --> F["Nearest strictly greater candidate is index 2, value 3"]
 ```
 
-**Вопрос:** Для каждого человека — кто следующий, кто загородит ему вид?
+Forward strict-greater resolution leaves values nonincreasing from bottom to top because equal waiting values are retained, whereas reverse candidate search keeps values strictly decreasing after discarding equal candidates. Both are correct because each answers its query under a different stack role.
 
-```
-Петя (160) → Вова (180) — первый, кто выше справа
-Маша (150) → Петя (160) — первый, кто выше справа
-Вова (180) → никто (он самый высокий)
-Аня (155)  → никто (справа никого нет)
-```
+| Requested neighbour relation | Candidate scan: discard top when | Forward next-neighbour resolution: pop waiting value when |
+|---|---|---|
+| Strictly greater `>` | `top <= current` | `waiting < current` |
+| Greater or equal `>=` | `top < current` | `waiting <= current` |
+| Strictly smaller `<` | `top >= current` | `waiting > current` |
+| Smaller or equal `<=` | `top > current` | `waiting >= current` |
 
-Это и есть **Next Greater Element** — найти первого "более высокого" справа.
+For candidate scans, traverse right-to-left for next neighbours and left-to-right for previous neighbours. Query after eliminating failures and before pushing the current position, which excludes self-matching. The table does not say that a previous query is impossible with another scan/role design; it describes these specific invariants. The authored [USACO stack lesson](https://usaco.guide/gold/stacks) develops nearest-smaller scanning.
 
----
+The original visibility example mixed directions: in heights `[160,150,180,155]`, the next greater value for 150 is 180 on its right, while 160 is its previous greater value. A view or skyline metaphor needs an explicit direction and blocking rule before it becomes an algorithm. Keeping indices avoids confusing an entry’s position with its height.
 
-### Аналогия 2: Метрика погоды — "когда станет теплее?"
-
-Ты смотришь прогноз погоды на неделю:
-
-```
-День:        Пн  Вт  Ср  Чт  Пт  Сб  Вс
-Температура: 23° 24° 22° 25° 21° 20° 26°
-```
-
-**Вопрос для каждого дня:** Через сколько дней будет теплее?
-
-```
-Пн (23°) → Вт (24°) = через 1 день
-Вт (24°) → Чт (25°) = через 2 дня
-Ср (22°) → Чт (25°) = через 1 день
-Чт (25°) → Вс (26°) = через 3 дня
-Пт (21°) → Вс (26°) = через 2 дня
-Сб (20°) → Вс (26°) = через 1 день
-Вс (26°) → никогда  = 0 (нет данных)
-```
-
-**Наивный подход:** Для каждого дня просмотреть все дни справа → O(n²).
-
-**Монотонный стек:** Обрабатываем ОТ КОНЦА к началу. Храним в стеке "кандидатов на потепление". Когда видим новый день — убираем из стека все дни, которые холоднее (они уже не нужны!).
-
----
-
-### Аналогия 3: Царь горы (King of the Hill)
-
-Представь ряд столбов разной высоты. На каждый столб может встать человек. Правило: **ты видишь только тех, кто выше тебя и стоит после тебя**.
-
-```
-Высоты столбов: [3, 1, 4, 2, 5]
-
-    5       ← "царь горы" — видит всё справа (никого)
-  4
-3   2
-  1
-│ │ │ │ │
-3 1 4 2 5
-
-Кто кого видит (Next Greater):
-- Столб 3 → видит 4 (первый выше справа)
-- Столб 1 → видит 4 (первый выше справа)
-- Столб 4 → видит 5 (первый выше справа)
-- Столб 2 → видит 5 (первый выше справа)
-- Столб 5 → никого (он царь!)
-```
-
-**Ключевой инсайт:** Низкие столбы "прячутся" за высокими. Если появился высокий столб — все низкие слева больше не могут быть "следующим большим" ни для кого.
-
----
-
-### Числовой пример без кода: Магия стека
-
-**Задача:** Найти Next Greater Element для [2, 1, 2, 4, 3]
-
-**Наивно (O(n²)):** Для каждого элемента просмотреть все справа.
-
-**Монотонный стек (O(n)):** Идём справа налево, храним "кандидатов".
-
-```
-Шаг 1: i=4, arr[4]=3
-  Стек: []
-  Нет кандидатов → NGE[4] = -1
-  Push 3 → Стек: [3]
-
-Шаг 2: i=3, arr[3]=4
-  Стек: [3]
-  3 < 4 → 3 не может быть NGE для 4 или элементов левее
-  Pop 3 → Стек: []
-  Нет кандидатов → NGE[3] = -1
-  Push 4 → Стек: [4]
-
-Шаг 3: i=2, arr[2]=2
-  Стек: [4]
-  4 > 2 → 4 это кандидат!
-  NGE[2] = 4
-  Push 2 → Стек: [4, 2]
-
-Шаг 4: i=1, arr[1]=1
-  Стек: [4, 2]
-  2 > 1 → 2 это кандидат!
-  NGE[1] = 2
-  Push 1 → Стек: [4, 2, 1]
-
-Шаг 5: i=0, arr[0]=2
-  Стек: [4, 2, 1]
-  1 < 2 → Pop → Стек: [4, 2]
-  2 <= 2 → Pop → Стек: [4]
-  4 > 2 → NGE[0] = 4
-  Push 2 → Стек: [4, 2]
-
-Результат: [4, 2, 4, -1, -1]
-```
-
-**Почему O(n)?** Каждый элемент входит в стек ровно 1 раз и выходит максимум 1 раз. Итого: 2n операций.
-
----
-
-### Визуализация: Инверсия перспективы
-
-**Обычное мышление:** "Для элемента X — кто справа больше?"
-
-**Мышление со стеком:** "Для каких элементов СЛЕВА Я являюсь следующим большим?"
-
-```
-Массив: [2, 1, 2, 4, 3]
-         ↓  ↓  ↓  ↓  ↓
-
-Когда обрабатываем 4:
-  В стеке: [3] (индексы элементов, ждущих свой NGE)
-  4 > 3 → Я (4) являюсь NGE для 3!
-  Pop 3, записываем NGE[3] = 4
-
-Когда обрабатываем 2 (первый):
-  В стеке: [4, 2, 1]
-  2 > 1 → Pop 1, NGE[1] = 2
-  2 = 2 → Pop 2, NGE[2] = ...? (зависит от условия <= или <)
-  4 > 2 → Я нашёл свой NGE! NGE[0] = 4
-```
-
-**Инсайт от [DEV.to](https://dev.to/alex_hunter_44f4c9ed6671e/monotonic-stacks-the-pattern-that-makes-next-greater-problems-easy-jd6):** "Вместо вопроса 'кто мой следующий больший?' спрашиваем 'для кого Я являюсь следующим большим?'"
-
----
-
-## Часть 2: Почему Monotonic Stack сложный
-
-### Типичные ошибки студентов
-
-#### Ошибка 1: Путаница с типом стека
-
-**Симптом:** "Получаю неправильные ответы, хотя логика кажется верной"
-
-```
-ПРАВИЛО:
-┌────────────────────────────────────────────────────────┐
-│ Ищем GREATER → поддерживаем DECREASING стек           │
-│ Ищем SMALLER → поддерживаем INCREASING стек           │
-└────────────────────────────────────────────────────────┘
-```
-
-**Почему?**
-
-```
-Decreasing stack: [7, 5, 3, 1]  (сверху 1)
-
-Когда приходит 4:
-  1 < 4 → Pop! Для 1 нашёлся NGE = 4
-  3 < 4 → Pop! Для 3 нашёлся NGE = 4
-  5 > 4 → Stop. 4 ждёт своего NGE.
-  Стек: [7, 5, 4]
-```
-
-Decreasing стек "накапливает" элементы, ожидающие большего. Когда большой элемент появляется — все меньшие "разрешаются".
-
----
-
-#### Ошибка 2: Хранение значений вместо индексов
-
-**Симптом:** "Нашёл NGE, но не могу посчитать РАССТОЯНИЕ"
-
-```
-// ❌ ОШИБКА: храним значения
-stack.push(nums[i])
-// Проблема: как узнать, СКОЛЬКО ДНЕЙ до потепления?
-
-// ✅ ПРАВИЛЬНО: храним индексы
-stack.push(i)
-// Теперь: distance = currentIndex - stack.peek()
-```
-
-**Задача Daily Temperatures:** Нужен ответ "через 3 дня", а не "будет 25°".
-
----
-
-#### Ошибка 3: Неправильный порядок push/pop
-
-**Симптом:** "NGE для элемента — это он сам"
-
-```
-// ❌ ОШИБКА: сначала push, потом pop
-stack.push(i)
-while (stack.top() < nums[i]) {
-    stack.pop()  // Можем удалить только что добавленный!
-}
-
-// ✅ ПРАВИЛЬНО: сначала pop, потом push
-while (stack.top() < nums[i]) {
-    stack.pop()
-}
-stack.push(i)
-```
-
----
-
-#### Ошибка 4: Путаница с направлением обхода
-
-**Два валидных подхода:**
-
-```
-СПРАВА НАЛЕВО (i = n-1 downTo 0):
-  - Стек хранит "кандидатов на NGE справа"
-  - Pop элементы <= текущего (они не могут быть NGE)
-  - Вершина стека = NGE
-  - Push текущий
-
-СЛЕВА НАПРАВО (i = 0 to n-1):
-  - Стек хранит "элементы, ждущие свой NGE"
-  - Pop элементы < текущего (текущий — их NGE!)
-  - Push текущий (он ждёт своего NGE)
-```
-
-**Оба дают O(n), но логика разная!** Выберите один и придерживайтесь.
-
----
-
-#### Ошибка 5: Граничные условия
-
-```
-// ❌ ОШИБКА: не проверяем пустой стек
-result[i] = nums[stack.peek()]  // NullPointerException!
-
-// ✅ ПРАВИЛЬНО: проверяем
-if (stack.isNotEmpty()) {
-    result[i] = nums[stack.peek()]
-} else {
-    result[i] = -1  // Нет NGE
-}
-```
-
----
-
-#### Ошибка 6: Строгое vs нестрогое неравенство
-
-```
-// nums = [2, 2, 2, 2]
-
-// <= : все элементы выталкивают друг друга
-// NGE = [-1, -1, -1, -1]
-
-// < : равные элементы остаются
-// NGE = [2, 2, 2, -1]  (или [-1,-1,-1,-1] в зависимости от задачи)
-```
-
-**Правило:** Читайте условие задачи! "Strictly greater" = `<`, "Greater or equal" = `<=`.
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Стек как "зал ожидания"
-
-**Суть:** Элементы в стеке — это "клиенты", ожидающие своего "обслуживания" (нахождения NGE).
-
-```
-Стек = Зал ожидания
-Новый элемент = Новый специалист
-
-Если новый специалист ЛУЧШЕ (больше):
-  → Он "обслуживает" всех клиентов, которые ждали лучшего
-  → Эти клиенты ВЫХОДЯТ (pop), их NGE найден
-
-Если новый специалист ХУЖЕ (меньше):
-  → Он сам встаёт в очередь ожидания (push)
-```
-
-```
-Массив: [3, 1, 4, 2]
-
-i=0: "Клиент" 3 → Зал: [3]
-i=1: "Клиент" 1 → Зал: [3, 1]  (1 < 3, ждёт)
-i=2: "Специалист" 4 приходит!
-     1 < 4 → Pop! NGE[1] = 4
-     3 < 4 → Pop! NGE[0] = 4
-     4 встаёт в очередь → Зал: [4]
-i=3: "Клиент" 2 → Зал: [4, 2]  (2 < 4, ждёт)
-
-В конце: 4 и 2 не дождались → NGE = -1
-```
-
----
-
-### Модель 2: Amortized O(n) — "каждый элемент входит и выходит один раз"
-
-**Вопрос:** Почему O(n), если внутри цикла есть while?
-
-```
-for (i in 0 until n) {          // n итераций
-    while (stack.isNotEmpty() && condition) {
-        stack.pop()              // Сколько раз?
-    }
-    stack.push(i)
-}
-```
-
-**Анализ:**
-- `push(i)` выполняется ровно n раз (по одному на элемент)
-- `pop()` выполняется максимум n раз (каждый элемент удаляется максимум 1 раз)
-- Итого: **2n операций = O(n)**
-
-**Аналогия:** Турникет на стадионе. Каждый зритель входит один раз и выходит один раз. Сколько бы ни было зрителей в очереди на выход — всего выходов = всего зрителей.
-
----
-
-### Модель 3: "Горизонт видимости"
-
-**Для задачи гистограммы:**
-
-```
-heights = [2, 1, 5, 6, 2, 3]
-
-Представь, что стоишь на каждом столбе и смотришь влево/вправо.
-Твой "горизонт" ограничен первым столбом, который НИЖЕ тебя.
-
-Столб h=5:
-  ← Смотришь влево: первый меньший = 1 (индекс 1)
-  → Смотришь вправо: первый меньший = 2 (индекс 4)
-  Ширина = 4 - 1 - 1 = 2
-  Площадь = 5 × 2 = 10
-```
-
-**Monotonic Stack находит "границы горизонта" за O(n).**
-
----
-
-### Модель 4: Дуализм — Next Greater vs Previous Greater
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                    ДУАЛИЗМ NGE/PGE                      │
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│  Next Greater Element (NGE):                            │
-│    Обход: справа налево (или слева направо с pop-NGE)  │
-│    Вопрос: "Кто справа больше меня?"                   │
-│                                                         │
-│  Previous Greater Element (PGE):                        │
-│    Обход: слева направо                                │
-│    Вопрос: "Кто слева больше меня?"                    │
-│                                                         │
-├─────────────────────────────────────────────────────────┤
-│  Оба используют DECREASING stack для "Greater"         │
-│  Оба используют INCREASING stack для "Smaller"         │
-└─────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 5: Шаблон для всех вариаций
-
-**Универсальный шаблон (по [LeetCode Guide](https://leetcode.com/discuss/post/2347639/a-comprehensive-guide-and-template-for-m-irii/)):**
-
-```
-Параметры выбора:
-1. Направление обхода: left→right или right→left
-2. Тип стека: increasing или decreasing
-3. Когда записывать: при push или при pop
-4. Что хранить: индексы или значения
-
-Комбинации:
-┌──────────────┬───────────┬───────────────┬─────────────┐
-│ Задача       │ Обход     │ Стек          │ Когда NGE?  │
-├──────────────┼───────────┼───────────────┼─────────────┤
-│ Next Greater │ R→L       │ Decreasing    │ При push    │
-│ Next Greater │ L→R       │ Decreasing    │ При pop     │
-│ Prev Greater │ L→R       │ Decreasing    │ При push    │
-│ Next Smaller │ R→L       │ Increasing    │ При push    │
-│ Next Smaller │ L→R       │ Increasing    │ При pop     │
-│ Prev Smaller │ L→R       │ Increasing    │ При push    │
-└──────────────┴───────────┴───────────────┴─────────────┘
-```
-
----
-
-### Практический совет: Начни с малого
-
-**Рекомендация от [Hello Interview](https://www.hellointerview.com/learn/code/stack/monotonic-stack):** Трассируй на массивах длины 3-4, чтобы "почувствовать" push/pop.
-
-```
-Возьми nums = [3, 1, 2]
-
-Нарисуй таблицу:
-┌───┬──────┬───────────┬────────┬───────────────┐
-│ i │ nums │ Стек до   │ Action │ Стек после    │
-├───┼──────┼───────────┼────────┼───────────────┤
-│ 2 │  2   │ []        │ push 2 │ [2]           │
-│ 1 │  1   │ [2]       │ push 1 │ [2,1]         │
-│ 0 │  3   │ [2,1]     │ pop 1  │ [2]           │
-│   │      │ [2]       │ pop 2  │ []            │
-│   │      │ []        │ push 3 │ [3]           │
-└───┴──────┴───────────┴────────┴───────────────┘
-
-NGE: [−1, 2, −1]
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-Массив из 1 миллиона температур. Для каждого дня найти, через сколько дней будет теплее. Наивный подход O(n²) ≈ 10^12 операций ≈ 15+ минут. Monotonic Stack: O(n) ≈ 1 миллисекунда.
-
-**Где используется:**
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| Финансы | Stock span | Дни роста акций |
-| Метеорология | Temperature forecast | Дни до потепления |
-| Визуализация | Histogram area | Максимальный прямоугольник |
-| Water collection | Trapping rain water | Объём воды между столбами |
-| Stock analysis | Price analysis | Maximum profit windows |
-
-**Статистика:**
-- 10-15% задач на интервью используют Monotonic Stack
-- LeetCode: 50+ задач с этим паттерном
-- "Largest Rectangle in Histogram" — классика FAANG
-
----
-
-## Prerequisites (Что нужно знать)
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Стек** | Monotonic Stack — это стек с дополнительным свойством | [[stacks-queues]] |
-| **Массивы** | Работа с индексами и итерация | [[arrays-strings]] |
-| **Big O нотация** | Понимание O(n) amortized | [[big-o-complexity]] |
-| **CS: LIFO** | Last-In-First-Out — ключевое свойство стека | Структуры данных |
-| **CS: Монотонность** | Свойство: элементы упорядочены (все возрастают или убывают) | Математика |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь очередь детей по росту. Новый ребёнок приходит и все, кто ниже него, уходят из очереди. В итоге в очереди дети стоят от высокого к низкому.
-
-```
-Очередь (от высокого к низкому):
-
-Пришёл Петя (150 см):   [Петя-150]
-Пришла Маша (140 см):   [Петя-150, Маша-140]
-Пришёл Вова (160 см):   Петя и Маша уходят → [Вова-160]
-
-Вова "вытеснил" всех, кто ниже!
-```
-
-### Формальное определение
-
-**Monotonic Stack** — структура данных, поддерживающая инвариант: элементы в стеке всегда упорядочены (строго возрастают или строго убывают от дна к вершине).
-
-**4 типа:**
-
-```
-1. Strictly Increasing (снизу вверх)
-   [1, 3, 5, 7] — каждый следующий больше
-   Используется для: Next Greater Element
-
-2. Non-decreasing (≤)
-   [1, 3, 3, 5] — равенство допускается
-
-3. Strictly Decreasing
-   [7, 5, 3, 1] — каждый следующий меньше
-   Используется для: Next Smaller Element
-
-4. Non-increasing (≥)
-   [7, 5, 5, 3] — равенство допускается
-```
-
-**Правило выбора:**
-
-```
-Ищем Next Greater  → Decreasing Stack (убывающий)
-Ищем Next Smaller  → Increasing Stack (возрастающий)
-Ищем Previous Greater → Decreasing Stack (от начала)
-Ищем Previous Smaller → Increasing Stack (от начала)
-```
-
----
-
-## Терминология
-
-| Термин | Определение | Пример |
-|--------|-------------|--------|
-| **Monotonic** | Однонаправленно изменяющийся | Всегда растёт или убывает |
-| **Next Greater Element (NGE)** | Первый элемент справа, который больше | [1,3,2,4]: NGE(3)=4 |
-| **Next Smaller Element (NSE)** | Первый элемент справа, который меньше | [3,1,2]: NSE(3)=1 |
-| **Previous Greater (PGE)** | Первый элемент слева, который больше | [1,3,2]: PGE(2)=3 |
-| **Span** | Количество дней подряд с меньшим значением | Stock span |
-| **Pop condition** | Условие удаления из стека | stack.top() < current |
-
----
-
-## Как это работает?
-
-### Next Greater Element
-
-```
-Вход: [2, 1, 2, 4, 3]
-Ищем: для каждого элемента — первый справа, который больше
-
-Используем: Decreasing Stack (храним индексы)
-
-Проход справа налево:
-
-i=4, arr[4]=3:  stack=[]        NGE[4]=-1     push(4) → [4]
-i=3, arr[3]=4:  stack=[4]       arr[4]=3 < 4, pop
-                stack=[]        NGE[3]=-1     push(3) → [3]
-i=2, arr[2]=2:  stack=[3]       arr[3]=4 > 2  NGE[2]=4  push(2) → [3,2]
-i=1, arr[1]=1:  stack=[3,2]     arr[2]=2 > 1  NGE[1]=2  push(1) → [3,2,1]
-i=0, arr[0]=2:  stack=[3,2,1]   arr[1]=1 < 2, pop → [3,2]
-                                arr[2]=2 ≤ 2, pop → [3]
-                                arr[3]=4 > 2  NGE[0]=4  push(0) → [3,0]
-
-Результат: NGE = [4, 2, 4, -1, -1]
-```
-
-**Визуализация:**
-
-```
-Массив: [2, 1, 2, 4, 3]
-         ↓  ↓  ↓  ↓  ↓
-NGE:    [4, 2, 4, -1,-1]
-
-2 → 4 (первый справа > 2)
-1 → 2 (первый справа > 1)
-2 → 4 (первый справа > 2)
-4 → -1 (нет элемента > 4)
-3 → -1 (нет элемента справа)
-```
-
-### Largest Rectangle in Histogram
-
-```
-Вход: heights = [2, 1, 5, 6, 2, 3]
-
-Идея: для каждого столбца найти ширину прямоугольника,
-      где этот столбец — минимальная высота.
-
-Для столбца с высотой h:
-- левая граница = Previous Smaller Element
-- правая граница = Next Smaller Element
-- ширина = right - left - 1
-- площадь = h × ширина
-
-heights: [2, 1, 5, 6, 2, 3]
-index:    0  1  2  3  4  5
-
-PSE:     [-1, -1, 1, 2, 1, 4]  (индексы)
-NSE:     [1,  6, 4, 4, 6, 6]   (индексы, 6 = конец)
-
-Столбец 0 (h=2): width = 1 - (-1) - 1 = 1, area = 2×1 = 2
-Столбец 1 (h=1): width = 6 - (-1) - 1 = 6, area = 1×6 = 6
-Столбец 2 (h=5): width = 4 - 1 - 1 = 2, area = 5×2 = 10 ← максимум!
-Столбец 3 (h=6): width = 4 - 2 - 1 = 1, area = 6×1 = 6
-Столбец 4 (h=2): width = 6 - 1 - 1 = 4, area = 2×4 = 8
-Столбец 5 (h=3): width = 6 - 4 - 1 = 1, area = 3×1 = 3
-
-Максимум: 10
-```
-
-**Визуализация гистограммы:**
-
-```
-     █
-   █ █
-   █ █   █
-   █ █ █ █
- █ █ █ █ █
- █ █ █ █ █
- 2 1 5 6 2 3
-
-Максимальный прямоугольник (h=5, w=2):
-     ▓
-   ▓ ▓
-   █ █   █
-   █ █ █ █
- █ █ █ █ █
- █ █ █ █ █
-```
-
----
-
-## Сложность операций
-
-| Операция | Time | Space | Примечание |
-|----------|------|-------|------------|
-| Next Greater Element | O(n) | O(n) | Каждый элемент push/pop раз |
-| Next Smaller Element | O(n) | O(n) | Аналогично |
-| Largest Rectangle | O(n) | O(n) | Один проход |
-| Trapping Rain Water | O(n) | O(n) | Или O(1) с two pointers |
-| Daily Temperatures | O(n) | O(n) | Классическая NGE |
-
-**Почему O(n)?**
-- Каждый элемент добавляется в стек ровно 1 раз
-- Каждый элемент удаляется из стека максимум 1 раз
-- Итого: 2n операций = O(n)
-
----
-
-## Реализация
-
-### Next Greater Element (Kotlin)
-
-```kotlin
-/**
- * NEXT GREATER ELEMENT — для каждого элемента найти первый больший справа
- *
- * Идея: идём справа налево, храним в стеке "кандидатов на NGE".
- * Стек УБЫВАЮЩИЙ: вершина — наименьший кандидат.
- * Когда встречаем элемент больше вершины — вершина уже не может быть NGE
- * для элементов левее (они будут ≥ текущего), поэтому удаляем её.
- *
- * ПОШАГОВЫЙ ПРИМЕР: nums = [2, 1, 2, 4, 3]
- *
- * i=4: stack=[], result[4]=-1, push(4) → stack=[4]
- * i=3: nums[4]=3 < 4, pop → stack=[], result[3]=-1, push(3) → stack=[3]
- * i=2: nums[3]=4 > 2, result[2]=4, push(2) → stack=[3,2]
- * i=1: nums[2]=2 > 1, result[1]=2, push(1) → stack=[3,2,1]
- * i=0: nums[1]=1 ≤ 2, pop → [3,2], nums[2]=2 ≤ 2, pop → [3], result[0]=4
- *
- * Результат: [4, 2, 4, -1, -1]
- */
-fun nextGreaterElement(nums: IntArray): IntArray {
-    val n = nums.size
-    val result = IntArray(n) { -1 }
-    // Храним ИНДЕКСЫ, не значения — так можем вычислить расстояние
-    val stack = ArrayDeque<Int>()
-
-    // Идём справа налево: когда обрабатываем i, в стеке уже есть все
-    // элементы справа от i. Стек содержит "кандидатов на NGE".
-    for (i in n - 1 downTo 0) {
-        // Убираем все элементы ≤ текущего — они НЕ МОГУТ быть NGE:
-        // 1) Они меньше или равны nums[i]
-        // 2) Для элементов левее nums[i] будет "ближе" и >= них
-        while (stack.isNotEmpty() && nums[stack.peek()] <= nums[i]) {
-            stack.pop()
-        }
-
-        // Если стек не пуст, вершина — первый элемент справа, который > nums[i]
-        if (stack.isNotEmpty()) {
-            result[i] = nums[stack.peek()]
-        }
-
-        // Добавляем текущий индекс — он может быть NGE для элементов левее
-        stack.push(i)
-    }
-
-    return result
-}
-```
-
-### Daily Temperatures (Kotlin)
-
-```kotlin
-/**
- * DAILY TEMPERATURES — сколько дней ждать до более тёплого дня?
- *
- * Идея: идём слева направо. В стеке храним индексы дней, для которых
- * ещё не нашли более тёплый день. Когда встречаем тёплый день —
- * он является ответом для всех дней в стеке с меньшей температурой.
- *
- * ПОШАГОВЫЙ ПРИМЕР: temperatures = [73, 74, 75, 71, 69, 72, 76, 73]
- *
- * i=0: stack=[], push(0) → [0]
- * i=1: 74 > 73, pop(0), result[0]=1, push(1) → [1]
- * i=2: 75 > 74, pop(1), result[1]=1, push(2) → [2]
- * i=3: 71 < 75, push(3) → [2,3]
- * i=4: 69 < 71, push(4) → [2,3,4]
- * i=5: 72 > 69, pop(4), result[4]=1; 72 > 71, pop(3), result[3]=2, push(5) → [2,5]
- * i=6: 76 > 72, pop(5), result[5]=1; 76 > 75, pop(2), result[2]=4, push(6) → [6]
- * i=7: 73 < 76, push(7) → [6,7]
- *
- * Результат: [1, 1, 4, 2, 1, 1, 0, 0]
- */
-fun dailyTemperatures(temperatures: IntArray): IntArray {
-    val n = temperatures.size
-    // По умолчанию 0 — означает "более тёплого дня не будет"
-    val result = IntArray(n)
-    // Храним индексы дней, ожидающих более тёплого дня
-    val stack = ArrayDeque<Int>()
-
-    for (i in 0 until n) {
-        // Пока текущая температура ВЫШЕ температуры дня на вершине стека —
-        // значит, для того дня мы нашли ответ!
-        while (stack.isNotEmpty() && temperatures[i] > temperatures[stack.peek()]) {
-            val prevDay = stack.pop()
-            // Разница индексов = количество дней ожидания
-            result[prevDay] = i - prevDay
-        }
-        // Текущий день тоже ждёт более тёплого
-        stack.push(i)
-    }
-
-    return result
-}
-```
-
-### Largest Rectangle in Histogram (Kotlin)
-
-```kotlin
-/**
- * LARGEST RECTANGLE IN HISTOGRAM — найти максимальный прямоугольник
- *
- * Идея: для каждого столбца h найти, как далеко он может "расшириться"
- * влево и вправо (до столбцов ниже него). Ширина × высота = площадь.
- *
- * Используем ВОЗРАСТАЮЩИЙ стек:
- * - Когда встречаем столбец НИЖЕ вершины стека — столбец на вершине
- *   нашёл свою правую границу (текущий столбец)
- * - Левая граница = предыдущий элемент в стеке
- *
- * ПОШАГОВЫЙ ПРИМЕР: heights = [2, 1, 5, 6, 2, 3]
- *
- * i=0, h=2: push(0) → [0]
- * i=1, h=1: 1 < 2, pop(0), height=2, width=1, area=2, push(1) → [1]
- * i=2, h=5: push(2) → [1,2]
- * i=3, h=6: push(3) → [1,2,3]
- * i=4, h=2: 2 < 6, pop(3), height=6, width=1, area=6
- *           2 < 5, pop(2), height=5, width=2, area=10 ← МАКСИМУМ!
- *           push(4) → [1,4]
- * i=5, h=3: push(5) → [1,4,5]
- * i=6, h=0: выталкиваем всё, считаем оставшиеся площади
- *
- * Максимум: 10 (столбцы 5 и 6 высотой 5)
- */
-fun largestRectangleArea(heights: IntArray): Int {
-    val n = heights.size
-    val stack = ArrayDeque<Int>()
-    var maxArea = 0
-
-    // Добавляем виртуальный столбец высоты 0 в конец — это "вытолкнет"
-    // все оставшиеся столбцы из стека и мы посчитаем их площади
-    for (i in 0..n) {
-        val h = if (i == n) 0 else heights[i]
-
-        // Если текущий столбец НИЖЕ вершины стека — столбец на вершине
-        // нашёл свою ПРАВУЮ границу (дальше расшириться не может)
-        while (stack.isNotEmpty() && h < heights[stack.peek()]) {
-            val height = heights[stack.pop()]
-
-            // Левая граница = следующий элемент в стеке (первый НИЖЕ него слева)
-            // Если стек пуст — значит, этот столбец минимальный, ширина = i
-            val width = if (stack.isEmpty()) i else i - stack.peek() - 1
-
-            maxArea = maxOf(maxArea, height * width)
-        }
-
-        stack.push(i)
-    }
-
-    return maxArea
-}
-```
-
-### Trapping Rain Water (Java)
-
-```java
-/**
- * TRAPPING RAIN WATER — сколько воды поместится между столбами?
- *
- * Идея со стеком: обрабатываем воду ПОСЛОЙНО (по горизонтали).
- * Когда находим столбец выше дна — можем "залить" слой воды.
- *
- * ПОШАГОВЫЙ ПРИМЕР: height = [0, 1, 0, 2, 1, 0, 1, 3, 2, 1, 2, 1]
- *
- *       █
- *   █   ██ █
- * █ ██ ████ █
- * 0 1 0 2 1 0 1 3 2 1 2 1
- *
- * Вода собирается в "впадинах" между высокими столбцами.
- * Стек хранит индексы столбцов в порядке убывания высоты.
- * Когда встречаем столбец выше вершины — "заливаем" воду в промежуток.
- */
-public int trap(int[] height) {
-    int n = height.length;
-    if (n == 0) return 0;
-
-    Deque<Integer> stack = new ArrayDeque<>();
-    int water = 0;
-
-    for (int i = 0; i < n; i++) {
-        // Пока текущий столбец ВЫШЕ столбца на вершине стека —
-        // можем "залить" слой воды над вершиной
-        while (!stack.isEmpty() && height[i] > height[stack.peek()]) {
-            int bottom = stack.pop();  // Дно "бассейна"
-
-            // Если стек пуст — нет левой стенки, вода вытечет
-            if (stack.isEmpty()) break;
-
-            int left = stack.peek();  // Левая стенка
-
-            // Ширина бассейна = расстояние между стенками минус сами стенки
-            int width = i - left - 1;
-
-            // Высота воды ограничена МЕНЬШЕЙ из стенок минус дно
-            // Вода не может быть выше, чем min(левая, правая стенка)
-            int waterHeight = Math.min(height[i], height[left]) - height[bottom];
-
-            water += width * waterHeight;
-        }
-
-        stack.push(i);
-    }
-
-    return water;
-}
-```
-
-### Stock Span (Python)
+Run the Python examples from `100-foundations/cs-fundamentals/examples/`.
 
 ```python
-"""
-STOCK SPAN — сколько дней подряд цена была ≤ текущей?
+from monotonic_stack_models import neighbours, forward_greater, circular_greater, daily_temperatures
 
-Идея: храним пары (цена, span). Когда приходит новая цена,
-"поглощаем" все дни с ценой ≤ текущей, суммируя их span'ы.
+assert neighbours([2,1,2,4,3]) == [3,2,3,None,None]
+assert forward_greater([2,1,2,4,3]) == neighbours([2,1,2,4,3])
+assert neighbours([2,2,3]) == [2,2,None]
+assert neighbours([2,2,3], relation=">=") == [1,2,None]
+assert neighbours([-2,-1]) == [1,None]
+assert circular_greater([1,2,1]) == [1,None,1]
+assert daily_temperatures([23,24,22,25,21,20,26]) == [1,2,1,3,2,1,0]
+```
 
-ПОШАГОВЫЙ ПРИМЕР: prices = [100, 80, 60, 70, 60, 75, 85]
+Daily Temperatures converts a strictly greater future index into a positive distance and uses zero when no warmer observation exists in the supplied sequence. The original eight-day example `[73,74,75,71,69,72,76,73]` returns `[1,1,4,2,1,1,0,0]`. Equal temperatures do not count as warmer, and observations need not represent consecutive calendar days.
 
-День 1: price=100, span=1, stack=[(100,1)]
-День 2: price=80 < 100, span=1, stack=[(100,1), (80,1)]
-День 3: price=60 < 80, span=1, stack=[(100,1), (80,1), (60,1)]
-День 4: price=70 > 60, pop (60,1), span=1+1=2, stack=[(100,1), (80,1), (70,2)]
-День 5: price=60 < 70, span=1, stack=[(100,1), (80,1), (70,2), (60,1)]
-День 6: price=75 > 60, pop (60,1), span=2
-              75 > 70, pop (70,2), span=4
-              75 < 80, stop, stack=[(100,1), (80,1), (75,4)]
-День 7: price=85 > 75, pop (75,4), span=5
-              85 > 80, pop (80,1), span=6
-              85 < 100, stop, stack=[(100,1), (85,6)]
+For a circular query, scan the positions twice but push each original position only on the first pass. The second pass resolves candidates across the end boundary. A strict comparison cannot choose the same position as its own answer; empty input needs no modulo operation. Using two passes also avoids forming an overflowing native `2*n` loop bound.
 
-Результат: [1, 1, 1, 2, 1, 4, 6]
-"""
+## Why a long pop burst does not make the batch quadratic
+
+Every original index is pushed once and popped at most once in the ordinary scans. Unresolved entries may remain at the end, so “every entry is popped exactly once” is false. The total number of stack mutations is at most `2n`, while output allocation, predicate checks and validation add their own linear work.
+
+A potential argument makes the cost unit explicit. If an arrival performs `k` pops and one push, its mutation cost is `k+1` and the potential `stack.size` changes by `1-k`. The amortized mutation charge is therefore 2. One arrival can still take linear time, and a decreasing price sequence can retain every past entry; amortized constant update work is not a worst-case latency or bounded-memory guarantee.
+
+Python’s [list-as-stack documentation](https://docs.python.org/3/tutorial/datastructures.html) uses append/pop at the end. The native Kotlin examples likewise use the last end as the top through [ArrayDeque operations](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/-array-deque/). Java’s [Deque interface](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Deque.html) also supports a head-based push/pop convention. Choose matching end operations rather than mixing those conventions or assuming Java method names exist on Kotlin’s deque.
+
+## Histogram rectangles need completed boundaries
+
+For unit-width bars `[2,1,5,6,2,3]`, the maximum rectangle has height 5 across positions 2 and 3, giving area 10. Its half-open span is `[2,4)`. Height 6 limits a narrower rectangle, and the lower bar at position 4 closes both pending high candidates.
+
+```mermaid
+flowchart LR
+  A["Bars [2,1,5,6,2,3]"] --> B["At right index 4, incoming height 2 closes height 6 at index 3"]
+  B --> C["Then pop height 5 at index 2; remaining top is index 1"]
+  C --> D["Left = 1 + 1; right = 4; width 2; area 5 × 2 = 10"]
+```
+
+Maintain indices with nondecreasing heights. When a lower bar arrives, pop a pending bar; the current index is its right limit and the new stack top determines the left limit. Compute width `right-leftBarrier-1`. The example implementation then explicitly drains real indices at end-of-input, so it never needs to push or dereference a virtual array position.
+
+With equal heights retained, a left barrier after one pop may be equal rather than strictly smaller. In `[2,2,1]`, the later height-two bar first receives a narrower interval; the earlier equal bar subsequently receives the full plateau width. This suffices for the maximum objective, although it is not a proof that every popped bar immediately receives its widest possible interval.
+
+A zero sentinel with strict popping can also be correct on nonnegative heights. It flushes positive bars but may leave zero bars, which cannot improve the area and therefore do not establish an incorrect maximum. Explicit draining merely makes completion and index validity easier to inspect.
+
+The Python rectangle result carries area, height, original anchor and the exact half-open span. Check that all covered bars reach the proposed height and that `area = height * width`. Empty or all-zero input returns the zero-area empty certificate. Native multiplication widens before computing the product; two maximum `Int` bars have area 4,294,967,294, not an overflowing `Int` result. [Kotlin numeric semantics](https://kotlinlang.org/docs/numbers.html) explain the intermediate-expression issue.
+
+```python
+from monotonic_stack_models import Rectangle, histogram_rectangle, trap_layers
+
+assert histogram_rectangle([2,1,5,6,2,3]) == Rectangle(10,2,4,5,2)
+assert histogram_rectangle([2,2]).area == 4
+assert histogram_rectangle([0,0]).area == 0
+assert trap_layers([0,1,0,2,1,0,1,3,2,1,2,1]) == 6
+```
+
+A divide-and-conquer histogram method also needs its minimum-query cost stated. Scanning each interval for its minimum gives quadratic worst-case work on an unbalanced split. A range-minimum structure changes that recurrence; it does not make every divide-and-conquer implementation automatically `O(n log n)`. The stack computes the required boundary structure directly in linear total transitions.
+
+## Water is accumulated in layers, not as histogram rectangles
+
+For trapped water, keep a nonincreasing stack of wall indices. An arriving higher wall pops a basin bottom; the remaining top supplies a left wall. If no left wall remains, that pop encloses no water. Otherwise the new layer has width `right-left-1` and depth `min(leftHeight,rightHeight)-bottomHeight`.
+
+```mermaid
+flowchart LR
+  A["Heights 3,1,2: right wall 2 closes bottom 1"] --> B["Layer: width 1 × depth 1 = 1"]
+  B --> C["Append height 3: close the height-2 candidate"]
+  C --> D["New layer: width 2 × depth 1 = 2; total 3"]
+```
+
+These layers occupy different vertical bands, which is why a wider later layer does not recount the lower water already added. The original twelve-bar example totals 6. [[two-pointers-pattern]] computes the same quantity by finalizing column heights with constant auxiliary state; this stack variant uses linear candidate storage. The Java implementation preserves the original layer method and widens both width/depth arithmetic and the accumulated total.
+
+![[../figures/monotonic-water-layers.png]]
+
+The lower blue cell remains after the fourth wall arrives, while the upper teal band adds two cells over different columns; it therefore adds area 2 without counting the original cell twice.
+
+## Online stock spans compress past observations
+
+A stock span counts the consecutive suffix of observations whose values are at most the current value, including the current observation. It describes the supplied history rather than forecasting a price or return. For `[100,80,60,70,60,75,85]`, the spans are `[1,1,1,2,1,4,6]`.
+
+Store decreasing `(price,span)` summaries. When the next price is no smaller than the top price, absorb that top’s entire span. The summaries partition the processed history into contiguous blocks; their span weights sum to the number of observations. Equal values must merge for this at-most relation even though equal temperatures do not satisfy strictly warmer queries.
+
+```mermaid
+flowchart LR
+  A["Before 85: [(100,1),(80,1),(75,4)]"] --> B["Start current span at 1; absorb (75,4) and (80,1)"]
+  B --> C["Stop at price 100; current span = 1 + 4 + 1 = 6"]
+  C --> D["After: [(100,1),(85,6)]; weights still partition all 7 observations"]
+```
+
+Here is a complete Python program retaining the original stateful API. Validation occurs before mutation, and its counters expose the aggregate push/pop argument.
+
+```python
+def integer(value):
+    if type(value) is not int: raise ValueError("exact integer required")
+    return value
+
+
 class StockSpanner:
-    def __init__(self):
-        # Храним пары (цена, span)
-        # span = количество дней подряд с ценой ≤ этой (включая сам день)
-        self.stack = []
-
-    def next(self, price: int) -> int:
-        span = 1  # Как минимум сам текущий день
-
-        # Объединяем span'ы всех дней с ценой ≤ текущей
-        # Эти дни "поглощаются" текущим днём
-        while self.stack and self.stack[-1][0] <= price:
-            span += self.stack.pop()[1]
-
-        self.stack.append((price, span))
+    def __init__(self):self.stack=[];self.seen=0;self.total_pops=0;self.last_pops=0
+    def next(self,price):
+        integer(price)
+        span=1;pops=0
+        while self.stack and self.stack[-1][0]<=price:
+            span+=self.stack.pop()[1];pops+=1
+        self.stack.append((price,span));self.seen+=1;self.last_pops=pops;self.total_pops+=pops
         return span
+
+prices = [100,80,60,70,60,75,85]
+stock = StockSpanner()
+assert [stock.next(value) for value in prices] == [1,1,1,2,1,4,6]
+assert stock.stack == [(100,1),(85,6)]
+assert stock.total_pops <= stock.seen
 ```
 
----
+This update can answer immediately because it asks about the past. A next-greater query asks about the future and may remain unresolved until a later arrival or end-of-stream. A batch histogram also needs completion of pending bars; an increasing prefix does not automatically give an online maximum just because no pops have occurred yet.
 
-## Распространённые ошибки
+## Contributions require one owner for equal minima
 
-### 1. Неправильный тип монотонности
+To sum all subarray minima, assign each interval to one occurrence of its minimum. The contribution of index `i` is `a[i] * (i-L) * (R-i)`, where `L` and `R` are blocking indices. The factors are distances, not the boundary indices themselves.
 
-```kotlin
-// ❌ НЕПРАВИЛЬНО: возрастающий стек для Next Greater
-while (stack.isNotEmpty() && nums[stack.peek()] < nums[i]) {
-    // Это даёт Previous Smaller, не Next Greater!
-}
+For rightmost-minimum ownership, use a strictly smaller blocker on the left and a smaller-or-equal blocker on the right, so equal minima may occur to the owner’s left but not to its right. On `[2,2]`, index 0 owns only its singleton, while index 1 owns its singleton and the full interval. The total is 6.
 
-// ✅ ПРАВИЛЬНО: убывающий стек для Next Greater
-while (stack.isNotEmpty() && nums[stack.peek()] <= nums[i]) {
-    stack.pop()
-}
-result[i] = if (stack.isEmpty()) -1 else nums[stack.peek()]
+```mermaid
+flowchart LR
+  A["Values [2,2]: three nonempty intervals"] --> B["Rightmost ownership: index 0 gets 1 interval; index 1 gets 2"]
+  B --> C["2 × 1 + 2 × 2 = 6"]
+  A --> D["Strict blockers on both sides let both indices claim the full interval"]
+  D --> E["Incorrect total 8; duplicate ownership counted twice"]
 ```
 
-### 2. Хранение значений вместо индексов
+Using non-strict blockers on both sides can instead leave an interval unclaimed. The symmetric alternative, previous smaller-or-equal and next strictly smaller, assigns leftmost ownership and is equally valid if used consistently. Duplicate overlap is harmless when taking a maximum over histogram candidates, but it is wrong when adding ownership contributions.
 
-```kotlin
-// ❌ НЕПРАВИЛЬНО: теряем информацию о позиции
-val stack = ArrayDeque<Int>()  // значения
-stack.push(nums[i])
-// Как узнать, на каком расстоянии NGE?
+The lab returns exact signed integer totals. If a problem requests a modulus, apply that contract to the sum; reducing values before order comparisons would change the minima. Sum of subarray maxima uses the dual relation, and the difference between maximum and minimum contributions gives the sum of subarray ranges.
 
-// ✅ ПРАВИЛЬНО: храним индексы
-val stack = ArrayDeque<Int>()  // индексы
-stack.push(i)
-result[prevIdx] = i - prevIdx  // можем вычислить расстояние
+```python
+from monotonic_stack_models import minimum_contributions, sum_subarray_minima, cartesian_tree, tree_rmq
+
+assert [c.count for c in minimum_contributions([2,2])] == [1,2]
+assert sum_subarray_minima([2,2]) == 6
+assert sum_subarray_minima([-1,-1]) == -3
+values = [2,1,5,6,2,3]
+tree = cartesian_tree(values)
+assert tree_rmq(tree,2,5) == 4  # inclusive query: minimum over positions 2..5
 ```
 
-### 3. Забыть обработать оставшиеся элементы
+## Cartesian trees connect the scan to range queries
+
+A minimum Cartesian tree keeps the original position order in an inorder traversal and obeys a min-heap order by value. The lab breaks equal-value ties by `(value,index)`, so its root choice prefers the leftmost minimum. This is a separate tie contract from the rightmost contribution ownership above.
+
+```mermaid
+flowchart TB
+  N1["Index 1: value 1"] --> N0["Index 0: value 2"]
+  N1 --> N4["Index 4: value 2"]
+  N4 --> N2["Index 2: value 5"]
+  N4 --> N5["Index 5: value 3"]
+  N2 --> N3["Index 3: value 6"]
+```
+
+Build it with a stack of the current rightmost path. A new lower-priority node pops the suffix it will adopt as its left subtree; the remaining top, if any, becomes its parent and receives it as a right child. Each node is pushed and popped at most once. The [authored RMQ-to-LCA explanation](https://cp-algorithms.com/graph/rmq_linear.html) develops this connection.
+
+The lowest common ancestor of the endpoint positions identifies a range minimum. The lab’s reference query walks parent chains and can take linear time, since the Cartesian tree need not be balanced. Faster RMQ needs additional preprocessing, such as a suitable LCA structure or [[sparse-table]]; dynamic value updates require a different maintenance contract, as in [[segment-tree]]. A linear tree construction is not by itself a constant-time query engine.
+
+## Complete native programs and further study
+
+The Kotlin program preserves the original next-greater, temperature and histogram families. Its primary neighbour result is an index, with -1 as an impossible index; the legacy value adapter preserves the old -1 output convention and its ambiguity when -1 is a real value. Save it as `MonotonicStacks.kt`, compile with `kotlinc MonotonicStacks.kt -include-runtime -d monotonic.jar`, and run `java -jar monotonic.jar`.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: элементы в стеке без NGE не обработаны
-for (i in 0 until n) {
-    while (stack.isNotEmpty() && nums[i] > nums[stack.peek()]) {
-        result[stack.pop()] = nums[i]
+package monotonicstacks
+
+// Every stack uses its last end as the top. Arrays stay stable during scans.
+fun nextGreaterIndices(a: IntArray, orEqual: Boolean = false): IntArray {
+    val result = IntArray(a.size) { -1 }
+    val stack = ArrayDeque<Int>()
+    for (i in a.lastIndex downTo 0) {
+        while (stack.isNotEmpty()) {
+            val top = stack.last()
+            val failsRelation = if (orEqual) a[top] < a[i] else a[top] <= a[i]
+            if (!failsRelation) break
+            stack.removeLast()
+        }
+        if (stack.isNotEmpty()) result[i] = stack.last()
+        stack.addLast(i)
     }
-    stack.push(i)
-}
-// Элементы в стеке остаются с result = 0, но не -1
-
-// ✅ ПРАВИЛЬНО: явно инициализируем -1 или обрабатываем
-// Инициализируем -1 заранее — элементы без NGE останутся с -1
-val result = IntArray(n) { -1 }
-```
-
-### 4. Строгое vs нестрогое сравнение
-
-```kotlin
-// ❌ МОЖЕТ БЫТЬ НЕПРАВИЛЬНО в зависимости от задачи
-while (stack.isNotEmpty() && nums[stack.peek()] < nums[i])  // строгое
-
-// ✅ Для классического NGE (первый строго больший):
-while (stack.isNotEmpty() && nums[stack.peek()] <= nums[i])  // нестрогое
-// Нестрогое сравнение нужно для дубликатов: [2, 2, 3]
-// Для первой 2 NGE = 3 (не вторая 2!), поэтому убираем равные тоже
-```
-
-### 5. Неправильное направление обхода
-
-```kotlin
-// Для Next Greater/Smaller: обычно слева направо (или справа налево)
-// Для Previous Greater/Smaller: слева направо
-
-// ❌ НЕПРАВИЛЬНО: обход в неправильном направлении
-for (i in n - 1 downTo 0) {  // справа налево
-    // Это для Next Greater, не Previous Greater
+    return result
 }
 
-// ✅ ПРАВИЛЬНО для Previous Greater:
-for (i in 0 until n) {  // слева направо
-    while (stack.isNotEmpty() && nums[stack.peek()] <= nums[i]) {
-        stack.pop()
+// This legacy value adapter cannot distinguish a real -1 from absence.
+fun nextGreaterElement(a: IntArray): IntArray =
+    nextGreaterIndices(a).map { if (it < 0) -1 else a[it] }.toIntArray()
+
+fun nextGreaterForward(a: IntArray): IntArray {
+    val result = IntArray(a.size) { -1 }
+    val stack = ArrayDeque<Int>()
+    for (i in a.indices) {
+        while (stack.isNotEmpty() && a[stack.last()] < a[i]) {
+            result[stack.removeLast()] = i
+        }
+        stack.addLast(i)
     }
-    previousGreater[i] = if (stack.isEmpty()) -1 else stack.peek()
-    stack.push(i)
+    return result
+}
+
+fun dailyTemperatures(a: IntArray): IntArray =
+    nextGreaterForward(a).mapIndexed { i, j -> if (j < 0) 0 else j - i }.toIntArray()
+
+fun largestRectangleArea(a: IntArray): Long {
+    require(a.all { it >= 0 })
+    val stack = ArrayDeque<Int>()
+    var best = 0L
+    fun finish(right: Int) {
+        val anchor = stack.removeLast()
+        val left = if (stack.isEmpty()) 0 else stack.last() + 1
+        best = maxOf(best, a[anchor].toLong() * (right - left).toLong())
+    }
+    for (i in a.indices) {
+        while (stack.isNotEmpty() && a[stack.last()] > a[i]) finish(i)
+        stack.addLast(i)
+    }
+    // Real indices only: end of input closes every remaining candidate.
+    while (stack.isNotEmpty()) finish(a.size)
+    return best
+}
+
+fun main() {
+    val a = intArrayOf(2, 1, 2, 4, 3)
+    check(nextGreaterIndices(a).contentEquals(intArrayOf(3, 2, 3, -1, -1)))
+    check(nextGreaterElement(a).contentEquals(intArrayOf(4, 2, 4, -1, -1)))
+    check(nextGreaterForward(a).contentEquals(nextGreaterIndices(a)))
+    val temperatures = intArrayOf(73, 74, 75, 71, 69, 72, 76, 73)
+    check(dailyTemperatures(temperatures).contentEquals(intArrayOf(1, 1, 4, 2, 1, 1, 0, 0)))
+    check(largestRectangleArea(intArrayOf(2, 1, 5, 6, 2, 3)) == 10L)
+    check(largestRectangleArea(intArrayOf(2, 2)) == 4L)
+    check(largestRectangleArea(intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE)) == 4294967294L)
+    check(nextGreaterIndices(intArrayOf(2, 2), true).contentEquals(intArrayOf(1, -1)))
+    println("8 Kotlin monotonic-stack main assertions passed")
 }
 ```
 
----
+For the Java layer implementation, save `MonotonicWater.java`, compile with `javac -d out MonotonicWater.java`, then invoke `java -cp out monotonicstacks.MonotonicWater`.
 
-## Когда использовать
+```java
+package monotonicstacks;
 
-### Decision Tree
+import java.util.ArrayDeque;
 
-```
-Задача о "следующем" или "предыдущем" элементе?
-│
-├─ YES: Monotonic Stack
-│   │
-│   ├─ Next Greater Element?
-│   │   └─ Decreasing Stack, справа налево или слева направо с pop
-│   │
-│   ├─ Next Smaller Element?
-│   │   └─ Increasing Stack
-│   │
-│   ├─ Площадь гистограммы?
-│   │   └─ Increasing Stack + ширина между границами
-│   │
-│   ├─ Trapping Rain Water?
-│   │   └─ Stack или Two Pointers
-│   │
-│   └─ Stock Span?
-│       └─ Decreasing Stack с накоплением span
-│
-└─ NO: Другой паттерн
-    │
-    ├─ Диапазон значений? → Sliding Window
-    ├─ Отсортированные данные? → Two Pointers
-    └─ Запросы на отрезках? → Segment Tree
-```
+public final class MonotonicWater {
+    private MonotonicWater() { }
 
-### Сравнение с альтернативами
+    public static long trap(int[] heights) {
+        for (int height : heights) {
+            if (height < 0) throw new IllegalArgumentException("nonnegative heights required");
+        }
+        ArrayDeque<Integer> stack = new ArrayDeque<>();
+        long water = 0;
+        for (int right = 0; right < heights.length; right++) {
+            while (!stack.isEmpty() && heights[stack.peekLast()] < heights[right]) {
+                int bottom = stack.removeLast();
+                if (stack.isEmpty()) break;
+                int left = stack.peekLast();
+                long width = (long) right - left - 1;
+                long depth = (long) Math.min(heights[left], heights[right]) - heights[bottom];
+                water += width * depth;
+            }
+            stack.addLast(right);
+        }
+        return water;
+    }
 
-| Задача | Monotonic Stack | Brute Force | Other |
-|--------|-----------------|-------------|-------|
-| Next Greater | O(n) | O(n²) | - |
-| Largest Rectangle | O(n) | O(n²) | Divide & Conquer O(n log n) |
-| Trapping Rain Water | O(n), O(n) space | O(n²) | Two Pointers O(n), O(1) |
-| Sliding Window Max | O(n) deque | O(n×k) | Heap O(n log k) |
-
----
-
-## Практика
-
-### Концептуальные вопросы
-
-1. **Почему убывающий стек для Next Greater?**
-   - В убывающем стеке вершина — наименьший элемент
-   - Когда приходит больший элемент, он "побеждает" вершину
-   - Вершина нашла свой Next Greater — это текущий элемент
-
-2. **Можно ли решить Largest Rectangle без стека?**
-   - Да, Divide & Conquer: O(n log n) в среднем, O(n²) в худшем
-   - Стек даёт гарантированный O(n)
-
-3. **Почему Trapping Rain Water можно решить Two Pointers?**
-   - Вода в позиции i = min(maxLeft, maxRight) - height[i]
-   - Two pointers отслеживает maxLeft и maxRight за O(1) памяти
-
-### LeetCode задачи
-
-| # | Название | Сложность | Паттерн | Ключевая идея |
-|---|----------|-----------|---------|---------------|
-| 496 | Next Greater Element I | Easy | NGE | HashMap + Stack |
-| 503 | Next Greater Element II | Medium | NGE + Circular | Двойной проход |
-| 739 | Daily Temperatures | Medium | NGE | Индексы в стеке |
-| 84 | Largest Rectangle in Histogram | Hard | PSE + NSE | Ширина между границами |
-| 42 | Trapping Rain Water | Hard | Stack/Two Pointers | Послойное или column-by-column |
-| 901 | Online Stock Span | Medium | Decreasing Stack | Накопление span |
-| 907 | Sum of Subarray Minimums | Medium | NSE + PSE | Contribution technique |
-
-### Порядок изучения
-
-```
-1. 496. Next Greater Element I (Easy) — базовый NGE
-2. 739. Daily Temperatures (Medium) — NGE с индексами
-3. 503. Next Greater Element II (Medium) — circular array
-4. 84. Largest Rectangle (Hard) — PSE + NSE
-5. 42. Trapping Rain Water (Hard) — stack или two pointers
-6. 907. Sum of Subarray Minimums (Medium) — contribution
+    public static void main(String[] args) {
+        if (trap(new int[]{0, 1, 0, 2, 1, 0, 1, 3, 2, 1, 2, 1}) != 6L) {
+            throw new AssertionError();
+        }
+        if (trap(new int[]{Integer.MAX_VALUE, 0, 0, Integer.MAX_VALUE}) != 4294967294L) {
+            throw new AssertionError();
+        }
+        if (trap(new int[0]) != 0L) throw new AssertionError();
+        boolean rejected = false;
+        try { trap(new int[]{-1}); }
+        catch (IllegalArgumentException error) { rejected = true; }
+        if (!rejected) throw new AssertionError();
+        System.out.println("4 Java monotonic-water main assertions passed");
+    }
+}
 ```
 
----
+The Python read-only functions snapshot and validate their integer input, so include that linear storage alongside result arrays and candidate stacks. Diagnostic stack snapshots may add quadratic storage on a worst-case stack, while the ordinary scans retain only linear state. Integer comparison and multiplication costs also depend on bit length for arbitrary Python integers.
 
-## Связанные темы
+For repeated mutable range queries, nearest-neighbour preprocessing is not a substitute for a maintained range-query structure. For fixed-window maxima, a deque additionally expires old positions from its front while discarding dominated candidates from its back, so a stack that only removes from its top cannot implement both duties. The [minimum queue construction](https://cp-algorithms.com/data_structures/stack_queue_modification.html) explains why both ends matter when candidates can expire. [[sliding-window-pattern]] covers that expiration contract, whereas [[divide-and-conquer]] explains alternative recurrences and their query assumptions.
 
-### Prerequisites (изучить до)
-- **Stack** — базовая структура данных
-- **Arrays** — работа с индексами
-- **Two Pointers** — альтернативный подход для некоторых задач
+Thomas Cormen’s [book and errata routes](https://www.cs.dartmouth.edu/~thc/) and Steven Skiena’s [Algorithm Design Manual site](https://www.algorist.com/) identify books behind amortized analysis and algorithm design; they are catalogue routes, and their presence here does not claim a full-book review. Practise nearest greater (496), warmer distances (739), circular greater (503), histogram area (84), water (42), online span (901) and minimum contributions (907), then return to [[patterns-overview|the pattern map]]. The original [template discussion](https://leetcode.com/discuss/post/2347639/a-comprehensive-guide-and-template-for-m-irii/) is a navigation aid, not a scan-independent correctness rule.
 
-### Unlocks (откроет путь к)
-- **Monotonic Deque** — для Sliding Window Maximum
-- **Segment Tree** — для range queries
-- **Cartesian Tree** — связь со структурой гистограммы
+> [!question]- What does this pop mean?
+> A forward waiting-stack pop answers the popped position, whereas a reverse candidate pop discards a dominated future answer; a histogram pop instead closes a rectangle candidate. Explain the equality rule and what remains unresolved before choosing the loop.
 
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Monotonic Stack сложный паттерн" | **Простой шаблон!** Один цикл, проверка top(), push/pop. После 3-4 задач становится рутиной |
-| "Можно решить только NGE задачи" | **Широкое применение!** Histogram, Trapping Rain Water, Stock Span, Sum of Subarray Minimums — всё через Monotonic Stack |
-| "Increasing vs Decreasing — неважно" | **Критично!** Next Greater → Decreasing stack. Next Smaller → Increasing stack. Перепутаешь — wrong answer |
-| "O(n²) в худшем случае" | **Нет, O(n) amortized!** Каждый элемент push/pop РОВНО один раз. Суммарно 2n операций = O(n) |
-| "Нужно хранить значения в стеке" | **Обычно индексы!** Хранение индексов позволяет вычислять расстояния, а значение получаем через arr[idx] |
-| "Two Pointers лучше для гистограмм" | **Зависит!** Two Pointers проще для Trapping Rain Water, но Monotonic Stack универсальнее и работает для Largest Rectangle |
-| "Circular array нельзя обработать" | **Можно!** Двойной проход: for i in range(2*n), работаем с i % n. Это имитирует circular массив |
-| "Contribution technique слишком сложный" | **Стандартный паттерн!** Для каждого элемента находим: сколько подмассивов где он min/max. PSE × NSE = количество |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в Monotonic Stack |
-|--------------|------------------------------|
-| **Stack (LIFO)** | Основная структура. push() добавляет, pop() удаляет последний. O(1) операции |
-| **Monotonic Property** | Инвариант стека: элементы всегда возрастают (или убывают). При нарушении — pop до восстановления |
-| **Amortized O(n)** | Хотя внутри цикла есть while-pop, каждый элемент добавляется/удаляется максимум 1 раз. Суммарно O(2n) = O(n) |
-| **Next Greater/Smaller Element** | Когда элемент выталкивает другой — он и есть NGE/NSE для вытолкнутого. Момент pop = момент нахождения ответа |
-| **Contribution Technique** | Для каждого элемента: contribution = value × count_of_subarrays. Count = PSE_distance × NSE_distance |
-| **Index vs Value Storage** | В стеке обычно индексы, не значения. Это позволяет вычислять расстояния: i - stack.top() |
-
----
-
-## Источники
-
-### Теоретические основы
-
-| # | Источник | Вклад |
-|---|----------|-------|
-| 1 | Cormen et al. (2009). *CLRS* — глава 17 (Amortized Analysis) | Метод потенциалов для доказательства O(n) амортизированной сложности стековых операций |
-| 2 | Skiena (2020). *The Algorithm Design Manual* | Стековые алгоритмы и их применение к задачам гистограмм |
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [LeetCopilot](https://leetcopilot.dev/leetcode-pattern/monotonic-stack-queue/guide) | Guide | O(n²) → O(n) трансформация |
-| 2 | [LeetCode Discuss](https://leetcode.com/discuss/post/2347639/a-comprehensive-guide-and-template-for-m-irii/) | Template | Выбор типа стека |
-| 3 | [GeeksforGeeks](https://www.geeksforgeeks.org/next-greater-element/) | Tutorial | NGE алгоритм |
-| 4 | [NeetCode](https://neetcode.io/roadmap) | Roadmap | Порядок задач |
-
----
-
-## Куда дальше
-
-→ **Расширение:** Monotonic Deque для Sliding Window Maximum
-→ **Связанный паттерн:** [[sliding-window-pattern]] — часто комбинируется
-→ **Вернуться к:** [[patterns-overview|Обзор паттернов]]
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Monotonic Stack решает Next Greater Element за O(n), а не O(n^2)?
-> Каждый элемент push и pop ровно один раз. Amortized: n push + n pop = 2n операций = O(n). Без стека: для каждого элемента сканируем вправо -> O(n^2). Стек хранит 'кандидатов' — элементы ещё без ответа. Когда приходит больший — все меньшие в стеке получают ответ.
-
-> [!question]- Задача: Largest Rectangle in Histogram. Как Monotonic Stack даёт O(n)?
-> Поддерживаем возрастающий стек индексов. Для каждого bar: если ниже top стека — pop и вычисляем площадь с popped bar как высотой. Ширина = от текущей позиции до нового top стека. Каждый bar push/pop один раз -> O(n). Это 'contribution technique': каждый bar вносит вклад как максимальная высота в своём диапазоне.
-
-> [!question]- Когда использовать убывающий Monotonic Stack, а когда возрастающий?
-> Возрастающий (снизу вверх): Next Greater Element, Largest Rectangle in Histogram. Убывающий: Next Smaller Element, Trapping Rain Water. Правило: если ищем 'больший' — возрастающий стек (pop когда пришёл больший). Если 'меньший' — убывающий (pop когда пришёл меньший).
-
-## Ключевые карточки
-
-Что такое Monotonic Stack?
-?
-Стек где элементы всегда монотонно возрастают или убывают. При push нового: pop все нарушающие монотонность. Каждый element push/pop один раз -> amortized O(n). Решает: Next Greater/Smaller Element, Largest Rectangle, Stock Span, Trapping Rain Water.
-
-Как решить Next Greater Element?
-?
-Проходим массив справа налево (или слева направо). Стек хранит 'кандидатов'. Для текущего: pop все <= current (они не могут быть NGE для следующих). NGE = top стека (или -1 если пуст). Push current. O(n).
-
-Что такое Stock Span Problem?
-?
-Для каждого дня: сколько последовательных дней цена была <= текущей. Monotonic Decreasing Stack хранит индексы. Span[i] = i - stack.top (индекс ближайшего дня с большей ценой). O(n).
-
-Как Monotonic Stack решает Trapping Rain Water?
-?
-Decreasing stack: при pop (нашли 'впадину') вычисляем trapped water. Height = min(current, stack.top) - popped height. Width = current_index - stack.top - 1. Суммируем. Альтернатива: Two Pointers (проще, тоже O(n)).
-
-Что такое Contribution Technique?
-?
-Вместо 'какой ответ для элемента i?' спрашиваем 'в скольких подмассивах элемент i является min/max?'. Monotonic Stack находит границы (left_smaller, right_smaller). Contribution = value * count_of_subarrays. Применение: Sum of Subarray Minimums, Sum of Subarray Ranges.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[patterns/topological-sort-pattern]] | Topological Sort для зависимостей |
-| Углубиться | [[data-structures/stacks-queues]] | Стеки и очереди — основа паттерна |
-| Смежная тема | [[patterns/sliding-window-pattern]] | Monotonic Deque для Sliding Window |
-| Обзор | [[patterns/patterns-overview]] | Вернуться к карте паттернов |
-
-
----
-
-*Обновлено: 2026-01-08 — добавлены педагогические секции (интуиция монотонного стека, 6 типичных ошибок, 5 ментальных моделей)*
+The complete [[../examples/monotonic_stack_models.py|Python model]] provides all eight nearest-neighbour relations, exact certificates and the Cartesian reference. Run `python3 check_monotonic_stacks.py` from the examples directory for the chapter programs, models and native checks. Study [[fast-slow-pointers-pattern]] next to compare a different invariant-driven family with these ordered-candidate scans.

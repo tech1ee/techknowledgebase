@@ -1,8 +1,9 @@
 ---
-title: "Clean Code: практики чистого кода"
+title: "Clean Code for Kotlin: Decisions, Contracts and Tradeoffs"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-01
 type: concept
+status: published
 tags:
   - topic/programming
   - topic/clean-code
@@ -13,918 +14,248 @@ related:
   - "[[code-smells]]"
   - "[[refactoring-catalog]]"
   - "[[kotlin-best-practices]]"
+prerequisites:
+  - "[[code-explained-from-zero]]"
+  - "[[testing-fundamentals]]"
+reading_time: 14
+difficulty: 3
 ---
 
-# Clean Code: практики чистого кода
+# Clean Code for Kotlin: Decisions, Contracts and Tradeoffs
 
-Knight Capital Group потеряла $440 миллионов за 45 минут из-за мёртвого кода, который никто не удалил. Это не исключение --- в индустрии 80% времени тратится на **чтение** кода, а не на написание. Чистый код --- не эстетика, а экономическая необходимость. Но и догматичное следование правилам Clean Code порождает over-engineering. Эта заметка --- баланс между двумя крайностями, с примерами на идиоматичном Kotlin.
+`Clean code` is a useful design goal, not a formal Kotlin standard with one correct style. In this chapter it means code whose intent, behavior and important constraints are reasonably easy for its intended readers to discover. Readability depends on the domain, language, team and call site, so judge it in context. A short expression can be opaque; a longer name can remove guesswork; another wrapper can obscure a simple operation.
 
----
+Use the guidance as a set of questions to ask during review, not as a collection of mandatory shapes. Preserve observable behavior while refactoring, and prefer evidence from tests, actual change requests and production problems over unsupported claims about how many lines or minutes a rule will save.
 
-## Теоретические основы
+The complete [[CleanCodeExamples.kt|Kotlin/JVM example module]] demonstrates names, default and named arguments, checked money arithmetic, null-aware APIs, a sealed result, `when`, scope functions and extensions. Its [[../cs-fundamentals/examples/check_clean_code.py|runner]] compiles the complete file with the cached Kotlin compiler and executes the assertions. Each Kotlin excerpt below is taken from that file.
 
-> **Чистый код** — код, оптимизированный для человеческого восприятия: минимизирующий когнитивную нагрузку при чтении, модификации и отладке. Формально связан с метриками **сложности кода** (McCabe, 1976; Halstead, 1977) и исследованиями **когнитивной психологии программирования** (Weinberg, 1971).
+## What a metric can and cannot tell you
 
-### Метрики сложности кода
+A number can help a reviewer find code worth examining, but it cannot certify that the code is easy to understand or safe to change. Cyclomatic complexity summarizes control-flow branching as modeled by a control-flow graph. SonarSource's Cognitive Complexity is a different static-analysis heuristic intended to describe harder-to-follow control flow, including nesting. Neither measure sees all the meaning in a type name, an undocumented business rule, a confusing API boundary or the tests a change needs.
 
-| Метрика | Автор | Формула / Определение | Что измеряет |
-|---------|-------|-----------------------|-------------|
-| **Cyclomatic Complexity** | McCabe (1976) | M = E - N + 2P (рёбра - узлы + 2×компоненты графа потока) | Число линейно независимых путей выполнения |
-| **Cognitive Complexity** | SonarSource (2017) | Штрафы за вложенность, прерывание потока, рекурсию | Сложность для человеческого восприятия |
-| **Halstead Metrics** | Halstead (1977) | Volume = N × log₂(η), Effort = D × V | Размер и усилие чтения программы |
-| **Lines of Code (LOC)** | — | Подсчёт строк | Грубый proxy размера |
+| Signal | Useful question | Important limit |
+|---|---|---|
+| Branch or nesting count | Which function should receive a closer test or review? | A threshold is a local policy, not proof that the function is wrong |
+| Lines changed or lines in a function | Is this change unusually large for its behavior? | Formatting and generated code change the count; shorter is not automatically clearer |
+| Static-analysis finding | Which configured rule did this version of the tool flag? | A finding needs context; suppress or tune a rule deliberately |
 
-### Закон Боёма и экономика качества кода
+When a count rises, use it to prompt discussion; a score does not choose a good split by itself. Splitting one cohesive operation into helpers with no useful names can make it harder to follow. Before extracting a function, ask whether the name explains a meaningful operation, whether it creates a testable seam, or whether it gives multiple call sites a shared contract.
 
-Barry Boehm (1981) показал:
-- Стоимость исправления дефекта растёт **экспоненциально** с фазой обнаружения
-- Дефект на этапе требований → ×1, дизайна → ×5, кодирования → ×10, тестирования → ×50, production → ×200
-- **Чистый код** — это инвестиция в раннее обнаружение, не эстетика
+The papers and tool documentation behind code-quality metrics are useful points of comparison; do not mistake an old model or a vendor-specific score for a measured law of human comprehension. SonarSource’s documentation describes its own metric. McCabe’s paper is titled *A Complexity Measure*; this chapter verifies its publication record, not the paper’s full argument. The scopes differ, and neither a paper title nor a tool score replaces correctness evidence or code review.
 
-### Когнитивные ограничения программиста
+## Naming reveals intent at the boundary
 
-| Ограничение | Исследование | Следствие для кода |
-|-------------|-------------|-------------------|
-| **Working memory: 7±2 элементов** | Miller (1956) | Функция не должна оперировать > 7 переменными одновременно |
-| **80% времени — чтение** | Индустриальные замеры (Martin 2008) | Оптимизировать для чтения, не для написания |
-| **Экспоненциальный рост ошибок при вложенности > 3** | Soloway & Ehrlich (1984) | Ограничивать nesting depth |
+A useful name distinguishes the value from nearby alternatives. `elapsedMs` exposes a unit that `time` hides. `sourceAccountId` and `destinationAccountId` are easier to check than `a` and `b` when a transfer has direction. A one-letter index can be fine inside a short, conventional loop; a one-letter business concept usually forces the reader to search for its meaning.
 
-### Эволюция идей о качестве кода
+Do not replace every short name with a sentence. Follow the language and repository conventions, use the domain's established terms, and avoid abbreviations that only the author understands. Boolean names often read clearly as a predicate such as `isEnabled` or `hasPermission`. When naming affects a public API, treat it as part of that API's compatibility surface.
 
-| Год | Автор / Работа | Вклад |
-|-----|---------------|-------|
-| 1971 | Weinberg — *The Psychology of Computer Programming* | Первое исследование когнитивных аспектов программирования |
-| 1972 | Parnas — *Information Hiding* | Основа инкапсуляции и модульности |
-| 1976 | McCabe — *Cyclomatic Complexity* | Формальная метрика сложности |
-| 1999 | Fowler — *Refactoring* | Каталог рефакторингов (72 паттерна) |
-| 2003 | Beck — *Test-Driven Development* | Тесты как specification + safety net |
-| 2008 | Martin — *Clean Code* | Систематизация практик (с оговорками) |
-| 2017 | SonarSource — Cognitive Complexity | Метрика, учитывающая человеческое восприятие |
-
-> **См. также**: [[code-smells]] — признаки плохого кода, [[refactoring-catalog]] — техники улучшения, [[solid-principles]] — принципы проектирования
-
----
-
-
-
-Роберт Мартин в книге "Clean Code" (2008) определил чистый код через мнения нескольких ведущих разработчиков:
-
-> "Clean code reads like well-written prose." --- Grady Booch
-
-> "Clean code can be read, and enhanced by a developer other than its original author." --- Dave Thomas
-
-Но спустя 15+ лет книга получила и заслуженную критику: примеры кода устарели, советы подаются как догмы, а функциональный подход полностью игнорируется. Kotlin --- язык, который **на уровне синтаксиса** решает многие проблемы, описанные в книге: null-safety вместо defensive checks, `data class` вместо ручного boilerplate, expression body вместо многословных return.
-
-> [!info] Kotlin-нюанс
-> Многие "правила" Clean Code (defensive null-checks, boilerplate equals/hashCode, utility-классы) в Kotlin решаются средствами языка --- не нужно прикладывать усилия, чтобы код был чистым в этих аспектах.
-
----
-
-## 1. Именование: имена говорят сами за себя
-
-### Проблема
-
-Мозг тратит когнитивные ресурсы на "перевод" однобуквенных имён. `d`, `t`, `x` --- что это? Каждая расшифровка --- микро-задержка. На масштабе проекта это десятки часов потерянного времени.
-
-### Конвенции Kotlin
-
-| Тип | Правило | Примеры |
-|-----|---------|---------|
-| Классы/интерфейсы | PascalCase | `UserRepository`, `PaymentGateway` |
-| Функции/свойства | camelCase | `calculateTotal()`, `userName` |
-| Константы | UPPER_SNAKE_CASE | `MAX_RETRIES`, `API_BASE_URL` |
-| Boolean | `is`/`has`/`can`/`should` | `isActive`, `hasPermission`, `canEdit` |
-| Пакеты | lowercase, без подчёркиваний | `com.example.myapp` |
-| Backing properties | подчёркивание | `_users` (private), `users` (public) |
-| Тесты | backtick-имена | `` `should return user when ID exists`() `` |
-
-### Пример: до и после
+Kotlin's official conventions give a consistent baseline for package names, types, functions and properties. Named arguments can make a call clearer when the parameter names are meaningful:
 
 ```kotlin
-// ---- Плохо: требует "перевод" в голове ----
-val d = Date()
-val t = d.time
-val u = getU(id)
-val f = u.a > 0
-
-// ---- Хорошо: читается как текст ----
-val currentDate = Date()
-val timestampMs = currentDate.time
-val user = getUserById(userId)
-val hasPositiveBalance = user.accountBalance > 0
+val notice = Notification(title = "Payment received", message = "Order 42", urgent = true)
 ```
 
-### Kotlin-специфика: named parameters
+A default parameter can remove a repetitive overload when the default is genuinely valid for callers. It does not make every call self-documenting, and Java interoperability may require an explicit overload or a Java-facing API design. Prefer a small data type when several values form one concept; do not bundle unrelated flags into a configuration object simply to shorten a call.
+
+Give literals a name when the name explains a domain rule or the same value appears in several places. `MAX_LABEL_LENGTH` is clearer than an unexplained `30` if the limit is a real contract. A one-use `const val THIRTY = 30` does not improve meaning. In the example module the constant and validation describe a label constraint, while prices use integer minor units rather than binary floating-point currency.
+
+## Functions should have a coherent job
+
+A function is easier to follow when the statements support one purpose and sit at a compatible level of abstraction. A small coordinator can validate an order, calculate its amount and return an outcome if those steps read as one operation. If it mixes retry policy, a SQL transaction, HTTP serialization and pricing details, those decisions deserve explicit boundaries because each has a different contract.
+
+There is no reliable universal function-length target. Extract a helper when its name describes a meaningful step, when a boundary can be tested independently, or when the logic is reused. Keeping a trivial expression inline can be clearer than following a chain of names that merely restate it. Early returns can flatten guard conditions, but too many exit paths can obscure cleanup or state transitions; use the control structure that makes the behavior easiest to verify.
+
+Expression-body syntax works well for a simple transformation. A long expression with nested scope functions, hidden mutation or several branches is not clearer just because it follows `=`. Likewise, default parameters can be a good replacement for mechanical overloads, but changing a published library's parameters can affect source or binary compatibility. Check the clients and target platform before changing that API.
+
+The order-pricing example assumes that all supplied lines use the same currency and that each price is expressed in that currency’s minor unit. Its type does not carry a currency code, so it cannot enforce currency consistency. Quantities must be positive, and an arithmetic overflow returns a declined quote instead of wrapping around.
 
 ```kotlin
-// Без named parameters --- что значит true, true, 30?
-createNotification("Ошибка", "Сервер недоступен", true, true, 30)
-
-// С named parameters --- самодокументирующийся вызов
-createNotification(
-    title = "Ошибка",
-    message = "Сервер недоступен",
-    isUrgent = true,
-    showBadge = true,
-    dismissAfterSeconds = 30
-)
-```
-
-> [!info] Kotlin-нюанс
-> Named parameters делают вызовы функций **самодокументирующимися**. В Java для этого нужен Builder pattern (десятки строк кода). В Kotlin это встроено в язык.
-
-### Магические числа и строки
-
-```kotlin
-// ---- Плохо: что значит 86400000? ----
-if (user.role == 1) { /* ... */ }
-if (retries > 3) { /* ... */ }
-delay(86400000)
-
-// ---- Хорошо: самодокументирующийся код ----
-enum class UserRole(val code: Int) {
-    ADMIN(1), USER(2), GUEST(3)
-}
-
-const val MAX_RETRIES = 3
-val ONE_DAY_MS = 24.hours.inWholeMilliseconds  // kotlin.time
-
-if (user.role == UserRole.ADMIN) { /* ... */ }
-if (retries > MAX_RETRIES) { /* ... */ }
-delay(1.days)  // kotlinx.coroutines + kotlin.time
-```
-
----
-
-## 2. Функции: маленькие, с одной задачей
-
-### Принцип одного уровня абстракции
-
-Функция должна работать на **одном** уровне абстракции. Смешивание бизнес-логики с SQL-запросами или HTTP-вызовами --- признак нарушения.
-
-```kotlin
-// ---- Плохо: 5 ответственностей, смешанные уровни абстракции ----
-suspend fun processOrder(order: Order) {
-    // 1. Валидация
-    if (order.items.isEmpty()) throw IllegalArgumentException("Empty order")
-    if (order.userId.isBlank()) throw IllegalArgumentException("No user")
-
-    // 2. Расчёт цены (бизнес-логика)
-    var total = 0.0
-    for (item in order.items) {
-        total += item.price * item.quantity
-        if (item.discount > 0) total -= item.discount
-    }
-
-    // 3. Проверка баланса (доступ к БД)
-    val user = database.users.findById(order.userId)
-        ?: throw UserNotFoundException(order.userId)
-    if (user.balance < total) throw InsufficientFundsException()
-
-    // 4. Списание (мутация + БД)
-    user.balance -= total
-    database.users.update(user)
-
-    // 5. Уведомление (HTTP)
-    emailService.send(user.email, "Заказ подтверждён", order)
-}
-
-// ---- Хорошо: одна функция = один уровень абстракции ----
-suspend fun processOrder(order: Order) {
-    validateOrder(order)
-    val total = calculateTotal(order)
-    val user = getVerifiedUser(order.userId, total)
-    chargeUser(user, total)
-    notifyOrderConfirmed(user, order)
-}
-
-private fun validateOrder(order: Order) {
-    require(order.items.isNotEmpty()) { "Order must have items" }
-    require(order.userId.isNotBlank()) { "Order must have userId" }
-}
-
-private fun calculateTotal(order: Order): Double =
-    order.items.sumOf { it.price * it.quantity - it.discount }
-
-private suspend fun getVerifiedUser(userId: String, requiredBalance: Double): User {
-    val user = userRepository.findById(userId)
-        ?: throw UserNotFoundException(userId)
-    check(user.balance >= requiredBalance) { "Insufficient funds" }
-    return user
-}
-```
-
-### Kotlin: expression body для коротких функций
-
-```kotlin
-// ---- Statement body: многословно ----
-fun isAdult(age: Int): Boolean {
-    return age >= 18
-}
-
-fun getDiscount(user: User): Double {
-    return if (user.isPremium) 0.2 else 0.0
-}
-
-// ---- Expression body: лаконично ----
-fun isAdult(age: Int): Boolean = age >= 18
-
-fun getDiscount(user: User): Double =
-    if (user.isPremium) 0.2 else 0.0
-
-fun formatName(first: String, last: String): String =
-    "${first.trim()} ${last.trim()}"
-```
-
-### Kotlin: default values вместо перегрузок
-
-```kotlin
-// ---- Java-подход: 4 перегрузки ----
-fun connect(host: String, port: Int, timeout: Int, retries: Int) { /* ... */ }
-fun connect(host: String, port: Int, timeout: Int) = connect(host, port, timeout, 3)
-fun connect(host: String, port: Int) = connect(host, port, 5000, 3)
-fun connect(host: String) = connect(host, 8080, 5000, 3)
-
-// ---- Kotlin: одна функция с default values ----
-fun connect(
-    host: String,
-    port: Int = 8080,
-    timeout: Int = 5_000,
-    retries: Int = 3
-) {
-    // ...
-}
-
-// Вызовы --- только нужные параметры
-connect("localhost")
-connect("api.example.com", port = 443)
-connect("db.internal", timeout = 30_000, retries = 5)
-```
-
-### Когда НЕ дробить
-
-Функция на 20 строк, делающая **одно** логическое действие --- нормально. Три функции по 5 строк хуже одной на 15, если они используются только вместе и не переиспользуются.
-
-```
-Правило:
-• Если функцию сложно назвать --- она делает слишком много
-• Если функция нужна только в одном месте и тривиальна --- не выделяй
-• Идеальный размер: помещается на экране без прокрутки
-```
-
----
-
-## 3. Комментарии: когда код не может объяснить "почему"
-
-### Плохие комментарии: пересказ кода
-
-```kotlin
-// ---- Плохо: комментарий дублирует код ----
-
-// Проверяем, активен ли пользователь
-if (user.isActive) { /* ... */ }
-
-// Увеличиваем счётчик на 1
-counter++
-
-// Получаем список пользователей
-val users = userRepository.findAll()
-```
-
-Если комментарий объясняет **что** делает код --- код непонятен, и нужно **переписать код**, а не добавлять комментарий.
-
-### Хорошие комментарии: объяснение "почему"
-
-```kotlin
-// Binary search: массив гарантированно отсортирован загрузчиком,
-// линейный поиск на 10M элементах занимает >500ms
-val index = items.binarySearch(target)
-
-// Используем delay вместо sleep: внутри корутины sleep заблокирует весь поток
-delay(retryInterval)
-
-// Формула из RFC 6298, Section 2: https://tools.ietf.org/html/rfc6298
-val rto = srtt + max(G, K * rttvar)
-
-// HACK: Android 12 API bug — MediaCodec.configure() крашится без этого workaround
-// Трекер: https://issuetracker.google.com/issues/123456
-if (Build.VERSION.SDK_INT == 31) { /* ... */ }
-```
-
-### KDoc: документация в Kotlin
-
-KDoc --- аналог Javadoc для Kotlin. Использует Markdown-синтаксис.
-
-```kotlin
-/**
- * Вычисляет стоимость доставки на основе расстояния и веса.
- *
- * Использует тарифную сетку из [DeliveryConfig.rates].
- * Для расстояний > 500 км применяется множитель [LONG_DISTANCE_MULTIPLIER].
- *
- * @param distance расстояние в километрах (должно быть > 0)
- * @param weight вес посылки в килограммах
- * @return стоимость доставки в рублях
- * @throws IllegalArgumentException если [distance] <= 0
- * @see DeliveryConfig.rates
- * @sample com.example.delivery.samples.calculateShippingCostSample
- */
-fun calculateShippingCost(distance: Double, weight: Double): Double {
-    require(distance > 0) { "Distance must be positive, got $distance" }
-    // ...
-}
-```
-
-**Основные теги KDoc:**
-
-| Тег | Назначение |
-|-----|-----------|
-| `@param name` | Параметр функции или type parameter |
-| `@return` | Возвращаемое значение |
-| `@throws` / `@exception` | Исключения |
-| `@see` | Ссылка на связанный элемент |
-| `@sample` | Ссылка на пример использования |
-| `@receiver` | Документация receiver'а extension function |
-| `@property name` | Свойство класса (в документации класса) |
-| `@constructor` | Первичный конструктор класса |
-
-### TODO и FIXME: конвенции
-
-```kotlin
-// TODO(arman): заменить на Result<T> после миграции на API v2 (PROJ-456)
-// FIXME: race condition при параллельных запросах — нужен mutex
-// HACK: обход бага в библиотеке X, убрать после обновления до 2.0
-// NOTE: порядок вызовов критичен — init() до start()
-```
-
-> [!info] Kotlin-нюанс
-> IntelliJ/Android Studio подсвечивает `TODO` и `FIXME` в специальном окне, поэтому они не теряются. Но `TODO` без номера тикета --- это путь к забвению.
-
----
-
-## 4. Форматирование: единый стиль команды
-
-### Kotlin Official Style Guide
-
-Официальный стиль от JetBrains и Google описывает всё: отступы (4 пробела), максимальную длину строки (обычно 120 символов), правила переноса параметров, порядок модификаторов.
-
-```
-Порядок модификаторов в Kotlin (по style guide):
-public / protected / private / internal
-expect / actual
-final / open / abstract / sealed / const
-external
-override
-lateinit
-tailrec
-vararg
-suspend
-inner
-enum / annotation / fun (как модификатор)
-companion
-inline / value
-infix
-operator
-data
-```
-
-### Инструменты автоматического форматирования
-
-```
-┌──────────┬─────────────────────────────────────────────────────────┐
-│ ktlint   │ Линтер + форматтер. Проверяет стиль кодирования.      │
-│          │ Автоформатирование: ktlint -F                          │
-├──────────┼─────────────────────────────────────────────────────────┤
-│ ktfmt    │ Альтернатива от Google/Square. На 40% быстрее ktlint.  │
-│          │ Полностью детерминированный форматтер.                  │
-├──────────┼─────────────────────────────────────────────────────────┤
-│ detekt   │ Статический анализатор. Сложность, naming,             │
-│          │ code smells, maintainability. Интеграция с ktlint.     │
-└──────────┴─────────────────────────────────────────────────────────┘
-```
-
-**Рекомендация:** используйте **detekt + ktlint** (или **detekt + ktfmt**) в CI --- форматирование и анализ в одном прогоне.
-
-```kotlin
-// build.gradle.kts
-plugins {
-    id("io.gitlab.arturbosch.detekt") version "1.23.7"
-}
-
-detekt {
-    config.setFrom("$rootDir/config/detekt.yml")
-    buildUponDefaultConfig = true
-}
-```
-
----
-
-## 5. Обработка ошибок: Kotlin-way
-
-### Null-safety вместо defensive checks
-
-В Java огромная часть "чистого кода" --- это defensive null-checks. Kotlin решает это на уровне системы типов.
-
-```kotlin
-// ---- Java-стиль: defensive checks ----
-fun processUser(user: User?) {
-    if (user == null) return
-    if (user.name == null) return
-    if (user.email == null) return
-    // Наконец-то работаем...
-    sendEmail(user.email, "Hello, ${user.name}")
-}
-
-// ---- Kotlin-стиль: null-safety в типах ----
-fun processUser(user: User) {  // non-null по контракту
-    sendEmail(user.email, "Hello, ${user.name}")
-}
-
-// Если nullable действительно нужен:
-fun processUser(user: User?) {
-    val name = user?.name ?: return        // early return
-    val email = user.email ?: return
-    sendEmail(email, "Hello, $name")
-}
-```
-
-### require / check / error: предусловия
-
-Kotlin предоставляет три стандартные функции для fail-fast:
-
-```kotlin
-fun transferMoney(from: Account, to: Account, amount: Double) {
-    // require --- для входных параметров (IllegalArgumentException)
-    require(amount > 0) { "Amount must be positive, got $amount" }
-    require(from.id != to.id) { "Cannot transfer to the same account" }
-
-    // check --- для состояния объекта (IllegalStateException)
-    check(from.isActive) { "Source account ${from.id} is not active" }
-    check(!from.isFrozen) { "Source account ${from.id} is frozen" }
-
-    // error --- для "невозможных" ситуаций (IllegalStateException)
-    val rate = exchangeRates[from.currency to to.currency]
-        ?: error("No exchange rate for ${from.currency} -> ${to.currency}")
-
-    // Основная логика --- без проверок, все инварианты гарантированы
-    from.withdraw(amount)
-    to.deposit(amount * rate)
-}
-```
-
-### Result<T>: функциональная обработка ошибок
-
-```kotlin
-// ---- Плохо: catch-all молча проглатывает ошибки ----
-fun fetchUser(id: String): User? {
-    return try {
-        api.getUser(id)
-    } catch (e: Exception) {
-        null  // Сеть? 404? 500? Баг? --- непонятно
-    }
-}
-
-// ---- Хорошо: Result<T> сохраняет информацию об ошибке ----
-fun fetchUser(id: String): Result<User> = runCatching {
-    api.getUser(id)
-}
-
-// Использование:
-fetchUser("123")
-    .onSuccess { user -> showProfile(user) }
-    .onFailure { error -> showError(error.message) }
-
-// Трансформация:
-val userName: String = fetchUser("123")
-    .map { it.name }
-    .getOrDefault("Unknown")
-
-// Цепочка:
-fun fetchUserProfile(id: String): Result<Profile> =
-    fetchUser(id)
-        .mapCatching { user -> profileService.getProfile(user.profileId) }
-```
-
-### sealed class для доменных ошибок
-
-```kotlin
-sealed class OrderError {
-    data class ValidationError(val field: String, val reason: String) : OrderError()
-    data class InsufficientFunds(val required: Double, val available: Double) : OrderError()
-    data class ProductUnavailable(val productId: String) : OrderError()
-    data object ServiceUnavailable : OrderError()
-}
-
-// Использование с when --- компилятор проверит exhaustiveness
-fun handleError(error: OrderError): String = when (error) {
-    is OrderError.ValidationError ->
-        "Ошибка валидации: ${error.field} --- ${error.reason}"
-    is OrderError.InsufficientFunds ->
-        "Недостаточно средств: нужно ${error.required}, доступно ${error.available}"
-    is OrderError.ProductUnavailable ->
-        "Товар ${error.productId} недоступен"
-    OrderError.ServiceUnavailable ->
-        "Сервис временно недоступен"
-    // Нет else --- если добавим новый тип, компилятор заставит обработать
-}
-```
-
----
-
-## 6. Scope functions: мощный инструмент с подводными камнями
-
-### Когда какую использовать
-
-```
-┌───────────┬──────────────┬──────────────┬─────────────────────────┐
-│ Функция   │ Контекст     │ Возвращает   │ Когда использовать      │
-├───────────┼──────────────┼──────────────┼─────────────────────────┤
-│ let       │ it           │ результат λ  │ null-safety, трансформ. │
-│ run       │ this         │ результат λ  │ вычисления с контекстом │
-│ apply     │ this         │ сам объект   │ конфигурация объекта    │
-│ also      │ it           │ сам объект   │ побочные эффекты (лог)  │
-│ with      │ this         │ результат λ  │ группировка операций    │
-└───────────┴──────────────┴──────────────┴─────────────────────────┘
-```
-
-### Примеры правильного использования
-
-```kotlin
-// let: null-safety + трансформация
-val displayName = user?.name?.let { name ->
-    "${name.first()} ${name.last()}"
-} ?: "Гость"
-
-// apply: конфигурация объекта (Builder без Builder)
-val request = HttpRequest().apply {
-    url = "https://api.example.com/users"
-    method = "GET"
-    headers["Authorization"] = "Bearer $token"
-    timeout = 30_000
-}
-
-// also: побочный эффект без изменения цепочки
-fun createUser(dto: CreateUserDto): User =
-    User.fromDto(dto)
-        .also { logger.info("Created user: ${it.id}") }
-        .also { analytics.track("user_created", it.id) }
-
-// run: вычисление с контекстом
-val result = connection.run {
-    open()
-    val data = fetchData()
-    close()
-    data
-}
-
-// with: группировка операций на одном объекте
-with(canvas) {
-    drawColor(Color.WHITE)
-    drawCircle(centerX, centerY, radius, paint)
-    drawText("Hello", textX, textY, textPaint)
-}
-```
-
-### Антипаттерн: вложенные scope functions
-
-```kotlin
-// ---- Плохо: три уровня вложенности, непонятно что this/it ----
-user?.let { u ->
-    u.profile?.run {
-        address?.let { addr ->
-            addr.city.also { city ->
-                logger.info("City: $city")  // Какой контекст? Что есть this?
-            }
+fun quoteOrder(lines: List<OrderLine>): QuoteOutcome {
+    if (lines.isEmpty()) return QuoteOutcome.Declined("An order needs a line")
+    var totalMinor = 0L
+    for (line in lines) {
+        if (line.productId.isBlank()) return QuoteOutcome.Declined("Product ID is blank")
+        if (line.quantity <= 0) return QuoteOutcome.Declined("Quantity must be positive")
+        if (line.unitPriceMinor < 0) return QuoteOutcome.Declined("Price cannot be negative")
+        val lineTotal = try {
+            Math.multiplyExact(line.unitPriceMinor, line.quantity.toLong())
+        } catch (_: ArithmeticException) {
+            return QuoteOutcome.Declined("Line total exceeds the supported range")
+        }
+        totalMinor = try {
+            Math.addExact(totalMinor, lineTotal)
+        } catch (_: ArithmeticException) {
+            return QuoteOutcome.Declined("Order total exceeds the supported range")
         }
     }
+    return QuoteOutcome.Priced(totalMinor)
 }
-
-// ---- Хорошо: safe call chain ----
-val city = user?.profile?.address?.city
-city?.let { logger.info("City: $it") }
 ```
 
-> [!warning] Правило Netflix
-> Максимум **одна** scope function на выражение. Вложенные `let { run { also {} } }` --- code smell. Netflix применяет это правило в code review: результат --- ревью проходят в 2 раза быстрее.
+This is a pure calculation example, not a payment system. It does not include currency conversion, taxes, authorization, persistence or transaction guarantees. Those responsibilities need their own domain rules and failure handling.
 
----
+## Comments document the missing context
 
-## 7. when expression: замена if-else цепочкам
+A comment that restates an obvious assignment can go stale after the code changes. Prefer a name or a small function that carries that meaning. But “comments should explain why” is not a ban on explaining behavior: documentation can state a public contract, and a comment can explain an external constraint that the code cannot show.
+
+A useful comment should help a future maintainer answer a question the implementation leaves open. State which requirement, protocol, compatibility constraint or issue tracker justifies a surprising branch. Include a stable link or ticket when one exists. Avoid asserting that an optimization is faster unless the relevant workload and measurement are available.
+
+KDoc is Kotlin's documentation syntax. Document a public declaration when the behavior, units, mutation, failure conditions or platform constraints are not obvious from its signature. `@param`, `@return`, `@throws`, `@property` and `@see` can make that contract navigable. Keep the summary concise and update it with behavior changes; a long comment is not a substitute for a clear name.
+
+A `TODO` or `FIXME` is more actionable when it includes ownership or a tracked issue and a reason. An unowned marker is only text in a file; it does not schedule the work. A tool window that indexes TODOs does not replace a project tracker.
+
+## Formatting is a team convention
+
+Use the official Kotlin style guide chosen by the project. An IDE formatter, ktlint or detekt can make mechanical checks repeatable. Pin tool versions and configure the rule set in the repository; a formatter should not silently rewrite the whole codebase during an unrelated change. Static-analysis rules are signals, and suppressions should state why the finding is acceptable in this context.
+
+Formatting consistency makes diffs easier to compare, but it says little about whether the code's state model or error handling is correct. A clean formatter run should sit beside compilation, tests and review rather than being presented as a correctness result.
+
+## Model errors explicitly
+
+Choose the representation from the caller’s next action. The diagram is a decision aid; if two categories overlap, define the boundary in the API contract rather than relying on the picture.
+
+```mermaid
+flowchart LR
+    caller[Represent what the caller must handle]
+    caller --> outcomes[Expected result]
+    caller --> contract[Broken precondition or invariant]
+    caller --> operational[Specific recoverable failure]
+    outcomes --> sealed[Named sealed outcome for a business alternative]
+    outcomes --> nullable[Nullable value when absence is normal]
+    contract --> require[require for invalid caller input]
+    contract --> check[check for broken internal state]
+    contract --> error[error only for an unreachable branch]
+    operational --> boundary[Catch a specific failure at a boundary that can recover]```
+
+
+Kotlin's nullable types, safe calls and Elvis operator let a function represent missing data in its type. They do not eliminate nulls that cross Java or reflection boundaries, and `!!` converts uncertainty into a runtime exception rather than explaining the contract. Choose among a nullable result, a typed domain outcome and an exception according to what the caller needs to do next.
+
+The standard precondition helpers have distinct meanings: `require` rejects an invalid argument with `IllegalArgumentException`; `check` rejects an invalid state with `IllegalStateException`; and `error` signals a branch the program considers impossible, also with `IllegalStateException`. Use the first two only when their failure semantics match the caller's contract. A normal “not found” or rejected business request is not automatically impossible. The complete module uses `require` for invalid caller input, `check` for checkout readiness as an invariant, and `error` for a route that must never be absent. Its 30-unit label limit is illustrative. A product-facing length requirement needs an explicit counting rule: on Kotlin/JVM, Java 17 `String.length()` counts UTF-16 code units, so a supplementary code point occupies two positions. That is not the same as counting user-perceived graphemes; see the [Java 17 String reference](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/String.html) and state the intended limit in the API contract.
+
+Catching `Exception` and returning `null` throws away information: callers cannot tell whether the operation returned no value, the remote system rejected it, or a programming defect occurred. Catch a failure only where the code can handle it, translate it to a documented result, or add useful context before rethrowing. Kotlin's `runCatching` captures any `Throwable`; using it around a broad block can accidentally treat failures as ordinary data. Do not wrap more code than the result type can honestly describe.
+
+For an expected business outcome, a sealed type can make the alternatives visible and let `when` check that every declared case is handled:
 
 ```kotlin
-// ---- Плохо: длинная if-else цепочка ----
-fun getStatusMessage(code: Int): String {
-    if (code == 200) return "OK"
-    else if (code == 201) return "Created"
-    else if (code == 400) return "Bad Request"
-    else if (code == 401) return "Unauthorized"
-    else if (code == 403) return "Forbidden"
-    else if (code == 404) return "Not Found"
-    else if (code == 500) return "Internal Server Error"
-    else return "Unknown: $code"
-}
-
-// ---- Хорошо: when expression ----
-fun getStatusMessage(code: Int): String = when (code) {
-    200 -> "OK"
-    201 -> "Created"
-    400 -> "Bad Request"
-    401 -> "Unauthorized"
-    403 -> "Forbidden"
-    404 -> "Not Found"
-    500 -> "Internal Server Error"
-    else -> "Unknown: $code"
-}
-
-// when с диапазонами и условиями:
-fun classifyAge(age: Int): String = when {
-    age < 0 -> error("Age cannot be negative")
-    age < 13 -> "ребёнок"
-    age < 18 -> "подросток"
-    age < 65 -> "взрослый"
-    else -> "пенсионер"
-}
-
-// when + sealed class: exhaustive без else
-sealed interface Shape {
-    data class Circle(val radius: Double) : Shape
-    data class Rectangle(val width: Double, val height: Double) : Shape
-    data class Triangle(val base: Double, val height: Double) : Shape
-}
-
-fun area(shape: Shape): Double = when (shape) {
-    is Shape.Circle -> Math.PI * shape.radius * shape.radius
-    is Shape.Rectangle -> shape.width * shape.height
-    is Shape.Triangle -> 0.5 * shape.base * shape.height
-    // Без else: добавление нового Shape --- ошибка компиляции
+fun paymentLabel(state: PaymentState): String = when (state) {
+    PaymentState.PENDING -> "Payment is pending"
+    PaymentState.SETTLED -> "Payment is complete"
+    PaymentState.FAILED -> "Payment needs attention"
 }
 ```
 
----
+Kotlin's `Result<T>` is useful when its success/failure model fits the API, but it wraps a `Throwable`; it is not automatically a well-named set of domain failures. A sealed result such as `QuoteOutcome` makes the expected business cases explicit. If a failure is exceptional at the application boundary, preserve its cause and add enough context for the layer that can recover or report it.
 
-## 8. Extension functions для чистого API
+Kotlin's type system offers useful defaults, not deep immutability. A `val` prevents reassignment of that reference; it does not freeze the referenced object. `List<T>` exposes read-only operations through that interface, but a separate mutable reference may still change the underlying collection. A data class generates structural methods from properties in its primary constructor; its `copy()` is shallow, so nested mutable objects remain shared. State these distinctions when an API promises more than its type actually guarantees.
+
+## Use scope functions only when they improve the sentence
+
+The standard library supplies five scope functions. Their receiver and return types differ; select by what the block needs and what the expression should produce.
+
+| Function | Receiver inside block | Value returned | A useful fit |
+|---|---|---|---|
+| `let` | `it` | Block result | Transform a nullable value or introduce a short local scope |
+| `run` | `this` | Block result | Compute a result using an object's members |
+| `with` | `this` | Block result | Group operations on an existing object |
+| `apply` | `this` | Original receiver | Configure an object whose API is designed for mutation |
+| `also` | `it` | Original receiver | Add a small observable side effect such as logging |
 
 ```kotlin
-// ---- Без extension functions: utility-класс (Java-стиль) ----
-object StringUtils {
-    fun isValidEmail(str: String): Boolean =
-        str.matches(Regex("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}"))
-
-    fun capitalize(str: String): String =
-        str.replaceFirstChar { it.uppercase() }
-}
-
-// Вызов:
-if (StringUtils.isValidEmail(email)) { /* ... */ }
-
-// ---- С extension functions: естественный API ----
-fun String.isValidEmail(): Boolean =
-    matches(Regex("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}"))
-
-fun String.capitalizeFirst(): String =
-    replaceFirstChar { it.uppercase() }
-
-// Вызов --- читается как свойство самого String:
-if (email.isValidEmail()) { /* ... */ }
-val title = name.capitalizeFirst()
-
-// Extension для доменных типов:
-fun List<Order>.totalRevenue(): Double =
-    filter { it.status == OrderStatus.COMPLETED }
-        .sumOf { it.total }
-
-fun User.hasAccess(resource: Resource): Boolean =
-    roles.any { it.permissions.contains(resource.requiredPermission) }
-
-// Использование:
-val revenue = orders.totalRevenue()
-if (currentUser.hasAccess(document)) { /* ... */ }
+fun greeting(name: String?): String =
+    name?.trim()?.takeIf(String::isNotEmpty)?.let { "Hello, $it" } ?: "Hello, guest"
 ```
 
-> [!info] Kotlin-нюанс
-> Extension functions компилируются в static-методы --- нет overhead в рантайме. Но помните: они **не имеют доступа к private members** и **не поддерживают полиморфизм** (резолвятся статически, на этапе компиляции).
+The lambda result versus the original object is the key distinction. Deeply nesting `let`, `run` and `apply` can make `this` and `it` hard to track. Extract a named function or use an ordinary `if` when that makes null handling or mutation more visible. There is no general rule that a file may contain only one scope function; judge the local expression.
+
+## Use `when` for a real choice
+
+An exhaustive `when` over an enum or sealed type makes a new state visible at compile time. It is often clearer than a long conditional chain when each branch describes one case. Conditions can also express ranges and predicates, but prefer explicit branches when order matters. A catch-all `else` can hide a newly added case, so include it only when “all other values” is genuinely the contract.
+
+## Keep extensions discoverable
+
+An extension function lets an API add an operation at a call site without changing the receiver's class. Kotlin resolves extensions from the declared receiver type; they do not override members. If a member and extension have the same applicable name, the member takes precedence. Keep extensions close to the concept they serve, choose names that do not imitate hidden mutation, and avoid importing many competing extensions into the same scope.
+
+Nullable receiver extensions can describe a useful transformation, such as converting a missing or blank external label to `null`. They should not disguise validation or I/O as an innocent property-like call. The complete example's `String?.nonBlankOrNull()` has a narrow contract and a test for the blank case.
+
+## Common overcorrections
+
+| Overcorrection | Why it backfires | Better review question |
+|---|---|---|
+| Split every function into tiny helpers | Readers must follow names that add no abstraction | Does this extraction clarify a step, boundary or reusable contract? |
+| Remove all comments | Hidden assumptions and external constraints disappear | What context cannot be recovered from the code and tests? |
+| Ban every `!!` without tracing the boundary | A mechanical replacement may move rather than solve the invariant | Where is non-null guaranteed, and can the type express it? |
+| Replace every branch with `when` | The new form may add ceremony without clarifying a choice | Are the cases a meaningful set of alternatives? |
+| Wrap every operation in a custom class | Abstraction creates indirection and maintenance work | What independent rule or behavior does this type own? |
+| Copy a book's naming or class-size limit as policy | A rule from one context may not fit this codebase | What observed defect or review cost is the policy meant to reduce? |
+| Make a clever one-liner out of a multi-step rule | The compact line hides state changes and assumptions | Can the next maintainer explain the expression without decoding it? |
+
+Robert C. Martin's book *Clean Code* presents recommendations; they are not the Kotlin language specification. Its examples and preferences deserve the same contextual review as a local style guide. The linked critique is one opinionated response, not an empirical consensus. Prefer the principle behind an example over copying its exact class structure or line-length preference.
+
+## Refactor without losing behavior
+
+A refactor changes structure while intending to preserve externally observable behavior. Start with behavior that can be tested; change one concept at a time, run the smallest relevant test, then run the wider suite. If tests are absent, add characterization examples before a risky rewrite. Passing tests do not prove all behavior, but a failing test provides a concrete boundary to investigate.
+
+Prioritize a change from evidence, because observed risks matter more than style alone. A misleading name in a frequently edited path may deserve attention when it makes behavior ambiguous. The loop below ties cleanup to an observed contract and a way to notice regressions.
+
+```mermaid
+flowchart LR
+    need[Observed behavior or change] --> contract[State the behavior to preserve]
+    contract --> test[Add or select a useful test]
+    test --> edit[Make one structural change]
+    edit --> verify[Run targeted checks and review the diff]
+    verify -->|passes and stays clear| keep[Keep the change]
+    verify -->|fails or obscures intent| revert[Revert or revise]
+    keep --> next[Choose the next evidence-based improvement]
+    revert --> next
+```
+
+A large architectural split might belong with the feature that requires it, so avoid it solely for aesthetics. Formatting can be automated because the team has agreed on a configuration. Do not turn `clean code` into permission to rewrite a stable subsystem without a user-visible need or a verification plan.
+
+## A focused review checklist
+
+Before approving a change, ask:
+
+- Does the name communicate the unit, role or domain concept at its use site?
+- Are input assumptions, numeric bounds and mutation visible?
+- Does the function keep related behavior together without mixing unrelated boundaries?
+- Can a caller distinguish a normal domain outcome from an exceptional failure?
+- Are comments and KDoc still true after the change?
+- Does a type or helper add a contract, or only another name to follow?
+- Have the cases most likely to break this behavior been tested?
+- Did the actual formatter and static-analysis configuration pass without unexplained suppressions?
+
+Treat this list as prompts, not a scorecard. A project may add specific local requirements, but it should say why each one applies.
+
+## Check your understanding
+
+1. What does cyclomatic complexity tell you, and which aspects of readability remain outside that measure?
+2. Why can a longer name improve a call site? When could extra words make it worse?
+3. When does extracting a helper clarify behavior, and when does it add only indirection?
+4. Give one comment that would become stale if the implementation changes, and one external constraint worth documenting.
+5. How do `require`, `check` and `error` differ in the condition they express?
+6. Why is returning `null` for every caught exception ambiguous? When might `Result<T>` or a sealed result be clearer?
+7. What receiver and return value do `apply` and `also` use? Why can nesting scope functions hurt a reader?
+8. Why does Kotlin `List<T>` not prove that its underlying contents can never change?
+9. Which missing `when` case should a compiler expose if a sealed hierarchy is extended?
+10. Pick a cleanup in your own code. What behavior will stay the same, and which test would detect a regression?
+
+## Connected chapters and further reading
+
+| Goal | Resource | Why it follows |
+|---|---|---|
+| Establish object-level design boundaries | [[solid-principles]] | Principles for responsibility, substitution and interface design |
+| Avoid unnecessary duplication or abstraction | [[dry-kiss-yagni]] | Tradeoffs in keeping a design small |
+| Recognize recurring warning signs | [[code-smells]] | Names for patterns that merit investigation |
+| Apply behavior-preserving transformations | [[refactoring-catalog]] | Concrete changes supported by tests |
+| Use Kotlin APIs idiomatically | [[kotlin-best-practices]] | Language-specific choices beyond this short guide |
+| Explore complexity metric roots | [McCabe, A Complexity Measure](https://doi.org/10.1109/TSE.1976.233837) | Original publication metadata; read with the limits of a control-flow measure in mind |
+| Compare an alternative view of Clean Code | [A critique of Clean Code](https://qntm.org/clean) | An individual critique to evaluate alongside the book, not a general research finding |
+| Study a foundational essay on modular decomposition | [Parnas, On the Criteria to Be Used in Decomposing Systems into Modules](https://doi.org/10.1145/361598.361623) | Bibliographic entry on decomposition criteria; full text not reviewed |
+| Learn the motivation behind behavior-preserving change | [Refactoring, second edition](https://martinfowler.com/books/refactoring.html) | Martin Fowler’s reference page for the book and its scope |
+| Study a book on Kotlin API and design choices | [Effective Kotlin](https://kt.academy/book/effectivekotlin) | Marcin Moskała's second-edition guidance; compare its examples with your project's Kotlin version |
+
+For Kotlin contracts, use the [collections overview](https://kotlinlang.org/docs/collections-overview.html), [official coding conventions](https://kotlinlang.org/docs/coding-conventions.html), [null-safety guide](https://kotlinlang.org/docs/null-safety.html), [exception documentation](https://kotlinlang.org/docs/exceptions.html), [scope-functions reference](https://kotlinlang.org/docs/scope-functions.html), [extensions guide](https://kotlinlang.org/docs/extensions.html), [data-class reference](https://kotlinlang.org/docs/data-classes.html), [function-parameter rules](https://kotlinlang.org/docs/functions.html), [KDoc guide](https://kotlinlang.org/docs/kotlin-doc.html), and the core API documentation for [`Result`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/-result/) and [`runCatching`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin/run-catching.html). Use [detekt](https://detekt.dev/docs/intro/) or [ktlint](https://github.com/ktlint/ktlint) only after choosing and pinning project rules; neither tool's clean report establishes correctness.
 
 ---
 
-## Подводные камни
-
-### 1. Чрезмерное использование scope functions
-
-```kotlin
-// "Умный" одно-строчник, который никто не поймёт через неделю:
-val result = data?.let { it.parse() }?.run { validate() }?.also { log(it) }?.apply { transform() }
-
-// Разверни в несколько строк --- читаемость важнее краткости:
-val parsed = data?.parse() ?: return
-val validated = parsed.validate()
-logger.info("Validated: $validated")
-validated.transform()
-```
-
-### 2. Слишком "умные" однострочники
-
-```kotlin
-// "Элегантно", но нечитаемо:
-fun process(items: List<Item>) = items.asSequence()
-    .filter { it.isActive }
-    .groupBy { it.category }
-    .mapValues { (_, v) -> v.sortedByDescending { it.priority }.take(3) }
-    .flatMap { (k, v) -> v.map { k to it } }
-    .toMap()
-
-// Понятнее с промежуточными переменными:
-fun process(items: List<Item>): Map<Category, Item> {
-    val activeItems = items.filter { it.isActive }
-    val groupedByCategory = activeItems.groupBy { it.category }
-    val topThreePerCategory = groupedByCategory.mapValues { (_, categoryItems) ->
-        categoryItems.sortedByDescending { it.priority }.take(3)
-    }
-    return topThreePerCategory.flatMap { (category, topItems) ->
-        topItems.map { category to it }
-    }.toMap()
-}
-```
-
-### 3. Преждевременная абстракция
-
-```kotlin
-// YAGNI: не создавай интерфейс ради единственной реализации
-// ---- Over-engineering ----
-interface UserMapper {
-    fun toDto(user: User): UserDto
-}
-
-class UserMapperImpl : UserMapper {
-    override fun toDto(user: User) = UserDto(user.name, user.email)
-}
-
-// ---- Проще и достаточно ----
-fun User.toDto() = UserDto(name, email)
-```
-
-### 4. Злоупотребление expression body
-
-```kotlin
-// Expression body для длинных выражений --- ухудшает читаемость:
-fun processTransaction(tx: Transaction): Result<Receipt> = runCatching {
-    validateTransaction(tx).let { validTx ->
-        chargeAccount(validTx.account, validTx.amount).let { charge ->
-            Receipt(validTx.id, charge.confirmation, Instant.now())
-        }
-    }
-}
-
-// Обычный блок --- понятнее:
-fun processTransaction(tx: Transaction): Result<Receipt> = runCatching {
-    val validTx = validateTransaction(tx)
-    val charge = chargeAccount(validTx.account, validTx.amount)
-    Receipt(validTx.id, charge.confirmation, Instant.now())
-}
-```
-
-### 5. Cargo-cult из книги Clean Code
-
-Слепое следование правилам без понимания контекста:
-
-```
-Догма                        │ Реальность
-─────────────────────────────┼─────────────────────────────────────
-"Функция <= 5 строк"        │ 10-строчная может быть чище трёх по 5
-"Никогда else"               │ else иногда читается лучше early return
-"Каждый класс в своём файле" │ Связанные sealed class/enum в одном файле --- OK
-"Нет комментариев"           │ Комментарий "почему" --- необходимость
-"Без аббревиатур"            │ id, url, dto --- общепринятые сокращения
-```
-
----
-
-## Code Review чеклист
-
-```
-□ Имена понятны без контекста?
-□ Функции работают на одном уровне абстракции?
-□ Нет магических чисел и строк?
-□ Ошибки обрабатываются явно (не catch-all → null)?
-□ Нет !! (not-null assertion) без обоснования?
-□ Scope functions используются уместно (макс. 1 на выражение)?
-□ Named parameters для функций с > 2 параметрами одного типа?
-□ val вместо var где возможно?
-□ Read-only коллекции в публичном API?
-□ KDoc для публичных функций?
-```
-
----
-
-## Приоритеты рефакторинга
-
-```
-1. Имена         — дёшево, высокий impact      → делай сразу
-2. Extract method — средний effort               → при первом code review
-3. Ошибки        — require/check/Result          → при обнаружении бага
-4. Форматирование — настрой ktlint/detekt в CI   → один раз для проекта
-5. Архитектура   — SOLID, паттерны               → при планировании спринта
-```
-
----
-
-## Проверь себя
-
-> [!question]- Почему комментарий "что делает код" --- обычно code smell, а "почему так сделано" --- нужный комментарий?
-> Комментарий "что" сигнализирует, что код непонятен сам по себе --- его нужно переписать с понятными именами. Код отвечает на "как", имена --- на "что", и только комментарии могут ответить на "почему именно так": бизнес-решение, ссылка на баг, ограничение внешней системы.
-
-> [!question]- Назовите три Kotlin-фичи, которые делают код чистым "бесплатно" (без усилий разработчика).
-> 1) **Null-safety в системе типов** --- компилятор не даст обратиться к nullable без проверки, defensive null-checks не нужны. 2) **Data classes** --- автоматические equals/hashCode/toString/copy, нет boilerplate. 3) **Named parameters + default values** --- самодокументирующиеся вызовы и одна функция вместо цепочки перегрузок.
-
-> [!question]- Когда `!!` (not-null assertion) допустим в продакшен-коде?
-> Практически никогда. Используйте `requireNotNull(value) { "message" }` для входных данных, `checkNotNull(value) { "message" }` для состояния, `?: return` для раннего выхода, `?: throw CustomException()` для доменных ошибок. `!!` оправдан только когда контракт **гарантирует** non-null, но компилятор не может это вывести (например, сразу после `lateinit` инициализации в тестах).
-
-> [!question]- Что выбрать для обработки ошибок: исключения, `Result<T>` или `sealed class`?
-> **Исключения** --- для "невозможных" ситуаций (programming errors), которые не нужно ловить вызывающим кодом. **`Result<T>`** --- для операций, которые ожидаемо могут провалиться (сеть, I/O). **`sealed class`** --- для доменных ошибок, где важны конкретные типы сбоев и компилятор должен проверить exhaustive handling. Правило: чем ближе к бизнес-логике, тем более typed должна быть ошибка.
-
-> [!question]- Какие scope functions в Kotlin вы бы использовали и для чего: `let`, `apply`, `also`, `run`, `with`?
-> **`let`** --- null-safety: `nullable?.let { use(it) }`. **`apply`** --- конфигурация объекта: `User().apply { name = "Alice" }`. **`also`** --- побочные эффекты в цепочке: `.also { log(it) }`. **`run`** --- вычисление с контекстом: `connection.run { fetchData() }`. **`with`** --- группировка операций: `with(canvas) { drawCircle(); drawText() }`. Главное правило: не вкладывать друг в друга.
-
----
-
-## Ключевые карточки
-
-Что такое "чистый код" и почему он важен экономически?
-?
-Код, который легко читать и изменять. 80% времени тратится на чтение кода, а не написание. Плохой код замедляет команду в 2--10 раз. Knight Capital потеряла $440M за 45 минут из-за мёртвого кода --- это экономическая цена "грязного" кода.
-
-Какие три вида функций проверки предусловий предоставляет Kotlin?
-?
-`require(condition) { message }` --- для входных параметров (бросает `IllegalArgumentException`). `check(condition) { message }` --- для состояния объекта (бросает `IllegalStateException`). `error(message)` --- для "невозможных" ситуаций (бросает `IllegalStateException`). Все три поддерживают lazy message через лямбду.
-
-Какие инструменты форматирования и анализа используются для Kotlin?
-?
-**ktlint** --- линтер + форматтер, проверяет соответствие Kotlin style guide. **ktfmt** --- альтернатива от Google, на 40% быстрее ktlint. **detekt** --- статический анализатор: сложность, naming, code smells. Рекомендация: detekt + ktlint (или ktfmt) в CI.
-
-Как scope functions отличаются по контексту и возвращаемому значению?
-?
-`let` (it, результат лямбды), `run` (this, результат лямбды), `apply` (this, сам объект), `also` (it, сам объект), `with` (this, результат лямбды). Правило: `it` --- когда нужно явное имя, `this` --- когда настраиваешь объект. Не вкладывать друг в друга.
-
-Чем named parameters в Kotlin лучше Builder pattern?
-?
-Named parameters встроены в язык --- не нужно писать Builder-класс. Вызов самодокументируется: `createUser(name = "Alice", age = 25, isAdmin = false)`. Поддерживают default values, что устраняет необходимость перегрузок. Компилятор проверяет типы --- в Builder можно забыть обязательное поле.
-
-Когда `Result<T>` предпочтительнее исключений?
-?
-Для операций, которые **ожидаемо** могут провалиться: сетевые запросы, I/O, парсинг. `Result<T>` делает ошибку частью сигнатуры --- вызывающий код **обязан** обработать оба случая. Исключения лучше для programming errors (баги), которые не должны ловиться в обычном потоке.
-
-Какой порядок приоритетов при рефакторинге?
-?
-1) Имена --- дёшево, высокий impact. 2) Extract method --- средний effort. 3) Обработка ошибок --- require/check/Result. 4) Форматирование --- настроить ktlint/detekt один раз. 5) Архитектура --- SOLID, паттерны при планировании.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Принципы | [[solid-principles]] | 5 принципов ООП-дизайна --- следующий уровень после Clean Code |
-| Мета-принципы | [[dry-kiss-yagni]] | DRY, KISS, YAGNI --- когда Clean Code конфликтует с простотой |
-| Запахи кода | [[code-smells]] | Как распознать "грязный" код: каталог запахов |
-| Рефакторинг | [[refactoring-catalog]] | Практические техники исправления проблем |
-| Kotlin | [[kotlin-best-practices]] | Полный гайд по идиоматичному Kotlin |
-| Android | [[android-architecture-patterns]] | Clean Code принципы в архитектуре Android |
-
----
-
-## Источники
-
-### Теоретические основы
-- **McCabe T. (1976). A Complexity Measure. IEEE TSE.** — cyclomatic complexity: формальная метрика сложности через граф потока управления
-- **Halstead M. (1977). Elements of Software Science. Elsevier.** — метрики объёма, сложности и усилия чтения программы
-- **Weinberg G. (1971). The Psychology of Computer Programming. Van Nostrand.** — первое исследование когнитивных аспектов программирования
-- **Boehm B. (1981). Software Engineering Economics. Prentice Hall.** — экономика дефектов: стоимость исправления растёт экспоненциально с фазой обнаружения
-- **Campbell G.A. (2018). Cognitive Complexity: A New Way of Measuring Understandability. SonarSource.** — метрика, учитывающая восприятие кода человеком (vs McCabe)
-
-### Книги
-- Martin R. C. (2008). *Clean Code: A Handbook of Agile Software Craftsmanship*. --- Каноническая книга о чистом коде, несмотря на критику примеров
-- Moskala M. (2024). *Effective Kotlin*. --- 60+ правил идиоматичного Kotlin, аналог Effective Java
-- Bloch J. (2018). *Effective Java, 3rd Edition*. --- Многие принципы применимы к Kotlin через JVM
-
-### Критика Clean Code
-- [It's probably time to stop recommending Clean Code](https://qntm.org/clean) --- обзор устаревших аспектов книги
-- [Clean Code: First Edition Critique](https://bugzmanov.github.io/cleancode-critique/) --- построчный разбор примеров из книги
-- [The Good, the Bad and the Ugly](https://gerlacdt.github.io/blog/posts/clean_code/) --- сбалансированный обзор
-
-### Kotlin-ресурсы
-- [Kotlin Coding Conventions](https://kotlinlang.org/docs/coding-conventions.html) --- официальный style guide от JetBrains
-- [Kotlin Idioms](https://kotlinlang.org/docs/idioms.html) --- официальная страница идиом
-- [Document Kotlin code: KDoc](https://kotlinlang.org/docs/kotlin-doc.html) --- синтаксис документации
-- [Clean Code with Kotlin](https://phauer.com/2017/clean-code-kotlin/) --- как Kotlin решает проблемы Clean Code
-- [Effective Kotlin: Design for readability](https://kt.academy/article/ek-readability) --- Marcin Moskala о читаемости
-
-### Инструменты
-- [detekt](https://github.com/detekt/detekt) --- статический анализатор для Kotlin
-- [ktlint](https://pinterest.github.io/ktlint/) --- линтер и форматтер
-- [Detekt vs Ktlint 2024](https://medium.com/@SaezChristopher/detekt-vs-ktlint-2024-which-linter-is-the-best-for-an-android-project-d1b7585a0103) --- сравнение инструментов
-
-### Реальные кейсы
-- [Knight Capital Disaster](https://www.henricodolfing.com/2019/06/project-failure-case-study-knight-capital.html) --- $440M потеря из-за мёртвого кода
-
----
-
-*Проверено: 2026-02-19 | Источники верифицированы*
+*English translation and substantive review completed 2026-11-01. Code-style recommendations are contextual; cited tool and metric definitions do not promise a particular maintenance or productivity outcome.*

@@ -66,7 +66,7 @@ Id = Kd · (N · L)
 - `Kd` — diffuse reflectivity (albedo).
 - `N` — unit normal.
 - `L` — unit light direction.
-- `N·L` — dot product (см. vectors-in-3d-graphics#Dot product).
+- `N·L` is the [[vectors-in-3d-graphics#Dot product: alignment, signed components and angles|dot product]] of the two unit directions.
 
 Для negative `N·L` (свет за поверхностью) clamp к 0:
 

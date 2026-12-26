@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, vpe]
 teaches:
   - OKR framework
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 7
 difficulty: 5
 ---
-
 # OKRs и KPIs для инженерии
 
 > **TL;DR:** OKRs (Objectives + Key Results) — framework для ambitious goals. KPIs — ongoing health metrics. OKRs: quarterly, stretch (70% = good). KPIs: continuous, 100% target. Не превращай OKRs в to-do list. Engineering OKRs: balance бизнес-outcome и tech health.

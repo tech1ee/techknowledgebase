@@ -28,8 +28,8 @@ cs-foundations:
 status: published
 reading_time: 21
 difficulty: 7
+type: concept
 ---
-
 # KMP Production Checklist
 
 > **TL;DR:** Полный чеклист перед релизом: архитектура (core + platform modules), тесты (unit, integration, device), CI/CD (Gradle + Actions/Fastlane), crash reporting (CrashKiOS + Crashlytics), app stores (AAB для Android API 35+, Xcode Archive + privacy manifest). Критично: dependencies зафиксированы, dSYM загружен, performance профилирован.

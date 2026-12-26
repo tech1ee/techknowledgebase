@@ -1,11 +1,11 @@
 ---
-title: "Эволюция HTTP: от 1.0 до QUIC"
+title: "HTTP Evolution: Semantics, Multiplexing, and QUIC"
 created: 2025-12-18
-modified: 2026-02-13
+modified: 2026-10-28
 type: concept
 status: published
-confidence: high
-sources_verified: true
+reviewed: 2026-10-28
+verification_scope: "RFCs and current implementation docs; local HTTP/2 and HTTP/3 exercises"
 tags:
   - topic/networking
   - networking/protocols
@@ -15,2620 +15,357 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[network-transport-layer]]"
-  - "[[network-dns-tls]]"
-  - "[[networking-overview]]"
+  - "../01-fundamentals/network-transport-layer.md"
+  - "network-dns-tls.md"
+  - "../01-fundamentals/networking-overview.md"
 prerequisites:
-  - "[[network-transport-layer]]"
-  - "[[network-dns-tls]]"
-reading_time: 116
+  - "../01-fundamentals/network-transport-layer.md"
+  - "network-dns-tls.md"
+reading_time: 35
 difficulty: 5
+lang: en
 ---
 
-# Эволюция HTTP: от 1.0 до QUIC
+# HTTP Evolution: Semantics, Multiplexing, and QUIC
 
-## Теоретические основы
+A browser can download a page over HTTP/1.1, HTTP/2, or HTTP/3 and still ask for the same resource, receive the same status, and apply the same caching rules. What changes is how requests and responses are represented, scheduled, and carried across the network. Understanding that separation makes it easier to diagnose a slow application without attributing every problem to its protocol version.
 
-> **HTTP (HyperText Transfer Protocol)** — протокол прикладного уровня для передачи гипертекстовых документов. Создан **Tim Berners-Lee (1989)** в CERN как часть World Wide Web. Эволюция HTTP — это история борьбы с **Head-of-Line blocking** и минимизации latency.
+Consider a page that needs an HTML document, a stylesheet, and several images. The stylesheet is small but needed for rendering. An image is large but can arrive later. A useful transport lets the small response make progress without waiting for the whole image. If a packet disappears, it should also avoid delaying unrelated responses unnecessarily. These are two different forms of waiting, and the distinction explains the transition from HTTP/1.1 to HTTP/2 and then to HTTP/3.
 
-### Хронология HTTP
+This chapter begins with shared HTTP semantics, then examines connection reuse, multiplexing, and QUIC. It finishes with runnable HTTP/2 and HTTP/3 exercises and an operational method for comparing deployments. Read [Network Transport Layer](../01-fundamentals/network-transport-layer.md) for TCP, UDP, reliability, and congestion control; read [Network Dns Tls](network-dns-tls.md) for name resolution and authenticated encryption. The examples do not require access to an external service.
 
-| Версия | Год | RFC | Ключевое нововведение | Проблема, которую решает |
-|--------|-----|-----|----------------------|-------------------------|
-| **HTTP/0.9** | 1991 | — | Только GET, только HTML | Первый протокол WWW |
-| **HTTP/1.0** | 1996 | RFC 1945 | Headers, POST, Content-Type | Новое соединение на каждый запрос |
-| **HTTP/1.1** | 1997 | RFC 2068 | Keep-alive, pipelining, Host header | HOL blocking (один запрос блокирует следующие) |
-| **HTTP/2** | 2015 | RFC 7540 | Multiplexing, server push, binary framing | TCP HOL blocking при packet loss |
-| **HTTP/3** | 2022 | RFC 9114 | QUIC (UDP), 0-RTT, per-stream flow control | Полное устранение HOL blocking |
+## HTTP meaning survives a change of transport
 
-### Head-of-Line Blocking: ключевая проблема
+HTTP defines requests, responses, methods, fields, representations, and status codes. An origin is identified by its scheme, host, and port. A resource is the thing addressed; a representation is data describing its state, such as an HTML page or JSON document. The same resource can have different representations selected through negotiation or other application rules.
 
-```
-HTTP/1.1:  Req1 ──► Resp1 ──► Req2 ──► Resp2   (последовательно, HOL blocking)
-HTTP/2:    Req1 ──┐              Req2 ──┐
-           Resp1 ◄┘ (multiplexed) Resp2 ◄┘        (но TCP packet loss блокирует ВСЁ)
-HTTP/3:    Stream1 ──► ◄──  Stream2 ──► ◄──      (независимые QUIC streams)
-```
+A request method expresses the intended operation. `GET` asks for a representation. `HEAD` asks for corresponding response metadata without response content. `PUT` asks to create or replace the target resource's state with the supplied representation. `POST` asks the target to process the supplied representation according to its own semantics. These meanings do not change when the connection switches to HTTP/3. [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) is the shared semantics reference.
 
-### QUIC (RFC 9000, 2021)
+Safe methods have essentially read-only requested semantics; a server can still log the request or charge incidental operational costs. Idempotent methods have the same intended server effect when repeated as when performed once. `PUT` and `DELETE` are idempotent by their defined semantics but are not safe. Idempotence does not require identical response codes: a second deletion may report that the resource is already absent.
 
-> **QUIC** — транспортный протокол поверх UDP, разработанный Google (2012), стандартизированный IETF. Объединяет функции TCP + TLS + HTTP/2 в одном протоколе с 0-RTT resumption.
+This matters after a lost response. If the client sends a request and the connection fails, it may not know whether the server processed it. A transport retry is not proof that the first attempt did nothing. A `POST` that charges a card needs an application-level operation identifier, durable deduplication, and a defined replay policy. Reliable packet delivery cannot provide business-level exactly-once execution. [Ai Service Boundaries](../../../400-ai-ml/05-production/ai-service-boundaries.md) and [Databases Transactions Acid](../../databases/databases-transactions-acid.md) explain the state-management side.
 
-> **См. также**: [[network-transport-layer]] — TCP/UDP, [[security-https-tls]] — TLS
+Status codes also need their intended interpretation. `200` indicates successful processing under the method's semantics; it does not mean that an AI-generated answer is factually correct. `206` carries partial content. `304` tells a cache that a selected representation has not changed under a conditional request. `412` reports a failed precondition. Transport success, HTTP success, and application success are separate observations.
 
----
+## Read one HTTP/1.1 message carefully
 
-## Prerequisites (Что нужно знать перед изучением)
+An HTTP/1.1 message uses a start line, fields, an empty line, and an optional body. The following is a complete conceptual response with a five-byte ASCII body. On the wire, line endings are CRLF; Markdown displays ordinary line breaks.
 
-| Тема | Зачем нужна | Где изучить |
-|------|-------------|-------------|
-| **Основы TCP/IP** | HTTP работает поверх TCP (или UDP для HTTP/3) | [[network-transport-layer]] |
-| **DNS** | Как браузер находит IP-адрес сервера | [[network-dns-tls]] |
-| **TLS/SSL** | Шифрование для HTTPS | [[network-dns-tls]] |
-| **Основы веб** | Как работают веб-серверы и браузеры | Любой курс по веб-разработке |
-
----
-
-## Аналогия для понимания: HTTP как почта
-
-> **Представьте отправку писем:**
-> - **HTTP/1.0** — одно письмо = один почтальон. Хотите отправить 10 писем? 10 почтальонов, каждый едет туда-обратно.
-> - **HTTP/1.1** — один почтальон, но ждёт пока вы напишете все письма по очереди. Медленное письмо задерживает все остальные (HOL blocking).
-> - **HTTP/2** — один почтальон с большой сумкой. Все письма едут вместе, но если сумка застрянет на переправе (TCP packet loss), все письма ждут.
-> - **HTTP/3** — почтальон на квадроцикле (QUIC/UDP). Каждое письмо в отдельном контейнере. Если один контейнер упал — только он задерживается, остальные едут дальше.
-
----
-
-## Когда какую версию использовать?
-
-| Сценарий | Рекомендация | Почему |
-|----------|--------------|--------|
-| **Новый веб-сайт** | HTTP/3 + HTTP/2 fallback | Максимальная производительность |
-| **API сервер** | HTTP/2 минимум | Multiplexing для параллельных запросов |
-| **Mobile приложение** | HTTP/3 + HTTP/2 | Connection migration для Wi-Fi↔4G |
-| **Legacy система** | HTTP/1.1 | Если нет возможности обновить инфраструктуру |
-| **Высокая потеря пакетов (3G, Wi-Fi)** | HTTP/3 | Per-stream loss recovery |
-| **Enterprise (UDP заблокирован)** | HTTP/2 | HTTP/3 требует UDP |
-| **Realtime (WebSocket)** | HTTP/2 или HTTP/1.1 | WebSocket over HTTP/3 в развитии |
-| **gRPC** | HTTP/2 | gRPC требует HTTP/2 |
-
----
-
-## Быстрая навигация
-
-**Ищешь конкретную версию HTTP?**
-| Версия | Главная фича | Главная проблема | Раздел |
-|--------|--------------|------------------|--------|
-| HTTP/1.1 | Persistent connections | HOL blocking | [→ HTTP/1.1](#http11-persistent-connections-pipelining) |
-| HTTP/2 | Multiplexing, binary | TCP HOL blocking | [→ HTTP/2](#http2-multiplexing-binary-protocol) |
-| HTTP/3 | QUIC over UDP | Firewall/middlebox issues | [→ HTTP/3](#http3-quic-over-udp) |
-
-**По задаче:**
-- **Оптимизируешь производительность?** → [Performance Best Practices](#performance-best-practices)
-- **Внедряешь HTTP/2?** → [HTTP/2 на практике](#http2-на-практике)
-- **Мигрируешь на HTTP/3?** → [HTTP/3 на практике](#http3-на-практике)
-- **Отлаживаешь проблемы?** → [Подводные камни](#подводные-камни)
-- **Нужен быстрый справочник терминов?** → [Терминология](#терминология)
-
----
-
-## Оглавление
-- [Терминология](#терминология)
-- [ПОЧЕМУ: История и проблемы](#почему-история-и-проблемы)
-- [ЧТО: Эволюция протокола](#что-эволюция-протокола)
-- [КАК: Практическая реализация](#как-практическая-реализация)
-- [Подводные камни](#подводные-камни)
-
----
-
-## Терминология
-
-| Термин | Определение |
-|--------|-------------|
-| **HOL Blocking** | Head-of-Line blocking - блокировка очереди, когда один медленный запрос блокирует все последующие |
-| **Multiplexing** | Мультиплексирование - одновременная передача нескольких потоков данных по одному соединению |
-| **Binary Framing** | Бинарное кадрирование - разделение данных на бинарные фреймы вместо текстовых строк |
-| **Stream** | Поток - независимый двунаправленный канал обмена фреймами внутри HTTP/2 соединения |
-| **HPACK** | HTTP/2 header compression - алгоритм сжатия заголовков в HTTP/2 |
-| **QPACK** | QUIC header compression - улучшенный алгоритм сжатия заголовков для HTTP/3 |
-| **QUIC** | Quick UDP Internet Connections - транспортный протокол поверх UDP для HTTP/3 |
-| **0-RTT** | Zero Round-Trip Time - установка соединения без дополнительных задержек при повторном подключении |
-| **Server Push** | Проактивная отправка ресурсов сервером без явного запроса клиента |
-| **Flow Control** | Управление потоком - механизм предотвращения перегрузки получателя данными |
-| **Stream Priority** | Приоритизация потоков - механизм указания важности различных ресурсов |
-| **Connection Migration** | Миграция соединения - возможность сохранить соединение при смене сети (Wi-Fi → 4G) |
-
----
-
-## Часть 1: Интуиция без кода
-
-> 💡 **Цель раздела**: Понять эволюцию HTTP через 5 развёрнутых аналогий из реальной жизни.
-
-### Аналогия 1: HTTP версии как поколения телефонной связи
-
-```
-HTTP/1.0 (1996) = Телеграф                HTTP/3 (2022) = 5G + мессенджеры
-┌──────────────────────────────────┐      ┌──────────────────────────────────┐
-│                                  │      │                                  │
-│  • Один провод на одно           │      │  • Мгновенное соединение         │
-│    сообщение                     │      │  • Много потоков одновременно    │
-│  • Каждый раз заново             │      │  • Работает при переключении     │
-│    устанавливать связь           │      │    между WiFi и 4G               │
-│  • Медленно и дорого             │      │  • Быстро и надёжно              │
-│                                  │      │                                  │
-└──────────────────────────────────┘      └──────────────────────────────────┘
-
-HTTP/1.1 = Стационарный телефон        HTTP/2 = VoIP (Skype, Zoom)
-┌──────────────────────────────────┐   ┌──────────────────────────────────┐
-│                                  │   │                                  │
-│  • Линия остаётся открытой       │   │  • Один "провод" для всех        │
-│  • Но говорим по очереди         │   │    разговоров                    │
-│  • Если один тормозит —          │   │  • Можно говорить параллельно    │
-│    все ждут                      │   │  • НО: если интернет "лагает"    │
-│                                  │   │    — всё зависает                │
-└──────────────────────────────────┘   └──────────────────────────────────┘
-```
-
-**Ключевой инсайт:** Каждое поколение HTTP решает главную проблему предыдущего:
-- HTTP/1.1 → Keep-alive (не переподключаемся каждый раз)
-- HTTP/2 → Multiplexing (параллельные запросы)
-- HTTP/3 → QUIC/UDP (независимость потоков при потере пакетов)
-
----
-
-### Аналогия 2: Multiplexing как несколько кассиров
-
-```
-HTTP/1.1 = Один кассир в супермаркете:
-
-┌─────────────────────────────────────────────────────────────────────┐
-│  Очередь:                                                           │
-│                                                                     │
-│  [Клиент 5] ← [Клиент 4] ← [Клиент 3] ← [Клиент 2] ← [КАССА 1]      │
-│                                                                     │
-│  Клиент 2 забыл взвесить помидоры → ВСЕ ждут                        │
-│                                                                     │
-│  Workaround браузера: открыть 6 касс (6 TCP connections)            │
-│  [КАССА 1] [КАССА 2] [КАССА 3] [КАССА 4] [КАССА 5] [КАССА 6]        │
-│                                                                     │
-│  Но каждая касса = накладные расходы (TCP handshake, memory)        │
-└─────────────────────────────────────────────────────────────────────┘
-
-HTTP/2 = Один супер-кассир, обслуживает всех одновременно:
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│     [СУПЕР-КАССА]                                                   │
-│          │                                                          │
-│    ┌─────┼─────┐                                                    │
-│    ↓     ↓     ↓                                                    │
-│  [К1]  [К2]  [К3]   ← Все обслуживаются параллельно                │
-│                                                                     │
-│  Товары сканируются вперемешку, но каждый получает свой чек         │
-│  (каждый stream — независимый)                                      │
-│                                                                     │
-│  НО: если конвейер сломался (TCP packet loss) — ВСЕ ждут            │
-└─────────────────────────────────────────────────────────────────────┘
-
-HTTP/3 = Несколько независимых конвейеров:
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│     [КАССА с 5 конвейерами]                                         │
-│          │                                                          │
-│    ═════╪═════════════════                                          │
-│    ═════╪══════════ ← Конвейер 2 застрял                            │
-│    ═════╪═══════════════════                                        │
-│    ═════╪═════════════════════                                      │
-│    ═════╪═══════════════                                            │
-│                                                                     │
-│  Конвейер 2 застрял → только клиент 2 ждёт                          │
-│  Все остальные продолжают двигаться!                                │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Аналогия 3: HOL Blocking как пробка на дороге
-
-```
-HTTP/1.1 HOL Blocking (уровень приложения):
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│   Однополосная дорога:                                              │
-│                                                                     │
-│   [Грузовик    ] [Легковая] [Легковая] [Легковая]                   │
-│   (большой     )                                                    │
-│    файл CSS)     Все ждут, пока грузовик проедет!                   │
-│                                                                     │
-│   Решение HTTP/1.1: больше дорог (connections)                      │
-│   Дорога 1: [Грузовик]                                              │
-│   Дорога 2: [Легковая][Легковая]                                    │
-│   Дорога 3: [Легковая][Легковая]                                    │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-
-HTTP/2 решает HOL на уровне приложения... но создаёт на TCP:
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│   Многополосная дорога (multiplexing):                              │
-│                                                                     │
-│   Полоса 1: [=CSS=]                                                 │
-│   Полоса 2: [=JS=]                                                  │
-│   Полоса 3: [=Image=]                                               │
-│                                                                     │
-│   НО! Все полосы на одном мосту (TCP):                              │
-│                                                                     │
-│   ─────[МОСТ TCP]─────                                              │
-│            💥 Авария!                                                │
-│                                                                     │
-│   Если на мосту авария (потеря TCP пакета) —                        │
-│   ВСЕ полосы стоят, пока не разберут!                               │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-
-HTTP/3 решает это через QUIC:
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│   Три независимых моста (QUIC streams):                             │
-│                                                                     │
-│   Мост 1: [=CSS=══════════════════]  ✓ Проехали                     │
-│   Мост 2: [=JS═════💥═════════════]  ⏳ Только этот ждёт            │
-│   Мост 3: [=Image═════════════════]  ✓ Проехали                     │
-│                                                                     │
-│   Авария на мосту 2 не влияет на остальные!                         │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Аналогия 4: 0-RTT как VIP-вход для постоянных клиентов
-
-```
-Первый визит (1-RTT):
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  Посетитель                                   Охрана клуба          │
-│      │                                             │                │
-│      │  "Привет, я хочу войти"                     │                │
-│      │ ─────────────────────────────────────────► │                │
-│      │                                             │                │
-│      │  "Покажи паспорт, вот пропуск"              │                │
-│      │ ◄───────────────────────────────────────── │                │
-│      │                                             │                │
-│      │  "Вот паспорт, сохрани меня в базе"         │                │
-│      │ ─────────────────────────────────────────► │  ВОШЁЛ!        │
-│      │                                             │                │
-│      Получил VIP-карту на будущее                  │                │
-│                                                                     │
-│  Итого: 1 round-trip до входа в клуб                                │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-
-Повторный визит (0-RTT):
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  VIP-посетитель                               Охрана клуба          │
-│      │                                             │                │
-│      │  "Вот моя VIP-карта + хочу столик у окна"   │                │
-│      │ ─────────────────────────────────────────► │  СРАЗУ ВОШЁЛ!  │
-│      │                                             │                │
-│      │  "Добро пожаловать, столик готов"           │                │
-│      │ ◄───────────────────────────────────────── │                │
-│      │                                             │                │
-│  Итого: 0 round-trips до входа (запрос отправлен вместе с картой)  │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-
-Но есть риск! (Replay Attack):
-
-Злоумышленник скопировал вашу VIP-карту и запрос "столик у окна".
-Теперь он может повторять этот запрос много раз!
-
-Поэтому 0-RTT только для безопасных запросов:
-✅ GET /menu.html (можно повторять)
-❌ POST /order (нельзя — закажут 100 обедов!)
-```
-
----
-
-### Аналогия 5: Connection Migration как разговор при смене комнат
-
-```
-TCP (HTTP/1.1, HTTP/2) — Стационарный телефон с проводом:
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  Вы в гостиной                     Друг на том конце                │
-│  (WiFi: 192.168.1.5)                                                │
-│      │                                                              │
-│      │════════════════════════════════════════│                     │
-│      │   "Разговор идёт хорошо..."            │                     │
-│                                                                     │
-│  Переходите на кухню (4G: 10.0.0.123)                               │
-│                                                                     │
-│      💥 ПРОВОД ОБОРВАЛСЯ!                                           │
-│                                                                     │
-│  ❌ "Соединение потеряно"                                           │
-│  ❌ Нужно перезвонить (новый TCP handshake)                         │
-│  ❌ Потеря данных, которые были "в пути"                            │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-
-QUIC (HTTP/3) — Мобильный телефон:
-
-┌─────────────────────────────────────────────────────────────────────┐
-│                                                                     │
-│  Вы в гостиной                     Друг на том конце                │
-│  (WiFi: 192.168.1.5)                                                │
-│      │                                                              │
-│      │ )))  Connection ID: ABC123  (((  │                           │
-│      │   "Разговор идёт хорошо..."      │                           │
-│                                                                     │
-│  Переходите на кухню (4G: 10.0.0.123)                               │
-│                                                                     │
-│      │                                                              │
-│      │ )))  Connection ID: ABC123  (((  │   ← Тот же ID!            │
-│      │   "...и продолжается без перерыва" │                          │
-│                                                                     │
-│  ✅ IP изменился, но Connection ID тот же                           │
-│  ✅ Разговор продолжается без перезвона                             │
-│  ✅ Нет потери данных                                               │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-
-Почему это важно для мобильных?
-- В метро: WiFi станции → 4G в тоннеле → WiFi следующей станции
-- На улице: Переход между вышками сотовой связи
-- Дома: WiFi → мобильный интернет при выходе
-```
-
----
-
-## Часть 2: Почему это сложно — 6 типичных ошибок
-
-### Ошибка 1: Думать что HTTP/2 всегда быстрее HTTP/1.1
-
-```
-❌ СИМПТОМ:
-Включили HTTP/2, а сайт стал МЕДЛЕННЕЕ на мобильных устройствах!
-Особенно на 3G/4G с нестабильным соединением.
-
-📋 ПРИЧИНА:
-TCP Head-of-Line Blocking хуже при высоком packet loss.
-
-HTTP/1.1 с 6 connections:
-┌──────────────────────────────────────────────────────────────────┐
-│  Connection 1: [===]💥[===]     ← Потеря, только этот ждёт       │
-│  Connection 2: [=======]        ← Этот продолжает                │
-│  Connection 3: [=========]      ← И этот продолжает              │
-└──────────────────────────────────────────────────────────────────┘
-
-HTTP/2 с 1 connection:
-┌──────────────────────────────────────────────────────────────────┐
-│  TCP Connection:                                                 │
-│  [Stream1][Stream2][💥 TCP loss][Stream3][Stream4]               │
-│                        ↑                                         │
-│           ВСЕ STREAMS ЖДУТ РЕТРАНСМИТА!                          │
-└──────────────────────────────────────────────────────────────────┘
-
-При 1% packet loss: HTTP/2 может быть на 10-20% медленнее!
-При 3% packet loss: разница ещё больше!
-
-✅ РЕШЕНИЕ:
-1. Мигрируйте на HTTP/3 (per-stream loss recovery)
-2. Если нет — тестируйте на реальных мобильных сетях
-3. Используйте CDN, который сам выбирает оптимальный протокол
-```
-
----
-
-### Ошибка 2: Domain Sharding с HTTP/2 ломает производительность
-
-```
-❌ СИМПТОМ:
-Оптимизировали сайт для HTTP/1.1 (domain sharding),
-включили HTTP/2 — стало хуже!
-
-📋 ПРИЧИНА:
-Domain sharding (static1.cdn.com, static2.cdn.com) работал для HTTP/1.1:
-- Обходил лимит 6 connections на домен
-- Больше параллельных загрузок
-
-НО с HTTP/2 это ВРЕДИТ:
-┌──────────────────────────────────────────────────────────────────┐
-│  HTTP/1.1 + Domain Sharding:                                     │
-│  static1.cdn.com: 6 connections                                  │
-│  static2.cdn.com: 6 connections                                  │
-│  static3.cdn.com: 6 connections                                  │
-│  = 18 параллельных запросов ✓                                    │
-│                                                                  │
-│  HTTP/2 + Domain Sharding:                                       │
-│  static1.cdn.com: 1 connection (с multiplexing) + DNS + TLS      │
-│  static2.cdn.com: 1 connection + DNS + TLS                       │
-│  static3.cdn.com: 1 connection + DNS + TLS                       │
-│  = 3 отдельных TCP slow start, 3x TLS handshakes ✗               │
-│                                                                  │
-│  HTTP/2 БЕЗ Domain Sharding:                                     │
-│  cdn.example.com: 1 connection с multiplexing                    │
-│  = 1 TCP slow start, 1 TLS, unlimited parallel requests ✓        │
-└──────────────────────────────────────────────────────────────────┘
-
-✅ РЕШЕНИЕ:
-# Для HTTP/2+: используйте один домен для статики
-# Убрать:
-<img src="https://static1.cdn.com/logo.png">
-<img src="https://static2.cdn.com/hero.jpg">
-
-# Оставить:
-<img src="https://cdn.example.com/logo.png">
-<img src="https://cdn.example.com/hero.jpg">
-```
-
----
-
-### Ошибка 3: Забыть HTTP/2 fallback при включении HTTP/3
-
-```
-❌ СИМПТОМ:
-Включили HTTP/3, часть пользователей жалуется на недоступность сайта.
-В логах — таймауты для 5-10% клиентов.
-
-📋 ПРИЧИНА:
-HTTP/3 работает на UDP. Многие корпоративные firewall блокируют UDP:
-- "UDP = только DNS и VoIP"
-- "Неизвестный UDP трафик = опасно"
-- Старые NAT не поддерживают QUIC
-
-┌──────────────────────────────────────────────────────────────────┐
-│  Клиент в корпоративной сети:                                    │
-│                                                                  │
-│  Browser: "HTTP/3 на UDP:443? Пробую..."                         │
-│  Firewall: "UDP? BLOCKED!"                                       │
-│  Browser: ... ждёт ... timeout ... ждёт ...                      │
-│  (30 секунд потеряно!)                                           │
-│  Browser: "Ладно, попробую HTTP/2..."                            │
-│  Firewall: "TCP:443? Пожалуйста!"                                │
-└──────────────────────────────────────────────────────────────────┘
-
-✅ РЕШЕНИЕ:
-
-# Nginx: всегда слушать на обоих протоколах
-listen 443 quic reuseport;      # HTTP/3
-listen 443 ssl http2;            # HTTP/2 fallback
-
-# Быстрый fallback timeout (1-3 секунды, не 30!)
-# Браузеры обычно делают это автоматически
-
-# Добавить Alt-Svc header для discovery
-add_header Alt-Svc 'h3=":443"; ma=86400';
-
-# Мониторинг: отслеживать % успешных HTTP/3 подключений
-# Если < 80% — есть проблемы с сетью клиентов
-```
-
----
-
-### Ошибка 4: Server Push тратит трафик впустую
-
-```
-❌ СИМПТОМ:
-Включили Server Push для CSS/JS, а bandwidth выросло на 30%!
-Пользователи на мобильном интернете недовольны.
-
-📋 ПРИЧИНА:
-Server Push отправляет ресурсы ДО того, как клиент их запросит.
-Но если ресурс уже в кэше браузера — трафик потрачен зря!
-
-┌──────────────────────────────────────────────────────────────────┐
-│  Первый визит:                                                   │
-│  Client: GET /index.html                                         │
-│  Server: PUSH_PROMISE /style.css  → 50KB отправлено              │
-│          Response /index.html                                    │
-│  Client: Сохранил style.css в кэш ✓                              │
-│                                                                  │
-│  Второй визит:                                                   │
-│  Client: GET /index.html                                         │
-│  Server: PUSH_PROMISE /style.css  → 50KB отправлено ОПЯТЬ!       │
-│          Response /index.html                                    │
-│  Client: У меня уже есть style.css! Зачем прислали?! ✗           │
-│                                                                  │
-│  Результат: 50KB × 1000 повторных визитов = 50MB впустую         │
-└──────────────────────────────────────────────────────────────────┘
-
-✅ РЕШЕНИЕ:
-
-1. Используйте 103 Early Hints вместо Push:
-   HTTP/1.1 103 Early Hints
-   Link: </style.css>; rel=preload; as=style
-
-   # Браузер САМ решает, загружать ли (проверяет кэш)
-
-2. Push только критические ресурсы с версионированием:
-   http2_push /style.v1.2.3.css;  # Версия в URL
-
-3. Мониторьте push acceptance rate:
-   # Если браузеры отвергают >50% push — отключите
-
-4. Рассмотрите отказ от Push:
-   # 2025: <5% сайтов используют Push
-   # Большинство отключили из-за проблем с кэшем
-```
-
----
-
-### Ошибка 5: HTTP/2 reverse proxy теряет multiplexing
-
-```
-❌ СИМПТОМ:
-Клиенты подключаются по HTTP/2, но производительность как у HTTP/1.1!
-Нет параллелизма между запросами.
-
-📋 ПРИЧИНА:
-Nginx по умолчанию использует HTTP/1.1 для upstream:
-
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                  │
-│  Client ──HTTP/2──► Nginx ──HTTP/1.1──► Backend                  │
-│         (parallel)        (sequential!)                          │
-│                                                                  │
-│  Nginx получает 10 parallel streams                              │
-│  Конвертирует в 10 sequential HTTP/1.1 requests                  │
-│  Backend видит: req1 → resp1 → req2 → resp2 → ...                │
-│                                                                  │
-│  Весь выигрыш от multiplexing потерян!                           │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-
-✅ РЕШЕНИЕ:
-
-# Nginx: включить HTTP/2 для upstream
-upstream backend {
-    server backend.example.com:443;
-    keepalive 100;
-}
-
-server {
-    listen 443 ssl http2;
-
-    location / {
-        proxy_pass https://backend;
-        proxy_http_version 1.1;  # ← ПЛОХО (по умолчанию!)
-    }
-}
-
-# Исправленная версия:
-location / {
-    proxy_pass https://backend;
-    # grpc_pass grpcs://backend;  # или gRPC (использует HTTP/2)
-
-    # Для полного HTTP/2 upstream нужен Nginx Plus
-    # или использовать Envoy/HAProxy
-}
-
-# Альтернатива: Envoy proxy с полным HTTP/2 support
-clusters:
-  - name: backend
-    http2_protocol_options: {}
-```
-
----
-
-### Ошибка 6: Не учитывать 0-RTT replay attacks
-
-```
-❌ СИМПТОМ:
-Включили 0-RTT для быстрого соединения.
-Пользователи жалуются на дублирование заказов/действий!
-
-📋 ПРИЧИНА:
-0-RTT данные можно перехватить и воспроизвести (replay attack):
-
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                  │
-│  Легитимный пользователь:                                        │
-│  Client ─────► 0-RTT: "POST /order {product: 'laptop'}"          │
-│                                                                  │
-│  Злоумышленник перехватил пакет:                                 │
-│  Attacker ───► Replay: "POST /order {product: 'laptop'}"         │
-│  Attacker ───► Replay: "POST /order {product: 'laptop'}"         │
-│  Attacker ───► Replay: "POST /order {product: 'laptop'}"         │
-│                                                                  │
-│  Результат: 4 одинаковых заказа!                                 │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-
-✅ РЕШЕНИЕ:
-
-# Nginx: запретить 0-RTT для non-idempotent запросов
-ssl_early_data on;
-
-location /api {
-    # Отклонить 0-RTT для API (POST, PUT, DELETE)
-    if ($ssl_early_data = 1) {
-        return 425;  # Too Early (RFC 8470)
-    }
-    proxy_pass http://backend;
-}
-
-location /static {
-    # Разрешить 0-RTT для статики (GET безопасен)
-    proxy_pass http://cdn;
-}
-
-# На уровне приложения:
-# 1. Idempotency keys для POST запросов
-# 2. Проверка дубликатов в базе
-# 3. Header Early-Data: 1 для идентификации 0-RTT
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: HTTP как язык общения между браузером и сервером
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    HTTP КАК ЯЗЫК ОБЩЕНИЯ                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Браузер говорит:               Сервер отвечает:                │
-│  ─────────────────              ──────────────────              │
-│  "GET /page.html"               "200 OK, вот страница"          │
-│  "POST /login"                  "302, перенаправляю..."         │
-│  "PUT /user/123"                "404, не нашёл"                 │
-│  "DELETE /comment/456"          "500, я сломался"               │
-│                                                                 │
-│  HTTP/1.1 = Разговор по телефону                                │
-│  ├─ Говорим по очереди                                          │
-│  ├─ Простой текст                                               │
-│  └─ Легко подслушать                                            │
-│                                                                 │
-│  HTTP/2 = Видеоконференция                                      │
-│  ├─ Все говорят одновременно                                    │
-│  ├─ Эффективно (сжатие)                                         │
-│  └─ Всё ещё один канал                                          │
-│                                                                 │
-│  HTTP/3 = Умный мессенджер                                      │
-│  ├─ Сообщения идут независимо                                   │
-│  ├─ Работает при смене сети                                     │
-│  └─ Встроенное шифрование                                       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 2: Версии HTTP как улучшения почтовой системы
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ЭВОЛЮЦИЯ ПОЧТЫ = ЭВОЛЮЦИЯ HTTP                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  HTTP/1.0 = Курьер на лошади                                    │
-│  ┌───────────────────────────────┐                              │
-│  │  • Каждое письмо = новый курьер                              │
-│  │  • Курьер едет туда-обратно                                  │
-│  │  • Медленно и дорого                                         │
-│  └───────────────────────────────┘                              │
-│                                                                 │
-│  HTTP/1.1 = Почтовое отделение с одним курьером                 │
-│  ┌───────────────────────────────┐                              │
-│  │  • Один курьер, много писем                                  │
-│  │  • НО: письма идут по очереди                                │
-│  │  • Большое письмо = все ждут                                 │
-│  └───────────────────────────────┘                              │
-│                                                                 │
-│  HTTP/2 = Современная почта (один мешок)                        │
-│  ┌───────────────────────────────┐                              │
-│  │  • Все письма в одном мешке                                  │
-│  │  • Сортируются по приоритету                                 │
-│  │  • НО: если мешок застрял — все ждут                         │
-│  └───────────────────────────────┘                              │
-│                                                                 │
-│  HTTP/3 = Дроны Amazon                                          │
-│  ┌───────────────────────────────┐                              │
-│  │  • Каждая посылка летит отдельно                             │
-│  │  • Один дрон сломался — остальные летят                      │
-│  │  • Работает при смене адреса доставки                        │
-│  └───────────────────────────────┘                              │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 3: Streams как независимые конверты
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    STREAMS = КОНВЕРТЫ                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  HTTP/1.1 = Один конверт за раз:                                │
-│  ┌──────┐                                                       │
-│  │Конв.1│ ──────► [обработка] ──────► ответ                     │
-│  └──────┘                                                       │
-│  ┌──────┐                                                       │
-│  │Конв.2│ ──────► [ждёт] ──────► [обработка] ──────► ответ      │
-│  └──────┘                                                       │
-│                                                                 │
-│  HTTP/2 = Много конвертов в одной сумке:                        │
-│  ┌──────────────────────┐                                       │
-│  │ ┌─┐ ┌─┐ ┌─┐ ┌─┐ ┌─┐ │                                       │
-│  │ │1│ │2│ │3│ │4│ │5│ │ ──── TCP ────►                         │
-│  │ └─┘ └─┘ └─┘ └─┘ └─┘ │                                       │
-│  └──────────────────────┘                                       │
-│  Конверты перемешаны, но одна сумка                             │
-│  Сумка застряла = все конверты ждут                             │
-│                                                                 │
-│  HTTP/3 = Конверты летят независимо:                            │
-│  ┌─┐                                                            │
-│  │1│ ═══════════════════════════►  ✓                            │
-│  └─┘                                                            │
-│  ┌─┐                                                            │
-│  │2│ ═══════════ 💥 ═════════════►  ⏳ только этот ждёт        │
-│  └─┘                                                            │
-│  ┌─┐                                                            │
-│  │3│ ═══════════════════════════►  ✓                            │
-│  └─┘                                                            │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 4: Connection setup как знакомство
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                CONNECTION SETUP = ЗНАКОМСТВО                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  TCP (HTTP/1.1, HTTP/2) = Формальное знакомство:                │
-│  ────────────────────────────────────────────────               │
-│  1. "Привет, можно познакомиться?"     → SYN                    │
-│  2. "Конечно, я тоже рад!"            → SYN-ACK                 │
-│  3. "Отлично, давай общаться!"        → ACK                     │
-│  4. "Кстати, давай шифроваться..."    → TLS ClientHello         │
-│  5. "Хорошо, вот мои ключи..."        → TLS ServerHello         │
-│  6. "Принято, теперь секретно..."     → TLS Finished            │
-│  7. НАКОНЕЦ-ТО: "Дай мне /page.html"  → HTTP Request            │
-│                                                                 │
-│  Итого: 3 round-trips до первого полезного сообщения            │
-│                                                                 │
-│  QUIC (HTTP/3) = Быстрое знакомство:                            │
-│  ────────────────────────────────────                           │
-│  1. "Привет + вот мои ключи + дай /page.html" → QUIC Initial    │
-│  2. "Привет + мои ключи + вот /page.html"     → Response        │
-│                                                                 │
-│  Итого: 1 round-trip! (или 0 для повторного визита)             │
-│                                                                 │
-│  Повторный визит (0-RTT) = Встреча старых друзей:               │
-│  ────────────────────────────────────────────────               │
-│  1. "Привет! Вот моя карта, сразу дай /page.html"               │
-│  2. "О, узнал тебя! Вот /page.html"                             │
-│                                                                 │
-│  Итого: 0 round-trips до полезных данных!                       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 5: Выбор протокола как выбор транспорта
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ВЫБОР ПРОТОКОЛА                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Куда едешь?                 Какой транспорт?                   │
-│  ────────────                ─────────────────                  │
-│                                                                 │
-│  🏢 Корпоративная сеть       → HTTP/2                           │
-│     (UDP может блокировать)    TCP надёжен везде                │
-│                                                                 │
-│  📱 Мобильное приложение     → HTTP/3                           │
-│     (WiFi↔4G переключения)     Connection migration             │
-│                                                                 │
-│  🌍 Глобальный веб-сайт      → HTTP/3 + HTTP/2 fallback         │
-│     (разные сети)              Автоматический выбор             │
-│                                                                 │
-│  🔧 Legacy интеграция        → HTTP/1.1                         │
-│     (старые системы)           Максимальная совместимость       │
-│                                                                 │
-│  ⚡ gRPC микросервисы        → HTTP/2                           │
-│     (внутренняя сеть)          gRPC требует HTTP/2              │
-│                                                                 │
-│  🎮 Игровой сервер           → HTTP/3 или UDP напрямую          │
-│     (latency критична)         Минимальные задержки             │
-│                                                                 │
-│  📺 Стриминг видео           → HTTP/3                           │
-│     (высокие потери)           Per-stream recovery              │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-
-DECISION FLOWCHART:
-
-       Нужна максимальная совместимость?
-                    │
-              ┌─────┴─────┐
-              Да         Нет
-              │           │
-         HTTP/1.1    UDP блокируется?
-                          │
-                    ┌─────┴─────┐
-                    Да         Нет
-                    │           │
-                 HTTP/2    Мобильные пользователи?
-                                │
-                          ┌─────┴─────┐
-                          Да         Нет
-                          │           │
-                       HTTP/3    HTTP/2 или HTTP/3
-                                 (зависит от нагрузки)
-```
-
----
-
-## ПОЧЕМУ: История и проблемы
-
-### Краткая история HTTP
-
-**HTTP/0.9 (1991)** - первая версия, один метод GET, только HTML
-
-**HTTP/1.0 (1996, RFC 1945)** - новое соединение для каждого запроса
-- Проблема: огромные накладные расходы на установку TCP соединения
-- Latency убивает производительность
-
-**HTTP/1.1 (1997, RFC 2068)** - persistent connections, pipelining
-- Проблема: HOL blocking в pipelining
-- Проблема: один запрос за раз на соединение (в реальности)
-- Workaround: браузеры открывают 6-8 параллельных соединений
-
-**HTTP/2 (2015, RFC 7540)** - multiplexing, binary protocol
-- Проблема: TCP-level HOL blocking
-- Проблема: connection setup latency (TCP + TLS = 2-3 RTT)
-
-**HTTP/3 (2022, RFC 9114)** - QUIC over UDP
-- Решает: все проблемы предыдущих версий
-- Проблема: новые вызовы для сетевой инфраструктуры
-
-### Какие проблемы решает каждая версия
-
-#### HTTP/1.0 → HTTP/1.1: Connection Reuse
-```
-HTTP/1.0 (проблема):
-Request 1: TCP handshake (1 RTT) → Request → Response → Close
-Request 2: TCP handshake (1 RTT) → Request → Response → Close
-Request 3: TCP handshake (1 RTT) → Request → Response → Close
-
-HTTP/1.1 (решение):
-TCP handshake (1 RTT) → Request 1 → Response 1 → Request 2 → Response 2 → Request 3 → Response 3
-Connection: keep-alive
-```
-
-**Выигрыш**: Экономия на установке TCP соединения (3-way handshake)
-
-#### HTTP/1.1 → HTTP/2: Multiplexing
-```
-HTTP/1.1 (проблема - HOL blocking):
-Connection 1: [====HTML====][==CSS==][==JS==]
-Connection 2: [==IMG1==][==IMG2==]
-Connection 3: [==IMG3==][==IMG4==]
-
-Если HTML большой - CSS и JS ждут
-Решение: открыть больше соединений (но TCP slow start на каждом)
-
-HTTP/2 (решение - multiplexing):
-Single Connection:
-Stream 1: [=HTML=]    [=HTML=]    [=HTML=]
-Stream 2:      [=CSS=]    [=CSS=]
-Stream 3:           [=JS=]     [=JS=]
-Stream 4:      [IMG1]
-Stream 5:                [IMG2]
-```
-
-**Выигрыш**:
-- Один TCP connection → один TCP slow start
-- Нет искусственного лимита на параллельные запросы
-- Header compression (HPACK) - экономия трафика
-
-#### HTTP/2 → HTTP/3: Solving TCP HOL Blocking
-```
-HTTP/2 (проблема - TCP HOL blocking):
-TCP Connection: [Stream1][Stream2][Stream3-LOST][Stream4]
-                                   ⬆ потерян пакет
-Все потоки ждут ретрансмита Stream3, даже если их данные уже пришли!
-
-HTTP/3 + QUIC (решение):
-QUIC Connection (over UDP):
-Stream 1: [✓][✓][✓]           → delivered
-Stream 2: [✓][✓][✓]           → delivered
-Stream 3: [✓][✗][pending]     → только Stream 3 ждёт ретрансмита
-Stream 4: [✓][✓][✓]           → delivered
-```
-
-**Выигрыш**:
-- Потеря пакета влияет только на один stream
-- 0-RTT connection resumption (0 задержек при повторном подключении)
-- Connection migration (смена IP без разрыва соединения)
-
-### Современное состояние (2025)
-
-По данным W3Techs на декабрь 2025:
-- **HTTP/3**: ~31-34% сайтов в топ-10 миллионов
-- **Браузеры**: 95%+ современных браузеров поддерживают HTTP/3
-- **Трафик**: 30%+ глобального веб-трафика использует HTTP/3
-- **Major players**: Google, Facebook, YouTube, Cloudflare, Akamai активно используют HTTP/3
-
----
-
-## ЧТО: Эволюция протокола
-
-### Сравнительная таблица версий HTTP
-
-| Характеристика | HTTP/1.0 | HTTP/1.1 | HTTP/2 | HTTP/3 |
-|----------------|----------|----------|---------|---------|
-| **RFC** | 1945 (1996) | 2616 (1999) → 7230-7235 (2014) | 7540 (2015) | 9114 (2022) |
-| **Transport** | TCP | TCP | TCP | QUIC (UDP) |
-| **Connections** | Новое на каждый запрос | Persistent (keep-alive) | Multiplexed | Multiplexed |
-| **Формат** | Текст | Текст | Binary frames | Binary frames |
-| **Multiplexing** | Нет | Нет (pipeline не работает) | Да | Да |
-| **Header Compression** | Нет | Нет | HPACK | QPACK |
-| **Server Push** | Нет | Нет | Да | Да (улучшен) |
-| **Prioritization** | Нет | Нет | Stream priority | Stream priority |
-| **HOL Blocking** | Да (application) | Да (application) | Нет (application), Да (TCP) | Нет |
-| **Connection Setup** | 1 RTT (TCP) | 1 RTT (TCP) | 2-3 RTT (TCP+TLS) | 0-1 RTT (QUIC) |
-| **TLS** | Опционально | Опционально | Обязательно (de facto) | Обязательно (встроено) |
-| **Connection Migration** | Нет | Нет | Нет | Да |
-| **Потери пакетов** | Блокирует connection | Блокирует connection | Блокирует все streams | Блокирует только stream |
-
-### HTTP/1.0 и HTTP/1.1
-
-#### Основные возможности HTTP/1.1
-
-**Persistent Connections (Keep-Alive)**
-```http
-# HTTP/1.0 - нужно явно запросить
-Connection: keep-alive
-
-# HTTP/1.1 - по умолчанию
-Connection: keep-alive  # default behaviour
-Connection: close       # явно закрыть
-```
-
-**Chunked Transfer Encoding**
 ```http
 HTTP/1.1 200 OK
-Transfer-Encoding: chunked
+Content-Type: text/plain
+Content-Length: 5
+Cache-Control: max-age=60
+ETag: "greeting-v1"
 
-5
 Hello
-6
- World
-0
 ```
-Позволяет отправлять данные без знания полного размера заранее.
 
-**Host Header (Virtual Hosting)**
-```http
-GET /index.html HTTP/1.1
-Host: example.com
+`Content-Length` counts octets, not characters. Five ASCII letters occupy five bytes, but five Unicode characters may occupy more bytes in UTF-8. A mismatched length can make a persistent connection ambiguous: the receiver might interpret the next response as part of this body. That is why framing is a protocol correctness issue rather than cosmetic metadata.
+
+When the sender does not know the length in advance, HTTP/1.1 can use chunked transfer coding. Each chunk starts with a hexadecimal byte count. The zero-length chunk ends the content, followed by any trailers and the final empty line. This byte-string example makes the framing visible:
+
+```python
+wire = b"5\r\nHello\r\n6\r\n World\r\n0\r\n\r\n"
+assert len(b"Hello") == 5
+assert len(b" World") == 6
 ```
-Один IP-адрес → множество сайтов.
 
-**Range Requests (Resume Downloads)**
+A corresponding response uses `Transfer-Encoding: chunked` instead of inventing a content length. Implementations must follow the framing rules and reject dangerous ambiguity; applications should let a maintained HTTP library produce the wire format. Inconsistent interpretation by a proxy and origin is one root of request smuggling. [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html) specifies HTTP/1.1 parsing and message framing.
+
+HTTP/2 and HTTP/3 carry content in their own frames and do not use HTTP/1.1 chunked transfer coding. Application streaming still exists: a server can send content incrementally. The fact that an SDK calls an application event a “chunk” does not mean that the wire uses HTTP/1.1 chunks. This distinction is particularly useful when debugging streamed model responses or server-sent events.
+
+## Reuse a connection, then ask what still has to wait
+
+HTTP/1.0 commonly used a separate connection for each exchange, though persistent-connection extensions existed. HTTP/1.1 made persistence the default when framing and connection state permit it. A client does not need to add `Connection: keep-alive` to every HTTP/1.1 request. `Connection: close` signals closure after the exchange.
+
+Reusing a connection can avoid repeated setup and let a transport retain useful congestion-control state. It does not guarantee that the connection remains open indefinitely. Servers, clients, proxies, and networks can impose idle timeouts or close it. A connection pool must tolerate a socket that looked reusable but has since become unusable.
+
+HTTP/1.1 pipelining allows a client to send several requests before receiving all the responses, but responses must be sent in request order. A server may process work concurrently; it still cannot place the second complete response ahead of the first on that connection. A slow first response therefore delays later responses even when their content is ready. This is HTTP-level head-of-line blocking.
+
+Multiple connections can provide parallelism, at the cost of additional setup, state, and independently competing congestion control. Browser connection limits are implementation policies, not a universal protocol constant of six or eight. Domain sharding historically worked around such limits by distributing resources across hostnames, but extra hostnames can create DNS, TLS, and connection overhead. Do not carry that optimization into a different deployment without measurement.
+
+A useful counterexample to “HTTP/1.1 is always sequential” is a reverse proxy with a pool of ten upstream connections. It can forward ten requests concurrently even if each connection carries one active exchange. The absence of multiplexing within one connection is not the absence of concurrency throughout the system.
+
+## HTTP/2: independent HTTP streams over an ordered byte stream
+
+HTTP/2 separates an exchange into binary frames associated with a stream identifier. Frames from different streams can be interleaved on one connection. A small stylesheet response can complete while a large image response remains open. This removes the response-order constraint of HTTP/1.1 pipelining for those independent streams.
+
+[The current HTTP/2 specification, RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html), supersedes RFC 7540. Client-initiated streams use odd identifiers; server-initiated streams use even identifiers under the defined rules. Stream identifiers are not application request IDs and should not be treated as globally unique across connections.
+
+| Frame | Role | What it does not establish |
+|---|---|---|
+| `HEADERS` and `CONTINUATION` | Carry a compressed field section | Truth or authorization of the represented request |
+| `DATA` | Carry content for a stream | The boundaries of application messages inside that content |
+| `SETTINGS` | Exchange connection settings | Unlimited concurrency or memory |
+| `WINDOW_UPDATE` | Increase flow-control credit | Network capacity or a latency guarantee |
+| `RST_STREAM` | Terminate a stream | Rollback of an operation already performed |
+| `PING` | Check connection responsiveness | Health of a database or application dependency |
+| `GOAWAY` | Signal connection shutdown and processing boundaries | Permission to blindly replay every outstanding operation |
+
+The older priority-tree mechanism and `PRIORITY` frame are deprecated in RFC 9113. [RFC 9218](https://www.rfc-editor.org/rfc/rfc9218.html) defines an extensible priority scheme. A priority is a scheduling signal, not a promise that a resource will arrive first. Browser scheduling, server behavior, available data, congestion, and flow control all affect the outcome.
+
+HTTP/2 request fields include pseudo-fields such as `:method`, `:scheme`, `:authority`, and `:path`. A response has `:status`. A tool may display them as a readable request or status line, but an HTTP/2 packet does not contain a textual `GET / HTTP/2` start line. Connection-specific HTTP/1.1 fields must not simply be copied into HTTP/2 messages.
+
+### Flow control is different from congestion control
+
+Flow control protects a receiver from more data than it is ready to accept. HTTP/2 applies flow-control windows to both streams and the connection. If the receiver does not consume data and replenish credit, a sender can stall even on a fast, lossless network. This is often relevant to streaming APIs whose clients stop reading while leaving the request open.
+
+Congestion control protects the network from excessive offered traffic. It reacts to the transport's view of path capacity and loss. Increasing an HTTP/2 stream window does not increase the available network bandwidth. Increasing concurrency can improve utilization until it instead produces queues, memory pressure, or worse tail latency.
+
+### Why TCP still creates a shared waiting point
+
+TCP delivers an ordered byte stream. If bytes are missing, later received bytes cannot be delivered past that gap to the application until the gap is repaired. HTTP/2 frames for several streams share this byte stream. Consequently, loss affecting one region can delay delivery of later bytes belonging to other streams.
+
+This does not mean that every loss freezes every stream from the beginning. Data already delivered stays delivered; a response that is already complete does not become incomplete. The blocked material is later data behind the missing range. Nor did HTTP/2 create TCP's ordering rule: multiplexing exposed more independent application work to the same ordered transport.
+
+Whether HTTP/2 outperforms several HTTP/1.1 connections depends on workload, connection warmth, network conditions, and implementation. There is no universal threshold at which one percent packet loss makes HTTP/2 a fixed percentage slower. A useful experiment holds the workload and server behavior constant while changing the transport and recording latency distributions and failure rates.
+
+### HPACK compresses fields, not response content
+
+[HPACK, RFC 7541](https://www.rfc-editor.org/rfc/rfc7541.html), uses a static table, a connection-scoped dynamic table, and optional Huffman coding for strings. Repeated fields can be represented more compactly than sending their full text each time. Compression depends on actual field values, table state, and encoding choices; a fixed “30–50% saving” is not a protocol guarantee.
+
+Dynamic table indices change as entries are inserted and evicted. A diagram that gives a header a permanent dynamic index is misleading. Sensitive values also deserve careful handling, including whether indexing is appropriate. Field compression is separate from compressing a response body with a content encoding such as gzip or Brotli.
+
+## HTTP/3: HTTP on QUIC, not unreliable HTTP on UDP
+
+HTTP/3 maps HTTP semantics onto QUIC streams. QUIC uses UDP as its packet substrate but supplies its own reliable stream delivery, flow control, congestion control, and cryptographic integration. UDP's lack of those properties is not inherited unchanged by an HTTP/3 application. [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000.html) defines QUIC transport; [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114.html) defines the HTTP mapping.
+
+Using UDP made it possible to deploy a new transport through existing operating-system interfaces and reduce dependence on changes to TCP implementations and middleboxes. It does not mean UDP passes through every firewall. Some paths block or impair UDP, and an HTTPS service needs a suitable TCP-based alternative when serving those clients.
+
+QUIC provides ordering within a stream without requiring all application streams to share one ordered delivery sequence. Missing data on one stream need not prevent delivery of already received data on another. That is the transport-level head-of-line benefit. It is narrower than “HTTP/3 eliminates all blocking.”
+
+```mermaid
+flowchart TD
+    A[Several HTTP responses] --> B[HTTP/2 frames on one TCP byte stream]
+    A --> C[HTTP/3 on separate QUIC streams]
+    B --> D[Missing bytes delay later TCP delivery]
+    C --> E[Missing bytes delay their affected streams]
+    E --> F[Other received stream data can be delivered]
+    C --> G[Congestion and connection resources remain shared]
+```
+
+A lost QUIC packet can contain data from more than one stream, so more than one stream can be affected. Loss recovery and congestion control also have connection-wide consequences. Streams can share a flow-control limit, a CPU, an application dependency, or a saturated link. If the server waits for one database query before generating all responses, the transport cannot create independence that the application does not have.
+
+HTTP/3 request streams are client-initiated bidirectional QUIC streams. Control and compression instructions use designated unidirectional streams. HTTP/3 stream numbering and frame formats are not HTTP/2's numbering and formats carried unchanged over UDP. Use a protocol-aware implementation and diagnostic tool rather than interpreting a UDP capture as a sequence of HTTP/2 frames.
+
+### QPACK manages compression dependencies
+
+HPACK relies on ordered processing of its compression context. QUIC allows independent streams to arrive out of order, so HTTP/3 uses [QPACK, RFC 9204](https://www.rfc-editor.org/rfc/rfc9204.html). QPACK separates encoder and decoder instructions and tracks which dynamic entries a field section requires.
+
+A field section can still block if it references a dynamic-table entry that has not arrived. The peer's blocked-stream setting limits this exposure. An encoder can avoid risky references and send literals or acknowledged entries, potentially using more bytes. This is an explicit compression-versus-blocking tradeoff, not a claim that QPACK makes dependency waiting impossible or always rare.
+
+### TLS, handshakes, and the meaning of 0-RTT
+
+QUIC integrates the TLS 1.3 handshake as specified in [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001.html). It does not send application traffic as an ordinary TCP TLS record stream. Application data receives authenticated encryption, while some information needed for packet routing and protocol operation remains observable. Initial protection also has different confidentiality properties from established application traffic, so “every header is secret” is too broad.
+
+For a new TCP connection followed by a full TLS 1.3 handshake, a simplified no-loss model accounts for approximately one round trip for TCP and another for TLS before an ordinary protected application request. Older TLS versions, resumption, TCP Fast Open, address resolution, and connection reuse can change the sequence. A full QUIC handshake integrates transport and cryptographic establishment and can permit application sending after roughly one round trip in the simple case. Retry and path conditions can add work.
+
+These counts describe setup before sending particular data, not time until the complete response appears on screen. A request still travels to the server, the server performs work, and the response travels back. DNS, queues, transfer size, and rendering can dominate the observed time. Never label 0-RTT as zero request latency.
+
+With suitable retained state, a client can send early data before waiting for the new handshake to finish. The server may reject early data. More importantly, early data can be replayed. [RFC 8470](https://www.rfc-editor.org/rfc/rfc8470.html) defines HTTP handling, including `Early-Data: 1` and `425 Too Early`.
+
+The method alone is insufficient to declare a request harmless. A badly designed `GET /charge-card` remains dangerous despite its name; a read endpoint might also expose replay-sensitive information or consume a limited resource. `PUT` and `DELETE` are idempotent but unsafe, so “idempotent means safe for early data” is the wrong rule. Decide which operations are replay-tolerant and keep the default conservative.
+
+A `425` response means the server is unwilling to risk processing a possibly replayed request. A retry following that response must not itself be sent in early data. This is not a general retry code for any transient error. A trusted TLS terminator must communicate early-data state correctly; an arbitrary client-supplied header must not become evidence that a request passed a security check.
+
+### Connection migration and address validation
+
+A conventional TCP connection is tied to its endpoint addresses and ports. QUIC connection IDs can let a connection survive a change of network path, such as NAT rebinding or a client moving between Wi-Fi and cellular connectivity. Connection IDs are not universally fixed 64-bit values, and implementations can issue and rotate them.
+
+Migration still requires path validation and usable connectivity. `PATH_CHALLENGE` and `PATH_RESPONSE` help validate a new path. A network transition can cause delay or loss, and endpoint policy can restrict active migration. QUIC does not promise a seamless handoff on every device and network. Changing client path also does not automatically move server connection state to a different backend.
+
+Before validating an address, QUIC limits amplification: an endpoint must not send more than three times the bytes received from that unvalidated address under the specified accounting rules. Client datagrams containing Initial packets must have UDP payloads of at least 1,200 bytes, padded when necessary. A teaching example based on a valid 200-byte client Initial datagram would therefore be misleading.
+
+Retry is one address-validation mechanism; it is not the only one and can add latency. Load balancers must route packets to the endpoint holding the relevant QUIC state or use a coordinated design. Simply changing the destination backend behind a connection ID is not a complete migration strategy.
+
+## Caching and conditions often matter more than the transport
+
+A cache can eliminate a network transfer or reduce it to validation. Those savings can exceed the benefit of changing HTTP versions. [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) explains freshness, validation, and shared-cache behavior. A protocol upgrade does not repair an incorrectly cacheable private response.
+
+`Cache-Control: max-age=60` allows freshness for the specified lifetime under the cache rules. `no-cache` means the stored response requires validation before reuse; it does not mean “never store.” `no-store` instructs caches not to store the message. `private` restricts shared-cache storage. `Vary` identifies request fields that affect representation selection, so a cache does not reuse the wrong negotiated variant.
+
+Suppose a client has a stored representation with `ETag: "policy-v3"`. Once validation is needed, it can send:
+
 ```http
-GET /large-file.zip HTTP/1.1
-Range: bytes=1000-1999
+GET /policy HTTP/1.1
+Host: example.test
+If-None-Match: "policy-v3"
+```
 
+If the selected representation still matches, the server can return `304 Not Modified` with relevant metadata and no response content. The cache then reuses its stored content under the updated rules. `If-None-Match` takes precedence over `If-Modified-Since` when both are present; the fields are not two independent votes on whether to send a body.
+
+For concurrent editing, `If-Match` has a different purpose. A client reads a strong validator, changes a document, and submits the update only if that version still matches. If someone else changed it first, the server can return `412 Precondition Failed`. The server must enforce the comparison and update atomically; checking the ETag in application code and then issuing an unprotected later write can still lose an update. This connects HTTP conditions to database concurrency control.
+
+Range requests can resume or selectively retrieve content. Byte positions are inclusive: `bytes=0-999` requests 1,000 bytes, not 999. A satisfied response may look like this, with the actual body omitted from the display:
+
+```http
 HTTP/1.1 206 Partial Content
-Content-Range: bytes 1000-1999/5000
+Content-Range: bytes 0-999/5000
 Content-Length: 1000
+Content-Type: application/octet-stream
 ```
 
-**Caching Improvements**
-```http
-# HTTP/1.0
-Expires: Wed, 21 Oct 2025 07:28:00 GMT
+A server can ignore a range and send a full response; an unsatisfiable range can result in `416`. When resuming a download, use an appropriate `If-Range` validator so that a changed representation does not get spliced onto bytes from an old version. A range applies to the selected representation, including its content coding; compression and range handling need deliberate implementation.
 
-# HTTP/1.1 (более мощный)
-Cache-Control: max-age=3600, must-revalidate
-ETag: "33a64df551425fcc55e4d42a148795d9"
-If-None-Match: "33a64df551425fcc55e4d42a148795d9"
-```
+## Server push, preload, and early hints are different mechanisms
 
-#### Проблемы HTTP/1.1
+HTTP/2 and HTTP/3 specifications include server push, but specification support does not imply support in a target browser. Chrome disabled HTTP/2 server push starting with Chrome 106, as documented in its [removal announcement](https://developer.chrome.com/blog/removing-push). A new browser-oriented tutorial should not present push as a generally available optimization.
 
-**HOL Blocking в Pipelining**
-```http
-# Клиент отправляет несколько запросов подряд:
-GET /style.css
-GET /script.js
-GET /image.png
+Push could waste bandwidth when the server guessed that the client needed a resource already in its cache. It could also compete with more important transfers. A versioned resource URL helps cache correctness but does not restore a browser feature that has been removed.
 
-# Сервер ДОЛЖЕН отвечать в том же порядке:
-Response: style.css (медленный, 10 секунд)
-Response: script.js (ждёт, хотя готов через 1 секунду)
-Response: image.png (ждёт)
-```
-**Результат**: Pipelining не используется браузерами в production.
+A preload instruction lets the client initiate a fetch earlier. [103 Early Hints, RFC 8297](https://www.rfc-editor.org/rfc/rfc8297.html), lets a server send useful fields before the final response, for example a `Link` hint for a stylesheet. The client remains responsible for deciding whether and how to fetch it. Support and benefit must be verified through the complete client–proxy–origin path.
 
-**Workaround: Domain Sharding**
-```
-static1.example.com  ←┐
-static2.example.com  ├─ 6-8 connections per domain
-static3.example.com  ├─ хак для обхода лимита браузера
-static4.example.com  ┘
+Neither mechanism fixes a poor resource dependency graph. If the HTML references a script that discovers another script that finally discovers a stylesheet, reducing unnecessary discovery steps may matter more than protocol tuning. [Network Latency Optimization](../04-operations/network-latency-optimization.md) connects this to application-level performance.
 
-Минусы:
-- DNS lookup для каждого домена
-- TCP slow start для каждого connection
-- Увеличенное потребление ресурсов
-```
+## Negotiate and observe the protocol actually used
 
-### HTTP/2: Binary Framing Layer
+HTTPS clients commonly negotiate HTTP/2 through TLS ALPN using `h2`. HTTP/2 also supports cleartext prior knowledge in suitable controlled deployments. The older HTTP/1.1 Upgrade mechanism involving `h2c` is deprecated by RFC 9113. Cleartext prior knowledge is useful for a local teaching fixture; it is not a general repair for a broken authenticated HTTPS path.
 
-#### Архитектура HTTP/2
-
-```
-Application Layer:
-┌─────────────────────────────────────────┐
-│ Request/Response (as in HTTP/1.1)       │
-└─────────────────────────────────────────┘
-            ↓
-Binary Framing Layer (NEW):
-┌─────────────────────────────────────────┐
-│ Streams, Frames, Multiplexing           │
-│ Stream 1  Stream 3  Stream 5            │
-│   ↓         ↓         ↓                 │
-│ [Frame][Frame][Frame][Frame][Frame]     │
-└─────────────────────────────────────────┘
-            ↓
-TCP/TLS Layer:
-┌─────────────────────────────────────────┐
-│ Single TCP Connection                   │
-└─────────────────────────────────────────┘
-```
-
-#### Frame Types
-
-HTTP/2 определяет несколько типов фреймов:
-
-| Frame Type | Code | Описание |
-|------------|------|----------|
-| **DATA** | 0x0 | Содержит payload запроса/ответа |
-| **HEADERS** | 0x1 | HTTP headers (compressed) |
-| **PRIORITY** | 0x2 | Приоритет stream |
-| **RST_STREAM** | 0x3 | Немедленная остановка stream |
-| **SETTINGS** | 0x4 | Параметры соединения |
-| **PUSH_PROMISE** | 0x5 | Уведомление о server push |
-| **PING** | 0x6 | Проверка соединения и RTT |
-| **GOAWAY** | 0x7 | Graceful shutdown соединения |
-| **WINDOW_UPDATE** | 0x8 | Flow control |
-| **CONTINUATION** | 0x9 | Продолжение HEADERS |
-
-#### Multiplexing в действии
-
-```
-Request 1 (HTML, Priority: High):     [H1][D1-1][D1-2][D1-3]
-Request 2 (CSS, Priority: High):      [H2][D2-1][D2-2]
-Request 3 (Image, Priority: Low):     [H3][D3-1][D3-2]
-Request 4 (JS, Priority: Medium):     [H4][D4-1]
-
-TCP Connection: [H1][H2][D1-1][D2-1][H3][D1-2][D2-2][H4][D1-3][D4-1][D3-1][D3-2]
-                 ↑   ↑   ↑                                    ↑
-                 Frames перемешиваются по приоритету и flow control
-```
-
-**Streams** - независимые логические каналы
-- Stream ID - нечётные для клиента (1, 3, 5), чётные для сервера (2, 4, 6)
-- Streams могут быть закрыты независимо
-- Поддержка приоритизации
-
-#### HPACK Header Compression
-
-**Проблема**: Headers повторяются в каждом запросе
-```http
-GET /page1 HTTP/1.1
-Host: example.com
-User-Agent: Mozilla/5.0...
-Accept: text/html,application/xhtml+xml...
-Accept-Language: en-US,en;q=0.9
-Cookie: session=abc123...
-
-GET /page2 HTTP/1.1
-Host: example.com                          ← дубликат
-User-Agent: Mozilla/5.0...                 ← дубликат
-Accept: text/html,application/xhtml+xml... ← дубликат
-Accept-Language: en-US,en;q=0.9            ← дубликат
-Cookie: session=abc123...                  ← дубликат
-```
-
-**HPACK решение**:
-1. **Static Table** - предопределённые часто используемые headers
-2. **Dynamic Table** - накапливаются headers в рамках соединения
-3. **Huffman Encoding** - сжатие значений
-
-```
-Request 1:
-:method: GET           → index 2 (static table)
-:path: /page1          → literal, добавить в dynamic table index 62
-host: example.com      → literal, добавить в dynamic table index 63
-user-agent: Mozilla... → literal, добавить в dynamic table index 64
-
-Request 2:
-:method: GET           → index 2
-:path: /page2          → literal (новое значение)
-host: example.com      → index 63 (из dynamic table)
-user-agent: Mozilla... → index 64 (из dynamic table)
-
-Экономия: ~30-50% размера headers
-```
-
-#### Server Push
-
-Сервер проактивно отправляет ресурсы:
-```
-Client → Server: GET /index.html
-
-Server → Client:
-  PUSH_PROMISE (stream 2): /style.css
-  PUSH_PROMISE (stream 4): /script.js
-
-Server → Client (stream 1):
-  <html>
-    <link rel="stylesheet" href="/style.css">
-    <script src="/script.js">
-  </html>
-
-Server → Client (stream 2): [style.css content]
-Server → Client (stream 4): [script.js content]
-
-Client: Парсит HTML и видит, что style.css и script.js уже в кеше!
-```
-
-**Преимущества**:
-- Устранение round-trip для критических ресурсов
-- Faster page load
-
-**Недостатки** (почему мало используется):
-- Сложность определения что push'ить
-- Риск отправки ненужных ресурсов (если есть в кеше)
-- HTTP/3 улучшает механизм
-
-### HTTP/3 и QUIC: Революция транспортного уровня
-
-#### Почему UDP?
-
-**Проблемы TCP**:
-1. **Ossification** - TCP встроен в kernel, middleware, NAT'ы - невозможно обновить
-2. **HOL Blocking** - потеря одного TCP segment блокирует все данные
-3. **Connection Setup** - TCP handshake + TLS handshake = 2-3 RTT
-4. **Connection Migration** - смена IP = разрыв соединения
-
-**Почему UDP идеален для QUIC**:
-```
-UDP - минимальный протокол:
-- Только port numbers и checksum
-- Нет гарантий доставки
-- Нет упорядочивания
-- НО: проходит через любые firewalls, NAT, middleboxes
-
-QUIC реализует всё необходимое В user space:
-- Reliable delivery
-- Ordering (per-stream)
-- Congestion control
-- Flow control
-- Encryption (TLS 1.3 встроен)
-```
-
-**Преимущество**: QUIC можно обновлять без изменения ОС/hardware.
-
-#### Архитектура QUIC
-
-```
-┌─────────────────────────────────────────────┐
-│         HTTP/3 (Application Layer)           │
-│  Requests, Responses, Server Push            │
-└─────────────────────────────────────────────┘
-                   ↓
-┌─────────────────────────────────────────────┐
-│            QPACK (Header Compression)        │
-└─────────────────────────────────────────────┘
-                   ↓
-┌─────────────────────────────────────────────┐
-│                QUIC Transport                │
-│  ┌────────────┬──────────────┬────────────┐ │
-│  │ Streams    │ Encryption   │ Loss       │ │
-│  │ Multiplex  │ (TLS 1.3)    │ Recovery   │ │
-│  └────────────┴──────────────┴────────────┘ │
-│  ┌────────────┬──────────────────────────┐  │
-│  │ Flow       │ Congestion               │  │
-│  │ Control    │ Control                  │  │
-│  └────────────┴──────────────────────────┘  │
-└─────────────────────────────────────────────┘
-                   ↓
-┌─────────────────────────────────────────────┐
-│            UDP (Transport Layer)             │
-│  Простая доставка пакетов, нет гарантий     │
-└─────────────────────────────────────────────┘
-```
-
-#### Key Features QUIC
-
-**1. Connection ID вместо 4-tuple**
-
-```
-TCP connection идентифицируется:
-(Source IP, Source Port, Dest IP, Dest Port)
-Смена IP = новое соединение
-
-QUIC connection идентифицируется:
-Connection ID (64-bit random value)
-Смена IP = тот же Connection ID = соединение сохраняется!
-
-Use case: Mobile
-Wi-Fi (IP: 192.168.1.5) → 4G (IP: 10.0.0.123)
-QUIC: Connection ID 0x123456789abcdef остаётся, нет разрыва
-```
-
-**2. 0-RTT Connection Resumption**
-
-```
-First Connection (1-RTT):
-Client → Server: Client Hello (with crypto handshake)
-Client ← Server: Server Hello, Certificate, Finished
-Client → Server: Finished + Application Data (FIRST REQUEST HERE!)
-         ↑ 1 RTT для connection + первый запрос
-
-Subsequent Connections (0-RTT):
-Client → Server: 0-RTT Application Data (immediate request!)
-         ↑ 0 RTT - запрос отправлен сразу с использованием session ticket
-
-Server → Client: Response
-```
-
-**Ограничения 0-RTT**:
-- Данные не idempotent-safe (replay attacks возможны)
-- Только для GET requests без side effects
-- POST, PUT, DELETE требуют 1-RTT
-
-**3. Per-Stream Loss Recovery**
-
-```
-TCP (HTTP/2) - все streams блокируются:
-┌───────────────────────────────────┐
-│ TCP Buffer:                       │
-│ [Stream 1][Stream 2-LOST][Stream 3]│
-│           ↑ потерян TCP segment   │
-│                                   │
-│ Stream 1: ждёт Stream 2           │
-│ Stream 3: ждёт Stream 2           │
-└───────────────────────────────────┘
-
-QUIC - только Stream 2 блокируется:
-┌───────────────────────────────────┐
-│ QUIC Streams (independent):       │
-│ Stream 1: [✓][✓][✓] → delivered  │
-│ Stream 2: [✓][✗] → wait retrans  │
-│ Stream 3: [✓][✓][✓] → delivered  │
-└───────────────────────────────────┘
-```
-
-**4. Built-in Encryption**
-
-```
-TCP + TLS:
-TCP Handshake:  SYN → SYN-ACK → ACK        (1 RTT)
-TLS Handshake:  ClientHello → ServerHello  (1-2 RTT)
-Application:    HTTP Request → Response
-Total: 2-3 RTT до первого байта данных
-
-QUIC:
-Combined:       QUIC Initial (crypto + handshake) (1 RTT)
-Application:    HTTP Request → Response
-Total: 1 RTT до первого байта данных (0-RTT при resumption)
-```
-
-**Encryption всегда**:
-- TLS 1.3 встроен в QUIC
-- Нет возможности использовать plain text
-- Headers и payload зашифрованы
-
-#### QPACK vs HPACK
-
-**HPACK проблема с QUIC**:
-```
-HPACK требует упорядоченную доставку:
-Stream 1: Header "x-custom: value1" → dynamic table[62]
-Stream 2: Reference to dynamic table[62] → должен ждать Stream 1!
-
-Если Stream 1 delayed - Stream 2 не может декодировать headers
-```
-
-**QPACK решение**:
-```
-QPACK использует отдельные streams для dynamic table:
-- Encoder Stream (unidirectional)
-- Decoder Stream (unidirectional)
-
-Stream 1, 2, 3 могут использовать dynamic table без ожидания друг друга
-Blocking только если dynamic table не синхронизирована (редко)
-```
-
-**Result**: Header compression без HOL blocking.
-
----
-
-## КАК: Практическая реализация
-
-### HTTP/1.1 Headers Examples
-
-#### Request Headers
+HTTP/3 discovery can use an [Alt-Svc advertisement](https://www.rfc-editor.org/rfc/rfc7838.html), such as:
 
 ```http
-GET /api/users/123 HTTP/1.1
-Host: api.example.com
-User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
-Accept: application/json, text/plain, */*
-Accept-Language: en-US,en;q=0.9,ru;q=0.8
-Accept-Encoding: gzip, deflate, br
-Connection: keep-alive
-Cache-Control: no-cache
-Pragma: no-cache
-Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
-Cookie: session_id=abc123def456; user_pref=dark_mode
-If-None-Match: "33a64df551425fcc55e4d42a148795d9"
-If-Modified-Since: Wed, 21 Oct 2025 07:28:00 GMT
-```
-
-#### Response Headers
-
-```http
-HTTP/1.1 200 OK
-Date: Thu, 18 Dec 2025 10:30:00 GMT
-Server: nginx/1.24.0
-Content-Type: application/json; charset=utf-8
-Content-Length: 1234
-Content-Encoding: gzip
-Cache-Control: public, max-age=3600
-ETag: "33a64df551425fcc55e4d42a148795d9"
-Last-Modified: Wed, 21 Oct 2025 07:28:00 GMT
-Vary: Accept-Encoding, Accept-Language
-Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
-X-Content-Type-Options: nosniff
-X-Frame-Options: DENY
-X-XSS-Protection: 1; mode=block
-Access-Control-Allow-Origin: https://example.com
-Access-Control-Allow-Credentials: true
-Set-Cookie: session_id=xyz789; HttpOnly; Secure; SameSite=Strict; Max-Age=3600
-
-{"user_id": 123, "name": "John Doe", "email": "john@example.com"}
-```
-
-#### Conditional Requests
-
-```http
-# Первый запрос
-GET /api/data HTTP/1.1
-Host: api.example.com
-
-HTTP/1.1 200 OK
-ETag: "v1.2.3"
-Last-Modified: Wed, 18 Dec 2025 09:00:00 GMT
-Cache-Control: max-age=60
-
-{"data": "..."}
-
-# Повторный запрос (через 70 секунд, cache expired)
-GET /api/data HTTP/1.1
-Host: api.example.com
-If-None-Match: "v1.2.3"
-If-Modified-Since: Wed, 18 Dec 2025 09:00:00 GMT
-
-HTTP/1.1 304 Not Modified
-ETag: "v1.2.3"
-Cache-Control: max-age=60
-# Нет body - экономия трафика!
-```
-
-#### Range Requests (для resume downloads)
-
-```http
-# Скачать первые 1000 байт
-GET /large-video.mp4 HTTP/1.1
-Host: cdn.example.com
-Range: bytes=0-999
-
-HTTP/1.1 206 Partial Content
-Content-Type: video/mp4
-Content-Range: bytes 0-999/1048576
-Content-Length: 1000
-
-[1000 bytes of data]
-
-# Соединение оборвалось, resume с 1000 байта
-GET /large-video.mp4 HTTP/1.1
-Host: cdn.example.com
-Range: bytes=1000-
-
-HTTP/1.1 206 Partial Content
-Content-Type: video/mp4
-Content-Range: bytes 1000-1048575/1048576
-Content-Length: 1047576
-
-[remaining bytes]
-```
-
-### HTTP/2 Multiplexing Examples
-
-#### Curl с HTTP/2
-
-```bash
-# Проверить поддержку HTTP/2
-curl -I --http2 https://www.google.com
-
-# Verbose mode для просмотра streams
-curl -v --http2 https://www.cloudflare.com
-
-# Пример вывода:
-# * Using HTTP2, server supports multi-use
-# * Connection state changed (HTTP/2 confirmed)
-# * Copying HTTP/2 data in stream buffer to connection buffer after upgrade: len=0
-# * Using Stream ID: 1 (easy handle 0x...)
-# > GET / HTTP/2
-# > Host: www.cloudflare.com
-# > user-agent: curl/7.81.0
-# > accept: */*
-#
-# < HTTP/2 200
-# < date: Thu, 18 Dec 2025 10:30:00 GMT
-# < content-type: text/html; charset=utf-8
-```
-
-#### Node.js HTTP/2 Server
-
-```javascript
-const http2 = require('http2');
-const fs = require('fs');
-
-const server = http2.createSecureServer({
-  key: fs.readFileSync('server-key.pem'),
-  cert: fs.readFileSync('server-cert.pem')
-});
-
-server.on('stream', (stream, headers) => {
-  console.log(`Stream ${stream.id}: ${headers[':method']} ${headers[':path']}`);
-
-  // Отправка response
-  stream.respond({
-    ':status': 200,
-    'content-type': 'application/json'
-  });
-
-  stream.end(JSON.stringify({ message: 'Hello HTTP/2!' }));
-});
-
-// Server Push пример
-server.on('stream', (stream, headers) => {
-  if (headers[':path'] === '/') {
-    // Push CSS before client requests it
-    stream.pushStream({ ':path': '/style.css' }, (err, pushStream) => {
-      if (err) throw err;
-
-      pushStream.respond({
-        ':status': 200,
-        'content-type': 'text/css'
-      });
-
-      pushStream.end('body { color: blue; }');
-    });
-
-    // Send HTML
-    stream.respond({
-      ':status': 200,
-      'content-type': 'text/html'
-    });
-
-    stream.end('<html><link rel="stylesheet" href="/style.css"></html>');
-  }
-});
-
-server.listen(8443);
-```
-
-#### Node.js HTTP/2 Client
-
-```javascript
-const http2 = require('http2');
-
-const client = http2.connect('https://localhost:8443', {
-  rejectUnauthorized: false
-});
-
-// Создать несколько streams одновременно
-const requests = ['/api/users', '/api/posts', '/api/comments'];
-
-requests.forEach(path => {
-  const req = client.request({
-    ':path': path,
-    ':method': 'GET'
-  });
-
-  req.on('response', (headers) => {
-    console.log(`Response for ${path}:`, headers[':status']);
-  });
-
-  req.setEncoding('utf8');
-  let data = '';
-
-  req.on('data', (chunk) => { data += chunk; });
-  req.on('end', () => {
-    console.log(`Data for ${path}:`, data);
-  });
-
-  req.end();
-});
-
-// Обработка Server Push
-client.on('stream', (pushedStream, headers) => {
-  console.log('Server pushed:', headers[':path']);
-
-  pushedStream.on('data', (chunk) => {
-    console.log('Pushed data:', chunk.toString());
-  });
-});
-```
-
-#### Nginx HTTP/2 Configuration
-
-```nginx
-server {
-    listen 443 ssl http2;
-    server_name example.com;
-
-    ssl_certificate /path/to/cert.pem;
-    ssl_certificate_key /path/to/key.pem;
-
-    # HTTP/2 specific settings
-    http2_max_field_size 16k;
-    http2_max_header_size 32k;
-    http2_max_requests 1000;
-    http2_max_concurrent_streams 128;
-
-    # Server Push
-    location = /index.html {
-        http2_push /style.css;
-        http2_push /script.js;
-        http2_push /logo.png;
-    }
-
-    # Остальная конфигурация
-    location / {
-        root /var/www/html;
-        index index.html;
-    }
-}
-```
-
-### HTTP/3 and QUIC Examples
-
-#### Проверка HTTP/3 поддержки
-
-```bash
-# Curl с HTTP/3 (нужна версия с QUIC support)
-curl --http3 https://www.cloudflare.com -I
-
-# Пример вывода:
-# HTTP/3 200
-# date: Thu, 18 Dec 2025 10:30:00 GMT
-# content-type: text/html
-# alt-svc: h3=":443"; ma=86400
-
-# Chrome DevTools
-# Network tab → Protocol column → показывает "h3" для HTTP/3
-```
-
-#### Alt-Svc Header (HTTP/3 Discovery)
-
-```http
-# Клиент делает HTTP/2 запрос:
-GET / HTTP/2
-Host: example.com
-
-# Сервер отвечает с Alt-Svc header:
-HTTP/2 200 OK
 Alt-Svc: h3=":443"; ma=86400
-Content-Type: text/html
-
-# Браузер запоминает: example.com поддерживает HTTP/3 на порту 443
-# Следующие запросы будут использовать HTTP/3 (QUIC over UDP)
-
-# ma=86400 - max age в секундах (24 часа)
 ```
 
-#### Nginx HTTP/3 Configuration
+This advertises an alternative service for the origin with a maximum advertised lifetime. It does not prove that the client successfully reached that service or used it for the current response. [HTTPS/SVCB DNS records, RFC 9460](https://www.rfc-editor.org/rfc/rfc9460.html), provide another mechanism for conveying service information. Certificate validation and origin authority still matter.
 
-```nginx
-# Требуется Nginx 1.25.0+ с QUIC support
-server {
-    # HTTP/3 over QUIC
-    listen 443 quic reuseport;
+Inspect your client before testing. These commands report features and request a protocol from an endpoint you operate or are authorized to test:
 
-    # HTTP/2 fallback
-    listen 443 ssl http2;
-
-    server_name example.com;
-
-    ssl_certificate /path/to/cert.pem;
-    ssl_certificate_key /path/to/key.pem;
-
-    # TLS 1.3 для QUIC (обязательно)
-    ssl_protocols TLSv1.3;
-
-    # Advertise HTTP/3 availability
-    add_header Alt-Svc 'h3=":443"; ma=86400';
-
-    # QUIC-specific settings
-    quic_retry on;
-    quic_gso on;
-
-    location / {
-        root /var/www/html;
-    }
-}
+```sh
+curl --version
+curl --http2 -sS -o /dev/null -w '%{http_version}\n' https://your-test-origin.example/
+curl --http3 -sS -o /dev/null -w '%{http_version}\n' https://your-test-origin.example/
+curl --http3-only -sS -o /dev/null -w '%{http_version}\n' https://your-test-origin.example/
 ```
 
-#### Cloudflare Workers HTTP/3
+The URLs are placeholders. `--http3` permits fallback; `--http3-only` is useful when the purpose is specifically to test HTTP/3. An HTTP/3-capable curl build is required. The review machine's system curl advertised HTTP/2 but not HTTP/3, so the HTTP/3 exercise below uses a dedicated Go client. The [curl HTTP/3 guide](https://curl.se/docs/http3.html) explains build requirements and its connection-racing behavior.
+
+In browser developer tools, inspect the negotiated protocol for each request and compare it with edge and origin logs. A browser-to-CDN request may use HTTP/3 while the CDN-to-origin connection uses HTTP/1.1. That is a valid layered deployment, not contradictory evidence. Keep handshake failures, fallback, and application errors separate in telemetry.
+
+## Run a real HTTP/2 multiplexing experiment
+
+The [Node.js fixture](../examples/http2_multiplexing.cjs) uses the built-in `node:http2` module and a loopback server on an automatically allocated port. It deliberately uses cleartext prior knowledge to isolate HTTP/2 behavior without certificate setup. Do not expose that teaching listener to a network. The public [Node HTTP/2 API documentation](https://nodejs.org/api/http2.html) describes the secure-server variant for TLS deployments.
+
+Run from the vault root:
+
+```sh
+node 300-systems/networking/examples/http2_multiplexing.cjs
+```
+
+The fixture starts `/slow`, leaves its stream open, and then requests `/fast` on the same session. It asserts that the fast response completes before the slow response's headers are sent. Only then does it release the slow response. This uses an explicit gate rather than a fragile assumption that two timers will fire in a particular order.
+
+The central server behavior is:
 
 ```javascript
-// Cloudflare automatically handles HTTP/3
-// Request object показывает версию протокола
-
-addEventListener('fetch', event => {
-  event.respondWith(handleRequest(event.request))
-})
-
-async function handleRequest(request) {
-  // Получить версию HTTP
-  const httpVersion = request.cf?.httpProtocol || 'unknown'
-
-  // httpVersion может быть: "HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/3"
-
-  return new Response(JSON.stringify({
-    protocol: httpVersion,
-    url: request.url,
-    headers: Object.fromEntries(request.headers)
-  }), {
-    headers: {
-      'Content-Type': 'application/json',
-      // Cloudflare автоматически добавляет Alt-Svc для HTTP/3
-    }
-  })
+if (headers[':path'] === '/slow') {
+  slowStream = stream;
+  signalSlow();
+  return; // The test releases this response after /fast completes.
 }
+stream.respond({ ':status': 200, 'content-type': 'text/plain' });
+stream.end('fast response');
 ```
 
-#### Go HTTP/3 Server (quic-go)
+The full file also handles unknown paths, checks distinct stream IDs and a single session, closes resources, and has a timeout. It was executed with Node.js 25.4.0. Its output confirms one specific property: HTTP-level response independence. It does not inject TCP packet loss or measure a production latency improvement.
+
+One subtle implementation error in the previous example was registering two stream handlers that could both respond to the same request. A response should have one owner. If several modules contribute behavior, route or compose them explicitly rather than allowing competing handlers to send headers twice.
+
+## Run a real HTTP/3 exchange with certificate verification
+
+The [Go HTTP/3 fixture](../examples/http3-lab/http3_test.go) runs a server and client over an owned loopback UDP socket. It uses `github.com/quic-go/quic-go` pinned to `v0.64.1`; the [module file](../examples/http3-lab/go.mod) and [checksums](../examples/http3-lab/go.sum) record the dependency boundary. This version requires Go 1.26, which a suitably configured Go installation can obtain through its normal toolchain mechanism.
+
+```sh
+cd 300-systems/networking/examples/http3-lab
+go test -v ./...
+```
+
+The test generates an ephemeral certificate with a loopback IP subject alternative name. The client trusts that certificate explicitly. A second client with an empty trust pool must reject it. No `InsecureSkipVerify` flag is used, and no long-lived private key is written into the vault.
+
+The relevant client construction uses the current API:
 
 ```go
-package main
-
-import (
-    "fmt"
-    "log"
-    "net/http"
-
-    "github.com/quic-go/quic-go/http3"
-)
-
-func main() {
-    mux := http.NewServeMux()
-
-    mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-        fmt.Fprintf(w, "Hello from HTTP/3! Protocol: %s\n", r.Proto)
-    })
-
-    // HTTP/3 Server
-    server := http3.Server{
-        Addr:    ":443",
-        Handler: mux,
-    }
-
-    log.Println("Starting HTTP/3 server on :443")
-    err := server.ListenAndServeTLS("cert.pem", "key.pem")
-    if err != nil {
-        log.Fatal(err)
-    }
+transport := &http3.Transport{
+    TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13},
 }
+defer transport.Close()
+client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
 ```
 
-#### Go HTTP/3 Client
+Here `roots` is the certificate pool created by the fixture. The full test imports the necessary packages, starts the server, and checks the response protocol and body. `http3.Transport` implements Go's `http.RoundTripper` interface; that does not mean the current concrete type is named `http3.RoundTripper`. See the [quic-go client](https://quic-go.net/docs/http3/client/) and [server](https://quic-go.net/docs/http3/server/) guides.
 
-```go
-package main
+As in the HTTP/2 experiment, one handler waits while another completes. The test then releases the waiting handler and checks cleanup. It passed using Go 1.26.0 and quic-go 0.64.1. It verifies a real HTTP/3 exchange and certificate trust behavior, not early data, network migration, packet-loss recovery, or Internet deployment performance.
 
-import (
-    "crypto/tls"
-    "fmt"
-    "io"
-    "log"
-    "net/http"
+To study those additional properties, design separate experiments with an owned network emulator and explicit assertions. A successful loopback request is a useful integration check, but the absence of loss and path changes means it cannot validate claims about either.
 
-    "github.com/quic-go/quic-go/http3"
-)
+## Reverse proxies: configure each hop deliberately
 
-func main() {
-    // HTTP/3 RoundTripper
-    roundTripper := &http3.RoundTripper{
-        TLSClientConfig: &tls.Config{
-            InsecureSkipVerify: true, // только для тестирования!
-        },
-    }
-    defer roundTripper.Close()
+A proxy terminates one HTTP connection and creates or reuses another. Client-side protocol, upstream protocol, upstream pool size, buffering, and application concurrency are separate settings. A single incoming HTTP/2 connection can feed several HTTP/1.1 upstream connections. The system becomes serial only if its actual resource limits or behavior make it serial.
 
-    client := &http.Client{
-        Transport: roundTripper,
-    }
+The current [Nginx proxy-module documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_http_version) supports `proxy_http_version 2` from version 1.29.4, requiring the HTTP/2 module. It documents a default of HTTP/1.1 from 1.29.7; earlier versions defaulted to HTTP/1.0. Therefore both “Nginx can never proxy ordinary HTTP/2 upstream” and “every Nginx accepts `proxy_http_version 2.0`” are incorrect. The documented value is `2`, and installed version/build support matters.
 
-    // Множественные параллельные запросы (multiplexing)
-    urls := []string{
-        "https://localhost:443/api/users",
-        "https://localhost:443/api/posts",
-        "https://localhost:443/api/comments",
-    }
+For an HTTP/1.1 upstream pool, an illustrative configuration is:
 
-    for _, url := range urls {
-        go func(u string) {
-            resp, err := client.Get(u)
-            if err != nil {
-                log.Printf("Error fetching %s: %v", u, err)
-                return
-            }
-            defer resp.Body.Close()
-
-            body, _ := io.ReadAll(resp.Body)
-            fmt.Printf("Response from %s (Protocol: %s):\n%s\n\n",
-                u, resp.Proto, body)
-        }(url)
-    }
-
-    // Ждём завершения
-    select {}
-}
-```
-
-### Performance Testing
-
-#### Apache Bench (HTTP/1.1)
-
-```bash
-# 1000 requests, 10 concurrent connections
-ab -n 1000 -c 10 https://example.com/
-
-# Results:
-# Requests per second:    150.23 [#/sec] (mean)
-# Time per request:       66.566 [ms] (mean)
-# Connection Times (ms)
-#               min  mean[+/-sd] median   max
-# Connect:       10   15   3.2     14      45
-# Processing:    30   50  12.5     48     120
-# Waiting:       28   48  12.1     46     118
-# Total:         40   65  13.8     62     145
-```
-
-#### h2load (HTTP/2)
-
-```bash
-# Инструмент от nghttp2 для тестирования HTTP/2
-h2load -n 1000 -c 10 https://example.com/
-
-# Results:
-# finished in 4.50s, 222.22 req/s, 1.8MB/s
-# requests: 1000 total, 1000 started, 1000 done, 1000 succeeded
-# traffic: 8.1MB (8500000) total, 500KB (512000) headers
-#
-# min         max         mean         sd        +/- sd
-# time for request:   10ms       150ms       45ms      12ms    68.5%
-```
-
-#### Real-world performance improvements
-
-**Case Study: E-commerce site (2025)**
-
-```
-Migration: HTTP/1.1 → HTTP/2
-Page load time: 3.2s → 1.9s (40% faster)
-Time to Interactive: 4.5s → 2.7s (40% faster)
-Number of connections: 48 → 1 (98% reduction)
-
-Migration: HTTP/2 → HTTP/3
-Page load time: 1.9s → 1.6s (16% faster)
-Time to first byte: 180ms → 80ms (55% faster on mobile)
-Packet loss resilience: significantly better (no connection stall)
-Mobile performance: 2.1s → 1.4s (33% faster)
-```
-
-### Developer Tools
-
-#### Chrome DevTools
-
-```
-1. Open DevTools (F12)
-2. Network tab
-3. Right-click columns → add "Protocol" column
-4. Reload page
-
-Protocol values:
-- "http/1.1" - HTTP/1.1
-- "h2" - HTTP/2
-- "h3" or "http/3" - HTTP/3
-
-Timing breakdown:
-- Queueing: ожидание доступного соединения
-- Stalled: ожидание в очереди (HOL blocking в HTTP/1.1)
-- DNS Lookup: разрешение DNS
-- Initial connection: TCP handshake
-- SSL: TLS handshake
-- Request sent: отправка запроса
-- Waiting (TTFB): время до первого байта
-- Content Download: загрузка контента
-
-HTTP/2: Initial connection + SSL происходит один раз
-HTTP/3: Initial connection + SSL быстрее (1 RTT или 0-RTT)
-```
-
-#### Firefox Developer Tools
-
-```
-Network Monitor → Headers → HTTP Version
-- "HTTP/1.1"
-- "HTTP/2"
-- "HTTP/3"
-
-Waterfall показывает:
-- Зелёная линия: waiting time
-- Синяя линия: content download
-- HTTP/2: меньше gaps, больше параллелизма
-- HTTP/3: меньше initial latency
-```
-
----
-
-## Подводные камни
-
-### HTTP/1.1 Issues
-
-#### 1. Connection Limits
-
-```
-Проблема:
-Браузеры ограничивают connections per domain (обычно 6-8)
-
-Симптомы:
-- Ресурсы загружаются последовательно группами
-- Long waterfalls в DevTools
-- Stalled time в тайминге
-
-Workarounds (не рекомендуются для HTTP/2+):
-- Domain sharding: static1.example.com, static2.example.com
-- Inline критические ресурсы (CSS, small JS)
-- Использовать sprites для изображений
-
-Правильное решение:
-Migrate to HTTP/2 или HTTP/3
-```
-
-#### 2. Header Overhead
-
-```
-Каждый request отправляет полные headers:
-Request: 800 bytes headers + 0 bytes body (для GET)
-Response: 600 bytes headers + 1000 bytes body
-
-100 requests:
-Headers overhead: 100 * (800 + 600) = 140KB
-Actual data: 100 * 1000 = 100KB
-
-Headers > Data!
-
-Solution: HTTP/2 HPACK сжимает headers на 30-50%
-```
-
-#### 3. No Prioritization
-
-```
-Все requests имеют одинаковый priority:
-- Critical CSS блокируется некритичными images
-- JavaScript блокируется fonts
-- Above-the-fold content ждёт below-the-fold
-
-Workaround:
-<link rel="preload" href="critical.css" as="style">
-<link rel="preload" href="critical.js" as="script">
-
-Better solution: HTTP/2 stream priorities
-```
-
-### HTTP/2 Pitfalls
-
-#### 1. TCP Head-of-Line Blocking (главная проблема!)
-
-```
-Scenario:
-Stream 1: [packet1][packet2][packet3][packet4]
-Stream 2: [packet1-LOST][packet2][packet3]
-Stream 3: [packet1][packet2]
-
-TCP видит: [...][...][LOST][...][...][...][...][...]
-
-TCP behaviour:
-1. Обнаруживает потерю пакета
-2. Буферизует ВСЕ последующие пакеты
-3. Ждёт ретрансмита потерянного пакета
-4. Только после получения - отдаёт в application layer
-
-Result: Все streams (1, 2, 3) блокируются, хотя проблема только в Stream 2!
-
-Impact:
-На стабильных сетях (Ethernet, fiber): минимальный
-На нестабильных (Wi-Fi, 4G, lossy networks): критический
-
-Real numbers:
-1% packet loss: HTTP/2 может быть медленнее HTTP/1.1!
-5% packet loss: HTTP/2 значительно медленнее
-
-Solution: HTTP/3 with QUIC - per-stream loss recovery
-```
-
-#### 2. Server Push Может Навредить
-
-```
-Проблема 1: Cache invalidation
-Server push: /style.css (200 OK, 50KB)
-Client: У меня уже есть /style.css в cache!
-Result: 50KB потрачено впустую
-
-Проблема 2: Bandwidth waste
-Server push: 10 resources (500KB total)
-Client: На медленном 3G, нужен только HTML
-Result: 500KB блокируют критический content
-
-Проблема 3: Browser limits
-Browsers ограничивают pushed resources
-Chrome: max 1000 pushed resources per page
-Превышение = reject push
-
-Best practices:
-1. Push только критические ресурсы (CSS, small JS)
-2. Используйте Cache-Digest header (draft RFC)
-3. Monitor push acceptance rate
-4. Consider 103 Early Hints вместо push
-
-Statistics (2025):
-- <5% сайтов используют server push
-- Большинство отключили из-за проблем с cache
-- HTTP/3 улучшает механизм
-```
-
-#### 3. Connection Coalescing Issues
-
-```
-HTTP/2 позволяет coalescing connections:
-request to a.example.com + b.example.com → same connection
-если они указывают на тот же IP и имеют валидный wildcard cert
-
-Проблема:
-cdn1.example.com → 1.2.3.4
-cdn2.example.com → 1.2.3.4
-Certificate: *.example.com
-
-Браузер coalesces → один connection
-
-Если cdn1 slow → весь traffic slow (HOL blocking at TCP level)
-
-Solution:
-- Используйте разные IP для разных CDN endpoints
-- Или используйте HTTP/3 (per-stream recovery)
-```
-
-#### 4. Reverse Proxy Configuration
-
-```
-Common mistake:
-Client → HTTP/2 → Nginx → HTTP/1.1 → Backend
-
-Nginx конвертирует HTTP/2 streams в последовательные HTTP/1.1 requests!
-
-Result:
-- Теряется multiplexing benefit
-- Backend видит serial requests
-- Bottleneck на Nginx ↔ Backend link
-
-Solution:
-Client → HTTP/2 → Nginx → HTTP/2 → Backend
-или
-Client → HTTP/2 → Nginx → gRPC (HTTP/2-based) → Backend
-
-Nginx config:
-upstream backend {
-    server backend.example.com:443;
+```nginx
+upstream application {
+    server 127.0.0.1:8080;
+    keepalive 32;
 }
 
 server {
-    listen 443 ssl http2;
+    listen 443 ssl;
+    http2 on;
+    server_name app.example;
+    ssl_certificate /configured/path/fullchain.pem;
+    ssl_certificate_key /configured/path/key.pem;
 
     location / {
-        # Включить HTTP/2 upstream
-        proxy_pass https://backend;
-        proxy_http_version 2.0;  # ← важно!
+        proxy_pass http://application;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
     }
 }
 ```
 
-#### 5. Debugging Complexity
+This is a template for an existing Nginx deployment, not a self-contained lab configuration. The certificate paths, hostname, backend, and resource limits must be supplied. `keepalive 32` configures cached idle upstream connections per worker; it is not a universal cap on concurrent upstream work. The example deliberately demonstrates that HTTP/2 at the edge can coexist with HTTP/1.1 upstream.
 
-```
-HTTP/1.1 debugging:
-tcpdump -A port 80  # читаемый текст
+The current [HTTP/2 module documentation](https://nginx.org/en/docs/http/ngx_http_v2_module.html) uses `http2 on`. Several older `http2_max_*` directives and push-related directives are obsolete. Do not paste an old tuning block into a new deployment and assume all values remain meaningful.
 
-HTTP/2 debugging:
-tcpdump port 443  # бинарные зашифрованные фреймы
-нужны специальные инструменты:
-- Wireshark с TLS key logging
-- Chrome DevTools (Protocol: h2)
-- nghttp2 trace tools
+For HTTP/3, the [Nginx HTTP/3 module](https://nginx.org/en/docs/http/ngx_http_v3_module.html) needs an appropriate build and TLS library and remains documented as experimental. Its configuration can include both a QUIC UDP listener and a TLS TCP listener, with an Alt-Svc advertisement. Early-data support depends on Nginx and TLS-library versions; setting `ssl_early_data on` is not sufficient on every build. The examples here were checked against documentation, but no Nginx binary was available for a configuration test on the review machine.
 
-TLS key logging (для development):
-export SSLKEYLOGFILE=/tmp/sslkeys.log
-chrome --ssl-key-log-file=/tmp/sslkeys.log
-wireshark → preferences → TLS → Pre-Master-Secret log
-```
+Before enabling a feature in a real service, run its configuration validator, verify the negotiated protocol on each hop, and test the intended fallback. Buffering deserves special attention for streaming APIs: a proxy can accumulate small writes and delay visible tokens even when the underlying transport supports streaming. Switching from HTTP/2 to HTTP/3 does not automatically change that buffering policy.
 
-### HTTP/3 and QUIC Challenges
+## Measure a workload, not a protocol slogan
 
-#### 1. UDP Blocking
+A useful comparison holds the response content, cache state, backend work, connection policy, and offered load constant. Separate cold connection establishment from requests on a warm connection. Include realistic resource sizes and concurrency, because a single tiny request does not exercise multiplexing in the same way as a page with many dependencies.
 
-```
-Проблема:
-Многие enterprise firewalls/NAT блокируют UDP:
-- "UDP = опасно" (старое мышление)
-- "UDP = только DNS и VoIP"
-- QUIC на порту 443 UDP может быть заблокирован
+Record latency distributions, completed and failed requests, bytes transferred, CPU, memory, and connection reuse. For a user-facing page, measure the rendering outcome as well as transport timing. Time to first byte includes server work and queueing; it is not a direct measurement of handshake cost. A lower mean can coexist with a worse high-percentile experience.
 
-Statistics (2025):
-~5-10% users не могут использовать QUIC из-за network blocks
+A synthetic example makes the denominator problem clear. If one benchmark opens ten connections and another opens one connection with ten streams, it changes more than HTTP syntax. If one reuses a TLS session and the other creates a new session for each request, it changes setup cost. Comparing the resulting requests-per-second figures without these details attributes all differences to the wrong variable.
 
-Symptoms:
-- Alt-Svc header получен
-- Browser пытается HTTP/3
-- Timeout
-- Fallback to HTTP/2
+For HTTP/3, include clients and paths where UDP works and where fallback is needed. Adoption rate alone is not a success criterion: the proportion using HTTP/3 depends on client capabilities, discovery, network paths, and connection history. An arbitrary alarm such as “below 80% means broken” has no general basis. Establish a baseline for your population and investigate changes alongside failure and latency evidence.
 
-Solution:
-1. Всегда поддерживать HTTP/2 fallback
-2. Быстрый fallback (timeout 1-3 seconds)
-3. Retry HTTP/3 периодически
+Do not copy generic kernel buffer settings or enable every transport optimization before observing a bottleneck. QUIC CPU cost depends on implementation, packet processing, cryptography, batching, offloads, and workload. There is no universal “TCP does 10 Gbit/s per core and QUIC does 5–7” ratio. A tuning change should have a hypothesis, a controlled measurement, and a rollback.
 
-Nginx config:
-listen 443 quic reuseport;
-listen 443 ssl http2;  # fallback
+At a load balancer, distinguish connection-level routing from request-level routing. One long-lived connection can carry much more traffic than another, so counting connections alone can hide imbalance. An L7 proxy can make per-request decisions; a QUIC-aware L4 design needs consistent routing of connection state. HTTP/3 connection migration is not automatic server-side load redistribution.
 
-Client behaviour:
-1. Try HTTP/3 (QUIC over UDP)
-2. If timeout → fallback to HTTP/2 (TCP)
-3. Remember failure for this network
-4. Retry HTTP/3 on network change
-```
+## Diagnose the layer that is actually failing
 
-#### 2. NAT Rebinding
+If a response starts late, first separate client queueing, name resolution, connection establishment, server queueing, application work, and response buffering. A waterfall label such as “stalled” is not proof of TCP head-of-line blocking. If an agent's streamed answer pauses, inspect the model service, proxy buffering, and client consumption before blaming QUIC.
 
-```
-Проблема:
-UDP packets могут менять NAT binding:
-Client (192.168.1.5:54321) → NAT (203.0.113.1:12345) → Server
+If unrelated requests stall together, inspect shared resources: the transport connection, connection-level flow control, upstream pool, event loop, database pool, and downstream dependency. Multiplexing lets work coexist; it does not create infinite backend capacity. Bound concurrency to keep queues and cancellation behavior understandable.
 
-NAT timeout (обычно 30-120 секунд для UDP):
-NAT closes binding 203.0.113.1:12345
+If HTTP/3 fails but HTTP/2 succeeds, inspect UDP reachability, certificate validation, discovery, endpoint configuration, and client support. Do not “fix” certificate failures by disabling verification. If a mobile path change fails, examine migration support and validation rather than assuming a connection ID guarantees uninterrupted service.
 
-Client отправляет packet:
-Client → NAT (новый порт: 203.0.113.1:54321) → Server
+For packet-level investigation, remember that HTTPS protects HTTP/1.1 as well as newer versions. Text framing does not make encrypted HTTP/1.1 readable in a packet capture. TLS key logging and protocol traces can help in a controlled debugging environment, but those artifacts may expose sensitive traffic and need limited access and retention. Application logs should record useful request and timing identifiers without indiscriminately copying authorization fields, cookies, or full bodies.
 
-Server видит новый source port → не может match Connection ID!
+## Practice and further study
 
-QUIC Solution:
-- Connection ID независим от 4-tuple
-- PATH_CHALLENGE / PATH_RESPONSE frames
-- Connection migration protocol
+Run both local fixtures and explain what each proves. Then describe a scenario in which both pass but the production application is slow: for example, all handlers wait for a saturated database pool. This separates protocol correctness from service capacity.
 
-Client:
-1. Обнаруживает новый path
-2. Отправляет PATH_CHALLENGE
-3. Получает PATH_RESPONSE
-4. Продолжает использовать тот же Connection ID
-```
+Next, reason through a lost response to `POST /orders`. Identify which component can determine whether the order exists and how a retry can refer to the same intended operation. Explain why neither TCP reliability nor QUIC stream independence answers that business question. Continue to [Api Design](../../architecture/api-design.md) and [Distributed Transactions 2Pc Saga](../../architecture/distributed-transactions-2pc-saga.md) for the contract and distributed-state implications.
 
-#### 3. CPU Overhead
+For caching, calculate the length of `bytes=1000-1999`, explain the difference between `no-cache` and `no-store`, and describe why a resumed download needs a validator. For security, explain why `PUT` can be idempotent yet unsuitable for unqualified early-data execution. For transport, identify a dependency that can still block an HTTP/3 stream despite independent delivery.
 
-```
-QUIC требует больше CPU чем TCP+TLS:
+Use the RFCs in a deliberate order: RFC 9110 for shared meaning, RFC 9111 for caching, RFC 9112 for HTTP/1.1 framing, RFC 9113 for HTTP/2, then RFC 9000/9001 and RFC 9114 for QUIC and HTTP/3. Read HPACK and QPACK after you can explain why ordered compression state becomes a problem across independent streams.
 
-Причины:
-1. User-space implementation (не kernel)
-2. Crypto operations per packet
-3. Loss recovery logic
-4. Congestion control в user space
-
-Benchmarks:
-TCP+TLS: 10 Gbps на 1 CPU core
-QUIC: 5-7 Gbps на 1 CPU core
-
-Impact:
-- High-traffic servers нужно больше CPU
-- Cloud costs могут увеличиться
-
-Mitigations:
-1. Hardware offload (NIC поддержка QUIC появляется)
-2. eBPF acceleration
-3. Kernel QUIC implementations (в разработке)
-4. GSO/GRO optimizations
-
-Future:
-Kernel QUIC implementations появятся в 2025-2026
-Expected: 90% performance of kernel TCP
-```
-
-#### 4. 0-RTT Replay Attacks
-
-```
-Проблема:
-0-RTT data отправляется БЕЗ криптографического подтверждения
-Attacker может перехватить и replay packet
-
-Scenario:
-Client → Server: 0-RTT request "DELETE /user/123"
-Attacker перехватывает packet
-Attacker → Server: replay packet 100 раз
-Result: 100 DELETE requests executed!
-
-Protection:
-1. Server ДОЛЖЕН отклонять non-idempotent operations в 0-RTT
-   - GET: OK
-   - POST/PUT/DELETE: reject, требовать 1-RTT
-
-2. Anti-replay mechanisms:
-   - Single-use ticket
-   - Timestamp validation
-   - Nonce tracking
-
-3. Application layer validation:
-   - Idempotency keys
-   - Duplicate detection
-
-Implementation (Nginx):
-ssl_early_data on;
-
-location /api {
-    # Reject 0-RTT for non-idempotent
-    if ($ssl_early_data = 1) {
-        return 425 Too Early;  # RFC 8470
-    }
-}
-
-location /static {
-    # Allow 0-RTT для static resources
-    # GET requests безопасны
-}
-```
-
-#### 5. Packet Amplification
-
-```
-Проблема:
-UDP позволяет spoofing source IP → amplification attacks
-
-Attack scenario:
-1. Attacker отправляет small QUIC Initial packet (200 bytes)
-   Source IP: victim's IP (spoofed)
-2. Server отправляет large response (1200 bytes)
-   Destination: victim's IP
-3. Amplification factor: 6x
-
-QUIC Protection:
-Anti-amplification limit: 3x
-
-Server behaviour:
-До получения valid address validation token:
-- Max response size: 3 * received packet size
-- If client sent 200 bytes → max respond 600 bytes
-
-After address validation:
-- Full response size allowed
-
-Address validation:
-1. Retry packet with token
-2. Client must prove it can receive at its IP
-3. Then full communication allowed
-
-Result: Amplification ограничен до validation
-```
-
-#### 6. Middlebox Interference
-
-```
-Проблема:
-Middleboxes (proxies, DPI, firewalls) могут:
-1. Блокировать QUIC packets
-2. Модифицировать packet contents
-3. Вносить latency inspection
-
-Examples:
-- Enterprise proxy пытается inspect QUIC → breaks encryption
-- DPI system блокирует "unknown protocol"
-- NAT не понимает Connection ID → breaks connection migration
-
-QUIC Protection:
-1. Encryption всего кроме minimal header
-   - Connection ID
-   - Packet number (частично)
-   - Version
-   - Все остальное encrypted
-
-2. Version negotiation
-   - Client tries latest version
-   - Server может negotiate older version
-   - Prevents ossification
-
-3. Greasing (запись random values)
-   - Prevents middleboxes от assuming fixed format
-   - Ensures extensibility
-
-Monitoring:
-- Track HTTP/3 success rate
-- Alert если <80% success
-- Может означать middlebox interference
-
-Fallback strategy:
-1. Attempt HTTP/3 (QUIC)
-2. If fails → HTTP/2 (TCP)
-3. If fails → HTTP/1.1
-4. Track which networks block QUIC
-```
-
-### Operational Challenges
-
-#### 1. Monitoring and Observability
-
-```
-HTTP/1.1: Легко
-- tcpdump, access logs, grep
-- Каждый request = отдельный text
-
-HTTP/2: Средне
-- Binary protocol
-- Нужен protocol-aware monitoring
-- Streams мультиплексированы
-
-HTTP/3: Сложно
-- UDP-based, нет kernel visibility
-- Encrypted metadata
-- Connection ID вместо 5-tuple
-
-Solutions:
-1. Application-level logging
-   - Log HTTP version per request
-   - Stream IDs, timing, priority
-
-2. eBPF tracing
-   - Kernel-level QUIC tracking
-   - Low overhead monitoring
-
-3. SSLKEYLOGFILE для debugging (dev only!)
-
-4. Structured logging
-{
-  "timestamp": "2025-12-18T10:30:00Z",
-  "protocol": "h3",
-  "connection_id": "0x1234567890abcdef",
-  "stream_id": 4,
-  "method": "GET",
-  "path": "/api/users",
-  "status": 200,
-  "bytes_sent": 1500,
-  "ttfb_ms": 45,
-  "duration_ms": 120,
-  "packet_loss": 0,
-  "rtt_ms": 25
-}
-```
-
-#### 2. Load Balancer Configuration
-
-```
-HTTP/1.1 / HTTP/2:
-Load balancer работает на connection level
-Connection = long-lived
-Traffic distribution = по connections
-
-Проблема с HTTP/2:
-- Один connection → тысячи requests
-- Один backend может получить весь traffic!
-
-Example:
-LB: 3 backend servers
-Connection 1 → Backend A (1000 req/s)
-Connection 2 → Backend B (10 req/s)
-Connection 3 → Backend C (10 req/s)
-
-Unbalanced!
-
-Solutions:
-1. Layer 7 load balancing (parse HTTP/2 streams)
-   - HAProxy, Envoy, Nginx Plus
-   - Distribute по requests, не connections
-
-2. Периодически rotate connections
-   - GOAWAY frames
-   - Force new connection → новый backend
-
-3. HTTP/3: проще
-   - Connection migration
-   - Можно менять backend без reconnect
-
-Envoy config:
-clusters:
-  - name: backend
-    type: STRICT_DNS
-    lb_policy: ROUND_ROBIN  # per-request, не per-connection
-    http2_protocol_options:
-      max_concurrent_streams: 100
-```
-
-#### 3. Cache Invalidation
-
-```
-HTTP/2 Server Push проблема:
-- Server pushed /style.css
-- Client cached it
-- Server updates /style.css
-- Client uses stale cached version!
-
-Cache-Digest (draft RFC 8942):
-Client → Server: Cache-Digest: /style.css;etag="v1"
-Server: Видит что client has v1, current is v2 → pushes v2
-
-Но: низкий adoption
-
-Practical solution:
-1. Versioned URLs
-   /static/style.v123.css
-   /static/style.v124.css
-
-2. Short cache TTL for pushed resources
-   Cache-Control: max-age=300
-
-3. 103 Early Hints вместо push
-   HTTP/1.1 103 Early Hints
-   Link: </style.css>; rel=preload; as=style
-
-   Client решает сам загружать или нет
-```
-
----
-
-## Performance Best Practices
-
-### HTTP/2 Optimization
-
-```
-✅ DO:
-├─ Enable HTTP/2 (или HTTP/3 если возможно)
-├─ Use CDN for static assets
-├─ Implement proper caching headers
-├─ Compress responses (gzip, brotli)
-├─ Use connection pooling
-├─ Implement retry logic with backoff
-└─ Monitor HTTP metrics (TTFB, latency)
-
-❌ DON'T:
-├─ Open new connection per request
-├─ Ignore HTTP status codes
-├─ Disable keep-alive
-├─ Use synchronous HTTP on main thread
-└─ Ignore cache headers
-```
-
-### HTTP/3 Optimization
-
-```
-1. Включить 0-RTT для idempotent requests
-   ssl_early_data on;
-
-   но reject для POST/PUT/DELETE
-
-2. Connection migration
-   - Критично для mobile users
-   - Seamless Wi-Fi → 4G transition
-
-3. Правильный fallback
-   - Быстрый timeout (1-3s)
-   - Graceful fallback to HTTP/2
-   - Retry HTTP/3 on network change
-
-4. UDP optimization
-   - Increase UDP buffer sizes
-     sysctl -w net.core.rmem_max=2500000
-     sysctl -w net.core.wmem_max=2500000
-
-   - Enable UDP GSO/GRO (Generic Segmentation/Receive Offload)
-
-5. Monitor key metrics
-   - HTTP/3 adoption rate
-   - Fallback rate
-   - Performance improvement vs HTTP/2
-   - Packet loss impact
-
-6. CDN configuration
-   - Используйте CDN с HTTP/3 support
-   - Cloudflare, Fastly, Akamai поддерживают
-   - Automatic fallback для non-supporting clients
-```
-
----
-
-## Источники
-
-Материал основан на актуальной информации по состоянию на декабрь 2025:
-
-### Теоретические основы
-- Berners-Lee T., Fielding R., Frystyk H. (1996). *Hypertext Transfer Protocol — HTTP/1.0* (RFC 1945). — Первый формальный стандарт HTTP
-- Belshe M., Peon R., Thomson M. (2015). *Hypertext Transfer Protocol Version 2 (HTTP/2)* (RFC 7540). — Multiplexing, binary framing
-- Iyengar J., Thomson M. (2021). *QUIC: A UDP-Based Multiplexed and Secure Transport* (RFC 9000). — Основа HTTP/3
-- Bishop M. (2022). *HTTP/3* (RFC 9114). — HTTP поверх QUIC
-
-### Официальные спецификации
-- [RFC 7230-7235 - HTTP/1.1](https://www.rfc-editor.org/rfc/rfc7230) (2014)
-- [RFC 7540 - HTTP/2](https://httpwg.org/specs/rfc7540.html) (2015)
-- [RFC 9114 - HTTP/3](https://www.rfc-editor.org/rfc/rfc9114) (2022)
-
-### Статистика и исследования
-- [W3Techs - Usage Statistics of HTTP/3](https://w3techs.com/technologies/details/ce-http3) (December 2025)
-- [Internet Society - Why HTTP/3 is Eating the World](https://pulse.internetsociety.org/blog/why-http-3-is-eating-the-world)
-- [CellStream - QUIC Adoption and Traffic Levels](https://www.cellstream.com/2025/02/14/an-update-on-quic-adoption-and-traffic-levels/)
-
-### Технические статьи
-- [Salesforce Engineering - The Full Picture on HTTP/2 and HOL Blocking](https://engineering.salesforce.com/the-full-picture-on-http-2-and-hol-blocking-7f964b34d205/)
-- [MDN - HTTP/2 Documentation](https://developer.mozilla.org/en-US/docs/Glossary/HTTP_2)
-- [HTTP/2 Frequently Asked Questions](https://http2.github.io/faq/)
-- [Merge Society - HTTP Evolution Complete Breakdown](https://www.mergesociety.com/code-report/http1-http2-http3)
-- [BackendBytes - HTTP Protocol Evolution Guide](https://www.backendbytes.com/backendbytes/http-evolution-complete-protocol-comparison/)
-
-### Performance и бенчмарки
-- [DebugBear - 2025 in Web Performance](https://www.debugbear.com/blog/2025-in-web-performance)
-- [TechEmpower Web Framework Benchmarks](https://www.techempower.com/benchmarks/)
-- [Assaptr - The Underrated Power of HTTP/3](https://assaptr.com/assaptr-tech-blogs/the-underrated-power-of-http-3-in-boosting-page-speed/)
-
-### Дата проверки источников
-**18 декабря 2025** - все источники проверены и актуальны
-
----
-
-## Заключение
-
-Эволюция HTTP демонстрирует постоянное стремление к улучшению производительности веб-приложений:
-
-**HTTP/1.1** → решил проблему множественных соединений через keep-alive
-**HTTP/2** → устранил application-level HOL blocking через multiplexing
-**HTTP/3** → решил TCP-level HOL blocking через QUIC over UDP
-
-**Текущее состояние (2025)**:
-- HTTP/3 используется на 31-34% топовых сайтов
-- 30%+ глобального трафика идёт через HTTP/3
-- Все major tech companies активно внедряют HTTP/3
-- Браузеры поддерживают 95%+ users
-
-**Будущее**:
-- Kernel QUIC implementations (2025-2026)
-- Hardware QUIC offload в NIC
-- Дальнейшая оптимизация 0-RTT
-- Улучшения congestion control algorithms
-
-**Рекомендации**:
-- Используйте HTTP/2 как minimum
-- Включайте HTTP/3 с fallback на HTTP/2
-- Мониторьте adoption rate и performance
-- Тестируйте на реальных сетях (особенно mobile)
-
----
-
-## Связь с другими темами
-
-[[network-transport-layer]] — эволюция HTTP неразрывно связана с транспортным уровнем: HTTP/1.1 и HTTP/2 работают поверх TCP, а HTTP/3 перешёл на QUIC (поверх UDP). Понимание TCP handshake, HOL blocking на уровне TCP и congestion control объясняет, почему каждое поколение HTTP решало проблемы предыдущего. Рекомендуется изучить транспортный уровень перед эволюцией HTTP.
-
-[[network-dns-tls]] — каждый HTTPS-запрос начинается с DNS-резолвинга и TLS-handshake. TLS 1.3 сократил handshake до 1 RTT, а его интеграция в QUIC — ключевая причина преимущества HTTP/3 по latency. Понимание DNS и TLS критически важно для оптимизации времени до первого байта (TTFB) в HTTP-приложениях.
-
-[[networking-overview]] — обзорный материал, который помещает HTTP в контекст всего сетевого стека. Эволюция HTTP — это прикладной пример того, как ограничения нижних уровней (TCP HOL blocking) приводят к архитектурным изменениям на верхних (переход на QUIC). Обзор рекомендуется как введение перед углублением в HTTP.
-
-[[api-design]] — HTTP является транспортом для REST API, GraphQL и gRPC. Знание различий между HTTP/1.1, HTTP/2 и HTTP/3 влияет на выбор протокола для API: gRPC требует HTTP/2, Server Push доступен в HTTP/2, а multiplexing в HTTP/3 особенно важен для мобильных клиентов с нестабильным соединением.
-
----
-
-## Источники и дальнейшее чтение
-
-- **Grigorik I. (2013). High Performance Browser Networking.** — Наиболее практичная книга об эволюции HTTP и оптимизации сетевой производительности веб-приложений. Охватывает HTTP/1.1, HTTP/2, TLS и QUIC с точки зрения разработчика. Бесплатно доступна онлайн на hpbn.co.
-
-- **Kurose J., Ross K. (2021). Computer Networking: A Top-Down Approach, 8th Edition.** — Академический учебник, где HTTP рассматривается как главный пример прикладного протокола. Отличные объяснения persistent connections, pipelining и мультиплексирования с визуализациями.
-
-- **Comer D. (2015). Internetworking with TCP/IP, Volume 1, 6th Edition.** — Системный подход к интернет-протоколам, который помогает понять, почему HTTP эволюционировал именно так. Глубокий разбор взаимодействия прикладного и транспортного уровней.
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему HTTP/2 может быть медленнее HTTP/1.1 при высокой потере пакетов?
-> HTTP/2 мультиплексирует все потоки через одно TCP-соединение. При потере пакета TCP останавливает доставку всех данных до повторной передачи (head-of-line blocking на уровне TCP). HTTP/1.1 использует несколько соединений, и потеря в одном не блокирует другие. HTTP/3 решает это, работая на QUIC с независимыми потоками.
-
-> [!question]- Мобильное приложение часто теряет соединение при переключении WiFi/4G. Какая версия HTTP лучше и почему?
-> HTTP/3 (QUIC) поддерживает connection migration: соединение идентифицируется Connection ID, а не парой IP:port. При смене сети IP меняется, но Connection ID остаётся --- соединение продолжает работать без переустановки. HTTP/1.1 и HTTP/2 (TCP) требуют полного переподключения.
-
-> [!question]- Компания мигрирует API на HTTP/2. gRPC-сервисы работают, но за корпоративным прокси HTTP/2 не проходит. В чём проблема?
-> Многие корпоративные прокси и middleboxes не поддерживают HTTP/2 или активно вмешиваются в TLS (MITM). HTTP/2 требует TLS с ALPN, что может конфликтовать с DPI. Решение: HTTP/2 cleartext (h2c) для внутренних сервисов или HTTP/1.1 fallback для внешних клиентов за прокси.
-
-> [!question]- Почему Server Push в HTTP/2 не получил широкого применения?
-> Server Push часто отправляет ресурсы, уже имеющиеся в кэше клиента, тратя bandwidth. Сервер не знает состояние кэша браузера. Сложно предсказать, какие ресурсы нужны. 103 Early Hints --- более практичная альтернатива: сервер подсказывает preload, а браузер решает сам.
-
----
-
-## Ключевые карточки
-
-В чём главная проблема HTTP/1.1, которую решает HTTP/2?
-?
-Head-of-line blocking на уровне HTTP: в одном соединении запросы обрабатываются последовательно. Медленный ответ блокирует все последующие. HTTP/2 решает это multiplexing --- параллельные потоки через одно соединение.
-
-Что такое binary framing в HTTP/2?
-?
-HTTP/2 заменяет текстовый формат HTTP/1.1 на бинарные фреймы. Каждый фрейм содержит stream ID, тип, длину, флаги и payload. Это позволяет мультиплексировать потоки, приоритизировать и сжимать заголовки (HPACK).
-
-Чем QUIC отличается от TCP?
-?
-QUIC работает поверх UDP, реализует собственный контроль надёжности. Независимые потоки (нет TCP HOL blocking), встроенный TLS 1.3, 0-RTT при повторном подключении, connection migration при смене сети. Основа HTTP/3.
-
-Что такое 0-RTT и какой у него риск?
-?
-0-RTT позволяет отправлять данные с первым же пакетом при повторном подключении (cached session key). Экономит RTT на handshake. Риск: replay attacks --- атакующий может переиграть перехваченный 0-RTT запрос. Поэтому 0-RTT допустим только для идемпотентных запросов.
-
-Какие проблемы HTTP/3 (QUIC) решает для мобильных приложений?
-?
-Connection migration (сохранение соединения при WiFi/4G), отсутствие TCP HOL blocking при потере пакетов, более быстрый handshake (1-RTT + 0-RTT). Мобильные сети часто имеют высокий packet loss и смену IP --- именно для этого QUIC оптимален.
-
-Что такое HPACK и QPACK?
-?
-HPACK (HTTP/2) и QPACK (HTTP/3) --- алгоритмы сжатия HTTP-заголовков. Используют статические и динамические таблицы для замены повторяющихся заголовков на индексы. QPACK адаптирован для QUIC, где порядок доставки не гарантирован.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[network-realtime-protocols]] | WebSocket, SSE, gRPC поверх HTTP |
-| Углубиться | [[network-latency-optimization]] | Оптимизация latency на уровне протоколов |
-| Смежная тема | [[api-design]] | Как выбор HTTP-версии влияет на дизайн API |
-| Обзор | [[networking-overview]] | Вернуться к карте раздела |
-
----
-
-*Последнее обновление: 2026-01-09 --- Добавлены педагогические секции: 5 аналогий (HTTP-поколения связи, multiplexing-кассиры, HOL blocking-пробка, 0-RTT VIP-вход, connection migration-смена комнат), 6 типичных ошибок HTTP/2/HTTP/3 с диагностикой, 5 ментальных моделей для понимания эволюции HTTP*
+Ilya Grigorik's freely available [High Performance Browser Networking](https://hpbn.co/http2/) develops the performance intuition behind latency, connection reuse, and browser networking. Treat historical implementation details in the book as historical and use current RFCs and implementation manuals for today's configuration. [Network Realtime Protocols](network-realtime-protocols.md) extends the story to SSE, WebSocket, and RPC; [Networking Overview](../01-fundamentals/networking-overview.md) places these application protocols in the wider network stack.

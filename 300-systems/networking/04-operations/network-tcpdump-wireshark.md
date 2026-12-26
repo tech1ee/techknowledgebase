@@ -1,7 +1,7 @@
 ---
-title: "Network Packet Analysis: tcpdump & Wireshark"
+title: "Packet Analysis with tcpdump and Wireshark"
 created: 2025-12-26
-modified: 2026-02-13
+modified: 2026-10-30
 type: tutorial
 status: published
 tags:
@@ -13,1664 +13,261 @@ tags:
   - type/tutorial
   - level/intermediate
 related:
-  - "[[network-debugging-basics]]"
-  - "[[network-transport-layer]]"
-  - "[[security-https-tls]]"
+  - "network-debugging-basics.md"
+  - "network-tools-reference.md"
+  - "../01-fundamentals/network-transport-layer.md"
+  - "../02-protocols/network-dns-tls.md"
+  - "../03-infrastructure/os-networking.md"
+  - "../../security/security-https-tls.md"
 prerequisites:
-  - "[[network-debugging-basics]]"
-  - "[[network-transport-layer]]"
-reading_time: 70
+  - "network-debugging-basics.md"
+  - "../01-fundamentals/network-transport-layer.md"
+reading_time: 40
 difficulty: 5
+lang: en
 ---
 
-# Network Packet Analysis: tcpdump & Wireshark
+# Packet Analysis with tcpdump and Wireshark
 
-> Глубокий анализ сетевого трафика: от захвата до диагностики
+An HTTP request stalls. The application log contains a timeout, and the service dashboard looks normal. A packet trace can reveal whether a TCP connection formed, whether either side sent data, and which bytes were visible at a particular interface. It cannot establish that an order committed to a database, explain every encrypted response, or show traffic that never reached the capture point. Learning packet analysis means connecting recorded evidence to a specific question while keeping those boundaries visible.
 
----
+Begin with [Network Debugging Basics](network-debugging-basics.md) for the investigation method and [Network Transport Layer](../01-fundamentals/network-transport-layer.md) for sequence numbers, acknowledgments, and flow control. This chapter develops the next skill: collecting a useful trace, reading it without inventing missing evidence, and testing an explanation against another observation. The accompanying exercise generates its own traffic and includes deliberately incomplete recordings so that the mistakes are observable.
 
-## Теоретические основы
+## 1. Decide what observation would change the diagnosis
 
-> **BPF (Berkeley Packet Filter)** — виртуальная машина в ядре для фильтрации пакетов, разработанная McCanne и Jacobson (1993) в Lawrence Berkeley Laboratory. BPF позволяет пользовательским программам задавать фильтры, которые выполняются в ядре, минимизируя количество пакетов, копируемых в userspace. Формально: BPF — это регистровая машина с двумя регистрами (A, X) и набором инструкций для проверки полей пакета.
+Suppose a client reports a five-second request timeout. Three explanations remain plausible: it never established a connection, it established one but received no response, or it received part of a response and stalled. Capture at the client and reproduce one bounded request. The relevant evidence is the connection setup and the subsequent data, aligned with that request's timestamps. A successful handshake rules out “no TCP connection” for that connection; it does not rule out a later TLS failure, an overloaded handler, or a downstream dependency timeout.
 
-### Теория захвата пакетов
+Write down the caller, destination name and resolved address, port, time window, interface, and expected path. In a container, the application's loopback, its virtual interface, the host bridge, and the external interface are different observation points. A reverse proxy also creates separate connections. An HTTP request on the client-to-proxy connection and a connection to the origin must be correlated; matching a source port across them is usually insufficient. [Network Docker Deep Dive](../03-infrastructure/network-docker-deep-dive.md) and [Network Kubernetes Deep Dive](../03-infrastructure/network-kubernetes-deep-dive.md) develop these namespace and service boundaries.
 
-| Концепция | Определение | Значение |
-|-----------|-------------|----------|
-| **Promiscuous mode** | NIC принимает все кадры, не только адресованные ему | Необходим для захвата чужого трафика в shared medium |
-| **Monitor mode** (WiFi) | NIC захватывает все 802.11 кадры, включая management | Для анализа WiFi-проблем (deauth, beacon) |
-| **pcap format** | Стандарт файла захвата (libpcap) | Совместимость tcpdump, Wireshark, tshark |
-| **pcapng** | Расширенный формат (multiple interfaces, annotations) | Дефолт в Wireshark с 2015 |
-| **BPF bytecode** | Скомпилированный фильтр в ядре | O(n) по длине фильтра, O(1) на пакет |
-
-### Архитектура захвата
-
-```
-Приложение (Wireshark/tcpdump)
-        ↑ read()
-    libpcap API
-        ↑ mmap ring buffer
-    BPF filter (ядро)
-        ↑
-    NIC driver (promiscuous mode)
-        ↑
-    Физическая среда (кабель / WiFi)
+```mermaid
+flowchart LR
+    A[Application operation] --> C[Client capture point]
+    C --> P[Proxy terminates connection]
+    P --> O[Origin capture point]
+    O --> D[Handler and database]
+    C -. Shows this connection .-> E[Handshake and recorded bytes]
+    D -. Requires application evidence .-> R[Commit and business result]
 ```
 
-### Capture filter vs Display filter
+A capture file is a record produced by a measurement system. Its filter, start time, snapshot length, buffering, interface, and timestamp source all affect what it contains. Keep that context beside the file. When comparing two machines, account for clock offset and capture location before subtracting timestamps. A one-sided timestamp difference is an interval at that observer, not automatically one-way network delay.
 
-| Характеристика | Capture filter (BPF) | Display filter (Wireshark) |
-|---------------|---------------------|---------------------------|
-| Синтаксис | BPF: `port 80`, `host 10.0.0.1` | Wireshark: `tcp.port == 80` |
-| Момент применения | При захвате (ядро) | После захвата (userspace) |
-| Пропущенные пакеты | Потеряны навсегда | Скрыты, но сохранены |
-| Производительность | Высокая (kernel-level) | Зависит от объёма данных |
-| Применение | Ограничение объёма на production | Анализ сохранённого дампа |
+There is no reliable rule that most incidents can be solved from the first twenty packets. Setup packets are valuable when setup failed; a stalled upload or an idle connection expiring after ten minutes requires a different window. Choose the window from the hypothesis and retain enough surrounding context to challenge it.
 
-### Историческая справка
+## 2. Understand the capture path
 
-- **1988** — tcpdump 1.0 (Van Jacobson, Craig Leres, Steven McCanne) — первый сетевой анализатор для Unix
-- **1993** — McCanne, Jacobson. "The BSD Packet Filter: A New Architecture for User-level Packet Capture" — USENIX Winter Conference. Описание BPF-архитектуры
-- **1998** — Gerald Combs создаёт Ethereal (переименован в Wireshark в 2006)
-- **2014** — eBPF в Linux — расширение BPF для программируемой обработки пакетов в ядре
+On common systems, tcpdump uses libpcap to obtain packets from an operating-system capture mechanism. A filter can reject irrelevant traffic before copying it into the analyzing process; accepted records are buffered and written or decoded. Exact placement, permissions, supported interfaces, and drop statistics depend on the platform. The original BSD Packet Filter paper by Steven McCanne and Van Jacobson explains why reducing copying and evaluating filters efficiently mattered. Its hardware-specific performance results are historical measurements, not estimates for a modern server. [libpcap reference](https://www.tcpdump.org/manpages/pcap.3pcap.html), [original BPF paper](https://www.tcpdump.org/papers/bpf-usenix93.pdf).
 
-> **Закон Парето в packet analysis:** 80% сетевых проблем диагностируются по первым 20 пакетам TCP-сессии (SYN, SYN-ACK, handshake, первые data-пакеты). Умение "читать" TCP-handshake и первые обмены — ключевой навык.
+The familiar libpcap filter language compiles into a packet-filter program. `tcpdump -d` shows the compiled instructions on the installed platform. Classic BPF and modern eBPF are related developments with different execution environments and uses; an ordinary tcpdump expression is not an eBPF tracing program. Avoid describing every filter as constant-time or every capture as zero-copy. Work depends on the expression, implementation, packet representation, and capture path.
 
-**См. также:** [[network-debugging-basics]] (когда применять packet analysis), [[network-transport-layer]] (структура TCP/UDP пакетов), [[network-troubleshooting-advanced]] (сложные сценарии с tcpdump)
+Promiscuous mode asks an adapter to deliver frames it receives even when their destination does not match the usual host filter. It does not make an Ethernet switch forward another port's unicast traffic to that adapter. Observing a different host's exchange may require an authorized mirror port or a tap, whose own capacity and configuration affect completeness. A saturated mirror can lose observations even when the destination receives the original traffic. [Switched Ethernet capture guidance](https://wiki.wireshark.org/CaptureSetup/Ethernet).
 
----
+Wi-Fi monitor mode is a separate capability. Adapter, driver, operating system, channel, channel width, and location determine which radio frames and metadata can be received. Capturing on one channel does not observe every channel, and receiving encrypted wireless frames does not imply access to their plaintext. Enabling monitor mode can disrupt an adapter's normal association. Use [Network Physical Layer](../01-fundamentals/network-physical-layer.md) for the distinction between a radio observation and an application connection; consult the platform-specific [WLAN capture guidance](https://wiki.wireshark.org/CaptureSetup/WLAN) before changing a real adapter.
 
-## Prerequisites
+## 3. Keep capture and display filters separate
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **TCP/IP** | Понимание структуры пакетов | [[network-transport-layer]] |
-| **Debugging basics** | Когда применять packet analysis | [[network-debugging-basics]] |
-| **Linux CLI** | tcpdump работает в терминале | Bash basics |
+A **capture filter** selects traffic while recording. Rejected packets cannot be recovered from that file. A **display filter** selects already recorded packets for analysis. Hiding UDP in the viewer does not remove it from the original file. These languages have different parsers and different information available to them. [Capture-filter syntax](https://www.tcpdump.org/manpages/pcap-filter.7.html), [display-filter syntax](https://www.wireshark.org/docs/man-pages/wireshark-filter.html).
 
-### Для кого этот материал
+| Question | Capture expression | Wireshark or TShark display expression |
+|---|---|---|
+| TCP involving port 443 | `tcp port 443` | `tcp.port == 443` |
+| IPv4 traffic involving one address | `ip host 192.0.2.10` | `ip.addr == 192.0.2.10` |
+| TCP between that address and port 443 | `ip host 192.0.2.10 and tcp port 443` | `ip.addr == 192.0.2.10 && tcp.port == 443` |
+| Decoded HTTP requests | No equivalent general TCP port filter | `http.request` |
+| Records shortened during capture | Not a display-field expression | `frame.cap_len < frame.len` |
+| Analyzer's retransmission candidates | Not a stateless header test | `tcp.analysis.retransmission` |
 
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок** | ⚠️ Сложно | Сначала debugging basics |
-| **Intermediate** | ✅ Да | Основная аудитория |
-| **Advanced** | ✅ Да | Глубокий анализ TCP |
+Quote a whole expression so that the shell does not interpret parentheses, redirection, or logical operators. Parenthesize compound alternatives explicitly: `host 192.0.2.10 and (tcp port 443 or tcp port 8443)` states the intended grouping. A destination port is only a traffic selector; TCP 443 does not prove that TLS, HTTP, or a particular application is present. IPv4-specific primitives also exclude IPv6; choose that scope deliberately.
 
-### Терминология для новичков
+Advanced byte-offset expressions require the correct link type, protocol layout, and fragmentation assumptions. For example, `tcp[tcpflags] & tcp-syn != 0` is a libpcap header test, not a Wireshark field expression. VLAN encapsulation and IPv6 extension headers complicate offset-based assumptions. Prefer documented primitives and validate the compiled expression against a known trace before relying on it to exclude evidence. The full pcap-filter manual explains these constraints in more detail than a memorized command list can.
 
-> 💡 **Packet Analysis** = "МРТ для сети". Видишь каждый пакет, каждый байт. Когда другие инструменты не помогают.
+The exercise checks both directions of the syntax error: tcpdump rejects `tcp.port == PORT`, and TShark rejects `tcp port PORT` when given as `-Y`. It then filters the same file correctly and verifies that the original file hash and its UDP records remain unchanged. This is the difference between selecting evidence and destroying evidence.
 
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **tcpdump** | CLI инструмент захвата пакетов | **Диктофон** — записать разговор |
-| **Wireshark** | GUI анализатор пакетов | **Студия монтажа** — разобрать запись |
-| **PCAP** | Формат файла с пакетами | **Аудиофайл** — запись разговора |
-| **Filter** | Отбор нужных пакетов | **Поиск по ключевым словам** |
-| **BPF** | Berkeley Packet Filter — язык фильтров | **Язык поиска** |
-| **Retransmission** | Повторная отправка потерянного | **Повторить, не расслышал** |
-| **Window Zero** | Получатель просит остановиться | **"Подожди, не успеваю"** |
-| **RST** | Reset — принудительный разрыв | **Бросить трубку** |
-| **FIN** | Graceful закрытие соединения | **"До свидания"** |
-| **Follow Stream** | Собрать весь разговор | **Склеить записи в диалог** |
+## 4. Record a bounded, interpretable trace
 
----
+Inspect interface choices with `tcpdump -D`; choose the interface from the actual route and namespace. On Linux, `any` is convenient for broad discovery but uses a cooked capture representation rather than promising raw Ethernet from one physical link. Multiple interfaces and observation paths can make an exchange appear more than once. Inspect the recorded link type before interpreting link-layer offsets or comparing lengths. [tcpdump manual](https://www.tcpdump.org/manpages/tcpdump.1.html).
 
-## Часть 1: Интуиция без кода
-
-> Прежде чем погружаться в команды, построим ментальные образы для понимания packet analysis
-
-### Аналогия 1: Packet capture как прослушка телефонного разговора
-
-**Обычные инструменты:**
-```
-ping    → "Алло, ты меня слышишь?" — "Да, слышу!"
-curl    → "Пришли мне документ" — *получает документ*
-ss      → Список всех активных звонков
-```
-
-**Packet capture:**
-```
-┌─────────────────────────────────────────────────────┐
-│               ЗАПИСЬ ВСЕГО РАЗГОВОРА                │
-│                                                     │
-│  [00:00.001] А: "Привет, это Алиса"                 │
-│  [00:00.025] Б: "Привет Алиса, это Боб"             │
-│  [00:00.050] А: "Пришли мне файл report.pdf"        │
-│  [00:00.052] Б: "Ок, шлю..."                        │
-│  [00:00.100] Б: *первая часть файла*                │
-│  [00:00.150] Б: *вторая часть файла*                │
-│  [00:00.200] А: "Не получил вторую часть!"          │
-│  [00:00.250] Б: *повторно вторая часть*             │ ← Retransmission!
-│  [00:00.300] А: "Получил, спасибо, пока!"           │
-│  [00:00.301] Б: "Пока!"                             │
-│                                                     │
-│  ТЕПЕРЬ ВИДНО: пакет потерялся, была повторная     │
-│  отправка — вот почему было медленно!              │
-└─────────────────────────────────────────────────────┘
-```
-
----
-
-### Аналогия 2: tcpdump vs Wireshark — диктофон vs студия монтажа
-
-**tcpdump — полевой диктофон:**
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  [СЕРВЕР]  ─────►  tcpdump  ─────►  capture.pcap    │
-│                       │                             │
-│                       │ • Работает везде            │
-│                       │ • Лёгкий, быстрый           │
-│                       │ • CLI — без GUI             │
-│                       │ • Базовый вывод             │
-│                                                     │
-│  Применение:                                        │
-│  "Запиши всё что происходит на порту 443"           │
-│  "Покажи пакеты от IP 10.0.0.5"                     │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
-
-**Wireshark — профессиональная студия:**
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  capture.pcap  ─────►  Wireshark  ─────►  Анализ    │
-│                           │                         │
-│                           │ • Цветовая подсветка    │
-│                           │ • Автоматический анализ │
-│                           │ • Follow Stream         │
-│                           │ • Статистика            │
-│                           │ • Графики               │
-│                                                     │
-│  Применение:                                        │
-│  "Покажи все проблемы в этом трафике"              │
-│  "Собери весь HTTP диалог в текст"                 │
-│  "Найди retransmissions автоматически"              │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
-
-**Типичный workflow:**
-```
-[Сервер] → tcpdump -w capture.pcap → scp → [Ноутбук] → Wireshark
-```
-
----
-
-### Аналогия 3: Пакет как письмо с конвертом
-
-**Каждый пакет = письмо в конверте:**
-```
-┌─────────────────────────────────────────────────────┐
-│                     КОНВЕРТ                         │
-│  ┌─────────────────────────────────────────────┐    │
-│  │ От: 192.168.1.5:54321 (IP+порт отправителя) │    │
-│  │ Кому: 93.184.216.34:443 (IP+порт получателя)│    │
-│  │ Тип: TCP                                    │    │
-│  │ Флаги: SYN (начинаю разговор)              │    │
-│  │ Seq: 1000 (номер этого письма)             │    │
-│  │ Ack: 0 (какое письмо подтверждаю)          │    │
-│  └─────────────────────────────────────────────┘    │
-│                                                     │
-│  ┌─────────────────────────────────────────────┐    │
-│  │             СОДЕРЖИМОЕ ПИСЬМА               │    │
-│  │                                             │    │
-│  │  GET /api/users HTTP/1.1                    │    │
-│  │  Host: api.example.com                      │    │
-│  │  Authorization: Bearer eyJ...               │    │
-│  │                                             │    │
-│  └─────────────────────────────────────────────┘    │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-
-tcpdump читает ВСЁ: и конверт, и содержимое (если не зашифровано)
-```
-
----
-
-### Аналогия 4: TCP Handshake как знакомство
-
-**Три шага для установки соединения:**
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  Клиент                              Сервер         │
-│     │                                   │           │
-│     │                                   │           │
-│     │ ──────── SYN ─────────────────►  │           │
-│     │        "Привет, давай общаться?" │           │
-│     │                                   │           │
-│     │ ◄────── SYN+ACK ───────────────  │           │
-│     │        "Привет! Давай, я готов!" │           │
-│     │                                   │           │
-│     │ ──────── ACK ─────────────────►  │           │
-│     │        "Отлично, начинаем!"      │           │
-│     │                                   │           │
-│     │       [СОЕДИНЕНИЕ УСТАНОВЛЕНО]    │           │
-│     │                                   │           │
-│                                                     │
-│  В Wireshark это выглядит:                          │
-│  1. [SYN]         10.0.0.1 → 93.184.216.34         │
-│  2. [SYN, ACK]    93.184.216.34 → 10.0.0.1         │
-│  3. [ACK]         10.0.0.1 → 93.184.216.34         │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
-
-**Что если что-то пошло не так:**
-```
-SYN → (тишина)        = Firewall DROP / хост недоступен
-SYN → RST             = Connection Refused (порт закрыт)
-SYN → SYN+ACK → RST   = Клиент передумал
-```
-
----
-
-### Аналогия 5: Retransmission как "повтори, не расслышал"
-
-**Нормальный разговор:**
-```
-А: "Передаю данные 1, 2, 3, 4, 5"
-Б: "Получил 1-5, жду 6"
-```
-
-**Разговор с потерей пакета:**
-```
-А: "Передаю данные 1, 2, 3, 4, 5"
-   (пакет 3 потерялся в пути)
-Б: "Получил 1, 2, жду 3"    ← ACK
-Б: "Получил 4, но жду 3!"   ← Duplicate ACK
-Б: "Получил 5, но жду 3!"   ← Duplicate ACK
-   (после 3 Dup ACK)
-А: "Ок, повторяю 3"         ← Fast Retransmission
-Б: "Получил 3, жду 6"
-```
-
-**В Wireshark это выглядит:**
-```
-┌─────────────────────────────────────────────────────┐
-│  No.  Time     Source         Info                  │
-├─────────────────────────────────────────────────────┤
-│  1    0.000    Client         [PSH, ACK] Seq=1     │
-│  2    0.001    Client         [PSH, ACK] Seq=1001  │
-│  3    0.002    Client         [PSH, ACK] Seq=2001  │ ← ПОТЕРЯН
-│  4    0.003    Client         [PSH, ACK] Seq=3001  │
-│  5    0.020    Server         [ACK] Ack=2001       │
-│  6    0.021    Server         [TCP Dup ACK]        │ ← красное
-│  7    0.022    Server         [TCP Dup ACK]        │ ← красное
-│  8    0.023    Client         [TCP Retransmission] │ ← красное
-│                               Seq=2001             │
-│  9    0.040    Server         [ACK] Ack=4001       │
-└─────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 2: Почему это сложно
-
-> 6 типичных ошибок при работе с packet analysis
-
-### Ошибка 1: Захват без фильтра на нагруженном сервере
-
-**СИМПТОМ:**
-```bash
-# "Давай посмотрим что происходит"
-sudo tcpdump -i any -w capture.pcap
-
-# Через 30 секунд:
-ls -lh capture.pcap
-# -rw-r--r-- 1 root root 2.3G capture.pcap
-
-# "Упс, 2.3 гигабайта за 30 секунд"
-# Диск заполнен, Wireshark не может открыть файл
-```
-
-**ПОЧЕМУ ЭТО ПРОБЛЕМА:**
-```
-Нагруженный сервер может генерировать:
-• 10,000+ пакетов в секунду
-• 100+ MB/sec трафика
-• Гигабайты за минуты
-
-Без фильтра захватывается ВСЁ:
-• SSH сессия через которую работаете
-• Мониторинг, healthchecks
-• Все другие сервисы
-```
-
-**РЕШЕНИЕ:**
-```bash
-# ВСЕГДА используйте фильтр
-
-# Конкретный хост
-sudo tcpdump -i any host 10.0.0.5 -w capture.pcap
-
-# Конкретный порт
-sudo tcpdump -i any port 8080 -w capture.pcap
-
-# Исключите SSH (если работаете удалённо)
-sudo tcpdump -i any 'port 80 and not port 22' -w capture.pcap
-
-# Ограничьте по времени
-timeout 60 sudo tcpdump -i any port 443 -w capture.pcap
-
-# Ограничьте по количеству пакетов
-sudo tcpdump -i any port 443 -c 1000 -w capture.pcap
-```
-
----
-
-### Ошибка 2: Забыть флаг -n (DNS lookups)
-
-**СИМПТОМ:**
-```bash
-sudo tcpdump -i any port 80
-
-# Вывод ОЧЕНЬ медленный
-# Пакеты появляются с задержкой в секунды
-# tcpdump как будто "думает"
-```
-
-**ПОЧЕМУ ЭТО ПРОБЛЕМА:**
-```
-Без -n tcpdump пытается резолвить КАЖДЫЙ IP в hostname:
-
-Пакет пришёл от 93.184.216.34
-  → DNS запрос: "Кто такой 93.184.216.34?"
-  → Ждём ответ... (может быть таймаут)
-  → Показываем: example.com вместо IP
-
-На нагруженном сервере это создаёт:
-• Тысячи DNS запросов
-• Задержки в отображении
-• Возможно, сами DNS запросы попадают в захват
-```
-
-**РЕШЕНИЕ:**
-```bash
-# ВСЕГДА используйте -n
-sudo tcpdump -n -i any port 80
-
-# -n = no DNS resolution
-# -nn = no DNS + no port name resolution (443 вместо https)
-sudo tcpdump -nn -i any port 443
-```
-
----
-
-### Ошибка 3: Захватывать собственную SSH сессию
-
-**СИМПТОМ:**
-```bash
-# Работаете по SSH на сервере
-ssh user@server
-
-# Запускаете tcpdump без фильтра
-sudo tcpdump -i any
-
-# Результат:
-# Бесконечный поток пакетов
-# Каждый вывод tcpdump → SSH пакет → ещё вывод → ...
-# Feedback loop!
-```
-
-**ПОЧЕМУ ЭТО ПРОБЛЕМА:**
-```
-SSH работает на порту 22 (обычно)
-tcpdump захватывает SSH пакеты
-Вывод tcpdump передаётся через SSH
-Это создаёт новые SSH пакеты
-Которые tcpdump захватывает...
-
-┌───────────────────────────────────────┐
-│  tcpdump → stdout → SSH → tcpdump →  │
-│      ↑                          │     │
-│      └──────────────────────────┘     │
-│           БЕСКОНЕЧНЫЙ ЦИКЛ            │
-└───────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```bash
-# Исключите SSH порт
-sudo tcpdump -i any 'not port 22'
-
-# Или захватывайте только нужное
-sudo tcpdump -i any port 80
-
-# При записи в файл проблемы нет (нет stdout)
-sudo tcpdump -i any -w capture.pcap
-```
-
----
-
-### Ошибка 4: Путать Capture filters и Display filters
-
-**СИМПТОМ:**
-```bash
-# В tcpdump пишете:
-sudo tcpdump -i any 'tcp.port == 80'
-# tcpdump: syntax error
-
-# В Wireshark capture filter пишете:
-tcp.port == 80
-# This isn't a valid capture filter
-```
-
-**ПОЧЕМУ ЭТО ПРОБЛЕМА:**
-```
-ДВА РАЗНЫХ ЯЗЫКА ФИЛЬТРОВ:
-
-┌─────────────────────────────────────────────────────┐
-│  BPF (Berkeley Packet Filter)                       │
-│  ═══════════════════════════                        │
-│  Используется: tcpdump, Wireshark CAPTURE filter    │
-│                                                     │
-│  Синтаксис:                                         │
-│  • port 80                                          │
-│  • host 192.168.1.1                                │
-│  • tcp and port 443                                │
-│  • tcp[tcpflags] & tcp-syn != 0                    │
-│                                                     │
-├─────────────────────────────────────────────────────┤
-│  Wireshark Display Filter                           │
-│  ═══════════════════════                            │
-│  Используется: Wireshark DISPLAY filter, tshark -Y  │
-│                                                     │
-│  Синтаксис:                                         │
-│  • tcp.port == 80                                  │
-│  • ip.addr == 192.168.1.1                          │
-│  • tcp and tcp.port == 443                         │
-│  • tcp.flags.syn == 1                              │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```
-Запомните:
-• tcpdump / Wireshark Capture = BPF
-• Wireshark Display / tshark -Y = Wireshark syntax
-
-tcpdump:     sudo tcpdump port 80
-tshark -Y:   tshark -Y "tcp.port == 80"
-```
-
----
-
-### Ошибка 5: Паниковать из-за retransmissions
-
-**СИМПТОМ:**
-```
-Открыл capture в Wireshark
-Увидел красные строки [TCP Retransmission]
-"OMG! У нас packet loss! Сеть сломана!"
-
-Потратил день на debugging
-Оказалось: 0.1% retransmissions — это нормально
-```
-
-**ПОЧЕМУ ЭТО НЕ ВСЕГДА ПРОБЛЕМА:**
-```
-┌─────────────────────────────────────────────────────┐
-│  RETRANSMISSION RATE     │  ИНТЕРПРЕТАЦИЯ          │
-├─────────────────────────────────────────────────────┤
-│  < 0.1%                  │  ОТЛИЧНО                │
-│  0.1% - 1%               │  НОРМАЛЬНО для интернета│
-│  1% - 3%                 │  ЕСТЬ ПРОБЛЕМЫ          │
-│  > 3%                    │  СЕРЬЁЗНЫЕ ПРОБЛЕМЫ     │
-└─────────────────────────────────────────────────────┘
-
-В интернете пакеты ИНОГДА теряются.
-Это нормальная работа TCP — он переотправляет.
-```
-
-**РЕШЕНИЕ:**
-```bash
-# Подсчитайте ПРОЦЕНТ retransmissions
-
-# Всего пакетов
-total=$(tshark -r capture.pcap | wc -l)
-
-# Retransmissions
-retrans=$(tshark -r capture.pcap -Y "tcp.analysis.retransmission" | wc -l)
-
-# Процент
-echo "scale=2; $retrans * 100 / $total" | bc
-# → 0.05%  — это нормально!
-
-# Смотрите на ПАТТЕРН:
-# • Спорадические по всему файлу = нормально
-# • Burst к одному IP = проблема с этим хостом
-# • Постоянные > 1% = проблема сети
-```
-
----
-
-### Ошибка 6: Пытаться расшифровать TLS 1.3 через RSA key
-
-**СИМПТОМ:**
-```
-Добавил private key сервера в Wireshark
-TLS 1.2 трафик расшифровался
-TLS 1.3 трафик — НЕТ
-
-"Почему не работает?!"
-```
-
-**ПОЧЕМУ ЭТО НЕ РАБОТАЕТ:**
-```
-┌─────────────────────────────────────────────────────┐
-│  TLS 1.2 (без PFS)       │  TLS 1.2 (с PFS)        │
-│  RSA key exchange        │  ECDHE key exchange     │
-│                          │                         │
-│  Клиент шифрует          │  Обе стороны генерируют │
-│  session key             │  ephemeral keys         │
-│  публичным ключом        │                         │
-│  сервера                 │  Private key сервера    │
-│                          │  НЕ ПОМОГАЕТ            │
-│  Private key сервера     │                         │
-│  РАСШИФРУЕТ              │                         │
-├─────────────────────────────────────────────────────┤
-│  TLS 1.3                                            │
-│  ════════                                           │
-│  ТОЛЬКО ephemeral keys (DHE/ECDHE)                  │
-│  Perfect Forward Secrecy обязателен                 │
-│                                                     │
-│  Private key сервера НИКОГДА не расшифрует          │
-│  прошлый трафик — это by design!                    │
-└─────────────────────────────────────────────────────┘
-```
-
-**РЕШЕНИЕ:**
-```bash
-# Используйте SSLKEYLOGFILE (Pre-Master Secret Log)
-
-# 1. Экспортируйте переменную ДО запуска приложения
-export SSLKEYLOGFILE=/tmp/sslkeys.log
-
-# 2. Запустите браузер/curl/приложение
-curl https://example.com
-
-# 3. В Wireshark:
-#    Edit → Preferences → Protocols → TLS
-#    "(Pre)-Master-Secret log filename" = /tmp/sslkeys.log
-
-# 4. Трафик расшифруется (даже TLS 1.3!)
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Уровни видимости информации
-
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  УРОВЕНЬ           │  ЧТО ВИДНО         │ ИНСТРУМЕНТ│
-│                                                     │
-├─────────────────────────────────────────────────────┤
-│  Приложение        │  "Ошибка 500"      │  Логи     │
-│  (самый высокий)   │  "Timeout"         │  APM      │
-│                    │  Мало деталей      │           │
-├─────────────────────────────────────────────────────┤
-│  HTTP              │  Headers, Body     │  curl -v  │
-│                    │  Status codes      │  DevTools │
-│                    │  Timing            │           │
-├─────────────────────────────────────────────────────┤
-│  TLS               │  Handshake         │  openssl  │
-│                    │  Certificates      │  Wireshark│
-│                    │  Alerts            │           │
-├─────────────────────────────────────────────────────┤
-│  TCP               │  Seq/Ack numbers   │  tcpdump  │
-│                    │  Flags, Window     │  Wireshark│
-│                    │  Retransmissions   │           │
-├─────────────────────────────────────────────────────┤
-│  IP                │  Src/Dst IP        │  tcpdump  │
-│  (самый низкий)    │  TTL, Fragments    │  Wireshark│
-│                    │  ВСЕГО БОЛЬШЕ      │           │
-└─────────────────────────────────────────────────────┘
-
-ПРАВИЛО: Чем ниже уровень — тем больше деталей.
-         Packet analysis = самый детальный уровень.
-```
-
----
-
-### Модель 2: Временная шкала пакетов
-
-```
-┌─────────────────────────────────────────────────────┐
-│  Каждый пакет имеет TIMESTAMP                       │
-│  Интервалы между пакетами = ключ к диагностике      │
-│                                                     │
-│  Time     │ Event                │ Интервал         │
-│  ─────────┼──────────────────────┼─────────────     │
-│  0.000    │ SYN                  │                  │
-│  0.025    │ SYN+ACK              │ 25ms (RTT/2)     │
-│  0.026    │ ACK                  │ 1ms              │
-│  0.027    │ GET /api             │ 1ms              │
-│  0.300    │ HTTP 200             │ 273ms ← МЕДЛЕННО!│
-│           │                      │                  │
-│  Вывод: RTT = 50ms, но ответ через 273ms           │
-│         Backend тратит 273-50 = 223ms на обработку │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-
-Wireshark: Statistics → Flow Graph
-           Показывает визуально где время тратится
-```
-
----
-
-### Модель 3: "Следуй за потоком" (Follow the Stream)
-
-```
-┌─────────────────────────────────────────────────────┐
-│  Сырые пакеты:                                      │
-│  ────────────                                       │
-│  Пакет 1: [TCP] Seq=1, Len=100                      │
-│  Пакет 2: [TCP] Seq=101, Len=200                    │
-│  Пакет 3: [TCP] Seq=301, Len=50                     │
-│  Пакет 4: [TCP] Ack=351                             │
-│  ...                                                │
-│                                                     │
-│  Follow TCP Stream:                                 │
-│  ─────────────────                                  │
-│  GET /api/users HTTP/1.1                            │
-│  Host: api.example.com                              │
-│  Authorization: Bearer eyJhbGc...                   │
-│                                                     │
-│  HTTP/1.1 200 OK                                    │
-│  Content-Type: application/json                     │
-│                                                     │
-│  {"users": [{"id": 1, "name": "Alice"}]}            │
-│                                                     │
-│  WIRESHARK СОБРАЛ ВСЕ ПАКЕТЫ В ЧИТАЕМЫЙ ДИАЛОГ     │
-└─────────────────────────────────────────────────────┘
-
-Как использовать:
-1. Правый клик на любом пакете TCP
-2. Follow → TCP Stream
-3. Видите весь HTTP диалог как текст
-```
-
----
-
-### Модель 4: Красный = проблема (цветовая схема)
-
-```
-┌─────────────────────────────────────────────────────┐
-│  Wireshark использует цвета для быстрой диагностики │
-│                                                     │
-│  ██████ ЗЕЛЁНЫЙ  │  HTTP успешный                   │
-│  ██████ ГОЛУБОЙ  │  UDP трафик                      │
-│  ██████ ЖЁЛТЫЙ   │  TCP, TLS (норма)                │
-│  ██████ КРАСНЫЙ  │  ПРОБЛЕМА!                       │
-│                  │  • Retransmission                │
-│                  │  • RST (reset)                   │
-│                  │  • Dup ACK                       │
-│  ██████ ЧЁРНЫЙ   │  Плохие пакеты (checksum error)  │
-│                                                     │
-│  ПРАВИЛО: Если много красного — есть проблемы      │
-│           Если красное спорадическое — возможно ок │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 5: Когда использовать packet analysis
-
-```
-┌─────────────────────────────────────────────────────┐
-│                                                     │
-│  ДИАГНОСТИЧЕСКАЯ ПИРАМИДА                           │
-│                                                     │
-│                    ┌─────┐                          │
-│                    │PACKET│ ← Только когда всё      │
-│                    │ANALY-│    остальное не помогло │
-│                    │SIS   │                         │
-│                    └──┬──┘                          │
-│                ┌─────┴─────┐                        │
-│                │  curl -v  │ ← HTTP проблемы        │
-│                │  DevTools │                        │
-│                └─────┬─────┘                        │
-│            ┌─────────┴─────────┐                    │
-│            │  ss, netstat, nc  │ ← TCP/порты        │
-│            │  telnet           │                    │
-│            └─────────┬─────────┘                    │
-│        ┌─────────────┴─────────────┐                │
-│        │  ping, traceroute, mtr   │ ← Связность    │
-│        │  dig, nslookup           │                 │
-│        └───────────────────────────┘                │
-│                                                     │
-│  ПРАВИЛО: Начинай снизу пирамиды!                   │
-│           Packet analysis = "тяжёлая артиллерия"    │
-│                                                     │
-└─────────────────────────────────────────────────────┘
-
-Когда НУЖЕН packet analysis:
-• Простые инструменты дают противоречивые результаты
-• "Работает, но медленно" — нужно понять где задержка
-• Подозрение на TCP проблемы (retrans, window)
-• Нужно ДОКАЗАТЬ что проблема не на вашей стороне
-```
-
----
-
-## Зачем нужен Packet Analysis
-
-### Философия packet analysis: когда обычные инструменты не справляются
-
-**Packet analysis — это "последний рубеж" диагностики.** Когда ping работает, telnet на порт проходит, curl возвращает ответ, но что-то всё равно не так — только просмотр реальных пакетов покажет, что происходит на самом деле.
-
-**Аналогия из медицины.** Врач сначала слушает жалобы (логи), меряет температуру и давление (ping, curl), делает базовые анализы (mtr, dig). Но если диагноз неясен — назначает МРТ или биопсию, чтобы увидеть, что происходит внутри. Packet analysis — это "МРТ" для сети.
-
-**Почему это сложнее других инструментов:**
-1. **Объём данных.** За минуту можно захватить гигабайты. Без правильных фильтров — утонете в информации
-2. **Требует понимания протоколов.** Нужно знать, как выглядит нормальный TCP handshake, чтобы увидеть ненормальный
-3. **Сложность интерпретации.** Retransmission — это проблема? Или нормальное поведение для интернета?
-
-**Когда переходить к packet analysis:**
-- Простые инструменты (ping, curl, ss) дают противоречивые результаты
-- "Работает, но странно" — нужно увидеть, что именно странно
-- Подозрение на проблемы уровня TCP: retransmissions, window issues, MTU
-- TLS/SSL ошибки, которые не понятны из сообщений об ошибках
-- Нужно доказать, что проблема на стороне другой системы
-
-**Когда packet analysis — overkill:**
-- Сервис просто не запущен (ss -tuln сразу покажет)
-- DNS не резолвится (dig ответит за секунду)
-- Firewall блокирует (nc -zv даст быстрый ответ)
-- Базовые HTTP-ошибки (curl -v покажет всё нужное)
-
-**Что даёт packet analysis, чего не дают другие инструменты:**
-- **Точные timestamps.** Видно, сколько миллисекунд между каждым пакетом
-- **Полную картину обмена.** Все запросы и ответы, включая те, о которых приложение не знает
-- **Состояние TCP.** Sequence numbers, acknowledgments, window sizes
-- **Доказательства.** pcap-файл — это документальное свидетельство того, что произошло
-
----
-
-## tcpdump: Быстрый захват в CLI
-
-### Когда использовать tcpdump
-
-**tcpdump — ваш главный инструмент для захвата трафика на сервере.** На серверах обычно нет GUI, а tcpdump есть практически на любой Unix-системе. Типичный workflow: захватить трафик через tcpdump, скачать .pcap файл на локальную машину, анализировать в Wireshark.
-
-**Почему tcpdump, а не сразу Wireshark:**
-- Wireshark требует GUI → не работает на серверах через SSH
-- tcpdump есть почти везде из коробки
-- Для быстрой проверки ("идут ли пакеты на порт 80?") tcpdump достаточен
-- Меньше overhead на production-сервере
-
-**Золотое правило tcpdump: всегда используйте фильтры.** Без фильтра на загруженном сервере за секунды захватятся гигабайты трафика. Начинайте с максимально узкого фильтра и расширяйте при необходимости.
-
-**Типичные ошибки новичков:**
-- Забыли `-n` → tcpdump делает DNS lookups для каждого IP, это медленно
-- Забыли фильтр → захватили всё включая SSH-сессию, через которую работаете
-- Забыли `-s0` → по умолчанию захватываются только первые 262144 байт пакета (зависит от версии)
-- Захватывали слишком долго → файл на гигабайты
-
-### Базовый захват
+The following is a source-reviewed Linux pattern for an owned local service. The interface, port, path, and limits are parameters, not a request to capture all host traffic:
 
 ```bash
-# Показать доступные интерфейсы
-tcpdump -D
+# Own service on loopback; stop sooner with Ctrl-C after reproducing once.
+sudo tcpdump -i lo -nn -s 0 -U -c 200 \
+  -w /tmp/owned-service.pcap 'tcp port 8080'
 
-# Захват на конкретном интерфейсе
-sudo tcpdump -i eth0
-
-# Захват на всех интерфейсах
-sudo tcpdump -i any
-
-# Ограничить количество пакетов
-sudo tcpdump -c 100 -i any
-
-# Без DNS resolution (быстрее)
-sudo tcpdump -n -i any
-
-# Verbose output
-sudo tcpdump -v -i any
-sudo tcpdump -vv -i any  # ещё подробнее
+# Read the saved records without new capture privileges.
+tcpdump -nn -tttt -r /tmp/owned-service.pcap
 ```
 
-### Фильтры по протоколу и порту
+`-nn` suppresses address and port-name resolution, reducing distracting lookups. `-w` writes packet records rather than formatted text. `-U` makes save-file output packet-buffered; it does not promise that every packet is already on durable storage. It also does not make the operating system deliver capture buffers immediately. The Linux fixture uses `--immediate-mode` for its short exchanges. During fixture development, a buffered reader stopped before delivery and reported zero saved packets despite 44 packets received by the filter and zero reported kernel drops. Capture readiness, delivery buffering, save-file flushing, and durable storage are separate boundaries. `-c` limits matching packets, so a quiet or unmatched capture can still wait indefinitely. Use an operator-controlled end or the capture tool's supported duration limit when time must be bounded.
+
+Snapshot length limits bytes retained **per record**. In current tcpdump documentation, `-s 0` selects the default snapshot length, 262,144 bytes; it is not an infinite retention guarantee. A smaller value can preserve headers while omitting payload or higher-layer fields. Compare captured length with original reported length instead of assuming every file contains complete packets. Separately inspect end-of-capture drop counters: a kernel capture drop describes the measurement path, not necessarily a packet lost between sender and receiver. Zero reported drops does not establish end-to-end completeness.
+
+The successful Linux recording contains 22 packet records while its filter counter reports 44 received packets. Those numbers describe different stages. Libpcap 1.10.5 discards the outgoing loopback copy so the same local packet is not delivered twice to its reader. Dividing those two counters would invent a 50% network-loss result. Read the platform-specific [capture-statistics semantics](https://www.tcpdump.org/manpages/pcap_stats.3pcap.html) and, when needed, the [tested libpcap implementation](https://raw.githubusercontent.com/the-tcpdump-group/libpcap/libpcap-1.10.5/pcap-linux.c) before interpreting a ratio.
+
+For a bounded rotating capture, TShark supports a ring buffer. This source-reviewed pattern stops after sixty seconds and caps retained file count; adapt capture privileges through the platform's dumpcap setup rather than running the entire graphical analyzer as root:
 
 ```bash
-# Только TCP
-sudo tcpdump -i any tcp
-
-# Только UDP
-sudo tcpdump -i any udp
-
-# ICMP (ping)
-sudo tcpdump -i any icmp
-
-# Конкретный порт
-sudo tcpdump -i any port 80
-sudo tcpdump -i any port 443
-
-# Диапазон портов
-sudo tcpdump -i any portrange 8000-9000
-
-# Source или destination порт
-sudo tcpdump -i any src port 443
-sudo tcpdump -i any dst port 80
+tshark -i lo -f 'tcp port 8080' \
+  -a duration:60 -b filesize:1024 -b files:3 \
+  -w /tmp/owned-ring.pcapng
 ```
 
-### Фильтры по хосту
+The filesize threshold is a rotation setting, not an exact total-byte guarantee. Ring rotation overwrites older evidence; record that retention policy. For a live incident, separate lightweight capture from expensive dissection and keep the capture window proportional to the question. [TShark manual](https://www.wireshark.org/docs/man-pages/tshark.html).
+
+Packets can contain credentials, user data, and identifiers even when the application is yours. Work from an owned synthetic fixture when learning. For a real investigation, select the relevant endpoints and window, protect the files, and share the smallest evidence that still supports the conclusion. A pcapng file can even contain embedded TLS secrets; changing its extension or hiding packets with a display filter does not sanitize it.
+
+## 5. Inspect the file before diagnosing the network
+
+Classic pcap records packets with timestamps, captured and original lengths, and a file-level link type. Pcapng supports richer structure, including interfaces and optional metadata. Extra metadata is useful only when the writer supplied it accurately. Neither format proves that clocks were synchronized or that the trace contains every packet. The [pcap format draft](https://datatracker.ietf.org/doc/draft-ietf-opsawg-pcap/) and [pcapng format draft](https://datatracker.ietf.org/doc/draft-ietf-opsawg-pcapng/) describe the on-disk structures; the tracked revisions on October 30, 2026 are pcap-09 and pcapng-06, both Internet-Drafts.
+
+Use capinfos to inspect file type, encapsulation, record count, duration, and snapshot information. Wireshark's capture-file properties provide related context. Preserve the original and perform transformations on separately named outputs. Converting a file to pcapng does not reconstruct truncated bytes, recover rejected packets, or create a missing interface's observations. [capinfos manual](https://www.wireshark.org/docs/man-pages/capinfos.html), [editcap manual](https://www.wireshark.org/docs/man-pages/editcap.html).
+
+The retained synthetic fixtures make this distinction concrete. From this chapter's directory, after installing the command-line Wireshark tools:
 
 ```bash
-# Траффик от/к конкретному хосту
-sudo tcpdump -i any host 192.168.1.100
-
-# Только исходящий
-sudo tcpdump -i any src host 192.168.1.100
-
-# Только входящий
-sudo tcpdump -i any dst host 192.168.1.100
-
-# Подсеть
-sudo tcpdump -i any net 192.168.1.0/24
+CAP=../../../900-system/_audits/packet-fixture-2026-10-30
+capinfos -c -E -l "$CAP/plain.pcap" "$CAP/truncated.pcap"
+tshark -n -r "$CAP/truncated.pcap" \
+  -Y 'frame.cap_len < frame.len' \
+  -T fields -e frame.number -e frame.cap_len -e frame.len
 ```
 
-### Комбинация фильтров (BPF)
+In the exercise, the application receives its complete response while the short-snapshot recording lacks the body. That counterexample disproves “the body is absent from the trace, so the server did not send it.” Another datagram reaches the application **before** recording begins and is absent from the file. These are two different causes of absent evidence: bytes omitted within a recorded packet and an event outside the capture window.
+
+```mermaid
+flowchart TD
+    A[Byte or event absent from trace] --> B{Inside capture scope?}
+    B -->|Wrong point, filter, or time| C[Recording cannot answer]
+    B -->|Expected within scope| D{Record complete?}
+    D -->|Captured length is shorter| E[Snapshot omitted bytes]
+    D -->|Other capture gaps possible| F[Check drops and second observation]
+    F --> G[Compare application and peer evidence]
+    G --> H[Only then narrow the network hypothesis]
+```
+
+Host offload adds another boundary. Outbound checksum calculation can occur after the host's capture point, so a displayed checksum warning may describe an unfinished host representation. Segmentation and receive coalescing can also make host records differ from physical wire packets. A giant TCP record on a host is not by itself proof that a giant frame crossed the link. Compare observation points and documented offload behavior before changing settings; disabling offload changes the experiment and may affect performance. [Wireshark offload guidance](https://wiki.wireshark.org/CaptureSetup/Offloading), [Linux segmentation offloads](https://docs.kernel.org/networking/segmentation-offloads.html), [Linux socket-buffer representation](https://docs.kernel.org/networking/skbuff.html).
+
+## 6. Read TCP as a sequence of evidence
+
+Start with one connection, then expand. Wireshark's Conversations view helps locate endpoint pairs; applying a conversation filter limits the packet list. A `tcp.stream` index groups the analyzer's conversation within that file. It is not a durable identifier that can be copied into a different capture and assumed to designate the same connection. Use endpoints, times, direction, and application correlation when aligning files.
+
+Inspect the handshake when present. A SYN followed by SYN/ACK and the final ACK supports connection establishment as observed there. Repeated SYNs with no visible response leave several possibilities: remote or path loss, policy, a missing return path, or incomplete visibility. An RST supports an explicit TCP reset at that point; it does not identify the responsible human or prove that the intended application deliberately refused the request. Correlate with listeners, policy, and proxy behavior in [Os Networking](../03-infrastructure/os-networking.md).
+
+Wireshark often displays relative sequence numbers to make a conversation readable. TCP sequence space counts data bytes; SYN and FIN each also consume one sequence number. An ACK generally reports the next expected sequence number, while SACK can describe additional received ranges. An ACK for bytes establishes transport-level acknowledgment by that peer's TCP implementation, not a successful JSON parse or durable business transaction. [TCP specification, RFC 9293](https://www.rfc-editor.org/rfc/rfc9293.html).
+
+Window advertisements describe receiver flow control. A zero window can explain a sender pausing because the peer advertises no receive capacity; investigate why the receiving application is not draining data. A small advertised window and congestion control are different constraints. Window scaling is negotiated during setup, so a midstream capture may lack context needed to interpret effective windows. Use [Network Transport Layer](../01-fundamentals/network-transport-layer.md) to connect the trace to socket buffers and congestion-control behavior.
+
+### Retransmission labels are analysis results
+
+Wireshark's TCP analysis tracks previously observed sequence and acknowledgment state. “Previous segment not captured” means the current sequence exceeds the next expected sequence in that analysis. “ACKed unseen segment” means an acknowledgment advances beyond what the analyzer observed in the reverse direction. These descriptions concern the trace. Capture loss, starting late, filtering, reordering, duplicate observations, and actual network loss can produce different combinations of symptoms. [Wireshark TCP-analysis rules](https://www.wireshark.org/docs/wsug_html_chunked/ChAdvTCPAnalysis.html).
+
+The exercise first transfers two separated server writes successfully. It saves the full trace, then uses editcap to remove one data record from a copy. TShark reports unseen-segment analysis in the edited copy even though the application received both chunks. No packet was deliberately dropped from the running connection. The altered **recording** creates a gap sufficient for that analysis result.
+
+The full trace's server-data records contain these relative sequence ranges:
+
+| Original frame | First byte sequence | Payload bytes | Next sequence after this payload |
+|---|---:|---:|---:|
+| 15 | 1 | 17 | 18 |
+| 19 | 18 | 18 | 36 |
+
+The second payload continues where the first ends. Removing original frame 15 hides bytes 1 through 17 from the analyzer, while later sequence and acknowledgment values still refer to that sequence space. The edited file also renumbers subsequent frames; its frame numbers must not be treated as stable identifiers from the original. This is why the exercise retains both files and records which original frame was removed.
+
+Repeated data in sequence space is worth investigating, but counting analyzer flags is not a universal packet-loss percentage. Flags can overlap or depend on the available history and dissector settings. Duplicate ACKs and SACK ranges help reconstruct what a receiver appears to be missing; their presence alone does not locate the failing link. Compare sender and receiver captures, capture drops, sequence ranges, and application timing. Separate “the sender retransmitted these bytes” from “this router lost them.”
+
+Color rules and Expert Information are navigation aids. Read the actual fields and the corresponding sequence of events before adopting the label as the root cause. A healthy control connection can help distinguish a path-wide issue from one stalled stream, but a short trace with no warnings cannot certify the application.
+
+### Reassembly does not preserve application writes
+
+TCP is a byte stream. One application write can span multiple segments; several writes can be combined into one observed record or read. “Follow TCP Stream” reconstructs the bytes the analyzer can assemble from captured segments. Missing segments or truncated records can leave holes; encrypted stream bytes remain encrypted without suitable secrets. The stream view also aggregates a conversation, so it can obscure timing that was visible in the packet list.
+
+For slow HTTP, separate connection setup, TLS negotiation, request transfer, server response start, and body completion. A long delay before the first response byte is compatible with slow application work, an upstream dependency, or a buffering proxy. A trace at one point rarely identifies which internal operation consumed the interval. Pair it with [Network Tools Reference](network-tools-reference.md) timing measurements and application traces. HTTP/2 multiplexes streams on one TCP connection; selecting one TCP stream still includes several HTTP exchanges. HTTP/3 uses QUIC over UDP and needs the appropriate dissector and decryption context; a TCP-only filter misses it. Continue with [Network Http Evolution](../02-protocols/network-http-evolution.md).
+
+## 7. Interpret TLS visibility and decryption correctly
+
+A TLS trace is useful before decryption. It can show TCP setup, TLS records, visible ClientHello fields, some negotiation information, alerts when visible, and subsequent traffic direction and sizes. It cannot reveal an encrypted HTTP status merely because the server uses port 443. Server Name Indication can be visible in an ordinary ClientHello, but [Encrypted ClientHello](https://www.rfc-editor.org/rfc/rfc9849.html) changes that visibility. Do not generalize this fixture's clear SNI to every modern client.
+
+In TLS 1.3, handshake messages after ServerHello are protected, including the server Certificate message. This differs from a common TLS 1.2 capture. Seeing an encrypted record after ServerHello is not evidence that the certificate was omitted. A passive trace without secrets also cannot validate the client's trust-store decision; inspect the client result or instrument a controlled reproduction. [TLS 1.3, RFC 8446](https://www.rfc-editor.org/rfc/rfc8446.html), [Network Dns Tls](../02-protocols/network-dns-tls.md).
+
+An RSA certificate does not imply RSA key exchange. TLS 1.3 removes the older RSA key-transport mechanism. A server RSA private key alone cannot decrypt a TLS 1.3 capture, and it cannot generally decrypt TLS 1.2 sessions using ephemeral Diffie–Hellman either. Legacy private-key decryption has narrower protocol, key-exchange, and capture requirements. Traffic-secret logging is the more useful approach for an application you control. It still requires the right secrets, supported protocol handling, and adequate packet context. [Wireshark TLS guidance](https://wiki.wireshark.org/TLS).
+
+```mermaid
+flowchart LR
+    A[TLS 1.3 capture] --> B[Without matching traffic secrets]
+    B --> C[Visible ClientHello context and ciphertext]
+    A --> D[Matching temporary traffic secrets]
+    D --> E[Decrypt protected handshake and HTTP]
+    K[Server RSA private key alone] -.->|Cannot supply session keys| B
+```
+
+Python exposes `SSLContext.keylog_filename` for controlled secret logging. Set it on the context that actually creates the tested connection, before the handshake. It appends secrets to a sensitive file; it does not cause unrelated processes to log theirs. Environment-variable support varies by application and TLS library, so setting `SSLKEYLOGFILE` globally is not a guarantee of usable output. [Python SSL documentation](https://docs.python.org/3/library/ssl.html#ssl.SSLContext.keylog_filename).
+
+The native fixture creates a temporary RSA certificate with the expected hostname, trusts it explicitly in the client, negotiates only TLS 1.3, and exports traffic secrets only inside its temporary container directory. Without those secrets, TShark sees the ordinary ClientHello name but no HTTP request or decoded Certificate message. Supplying the server RSA key still yields no HTTP request. Supplying the matching key log reveals the request, certificate handshake, and expected response body. The retained `tls.pcap` deliberately excludes the key and key log.
+
+For your own separate reproduction, TShark accepts a TLS key-log preference and an explicit decoder selection when the service uses a nonstandard port:
 
 ```bash
-# AND — оба условия
-sudo tcpdump -i any 'port 80 and host 192.168.1.100'
-
-# OR — любое из условий
-sudo tcpdump -i any 'port 80 or port 443'
-
-# NOT — исключить
-sudo tcpdump -i any 'not port 22'
-
-# Сложные комбинации
-sudo tcpdump -i any 'tcp port 443 and (host 10.0.0.1 or host 10.0.0.2)'
-
-# HTTP траффик без SSH (полезно при remote capture)
-sudo tcpdump -i any 'tcp port 80 and not port 22'
+# Set TLS_PORT to your owned test listener's actual port.
+tshark -n -r /tmp/owned-tls.pcap \
+  -d "tcp.port==${TLS_PORT},tls" \
+  -o tls.keylog_file:/tmp/owned-traffic-secrets.txt \
+  -Y 'http.request' -T fields -e http.request.method -e http.request.uri
 ```
 
-### Advanced BPF Filters
+This pattern assumes HTTP/1.1 inside TLS and is exercised in that form by the fixture. Choosing “Decode As” does not convert arbitrary traffic into HTTP or defeat encryption. Protect and delete traffic-secret logs after their authorized use; sharing one alongside a trace changes the confidentiality of the recording. Pcapng can embed such secrets, so inspect export settings before distributing captures.
+
+## 8. Use TShark to make questions reproducible
+
+A saved command makes a selection easier to repeat than an unexplained screenshot. Use `-n` to avoid name resolution, `-r` for offline reading, `-Y` for display filtering, and `-T fields` with explicit `-e` fields for a small evidence table. An absent field can mean that the dissector did not recognize a protocol, data was encrypted or incomplete, or that field does not occur in the selected record. It does not automatically mean the network omitted it. [TShark reference](https://www.wireshark.org/docs/man-pages/tshark.html), [TCP field reference](https://www.wireshark.org/docs/dfref/t/tcp.html).
 
 ```bash
-# TCP SYN пакеты (новые соединения)
-sudo tcpdump -i any 'tcp[tcpflags] & tcp-syn != 0'
+CAP=../../../900-system/_audits/packet-fixture-2026-10-30
+# This synthetic HTTP file has one GET /owned request.
+tshark -n -r "$CAP/plain.pcap" -Y 'http.request' \
+  -T fields -e frame.number -e http.request.method -e http.host -e http.request.uri
 
-# TCP SYN+ACK (ответы на соединения)
-sudo tcpdump -i any 'tcp[tcpflags] & (tcp-syn|tcp-ack) == (tcp-syn|tcp-ack)'
+# The edited recording has a deliberately omitted server-data record.
+tshark -n -r "$CAP/omitted.pcap" \
+  -Y 'tcp.analysis.ack_lost_segment || tcp.analysis.lost_segment' \
+  -T fields -e frame.number -e tcp.stream -e tcp.seq -e tcp.ack
 
-# TCP RST (сброс соединения)
-sudo tcpdump -i any 'tcp[tcpflags] & tcp-rst != 0'
-
-# TCP FIN (завершение соединения)
-sudo tcpdump -i any 'tcp[tcpflags] & tcp-fin != 0'
-
-# Пакеты больше определённого размера
-sudo tcpdump -i any 'greater 1000'
-
-# Пакеты меньше определённого размера
-sudo tcpdump -i any 'less 100'
+# Summaries answer different questions from a list of application requests.
+tshark -n -r "$CAP/plain.pcap" -q -z conv,tcp
 ```
 
-**TCP Flags reference:**
-| Флаг | Синтаксис BPF | Значение |
-|------|---------------|----------|
-| SYN | `tcp-syn` | Начало соединения |
-| ACK | `tcp-ack` | Подтверждение |
-| FIN | `tcp-fin` | Завершение |
-| RST | `tcp-rst` | Сброс |
-| PSH | `tcp-push` | Передать данные немедленно |
-| URG | `tcp-urg` | Urgent data |
+Fields can repeat in a packet and records can carry several decoded protocol elements. Treat field output as a declared schema rather than assuming one row equals one business request. Specify output occurrence and aggregation settings when downstream parsing needs them; retain the tool version and field names with the result. Request counts, packet counts, and TCP connection counts have different denominators.
 
-### Сохранение и чтение
+Two-pass analysis with `-2` lets TShark use later packets for fields requiring forward knowledge, such as some request/response relationships. It requires a seekable input and delays output. A read filter `-R` in a two-pass workflow removes packets before later analysis; it can deprive a conversation of context. Prefer an ordinary display filter when the purpose is to present selected results while keeping the underlying dissection history. Neither a second pass nor a stronger filter repairs an incomplete capture.
+
+In Wireshark, follow the same reasoning interactively: inspect file properties, locate the conversation, apply a display filter, expand protocol fields, examine sequence/ACK analysis, then compare stream bytes and timing. Save a short explanation of the selected frames and what would falsify it. A screenshot of red rows without capture context or a causal narrative is weak incident evidence. The [official user guide](https://www.wireshark.org/docs/wsug_html_chunked/) is the maintained reference for menus and analysis features.
+
+## 9. Reproduce the controlled exercise
+
+The [outer runtime](../examples/linux_packet_runtime.py), [Linux fixture](../examples/packet-analysis-lab/linux_packet_contract.py), and [Dockerfile](../examples/packet-analysis-lab/Dockerfile) form one experiment. They require a separately owned disposable Linux VM with its own Docker context and a dedicated mounted workspace. The container has only loopback, no external network, and only the NET_ADMIN/NET_RAW capabilities needed to bring up its own loopback and capture its own traffic. It never captures a host interface or imports a production certificate.
+
+Build and invoke the runtime using the explicit context, image, mounted workspace, and a **new** capture-output directory. The wrapper rejects other context prefixes and refuses to overwrite an existing destination. The VM must be created and removed as a separate owned resource; the wrapper handles only its uniquely named container and temporary mounted files. The recorded execution includes exact versions, capture statistics, observations, exported artifacts, and teardown evidence in the [verification record](../../../900-system/_audits/packet-analysis-checks-2026-10-30.json).
+
+With those owned resources already provisioned, run from this chapter's directory. The variables must name that VM's context, image tag, and mounted workspace; `CAPTURE_OUTPUT` must be a new directory. Package installation during the image build needs network access, while the lesson container itself runs with networking disabled except its own loopback.
 
 ```bash
-# Сохранить в файл (для Wireshark)
-sudo tcpdump -i any -w capture.pcap
-
-# Сохранить полные пакеты (snap length unlimited)
-sudo tcpdump -i any -s0 -w capture.pcap
-
-# Читать из файла
-tcpdump -r capture.pcap
-
-# Читать с фильтром
-tcpdump -r capture.pcap 'port 80'
-
-# Rotate files (новый файл каждые 100MB)
-sudo tcpdump -i any -w capture.pcap -C 100
-
-# Rotate по времени (новый файл каждые 60 сек)
-sudo tcpdump -i any -w capture.pcap -G 60
+: "${LAB_CONTEXT:?Set the owned colima-tech-packet-* context}"
+: "${LAB_IMAGE:?Set a unique image tag in that VM}"
+: "${LAB_WORKSPACE:?Set its mounted tech-packet-owned-* directory}"
+: "${CAPTURE_OUTPUT:?Set a new capture-output directory}"
+docker --context "$LAB_CONTEXT" build -t "$LAB_IMAGE" ../examples/packet-analysis-lab
+python3 ../examples/linux_packet_runtime.py \
+  --context "$LAB_CONTEXT" --image "$LAB_IMAGE" \
+  --shared-workspace "$LAB_WORKSPACE" --capture-output "$CAPTURE_OUTPUT"
 ```
 
-### Вывод содержимого пакетов
+The recorded run uses Linux 6.8.0-50, Python 3.14.10, tcpdump 4.99.5 with libpcap 1.10.5, TShark/editcap 4.4.19, and OpenSSL 3.5.7. These identify the tested installation; the Dockerfile pins its Python base digest but fetches packages from the configured Debian repository, so it is not a complete package snapshot.
 
-```bash
-# ASCII вывод (читаемый текст)
-sudo tcpdump -A -i any port 80
+The checks test recording and interpretation, not physical network reliability. They cover accepted and rejected filter syntax, an event before capture, per-record truncation, display filtering without mutation, pcapng conversion, an omitted-record counterexample, and TLS 1.3 decryption with matching temporary secrets. Ordinary capture summaries and conversation tables are additional observations, not independent packet-loss measurements. Current official documentation supplies the physical adapter, offload, GUI, and protocol guidance; those capabilities are not simulated by the loopback fixture.
 
-# Hex + ASCII
-sudo tcpdump -X -i any port 80
+## 10. Practice conclusions that another engineer can assess
 
-# Только hex
-sudo tcpdump -x -i any port 80
+Work through the files without starting a new live capture. In `plain.pcap`, identify the HTTP request and its connection. Explain why the datagram received before recording is absent. In `truncated.pcap`, compare the two length fields and predict which application fields cannot be decoded. In `omitted.pcap`, find the unseen-segment analysis and explain why the application's successful two-chunk transfer prevents treating that flag as proof of injected wire loss.
 
-# Пример вывода HTTP:
-# GET /api/users HTTP/1.1
-# Host: api.example.com
-# User-Agent: curl/7.88.1
-```
+Next open `tls.pcap` without secrets. Identify what you can establish about the visible handshake and what remains protected. Explain why an RSA certificate does not provide TLS 1.3 session keys. Finally, compare `plain.pcap` and `plain.pcapng`: the container format changes while the experiment's recorded packet population remains the same.
 
-### Практические примеры
+A useful written conclusion names the scope, the positive evidence, the alternatives still compatible with it, and the next discriminating observation. For example: “At the client loopback capture, TCP established and the request was recorded. No complete response was recorded before the client deadline. This does not locate the delay inside the server. Correlate the handler span and an origin-side trace for the same reproduction.” That narrative teaches more than a packet dump because it shows how the evidence changes the investigation.
 
-```bash
-# DNS запросы
-sudo tcpdump -i any -n port 53
-
-# HTTP запросы (показать URL)
-sudo tcpdump -i any -A -s0 'tcp port 80 and (((ip[2:2] - ((ip[0]&0xf)<<2)) - ((tcp[12]&0xf0)>>2)) != 0)'
-
-# Найти SYN flood
-sudo tcpdump -i any 'tcp[tcpflags] == tcp-syn'
-
-# Slow connections (большой интервал)
-sudo tcpdump -i any -ttt port 443
-```
-
----
-
-## Wireshark: GUI Analysis
-
-### Когда использовать Wireshark
-
-**Wireshark — лучший инструмент для глубокого анализа трафика.** Его GUI даёт то, чего не может дать CLI: визуализацию TCP streams, автоматическое определение проблем, удобную навигацию по тысячам пакетов.
-
-**Преимущества GUI перед tcpdump:**
-- **Цветовая кодировка.** Retransmissions красные, HTTP зелёный — сразу видно аномалии
-- **Expert Information.** Wireshark автоматически находит типичные проблемы: retransmissions, zero window, out-of-order
-- **Follow Stream.** Можно увидеть весь диалог между клиентом и сервером как текст
-- **Statistics.** Графики, диаграммы, распределение по протоколам
-- **Фильтрация на лету.** Можно экспериментировать с фильтрами без перезахвата
-
-**Типичный workflow:**
-1. Захватить трафик на сервере через tcpdump: `sudo tcpdump -i any -w capture.pcap port 443`
-2. Скопировать файл на локальную машину: `scp server:capture.pcap ./`
-3. Открыть в Wireshark: `wireshark capture.pcap`
-4. Применить фильтры, проанализировать, найти проблему
-
-**Capture filters vs Display filters — важное различие:**
-- **Capture filters** (синтаксис BPF) — применяются во время захвата, ограничивают что попадёт в файл
-- **Display filters** (синтаксис Wireshark) — применяются после захвата, фильтруют что показывать
-
-Capture filter: `port 80` (BPF syntax)
-Display filter: `tcp.port == 80` (Wireshark syntax)
-
-Всегда захватывайте больше, чем нужно (широким capture filter), а потом сужайте display filter'ами. Недостающие пакеты не восстановить, а лишние можно отфильтровать.
-
-### Установка
-
-```bash
-# macOS
-brew install wireshark
-
-# Ubuntu/Debian
-sudo apt install wireshark
-
-# Arch
-sudo pacman -S wireshark-qt
-```
-
-### Базовые фильтры
-
-**Display filters (после захвата):**
-
-```
-# По протоколу
-http
-tcp
-udp
-dns
-tls
-
-# По IP
-ip.addr == 192.168.1.100
-ip.src == 192.168.1.100
-ip.dst == 8.8.8.8
-
-# По порту
-tcp.port == 443
-tcp.srcport == 80
-tcp.dstport == 8080
-
-# По содержимому
-http.request.method == "GET"
-http.response.code == 200
-http.host contains "api"
-
-# Комбинации
-http.request and ip.src == 192.168.1.100
-tcp.port == 80 || tcp.port == 443
-!(arp or icmp)
-```
-
-### TCP Analysis Filters
-
-```
-# Все TCP проблемы
-tcp.analysis.flags
-
-# Retransmissions
-tcp.analysis.retransmission
-
-# Duplicate ACKs
-tcp.analysis.duplicate_ack
-
-# Lost segments
-tcp.analysis.lost_segment
-
-# Zero window
-tcp.analysis.zero_window
-
-# Out of order
-tcp.analysis.out_of_order
-
-# Fast retransmission
-tcp.analysis.fast_retransmission
-
-# Spurious retransmission
-tcp.analysis.spurious_retransmission
-
-# Reset connections
-tcp.flags.reset == 1
-```
-
-### TLS/HTTPS Analysis
-
-```
-# TLS handshake
-tls.handshake
-
-# Client Hello
-tls.handshake.type == 1
-
-# Server Hello
-tls.handshake.type == 2
-
-# Certificate
-tls.handshake.type == 11
-
-# TLS версия
-tls.record.version == 0x0303  # TLS 1.2
-tls.record.version == 0x0304  # TLS 1.3
-
-# TLS alerts
-tls.alert_message
-```
-
-### HTTP/2 Analysis
-
-```
-# HTTP/2 frames
-http2
-
-# HEADERS frames
-http2.type == 1
-
-# DATA frames
-http2.type == 0
-
-# GOAWAY frames (connection closing)
-http2.type == 7
-
-# По stream ID
-http2.streamid == 1
-```
-
----
-
-## TCP Analysis: Что искать
-
-### Понимание TCP на уровне пакетов
-
-**Зачем разбираться в TCP internals.** TCP — транспортный протокол, который обеспечивает надёжную доставку данных поверх ненадёжной IP-сети. Он делает это через acknowledgments, retransmissions, flow control. Понимание этих механизмов позволяет:
-- Видеть, где именно теряются данные
-- Понимать, почему соединение "медленное"
-- Отличать проблемы сети от проблем приложения
-
-**Ключевые концепции TCP для packet analysis:**
-- **Sequence Numbers (Seq)** — номер первого байта в пакете. Позволяет собрать данные в правильном порядке
-- **Acknowledgment Numbers (Ack)** — "я получил все байты до этого номера". Подтверждает получение данных
-- **Window Size** — "я готов принять ещё столько байт". Flow control для защиты от перегрузки
-- **Flags** — SYN, ACK, FIN, RST — управляют состоянием соединения
-
-**Что Wireshark показывает автоматически.** В колонке Info Wireshark подсвечивает проблемы:
-- `[TCP Retransmission]` — пакет отправлен повторно
-- `[TCP Dup ACK]` — дублированное подтверждение (признак потери)
-- `[TCP Zero Window]` — получатель не успевает обрабатывать
-- `[TCP Out-Of-Order]` — пакеты пришли не в том порядке
-
-### Three-Way Handshake — начало TCP соединения
-
-```
-Нормальный handshake:
-
-Client                          Server
-   |                               |
-   |------- SYN (seq=100) -------->|
-   |                               |
-   |<-- SYN+ACK (seq=200,ack=101) -|
-   |                               |
-   |------- ACK (ack=201) -------->|
-   |                               |
-   [Connection Established]
-```
-
-**Wireshark filter:** `tcp.flags.syn == 1`
-
-**Проблемы:**
-| Симптом | Что значит | Фильтр |
-|---------|------------|--------|
-| SYN без SYN+ACK | Сервер не отвечает (firewall, не слушает) | `tcp.flags.syn==1 and tcp.flags.ack==0` |
-| SYN+ACK без ACK | Клиент не завершил handshake | - |
-| RST после SYN | Connection refused | `tcp.flags.reset==1` |
-
-### Connection Termination
-
-```
-Нормальное завершение (4-way):
-
-Client                          Server
-   |                               |
-   |------- FIN ------------------>|
-   |<------ ACK -------------------|
-   |<------ FIN -------------------|
-   |------- ACK ------------------>|
-   |                               |
-   [Connection Closed]
-
-Быстрое завершение:
-   |------- FIN+ACK -------------->|
-   |<------ FIN+ACK ---------------|
-   |------- ACK ------------------>|
-```
-
-**Ненормальное завершение:**
-```
-RST (сброс):
-   |------- RST ------------------>|
-   [Connection Reset - abruptly terminated]
-```
-
-### Retransmissions
-
-**Типы retransmission:**
-
-| Тип | Wireshark Info | Причина |
-|-----|----------------|---------|
-| TCP Retransmission | Пакет не был подтверждён в timeout | Packet loss |
-| Fast Retransmission | 3+ duplicate ACKs получено | Быстрая реакция на loss |
-| Spurious Retransmission | Retransmit пакета, который уже ACK'd | Ложное срабатывание |
-
-**Filter:** `tcp.analysis.retransmission`
-
-**Что проверять:**
-1. **Retransmission Rate** — не должен быть >1%
-2. **RTT** — высокий RTT = больше retransmissions
-3. **Pattern** — постоянные или спорадические?
-
-### Duplicate ACKs
-
-```
-Сценарий:
-Сервер отправляет пакеты 1, 2, 3, 4, 5
-Клиент получает: 1, 2, _, 4, 5 (3 потерян)
-
-Клиент отправляет:
-ACK 3 (получил 1,2, жду 3)
-ACK 3 (duplicate - получил 4, но всё ещё жду 3)
-ACK 3 (duplicate - получил 5, но всё ещё жду 3)
-
-После 3 duplicate ACKs → Fast Retransmission packet 3
-```
-
-**Filter:** `tcp.analysis.duplicate_ack`
-
-### Window Size Issues
-
-```
-# Zero Window — получатель не успевает обрабатывать
-tcp.analysis.zero_window
-
-# Window Update — получатель снова готов
-tcp.analysis.window_update
-
-# Window Full — отправитель заполнил window
-tcp.analysis.window_full
-```
-
-**Причины Zero Window:**
-- Приложение медленно читает данные
-- CPU overload на receiver
-- Disk I/O bottleneck
-
----
-
-## TLS Decryption
-
-### Когда и зачем расшифровывать TLS
-
-**Проблема: HTTPS везде.** Современный интернет почти полностью зашифрован. Это хорошо для безопасности, но плохо для диагностики. Когда вы захватываете HTTPS-трафик, вы видите только метаданные: IP-адреса, размеры пакетов, timing. Само содержимое — HTTP-заголовки, тело запроса/ответа — зашифровано.
-
-**Когда нужна расшифровка:**
-- Нужно увидеть HTTP-заголовки и тело ответа
-- Подозрение на проблемы на уровне приложения (не TLS)
-- Debugging клиент-серверного взаимодействия
-- Проверка, что сервер отправляет правильные данные
-
-**Когда расшифровка НЕ нужна:**
-- Проблемы на уровне TCP (retransmissions, latency) видны и в зашифрованном трафике
-- TLS handshake failures — видно по TLS alerts
-- Базовая connectivity — и так понятно
-
-**Важно: расшифровка возможна только для трафика, который вы контролируете.** Вы можете расшифровать трафик вашего браузера или приложения. Вы не можете расшифровать чужой трафик — TLS специально спроектирован для защиты от этого.
-
-### Без ключей видно только метаданные
-
-HTTPS/TLS шифрует содержимое — без ключей видно только:
-- IP адреса
-- Размер пакетов
-- Timing
-- TLS handshake (частично)
-
-С decryption видно:
-- HTTP headers и body
-- Actual request/response
-- Application-level errors
-
-### Method 1: Pre-Master Secret Log (рекомендуется)
-
-**Работает для:** Chrome, Firefox, curl, Node.js
-
-```bash
-# 1. Установить переменную окружения
-export SSLKEYLOGFILE=/tmp/sslkeys.log
-
-# 2. Запустить браузер из терминала (важно!)
-# Chrome
-/Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome
-
-# Firefox
-/Applications/Firefox.app/Contents/MacOS/firefox
-
-# curl
-curl https://example.com
-
-# 3. В Wireshark: Edit → Preferences → Protocols → TLS
-#    Установить "(Pre)-Master-Secret log filename" = /tmp/sslkeys.log
-
-# 4. Захватить трафик — он будет расшифрован
-```
-
-**Для Node.js:**
-```bash
-node --tls-keylog=/tmp/sslkeys.log app.js
-```
-
-### Method 2: RSA Private Key (legacy)
-
-**Работает только для:**
-- TLS 1.2 и ниже
-- Без Perfect Forward Secrecy (no DHE/ECDHE)
-- Когда есть private key сервера
-
-```
-Wireshark: Edit → Preferences → Protocols → TLS → RSA keys list
-```
-
-> **Важно:** НЕ работает с TLS 1.3 — используйте Pre-Master Secret Log.
-
-### Проверка decryption
-
-После настройки должны появиться:
-- HTTP протокол в колонке Protocol (вместо TCP)
-- Readable HTTP headers
-- HTTP request/response в packet details
-
-**Filter для проверки:**
-```
-http.request or http.response
-```
-
----
-
-## tshark: CLI версия Wireshark
-
-### Базовое использование
-
-```bash
-# Захват на интерфейсе
-tshark -i eth0
-
-# С display filter
-tshark -i any -Y "http.request"
-
-# Читать pcap файл
-tshark -r capture.pcap
-
-# JSON output
-tshark -r capture.pcap -T json
-```
-
-### Извлечение полей
-
-```bash
-# Извлечь IP адреса
-tshark -r capture.pcap -T fields -e ip.src -e ip.dst
-
-# С заголовками
-tshark -r capture.pcap -T fields -E header=y -e ip.src -e ip.dst -e tcp.port
-
-# HTTP requests
-tshark -r capture.pcap -Y "http.request" -T fields \
-  -e http.host -e http.request.uri -e http.user_agent
-
-# DNS queries
-tshark -r capture.pcap -Y "dns.flags.response == 0" -T fields \
-  -e dns.qry.name
-```
-
-### Статистика
-
-```bash
-# Conversations
-tshark -r capture.pcap -q -z conv,tcp
-
-# Protocol hierarchy
-tshark -r capture.pcap -q -z io,phs
-
-# HTTP statistics
-tshark -r capture.pcap -q -z http,tree
-
-# DNS statistics
-tshark -r capture.pcap -q -z dns,tree
-```
-
-### Полезные комбинации
-
-```bash
-# Top talkers (IP addresses)
-tshark -r capture.pcap -T fields -e ip.src | sort | uniq -c | sort -rn | head
-
-# HTTP hosts accessed
-tshark -r capture.pcap -Y "http.request" -T fields -e http.host | sort -u
-
-# Failed TCP connections (RST)
-tshark -r capture.pcap -Y "tcp.flags.reset==1" -T fields \
-  -e ip.src -e ip.dst -e tcp.srcport -e tcp.dstport
-
-# TLS versions used
-tshark -r capture.pcap -Y "tls.handshake.type==1" -T fields \
-  -e ip.dst -e tls.handshake.version
-
-# Retransmission count
-tshark -r capture.pcap -Y "tcp.analysis.retransmission" | wc -l
-```
-
----
-
-## Практические сценарии
-
-### Сценарий 1: "Почему запрос медленный?"
-
-```bash
-# 1. Захватить трафик
-sudo tcpdump -i any -w slow-request.pcap port 443
-
-# 2. Воспроизвести медленный запрос
-curl https://slow-api.example.com/endpoint
-
-# 3. Открыть в Wireshark
-wireshark slow-request.pcap
-
-# 4. Посмотреть на timing:
-#    - Statistics → Flow Graph
-#    - Выбрать TCP flow
-#    - Смотреть на интервалы между пакетами
-```
-
-**Что искать:**
-| Где задержка | Вероятная причина |
-|--------------|-------------------|
-| Между SYN и SYN+ACK | Network latency или server slow to respond |
-| Между TLS Client Hello и Server Hello | TLS processing slow |
-| Между HTTP request и response | Backend processing |
-| Между DATA пакетами | Network congestion или slow sender |
-
-### Сценарий 2: "Connection refused vs timeout"
-
-```bash
-# Connection refused — видим RST:
-tshark -r capture.pcap -Y "tcp.flags.reset==1"
-# IP → IP RST, ACK Seq=...
-
-# Connection timeout — видим только SYN:
-tshark -r capture.pcap -Y "tcp.flags.syn==1 and tcp.flags.ack==0"
-# Множество SYN без ответа = firewall DROP
-```
-
-### Сценарий 3: "TLS handshake fails"
-
-```bash
-# Фильтр для TLS alerts
-tshark -r capture.pcap -Y "tls.alert_message"
-
-# Посмотреть версии TLS
-tshark -r capture.pcap -Y "tls.handshake.type==1" -T fields \
-  -e ip.dst -e tls.handshake.extensions.supported_version
-```
-
-**Common TLS errors:**
-| Alert | Значение | Решение |
-|-------|----------|---------|
-| handshake_failure | Нет общих cipher suites | Проверить supported ciphers |
-| certificate_unknown | Неизвестный CA | Добавить CA certificate |
-| certificate_expired | Сертификат истёк | Обновить certificate |
-| bad_certificate | Невалидный сертификат | Проверить chain |
-
-### Сценарий 4: "Много retransmissions"
-
-```bash
-# Подсчитать retransmissions
-tshark -r capture.pcap -Y "tcp.analysis.retransmission" | wc -l
-
-# Посмотреть паттерн
-tshark -r capture.pcap -Y "tcp.analysis.flags" -T fields \
-  -e frame.time_relative -e ip.src -e ip.dst -e tcp.analysis.flags
-```
-
-**Анализ:**
-- **Спорадические retransmissions** — нормально для интернета
-- **Burst retransmissions** — network congestion или packet loss на router
-- **Постоянные retransmissions к одному IP** — проблема с этим хостом
-
----
-
-## Quick Reference
-
-### tcpdump cheat sheet
-
-```bash
-# Basics
-tcpdump -i eth0              # Capture on interface
-tcpdump -i any               # Capture on all interfaces
-tcpdump -c 100               # Capture 100 packets
-tcpdump -n                   # No DNS resolution
-tcpdump -w file.pcap         # Write to file
-tcpdump -r file.pcap         # Read from file
-
-# Filters
-tcpdump host 1.2.3.4         # By host
-tcpdump port 80              # By port
-tcpdump tcp                  # By protocol
-tcpdump 'port 80 and host 1.2.3.4'  # Combined
-
-# Output
-tcpdump -A                   # ASCII
-tcpdump -X                   # Hex + ASCII
-tcpdump -v / -vv / -vvv      # Verbose levels
-```
-
-### Wireshark display filters
-
-```
-# Protocol
-http, tcp, udp, dns, tls
-
-# IP
-ip.addr == 1.2.3.4
-ip.src == 1.2.3.4
-
-# TCP
-tcp.port == 443
-tcp.flags.syn == 1
-tcp.analysis.retransmission
-
-# HTTP
-http.request.method == "POST"
-http.response.code == 500
-
-# TLS
-tls.handshake.type == 1
-
-# Operators
-== != > < >= <=
-and or not
-contains matches
-```
-
-### Полезные Wireshark views
-
-| Меню | Что показывает |
-|------|----------------|
-| Statistics → Conversations | Топ connections |
-| Statistics → Protocol Hierarchy | Breakdown по протоколам |
-| Statistics → Flow Graph | Визуализация обмена |
-| Analyze → Follow → TCP Stream | Весь диалог TCP |
-| Analyze → Expert Information | Автоматический анализ проблем |
-
----
-
-## Ссылки и источники
-
-### Официальная документация
-- [Wireshark User's Guide](https://www.wireshark.org/docs/wsug_html/)
-- [tcpdump man page](https://www.tcpdump.org/manpages/tcpdump.1.html)
-- [Wireshark TCP Analysis](https://www.wireshark.org/docs/wsug_html_chunked/ChAdvTCPAnalysis.html)
-- [TLS Decryption Wiki](https://wiki.wireshark.org/TLS)
-
-### Tutorials
-- [tshark tutorial (HackerTarget)](https://hackertarget.com/tshark-tutorial-and-filter-examples/)
-- [TLS decryption guide (Palo Alto)](https://unit42.paloaltonetworks.com/wireshark-tutorial-decrypting-https-traffic/)
-- [BPF syntax reference](https://biot.com/capstats/bpf.html)
-
-### Deep dives
-- [TCP Analysis in Wireshark](https://www.wireshark.org/docs/wsug_html_chunked/ChAdvTCPAnalysis.html)
-- [Understanding TCP Spurious Retransmissions](https://www.packetsafari.com/blog/2021/10/23/tcp-spurious-retransmissions/)
-
----
-
-## Связанные материалы
-
-### В этом разделе
-→ [[network-debugging-basics]] — systematic debugging approach
-→ [[network-tools-reference]] — справочник всех инструментов
-→ [[network-transport-layer]] — TCP/UDP в деталях
-→ [[network-troubleshooting-advanced]] — сложные кейсы
-
-### Смежные темы
-→ [[observability]] — мониторинг и tracing
-→ [[security-moc]] — network security analysis
-
----
-
-## Связь с другими темами
-
-**[[network-debugging-basics]]** — Debugging basics даёт системный подход к сетевой диагностике (послойный анализ, изоляция проблемы), тогда как tcpdump и Wireshark — это конкретные инструменты для глубокого анализа на уровне пакетов. Packet analysis применяется, когда стандартные инструменты (ping, traceroute, curl) не позволяют локализовать проблему и нужно увидеть реальное содержимое сетевого трафика. Освойте системный подход к debugging прежде, чем погружаться в packet analysis.
-
-**[[network-transport-layer]]** — TCP и UDP — это протоколы, трафик которых чаще всего анализируется в Wireshark: TCP-handshake, retransmissions, window scaling, RST-пакеты, UDP-потоки. Без понимания TCP state machine и механизмов управления потоком интерпретация пакетных дампов будет поверхностной — вы увидите пакеты, но не поймёте, почему соединение ведёт себя определённым образом. Транспортный уровень — обязательный prerequisite.
-
-**[[security-https-tls]]** — TLS-трафик является одним из самых частых объектов анализа в Wireshark: диагностика handshake-ошибок, проверка cipher suites, анализ certificate chain. При этом TLS 1.3 шифрует большинство метаданных, что существенно ограничивает возможности пассивного анализа. Понимание TLS необходимо для корректной интерпретации зашифрованного трафика и настройки дешифрования в Wireshark через SSLKEYLOGFILE.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- McCanne S., Jacobson V. (1993). "The BSD Packet Filter: A New Architecture for User-level Packet Capture" — USENIX Winter Conference (описание BPF-архитектуры)
-- **Fall, Stevens (2011).** *TCP/IP Illustrated, Vol. 1 (2nd ed).* — все примеры в книге сопровождаются реальными дампами пакетов, что делает её идеальным компаньоном для изучения packet analysis; учит «читать» TCP-сессии по пакетам.
-
-### Практические руководства
-- **Sanders (2017).** *Practical Packet Analysis with Wireshark.* — лучшее практическое руководство по работе с Wireshark: от основ захвата до анализа сложных сценариев; написано для практиков, не требует глубоких теоретических знаний.
-- **Kurose, Ross (2021).** *Computer Networking: A Top-Down Approach.* — лабораторные работы с Wireshark входят в комплект учебника; отлично подходит для первого знакомства с packet analysis в учебном контексте.
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Вы захватываете трафик tcpdump через SSH-сессию и получаете гигабайты данных за секунды. Что не так?
-> tcpdump захватывает и свои собственные SSH-пакеты, создавая петлю: каждый захваченный пакет генерирует SSH-трафик, который тоже захватывается. Решение: исключить SSH из захвата фильтром "not port 22" или "not host your-ip". Всегда фильтруйте при захвате.
-
-> [!question]- В Wireshark видны TCP Retransmissions. Это всегда проблема?
-> Нет. Небольшой процент retransmissions (< 1%) --- нормально для любой сети. Проблема, если: процент > 2-3%, retransmissions для конкретного хоста/потока, растут RTO (retransmission timeout). Важно смотреть контекст: единичные retransmissions при высокой нагрузке --- норма, постоянные на пустой сети --- проблема.
-
-> [!question]- Чем отличается capture filter от display filter в Wireshark и когда использовать каждый?
-> Capture filter (BPF syntax: "port 80") применяется при захвате --- непрошедшие пакеты не сохраняются. Display filter (Wireshark syntax: "http.response.code == 500") применяется к уже захваченным данным. Capture filter для ограничения объёма данных. Display filter для анализа. Не путать синтаксис: "port 80" (capture) vs "tcp.port == 80" (display).
-
----
-
-## Ключевые карточки
-
-Базовая команда tcpdump для захвата HTTP-трафика?
-?
-tcpdump -i any -n port 80 -w capture.pcap. Флаги: -i any (все интерфейсы), -n (не резолвить DNS), port 80 (фильтр), -w (сохранить в файл). Для чтения: tcpdump -r capture.pcap. Для HTTPS (port 443) содержимое зашифровано.
-
-Как использовать Follow TCP Stream в Wireshark?
-?
-Правый клик на пакет -> Follow -> TCP Stream. Показывает полный диалог клиент-сервер в читаемом виде. Красный --- данные от клиента, синий --- от сервера. Незаменимо для анализа HTTP-запросов и отладки протоколов.
-
-Какие цвета в Wireshark что означают?
-?
-По умолчанию: зелёный --- HTTP, голубой --- UDP, чёрный --- TCP errors (retransmissions, resets), красный --- bad TCP (RST, unreachable), жёлтый --- warning. Цветовая схема настраивается. Чёрные строки при анализе --- первое место для расследования.
-
-Как расшифровать TLS-трафик в Wireshark?
-?
-Два способа: 1) Pre-master secret log (SSLKEYLOGFILE) --- браузер записывает ключи, Wireshark использует их. Работает с TLS 1.3. 2) RSA private key сервера --- только для TLS 1.2 без forward secrecy. Способ 1 предпочтителен для отладки.
-
-Что такое BPF и зачем нужны capture filters?
-?
-BPF (Berkeley Packet Filter) --- язык для фильтрации пакетов в ядре. Примеры: "host 10.0.0.1", "port 443", "tcp and not port 22". Фильтрация на уровне ядра экономит CPU и дисковое пространство. Без фильтра на загруженном сервере pcap-файл вырастет до гигабайт за минуты.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[network-troubleshooting-advanced]] | Сложные сценарии: MTU, intermittent issues |
-| Углубиться | [[network-transport-layer]] | TCP internals для понимания пакетов |
-| Смежная тема | [[network-performance-optimization]] | Анализ производительности через пакеты |
-| Обзор | [[networking-overview]] | Вернуться к карте раздела |
-
----
-
-*Последнее обновление: 2026-01-09 --- Добавлены педагогические секции: 5 аналогий, 6 типичных ошибок packet analysis, 5 ментальных моделей*
+Continue with the advanced troubleshooting and observability notes in [Networking Overview](../01-fundamentals/networking-overview.md). Those notes have their own review status; a link does not imply that every surrounding chapter has already completed editorial and technical review.

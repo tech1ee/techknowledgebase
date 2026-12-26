@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 32
-difficulty: 5
 status: published
 difficulty: intermediate
 target-role: [senior, tech-lead]
@@ -23,7 +22,6 @@ related:
 prerequisites:
   - "[[ic-vs-management]]"
 ---
-
 # Tech Lead: роль, обязанности, навыки
 
 > **TL;DR:** Tech Lead — hybrid роль между IC и management. Отвечает за **техническое направление команды** без formal people management. Это не менеджер, но и не чистый IC. Идеальная роль для тех, кто хочет leadership без полного ухода от кода.

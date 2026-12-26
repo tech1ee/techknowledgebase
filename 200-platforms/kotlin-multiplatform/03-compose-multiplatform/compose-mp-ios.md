@@ -24,8 +24,8 @@ cs-foundations:
 status: published
 reading_time: 39
 difficulty: 5
+type: concept
 ---
-
 # Compose Multiplatform iOS
 
 > **TL;DR:** Compose Multiplatform for iOS достиг Stable в мае 2025 (1.8.0). Рендеринг через Skia + Metal API. Scrolling on par с SwiftUI (120Hz ProMotion). +9 MB к размеру приложения. 96% команд не сообщают о проблемах с performance. Hot Reload работает на iOS Simulator. Полная interop с UIKit и SwiftUI — можно embed Compose в existing app или embed native views в Compose. VoiceOver и Full Keyboard Access поддерживаются.

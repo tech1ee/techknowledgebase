@@ -1,7 +1,9 @@
 ---
-title: "System Server и системные сервисы Android: AMS, WMS, PMS"
+title: "Android system services and system_server: AMS, ATMS, WMS, and package management"
+aliases:
+  - "System Server и системные сервисы Android: AMS, WMS, PMS"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: deep-dive
 area: android
 confidence: high
@@ -21,1074 +23,267 @@ related:
   - "[[android-handler-looper]]"
   - "[[android-window-system]]"
   - "[[android-service-internals]]"
+  - "[[android-app-components]]"
+  - "[[android-broadcast-internals]]"
+  - "[[android-intent-internals]]"
 cs-foundations: [ipc, process-model, resource-management, security-model, event-driven]
 prerequisites:
   - "[[android-binder-ipc]]"
   - "[[android-boot-process]]"
   - "[[android-architecture]]"
-reading_time: 100
+reading_time: 24
 difficulty: 9
 ---
 
-# System Server и системные сервисы Android: AMS, WMS, PMS
+# Android system services and `system_server`: AMS, ATMS, WMS, and package management
 
-> **Hook:** Когда вы вызываете `startActivity()`, этот вызов пересекает границу процесса через Binder, попадает в ActivityTaskManagerService, который проверяет разрешения через PackageManagerService, запрашивает позицию окна у WindowManagerService, и при необходимости просит Zygote создать новый процесс. Один вызов API — пять системных сервисов. System Server — это дирижёр Android, процесс с ~100 сервисами, управляющий всем: от жизненного цикла приложений до яркости экрана. Понимание его архитектуры отделяет разработчика, который "использует API", от разработчика, который понимает платформу.
+Suppose an app asks Android to launch an Activity. The app does not directly create a window, choose a process, inspect every installed package, and schedule its own lifecycle callback. It submits a request through framework code. System components validate and coordinate the work, the app process receives a lifecycle transaction, and the display stack eventually presents a frame. The path crosses ownership boundaries; it is not a fixed five-service call chain.
 
----
+That distinction is the useful mental model for Android internals: **a framework API is a client contract, a system service owns part of the policy or state, Binder is one communication mechanism, and the responsible implementation may live in `system_server` or another process.** The exact collaborators and startup order vary by Android release and device. This chapter follows those boundaries so that a source-code tour does not turn into a false universal diagram.
 
-## Теоретические основы
+## What counts as a system service?
 
-> **Системный сервис (System Service)** — долгоживущий процесс или компонент операционной системы, предоставляющий API для управления ресурсами платформы (окнами, пакетами, процессами, питанием) и доступный другим процессам через механизм IPC.
+A system service is a platform component that provides or enforces an operating-system capability, such as activity/task management, windows, package metadata, power policy, or notifications. “System service” describes a role, not a single Java base class or process location. Android framework services can be hosted inside `system_server`, in native daemons, in vendor processes, or in separately updated modules. They may communicate through Binder, local in-process interfaces, sockets, callbacks, or a combination of mechanisms. The [Binder overview](https://source.android.com/docs/core/architecture/ipc/binder-overview) explains the cross-process transport; it does not imply that every service call crosses Binder.
 
-### Архитектурные паттерны системных сервисов
+Several names that sound alike refer to different things:
 
-Архитектура System Server в Android основана на нескольких классических концепциях:
+| Name | Responsibility | Common confusion |
+|---|---|---|
+| `system_server` | A privileged framework process hosting many Java system services | It is not itself a single service and does not host every Android service. |
+| A framework service, such as `ActivityManagerService` | Owns a part of framework policy/state and often exposes a Binder interface | Its class name, published Binder name, and app-facing API need not match. |
+| `SystemServiceManager` | Starts and tracks services that use the framework's `SystemService` lifecycle within `system_server` | It is not the Binder service registry. |
+| `ServiceManager` | Native/Java-facing Binder context manager used for service registration and lookup in relevant contexts | It does not start every daemon or own every service lifecycle. |
+| `SystemServiceRegistry` | Maps app-facing `Context.getSystemService(...)` requests to client-side manager objects | A lookup does not necessarily mean a fresh Binder transaction. |
+| `getSystemService()` | Public Android API for obtaining a typed or named framework manager | The returned manager is a client façade, not the privileged server object. |
 
-| Концепция | Автор / Источник | Применение в Android |
-|-----------|-----------------|---------------------|
-| Service Locator | Fowler, *Patterns of Enterprise Application Architecture* (2002) | `ServiceManager` — реестр всех Binder-сервисов; `getSystemService()` — поиск по имени |
-| Mediator Pattern | GoF, *Design Patterns* (1994) | AMS координирует взаимодействие между приложениями, WMS, PMS — ни один не знает о другом напрямую |
-| Watchdog Pattern | Kopetz, *Real-Time Systems* (1997) | `Watchdog.java` в System Server: если сервис не отвечает 60 секунд — системная перезагрузка |
-| Resource Manager | Tanenbaum, *Modern Operating Systems* (1992) | Каждый сервис управляет одним типом ресурсов: AMS → процессы, WMS → окна, PMS → пакеты |
-| Phased Startup | — | System Server запускает сервисы в строгом порядке: bootstrap → core → other, соблюдая зависимости |
+The distinction between a server object and its client manager is a practical security boundary. An app can hold a `WindowManager` or `PowerManager` object without receiving the privileges of `system_server`; calls are checked by the API, server, permission/app-op policy, and sometimes the kernel. A manager may perform local setup, parcel data, call a Binder interface, or combine several mechanisms.
 
-> **Separation of Concerns** — принцип Дейкстры (Dijkstra, 1974, *On the role of scientific thought*). System Server декомпозирован на ~100 независимых сервисов. Каждый сервис имеет единственную ответственность: `ActivityManagerService` управляет жизненным циклом процессов, `WindowManagerService` — окнами, `PackageManagerService` — установкой и метаданными пакетов.
+## Where services live and how they start
 
-> **Process Priority Model** — многоуровневая модель приоритетов процессов, реализуемая через `oom_score_adj` (Linux OOM killer) и управляемая `OomAdjuster` в AMS. Напоминает **многоуровневую очередь обратной связи (Multilevel Feedback Queue)** — Corbató et al., *An Experimental Time-Sharing System* (1962, AFIPS). Android определяет 6 уровней: Foreground → Visible → Service → Cached (Recent) → Cached (Empty) → Cached (Last Activity).
+`system_server` is launched from the Zygote process during Android boot. The boot chapter traces that route in [[android-boot-process]]. Once the framework process starts, `SystemServer` initializes services and their dependencies. In current AOSP source, the startup code is organized into groups such as bootstrap, core, other, and APEX services, with work also occurring at boot phases and through deferred callbacks. That is evidence for the inspected AOSP branch, not a promise that every release, product, or OEM image uses the same list or ordering. See the current [AOSP `SystemServer` implementation](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/java/com/android/server/SystemServer.java).
 
-| Уровень процесса | oom_score_adj | Пример |
-|-------------------|---------------|--------|
-| FOREGROUND | 0 | Приложение на экране |
-| VISIBLE | 100 | Приложение с видимым компонентом, но не в фокусе |
-| PERCEPTIBLE | 200 | Сервис воспроизведения музыки |
-| CACHED (recent) | 700–900 | Недавно использованное приложение |
-| CACHED (empty) | 999 | Пустой процесс без компонентов |
+A simplified dependency path looks like this:
 
-Связанные материалы: [[android-binder-ipc]] (транспорт для сервисов), [[android-boot-process]] (запуск System Server), [[android-process-memory]] (OOM management), [[android-activitythread-internals]] (клиентская сторона взаимодействия с AMS).
-
----
-
-## Зачем это нужно
-
-| Проблема | Как помогает знание System Server |
-|---|---|
-| ANR при вызове системных API | Понимание Binder thread pool и блокировки в system_server |
-| `getSystemService()` возвращает null | Сервис ещё не зарегистрирован — знание порядка запуска |
-| Медленный запуск Activity | Понимание полного пути через AMS → WMS → SurfaceFlinger |
-| Непонятные `SecurityException` | Знание permission model в PMS + Binder UID verification |
-| Приложение убивается без причины | OOM Adjuster в AMS: как система ранжирует процессы |
-| Странное поведение при split-screen | WMS: управление окнами, DisplayArea, TaskFragment |
-
----
-
-## Архитектура System Server
-
-### Что такое System Server
-
-System Server — единственный процесс Android, первый fork от Zygote, содержащий все ключевые системные сервисы. Если этот процесс падает — Android перезагружается (watchdog → reboot).
-
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│                          SYSTEM SERVER PROCESS                              │
-│                          (PID обычно ~1000)                                 │
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                     SystemServer.java                                │   │
-│  │                     main() → run()                                   │   │
-│  └─────────────────────────┬───────────────────────────────────────────┘   │
-│                              │                                              │
-│  ┌───────────────────────────▼──────────────────────────────────────────┐  │
-│  │                    SystemServiceManager                               │  │
-│  │              (управляет жизненным циклом сервисов)                    │  │
-│  └───────────────────────────┬──────────────────────────────────────────┘  │
-│                              │                                              │
-│  ╔═══════════════════════════▼══════════════════════════════════════════╗  │
-│  ║                     ФАЗЫ ЗАПУСКА                                     ║  │
-│  ║                                                                      ║  │
-│  ║  Phase 1: Bootstrap Services        Phase 2: Core Services           ║  │
-│  ║  ┌─────────────────────────┐       ┌─────────────────────────┐      ║  │
-│  ║  │ Installer               │       │ BatteryService          │      ║  │
-│  ║  │ DeviceIdentifierPolicy  │       │ UsageStatsService       │      ║  │
-│  ║  │ ActivityTaskManager     │       │ WebViewUpdateService    │      ║  │
-│  ║  │ PowerManager            │       │ CachedDeviceState       │      ║  │
-│  ║  │ RecoverySystemService   │       │ BinderCallsStats       │      ║  │
-│  ║  │ DisplayManager          │       │ GpuService              │      ║  │
-│  ║  │ PackageManager          │       └─────────────────────────┘      ║  │
-│  ║  │ UserManagerService      │                                         ║  │
-│  ║  │ OverlayManager          │       Phase 3: Other Services           ║  │
-│  ║  │ SensorPrivacyService    │       ┌─────────────────────────┐      ║  │
-│  ║  │ WindowManager           │       │ ~80 сервисов:           │      ║  │
-│  ║  │ ActivityManager (full)  │       │ InputManager, Alarm,    │      ║  │
-│  ║  └─────────────────────────┘       │ Vibrator, Connectivity, │      ║  │
-│  ║                                     │ Notification, Location, │      ║  │
-│  ║                                     │ Audio, Media, Camera,   │      ║  │
-│  ║                                     │ JobScheduler, ...       │      ║  │
-│  ║                                     └─────────────────────────┘      ║  │
-│  ╚══════════════════════════════════════════════════════════════════════╝  │
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  Binder Thread Pool (max 31 + main thread)                          │   │
-│  │  [thread-1] [thread-2] [thread-3] ... [thread-31]                   │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-│                                                                             │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │  Watchdog: мониторинг блокировок, перезагрузка при зависании        │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
-└────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    Init[Android init launches Zygote] --> Zygote[Zygote forks system_server]
+    Zygote --> SS[SystemServer initializes framework]
+    SS --> SSM[SystemServiceManager starts managed services]
+    SSM --> Phases[Services receive relevant boot-phase callbacks]
+    Phases --> Ready[Some services become ready]
+    Ready --> Clients[Apps use public framework APIs]
+    Clients -->|Binder when the API needs remote work| Server[Owning service or separate process]
+    Server --> Policy[Permission and state checks at the boundary]
 ```
 
-### SystemServer.java: точка входа
+The diagram is intentionally not a complete boot sequence. It omits native daemons, hardware services, vendor processes, asynchronous initialization, and services started by mechanisms other than `SystemServiceManager`. “`system_server` exists” does not mean that every service is ready; “a service registered” does not mean that every user, package, display, or storage domain is fully initialized.
+
+`SystemServiceManager` invokes lifecycle methods on managed service objects and announces boot phases. A service may start other components, wait for dependencies, publish a Binder endpoint, register local interfaces, or defer some work. The exact pattern is visible in the [AOSP lifecycle manager](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/SystemServiceManager.java) and in individual services. AOSP source is valuable for understanding one implementation snapshot; public SDK documentation is the better contract for app behavior.
+
+### Three registries, three questions
+
+When debugging “the service is missing,” first ask which lookup is involved:
+
+1. **Service startup:** Has the responsible component been initialized for this boot phase, user, or feature?
+2. **Binder publication:** Has a process published the Binder endpoint under a name in the relevant Binder context?
+3. **App-facing manager lookup:** Does this `Context` know how to create or fetch the public manager object for that API?
+
+These steps can be related, but they are not interchangeable. `SystemServiceManager` manages a lifecycle; Binder `ServiceManager` publishes or retrieves handles; `SystemServiceRegistry` maps public API calls to manager fetchers. Treating all three as “the service registry” hides the failure boundary.
+
+## The major framework owners
+
+The service names below are useful entry points into AOSP. Responsibilities overlap at request boundaries, and some classes have been split or reorganized. Read the API contract and the implementation for the Android release you are diagnosing.
+
+### Activity and task management: AMS and ATMS
+
+`ActivityManagerService` (AMS) owns broad process and application lifecycle coordination, while `ActivityTaskManagerService` (ATMS) owns much of Activity/task/display transition policy in current AOSP. The split moved responsibilities that had accumulated in AMS into a more focused service. It did **not** make all Activity launching a two-object transaction or guarantee the same class boundary forever. See the current [AMS source](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/am/ActivityManagerService.java) and [ATMS source](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/wm/ActivityTaskManagerService.java).
+
+A typical launch may involve client framework code, an ATMS entry point, task/display policy, package and permission checks where needed, process-start coordination through AMS and Zygote if the target process is absent, a callback/transaction to the app's `ApplicationThread`, and window/display work. A warm launch can reuse a process; an already-running task can take a different path; permission state, users, profiles, display mode, and launch options alter decisions. **Counterexample:** there is no rule that every `startActivity()` must call PackageManagerService, WindowManagerService, AMS, ATMS, and Zygote in that exact order. The owning code and branch conditions decide which collaborators are needed.
+
+The client and server lifecycles also differ. `ActivityThread` runs in an app process and receives framework transactions; AMS/ATMS coordinate from system-side code. A client callback can be delayed or fail even when a server-side request returned. See [[android-activitythread-internals]] and [[android-app-startup-performance]].
+
+### Process importance and reclamation
+
+Android tracks process state and importance because memory is finite and many app processes may remain cached. AMS and `OomAdjuster` compute importance from current relationships and activities—such as visible UI, foreground work, service/provider bindings, and other platform state—and communicate relevant state to lower layers. The kernel's low-memory handling and Android's `lmkd` participate in reclaim decisions. Current AOSP's [OomAdjuster](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/am/OomAdjuster.java) shows implementation details; the [Android `lmkd` documentation](https://source.android.com/docs/core/perf/lmkd) describes the userspace low-memory daemon.
+
+Do not memorize a table of fixed `oom_score_adj` values as an app-lifecycle contract. Values and mappings can change, and a process's state is not determined by its Java component type alone. The public [`RunningAppProcessInfo`](https://developer.android.com/reference/android/app/ActivityManager.RunningAppProcessInfo) documentation exposes limited process information and warns that some fields are only useful to system or diagnostic callers. Apps should design for process death and persist appropriate state rather than trying to control the system's ranking.
+
+A foreground service changes user-visible execution policy and notification obligations; it is not a promise that the process cannot be killed or that arbitrary work may run indefinitely. Android places release-dependent restrictions on starting and running foreground services. Use the current [foreground-service guidance](https://developer.android.com/develop/background-work/services/fgs) and choose among foreground service, [JobScheduler](https://developer.android.com/reference/android/app/job/JobScheduler), [WorkManager](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started), and user-initiated work according to the job's semantics. [[android-process-memory]] covers process importance and memory reclamation from the app perspective.
+
+A useful counterexample is a music player that remains visible in Recents after the user swipes its task away. The task record is navigation history; it does not prove the process still exists, and task removal is not identical to force-stop or to a memory-pressure kill. If the user returns, Android may recreate the process and Activity from saved state and durable storage. Conversely, a process can remain alive after its Activity is no longer visible. When analyzing a bug, record task state and process state separately rather than inferring one from the other.
+
+### Windows, displays, and input
+
+`WindowManagerService` (WMS) coordinates window tokens, hierarchy, focus, visibility, transitions, layout, and interactions with display and input subsystems. Current AOSP implementation is available in [WindowManagerService](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/wm/WindowManagerService.java). WMS is not the pixel compositor: SurfaceFlinger composes layers, and input dispatch involves the input system. The responsibilities meet during drawing and interaction, but they are not one “window service.”
+
+This helps diagnose symptoms by ownership. A window can exist in a hierarchy but fail to produce a visible frame because the app has not drawn, a surface is unavailable, composition is delayed, or the display is off. Input can be delayed by a blocked app main thread even when system-side window placement succeeded. For app-facing APIs and the broader display path see [[android-window-system]] and [[android-handler-looper]].
+
+Window type, z-order, focusability, and touch behavior are API- and policy-constrained. An app cannot bypass overlay restrictions by choosing a magic window type. Overlay permissions, app-op state, target SDK, display area, multi-window mode, and system policy affect what is allowed. **Counterexample:** “my dialog is behind another window, so the app needs a larger z-order integer” is not a safe diagnosis; it may be a token, focus, lifecycle, or permission issue.
+
+### Packages, permissions, and intent resolution
+
+Package management is not a single boot-time scan followed by a static database. Package installation, update, parsing, user state, permission state, code paths, and visibility are managed through system-side components and storage. PackageManagerService (PMS) is a central implementation in current AOSP, but permission enforcement can involve the permission manager, AppOps, package state, user/profile state, and service-specific checks. See [PMS source](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/pm/PackageManagerService.java) and Android's [permission overview](https://developer.android.com/guide/topics/permissions/overview).
+
+A manifest declaration is not the same as a granted runtime permission. Some permissions are install-time, some require user consent, some are signature/privileged, and special access may be controlled through app-ops or settings. The API call and the protected operation may each enforce policy. The server must not trust a package name supplied by a client as proof of identity; Binder calling identity and permission checks matter. See [[android-binder-ipc]] for caller identity and authorization boundaries.
+
+Think of authorization as a sequence of gates, not one Boolean stored in the manifest: package installation establishes declarations; the user or policy may grant a runtime permission; an app-op may separately allow or deny a sensitive operation; the service validates the Binder caller and resource ownership; and the kernel may constrain the final operation. Not every API uses every gate. A `SecurityException` is evidence that some boundary denied an operation, not proof that “PMS forgot the manifest entry.” Inspect the exact API's documentation and the relevant permission/app-op state on the device and user profile where the failure occurs.
+
+Package visibility also means an app may not be allowed to enumerate every installed package. Intent resolution considers the intent, installed components, user/profile context, enabled state, exported status, permissions, and visibility rules. It may return no match, multiple candidates, or a system-selected handler. **Counterexample:** “PMS must return every installed app to every caller” contradicts least privilege and current package-visibility policy.
+
+### Power and other resource services
+
+Power management involves framework policy, kernel interfaces, hardware-specific components, and user/device state. `PowerManagerService` coordinates system behavior, while wake locks, idle modes, alarms, thermal constraints, and vendor power components have distinct contracts. Acquiring a wake lock is a request with a lifecycle and battery cost; it is not a way to pin an app process in memory. A screen-off device can continue selected work without implying that the app is foreground or immune to process death.
+
+Other services—such as notification, alarm, connectivity, sensor, media, location, and job scheduling—have their own API surfaces and policy. Some are hosted in `system_server`; some have native or modular components; some work through more than one server. Ask “which component owns this state and what contract does the public API promise?” before drawing a process map. [[android-architecture]] and [[android-kernel-extensions]] connect framework ownership to Binder, HAL, kernel, SELinux, and memory pressure.
+
+## Follow a request from app API to system owner
+
+An app uses `Context.getSystemService(...)` to obtain a framework manager. Android's public [Context API](<https://developer.android.com/reference/android/content/Context#getSystemService(java.lang.Class)>) describes typed lookup. `SystemServiceRegistry` contains app-side fetchers, and `ContextImpl` supplies context-specific behavior in current AOSP. Some managers are cached for a context; some require specialized construction or context state. The exact `SystemServiceRegistry` implementation is in [AOSP source](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/app/SystemServiceRegistry.java), and context lookup is in [ContextImpl](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/app/ContextImpl.java).
 
 ```java
-// frameworks/base/services/java/com/android/server/SystemServer.java
+import android.content.Context;
+import android.view.WindowManager;
 
-public final class SystemServer {
-    public static void main(String[] args) {
-        new SystemServer().run();
-    }
+/** App-side example: obtain the public manager, not the privileged server. */
+public final class WindowManagerAccess {
+    private WindowManagerAccess() {}
 
-    private void run() {
-        // 1. Настройка системных свойств
-        SystemProperties.set("persist.sys.dalvik.vm.lib.2",
-            VMRuntime.getRuntime().vmLibrary());
-
-        // 2. Подготовка main looper
-        Looper.prepareMainLooper();
-
-        // 3. Загрузка native-библиотек
-        System.loadLibrary("android_servers");
-
-        // 4. Создание SystemContext
-        createSystemContext();
-
-        // 5. Создание SystemServiceManager
-        mSystemServiceManager = new SystemServiceManager(mSystemContext);
-
-        // 6. Запуск сервисов в 3 фазы
-        startBootstrapServices();  // Критические, без них ничего не работает
-        startCoreServices();       // Важные, но могут стартовать позже
-        startOtherServices();      // Всё остальное (~80 сервисов)
-
-        // 7. Запуск main loop
-        Looper.loop();
+    public static WindowManager requireWindowManager(Context context) {
+        WindowManager manager = context.getSystemService(WindowManager.class);
+        if (manager == null) {
+            throw new IllegalStateException("WindowManager is unavailable in this context");
+        }
+        return manager;
     }
 }
 ```
 
-### Порядок запуска и зависимости
+This small Java example shows the app-facing typed API and the nullable lookup boundary; it does not access the privileged `WindowManagerService` object directly. It was compiled against the Android SDK stubs, not run on a device. In real code, use the appropriate Activity or application context for the manager's lifecycle and verify API availability for the minimum supported SDK. Do not keep an Activity context in a long-lived singleton.
 
-Порядок не произвольный — сервисы зависят друг от друга:
+The manager may perform work locally before it reaches a remote endpoint. If the API uses Binder, the request is marshalled and dispatched on the target process's Binder threads; the service may call into other services or schedule asynchronous work. Binder's synchronous call behavior can block the caller, while `oneway` calls and callbacks have different completion semantics. A method returning does not universally mean “the visual result is already on screen” or “the requested job has finished.”
 
-```
-startBootstrapServices():
-  ┌─── Installer ───────────────────────── (нужен для PackageManager)
-  │
-  ├─── ActivityTaskManagerService ──────── (управляет Task/Activity стеками)
-  │         │
-  ├─── PowerManagerService ─────────────── (wakelocks, состояние экрана)
-  │         │
-  ├─── PackageManagerService ───────────── (зависит от Installer)
-  │         │                                (нужен всем остальным)
-  │         │
-  ├─── WindowManagerService ────────────── (зависит от ATMS, Power, Display)
-  │         │
-  └─── ActivityManagerService.setSystemProcess() ── (финализация AMS)
+For one illustrative cold launch, follow the intent through the client framework, task/activity policy, process-start decision, app-thread transaction, window policy, app drawing, and composition. A warm process omits process creation; a launch that reuses an existing task may take a different branch; an Activity can be created before its first frame is presented. The diagram names ownership boundaries rather than promising method-by-method call order:
 
-startCoreServices():
-  ├─── BatteryService
-  ├─── UsageStatsService
-  └─── WebViewUpdateService
-
-startOtherServices():
-  ├─── InputManagerService ─────────────── (зависит от WMS)
-  ├─── NetworkManagementService
-  ├─── ConnectivityService
-  ├─── NotificationManagerService ──────── (зависит от AMS, WMS)
-  ├─── LocationManagerService
-  ├─── AlarmManagerService
-  ├─── JobSchedulerService
-  ├─── ... ещё ~70 сервисов
-  │
-  └─── systemReady() ──────────────────── (сигнал: все сервисы готовы)
-           │
-           ├── AMS.systemReady() → запуск Home Activity (Launcher)
-           └── BOOT_COMPLETED broadcast (после старта Launcher)
+```mermaid
+flowchart LR
+    A[App requests launch] --> B[Client framework]
+    B --> C[Activity and task policy]
+    C -->|process already exists| E[Schedule app lifecycle work]
+    C -->|process absent| D[Process start coordination]
+    D --> F[Zygote starts app process]
+    F --> E
+    E --> G[App creates and draws UI]
+    C --> H[Window and display policy]
+    G --> I[Surface composition and frame presentation]
+    H --> I
 ```
 
-**Критический момент:** `BOOT_COMPLETED` отправляется только после того, как Launcher полностью запустился. Это может занять 10-30 секунд после включения.
+This is a teaching model, not a trace. To validate a real device path, capture the Android build fingerprint, launch mode, task state, process state, display mode, and a system/app trace. A source-code method name alone does not prove that a branch ran on that device.
 
----
+### Trust and identity at the boundary
 
-## SystemServiceManager: управление жизненным циклом
+The kernel Binder driver supplies transaction identity to the server, but authorization remains an application-level policy. Services validate the caller, check permissions/app-ops and object ownership, validate arguments, and avoid holding locks across unsafe callbacks or long operations. A method that is safe for the system UID is not automatically safe for an app caller. If code clears Binder calling identity to make a privileged follow-up call, it must restore identity in a `finally`-equivalent scope and must not use the cleared identity to authorize the original request.
 
-SystemServiceManager управляет всеми сервисами через стандартизированный lifecycle:
+The broader principle applies outside Android: transport-level identity and domain authorization answer different questions. A valid connection says who invoked the boundary; it does not by itself prove that the caller may mutate this user's object. Compare the general service-boundary patterns in [[android-binder-ipc]] and [[android-service-internals]].
 
-```
-┌─────────────────────────────────────────────────────────┐
-│              SystemServiceManager Lifecycle               │
-│                                                           │
-│  startService(Class)                                      │
-│       │                                                   │
-│       ▼                                                   │
-│  onStart()          ← Сервис создан, регистрация в SM    │
-│       │                                                   │
-│       ▼                                                   │
-│  PHASE_WAIT_FOR_DEFAULT_DISPLAY (100)                     │
-│       │   Display Manager готов                           │
-│       ▼                                                   │
-│  PHASE_LOCK_SETTINGS_READY (480)                          │
-│       │   Lock screen settings доступны                   │
-│       ▼                                                   │
-│  PHASE_SYSTEM_SERVICES_READY (500)                        │
-│       │   Все core сервисы готовы                          │
-│       ▼                                                   │
-│  PHASE_DEVICE_SPECIFIC_SERVICES_READY (520)               │
-│       │   OEM-специфичные сервисы                         │
-│       ▼                                                   │
-│  PHASE_ACTIVITY_MANAGER_READY (550)                       │
-│       │   AMS полностью готов                             │
-│       ▼                                                   │
-│  PHASE_THIRD_PARTY_APPS_CAN_START (600)                   │
-│       │   Можно запускать сторонние приложения            │
-│       ▼                                                   │
-│  PHASE_BOOT_COMPLETED (1000)                              │
-│       │   Загрузка полностью завершена                    │
-│       ▼                                                   │
-│  onBootPhase(phase) вызывается для каждого сервиса       │
-└─────────────────────────────────────────────────────────┘
-```
+## Watchdog and failure recovery
 
-Каждый `SystemService` получает callback `onBootPhase(int phase)`, позволяя выполнять инициализацию в нужный момент.
+Android includes watchdog mechanisms that monitor selected system-server threads, handlers, locks, and timing conditions. In the inspected AOSP branch, timeout defaults and checks are configurable and include hardware/build influences; they are not an invariant “60 seconds and reboot” API. On a suspected stall, a watchdog may collect diagnostics and trigger recovery behavior, but the response depends on the type of failure, build, and release. Read the current [Watchdog source](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/Watchdog.java) rather than applying a remembered constant.
 
----
+A watchdog cannot prove that every subsystem is healthy. A service can return stale data, be slow without crossing a timeout, or fail outside a monitored path. Conversely, a long operation may be expected during a controlled boot phase. **Counterexample:** “I saw a watchdog log, so the framework always reboots exactly one minute after any blocked service” overstates both the trigger and the recovery policy.
 
-## ActivityManagerService (AMS) / ActivityTaskManagerService (ATMS)
+## Diagnose by evidence, not by service-name guess
 
-### Историческое разделение
-
-До Android 10 (API 29) AMS был монолитным — управлял и процессами, и Activity стеками. В Android 10 Activity-логику выделили в **ActivityTaskManagerService (ATMS)**, оставив AMS ответственным за процессы.
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                До Android 10                              │
-│                                                           │
-│  ┌───────────────────────────────────────────────────┐   │
-│  │            ActivityManagerService                  │   │
-│  │  ┌─────────────────┐  ┌─────────────────────────┐│   │
-│  │  │ Process Mgmt    │  │ Activity/Task Mgmt      ││   │
-│  │  │ OOM Adjuster    │  │ Stack, Recent Tasks     ││   │
-│  │  │ Broadcast       │  │ Lifecycle callbacks     ││   │
-│  │  └─────────────────┘  └─────────────────────────┘│   │
-│  └───────────────────────────────────────────────────┘   │
-│                                                           │
-│                После Android 10                           │
-│                                                           │
-│  ┌──────────────────────┐  ┌─────────────────────────┐   │
-│  │ ActivityManager      │  │ ActivityTaskManager      │   │
-│  │ Service (AMS)        │  │ Service (ATMS)           │   │
-│  │                      │  │                          │   │
-│  │ • Process lifecycle  │  │ • Activity lifecycle     │   │
-│  │ • OOM Adjuster       │  │ • Task management        │   │
-│  │ • Broadcasts         │  │ • Recent Tasks           │   │
-│  │ • Content Providers  │  │ • Multi-window           │   │
-│  │ • Services           │  │ • Display management     │   │
-│  │ • Instrumentation    │  │ • Transitions            │   │
-│  └──────────────────────┘  └─────────────────────────┘   │
-│            │                          │                    │
-│            └──────── Binder ──────────┘                   │
-│              (в одном процессе, но                        │
-│               разные AIDL-интерфейсы)                     │
-└─────────────────────────────────────────────────────────┘
-```
-
-### Управление процессами: OOM Adjuster
-
-AMS управляет приоритетами процессов через OOM Adjuster — механизм, определяющий, какие процессы убить при нехватке памяти.
-
-```
-┌────────────────────────────────────────────────────────────────────┐
-│                     OOM Adjuster Categories                         │
-│                                                                     │
-│  OOM ADJ    Категория              Примеры                         │
-│  ─────────────────────────────────────────────────────────────────  │
-│                                                                     │
-│  -1000  ── NATIVE ──────────────── Zygote, init (никогда не убить) │
-│                                                                     │
-│  -900   ── SYSTEM_ADJ ─────────── system_server                    │
-│                                                                     │
-│  -800   ── PERSISTENT_PROC ─────── Phone, SystemUI                 │
-│                                                                     │
-│     0   ── FOREGROUND_APP ──────── Текущая видимая Activity        │
-│                                     Foreground Service (startFg)    │
-│                                                                     │
-│   100   ── VISIBLE_APP ────────── Activity видна, но не в фокусе   │
-│                                     (multi-window, dialog поверх)   │
-│                                                                     │
-│   200   ── PERCEPTIBLE_APP ─────── Играет музыку, имеет            │
-│                                     foreground service              │
-│                                                                     │
-│   250   ── PERCEPTIBLE_LOW ─────── Сервис с notification, но       │
-│                                     пользователь не "чувствует"     │
-│                                                                     │
-│   300   ── BACKUP_APP ──────────── Выполняется бэкап               │
-│                                                                     │
-│   400   ── HEAVY_WEIGHT_APP ────── Тяжёлые приложения (редко)      │
-│                                                                     │
-│   500   ── SERVICE ─────────────── Started services (менее 30 мин) │
-│                                                                     │
-│   600   ── HOME_APP ────────────── Launcher                        │
-│                                                                     │
-│   700   ── PREVIOUS_APP ───────── Предыдущая Activity (Back)       │
-│                                                                     │
-│   800   ── SERVICE_B ───────────── Старые сервисы (более 30 мин)   │
-│                                                                     │
-│   900   ── CACHED ──────────────── Фоновые процессы                │
-│              (900-999)               (LRU: последний используемый   │
-│                                       убивается первым)             │
-│                                                                     │
-│   999   ── CACHED (lowest) ─────── Пустой процесс (no components)  │
-│                                                                     │
-│  ─────────────────────────────────────────────────────────────────  │
-│  lmkd убивает снизу вверх: 999 → 900 → 800 → ... → 0              │
-│  Процессы с adj < 0 не убиваются (native/system)                   │
-└────────────────────────────────────────────────────────────────────┘
-```
-
-AMS пересчитывает OOM adj при каждом изменении состояния (Activity вышла на передний план, сервис остановлен и т.д.) и передаёт значения в `lmkd` через сокет `/dev/socket/lmkd`.
-
-### Как AMS управляет lifecycle через Binder
-
-```
-┌──────────────────┐         Binder IPC          ┌───────────────────┐
-│   App Process     │ ◄──────────────────────────► │  system_server    │
-│                   │                               │                   │
-│ ┌───────────────┐│   scheduleTransaction()       │ ┌───────────────┐│
-│ │ApplicationThr-││◄──────────────────────────────│ │ ATMS          ││
-│ │ead (Binder    ││                               │ │               ││
-│ │ stub)         ││   attachApplication()         │ │ startActivity ││
-│ └───────┬───────┘│──────────────────────────────►│ │ finishActiviy ││
-│         │        │                               │ │ moveTaskTo-   ││
-│         ▼        │   startActivity()             │ │  Back         ││
-│ ┌───────────────┐│──────────────────────────────►│ └───────────────┘│
-│ │ActivityThread ││                               │                   │
-│ │  Handler H    ││   reportSizeConfigurations()  │ ┌───────────────┐│
-│ │               ││──────────────────────────────►│ │ AMS           ││
-│ │ Looper.loop() ││                               │ │               ││
-│ └───────────────┘│   activityStopped()           │ │ killProcess   ││
-│                   │──────────────────────────────►│ │ updateOomAdj ││
-│                   │                               │ │ broadcastInt ││
-└──────────────────┘                               │ └───────────────┘│
-                                                    └───────────────────┘
-```
-
-Подробная механика lifecycle dispatch описана в [[android-activitythread-internals]].
-
-### Broadcast Dispatch
-
-AMS отвечает за доставку broadcast-интентов. Механизм включает две очереди:
-
-```
-┌─────────────────────────────────────────────────────────┐
-│              AMS Broadcast Queues                         │
-│                                                           │
-│  ┌───────────────────────────────────┐                   │
-│  │  Foreground Queue                  │                   │
-│  │  Timeout: 10 секунд               │                   │
-│  │  Для: FLAG_RECEIVER_FOREGROUND     │                   │
-│  │  Приоритет: высокий                │                   │
-│  └────────────────┬──────────────────┘                   │
-│                    │                                      │
-│  ┌────────────────▼──────────────────┐                   │
-│  │  Background Queue                  │                   │
-│  │  Timeout: 60 секунд               │                   │
-│  │  Для: обычные broadcasts           │                   │
-│  │  Приоритет: низкий                 │                   │
-│  └────────────────┬──────────────────┘                   │
-│                    │                                      │
-│                    ▼                                      │
-│  Parallel broadcast:  все receivers одновременно         │
-│  Ordered broadcast:   один за другим по приоритету       │
-│  Sticky broadcast:    deprecated (API 21+)               │
-└─────────────────────────────────────────────────────────┘
-```
-
-Подробный механизм описан в [[android-broadcast-internals]].
-
----
-
-## WindowManagerService (WMS)
-
-### Роль WMS
-
-WMS управляет **окнами** (Window), а не Activity. Одна Activity может иметь несколько окон (основное + Dialog + PopupWindow + Toast).
-
-```
-┌────────────────────────────────────────────────────────────────────┐
-│                  WindowManagerService Architecture                  │
-│                                                                     │
-│  ┌────────────┐   ┌────────────┐   ┌────────────┐                 │
-│  │  App 1     │   │  App 2     │   │  SystemUI  │                 │
-│  │  Window    │   │  Window    │   │  Window    │   Client Side   │
-│  └─────┬──────┘   └─────┬──────┘   └─────┬──────┘                 │
-│        │                 │                 │                        │
-│  ══════╪═════════════════╪═════════════════╪═══ Binder ════════    │
-│        │                 │                 │                        │
-│  ┌─────▼─────────────────▼─────────────────▼──────────────────┐   │
-│  │              WindowManagerService                           │   │
-│  │                                                             │   │
-│  │  ┌──────────────────┐   ┌──────────────────────────────┐   │   │
-│  │  │  WindowState     │   │  DisplayContent               │   │   │
-│  │  │  (per window)    │   │  (per display)                │   │   │
-│  │  │  • z-order       │   │  • TaskDisplayArea            │   │   │
-│  │  │  • visibility    │   │  │  └── Task                  │   │   │
-│  │  │  • surface       │   │  │      └── ActivityRecord    │   │   │
-│  │  │  • input config  │   │  │          └── WindowState   │   │   │
-│  │  └──────────────────┘   │  • ImeContainer              │   │   │
-│  │                          │  • StatusBarContainer        │   │   │
-│  │                          │  • NavigationBarContainer    │   │   │
-│  │                          └──────────────────────────────┘   │   │
-│  │                                                             │   │
-│  │  ┌──────────────────┐   ┌──────────────────────────────┐   │   │
-│  │  │  WindowAnimator  │   │  InputMonitor                │   │   │
-│  │  │  (transitions)   │   │  (touch → correct window)    │   │   │
-│  │  └──────────────────┘   └──────────────────────────────┘   │   │
-│  └─────────────────────────────┬───────────────────────────────┘   │
-│                                 │                                   │
-│  ═══════════════════════════════╪═══════════════════════════════   │
-│                                 ▼                                   │
-│  ┌─────────────────────────────────────────────────────────────┐   │
-│  │                    SurfaceFlinger                             │   │
-│  │          Композиция слоёв → вывод на экран                   │   │
-│  │          (отдельный native-процесс)                           │   │
-│  └─────────────────────────────────────────────────────────────┘   │
-└────────────────────────────────────────────────────────────────────┘
-```
-
-### Window Types и Z-ordering
-
-```
-Z-order (сверху → вниз):
-
-  2999 ── TYPE_ACCESSIBILITY_OVERLAY    (TalkBack overlay)
-  2032 ── TYPE_NAVIGATION_BAR_PANEL
-  2019 ── TYPE_NAVIGATION_BAR
-  2011 ── TYPE_STATUS_BAR_ADDITIONAL
-  2000 ── TYPE_STATUS_BAR              (строка состояния)
-  ─────── SYSTEM WINDOWS ───────────────────────────
-  1999 ── TYPE_TOAST                   (Toast messages)
-  1002 ── TYPE_APPLICATION_OVERLAY     (SYSTEM_ALERT_WINDOW)
-  1000 ── TYPE_APPLICATION_PANEL
-  ─────── APPLICATION WINDOWS ──────────────────────
-     3  ── TYPE_APPLICATION_SUB_PANEL  (PopupWindow)
-     2  ── TYPE_APPLICATION_MEDIA_OVERLAY
-     1  ── TYPE_BASE_APPLICATION       (Activity окно)
-  ─────── WALLPAPER ────────────────────────────────
-     1  ── TYPE_WALLPAPER
-```
-
-### WMS и Input Events
-
-WMS отвечает за маршрутизацию input events (touch, key) к правильному окну:
-
-```
-Hardware (touchscreen)
-       │
-       ▼
-Linux Input Driver (/dev/input/eventX)
-       │
-       ▼
-InputFlinger (native daemon)
-       │
-       ▼
-InputDispatcher
-       │    Спрашивает WMS: какое окно
-       │    находится под координатами (x, y)?
-       │    WMS проверяет z-order и visibility
-       │
-       ▼
-InputChannel (socket pair)
-       │
-       ▼
-App Process → ViewRootImpl → DecorView → View hierarchy
-```
-
-Подробнее об управлении окнами: [[android-window-system]].
-
----
-
-## PackageManagerService (PMS)
-
-### Роль PMS
-
-PMS — "реестр" всего установленного на устройстве. Он сканирует APK при загрузке, хранит информацию о пакетах, управляет разрешениями, разрешает интенты.
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│                  PackageManagerService                           │
-│                                                                  │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │                    Данные PMS                              │  │
-│  │                                                            │  │
-│  │  /data/system/packages.xml    ← Все установленные пакеты  │  │
-│  │  /data/system/packages.list   ← UID mapping               │  │
-│  │  /data/app/                   ← APK-файлы (третьи лица)   │  │
-│  │  /system/app/                 ← Системные приложения       │  │
-│  │  /system/priv-app/            ← Привилегированные прил.    │  │
-│  │  /product/app/                ← Vendor-приложения          │  │
-│  └──────────────────────────────────────────────────────────┘  │
-│                                                                  │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │                 Ключевые операции                          │  │
-│  │                                                            │  │
-│  │  resolveIntent()     ← Найти Activity/Service для Intent  │  │
-│  │  getPackageInfo()    ← Метаданные пакета                  │  │
-│  │  checkPermission()   ← Проверка разрешений                │  │
-│  │  installPackage()    ← Установка APK                      │  │
-│  │  deletePackage()     ← Удаление приложения                │  │
-│  │  getInstalledApps()  ← Список установленных               │  │
-│  └──────────────────────────────────────────────────────────┘  │
-└────────────────────────────────────────────────────────────────┘
-```
-
-### Сканирование пакетов при загрузке
-
-При каждом запуске Android PMS сканирует все APK:
-
-```
-PMS Boot Scan:
-     │
-     ├── Читаем /data/system/packages.xml (кэш предыдущего сканирования)
-     │
-     ├── Сканируем /system/framework/ (framework JARs)
-     │
-     ├── Сканируем /system/app/ + /system/priv-app/ (системные)
-     │        │
-     │        ├── Проверяем: файл изменился? (timestamp, size)
-     │        ├── Да → пересканировать AndroidManifest.xml
-     │        └── Нет → использовать кэш
-     │
-     ├── Сканируем /data/app/ (пользовательские)
-     │        │
-     │        └── Для каждого APK:
-     │             ├── Parse AndroidManifest.xml
-     │             ├── Извлечь: activities, services, receivers,
-     │             │   providers, permissions, intents
-     │             ├── Назначить/проверить UID
-     │             └── Обновить internal structures
-     │
-     ├── Reconcile: удалить записи о деинсталлированных пакетах
-     │
-     └── Записать обновлённый packages.xml
-```
-
-**Оптимизация Android 14+:** Инкрементальное сканирование — PMS проверяет только изменённые пакеты вместо полного ресканирования, что ускоряет загрузку на 30-50%.
-
-### Permission Model
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                    Android Permission Model                       │
-│                                                                   │
-│  Install-time permissions (normal)                                │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │  INTERNET, BLUETOOTH, VIBRATE, ACCESS_NETWORK_STATE        │  │
-│  │  → Автоматически даются при установке                      │  │
-│  │  → protectionLevel="normal"                                │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  Runtime permissions (dangerous) — Android 6.0+                   │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │  CAMERA, LOCATION, CONTACTS, MICROPHONE, STORAGE           │  │
-│  │  → Запрашиваются в runtime через dialog                    │  │
-│  │  → protectionLevel="dangerous"                             │  │
-│  │  → Группированы в permission groups                        │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  Signature permissions                                            │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │  BIND_NOTIFICATION_LISTENER_SERVICE, READ_LOGS              │  │
-│  │  → Только для приложений с тем же signing key               │  │
-│  │  → protectionLevel="signature"                              │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                                                                   │
-│  Privileged permissions                                           │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │  INSTALL_PACKAGES, STATUS_BAR                               │  │
-│  │  → Только для /system/priv-app/ + whitelist                │  │
-│  │  → protectionLevel="signature|privileged"                   │  │
-│  └────────────────────────────────────────────────────────────┘  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Intent Resolution
-
-Когда приложение вызывает `startActivity(intent)`, PMS разрешает Intent:
-
-```kotlin
-// Что происходит внутри PMS при resolveActivity():
-
-// 1. Explicit Intent — прямое указание
-// Intent(context, DetailActivity::class.java)
-// → PMS находит по packageName + className
-
-// 2. Implicit Intent — по action/category/data
-// Intent(Intent.ACTION_VIEW, Uri.parse("https://..."))
-// → PMS ищет в реестре IntentFilter'ов:
-//   a) Совпадение action
-//   b) Совпадение category (CATEGORY_DEFAULT обязательна)
-//   c) Совпадение data (scheme, host, path, MIME type)
-//   d) Если несколько → Chooser dialog
-```
-
-Подробности разрешения интентов: [[android-intent-internals]].
-
----
-
-## PowerManagerService
-
-### Управление состоянием устройства
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                  PowerManagerService                           │
-│                                                                │
-│  Состояния устройства:                                        │
-│                                                                │
-│  ┌─────────┐    user activity    ┌─────────────┐             │
-│  │  AWAKE  │◄────────────────────│  DOZE       │             │
-│  │         │────────────────────►│  (Dream/    │             │
-│  │ Screen  │    inactivity       │   Ambient)  │             │
-│  │   ON    │    timeout          │             │             │
-│  └────┬────┘                     └──────┬──────┘             │
-│       │                                  │                    │
-│       │         ┌─────────────┐          │                    │
-│       └────────►│   ASLEEP    │◄─────────┘                   │
-│     power btn   │             │    timeout                    │
-│                 │  Screen OFF │                               │
-│                 └─────────────┘                               │
-│                                                                │
-│  WakeLock типы:                                               │
-│  ┌──────────────────┬──────────────────────────────────────┐ │
-│  │ PARTIAL           │ CPU ON, экран и клавиатура OFF       │ │
-│  │ SCREEN_DIM        │ CPU ON, экран DIM, клавиатура OFF    │ │
-│  │ SCREEN_BRIGHT     │ CPU ON, экран BRIGHT, клавиатура OFF │ │
-│  │ FULL              │ Всё ON (deprecated)                  │ │
-│  │ PROXIMITY_SCREEN  │ Датчик приближения управляет экраном │ │
-│  └──────────────────┴──────────────────────────────────────┘ │
-│                                                                │
-│  ⚠️ WakeLock = источник battery drain #1                      │
-│  Всегда используйте timeout: acquire(10 * 60 * 1000L)        │
-└──────────────────────────────────────────────────────────────┘
-```
-
-PowerManager взаимодействует с kernel через:
-- `/sys/power/state` — управление состоянием CPU (mem/freeze)
-- `wakeup_sources` в sysfs — kernel wakelocks
-- Подробнее о kernel-механизме: [[android-kernel-extensions]]
-
----
-
-## Другие ключевые сервисы
-
-### Обзор
-
-| Сервис | Назначение | AIDL-интерфейс |
-|--------|-----------|----------------|
-| **InputManagerService** | Маршрутизация input events | IInputManager |
-| **AlarmManagerService** | Exact/inexact alarms, RTC wakeups | IAlarmManager |
-| **JobSchedulerService** | Отложенные задачи с constraints | IJobScheduler |
-| **ConnectivityService** | Управление сетевыми подключениями | IConnectivityManager |
-| **NotificationManagerService** | Уведомления, каналы, Do Not Disturb | INotificationManager |
-| **LocationManagerService** | GPS, network location, geofencing | ILocationManager |
-| **AudioService** | Микширование звука, volume, routing | IAudioService |
-| **CameraService** | Доступ к камерам (native, HAL) | ICameraService |
-| **ClipboardService** | Буфер обмена (Primary Clip) | IClipboard |
-| **TelephonyRegistry** | Состояние SIM, сигнал, звонки | ITelephonyRegistry |
-
-### Взаимодействие сервисов
-
-Даже простая операция вовлекает множество сервисов:
-
-```
-Пример: отправка уведомления
-
-App.notify()
-     │
-     ▼
-NotificationManagerService
-     │
-     ├── checkPermission() → PMS
-     │      (POST_NOTIFICATIONS permission, Android 13+)
-     │
-     ├── processNotification()
-     │      │
-     │      ├── Создать NotificationRecord
-     │      ├── Применить DND фильтры
-     │      └── Определить ranking
-     │
-     ├── updateNotificationViews() → WMS
-     │      (показать heads-up notification)
-     │
-     ├── playSound() → AudioService
-     │
-     ├── vibrate() → VibratorManagerService
-     │
-     └── updateStatusBar() → StatusBarManagerService → SystemUI
-```
-
----
-
-## getSystemService(): путь вызова
-
-Когда приложение вызывает `getSystemService()`, происходит следующее:
-
-```kotlin
-// Код в приложении:
-val windowManager = getSystemService(Context.WINDOW_SERVICE)
-    as WindowManager
-```
-
-```
-getSystemService("window")
-       │
-       ▼
-ContextImpl.getSystemService()
-       │
-       ▼
-SystemServiceRegistry.getSystemService()
-       │   (статический реестр: String → ServiceFetcher)
-       │   Зарегистрированы все ~100 сервисов
-       │
-       ▼
-ServiceFetcher.getService()
-       │   Для WMS:
-       │   CachedServiceFetcher → создаёт WindowManagerImpl
-       │
-       ▼
-WindowManagerImpl (обёртка в процессе приложения)
-       │   Содержит ссылку на IWindowManager.Stub.Proxy
-       │
-       ▼
-При вызове метода → Binder IPC → system_server → WMS
-```
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│            SystemServiceRegistry (в app process)                 │
-│                                                                  │
-│  static {                                                        │
-│    registerService(WINDOW_SERVICE, WindowManager.class,          │
-│        (ctx) -> new WindowManagerImpl(ctx));                     │
-│                                                                  │
-│    registerService(ACTIVITY_SERVICE, ActivityManager.class,      │
-│        (ctx) -> new ActivityManager(ctx));                       │
-│                                                                  │
-│    registerService(ALARM_SERVICE, AlarmManager.class,            │
-│        (ctx) -> new AlarmManager(...));                          │
-│                                                                  │
-│    // ... ~100 сервисов                                          │
-│  }                                                               │
-│                                                                  │
-│  Каждый ServiceFetcher создаёт client-side proxy,               │
-│  который внутри делает Binder IPC                                │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Механизм получения Binder-ссылки на сервис
-
-```
-App Process                        ServiceManager              system_server
-     │                                    │                          │
-     │  getService("window")              │                          │
-     │──────────────────────────────────►│                          │
-     │                                    │  (lookup в таблице)      │
-     │  IBinder reference                 │                          │
-     │◄──────────────────────────────────│                          │
-     │                                    │                          │
-     │  IWindowManager.Stub.asInterface(binder)                     │
-     │  → возвращает Proxy                │                          │
-     │                                    │                          │
-     │  proxy.addWindow(...)              │                          │
-     │──────────────────────────────────────────────────────────────►│
-     │                                                               │
-     │  result                                                       │
-     │◄──────────────────────────────────────────────────────────────│
-```
-
-Подробнее о механизме Binder IPC: [[android-binder-ipc]].
-
----
-
-## Watchdog: защита от зависаний
-
-System Server запускает Watchdog — специальный thread, который мониторит все критические lock-и и thread'ы:
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│                        Watchdog                                 │
-│                                                                 │
-│  Каждые 30 секунд:                                             │
-│                                                                 │
-│  1. Для каждого мониторимого сервиса:                          │
-│     ├── Попытка взять lock сервиса                             │
-│     ├── Timeout 1: 30s → WARNING (dump stacks)                 │
-│     └── Timeout 2: 60s → FATAL (reboot system)                │
-│                                                                 │
-│  Мониторимые сервисы:                                          │
-│  ┌─────────────────────────────────────────────────────────┐   │
-│  │  AMS.mGlobalLock    (Activity global lock)               │   │
-│  │  WMS.mGlobalLock    (Window global lock)                 │   │
-│  │  PMS.mLock          (Package manager lock)               │   │
-│  │  PowerMS.mLock      (Power manager lock)                 │   │
-│  │  InputDispatcher    (input processing)                    │   │
-│  │  Main Thread        (message queue)                       │   │
-│  │  Display Thread     (display updates)                     │   │
-│  │  Animation Thread   (window animations)                   │   │
-│  │  SurfaceAnimation   (surface transitions)                 │   │
-│  └─────────────────────────────────────────────────────────┘   │
-│                                                                 │
-│  При срабатывании:                                             │
-│  1. Dump all threads → /data/anr/traces.txt                    │
-│  2. Dump kernel threads                                         │
-│  3. Kill system_server (PID 1 init перезапустит)               │
-│  4. → Soft reboot (Zygote перезапуск)                          │
-│                                                                 │
-│  Пользователь видит: "System UI isn't responding"              │
-└────────────────────────────────────────────────────────────────┘
-```
-
-**Почему это важно для разработчика:** deadlock в system_server (например, AMS ждёт WMS lock, а WMS ждёт AMS lock) приводит к перезагрузке. Это одна из причин разделения AMS/ATMS в Android 10.
-
----
-
-## Отладка System Services
-
-### dumpsys: основной инструмент
+`dumpsys` asks a running service to print diagnostic state where the service implements a dump path and the caller has permission. Output is not a stable app API, and availability differs by service, Android release, user build, and privilege. The [dumpsys guide](https://developer.android.com/tools/dumpsys) shows the command form and examples. On a device you own and are authorized to inspect, start with a bounded question:
 
 ```bash
-# Список всех зарегистрированных сервисов
-adb shell service list
-
-# Подробная информация о конкретном сервисе
-adb shell dumpsys activity           # AMS: процессы, activities, broadcasts
-adb shell dumpsys activity processes  # Только процессы с OOM adj
-adb shell dumpsys activity activities # Activity стеки
-adb shell dumpsys activity broadcasts # Pending broadcasts
-adb shell dumpsys activity services   # Running services
-
-adb shell dumpsys window             # WMS: окна, z-order, displays
-adb shell dumpsys window displays    # Конфигурация дисплеев
-adb shell dumpsys window windows     # Все окна
-
-adb shell dumpsys package            # PMS: все пакеты (ОГРОМНЫЙ вывод)
-adb shell dumpsys package com.example.app  # Конкретный пакет
-
-adb shell dumpsys power              # PowerManager: wakelocks, screen state
-adb shell dumpsys alarm              # AlarmManager: pending alarms
-adb shell dumpsys jobscheduler       # JobScheduler: scheduled jobs
-adb shell dumpsys notification       # NotificationManager
-
-# Статистика Binder-вызовов
-adb shell dumpsys binder_calls_stats
+adb shell dumpsys -l
+adb shell dumpsys activity
+adb shell dumpsys window
+adb shell dumpsys package com.example.app
+adb shell dumpsys power
 ```
 
-### Полезные комбинации
+These commands ask for snapshots; they do not change system state. Their output can be large, permission-limited, or formatted differently on another build. Prefer targeted options documented for the service and capture a timestamp/build fingerprint when comparing results. `adb shell dumpsys activity` is a broad activity-system dump, not a universal process-kill explanation. `dumpsys package` reflects package-manager state, not necessarily every runtime permission or app-op decision at the instant of a later operation.
 
-```bash
-# Найти почему приложение убито
-adb shell dumpsys activity processes | grep -A 5 "com.example.app"
-# Смотрите: oom adj, state, lastPss
+For an ANR, inspect the ANR trace and identify the blocked thread and wait chain; a system API call may be where the app is waiting, not the root cause. Android's [ANR guidance](https://developer.android.com/topic/performance/vitals/anr) explains main-thread responsiveness. A Binder call on the main thread can block, but “all calls through `getSystemService()` are IPC” is false: retrieving a cached manager is ordinarily local; a later manager operation may or may not call remotely. Move genuinely blocking work off the UI thread, but do not blindly move every API call to a worker: some APIs require a specific thread or lifecycle, and moving the call does not fix a server-side lock cycle.
 
-# Проверить OOM priorities всех процессов
-adb shell dumpsys activity o
-# Или:
-adb shell cat /proc/*/oom_score_adj
+For an app process that disappeared, correlate process state, memory pressure, user-visible importance, and system logs. Do not infer cause from a retained Recent-task card: task history and process lifetime are separate. For a slow launch, separate process start, app initialization, first draw, and presentation of a frame; use traces rather than guessing from service names. [[android-app-startup-performance]] gives a measurement route.
 
-# Диагностика медленного запуска
-adb shell dumpsys activity starter
-# Показывает pending activity starts, timing
+### A practical ownership checklist
 
-# Watchdog dumps при зависании
-adb shell cat /data/anr/traces.txt
-```
+1. **Name the user-visible symptom.** Is a callback absent, an operation denied, a frame late, a process gone, or a job interrupted?
+2. **Find the public contract.** Check API-level, permission, lifecycle, thread, and background-execution requirements.
+3. **Locate the state owner.** Use framework docs and current AOSP source for AMS/ATMS, WMS, package management, power, or another service.
+4. **Draw the boundary actually crossed.** Distinguish local manager lookup, synchronous Binder, asynchronous callback, native service, and kernel interaction.
+5. **Collect scoped evidence.** Use app traces, ANR data, `dumpsys`, and logs available on the tested build. Record device, Android version, user state, and reproduction steps.
+6. **Test a competing explanation.** A visible task may have no process; an existing window may have no presented frame; a declared permission may not be granted; a successful API return may not mean the work completed.
+7. **Fix at the owning layer.** Change app lifecycle or threading when the app owns the bug; report a platform/vendor issue with reproducible evidence when the failure is below the app contract.
 
----
+## Common misconceptions
 
-## Реальные кейсы
+| Claim | More accurate model |
+|---|---|
+| “`system_server` is one service containing all Android system services.” | It is one important process hosting many services. Other platform services run elsewhere, and process placement can change. |
+| “Every framework service has its own AIDL interface.” | Some expose Binder interfaces; others use local interfaces, callbacks, native IPC, or internal implementation details. |
+| “Every `getSystemService()` call performs Binder IPC.” | The call obtains an app-side manager through context/registry code. A later method may perform IPC, local work, or both. |
+| “The foreground-service process cannot be killed.” | Foreground services have user-visible and policy requirements, but they do not create an absolute process-survival guarantee. |
+| “Recent tasks are running processes.” | A task may remain in history after its process exits. Launching it can require a new process. |
+| “A manifest permission means the call will succeed.” | Declaration, runtime grant, special access, app-op, caller identity, user state, and service-specific policy can all matter. |
+| “A Watchdog log always means a 60-second wait followed by reboot.” | Monitoring and recovery depend on current implementation, settings, hardware, and failure type. |
+| “A system-server trace proves the app has drawn.” | Activity/task coordination and frame production/presentation are separate stages. |
 
-### Кейс 1: Deadlock в System Server (Google, 2018)
+## Connections and next steps
 
-**Проблема:** На Android 8.x пользователи сообщали о спонтанных "soft reboot" — перезагрузка без выключения экрана.
+- [[android-binder-ipc]] — transaction, identity, thread-pool, callback, and death semantics.
+- [[android-boot-process]] — how `init`, Zygote, and `SystemServer` fit into startup.
+- [[android-art-runtime]] — ART execution and the system/app runtime boundary.
+- [[android-activitythread-internals]] — client-side lifecycle and application threads.
+- [[android-window-system]] — windows, surfaces, displays, input, and frame presentation.
+- [[android-process-memory]] — process importance, memory pressure, and reclaim.
+- [[android-handler-looper]] — event loops and main-thread responsiveness.
+- [[android-app-components]] and [[android-service-internals]] — public component and service lifecycle contracts.
+- [[android-broadcast-internals]] and [[android-intent-internals]] — delivery and resolution behavior.
+- [[android-kernel-extensions]] — Binder driver, SELinux, lmkd, and kernel interactions.
 
-**Причина:** AMS и WMS использовали вложенные lock-и:
-```
-Thread A: AMS.lock → вызов WMS метода → ждёт WMS.lock
-Thread B: WMS.lock → вызов AMS метода → ждёт AMS.lock
-→ DEADLOCK → Watchdog → reboot
-```
+The most reliable way to learn `system_server` is to follow one request at a time: begin with the public API, identify the state owner, verify the actual process boundary in the release's source, and confirm the behavior with a trace or service dump. The request path is a graph with branches and asynchronous edges—not a memorized chain of service acronyms.
 
-**Решение:** Рефакторинг в Android 10 — разделение AMS на AMS + ATMS, уменьшение scope lock-ов, введение `mGlobalLock` с чётким ordering правилом.
+## Sources and implementation snapshots
 
-**Урок:** Именно поэтому AMS/ATMS разделены — не для "чистоты архитектуры", а для предотвращения deadlock.
+Public behavior should be checked against Android's documentation for the API level under test. AOSP source links below track `refs/heads/main` as retrieved on 2026-11-06; they are moving implementation snapshots, not stable API contracts. The accompanying local cache records HTTP status, retrieval identity, extracted text, and SHA-256 for every attempt. Two outdated routes returned 404 and are retained as failed, uncited attempts.
 
-### Кейс 2: PMS сканирование замедляет загрузку (OEM, 2020)
+### Current AOSP implementation inspected
 
-**Проблема:** Устройство с 200+ предустановленными приложениями загружалось 2+ минуты. PMS сканировал каждый APK последовательно.
+- [`SystemServer.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/java/com/android/server/SystemServer.java)
+- [`SystemServiceManager.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/SystemServiceManager.java)
+- [`ActivityManagerService.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/am/ActivityManagerService.java)
+- [`ActivityTaskManagerService.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/wm/ActivityTaskManagerService.java)
+- [`OomAdjuster.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/am/OomAdjuster.java)
+- [`WindowManagerService.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/wm/WindowManagerService.java)
+- [`PackageManagerService.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/pm/PackageManagerService.java)
+- [`Watchdog.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/Watchdog.java)
+- [`SystemServiceRegistry.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/app/SystemServiceRegistry.java)
+- [`ContextImpl.java`](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/app/ContextImpl.java)
 
-**Метрики:** PMS boot scan занимал 45 секунд из 120 секунд загрузки.
+### Public Android documentation
 
-**Решение:**
-1. Параллельное сканирование пакетов (Android 11+)
-2. Инкрементальное сканирование (только изменённые пакеты)
-3. Оптимизация parsing AndroidManifest.xml (binary XML reader)
+- [Process lifecycle](https://developer.android.com/guide/components/activities/process-lifecycle)
+- [`Context.getSystemService(Class)`](<https://developer.android.com/reference/android/content/Context#getSystemService(java.lang.Class)>)
+- [Low memory killer daemon](https://source.android.com/docs/core/perf/lmkd)
+- [Binder overview](https://source.android.com/docs/core/architecture/ipc/binder-overview)
+- [Permission overview](https://developer.android.com/guide/topics/permissions/overview)
+- [Foreground services](https://developer.android.com/develop/background-work/services/fgs)
+- [Persistent work with WorkManager](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started)
+- [`PowerManager`](https://developer.android.com/reference/android/os/PowerManager)
+- [`JobScheduler`](https://developer.android.com/reference/android/app/job/JobScheduler)
+- [ANR guidance](https://developer.android.com/topic/performance/vitals/anr)
+- [`RunningAppProcessInfo`](https://developer.android.com/reference/android/app/ActivityManager.RunningAppProcessInfo)
+- [`dumpsys`](https://developer.android.com/tools/dumpsys)
 
-**Результат:** Время загрузки сократилось с 120 до 50 секунд на том же устройстве.
+### Reading implementation without overgeneralizing
 
----
+- Fowler's *Patterns of Enterprise Application Architecture* can help recognize the service-locator vocabulary; it does not establish that Android's Binder manager implements the entire pattern in one way.
+- GoF's *Design Patterns* provides mediator and façade vocabulary; service boundaries in AOSP should be identified from code rather than mapped one-to-one to a pattern label.
+- Tanenbaum's *Modern Operating Systems* is a background reference for resource management and process models, not documentation of Android's current process-importance values.
 
-## Подводные камни
-
-### Ошибка 1: Вызов системных сервисов до их готовности
-
-**Почему происходит:** В `Application.onCreate()` или `ContentProvider.onCreate()` не все сервисы готовы. Например, `JobSchedulerService` стартует в Phase 3 (Other Services), а `ContentProvider.onCreate()` вызывается раньше.
-
-**Как избежать:** Не регистрируйте jobs или alarms в `onCreate()` напрямую. Используйте `ProcessLifecycleOwner` или отложите через `Handler.post()`.
-
-### Ошибка 2: Блокирующие Binder-вызовы на Main Thread
-
-**Почему происходит:** Каждый вызов `getSystemService()` и последующие операции — это Binder IPC. Если system_server перегружен (например, при загрузке), Binder-вызов может занять секунды.
-
-**Как избежать:** Переносите тяжёлые вызовы (`PackageManager.getInstalledApplications()`, `ActivityManager.getRunningAppProcesses()`) в фоновый поток.
-
-### Ошибка 3: Неправильная работа с OOM Adjuster
-
-**Почему происходит:** Разработчики используют `startService()` (OOM adj 500) вместо `startForegroundService()` (OOM adj 200) для длительных задач. Сервис убивается через 30 минут.
-
-**Как избежать:** Для задач длительнее 10 минут используйте Foreground Service с notification. Для periodических задач — WorkManager.
-
----
-
-## Мифы и заблуждения
-
-**Миф:** "System Server — это один сервис."
-
-**Реальность:** System Server — это процесс, содержащий ~100 отдельных сервисов. Каждый сервис имеет свой AIDL-интерфейс и доступен через Binder.
-
----
-
-**Миф:** "Если приложение в Recent Tasks, оно работает."
-
-**Реальность:** Recent Tasks — это список задач в ATMS, а не список процессов. Процесс приложения может быть убит AMS (OOM Adjuster), но запись в Recent Tasks остаётся. При тапе на неё произойдёт cold start.
-
----
-
-**Миф:** "`getSystemService()` — дорогая операция, нужно кэшировать."
-
-**Реальность:** `SystemServiceRegistry` уже кэширует proxy-объекты через `CachedServiceFetcher`. Повторный вызов `getSystemService()` возвращает кэшированный объект без Binder IPC. Кэширование вручную не нужно.
-
----
-
-**Миф:** "Все системные сервисы работают в одном потоке."
-
-**Реальность:** System Server имеет пул из 31+ Binder thread. Каждый входящий Binder-вызов обрабатывается в отдельном потоке. Поэтому все сервисы используют synchronized блоки — параллельные вызовы реальны.
-
----
-
-## Эволюция System Services по версиям
-
-| Версия | Изменение | Причина |
-|--------|----------|---------|
-| Android 5.0 | ART вместо Dalvik, 64-bit support | Производительность |
-| Android 6.0 | Runtime Permissions в PMS | Приватность пользователя |
-| Android 8.0 | Treble: HIDL, split system/vendor | Ускорение обновлений |
-| Android 8.0 | Background execution limits | Battery life |
-| Android 9.0 | ClientTransaction в AMS/ATMS | Предсказуемый lifecycle |
-| Android 10 | AMS → AMS + ATMS split | Deadlock prevention |
-| Android 10 | Scoped Storage (MediaStore) | Приватность файлов |
-| Android 11 | Параллельное сканирование PMS | Ускорение загрузки |
-| Android 12 | Generic Kernel Image (GKI) | Унификация ядра |
-| Android 12 | Material You → WMS changes | Dynamic theming |
-| Android 13 | Per-app language → PMS extension | Локализация |
-| Android 14 | Predictive back → WMS transitions | UX улучшение |
-| Android 15 | Further ATMS refactoring | Multi-display support |
-
----
-
-## Практическое применение
-
-1. **При отладке ANR** → `dumpsys activity` покажет текущий стек Activity, pending broadcasts, blocked processes
-2. **При оптимизации запуска** → понимание Zygote → SystemServer → AMS → Activity chain помогает определить bottleneck
-3. **При работе с permissions** → знание PMS + runtime permission flow предотвращает SecurityException
-4. **При проектировании фоновой работы** → OOM Adjuster определяет, выживет ли ваш процесс; используйте правильный mechanism (Foreground Service, WorkManager, BroadcastReceiver)
-5. **При работе с multi-window** → WMS управляет Display Areas и Task Fragments, понимание Z-ordering помогает с overlay/dialog проблемами
-
----
-
-## Связи
-
-### Пререквизиты
-- [[android-binder-ipc]] — все сервисы доступны через Binder IPC
-- [[android-boot-process]] — как System Server запускается из Zygote
-- [[android-architecture]] — общая архитектура Android
-
-### Дополняющие материалы
-- [[android-activitythread-internals]] — клиентская сторона (как app process общается с AMS)
-- [[android-handler-looper]] — Message Queue, на которой работает main thread system_server
-- [[android-window-system]] — детальное описание управления окнами (WMS API)
-- [[android-process-memory]] — LMK, OOM adjuster с точки зрения приложения
-- [[android-service-internals]] — Service lifecycle (прикладной уровень)
-- [[android-broadcast-internals]] — механизм broadcast dispatch
-- [[android-intent-internals]] — Intent resolution через PMS
-
-### Kernel-уровень
-- [[android-kernel-extensions]] — lmkd, wakelocks, SELinux на уровне ядра
-
----
-
-## Источники
-
-### Теоретические основы
-| Источник | Применение |
-|----------|-----------|
-| Fowler M. *Patterns of Enterprise Application Architecture* (2002) | Service Locator → ServiceManager |
-| GoF. *Design Patterns* (1994) | Mediator Pattern → AMS координация; Watchdog Pattern |
-| Dijkstra E. *On the role of scientific thought* (1974) | Separation of Concerns — декомпозиция на ~100 сервисов |
-| Tanenbaum A. *Modern Operating Systems* (1992) | Resource Management — модель управления ресурсами |
-| Kopetz H. *Real-Time Systems* (1997) | Watchdog — мониторинг жизнеспособности |
-| Corbató F. et al. *An Experimental Time-Sharing System* (1962, AFIPS) | Multilevel Feedback Queue → OomAdjuster |
-
-### AOSP Source Code
-- [SystemServer.java](https://cs.android.com/android/platform/superproject/+/master:frameworks/base/services/java/com/android/server/SystemServer.java) — точка входа system_server
-- [ActivityManagerService.java](https://cs.android.com/android/platform/superproject/+/master:frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java) — AMS
-- [ActivityTaskManagerService.java](https://cs.android.com/android/platform/superproject/+/master:frameworks/base/services/core/java/com/android/server/wm/ActivityTaskManagerService.java) — ATMS
-- [WindowManagerService.java](https://cs.android.com/android/platform/superproject/+/master:frameworks/base/services/core/java/com/android/server/wm/WindowManagerService.java) — WMS
-- [PackageManagerService.java](https://cs.android.com/android/platform/superproject/+/master:frameworks/base/services/core/java/com/android/server/pm/PackageManagerService.java) — PMS
-- [OomAdjuster.java](https://cs.android.com/android/platform/superproject/+/master:frameworks/base/services/core/java/com/android/server/am/OomAdjuster.java) — OOM adj calculation
-- [SystemServiceManager.java](https://cs.android.com/android/platform/superproject/+/master:frameworks/base/services/core/java/com/android/server/SystemServiceManager.java) — lifecycle management
-- [Watchdog.java](https://cs.android.com/android/platform/superproject/+/master:frameworks/base/services/core/java/com/android/server/Watchdog.java) — deadlock detection
-
-### Книги
-- Vasavada N. *Android Internals: A Confectioner's Cookbook* (2019) — Chapter 6: System Services
-- Meier R. *Professional Android* (2018, 4th ed) — Chapter 18: System Services architecture
-- Levin J. *Android Internals: Power User's View* (2015) — system_server analysis
-
-### Конференции и статьи
-- [Inside Android's ActivityManagerService](https://elinux.org/Android_Notes) — eLinux.org
-- [Android Booting — System Server](https://source.android.com/docs/core/architecture) — AOSP docs
-- [WindowManager Overview](https://source.android.com/docs/core/display/wm) — Android Source
-- [Android Low Memory Killer](https://source.android.com/docs/core/perf/lmkd) — lmkd documentation
-
----
-
-<!--
-ПЕРЕД СОХРАНЕНИЕМ:
-☑ Суть/главный инсайт в первых предложениях
-☑ Открытие через конкретный пример (startActivity → 5 сервисов)
-☑ Минимум 2 визуальные схемы (15+ ASCII-диаграмм)
-☑ Реальные кейсы с цифрами (deadlock fix, PMS scan optimization)
-☑ Раздел "мифы" не пустой (4 мифа)
-☑ Actionable в конце (5 пунктов)
-☑ 2000+ слов
-☑ Мосты между разделами через wiki-links
-☑ Нет дублирования с android-architecture.md
--->
+The original chapter listed several incident stories and exact performance/timeout figures without reproducible primary evidence. Those claims were removed rather than repeated as facts. For performance diagnosis, capture a trace and define the measured interval; for incident reports, retain the device/build, reproduction, and source record.

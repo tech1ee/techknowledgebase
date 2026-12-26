@@ -21,8 +21,8 @@ cs-foundations:
 status: published
 reading_time: 38
 difficulty: 3
+type: concept
 ---
-
 # KMP Getting Started: от нуля до работающего проекта
 
 > **TL;DR:** Для старта KMP нужны: IntelliJ IDEA 2025.2.2+ или Android Studio Otter 2025.2.1+ с KMP плагином. Создать проект через [KMP Wizard](https://kmp.jetbrains.com) или IDE wizard. Для iOS нужен Mac + Xcode (запустить хотя бы раз). Preflight checks в IDE автоматически проверят окружение. Первый проект — shared data layer, не UI. Android-разработчики адаптируются за 1-2 недели.

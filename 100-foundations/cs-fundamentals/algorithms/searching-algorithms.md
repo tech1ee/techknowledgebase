@@ -1,10 +1,10 @@
 ---
-title: "Алгоритмы поиска"
+title: Searching Algorithms
 created: 2025-12-30
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
-difficulty: intermediate
+difficulty: 4
 confidence: high
 cs-foundations:
   - logarithmic-complexity
@@ -17,1901 +17,335 @@ prerequisites:
   - "[[arrays-strings]]"
   - "[[sorting-algorithms]]"
   - "[[big-o-complexity]]"
+related:
+  - "[[binary-search-pattern]]"
+  - "[[two-pointers-pattern]]"
+  - "[[trees-binary]]"
+aliases:
+  - Search Algorithms
+  - Алгоритмы поиска
 tags:
   - topic/cs-fundamentals
   - type/deep-dive
   - level/intermediate
   - interview
-related:
-  - "[[binary-search-pattern]]"
-  - "[[two-pointers-pattern]]"
-  - "[[trees-binary]]"
-
-reading_time: 75
-difficulty: 4
+reading_time: 35
 ---
 
 # Searching Algorithms
 
-## TL;DR
+A search starts with a question about a collection: does a value occur, where is its first occurrence, which records belong to a range, or what is the smallest feasible resource budget? These questions have different answer contracts. An arbitrary matching index cannot replace a first occurrence, and an insertion position does not establish membership.
 
-Searching algorithms locate elements in data structures. **Linear search** O(n) works on any data; **Binary search** O(log n) requires sorted data but is much faster. Key variations: lower/upper bound for boundaries, binary search on answer for optimization problems. Most interview problems use modified binary search on sorted/rotated arrays or search spaces.
+Read [[arrays-strings]], [[big-o-complexity]] and [[sorting-algorithms]] first. This chapter develops search from a scan to ordered boundaries and then to implicit answer spaces. [[binary-search-pattern]] provides further problem patterns; [[divide-and-conquer]] explains the broader method of reducing a problem to smaller regions. Complete implementations accompany the prose in [Python](../examples/searching_models.py), [Kotlin](../examples/SearchingAlgorithms.kt) and [Java](../examples/SearchingJava.java).
 
----
+## Begin with the question and its assumptions
 
-## Теоретические основы
+Suppose a log contains request IDs in arrival order. A scan can find the first matching request without rearranging anything. Sorting the log changes its positions and costs work, so it is useful only if the resulting index will serve enough queries. A hash index can accelerate equality lookup, while an ordered index additionally supports predecessor and range queries. The appropriate structure depends on the workload and the meaning of the answer.
 
-### Формальное определение задачи поиска
+For an unindexed sequence of arbitrary values, an unsuccessful equality search may need to inspect every element. Any unexamined position could contain the target. This gives a linear worst-case lower bound in that model. It does not forbid a hash table from providing expected constant-time lookup after an index has been built.
 
-> **Задача поиска (Search Problem):** дано множество элементов `S = {s₁, s₂, ..., sₙ}` и целевое значение `t`. Найти индекс `i` такой, что `sᵢ = t`, или определить, что `t ∉ S`.
+Ordered search makes a stronger promise: all values before a boundary belong to one category and all values after it belong to another. Comparisons can then eliminate entire regions. Preserve that promise throughout the query. Concurrent mutation, an inconsistent comparator or a changed sort key can invalidate a previously sorted index.
 
-Более общая формулировка (decision problem): для предиката `P(x)` найти `x ∈ S` такое, что `P(x) = true`.
+| Task | Answer | Useful organization |
+| --- | --- | --- |
+| First occurrence in arrival order | Matching index or absence | Scan; an auxiliary index must preserve arrival positions |
+| Membership only | Boolean or a witness | Scan, hash index, ordered index |
+| First key at least a threshold | Insertion boundary, possibly the end | Sorted random-access sequence or ordered tree |
+| Count keys in a closed range | Difference between two boundaries | Sorted index, frequency tree |
+| Minimum feasible capacity | Feasible value or explicit infeasibility | Monotone predicate with justified bounds |
 
-### Нижняя граница поиска
+## Linear search: a useful baseline
 
-> **Теорема (информационно-теоретическая нижняя граница):** Для поиска элемента в неупорядоченном множестве из `n` элементов любой детерминированный алгоритм требует `Ω(n)` сравнений в worst case.
+A scan checks positions in order and returns at the first match. Its invariant is simple: no earlier position contains the target. Therefore it returns the earliest match even when duplicates occur. It needs constant auxiliary space and at most linear comparisons. A match near the front can finish after one comparison.
 
-**Доказательство:** Если алгоритм проверил `k < n` элементов и не нашёл target, тот может быть любым из оставшихся `n - k`. Только проверив все `n`, можно гарантировать ответ.
+If the sequence is ascending, the scan can stop once a value exceeds the target: all later values are at least as large. That early exit preserves correctness but leaves the worst case linear. On the unsorted sequence `[8, 2]`, an early exit at `8` would miss `2`.
 
-> **Теорема (Binary Search оптимален):** Для поиска в отсортированном массиве из `n` элементов `Ω(log n)` сравнений необходимо и достаточно.
+The companion `linear_first` and `sorted_linear_first` functions return `-1` when absent, as do their Kotlin equivalents. Keep absence distinct from index zero. A sorted scan can be reasonable for a short sequence, sequential storage or a stream where arbitrary midpoint access is unavailable.
 
-**Доказательство (decision tree):** каждое сравнение делит пространство поиска на ≤3 части (`<`, `=`, `>`). Дерево решений с `n` возможными ответами имеет высоту ≥ `⌈log₂(n+1)⌉`. Binary search достигает этой границы.
+## Binary search finds a boundary
 
-### Историческая атрибуция
+Let `lower_bound(a, x)` return the first index whose value is at least `x`. Its result lies in `[0, n]`; `n` means every element is smaller. The related `upper_bound` finds the first value strictly greater than `x`. Both boundaries are useful even if the target is absent.
 
-| Алгоритм | Автор | Год | Ключевая идея |
-|----------|-------|-----|---------------|
-| **Linear Search** | — | Antiquity | Последовательная проверка каждого элемента |
-| **Binary Search** | John Mauchly | 1946 | Первое описание в контексте компьютеров |
-| **Binary Search (correct)** | Bottenbruch | 1962 | Первая корректная реализация (!) |
-| **Interpolation Search** | Peterson | 1957 | Оценка позиции по значению (O(log log n) avg) |
-| **Exponential Search** | Bentley & Yao | 1976 | Поиск границы + binary search |
-| **Fibonacci Search** | Kiefer | 1953 | Деление по числам Фибоначчи (без деления) |
+Consider `[1, 2, 5, 5, 5, 8]`. The lower boundary for `5` is `2`, and the upper boundary is `5`. The half-open slice `[2, 5)` contains exactly the three matching values.
 
-> **Примечательный факт (Knuth, TAOCP vol.3):** Хотя binary search был описан в 1946, первая **корректная** реализация без ошибок off-by-one появилась только в 1962 году. Даже в 2006 году Джошуа Блох обнаружил integer overflow bug в реализации binary search в Java (баг существовал 9 лет).
-
-### Корректность Binary Search
-
-**Инвариант цикла:** На каждой итерации, если target присутствует в массиве, то `target ∈ A[lo..hi]`.
-
-**Доказательство корректности (по индукции):**
-1. **База:** `lo = 0`, `hi = n-1` — весь массив
-2. **Шаг:** Пусть `mid = (lo + hi) / 2`:
-   - Если `A[mid] = target` → найден, корректно
-   - Если `A[mid] < target` → target может быть только в `A[mid+1..hi]` (т.к. массив отсортирован), устанавливаем `lo = mid + 1`
-   - Если `A[mid] > target` → target может быть только в `A[lo..mid-1]`, устанавливаем `hi = mid - 1`
-3. **Завершение:** `lo > hi` ⟹ пространство пусто ⟹ target отсутствует
-
-### Binary Search как абстракция
-
-> **Обобщённый binary search:** для монотонного предиката `P: ℤ → {false, true}` найти наименьшее `x` такое, что `P(x) = true`.
-
-```
-    ❌ ❌ ❌ ❌ ✅ ✅ ✅ ✅     ← монотонный предикат
-                ↑
-        граница перехода (partition point)
+```mermaid
+block-beta
+  columns 7
+  h["Index"] i0["0"] i1["1"] i2["2"] i3["3"] i4["4"] i5["5"]
+  v["Value"] v0["1"] v1["2"] v2["5"] v3["5"] v4["5"] v5["8"]
+  b["For target 5"] s0["smaller"] s1["smaller"] s2["lower = 2"] s3["equal"] s4["equal"] s5["upper = 5"]
+  style s2 fill:#dcfce7,stroke:#15803d
+  style s5 fill:#dbeafe,stroke:#1d4ed8
 ```
 
-Это обобщение лежит в основе паттерна **Binary Search on Answer** — одного из самых мощных алгоритмических приёмов, где binary search применяется не к массиву, а к пространству ответов.
-
----
-
-## Часть 1: Интуиция без кода
-
-> **Цель:** понять ИДЕЮ поиска до любого кода. Если ты понимаешь эти аналогии — ты уже понимаешь алгоритмы поиска.
-
-### Ты уже умеешь искать
-
-Ты выполняешь поиск каждый день, даже не задумываясь:
-
-| Ситуация | Как ты ищешь | Это и есть... |
-|----------|--------------|---------------|
-| **Ищешь ключи на столе** | Смотришь всё подряд | Linear Search |
-| **Ищешь слово в словаре** | Открываешь примерно на нужной букве, корректируешь | Binary Search |
-| **Ищешь страницу в книге по номеру** | Открываешь посередине, переходишь влево/вправо | Binary Search |
-| **Ищешь товар в алфавитном каталоге** | Сразу к нужной букве, потом уточняешь | Binary Search |
-
-### Аналогия 1: Игра "Угадай число"
-
-Представь игру: я загадал число от 1 до 100, ты угадываешь.
-
-**Глупый способ (Linear Search):**
-```
-Ты: "Это 1?"    Я: "Нет, больше"
-Ты: "Это 2?"    Я: "Нет, больше"
-Ты: "Это 3?"    Я: "Нет, больше"
-... (может занять до 100 попыток!)
-```
-
-**Умный способ (Binary Search):**
-```
-Ты: "Больше 50?"   Я: "Да"    → диапазон [51-100]
-Ты: "Больше 75?"   Я: "Нет"   → диапазон [51-75]
-Ты: "Больше 63?"   Я: "Да"    → диапазон [64-75]
-Ты: "Больше 69?"   Я: "Нет"   → диапазон [64-69]
-Ты: "Больше 66?"   Я: "Да"    → диапазон [67-69]
-Ты: "Больше 68?"   Я: "Нет"   → диапазон [67-68]
-Ты: "Это 67?"      Я: "Да!"
-
-7 вопросов вместо потенциальных 100!
-```
-
-**Почему это работает:** каждый вопрос УПОЛОВИНИВАЕТ диапазон поиска.
-- 100 → 50 → 25 → 12 → 6 → 3 → 1
-- Это 7 шагов, что равно log₂(100) ≈ 7
-
-### Аналогия 2: Словарь
-
-Как ты ищешь слово "programming" в бумажном словаре?
-
-**Глупый способ (никто так не делает):**
-```
-Открываешь страницу 1: "aardvark" — не то
-Открываешь страницу 2: "abandon" — не то
-...
-Открываешь страницу 12345: "programming" — нашёл!
-```
-
-**Умный способ (все так делают):**
-```
-1. Открываешь примерно посередине: "mountain"
-   "programming" > "mountain" → ищем во второй половине
-
-2. Открываешь примерно 3/4 книги: "something"
-   "programming" < "something" → ищем левее
-
-3. Открываешь между "mountain" и "something": "picture"
-   "programming" > "picture" → ищем правее
-
-4. И так далее...
-```
-
-### Аналогия 3: Поиск квартиры по номеру
-
-Ты в подъезде 20-этажного дома, ищешь квартиру 147.
-
-**Вариант А: Идёшь пешком (Linear)**
-Первый этаж — квартиры 1-8, не то. Второй этаж — 9-16, не то...
-
-**Вариант Б: Используешь лифт (Binary)**
-1. Едешь на 10-й этаж: квартиры 73-80. 147 > 80 → нужно выше
-2. Едешь на 15-й этаж: квартиры 113-120. 147 > 120 → нужно выше
-3. Едешь на 18-й этаж: квартиры 137-144. 147 > 144 → нужно выше
-4. Едешь на 19-й этаж: квартиры 145-152. 147 в диапазоне! Нашёл!
-
-### Главный инсайт: Условие для Binary Search
-
-Binary Search работает **ТОЛЬКО** когда:
-- Данные ОТСОРТИРОВАНЫ (или имеют монотонное свойство)
-- Каждый шаг ГАРАНТИРОВАННО исключает половину
-
-| Ситуация | Можно Binary Search? | Почему |
-|----------|---------------------|--------|
-| Отсортированный массив | ✅ Да | Меньше/больше mid — однозначно левее/правее |
-| Неотсортированный массив | ❌ Нет | Не знаем, где искать |
-| Словарь по алфавиту | ✅ Да | Слова упорядочены |
-| Колода карт вразнобой | ❌ Нет | Порядок случайный |
-| Телефонная книга | ✅ Да | Имена по алфавиту |
-
----
-
-## Часть 2: Почему Binary Search сложен?
-
-> **Цель:** понять, что Binary Search — это НЕ простая тема, несмотря на простую идею.
-
-### История: 16 лет до правильной реализации
-
-Джон Бентли в книге "Programming Pearls" описывает шокирующий факт:
-
-> **Бинарный поиск был впервые описан в 1946 году.**
-> **Первая КОРРЕКТНАЯ реализация появилась только в 1962 году.**
-> **16 лет программисты писали багованный код!**
-
-Более того, Бентли давал задачу написать binary search на своих курсах:
-- **90% профессиональных программистов** написали код с багами
-- Самая частая ошибка: off-by-one (ошибка на единицу)
-
-### Почему так сложно?
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│           ПРОСТАЯ ИДЕЯ, СЛОЖНАЯ РЕАЛИЗАЦИЯ                    │
-├────────────────────────────────────────────────────────────────┤
-│                                                                │
-│   ИДЕЯ: "делим пополам пока не найдём"                        │
-│                                                                │
-│   ПРОБЛЕМЫ:                                                    │
-│   • Как именно "делить"? (lo+hi)/2 или lo+(hi-lo)/2?          │
-│   • Когда останавливаться? lo < hi или lo <= hi?              │
-│   • Как обновлять границы? mid+1 или mid?                     │
-│   • Inclusive или exclusive границы?                          │
-│   • Что если элемента нет?                                     │
-│   • Что если есть дубликаты?                                  │
-│                                                                │
-│   КАЖДОЕ решение влияет на корректность!                      │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
-```
-
-### 5 типичных ошибок (с объяснением ПОЧЕМУ)
-
-#### Ошибка 1: Переполнение при вычислении mid
-
-```
-// НЕПРАВИЛЬНО:
-mid = (low + high) / 2
-
-// При low = 2,000,000,000 и high = 2,000,000,000:
-// low + high = 4,000,000,000 > INT_MAX (2,147,483,647)
-// Результат: ПЕРЕПОЛНЕНИЕ → отрицательное число → crash!
-
-// ПРАВИЛЬНО:
-mid = low + (high - low) / 2
-
-// Почему работает: сначала вычисляем разницу (она точно помещается),
-// потом делим и прибавляем к low
-```
-
-#### Ошибка 2: Бесконечный цикл
-
-```
-// ПРОБЛЕМА: застреваем когда low + 1 == high
-
-Пример: low=5, high=6, ищем максимум
-mid = 5 + (6-5)/2 = 5 (округление вниз!)
-Если условие: low = mid
-То low остаётся 5, high остаётся 6 → БЕСКОНЕЧНЫЙ ЦИКЛ
-
-// РЕШЕНИЕ для максимизации: округляем ВВЕРХ
-mid = low + (high - low + 1) / 2
-```
-
-#### Ошибка 3: Неправильное условие цикла
-
-```
-// lo < hi vs lo <= hi — это РАЗНЫЕ алгоритмы!
-
-lo <= hi: для поиска КОНКРЕТНОГО элемента
-- Цикл продолжается пока есть хотя бы 1 элемент
-- После цикла: элемент не найден
-
-lo < hi: для поиска ГРАНИЦЫ (lower/upper bound)
-- Цикл продолжается пока диапазон > 1 элемента
-- После цикла: lo == hi == найденная граница
-```
-
-#### Ошибка 4: Неправильное обновление границ
-
-```
-// После сравнения: куда двигать границы?
-
-Если arr[mid] < target:
-  low = mid + 1  ← mid точно не ответ, исключаем его
-
-Если arr[mid] > target:
-  high = mid - 1  ← mid точно не ответ, исключаем его
-
-// ДЛЯ LOWER BOUND другая логика:
-Если arr[mid] < target:
-  low = mid + 1  ← mid НЕ ответ
-Если arr[mid] >= target:
-  high = mid     ← mid МОЖЕТ быть ответом, не исключаем!
-```
-
-#### Ошибка 5: Забыли проверить результат
-
-```
-// lower_bound может вернуть:
-// - Индекс элемента (если нашли)
-// - Индекс ЗА массивом (если все элементы < target)
-// - Индекс большего элемента (если target нет)
-
-// НЕПРАВИЛЬНО:
-int idx = lowerBound(arr, target);
-return arr[idx];  // Может быть IndexOutOfBounds!
-
-// ПРАВИЛЬНО:
-int idx = lowerBound(arr, target);
-if (idx < arr.length && arr[idx] == target) {
-    return idx;  // Нашли
-}
-return -1;  // Не нашли
-```
-
-### Что отличает новичка от эксперта
-
-| Новичок | Эксперт |
-|---------|---------|
-| Пишет "по памяти" | Понимает ИНВАРИАНТ цикла |
-| Путает lo < hi и lo <= hi | Знает когда какой использовать |
-| Один паттерн на все задачи | Разные паттерны: exact, lower, upper, on answer |
-| Не тестирует edge cases | Всегда проверяет: пустой массив, 1 элемент, all same |
-| Отлаживает долго | Доказывает корректность ДО написания |
-
----
-
-## Часть 3: Ментальные модели для Binary Search
-
-> **Цель:** дать 3 разных способа ДУМАТЬ о binary search. Выбери тот, который тебе ближе.
-
-### Модель 1: "Пространство поиска"
-
-**Идея:** Представь все возможные позиции как отрезок. Каждый шаг СУЖАЕТ отрезок вдвое.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ПРОСТРАНСТВО ПОИСКА                          │
-│                                                                 │
-│   Начало: [0 ─────────────────────────────────────────────── n] │
-│                              ↓                                  │
-│   Шаг 1:  [0 ─────────────── mid ────────────────────────── n]  │
-│           target > mid → правая половина                        │
-│                              ↓                                  │
-│   Шаг 2:          [mid ─────── mid' ────────────────────── n]   │
-│           target < mid' → левая половина                        │
-│                              ↓                                  │
-│   Шаг 3:          [mid ─────── mid'' ───── mid']                │
-│                              ↓                                  │
-│   ...пока не останется 1 элемент                                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Инвариант:** Ответ ВСЕГДА находится в [low, high].
-**Когда использовать:** Для стандартного binary search и "binary search on answer".
-
-### Модель 2: "Зелёные и красные"
-
-**Идея:** Представь массив как последовательность "зелёных" и "красных" элементов. Ищем ГРАНИЦУ между ними.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ЗЕЛЁНЫЕ И КРАСНЫЕ                            │
-│                                                                 │
-│   Массив:  [🟢, 🟢, 🟢, 🟢, 🟢, 🔴, 🔴, 🔴, 🔴]                  │
-│             ↑                    ↑                              │
-│           зелёные              красные                          │
-│                      ↑                                          │
-│                   ГРАНИЦА                                       │
-│                                                                 │
-│   Lower bound: первый 🔴 (первый элемент >= target)             │
-│   Upper bound: первый 🔴 (первый элемент > target)              │
-│                                                                 │
-│   Для lower_bound:                                              │
-│   🟢 = элементы < target                                        │
-│   🔴 = элементы >= target                                       │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Инвариант:** Слева от low — все 🟢, справа от high — все 🔴.
-**Когда использовать:** Для lower/upper bound, для понимания границ.
-
-### Модель 3: "Предикат и монотонность"
-
-**Идея:** Binary search работает с любой монотонной функцией f(x), не только с массивами.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ПРЕДИКАТ И МОНОТОННОСТЬ                      │
-│                                                                 │
-│   Монотонный предикат P(x):                                     │
-│                                                                 │
-│   x:    1   2   3   4   5   6   7   8   9   10                  │
-│   P(x): F   F   F   F   T   T   T   T   T   T                   │
-│                      ↑                                          │
-│              первый x где P(x) = True                           │
-│                                                                 │
-│   Это НЕ обязательно поиск в массиве!                           │
-│                                                                 │
-│   Примеры:                                                      │
-│   • "Можно ли выполнить за x часов?" (Koko Eating Bananas)     │
-│   • "Поместится ли в x грузовиков?" (Capacity To Ship)         │
-│   • "Можно ли с бюджетом x?" (оптимизация)                     │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Инвариант:** Если P(x) = True, то P(x+1) = True (монотонность).
-**Когда использовать:** Для "binary search on answer", оптимизационных задач.
-
-### Как выбрать модель?
-
-```
-                    Какая задача?
-                         │
-         ┌───────────────┼───────────────┐
-         │               │               │
-    Найти элемент    Найти границу   Оптимизировать
-    в массиве?       (first/last)?   значение?
-         │               │               │
-         ↓               ↓               ↓
-    Модель 1:       Модель 2:       Модель 3:
-   "Пространство"  "Зелёные-красные" "Предикат"
-
-    lo <= hi         lo < hi          lo < hi
-    exact match    lower/upper     can(mid)?
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-Представьте словарь с 100,000 слов. Как найти слово "programming"?
-
-| Подход | Операций | Время (если 1μs/op) |
-|--------|----------|---------------------|
-| Линейный поиск | 100,000 | 100 ms |
-| Binary Search | 17 | 17 μs |
-
-Binary search в **5,800 раз быстрее** на словаре. Для базы данных с миллиардами записей разница ещё драматичнее.
-
-**Где используется:**
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| Базы данных | B-Tree индексы, поиск по ключу | SELECT WHERE id = X |
-| Git | git bisect (поиск бага) | Бинарный поиск по коммитам |
-| Сети | IP routing (longest prefix match) | Поиск маршрута пакета |
-| Компиляторы | Symbol tables | Поиск переменных |
-| Игры | Collision detection | Spatial partitioning |
-| ML | Hyperparameter tuning | Поиск оптимального learning rate |
-
-**Статистика:**
-- Google обрабатывает 8.5 миллиардов поисков/день
-- B-Tree в БД делает поиск за O(log n) вместо O(n)
-- Без эффективного поиска современные приложения были бы в 1000x медленнее
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| Arrays | Binary search работает с массивами, понимание индексации критично | [[arrays-strings]] |
-| Sorting | Binary search требует отсортированные данные | [[sorting-algorithms]] |
-| Big O Notation | Понимание O(log n) vs O(n), анализ сложности | [[big-o-complexity]] |
-| **CS: Logarithms** | log₂(n) — количество делений n пополам до 1 | Математическая база |
-| **CS: Loop Invariants** | Понимание инварианта [low, high] для корректности | Формальная верификация |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь игру "Угадай число от 1 до 100":
-
-**Глупый способ (линейный):**
-- Это 1? Нет.
-- Это 2? Нет.
-- Это 3? Нет.
-- ... (может занять 100 попыток)
-
-**Умный способ (бинарный):**
-- Это больше 50? Да.
-- Это больше 75? Нет.
-- Это больше 62? Да.
-- Это больше 68? Нет.
-- Это больше 65? Да.
-- Это 67? Нет.
-- Это 66? ДА!
-
-7 вопросов вместо 100!
-
-### Формальное определение
-
-**Поиск (Search)** — алгоритм нахождения элемента в структуре данных.
-
-**Binary Search** — алгоритм поиска в отсортированном массиве путём последовательного деления области поиска пополам.
-
-Для отсортированного массива A[0..n-1] и целевого значения target:
-- **Инвариант**: target, если существует, находится в A[low..high]
-- **Шаг**: сравниваем A[mid] с target и сужаем интервал
-- **Результат**: индекс элемента или признак отсутствия
-
-**Сложность**:
-- Time: O(log n) — каждая итерация уменьшает пространство поиска вдвое
-- Space: O(1) итеративный, O(log n) рекурсивный
-
----
-
-## Терминология
-
-| Термин | Определение | Пример |
-|--------|-------------|--------|
-| **Search Space** | Область возможных значений | Массив, диапазон чисел |
-| **Target** | Искомый элемент | Число, объект |
-| **Lower Bound** | Первый элемент ≥ target | bisect_left в Python |
-| **Upper Bound** | Первый элемент > target | bisect_right в Python |
-| **Insertion Point** | Позиция для вставки с сохранением порядка | Результат lower/upper bound |
-| **Predicate** | Функция проверки условия (true/false) | canFinish(speed) |
-| **Monotonic** | Предикат меняется один раз (F→T или T→F) | Условие для binary search |
-| **Binary Search on Answer** | Поиск оптимального значения в пространстве ответов | Минимальная скорость, максимальная прибыль |
-
----
-
-## Как это работает?
-
-### Сравнение алгоритмов поиска
-
-```
-                    SEARCH ALGORITHMS
-                          │
-         ┌────────────────┴────────────────┐
-         │                                 │
-    UNSORTED DATA                    SORTED DATA
-         │                                 │
-    Linear Search                    Binary Search
-      O(n)                             O(log n)
-                                          │
-                         ┌────────────────┼────────────────┐
-                         │                │                │
-                    Lower Bound      Upper Bound      On Answer
-                    (первый ≥)       (первый >)     (оптимизация)
-```
-
----
-
-## Linear Search
-
-### Визуализация
-
-```
-Target: 7
-
-Array: [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 7]
-        ↑
-       i=0, 3≠7
-
-Array: [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 7]
-           ↑
-          i=1, 1≠7
-
-...
-
-Array: [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 7]
-                                      ↑
-                                    i=10, 7=7 ✓
-
-Found at index 10 (checked 11 elements)
-```
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-/**
- * Линейный поиск — самый простой алгоритм поиска
- *
- * Идея: проходим по массиву слева направо, сравнивая каждый элемент с target.
- *
- * Сложность: O(n) — в худшем случае проверяем ВСЕ элементы
- * Преимущество: работает на ЛЮБЫХ данных (отсортированных или нет)
- */
-fun linearSearch(arr: IntArray, target: Int): Int {
-    for (i in arr.indices) {
-        if (arr[i] == target) {
-            // Нашли! Возвращаем индекс.
-            return i
-        }
-    }
-    // Прошли весь массив, ничего не нашли.
-    // Возвращаем -1 как "сигнальное значение" (sentinel value).
-    // -1 выбран потому что это невалидный индекс массива.
-    return -1
-}
-
-/**
- * Линейный поиск с ранним выходом — для ОТСОРТИРОВАННЫХ данных
- *
- * Оптимизация: если текущий элемент > target, дальше можно не искать!
- * В отсортированном массиве все следующие элементы ещё больше.
- */
-fun linearSearchSorted(arr: IntArray, target: Int): Int {
-    for (i in arr.indices) {
-        if (arr[i] == target) return i
-
-        // ОПТИМИЗАЦИЯ: если arr[i] > target в отсортированном массиве,
-        // все следующие элементы тоже > target (они ещё больше!)
-        // Нет смысла проверять дальше.
-        if (arr[i] > target) return -1
-    }
-    return -1
-}
-
-// ПРИМЕР: linearSearch([3, 1, 4, 1, 5, 9], target = 5)
-// i=0: arr[0]=3 ≠ 5 → продолжаем
-// i=1: arr[1]=1 ≠ 5 → продолжаем
-// i=2: arr[2]=4 ≠ 5 → продолжаем
-// i=3: arr[3]=1 ≠ 5 → продолжаем
-// i=4: arr[4]=5 = 5 → НАШЛИ! return 4
-```
-
----
-
-## Binary Search (Standard)
-
-### Визуализация
-
-```
-Target: 23
-Array: [2, 5, 8, 12, 16, 23, 38, 56, 72, 91]
-        0  1  2   3   4   5   6   7   8   9
-
-Step 1: low=0, high=9, mid=4
-        [2, 5, 8, 12, 16, 23, 38, 56, 72, 91]
-                      ↑
-                   mid=4
-        arr[4]=16 < 23, search right: low=5
-
-Step 2: low=5, high=9, mid=7
-        [2, 5, 8, 12, 16, 23, 38, 56, 72, 91]
-                                  ↑
-                               mid=7
-        arr[7]=56 > 23, search left: high=6
-
-Step 3: low=5, high=6, mid=5
-        [2, 5, 8, 12, 16, 23, 38, 56, 72, 91]
-                          ↑
-                       mid=5
-        arr[5]=23 == 23, FOUND at index 5!
-```
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-/**
- * Binary Search — бинарный (двоичный) поиск
- *
- * ТРЕБОВАНИЕ: массив ДОЛЖЕН быть отсортирован!
- *
- * Идея: сравниваем target с СЕРЕДИНОЙ массива.
- * - Если равны — нашли!
- * - Если target < середины — ищем в ЛЕВОЙ половине
- * - Если target > середины — ищем в ПРАВОЙ половине
- *
- * Каждая итерация УМЕНЬШАЕТ пространство поиска ВДВОЕ!
- * Поэтому O(log n), а не O(n).
- */
-fun binarySearch(arr: IntArray, target: Int): Int {
-    // low и high — границы текущего пространства поиска [low, high]
-    var low = 0
-    var high = arr.lastIndex
-
-    // Условие: low <= high
-    // Почему <=, а не <? Потому что даже один элемент — валидное пространство!
-    // Пример: low = 5, high = 5 — нужно проверить arr[5]
-    while (low <= high) {
-        // Вычисляем индекс середины
-        // ВАЖНО: НЕ используем (low + high) / 2!
-        // При больших low и high их сумма может переполниться (overflow)
-        // Безопасная формула: low + (high - low) / 2
-        val mid = low + (high - low) / 2
-
-        when {
-            // СЛУЧАЙ 1: Нашли target!
-            arr[mid] == target -> return mid
-
-            // СЛУЧАЙ 2: target больше mid — ищем в ПРАВОЙ половине
-            // Все элементы arr[low..mid] < target, исключаем их
-            arr[mid] < target -> low = mid + 1
-
-            // СЛУЧАЙ 3: target меньше mid — ищем в ЛЕВОЙ половине
-            // Все элементы arr[mid..high] > target, исключаем их
-            else -> high = mid - 1
-        }
-    }
-
-    // Цикл закончился (low > high), значит пространство поиска пусто
-    // Target не найден
-    return -1
-}
-
-// ПОШАГОВЫЙ ПРИМЕР: arr = [2, 5, 8, 12, 16, 23, 38], target = 23
-//
-// Итерация 1: low=0, high=6, mid=3
-//   arr[3]=12 < 23 → target справа
-//   low = 4
-//
-// Итерация 2: low=4, high=6, mid=5
-//   arr[5]=23 == 23 → НАШЛИ!
-//   return 5
-//
-// Всего 2 итерации вместо 6 (линейный поиск)
-```
-
-### Java
-
-```java
-public int binarySearch(int[] arr, int target) {
-    int low = 0;
-    int high = arr.length - 1;
-
-    while (low <= high) {
-        int mid = low + (high - low) / 2;
-
-        if (arr[mid] == target) {
-            return mid;
-        } else if (arr[mid] < target) {
-            low = mid + 1;
-        } else {
-            high = mid - 1;
-        }
-    }
-
-    return -1;
-}
-```
-
-### Python
+Here is a complete half-open implementation. During the loop, every index before `lo` has a value smaller than the target, every index at or after `hi` has a value at least as large, and only `[lo, hi)` remains unresolved.
 
 ```python
-def binary_search(arr: list, target: int) -> int:
-    low, high = 0, len(arr) - 1
+from bisect import bisect_left, bisect_right
 
-    while low <= high:
-        mid = low + (high - low) // 2
-
-        if arr[mid] == target:
-            return mid
-        elif arr[mid] < target:
-            low = mid + 1
-        else:
-            high = mid - 1
-
-    return -1
-```
-
-### Рекурсивная версия
-
-```kotlin
-/**
- * Binary Search — рекурсивная версия
- *
- * Логика та же, но вместо цикла while используем рекурсию.
- * Менее предпочтительна из-за O(log n) памяти на стек вызовов.
- */
-fun binarySearchRecursive(
-    arr: IntArray,
-    target: Int,
-    low: Int = 0,
-    high: Int = arr.lastIndex
-): Int {
-    // БАЗА РЕКУРСИИ: пространство поиска пусто (low > high)
-    // Это значит, что target нет в массиве
-    if (low > high) return -1
-
-    val mid = low + (high - low) / 2
-
-    return when {
-        // Нашли!
-        arr[mid] == target -> mid
-
-        // Target справа — рекурсивно ищем в [mid+1, high]
-        arr[mid] < target -> binarySearchRecursive(arr, target, mid + 1, high)
-
-        // Target слева — рекурсивно ищем в [low, mid-1]
-        else -> binarySearchRecursive(arr, target, low, mid - 1)
-    }
-}
-
-// НЕДОСТАТОК рекурсивной версии:
-// - O(log n) памяти на стек вызовов
-// - Риск StackOverflow на очень больших массивах
-// - Чуть медленнее из-за overhead на вызов функций
-//
-// Итеративная версия предпочтительнее в production!
-```
-
----
-
-## Lower Bound (First Element ≥ Target)
-
-### Когда нужен
-
-- Найти первое вхождение элемента (в массиве с дубликатами)
-- Найти позицию для вставки
-- Найти ближайший элемент ≥ target
-
-### Визуализация
-
-```
-Target: 5
-Array: [1, 2, 4, 5, 5, 5, 8, 9]
-        0  1  2  3  4  5  6  7
-
-Standard binary search would return index 3, 4, or 5 (undefined)
-Lower bound returns index 3 (FIRST 5)
-
-Target: 6
-Array: [1, 2, 4, 5, 5, 5, 8, 9]
-
-Lower bound returns index 6 (first element ≥ 6, which is 8)
-```
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-/**
- * Lower Bound — первый элемент >= target
- *
- * Это ДРУГОЙ паттерн binary search!
- * Вместо поиска конкретного элемента ищем ГРАНИЦУ.
- *
- * Применение:
- * - Найти позицию для вставки (сохраняя сортировку)
- * - Найти ПЕРВОЕ вхождение (в массиве с дубликатами)
- * - Найти первый элемент >= target
- */
-fun lowerBound(arr: IntArray, target: Int): Int {
-    var low = 0
-    // ВАЖНО: high = arr.size, а НЕ arr.lastIndex!
-    // Почему? Потому что ответ может быть ПОСЛЕ последнего элемента.
-    // Пример: arr = [1, 2, 3], target = 5 → ответ = 3 (позиция для вставки)
-    var high = arr.size
-
-    // Условие: low < high (НЕ <=)
-    // Почему? Мы ищем ГРАНИЦУ, а не конкретный элемент.
-    // Когда low == high, граница найдена!
-    while (low < high) {
-        val mid = low + (high - low) / 2
-
-        if (arr[mid] < target) {
-            // arr[mid] МЕНЬШЕ target → mid точно не ответ
-            // Ищем в правой части, ИСКЛЮЧАЯ mid
-            low = mid + 1
-        } else {
-            // arr[mid] >= target → mid МОЖЕТ быть ответом!
-            // Ищем в левой части, ВКЛЮЧАЯ mid
-            // (вдруг это первый элемент >= target)
-            high = mid
-        }
-    }
-
-    // Когда цикл заканчивается: low == high
-    // Это и есть позиция первого элемента >= target
-    // (или arr.size, если все элементы < target)
-    return low
-}
-
-/**
- * Найти первое вхождение target
- *
- * Используем lower_bound, но нужно проверить:
- * 1. lb не выходит за границы
- * 2. arr[lb] действительно равен target
- */
-fun findFirst(arr: IntArray, target: Int): Int {
-    val lb = lowerBound(arr, target)
-    // Проверяем: lb < arr.size (не вышли за границы)
-    //           arr[lb] == target (нашли именно target, а не больший элемент)
-    return if (lb < arr.size && arr[lb] == target) lb else -1
-}
-
-// ПОШАГОВЫЙ ПРИМЕР: arr = [1, 2, 4, 5, 5, 5, 8, 9], target = 5
-//
-// Итерация 1: low=0, high=8, mid=4
-//   arr[4]=5 >= 5 → high = 4
-//
-// Итерация 2: low=0, high=4, mid=2
-//   arr[2]=4 < 5 → low = 3
-//
-// Итерация 3: low=3, high=4, mid=3
-//   arr[3]=5 >= 5 → high = 3
-//
-// low=3, high=3 → return 3
-// arr[3] = 5 — это ПЕРВОЕ вхождение 5!
-//
-// Сравни со стандартным binary search: он мог бы вернуть 3, 4 или 5
-```
-
-### Python (using bisect)
-
-```python
-import bisect
-
-def lower_bound(arr: list, target: int) -> int:
-    return bisect.bisect_left(arr, target)
-
-def find_first(arr: list, target: int) -> int:
-    lb = bisect.bisect_left(arr, target)
-    return lb if lb < len(arr) and arr[lb] == target else -1
-```
-
----
-
-## Upper Bound (First Element > Target)
-
-### Когда нужен
-
-- Найти последнее вхождение элемента
-- Подсчитать количество элементов ≤ target
-- Найти диапазон равных элементов
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-/**
- * Upper Bound — первый элемент СТРОГО БОЛЬШЕ target (>)
- *
- * Отличие от Lower Bound:
- * - Lower Bound: первый >= target
- * - Upper Bound: первый > target
- *
- * Применение:
- * - Найти ПОСЛЕДНЕЕ вхождение: upperBound(x) - 1
- * - Подсчитать количество: upperBound(x) - lowerBound(x)
- */
-fun upperBound(arr: IntArray, target: Int): Int {
-    var low = 0
-    var high = arr.size
-
-    while (low < high) {
-        val mid = low + (high - low) / 2
-
-        // КЛЮЧЕВОЕ ОТЛИЧИЕ от lower bound: используем <= вместо <
-        // Это "проталкивает" равные элементы влево,
-        // так что результат — первый элемент СТРОГО БОЛЬШЕ target
-        if (arr[mid] <= target) {
-            low = mid + 1  // mid <= target, ищем правее
-        } else {
-            high = mid  // mid > target, это может быть ответ
-        }
-    }
-
-    // low == high == первый элемент > target
-    return low
-}
-
-/**
- * Найти ПОСЛЕДНЕЕ вхождение target
- *
- * Идея: upper_bound возвращает первый элемент > target
- * Значит последнее вхождение target — это upper_bound - 1
- */
-fun findLast(arr: IntArray, target: Int): Int {
-    val ub = upperBound(arr, target)
-    // Проверяем: ub > 0 (есть элемент слева)
-    //           arr[ub - 1] == target (он равен target)
-    return if (ub > 0 && arr[ub - 1] == target) ub - 1 else -1
-}
-
-/**
- * Подсчитать количество вхождений target
- *
- * upper_bound(x) - lower_bound(x) = количество элементов, равных x
- *
- * Пример: arr = [1, 2, 5, 5, 5, 8, 9], target = 5
- * lower_bound(5) = 2 (первая 5)
- * upper_bound(5) = 5 (первый элемент > 5, это 8)
- * Количество = 5 - 2 = 3 пятёрки ✓
- */
-fun countOccurrences(arr: IntArray, target: Int): Int {
-    return upperBound(arr, target) - lowerBound(arr, target)
-}
-
-// ПОШАГОВЫЙ ПРИМЕР: arr = [1, 2, 5, 5, 5, 8, 9], target = 5
-//
-// upperBound(5):
-//   low=0, high=7, mid=3: arr[3]=5 <= 5 → low=4
-//   low=4, high=7, mid=5: arr[5]=8 > 5 → high=5
-//   low=4, high=5, mid=4: arr[4]=5 <= 5 → low=5
-//   low=5, high=5 → return 5
-//   arr[5] = 8 — первый элемент > 5
-//
-// Последняя 5 находится на позиции upperBound - 1 = 4 ✓
-```
-
----
-
-## Binary Search on Answer
-
-### Идея
-
-Вместо поиска элемента в массиве, ищем **оптимальное значение ответа** в пространстве возможных ответов.
-
-**Требования:**
-1. Ответ лежит в известном диапазоне [low, high]
-2. Есть **монотонный предикат** can(x)
-3. Предикат вычисляется за O(n) или лучше
-
-### Паттерн: Минимизация
-
-```
-Найти МИНИМАЛЬНОЕ x такое, что can(x) = true
-
-can(x): [F, F, F, F, T, T, T, T, T]  ← Предикат
-         ↑           ↑
-        low         answer = first T
-```
-
-```kotlin
-/**
- * Binary Search on Answer — минимизация
- *
- * Идея: ищем МИНИМАЛЬНОЕ значение, при котором условие выполняется.
- *
- * ВАЖНО: предикат должен быть МОНОТОННЫМ!
- * То есть если can(x) = true, то can(x+1) тоже = true
- * [F, F, F, T, T, T, T] — монотонный (один переход F→T)
- * [F, T, F, T, F] — НЕ монотонный (binary search не сработает!)
- *
- * @param low минимальное возможное значение ответа
- * @param high максимальное возможное значение ответа
- * @param canAchieve функция проверки: можно ли достичь цели с данным значением?
- */
-fun findMinimum(low: Long, high: Long, canAchieve: (Long) -> Boolean): Long {
-    var lo = low
-    var hi = high
-
-    while (lo < hi) {
-        val mid = lo + (hi - lo) / 2
-
-        if (canAchieve(mid)) {
-            // mid работает! Но мы ищем МИНИМУМ, поэтому пробуем меньше.
-            // ВКЛЮЧАЕМ mid в рассмотрение (вдруг это и есть минимум)
-            hi = mid
-        } else {
-            // mid НЕ работает. Нужно больше.
-            // ИСКЛЮЧАЕМ mid и всё что левее
+def lower_bound(a, target):
+    lo, hi = 0, len(a)
+    while lo < hi:
+        mid = lo + (hi - lo) // 2
+        if a[mid] < target:
             lo = mid + 1
-        }
-    }
-
-    // lo == hi == минимальное значение, при котором canAchieve = true
+        else:
+            hi = mid
     return lo
-}
+
+a = [1, 2, 5, 5, 5, 8]
+p = lower_bound(a, 5)
+assert p == bisect_left(a, 5) == 2
+assert bisect_right(a, 5) - p == 3
+q = lower_bound(a, 9)
+assert q == len(a)
+assert not (q < len(a) and a[q] == 9)
+assert lower_bound([], 5) == 0
+# bisect probes use extracted keys; insort receives the whole new record.
+from bisect import insort_right
+records = [(10, "a"), (20, "b"), (20, "c")]
+assert bisect_left(records, 20, key=lambda row: row[0]) == 1
+insort_right(records, (20, "d"), key=lambda row: row[0])
+assert records[-1] == (20, "d")
 ```
 
-### Паттерн: Максимизация
+If the midpoint value is smaller, sortedness proves that everything through `mid` is smaller, so advancing to `mid + 1` discards no answer. Otherwise the boundary is at `mid` or earlier, so `hi = mid` preserves it. Each update shortens the unresolved interval; when the endpoints meet, both established regions identify the boundary.
 
-```
-Найти МАКСИМАЛЬНОЕ x такое, что can(x) = true
+Changing the test to `a[mid] <= target` gives the upper boundary. To find an exact first match, calculate the lower boundary and then check `p < n` and equality. For the last match, calculate the upper boundary and check its predecessor. Never dereference the end sentinel. The number of occurrences is `upper - lower`; the count in `[x, y]` is `upper_bound(y) - lower_bound(x)` when `x <= y`.
 
-can(x): [T, T, T, T, T, F, F, F, F]  ← Предикат
-                    ↑
-                  answer = last T
-```
+The equality here must match the question. A comparator might regard two customer records as equal because their surnames agree while the records themselves have different IDs. A surname boundary locates an equivalence class; identifying one particular customer may require a second key or a scan within that class.
 
-```kotlin
-/**
- * Binary Search on Answer — максимизация
- *
- * Идея: ищем МАКСИМАЛЬНОЕ значение, при котором условие ещё выполняется.
- *
- * ВАЖНО: здесь предикат "обратный": если can(x) = true, то can(x-1) тоже = true
- * [T, T, T, T, F, F, F] — ищем последнюю T
- */
-fun findMaximum(low: Long, high: Long, canAchieve: (Long) -> Boolean): Long {
-    var lo = low
-    var hi = high
+### Exact matches and interval conventions
 
-    while (lo < hi) {
-        // КЛЮЧЕВОЕ ОТЛИЧИЕ: округляем ВВЕРХ!
-        // Почему? Чтобы избежать бесконечного цикла.
-        //
-        // Пример проблемы (без +1):
-        //   lo=5, hi=6, mid = 5 + (6-5)/2 = 5
-        //   Если canAchieve(5) = true, то lo = mid = 5
-        //   lo=5, hi=6 → БЕСКОНЕЧНЫЙ ЦИКЛ!
-        //
-        // С +1:
-        //   lo=5, hi=6, mid = 5 + (6-5+1)/2 = 6
-        //   Если canAchieve(6) = true, то lo = 6
-        //   Если canAchieve(6) = false, то hi = 5
-        //   В обоих случаях прогресс!
-        val mid = lo + (hi - lo + 1) / 2
+A conventional exact search uses the inclusive interval `[lo, hi]`, continues while `lo <= hi`, returns immediately on equality and otherwise removes the midpoint. It can return any matching duplicate. A recursive version expresses the same reduction but adds logarithmic call-stack space; the iterative version uses constant auxiliary space.
 
-        if (canAchieve(mid)) {
-            // mid работает! Пробуем больше.
-            lo = mid  // ВКЛЮЧАЕМ mid (вдруг это максимум)
-        } else {
-            // mid НЕ работает. Нужно меньше.
-            hi = mid - 1  // ИСКЛЮЧАЕМ mid
-        }
-    }
+These are interval design choices. A half-open exact search can use `lo < hi`, and a boundary search can use inclusive bounds with a different invariant. Memorizing a loop symbol without the interval meaning invites off-by-one errors. Check initialization, preservation, progress and the interpretation of the final state together.
 
-    // lo == hi == максимальное значение, при котором canAchieve = true
-    return lo
-}
+For random-access arrays with constant-time comparison, boundary search takes `O(log(n + 1))` probes. A sequence has `n + 1` possible boundary positions, so a decision tree using binary predicate outcomes needs at least `ceil(log2(n + 1))` outcomes in its worst case. A source-language comparison may itself perform several primitive operations. Expensive string comparisons, key extraction and remote reads belong in the cost model.
+
+[Python’s bisect documentation](https://docs.python.org/3/library/bisect.html) describes insertion boundaries and their ordering contract. The [C++ binary-search requirements](https://eel.is/c++draft/alg.binary.search) also distinguish comparison complexity from iterator movement: logarithmic comparisons need not imply logarithmic traversal on a non-random-access sequence.
+
+## Arithmetic is part of the proof
+
+For nonnegative array indices with `lo <= hi`, `lo + (hi - lo) / 2` avoids overflowing the sum of two large indices. It is not sufficient for every signed answer domain: `hi - lo` itself overflows when `lo` and `hi` span the full signed range. Python integers grow; Kotlin and Java fixed-width integer arithmetic require explicit reasoning.
+
+The companion Kotlin functions use a signed floor average `(lo and hi) + ((lo xor hi) shr 1)` for arbitrary `Long` endpoints. Adding the low bit of `lo xor hi` gives the ceiling average. The bitwise identity separates shared bits from differing bits. Both intermediate operations remain representable across the signed domain. Use a proven helper rather than re-deriving this expression in each search.
+
+[The Java language specification](https://docs.oracle.com/javase/specs/jls/se27/html/jls-4.html#jls-4.2.2) defines the fixed-width arithmetic behavior. [Joshua Bloch’s 2006 account](https://research.google/blog/extra-extra-read-all-about-it-nearly-all-binary-searches-and-mergesorts-are-broken/) shows how a midpoint-sum bug survived in widely used code. Boundary testing should include synthetic large indices; allocating a billion-element array is unnecessary to test the arithmetic.
+
+## Search an implicit answer space
+
+Binary search does not require a stored array. It requires a partition. For a predicate that changes from false to true, find its first true position. A useful index contract returns `n` if all positions are false and never evaluates the virtual endpoint `n`.
+
+```mermaid
+block-beta
+  columns 7
+  a["Position"] p0["0"] p1["1"] p2["2"] p3["3"] p4["4"] pn["n = 5"]
+  b["Predicate"] f0["false"] f1["false"] t2["true"] t3["true"] t4["true"] virtual["not evaluated"]
+  c["Result"] space space answer["first true = 2"] space space finish["all false returns 5"]
+  style answer fill:#dcfce7,stroke:#15803d
+  style virtual fill:#f1f5f9,stroke:#64748b
 ```
 
-### Пример: Koko Eating Bananas (LeetCode 875)
-
-```
-Koko ест бананы. У неё n кучек бананов.
-Она ест k бананов в час. Если в кучке меньше k — съедает всю кучку за час.
-Найти МИНИМАЛЬНУЮ скорость k, чтобы съесть все бананы за h часов.
-
-Piles: [3, 6, 7, 11], h = 8
-```
-
-```kotlin
-/**
- * Koko Eating Bananas — классический пример Binary Search on Answer
- *
- * Почему подходит binary search?
- * 1. Диапазон ответов известен: [1, max(piles)]
- * 2. Предикат монотонный: если можно съесть за k, то за k+1 тоже можно
- *
- * Мы ищем МИНИМУМ, поэтому используем паттерн минимизации.
- */
-fun minEatingSpeed(piles: IntArray, h: Int): Int {
-    // Пространство поиска:
-    // - Минимальная скорость = 1 банан/час (меньше нельзя)
-    // - Максимальная скорость = max(piles) (съедаем самую большую кучку за 1 час)
-    //   Быстрее не имеет смысла — всё равно каждая кучка занимает минимум 1 час
-    var low = 1
-    var high = piles.max()
-
-    while (low < high) {
-        val mid = low + (high - low) / 2
-
-        if (canFinish(piles, mid, h)) {
-            // Успеваем со скоростью mid! Но может хватит и медленнее?
-            high = mid
-        } else {
-            // Не успеваем со скоростью mid. Нужно быстрее.
-            low = mid + 1
-        }
-    }
-
-    return low
-}
-
-/**
- * Предикат: можно ли съесть все бананы за h часов со скоростью k?
- *
- * Для каждой кучки считаем время: ceil(pile / k)
- * Суммируем и проверяем, что сумма <= h
- */
-fun canFinish(piles: IntArray, k: Int, h: Int): Boolean {
-    var hours = 0L  // Long чтобы избежать overflow
-    for (pile in piles) {
-        // Сколько часов нужно на эту кучку?
-        // ceil(pile / k) = (pile + k - 1) / k — трюк для целочисленного деления с округлением вверх
-        // Пример: pile=7, k=3 → (7+3-1)/3 = 9/3 = 3 часа ✓ (вместо 7/3=2)
-        hours += (pile + k - 1) / k
-    }
-    // Успеваем, если общее время <= h
-    return hours <= h
-}
-
-// ПОШАГОВЫЙ ПРИМЕР: piles = [3, 6, 7, 11], h = 8
-//
-// low=1, high=11
-//
-// mid=6: canFinish(6)? 1+1+2+2=6 <= 8 ✓ → high=6
-// mid=3: canFinish(3)? 1+2+3+4=10 > 8 ✗ → low=4
-// mid=5: canFinish(5)? 1+2+2+3=8 <= 8 ✓ → high=5
-// mid=4: canFinish(4)? 1+2+2+3=8 <= 8 ✓ → high=4
-// low=4, high=4 → return 4
-//
-// Ответ: k = 4 банана/час
-// Проверка: ceil(3/4)+ceil(6/4)+ceil(7/4)+ceil(11/4) = 1+2+2+3 = 8 часов ✓
-```
-
----
-
-## Modified Binary Search Patterns
-
-Эти паттерны — модификации binary search для особых структур данных.
-
-### 1. Search in Rotated Sorted Array
-
-```
-Исходный массив: [0, 1, 2, 4, 5, 6, 7]
-После поворота:  [4, 5, 6, 7, 0, 1, 2]
-                          ↑
-                    точка поворота
-
-Ключевое наблюдение: ОДНА из половин ВСЕГДА отсортирована!
-```
-
-```kotlin
-/**
- * Поиск в повёрнутом отсортированном массиве
- *
- * Массив был отсортирован, затем "повёрнут" — часть с начала
- * перенесена в конец.
- *
- * Пример: [1,2,3,4,5] → [4,5,1,2,3] (поворот на 2 позиции)
- *
- * Идея: хотя весь массив не отсортирован, ОДНА из половин
- * (левая или правая от mid) ВСЕГДА отсортирована!
- * Это позволяет использовать binary search.
- */
-fun searchRotated(nums: IntArray, target: Int): Int {
-    var low = 0
-    var high = nums.lastIndex
-
-    while (low <= high) {
-        val mid = low + (high - low) / 2
-
-        if (nums[mid] == target) return mid
-
-        // КЛЮЧЕВОЙ ШАГ: определяем, какая половина отсортирована
-        if (nums[low] <= nums[mid]) {
-            // ЛЕВАЯ половина [low..mid] отсортирована
-            // (nums[low] <= nums[mid] значит нет "разрыва" слева)
-
-            if (target >= nums[low] && target < nums[mid]) {
-                // target попадает в отсортированный диапазон [low, mid)
-                // Ищем слева
-                high = mid - 1
-            } else {
-                // target НЕ в [low, mid) → он справа (в "неотсортированной" части)
-                low = mid + 1
-            }
-        } else {
-            // ПРАВАЯ половина [mid..high] отсортирована
-            // (nums[low] > nums[mid] значит "разрыв" слева от mid)
-
-            if (target > nums[mid] && target <= nums[high]) {
-                // target попадает в отсортированный диапазон (mid, high]
-                // Ищем справа
-                low = mid + 1
-            } else {
-                // target НЕ в (mid, high] → он слева
-                high = mid - 1
-            }
-        }
-    }
-
-    return -1
-}
-
-// ПОШАГОВЫЙ ПРИМЕР: nums = [4, 5, 6, 7, 0, 1, 2], target = 0
-//
-// low=0, high=6, mid=3: nums[3]=7
-//   nums[0]=4 <= nums[3]=7 → левая часть [4,5,6,7] отсортирована
-//   target=0 в [4,7)? НЕТ → ищем справа: low=4
-//
-// low=4, high=6, mid=5: nums[5]=1
-//   nums[4]=0 <= nums[5]=1 → левая часть [0,1] отсортирована
-//   target=0 в [0,1)? ДА → ищем слева: high=4
-//
-// low=4, high=4, mid=4: nums[4]=0 == target → return 4 ✓
-```
-
-### 2. Find Peak Element
-
-```
-Массив: [1, 2, 3, 1]
-             ↑
-         пик на индексе 2
-
-Ключевое наблюдение: если arr[mid] < arr[mid+1], пик СПРАВА
-```
-
-```kotlin
-/**
- * Найти пиковый элемент — элемент больше соседей
- *
- * Пик: элемент, который больше левого И правого соседа.
- * Гарантируется, что хотя бы один пик существует.
- * (Крайние элементы считаются больше "несуществующих" соседей)
- *
- * Идея: смотрим на mid и mid+1
- * - Если mid < mid+1 → мы на "восходящем склоне", пик СПРАВА
- * - Если mid > mid+1 → мы на "нисходящем склоне" или на пике, пик СЛЕВА или здесь
- */
-fun findPeakElement(nums: IntArray): Int {
-    var low = 0
-    var high = nums.lastIndex
-
-    while (low < high) {
-        val mid = low + (high - low) / 2
-
-        if (nums[mid] < nums[mid + 1]) {
-            // Восходящий склон: nums[mid] < nums[mid+1]
-            // Пик точно справа от mid (мы ещё поднимаемся)
-            // mid НЕ может быть пиком, исключаем его
-            low = mid + 1
-        } else {
-            // Нисходящий склон или пик: nums[mid] > nums[mid+1]
-            // mid МОЖЕТ быть пиком — не исключаем его
-            high = mid
-        }
-    }
-
-    // Когда low == high, мы нашли пик
-    return low
-}
-
-// ВИЗУАЛИЗАЦИЯ:
-//
-//     3       ← пик
-//    / \
-//   2   1
-//  /
-// 1
-// [1, 2, 3, 1]
-//  0  1  2  3
-//
-// mid=1: nums[1]=2 < nums[2]=3 → восходящий, low=2
-// mid=2: nums[2]=3 > nums[3]=1 → нисходящий или пик, high=2
-// low=2, high=2 → return 2 ✓
-```
-
-### 3. Find Minimum in Rotated Sorted Array
-
-```kotlin
-/**
- * Найти минимум в повёрнутом отсортированном массиве
- *
- * Минимум — это "точка поворота", где массив был разрезан.
- *
- * Пример: [4, 5, 6, 7, 0, 1, 2]
- *                     ↑
- *            минимум (точка поворота)
- *
- * Идея: сравниваем mid с ПРАВЫМ краем (high), а не с левым!
- * - Если nums[mid] > nums[high] → минимум СПРАВА (есть "разрыв")
- * - Если nums[mid] <= nums[high] → минимум СЛЕВА или это mid
- */
-fun findMin(nums: IntArray): Int {
-    var low = 0
-    var high = nums.lastIndex
-
-    while (low < high) {
-        val mid = low + (high - low) / 2
-
-        if (nums[mid] > nums[high]) {
-            // nums[mid] > nums[high] означает, что "разрыв" справа от mid
-            // Минимум находится в (mid, high] — справа
-            // mid точно НЕ минимум (он больше чего-то справа)
-            low = mid + 1
-        } else {
-            // nums[mid] <= nums[high] означает, что [mid, high] отсортирован
-            // Минимум — либо mid, либо левее
-            high = mid  // Не исключаем mid — он может быть минимумом
-        }
-    }
-
-    // low == high → нашли минимум
-    return nums[low]
-}
-
-// ПОШАГОВЫЙ ПРИМЕР: nums = [4, 5, 6, 7, 0, 1, 2]
-//
-// low=0, high=6, mid=3: nums[3]=7 > nums[6]=2 → low=4
-// low=4, high=6, mid=5: nums[5]=1 <= nums[6]=2 → high=5
-// low=4, high=5, mid=4: nums[4]=0 <= nums[5]=1 → high=4
-// low=4, high=4 → return nums[4] = 0 ✓
-```
-
-### 4. Search in 2D Matrix
-
-```
-Представляем 2D матрицу как 1D отсортированный массив:
-
-Матрица:          Как 1D:
-[1,  3,  5]      [1, 3, 5, 7, 10, 11, 16, 20, 23]
-[7, 10, 11]       0  1  2  3   4   5   6   7   8
-[16,20, 23]
-
-Преобразование индекса:
-1D индекс 5 → row = 5/3 = 1, col = 5%3 = 2 → matrix[1][2] = 11
-```
-
-```kotlin
-/**
- * Поиск в 2D матрице (каждая строка отсортирована, первый элемент строки > последнего предыдущей)
- *
- * Идея: такую матрицу можно представить как один отсортированный массив!
- *
- * Преобразование 1D индекса в 2D координаты:
- * - row = index / cols (целочисленное деление)
- * - col = index % cols (остаток от деления)
- *
- * Пример: 3 столбца, индекс 5
- * row = 5 / 3 = 1
- * col = 5 % 3 = 2
- * → matrix[1][2]
- */
-fun searchMatrix(matrix: Array<IntArray>, target: Int): Boolean {
-    val rows = matrix.size
-    val cols = matrix[0].size
-    // Общее количество элементов
-    var low = 0
-    var high = rows * cols - 1
-
-    while (low <= high) {
-        val mid = low + (high - low) / 2
-
-        // Преобразуем 1D индекс mid в 2D координаты
-        // mid / cols = номер строки
-        // mid % cols = номер столбца
-        val midVal = matrix[mid / cols][mid % cols]
-
-        when {
-            midVal == target -> return true
-            midVal < target -> low = mid + 1
-            else -> high = mid - 1
-        }
-    }
-
-    return false
-}
-
-// ПОШАГОВЫЙ ПРИМЕР:
-// matrix = [[1,3,5], [7,10,11], [16,20,23]], target = 10
-// rows=3, cols=3, всего 9 элементов
-//
-// low=0, high=8, mid=4
-//   row=4/3=1, col=4%3=1 → matrix[1][1]=10 == target → return true ✓
-```
-
----
-
-## Использование стандартной библиотеки
-
-На практике используйте встроенные функции — они оптимизированы и протестированы.
-
-### Kotlin
-
-```kotlin
-// ==================== МАССИВЫ ====================
-
-val arr = intArrayOf(1, 3, 5, 7, 9)
-
-// binarySearch возвращает индекс найденного элемента
-val index = arr.binarySearch(5)  // Возвращает 2
-
-// ==================== СПИСКИ ====================
-
-val list = listOf(1, 3, 5, 7, 9)
-val listIndex = list.binarySearch(5)  // Возвращает 2
-
-// ==================== ЕСЛИ НЕ НАЙДЕН ====================
-
-// ВАЖНО: если элемент не найден, возвращается отрицательное число!
-// Формула: -(insertionPoint + 1)
-// Где insertionPoint — позиция, куда НУЖНО вставить элемент
-val notFound = arr.binarySearch(4)  // Возвращает -3
-// Расшифровка: -(2 + 1) = -3, значит insertion point = 2
-// 4 нужно вставить на позицию 2: [1, 3, 4, 5, 7, 9]
-
-// Как получить insertion point из отрицательного результата:
-val insertionPoint = -(notFound + 1)  // = 2
-
-// ==================== ПОИСК ПО ПОЛЮ ====================
-
-data class Person(val name: String, val age: Int)
-val people = listOf(Person("Alice", 25), Person("Bob", 30))
-    .sortedBy { it.age }
-
-// binarySearchBy — поиск по конкретному полю
-people.binarySearchBy(30) { it.age }  // Возвращает 1 (Bob)
-```
-
-### Java
-
-```java
-// ==================== МАССИВЫ ====================
-
-int[] arr = {1, 3, 5, 7, 9};
-int index = Arrays.binarySearch(arr, 5);  // Возвращает 2
-
-// Если не найден: тот же формат -(insertionPoint + 1)
-
-// ==================== КОЛЛЕКЦИИ ====================
-
-List<Integer> list = Arrays.asList(1, 3, 5, 7, 9);
-int listIndex = Collections.binarySearch(list, 5);  // Возвращает 2
-
-// ==================== КАСТОМНЫЙ КОМПАРАТОР ====================
-
-// Поиск по объектам с компаратором
-Arrays.binarySearch(people, targetPerson,
-    Comparator.comparingInt(Person::getAge));
-```
-
-### Python
+A closed numeric domain `[low, high]` can be entirely infeasible. An unconditional return of `high` would then falsely report success. The next function checks feasibility at the upper endpoint first. This is sufficient under the false-to-true monotonicity precondition.
 
 ```python
-import bisect
-
-arr = [1, 3, 5, 7, 9]
-
-# ==================== LOWER BOUND ====================
-# bisect_left: первый элемент >= target (как lower_bound в C++)
-bisect.bisect_left(arr, 5)   # Возвращает 2 (индекс первой 5)
-bisect.bisect_left(arr, 4)   # Возвращает 2 (позиция для вставки 4)
-
-# ==================== UPPER BOUND ====================
-# bisect_right: первый элемент > target (как upper_bound в C++)
-bisect.bisect_right(arr, 5)  # Возвращает 3 (индекс первого элемента > 5)
-
-# ==================== ВСТАВКА С СОХРАНЕНИЕМ ПОРЯДКА ====================
-# insort_left/insort_right: вставляет элемент в правильную позицию
-bisect.insort_left(arr, 4)   # arr становится [1, 3, 4, 5, 7, 9]
-
-# ==================== КОЛИЧЕСТВО ЭЛЕМЕНТОВ ====================
-# Количество элементов равных x:
-count = bisect.bisect_right(arr, x) - bisect.bisect_left(arr, x)
-```
-
----
-
-## Сложность операций
-
-| Алгоритм | Time (Average) | Time (Worst) | Space | Требования |
-|----------|----------------|--------------|-------|------------|
-| Linear Search | O(n) | O(n) | O(1) | Нет |
-| Binary Search | O(log n) | O(log n) | O(1) | Отсортированные данные |
-| Lower/Upper Bound | O(log n) | O(log n) | O(1) | Отсортированные данные |
-| Interpolation | O(log log n) | O(n) | O(1) | Равномерное распределение |
-| Exponential | O(log i) | O(log n) | O(1) | Неограниченный список |
-
-### Почему Binary Search O(log n)?
-
-```
-n элементов
-После 1-й итерации: n/2
-После 2-й итерации: n/4
-После 3-й итерации: n/8
-...
-После k-й итерации: n/2^k
-
-Заканчиваем когда n/2^k = 1
-Решаем: k = log₂(n)
-
-Пример: n = 1,000,000
-k = log₂(1,000,000) ≈ 20 итераций
-```
-
----
-
-## Распространённые ошибки
-
-### 1. Overflow при вычислении mid
-
-```kotlin
-// ❌ WRONG: Can overflow for large arrays
-val mid = (low + high) / 2  // If low + high > Int.MAX_VALUE
-
-// ✅ CORRECT: Safe calculation
-val mid = low + (high - low) / 2
-```
-
-### 2. Неправильное условие цикла
-
-```kotlin
-// ❌ WRONG: Misses target at boundaries
-while (low < high) {  // For standard binary search
-    // ...
-}
-
-// ✅ CORRECT: Includes case when low == high
-while (low <= high) {
-    // ...
-}
-
-// Note: For lower/upper bound, use low < high (different pattern!)
-```
-
-### 3. Бесконечный цикл при максимизации
-
-```kotlin
-// ❌ WRONG: Infinite loop when low + 1 == high
-fun findMaximumWrong(low: Int, high: Int): Int {
-    var lo = low
-    var hi = high
-
-    while (lo < hi) {
-        val mid = lo + (hi - lo) / 2  // Rounds DOWN
-        if (canAchieve(mid)) {
-            lo = mid  // Never moves if mid == lo
-        } else {
-            hi = mid - 1
-        }
-    }
-    return lo
-}
-
-// ✅ ПРАВИЛЬНО: Округляем ВВЕРХ для максимизации
-fun findMaximumCorrect(low: Int, high: Int): Int {
-    var lo = low
-    var hi = high
-
-    while (lo < hi) {
-        // +1 в числителе — округление вверх, предотвращает застревание
-        val mid = lo + (hi - lo + 1) / 2
-        if (canAchieve(mid)) {
-            lo = mid
-        } else {
-            hi = mid - 1
-        }
-    }
-    return lo
-}
-```
-
-### 4. Забыли проверить границы
-
-```kotlin
-// ❌ WRONG: Doesn't handle edge cases
-fun findFirst(arr: IntArray, target: Int): Int {
-    val lb = lowerBound(arr, target)
-    return lb  // What if lb == arr.size?
-}
-
-// ✅ ПРАВИЛЬНО: Проверяем границы
-fun findFirstCorrect(arr: IntArray, target: Int): Int {
-    val lb = lowerBound(arr, target)
-    // lb может быть = arr.size (если все элементы < target)
-    // arr[lb] может быть != target (если target нет в массиве)
-    // Поэтому ОБЯЗАТЕЛЬНО проверяем оба условия!
-    return if (lb < arr.size && arr[lb] == target) lb else -1
-}
-```
-
-### 5. Путаница с inclusive/exclusive границами
-
-```kotlin
-// ❌ CONFUSING: Mixed conventions
-fun confusingSearch(arr: IntArray, target: Int): Int {
-    var low = 0
-    var high = arr.size  // Exclusive
-
-    while (low <= high) {  // But condition is for inclusive!
-        val mid = low + (high - low) / 2
-        if (arr[mid] == target) return mid  // IndexOutOfBounds!
-        // ...
-    }
-    return -1
-}
-
-// ✅ CORRECT: Pick one convention and stick to it
-
-// Option A: [low, high] inclusive
-fun inclusiveSearch(arr: IntArray, target: Int): Int {
-    var low = 0
-    var high = arr.lastIndex  // Inclusive
-
-    while (low <= high) {  // Matches inclusive
-        // ...
-    }
-    return -1
-}
-
-// Option B: [low, high) half-open (for lower/upper bound)
-fun halfOpenSearch(arr: IntArray, target: Int): Int {
-    var low = 0
-    var high = arr.size  // Exclusive
-
-    while (low < high) {  // Matches half-open
-        // ...
-    }
+def first_true(low, high, feasible):
+    if low > high:
+        raise ValueError("empty answer domain")
+    if not feasible(high):
+        return None
+    while low < high:
+        mid = low + (high - low) // 2
+        if feasible(mid):
+            high = mid
+        else:
+            low = mid + 1
     return low
+
+assert first_true(-10, 10, lambda x: x >= 3) == 3
+assert first_true(-10, 10, lambda x: False) is None
+assert first_true(-(2**63), 2**63 - 1, lambda x: x >= 0) == 0
+# This predicate violates the precondition: the earlier true is lost.
+p = [True, False, False, True]
+assert first_true(0, 3, lambda i: p[i]) == 3
+```
+
+The counterexample explains why successful execution alone cannot prove that a predicate is suitable. A true value followed by a false value breaks the elimination argument. Establish monotonicity from the problem, then test boundary behavior against a small exhaustive oracle.
+
+For a true-to-false predicate, `last_true` checks the lower endpoint and uses the ceiling midpoint. If `low` and `high` are adjacent, a floor midpoint equals `low`, so that update would make no progress. The ceiling midpoint ensures that retaining the upper half advances the lower endpoint.
+
+```kotlin
+import searchings.*
+
+fun main() {
+    check(midpointFloor(Long.MIN_VALUE, Long.MAX_VALUE) == -1L)
+    check(midpointCeil(Long.MIN_VALUE, Long.MAX_VALUE) == 0L)
+    check(firstTrue(Long.MIN_VALUE, Long.MAX_VALUE) { it >= 0L } == 0L)
+    check(lastTrue(-10L, 10L) { it <= 3L } == 3L)
+    check(firstTrue(1L, 20L) { false } == null)
 }
 ```
 
-### 6. Не учли дубликаты
+If a probe costs `C`, a domain with `R` candidate integers costs `O(C log(R + 1))`, plus preprocessing and the endpoint check. `C` might include a graph traversal, dynamic program or database query; it need not be linear in any input size. For floating-point search, specify an error criterion and iteration budget. Rounding, noisy measurements and nondeterministic services can destroy the predicate’s monotonicity.
+
+### Minimum processing rate
+
+Suppose a worker processes one pile per hour, consuming at most `k` items from that pile during the hour. A pile of size `p` requires `ceil(p / k)` hours. Increasing `k` cannot increase the total, so “finishes within `h` hours” is monotone.
+
+For positive integer piles, a nonempty input needs at least one hour per pile. If `h` is smaller than the number of piles, no rate can work. Otherwise `[1, max(piles)]` contains an answer: at the upper endpoint each pile takes one hour. An empty workload needs rate zero under the companion’s explicit convention.
+
+Use `p / k` plus a remainder test for integer ceiling division. The familiar `(p + k - 1) / k` can overflow before division on fixed-width integers. The Kotlin implementation widens operands and stops counting once the remaining time budget is exceeded.
+
+### Minimum shipping capacity
+
+Now packages have positive weights, must remain in order and must ship within a given number of days. For a fixed capacity, greedily fill the current day until the next package would exceed it, then begin another day. This uses the fewest days: the greedy first day ships the longest feasible prefix, leaving no more work than any other first-day choice; apply the same argument to the suffix.
+
+Larger capacity cannot require more days, so the feasibility predicate is monotone. The bounds are `[max(weights), sum(weights)]`: the largest package must fit, and the sum can ship everything in one day. The upper bound `max(weights)` from the processing-rate problem is invalid here. For weights `[3, 4]` and one day, capacity `4` fails while `7` succeeds.
+
+```mermaid
+flowchart LR
+  W["Ordered weights: 3, 4; one day"] --> A["Capacity 4"]
+  W --> B["Capacity 7"]
+  A --> C["Day 1: 3; day 2: 4"] --> F["Infeasible"]
+  B --> D["Day 1: 3 + 4"] --> T["Feasible"]
+```
+
+```python
+from searching_models import min_rate, min_capacity
+
+assert min_rate([3, 6, 7, 11], 8) == 4
+assert min_rate([3, 6], 1) is None
+assert min_rate([], 0) == 0
+assert min_capacity([3, 4], 1) == 7
+assert min_capacity([3, 4], 2) == 4
+assert min_capacity([3], 0) is None
+assert min_capacity([], 0) == 0
+```
+
+For `n` piles or packages, each feasibility check costs `O(n)` worst case. Processing-rate search costs `O(n log(max(piles) + 1))`; shipping search costs `O(n log(sum(weights) + 1))`. The bounds include preprocessing, and the companion rejects negative budgets and nonpositive elements. Do not silently assign these algorithms a business interpretation in which packages can be reordered or split: that changes the feasibility problem.
+
+## Structured arrays require different invariants
+
+### Rotated sorted arrays
+
+An ascending array rotated at a pivot has two ascending runs. With distinct values, comparing the midpoint with an endpoint identifies a sorted half. Test whether the target lies within that half’s value range; retain it if so, otherwise retain the opposite half. The candidate interval contains every remaining possible occurrence and shrinks by a constant factor, so search takes logarithmic probes.
+
+Duplicates can hide which half is sorted. In `[1, 0, 1, 1, 1]`, equal endpoints and midpoint do not reveal the location of `0`. The duplicate-aware implementation shrinks both endpoints when all three values agree and the midpoint is not the target. That is safe because the discarded endpoint values also differ from the target, but repeated ambiguity can reduce the worst case to linear time. A distinct-key algorithm does not become duplicate-safe merely because it works on a few repeated values.
+
+To find the minimum, compare the midpoint with the right endpoint. A larger midpoint puts the minimum strictly to the right; a smaller one permits retaining the midpoint and the left region. Equality permits removing one rightmost duplicate. The result is a minimum value, not necessarily a uniquely identifiable original pivot.
+
+### Peaks need an existence argument
+
+A weak peak is at least as large as each existing neighbor. Every nonempty finite array has one; an endpoint can qualify. Compare `a[mid]` with `a[mid + 1]`. An uphill edge guarantees some weak peak to the right, while a flat or downhill edge permits retaining the left region through `mid`. The search maintains the existence of a peak in the retained region.
+
+This proof does not require the whole array to be unimodal. `[1, 4, 2, 5, 3]` has several peaks, and its slope signs change repeatedly. Consequently this is not simply a first-true search over one globally monotone slope predicate. A weak peak also need not be the global maximum.
+
+A strict peak uses `>` instead of `>=`. Adjacent unequal values make a weak peak strict; a flat array such as `[2, 2]` has no strict peak. State which definition the caller needs. [MIT’s introductory peak-finding notes](https://ocw.mit.edu/courses/6-006-introduction-to-algorithms-fall-2011/c32185c7158955425455159a8455298b_MIT6_006F11_lec01.pdf) develop the divide-and-conquer existence argument.
+
+### Matrix order is a precondition
+
+A rectangular matrix whose row-major flattened sequence is nondecreasing can be searched through virtual indices. For `c` columns, index `i` maps to row `i / c` and column `i % c`. The flattened array need not be allocated.
+
+Rows and columns being individually sorted is weaker. `[[1, 4], [2, 5]]` has sorted rows and columns, but its row-major order is `[1, 4, 2, 5]`, so flat binary search is invalid. A staircase search from the top right instead eliminates a row or column and takes `O(rows + columns)` under that different contract.
+
+The companion `MatrixIndex` copies and validates a rectangular globally ordered matrix once. Construction takes linear time and storage. Subsequent membership queries take logarithmic probes. This separates validation cost from query cost and prevents caller mutation from invalidating the index. Ragged rows are rejected, and an empty matrix has no matches. Kotlin multiplies dimensions as `Long` before computing the total; casting an already-overflowed `Int` product would be too late.
+
+```python
+from searching_models import MatrixIndex, rotated_any, rotated_min, weak_peak
+
+assert rotated_any([4, 5, 6, 1, 2, 3], 2) == 4
+assert rotated_any([1, 0, 1, 1, 1], 0, allow_duplicates=True) == 1
+assert rotated_min([2, 2, 0, 1, 2]) == 0
+values = [1, 4, 2, 5, 3]
+i = weak_peak(values)
+assert (i == 0 or values[i] >= values[i - 1])
+assert (i + 1 == len(values) or values[i] >= values[i + 1])
+assert MatrixIndex([[1, 2], [5, 8]]).contains(5)
+try:
+    MatrixIndex([[1, 4], [2, 5]])
+except ValueError:
+    pass
+else:
+    raise AssertionError("row/column order is insufficient")
+```
+
+## Other probe strategies
+
+**Exponential search** first brackets a boundary by probing positions near `1, 2, 4, 8, ...`, then binary-searches the bracket. On a finite sorted array, guard doubling and cap the bracket at its end. If the lower-bound index is `i`, this needs `O(log(i + 1))` probes, with constant work for an answer at the front. For an unknown-length reader, define how end-of-input is reported. A truly unbounded stream with neither a target nor an eventual true predicate gives no general termination guarantee.
+
+**Interpolation search** estimates a numeric key’s position using its distance between endpoint values. The estimate is `lo + (x - a[lo]) * (hi - lo) / (a[hi] - a[lo])`. Check that the target lies within the endpoint range, and handle equal endpoint values before dividing. The Kotlin companion widens the differences and product for its `Int` key/index domain; its bound does not automatically extend to arbitrary `Long` keys.
+
+Interpolation can take linear time on skewed keys. Its often-quoted `O(log log n)` average behavior assumes an appropriate uniform-distribution model, as summarized by [NIST’s algorithm dictionary](https://xlinux.nist.gov/dads/HTML/interpolationSearch.html). Choosing it requires evidence about the actual distribution and probe cost, rather than a better-looking asymptotic label alone.
+
+**Fibonacci search** uses Fibonacci-sized regions to organize comparisons. It remains a logarithmic ordered-search variant under the usual random-access comparison model; avoiding division does not establish a universal performance advantage on modern hardware. **Ternary membership search** splits an ordered region into thirds but spends more comparisons per iteration. Ternary optimization on a unimodal objective solves a different problem; neither unimodality nor monotone feasibility follows automatically from “find the best value.”
+
+| Method | Worst-case probes or comparisons | Qualification |
+| --- | --- | --- |
+| Linear scan | `O(n)` | First matching arrival position without an index |
+| Binary boundaries | `O(log(n + 1))` | Ordered partition and cheap random access |
+| Exponential bracketing | `O(log(i + 1))` | Finite ordered array; `i` is the boundary index |
+| Interpolation | `O(n)` | Distribution-dependent expected improvements |
+| Distinct rotated search | `O(log(n + 1))` | Duplicate ambiguity can restore `O(n)` |
+| Weak peak | `O(log(n + 1))` | Existence invariant, not global sortedness |
+
+## Library contracts and application choices
+
+[Kotlin `binarySearch`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/binary-search.html) and [Java `Arrays.binarySearch`](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Arrays.html) return a matching index when present and a negative encoding `-insertionPoint - 1` when absent. Decode a negative result as `-(result + 1)`. Neither promises the first matching duplicate. Search the same ordering and subrange used to build the index.
 
 ```kotlin
-// ❌ WRONG: Returns arbitrary occurrence
-fun findInDuplicates(arr: IntArray, target: Int): Int {
-    // Standard binary search
-    // [1, 2, 2, 2, 3] searching for 2 might return index 1, 2, or 3
-}
+import searchings.*
 
-// ✅ CORRECT: Use lower/upper bound for specific occurrence
-fun findFirstOccurrence(arr: IntArray, target: Int): Int {
-    return lowerBound(arr, target).let {
-        if (it < arr.size && arr[it] == target) it else -1
+fun main() {
+    val a = intArrayOf(1, 2, 5, 5, 5, 8)
+    check(lowerBound(a, 5) == 2 && upperBound(a, 5) == 5)
+    check(firstMatch(a, 5) == 2 && lastMatch(a, 5) == 4)
+    val miss = a.binarySearch(4)
+    check(miss < 0 && -(miss + 1) == 2)
+    check(a.binarySearch(5) in 2..4)
+}
+```
+
+Java’s [list-search documentation](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Collections.html#binarySearch(java.util.List,T)) distinguishes logarithmic comparisons from linear link traversal for large sequential-access lists. Repeated midpoint indexing into a linked list can be still more expensive. Choose arrays or a suitable ordered tree when navigation cost matters. The following Java main verifies the observable duplicate and miss contracts without assuming a particular duplicate position.
+
+```java
+import java.util.Arrays;
+
+public class SearchingExample {
+    public static void main(String[] args) {
+        int[] values = {1, 2, 5, 5, 5, 8};
+        int miss = Arrays.binarySearch(values, 4);
+        int hit = Arrays.binarySearch(values, 5);
+        if (miss >= 0 || -(miss + 1) != 2 || hit < 2 || hit > 4)
+            throw new AssertionError("binary-search contract");
     }
 }
 ```
 
----
+Python `bisect_left(records, key, key=extract)` applies `extract` to stored records, not to the already-extracted probe key. In contrast, `insort` extracts the new record’s key during its search and then inserts the record itself. Cache expensive keys or build a parallel key index when repeated queries justify it. Search is logarithmic, but inserting into a Python list still shifts a linear suffix. The module does not promise thread-safe operations on a shared mutating sequence.
 
-## Когда какой алгоритм использовать
+```kotlin
+import searchings.*
 
-### Decision Tree
-
-```
-                     Need to search?
-                          │
-             ┌────────────┴────────────┐
-             │                         │
-        Sorted data?               Unsorted?
-             │                         │
-             ↓                         ↓
-     Binary Search              Linear Search
-        O(log n)                    O(n)
-             │
-    ┌────────┴────────┬──────────┐
-    │                 │          │
- Exact match?   First/Last?   Optimization?
-    │                 │          │
-    ↓                 ↓          ↓
- Standard BS    Lower/Upper   BS on Answer
-               Bound
+fun main() {
+    check(minRate(intArrayOf(3, 6, 7, 11), 8L) == 4)
+    check(minCapacity(intArrayOf(3, 4), 1L) == 7L)
+    check(rotatedAny(intArrayOf(1, 0, 1, 1, 1), 0, true) == 1)
+    check(MatrixIndex(arrayOf(intArrayOf(1, 2), intArrayOf(5, 8))).contains(5))
+    check(matrixCoordinate(9_999_999_999L, 100_000, 100_000) == Pair(99_999, 99_999))
+}
 ```
 
-### Summary Table
+Database B-tree indexes apply ordered elimination across pages; hash indexes target equality and have different range capabilities. Prefix bounds connect searching to [[tries]] and text indexes. Parametric search composes with [[greedy-algorithms]], [[dynamic-programming]] and [[graph-algorithms]] only after a correct feasibility oracle has been established. A learning rate or a model-quality metric is not automatically a monotone answer space.
 
-| Ситуация | Алгоритм | Сложность |
-|----------|----------|-----------|
-| Неотсортированные данные | Linear Search | O(n) |
-| Точный поиск в sorted | Binary Search | O(log n) |
-| Первое/последнее вхождение | Lower/Upper Bound | O(log n) |
-| Позиция для вставки | Lower Bound | O(log n) |
-| Количество элементов в диапазоне | Upper - Lower | O(log n) |
-| Минимум/максимум с условием | Binary Search on Answer | O(log(range) × check) |
-| Rotated sorted array | Modified Binary Search | O(log n) |
-| Peak/valley finding | Modified Binary Search | O(log n) |
-| 2D sorted matrix | Binary Search (1D mapping) | O(log(m×n)) |
+[Git bisect](https://git-scm.com/docs/git-bisect) uses good/bad classifications to narrow revision history. Commit history is a graph, and skipped or untestable commits can leave ambiguity. A useful regression test must be reproducible and consistent with the good/bad boundary being sought; an intermittent failure or a bug introduced, fixed and reintroduced can defeat a simple monotone interpretation.
 
----
+## Practice and deeper study
 
-## Практика
+Begin by tracing lower and upper boundaries for an empty sequence, a singleton, an absent target before and after the sequence, and several equal keys. Explain why every branch preserves the invariant. Then implement first and last occurrence from boundaries and handle absence explicitly.
 
-### Концептуальные вопросы
+Next derive the processing-rate and shipping predicates independently. Enumerate small candidate answers to confirm both the monotonicity argument and the reported optimum. Construct an impossible input and verify that it reports infeasibility. For rotated arrays, explain the duplicate counterexample before adding the ambiguity branch. For peaks, distinguish finding any local peak from finding the largest value.
 
-1. **Почему binary search работает только на sorted данных?**
+The [executable checks](../examples/check_searching.py) compare small exhaustive cases with linear scans, Python bisect, direct feasibility enumeration and independent matrix references. They also exercise signed midpoint extremes, virtual large indices, actual Kotlin/Java library behavior and the published code blocks. Run `python3 100-foundations/cs-fundamentals/examples/check_searching.py` from the vault root. Kotlin and Java snippets use the companion module and the locally available cached compiler; source contracts reviewed against current documentation remain distinct from the actual JVM 17 execution.
 
-   *Ответ:* Binary search использует сравнение с mid для исключения половины элементов. Это работает только если элементы упорядочены — мы знаем, что target либо слева (если меньше mid), либо справа (если больше).
-
-2. **В чём разница между lower_bound и upper_bound?**
-
-   *Ответ:* `lower_bound(x)` — первый элемент ≥ x. `upper_bound(x)` — первый элемент > x. Для подсчёта вхождений x: `upper_bound(x) - lower_bound(x)`.
-
-3. **Когда использовать `lo < hi` vs `lo <= hi`?**
-
-   *Ответ:* `lo <= hi` для standard binary search (ищем конкретный элемент). `lo < hi` для boundary finding (lower/upper bound) — когда lo == hi, мы нашли границу.
-
-4. **Почему для максимизации нужно округлять mid вверх?**
-
-   *Ответ:* При `lo = mid` и округлении вниз, если `hi = lo + 1`, то `mid = lo`, и мы застрянем в бесконечном цикле. Округление вверх гарантирует, что mid > lo.
-
-5. **Как определить, подходит ли задача для Binary Search on Answer?**
-
-   *Ответ:* Три условия: (1) Ищем min/max значение, (2) Ответ в известном диапазоне, (3) Есть монотонный предикат — если x работает и мы ищем min, то x+1 тоже работает.
-
-### LeetCode задачи
-
-#### Easy
-- **704. Binary Search** — базовый поиск
-- **35. Search Insert Position** — lower bound
-- **278. First Bad Version** — binary search on answer
-
-#### Medium
-- **33. Search in Rotated Sorted Array** — modified BS
-- **34. Find First and Last Position** — lower/upper bound
-- **162. Find Peak Element** — mountain pattern
-- **153. Find Minimum in Rotated Sorted Array** — find pivot
-- **74. Search a 2D Matrix** — 1D mapping
-- **875. Koko Eating Bananas** — BS on answer (минимизация)
-- **1011. Capacity To Ship Packages** — BS on answer
-- **540. Single Element in Sorted Array** — XOR + BS
-
-#### Hard
-- **4. Median of Two Sorted Arrays** — binary search на позиции разделения
-- **410. Split Array Largest Sum** — BS on answer (минимизация максимума)
-- **378. Kth Smallest Element in a Sorted Matrix** — BS on value space
-- **354. Russian Doll Envelopes** — LIS with binary search
-
----
-
-## Связанные темы
-
-### Prerequisites (что нужно знать до)
-- [Arrays & Basic Operations](../data-structures/arrays.md)
-- [Sorting Algorithms](./sorting-algorithms.md) — данные должны быть отсортированы
-- [Time Complexity Analysis](../overview.md)
-
-### Что открывает (изучить после)
-- [Binary Search Pattern](../patterns/binary-search-pattern.md) — углублённые паттерны
-- [Two Pointers](../patterns/two-pointers-pattern.md) — часто используется вместе
-- [Divide and Conquer](./divide-and-conquer.md) — общий паттерн
-- [Trees (Binary Search Tree)](../data-structures/trees-binary.md) — структура на основе BS
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "Binary Search простой" | 90% багов в BS — **off-by-one errors**. lo < hi vs lo <= hi, mid vs mid+1 критичны |
-| "Нужен отсортированный массив" | BS работает на любом **монотонном предикате**. Binary Search on Answer не требует массив |
-| "mid = (lo + hi) / 2 всегда работает" | **Overflow** при lo + hi > INT_MAX. Используй `lo + (hi - lo) / 2` |
-| "Linear search бесполезен" | Для **неотсортированных данных** или n < 100 linear search проще и достаточно быстр |
-| "Ternary search быстрее binary search" | Ternary search делает **2 сравнения** за итерацию. Binary — 1. Binary search часто быстрее |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в Searching |
-|--------------|----------------------|
-| **Logarithmic Complexity** | Binary Search O(log n): на каждом шаге уменьшаем пространство поиска вдвое |
-| **Sorted Data Invariant** | Binary Search требует монотонность. Нарушение — неопределённое поведение |
-| **Binary Search on Answer** | Ищем значение, а не индекс. Монотонный предикат check(x) |
-| **Lower/Upper Bound** | lower_bound: первый ≥ x, upper_bound: первый > x. Основа для range queries |
-| **Divide and Conquer** | Разбиваем задачу пополам на каждом шаге. Рекуррентность T(n) = T(n/2) + O(1) |
-
----
-
-## Источники
-
-### Теоретические основы
-- Knuth, D. (1998). *TAOCP vol.3: Sorting and Searching* — §6.2.1: Binary search, историческая ретроспектива
-- Bottenbruch, H. (1962). "Structure and Use of ALGOL 60" — JACM, первая корректная реализация binary search
-- Bentley, J. & Yao, A. (1976). "An Almost Optimal Algorithm for Unbounded Searching" — Information Processing Letters
-- Peterson, W.W. (1957). "Addressing for Random-Access Storage" — IBM J. Res. Dev., interpolation search
-- Bloch, J. (2006). "Extra, Extra — Read All About It: Nearly All Binary Searches and Mergesorts are Broken" — Google Research Blog, integer overflow bug
-
-### Практические руководства
-1. [Tech Interview Handbook - Sorting & Searching](https://www.techinterviewhandbook.org/algorithms/sorting-searching/) — Interview tips
-2. [CP Algorithms - Binary Search](https://cp-algorithms.com/num_methods/binary_search.html) — Lower/Upper bound
-3. [Wikipedia - Binary Search](https://en.wikipedia.org/wiki/Binary_search_algorithm) — Theory
-4. [AlgoMonster Templates](https://algo.monster/templates/binary-search) — Code templates
-5. [GeeksforGeeks - Binary Search on Answer](https://www.geeksforgeeks.org/dsa/binary-search-on-answer-tutorial-with-problems/) — Pattern
-6. [Kotlin Docs - binarySearch](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/binary-search.html) — Language API
-7. [LeetCode - Comprehensive BS Guide](https://leetcode.com/discuss/post/2371234/an-opinionated-guide-to-binary-search-co-1yfw/) — Community guide
-8. [USACO Guide - Binary Search](https://usaco.guide/silver/binary-search) — Competitive programming perspective
-
----
-
-## Навигация
-
-← Предыдущая: [[sorting-algorithms|Sorting Algorithms]]
-→ Следующая: [[recursion-fundamentals|Recursion Fundamentals]]
-↑ Вверх: Algorithms MOC
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Binary Search требует отсортированных данных, а Linear Search -- нет?
-> Binary Search отбрасывает половину на каждом шаге, сравнивая средний элемент с target. Это возможно только если данные упорядочены -- иначе нельзя определить, в какой половине искать. Linear Search проверяет каждый элемент последовательно, порядок не важен.
-
-> [!question]- Тебе нужно найти минимальную скорость для доставки посылок за D дней. Как Binary Search применим к этой задаче?
-> Binary Search on Answer: ищем не элемент в массиве, а ответ в диапазоне [1, max_weight]. Для каждой скорости mid проверяем, успеваем ли за D дней. Если да -- ищем меньшую скорость (right = mid), если нет -- большую (left = mid + 1). O(n log M) где M -- диапазон ответа.
-
-> [!question]- Почему mid = left + (right - left) / 2, а не mid = (left + right) / 2?
-> Предотвращение integer overflow. Если left и right близки к MAX_INT, их сумма может переполнить тип. Формула left + (right - left) / 2 математически эквивалентна, но безопасна, потому что right - left не переполняется.
-
----
-
-## Ключевые карточки
-
-Какова сложность Binary Search?
-?
-O(log n) по времени, O(1) по памяти (итеративный). Каждая итерация уменьшает пространство поиска вдвое. Для 10^9 элементов -- около 30 сравнений.
-
-Что такое Binary Search on Answer?
-?
-Применение бинарного поиска не к массиву, а к пространству ответов. Если можно проверить check(x) за O(f(n)) и ответ монотонен, бинарный поиск по ответу даёт O(f(n) * log(range)).
-
-Какие вариации Binary Search существуют?
-?
-Lower bound (первый >= target), upper bound (первый > target), leftmost/rightmost equal, search in rotated array, peak element, search on answer. Все основаны на одном принципе: сужение диапазона.
-
-Когда использовать Linear Search вместо Binary Search?
-?
-Когда данные не отсортированы и сортировка не оправдана (один запрос). Когда n мало (< 10-20). Когда структура данных не поддерживает random access (linked list). Linear Search: O(n), не требует предусловий.
-
-Что такое interpolation search?
-?
-Улучшение Binary Search для равномерно распределённых данных. Вместо mid = (l+r)/2 используем mid = l + (target - arr[l]) * (r-l) / (arr[r] - arr[l]). O(log log n) в среднем, O(n) в худшем.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[algorithms/recursion-fundamentals]] | Основы рекурсии |
-| Углубиться | [[patterns/binary-search-pattern]] | Паттерн Binary Search для интервью |
-| Смежная тема | [[algorithms/sorting-algorithms]] | Сортировка как prerequisite для Binary Search |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-01-06 (добавлены педагогические секции: интуиция, почему сложно, ментальные модели)*
+For mathematical and implementation depth, Donald Knuth’s *The Art of Computer Programming*, volume 3, treats sorting and searching systematically; [his author page](https://www-cs-faculty.stanford.edu/~knuth/taocp.html) identifies the editions. Jon Bentley’s *Programming Pearls* develops invariant-based program construction. Bentley and Andrew Chi-Chih Yao’s 1976 paper *An Almost Optimal Algorithm for Unbounded Searching* is a historical research reference; [its bibliographic record](https://api.crossref.org/works?query.title=An%20almost%20optimal%20algorithm%20for%20unbounded%20searching&rows=1) establishes identity rather than substituting for reading the paper. Continue with [[graphs]] to understand the representations that graph-search feasibility checks traverse.

@@ -20,8 +20,8 @@ related:
   - "[[kmp-expect-actual]]"
   - "[[kmp-interop-deep-dive]]"
   - "[[cross-interop]]"
+modified: 2026-12-26
 ---
-
 # KMP Patterns: expect/actual, SKIE и Bridging
 
 ## TL;DR: Сравнительная таблица

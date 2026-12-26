@@ -1,0 +1,1 @@
+{"name":"technical-delegation-contract","private":true,"type":"module","dependencies":{"openid-client":"6.8.8","jose":"6.2.13"}}

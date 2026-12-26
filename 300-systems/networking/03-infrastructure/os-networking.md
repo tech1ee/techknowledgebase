@@ -1,11 +1,11 @@
 ---
-title: "Сетевой стек ОС: Linux networking, сокеты, netfilter"
+title: "OS Networking: Socket Ownership, Readiness, Packet Paths, and Linux Policy"
 created: 2025-12-18
-modified: 2026-02-13
+modified: 2026-10-30
+technical_review: 2026-10-30
 type: concept
 status: published
-confidence: high
-sources_verified: true
+lang: en
 tags:
   - topic/networking
   - networking/os
@@ -14,2046 +14,269 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[networking-overview]]"
-  - "[[network-transport-layer]]"
-  - "[[network-ip-routing]]"
-  - "[[docker-for-developers]]"
-  - "[[network-cloud-modern]]"
+  - "../01-fundamentals/networking-overview.md"
+  - "../01-fundamentals/network-transport-layer.md"
+  - "../01-fundamentals/network-ip-routing.md"
+  - "network-docker-deep-dive.md"
+  - "network-cloud-modern.md"
 prerequisites:
-  - "[[network-transport-layer]]"
-  - "[[network-ip-routing]]"
-reading_time: 109
+  - "../01-fundamentals/network-fundamentals-for-developers.md"
+  - "../01-fundamentals/network-transport-layer.md"
+  - "../01-fundamentals/network-ip-routing.md"
 difficulty: 7
 ---
 
-# Сетевой стек ОС: Linux networking, сокеты, netfilter
+# OS Networking: Socket Ownership, Readiness, Packet Paths, and Linux Policy
 
-Socket — абстракция для сетевого I/O (файловый дескриптор). Netfilter — framework для фильтрации в ядре (iptables/nftables — userspace). sk_buff — структура ядра для пакета. eBPF — программируемость сети без модификации ядра.
+A backend can stop accepting requests while its machine still answers ping. The listener may exist, the TCP handshake may complete, and a firewall may permit the packets, yet the process can have no descriptors left for `accept()`. A different service may accept connections normally but lose progress because its event loop reads only part of an edge-triggered socket buffer. These failures live between protocol behavior and application design. Understanding that boundary makes diagnosis more precise than increasing every queue and buffer.
 
----
+This chapter follows one request from a process's socket through the Linux stack and policy hooks, then returns to ownership, event loops, isolation and observation. [Network Transport Layer](../01-fundamentals/network-transport-layer.md) explains the transport contract; [Network Ip Routing](../01-fundamentals/network-ip-routing.md) explains next-hop selection. Here the question is how the operating system exposes and implements those contracts. Linux-specific details are labeled because BSD, macOS and Windows have different event and packet-processing interfaces. Knowing the names of Linux structures does not imply that the same implementation exists on every platform.
 
-## Теоретические основы
+By the end, you should be able to explain why a duplicated descriptor survives another descriptor's closure, why readiness can announce an error or EOF, why one nftables `accept` can be followed by a drop, and why a namespace is useful without being a separate kernel. The [owned Linux exercise](../examples/linux_os_runtime.py) makes these distinctions observable. It uses synthetic local traffic; it does not apply host firewall changes or claim a throughput benchmark.
 
-> **Berkeley Sockets API** (Joy, Fabry et al., 1983) — программный интерфейс для сетевого взаимодействия, впервые реализованный в 4.2BSD. Определяет абстракцию сокета как файлового дескриптора и набор системных вызовов: `socket()`, `bind()`, `listen()`, `accept()`, `connect()`, `send()`, `recv()`, `close()`. Стал де-факто стандартом для всех Unix-подобных ОС и основой POSIX networking API.
+## A socket is an object; a descriptor refers to it
 
-### Системные вызовы сокетов
+A socket is a communication endpoint with a family, type, protocol, options and evolving state. An IPv4 TCP connection has local and remote endpoint information, but the socket is not simply the string `IP:port`. A newly created socket may have neither a bound address nor a peer. A listening socket and the connected socket returned by `accept()` are distinct objects. UDP and Unix-domain sockets further show why a TCP tuple is an incomplete definition. The [Linux socket interface](https://man7.org/linux/man-pages/man7/socket.7.html) organizes these families, types and options.
 
-| Вызов | Сигнатура (упрощённо) | Роль | Сторона |
-|-------|----------------------|------|---------|
-| `socket()` | `socket(AF_INET, SOCK_STREAM, 0)` | Создание сокета (fd) | Обе |
-| `bind()` | `bind(fd, addr, addrlen)` | Привязка к адресу и порту | Сервер |
-| `listen()` | `listen(fd, backlog)` | Перевод в режим прослушивания | Сервер |
-| `accept()` | `accept(fd, addr, addrlen)` | Принятие входящего соединения | Сервер |
-| `connect()` | `connect(fd, addr, addrlen)` | Установление соединения | Клиент |
-| `send()`/`recv()` | `send(fd, buf, len, flags)` | Обмен данными | Обе |
-| `close()` | `close(fd)` | Закрытие соединения | Обе |
+A process uses a file descriptor, a small integer in its descriptor table, to refer to an open resource. The integer is local to that process and can be reused after closure. Descriptor 7 in a log is therefore insufficient to identify one connection across time. Useful connection identity also includes process instance, lifetime and application context. Passing a descriptor to another component transfers or shares ownership according to the component's contract; merely copying the integer does not create an independent resource.
 
-### TCP/IP стек в ядре Linux
+[Duplicating a descriptor](https://man7.org/linux/man-pages/man2/dup.2.html) creates another reference to the same open file description. File status flags such as `O_NONBLOCK` belong to that shared description, while close-on-exec is a descriptor flag. Changing nonblocking mode through one duplicate can affect another owner using the same underlying socket. In the exercise, `fcntl()` through the duplicate changes the original descriptor's observed flags. Closing the original then leaves the duplicate able to receive a byte. The socket's lifetime has not ended just because one reference disappeared.
 
-Путь пакета через ядро (ingress): NIC -> DMA -> Ring Buffer -> NAPI softirq -> `netif_receive_skb()` -> Netfilter PREROUTING -> IP routing -> Netfilter INPUT -> TCP/UDP -> Socket receive buffer -> `recv()` в userspace.
-
-Ключевые структуры ядра:
-- **sk_buff** — описывает один сетевой пакет в ядре (заголовки, данные, метаданные)
-- **struct sock** — представляет сокет в ядре (состояние TCP, буферы, таймеры)
-- **net_device** — абстракция сетевого интерфейса (физического или виртуального)
-
-### Хронология
-
-- **1983** — Berkeley Sockets API в 4.2BSD (Joy, Fabry, Leffler, McKusick)
-- **1985** — RFC 1122 формализует требования к TCP/IP стеку хоста
-- **1994** — Stevens W.R. "TCP/IP Illustrated" — описание реализации в BSD-ядре
-- **1998** — Linux 2.2: netfilter framework (Rusty Russell) заменяет ipfwadm
-- **2002** — Linux 2.6: epoll (Davide Libenzi) — масштабируемый I/O multiplexing
-- **2006** — Linux Network Namespaces — изоляция сетевого стека
-- **2014** — eBPF в Linux 3.18 (Alexei Starovoitov) — программируемость ядра без модификации
-- **2018** — XDP (eXpress Data Path) — обработка пакетов на уровне NIC driver
-
-> **Принцип "всё есть файл"** в Unix: сокет представлен файловым дескриптором (fd), что позволяет использовать стандартные операции `read()`/`write()` для сетевого I/O и интегрировать сокеты с `select()`/`poll()`/`epoll()` для мультиплексирования.
-
-**См. также:** [[network-transport-layer]] (TCP/UDP протоколы), [[network-docker-deep-dive]] (network namespaces в контейнерах), [[network-performance-optimization]] (sysctl tuning ядра)
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Linux basics** | Файловые дескрипторы, процессы | Linux fundamentals |
-| **Сетевые основы** | TCP/IP, IP-адресация | [[network-fundamentals-for-developers]] |
-| **C programming** | Для понимания syscalls (опционально) | C basics |
-
-### Для кого этот материал
-
-| Уровень | Подходит? | Рекомендация |
-|---------|-----------|--------------|
-| **Новичок** | ⚠️ Сложно | Сначала сетевые основы |
-| **Intermediate** | ✅ Да | Основная аудитория |
-| **Advanced** | ✅ Да | eBPF, XDP |
-
-### Терминология для новичков
-
-> 💡 **Socket** = "розетка" для сетевого подключения. Программа создаёт сокет чтобы отправлять/получать данные по сети.
-
-| Термин | Значение | Аналогия для новичка |
-|--------|----------|---------------------|
-| **Socket** | Endpoint для сетевого соединения | **Телефонная трубка** — через неё говоришь |
-| **File Descriptor** | Числовой ID открытого ресурса | **Номер в очереди** — ссылка на ресурс |
-| **Netfilter** | Kernel framework для обработки пакетов | **Охрана на входе** — проверяет каждого |
-| **iptables** | Утилита для настройки firewall | **Список правил для охраны** |
-| **Network Namespace** | Изолированный сетевой стек | **Своя квартира** — своя сеть |
-| **eBPF** | Программируемость ядра без перекомпиляции | **Плагин для ядра** |
-| **XDP** | Express Data Path — быстрая обработка | **Экспресс-проверка на входе** |
-| **veth** | Virtual Ethernet pair | **Виртуальный кабель** |
-| **sk_buff** | Структура пакета в ядре | **Конверт с данными** внутри ядра |
-| **bind** | Привязать сокет к адресу/порту | **Занять номер телефона** |
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **Socket** | Endpoint для сетевого соединения |
-| **File descriptor** | Числовой идентификатор открытого ресурса |
-| **sk_buff** | Socket buffer — структура пакета в ядре |
-| **Netfilter** | Kernel framework для обработки пакетов |
-| **iptables** | Userspace утилита для Netfilter |
-| **nftables** | Современная замена iptables |
-| **eBPF** | Extended Berkeley Packet Filter |
-| **XDP** | eXpress Data Path (eBPF на NIC) |
-| **Network namespace** | Изоляция сетевого стека |
-| **veth** | Virtual Ethernet pair |
-
----
-
-## Часть 1: Интуиция без кода
-
-> 🎯 **Цель секции:** Понять сетевой стек ОС через знакомые аналогии, прежде чем погружаться в системные вызовы и структуры ядра.
-
-### Аналогия 1: Socket — Телефонная розетка
-
-**Путаница:** "Что такое сокет? Это порт? Соединение?"
-
-```
-АНАЛОГИЯ: Socket = Телефонный аппарат с розеткой
-
-┌─────────────────────────────────────────────────────────────┐
-│                      КВАРТИРА (Процесс)                      │
-│                                                              │
-│   ┌─────────┐     ┌─────────┐     ┌─────────┐              │
-│   │Телефон 1│     │Телефон 2│     │Телефон 3│              │
-│   │ fd = 3  │     │ fd = 4  │     │ fd = 5  │              │
-│   └────┬────┘     └────┬────┘     └────┬────┘              │
-│        │               │               │                    │
-│   Розетка          Розетка         Розетка                  │
-│   :8080            :8443           :3306                    │
-│        │               │               │                    │
-└────────┼───────────────┼───────────────┼────────────────────┘
-         │               │               │
-    ═════╧═══════════════╧═══════════════╧═════  (Сеть)
-
-Socket = (IP:Port, Protocol)
-File Descriptor = номер "телефона" в квартире
-```
-
-**Жизненный цикл сокета:**
-| Этап | Системный вызов | Аналогия |
-|------|-----------------|----------|
-| Создать | `socket()` | Купить телефон |
-| Привязать к номеру | `bind()` | Подключить к розетке, получить номер |
-| Слушать | `listen()` | Ждать звонков |
-| Принять звонок | `accept()` | Снять трубку |
-| Позвонить | `connect()` | Набрать номер |
-| Разговаривать | `send()/recv()` | Говорить/слушать |
-| Повесить трубку | `close()` | Положить трубку |
-
-**Ключевой инсайт:**
-> "Сокет — это файловый дескриптор. Любой `read()` или `write()` работает с сокетом так же, как с файлом. Unix философия: всё есть файл!"
-
----
-
-### Аналогия 2: Путь пакета — Почтовое отделение
-
-**Проблема:** Как пакет проходит через ядро?
-
-```
-ПУТЬ ВХОДЯЩЕГО ПАКЕТА (Incoming)
-
-         Интернет
-            │
-            ▼
-    ┌───────────────┐
-    │      NIC      │  Сетевая карта получила "конверт"
-    │  (Почтальон)  │
-    └───────┬───────┘
-            │ DMA копирует в память
-            ▼
-    ┌───────────────┐
-    │  Ring Buffer  │  Очередь писем в почтовом ящике
-    │   (sk_buff)   │
-    └───────┬───────┘
-            │ Прерывание → NAPI
-            ▼
-    ┌───────────────┐
-    │   Driver      │  Почтальон передаёт в сортировку
-    │  (XDP hook)   │  ← Можно отбросить тут! (самый быстрый)
-    └───────┬───────┘
-            │
-            ▼
-    ┌───────────────┐
-    │   L2 (MAC)    │  Проверка: это наш адрес?
-    │   Ethernet    │
-    └───────┬───────┘
-            │
-            ▼
-    ┌───────────────┐
-    │   L3 (IP)     │  Кому доставить? (routing table)
-    │  Netfilter    │  ← Охрана проверяет (iptables)
-    │  PREROUTING   │
-    └───────┬───────┘
-            │
-    ┌───────┴───────┐
-    │ LOCAL?  FORWARD? │  Это нам или пересылаем?
-    └───────┬───────┘
-            │ (если LOCAL)
-            ▼
-    ┌───────────────┐
-    │   L4 (TCP)    │  Распаковка: какому разговору?
-    │   UDP/SCTP    │
-    └───────┬───────┘
-            │
-            ▼
-    ┌───────────────┐
-    │ Socket Buffer │  Положить в ящик получателя
-    └───────┬───────┘
-            │ read() / recv()
-            ▼
-    ┌───────────────┐
-    │  Application  │  Наконец-то приложение читает!
-    └───────────────┘
-```
-
-**Ключевой инсайт:**
-> Чем раньше отбросить плохой пакет — тем лучше для производительности. XDP отбрасывает ДО создания sk_buff (дорогая операция!), iptables — уже после.
-
----
-
-### Аналогия 3: Netfilter/iptables — Охрана с чек-листом
-
-**Проблема:** Как работает firewall в Linux?
-
-```
-NETFILTER = Охрана на 5 КПП (hooks)
-
-                        Пакет пришёл
-                              │
-                              ▼
-                    ┌─────────────────┐
-                    │   PREROUTING    │  КПП #1: На входе в здание
-                    │  (raw, mangle,  │  "Кто такой? Куда?"
-                    │      nat)       │
-                    └────────┬────────┘
-                             │
-              ┌──────────────┴──────────────┐
-              │ Это нам?                    │ Пересылаем?
-              ▼                             ▼
-    ┌─────────────────┐           ┌─────────────────┐
-    │     INPUT       │           │    FORWARD      │  КПП #3
-    │  (filter, nat)  │  КПП #2   │    (filter)     │  Транзитный
-    └────────┬────────┘           └────────┬────────┘
-             │                             │
-             ▼                             │
-    ┌─────────────────┐                    │
-    │   Local Process │                    │
-    │   (приложение)  │                    │
-    └────────┬────────┘                    │
-             │                             │
-             ▼                             │
-    ┌─────────────────┐                    │
-    │    OUTPUT       │  КПП #4            │
-    │(filter, nat,mangle)│ Исходящий       │
-    └────────┬────────┘                    │
-             │                             │
-             └──────────────┬──────────────┘
-                            │
-                            ▼
-                  ┌─────────────────┐
-                  │  POSTROUTING    │  КПП #5: На выходе
-                  │   (nat, mangle) │  SNAT/MASQUERADE тут!
-                  └─────────────────┘
-                            │
-                            ▼
-                        Пакет ушёл
-```
-
-**Tables в Netfilter:**
-| Table | Назначение | Аналогия |
-|-------|-----------|----------|
-| **filter** | DROP/ACCEPT пакеты | Охранник: пустить или нет |
-| **nat** | Менять src/dst IP:port | Ресепшн: переадресация звонков |
-| **mangle** | Менять TTL, TOS, mark | Штамповщик: метки на конвертах |
-| **raw** | До connection tracking | VIP-вход без очереди |
-
-**Порядок правил:**
-> "Первое совпавшее правило побеждает. Порядок важен! Если забыл ACCEPT перед DROP all — заблокируешь себя."
-
----
-
-### Аналогия 4: Network Namespace — Квартиры в доме
-
-**Проблема:** Как Docker изолирует сети контейнеров?
-
-```
-БЕЗ NAMESPACES:
-┌─────────────────────────────────────────────────────────────┐
-│                    ОДИН СЕТЕВОЙ СТЕК                        │
-│                                                              │
-│   App1 :80     App2 :80     ← КОНФЛИКТ! Оба хотят :80       │
-│        │            │                                        │
-│        └────────────┴──────── eth0: 192.168.1.100           │
-└─────────────────────────────────────────────────────────────┘
-
-С NETWORK NAMESPACES (Docker):
-┌─────────────────────────────────────────────────────────────┐
-│  HOST NAMESPACE (Default)                                    │
-│                                                              │
-│                    docker0 (bridge)                          │
-│                    172.17.0.1                                │
-│                        │                                     │
-│            ┌──────────┴──────────┐                          │
-│            │                     │                          │
-│       veth-a                veth-b                          │
-│            │                     │                          │
-├────────────┼─────────────────────┼──────────────────────────┤
-│  NS: container1 │          │  NS: container2 │              │
-│  ┌─────────────┐│          │┌─────────────┐  │              │
-│  │ eth0        ││          ││ eth0        │  │              │
-│  │ 172.17.0.2  ││          ││ 172.17.0.3  │  │              │
-│  │             ││          ││             │  │              │
-│  │ App :80  ✓  ││          ││ App :80  ✓  │  │ ← ОБА :80 OK!│
-│  └─────────────┘│          │└─────────────┘  │              │
-└─────────────────┴──────────┴─────────────────┴──────────────┘
-```
-
-**Компоненты изоляции:**
-| Компонент | Что изолирует | Аналогия |
-|-----------|--------------|----------|
-| Network NS | Сетевой стек, интерфейсы, routing | Своя квартира с сетью |
-| veth pair | Виртуальный кабель между NS | Провод между квартирами |
-| bridge | Коммутатор между veth | Домовой хаб |
-| iptables NAT | Выход в интернет | Консьерж пересылает |
-
-**Ключевой инсайт:**
-> "Каждый контейнер думает, что у него свой компьютер с сетью. Network namespace — это граница иллюзии."
-
----
-
-### Аналогия 5: eBPF/XDP — Программируемая охрана
-
-**Проблема:** Почему eBPF — это революция?
-
-```
-ТРАДИЦИОННЫЙ ПОДХОД (iptables):
-┌──────────────────────────────────────────────────────────────┐
-│                                                               │
-│  Правило 1: if src=1.2.3.4 DROP        ← Жёстко закодировано │
-│  Правило 2: if dst_port=22 ACCEPT      ← Только простые      │
-│  Правило 3: if ... DROP                   условия            │
-│                                                               │
-│  ❌ Нельзя: "DROP если >100 пакетов/сек с одного IP"         │
-│  ❌ Нельзя: "Логировать паттерн DDoS атаки"                  │
-│  ❌ Нельзя: кастомная логика без перекомпиляции ядра         │
-└──────────────────────────────────────────────────────────────┘
-
-eBPF ПОДХОД:
-┌──────────────────────────────────────────────────────────────┐
-│                                                               │
-│  eBPF программа (загружается динамически):                   │
-│                                                               │
-│  int xdp_firewall(struct xdp_md *ctx) {                      │
-│      // ЛЮБАЯ ЛОГИКА!                                        │
-│      struct rate_limit *rl = bpf_map_lookup(&limits, &src);  │
-│      if (rl && rl->pps > 100) {                              │
-│          bpf_map_update(&blocked, &src, &now);               │
-│          return XDP_DROP;  // Отбросить ДО создания sk_buff!│
-│      }                                                        │
-│      return XDP_PASS;                                         │
-│  }                                                            │
-│                                                               │
-│  ✅ Кастомная логика                                         │
-│  ✅ Карты (maps) для состояния                               │
-│  ✅ Работает на скорости ядра                                │
-│  ✅ Без перекомпиляции ядра                                  │
-└──────────────────────────────────────────────────────────────┘
-```
-
-**Где eBPF может подключиться:**
-```
-                          User Space
-                              │
-═════════════════════════════════════════════════════
-                              │
-                        Kernel Space
-                              │
-                    ┌─────────┴─────────┐
-                    │                   │
-              ┌─────▼─────┐       ┌─────▼─────┐
-              │   XDP     │       │   TC      │
-              │ (ingress) │       │ (egress)  │
-              │ 🚀 Fastest│       │           │
-              └─────┬─────┘       └─────┬─────┘
-                    │                   │
-              ┌─────▼─────────────────▼─────┐
-              │         Socket Layer         │
-              │    (socket filters, etc)     │
-              └──────────────────────────────┘
-```
-
-**Ключевой инсайт:**
-> "eBPF = JavaScript для ядра. Ты пишешь код, загружаешь без перезагрузки, и ядро выполняет его на wire speed. XDP — это eBPF на максимальной скорости (до 10M pps)."
-
----
-
-## Часть 2: Почему это сложно
-
-> ⚠️ **Цель секции:** Разобрать типичные ошибки при работе с сетевым стеком Linux.
-
-### Ошибка 1: Забыли bind() и получаем EADDRINUSE
-
-**СИМПТОМ:**
-```
-bind: Address already in use
-# Но netstat показывает TIME_WAIT, а не LISTEN!
-```
-
-**Проблема:**
-```
-Сервер упал → socket в TIME_WAIT (2MSL = ~60 секунд)
-Перезапуск → bind() на тот же порт → EADDRINUSE!
-
-netstat -tlnp | grep 8080
-tcp  0  0  0.0.0.0:8080  0.0.0.0:*  TIME_WAIT  -
-
-TIME_WAIT — это нормально! TCP ждёт потерянные пакеты.
-Но это мешает быстрому перезапуску сервера.
-```
-
-**РЕШЕНИЕ:**
-```c
-// Перед bind() установить SO_REUSEADDR
-int opt = 1;
-setsockopt(sockfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
-// Теперь bind() успешен даже если порт в TIME_WAIT
-bind(sockfd, (struct sockaddr *)&addr, sizeof(addr));
-```
-
-```go
-// Go: автоматически для net.Listen, но для raw:
-syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
-```
-
----
-
-### Ошибка 2: iptables правила в неправильном порядке
-
-**СИМПТОМ:**
-```bash
-# Добавили правило, но трафик всё равно блокируется
-iptables -A INPUT -p tcp --dport 443 -j ACCEPT
-# Не работает! Почему?
-```
-
-**Проблема:**
-```bash
-# Смотрим все правила:
-iptables -L INPUT -n --line-numbers
-
-Chain INPUT (policy ACCEPT)
-num  target  prot  source    destination
-1    DROP    all   0.0.0.0/0 0.0.0.0/0      ← DROP ALL первым!
-2    ACCEPT  tcp   0.0.0.0/0 0.0.0.0/0  dport 443  ← Никогда не достигнем!
-
-# Правило 1 срабатывает раньше, DROP побеждает.
+```mermaid
+flowchart LR
+    A[Process descriptor 7] --> O[Shared open file description]
+    B[Duplicated descriptor 11] --> O
+    O --> S[Socket state and buffers]
+    C[Close descriptor 7] --> D[Descriptor 11 still holds a reference]
+    D --> O
 ```
 
-**РЕШЕНИЕ:**
-```bash
-# Вставить ПЕРЕД DROP, а не после
-iptables -I INPUT 1 -p tcp --dport 443 -j ACCEPT
-
-# Или удалить и добавить в правильном порядке
-iptables -D INPUT 1  # Удалить DROP
-iptables -A INPUT -p tcp --dport 443 -j ACCEPT
-iptables -A INPUT -j DROP  # DROP в конце!
-
-# Проверяем:
-iptables -L INPUT -n --line-numbers
-1    ACCEPT  tcp   0.0.0.0/0 0.0.0.0/0  dport 443  ✓
-2    DROP    all   0.0.0.0/0 0.0.0.0/0             ✓
-```
-
----
-
-### Ошибка 3: Заблокировал себе SSH (локаут)
-
-**СИМПТОМ:**
-```
-Выполнил iptables -P INPUT DROP
-Соединение SSH оборвалось
-Теперь не могу подключиться к серверу! 💀
-```
-
-**Проблема:**
-```bash
-# Опасная последовательность:
-iptables -P INPUT DROP      # Установили политику DROP
-# ЗАБЫЛИ добавить ACCEPT для SSH!
-# Текущее SSH соединение умирает (или следующий пакет дропается)
-# Всё, сервер недоступен.
-```
-
-**РЕШЕНИЕ (ДО того как применять):**
-```bash
-# 1. СНАЧАЛА разрешаем SSH и established
-iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
-iptables -A INPUT -p tcp --dport 22 -j ACCEPT
-
-# 2. ТОЛЬКО ПОТОМ меняем политику
-iptables -P INPUT DROP
-
-# Или используем at для автоматического сброса:
-echo "iptables -P INPUT ACCEPT" | at now + 5 minutes
-# Если всё хорошо — отменяем: atrm <job_id>
-
-# Или используем iptables-apply (ждёт подтверждения):
-iptables-apply /etc/iptables.rules
-# Если не подтвердишь за 10 сек — откатит!
-```
-
----
-
-### Ошибка 4: XDP в generic mode вместо native
-
-**СИМПТОМ:**
-```
-XDP программа работает, но производительность не улучшилась.
-Ожидали 10M pps, получили 500K pps.
-```
-
-**Проблема:**
-```bash
-# Загрузили XDP программу:
-ip link set dev eth0 xdp obj prog.o
-
-# Но проверяем режим:
-ip link show eth0
-# ... xdpgeneric ...  ← GENERIC MODE!
-
-# Generic mode = sk_buff уже создан, преимущество потеряно!
-# Это режим совместимости для драйверов без поддержки XDP.
-```
-
-**РЕШЕНИЕ:**
-```bash
-# Проверить поддержку драйвером:
-ethtool -i eth0 | grep driver
-# driver: mlx5_core  ← Поддерживает native XDP
-
-# Загрузить в native mode:
-ip link set dev eth0 xdp obj prog.o
-# или явно:
-ip link set dev eth0 xdpdrv obj prog.o
-
-# Проверяем:
-ip link show eth0
-# ... xdpdrv/id:42 ...  ← NATIVE MODE! ✓
-
-# Если драйвер не поддерживает — увидим ошибку.
-# Популярные драйверы с native XDP: mlx5, i40e, ixgbe, virtio_net
-```
-
----
-
-### Ошибка 5: Не включили ip_forward для роутинга
-
-**СИМПТОМ:**
-```
-Настроил NAT, добавил правила iptables MASQUERADE.
-Но трафик между сетями не ходит!
-```
-
-**Проблема:**
-```bash
-# По умолчанию Linux не пересылает пакеты между интерфейсами!
-cat /proc/sys/net/ipv4/ip_forward
-0  ← Выключено!
-
-# Пакет приходит на eth0, должен уйти на eth1.
-# Ядро: "Это не мне? DROP."
-```
-
-**РЕШЕНИЕ:**
-```bash
-# Временно (до перезагрузки):
-echo 1 > /proc/sys/net/ipv4/ip_forward
-
-# Постоянно:
-echo "net.ipv4.ip_forward = 1" >> /etc/sysctl.conf
-sysctl -p
-
-# Для IPv6:
-echo "net.ipv6.conf.all.forwarding = 1" >> /etc/sysctl.conf
-sysctl -p
-
-# Проверяем:
-sysctl net.ipv4.ip_forward
-net.ipv4.ip_forward = 1  ✓
-```
-
----
-
-### Ошибка 6: Утечка file descriptors сокетов
-
-**СИМПТОМ:**
-```
-Too many open files
-Сервер перестаёт принимать соединения после N клиентов.
-```
-
-**Проблема:**
-```c
-// Забыли close() при ошибке:
-int client_fd = accept(server_fd, ...);
-if (handle_client(client_fd) < 0) {
-    return -1;  // 💀 client_fd не закрыт!
-}
-close(client_fd);
-
-// Или в Go: defer не сработал из-за паники
-func handleConn(conn net.Conn) {
-    defer conn.Close()  // Не сработает если паника до defer!
-    // ...
-}
-```
-
-**РЕШЕНИЕ:**
-```bash
-# Диагностика:
-lsof -p <pid> | wc -l           # Сколько fd у процесса
-cat /proc/<pid>/limits | grep "open files"  # Лимит
-
-# Увеличить лимит (временно):
-ulimit -n 65535
-
-# Постоянно (в /etc/security/limits.conf):
-*  soft  nofile  65535
-*  hard  nofile  65535
-```
-
-```go
-// Правильно в Go — сначала defer, потом ошибки:
-func handleConn(conn net.Conn) {
-    defer func() {
-        if err := conn.Close(); err != nil {
-            log.Printf("close error: %v", err)
-        }
-    }()
-    // Теперь defer сработает даже при панике
-}
-```
+This shared ownership matters for cleanup and concurrency. A library that changes blocking flags behind another owner's back can alter unrelated code paths. A leaked duplicate can keep a connection alive after the component thought it had closed it. Conversely, a stale event record can refer to an integer that now identifies another object. Event-driven servers need a connection object or generation discipline, explicit deregistration, and one clear owner for closure.
 
----
+[Closing a descriptor](https://man7.org/linux/man-pages/man2/close.2.html) releases that reference. `shutdown()` changes communication directions on the underlying socket. Closing one duplicate and shutting down the socket are different actions: the first can leave other references usable, while the second changes the communication state those references share. The exact interaction between an in-flight syscall, another thread's close, descriptor reuse and errors requires platform-specific care. Blindly retrying a failed `close()` can target a reused descriptor on Linux; design cleanup around documented semantics rather than a generic retry loop.
 
-## Часть 3: Ментальные модели
+Unix's common descriptor interface is valuable, but “everything is a file” is an organizing analogy. Sockets, regular files, pipes, timer descriptors and notification descriptors do not support every operation identically. In particular, an ordinary regular file is not an epoll event source on Linux. Monitoring a directory for changes requires a suitable notification interface such as inotify, not registering the regular file and expecting disk I/O completion events.
 
-> 🧠 **Цель секции:** Дать системные способы думать о сетевом стеке ОС.
+## From creation to an accepted connection
 
-### Модель 1: Иерархия скорости обработки пакетов
+The familiar socket calls expose separate transitions. The following signatures are conceptual C/POSIX shapes, not a complete server listing; consult each platform's headers for the exact declarations and error handling.
 
-**Принцип:** Чем раньше обработать — тем быстрее. Но чем раньше — тем меньше информации.
+| Operation | What it establishes | What it does not establish |
+|---|---|---|
+| `socket(family, type, protocol)` | A new endpoint and descriptor | An address, peer or working route |
+| `bind(fd, address, length)` | A local address association subject to policy | A listening service or remote reachability |
+| `listen(fd, backlog)` | A passive connection-oriented endpoint | Application processing of queued connections |
+| `accept(fd, ...)` | A new connected socket | Authentication or a completed request |
+| `connect(fd, ...)` | A peer association or connection attempt | A successful application transaction |
+| `send()` / `write()` | Bytes accepted under the call's result | Peer parsing, durable commit or message boundaries |
+| `recv()` / `read()` | Available bytes, EOF, or an error | A complete application message unless the protocol says so |
+| `shutdown()` / `close()` | Directional shutdown or reference release | Remote cancellation or rollback |
 
-```
-ПИРАМИДА СКОРОСТИ (pps = packets per second)
-
-                    ▲ Больше информации
-                    │
-           ┌────────┴────────┐
-           │   Application   │  ~100K pps
-           │   (userspace)   │  Полный контроль, но медленно
-           │   recv()/send() │
-           └────────┬────────┘
-                    │
-           ┌────────┴────────┐
-           │  Socket Filter  │  ~500K pps
-           │    (SO_ATTACH)  │  Можно фильтровать до приложения
-           └────────┬────────┘
-                    │
-           ┌────────┴────────┐
-           │   TC (Traffic   │  ~1M pps
-           │    Control)     │  Ingress + Egress
-           │  eBPF/cls_bpf   │
-           └────────┬────────┘
-                    │
-           ┌────────┴────────┐
-           │   iptables/     │  ~2M pps
-           │   nftables      │  L3/L4 фильтрация
-           │   (Netfilter)   │
-           └────────┬────────┘
-                    │
-           ┌────────┴────────┐
-           │      XDP        │  ~10-20M pps 🚀
-           │ (eXpress Data   │  До создания sk_buff!
-           │     Path)       │  Только ingress
-           └────────┬────────┘
-                    │
-           ┌────────┴────────┐
-           │   Hardware      │  ~100M+ pps
-           │   Offload       │  SmartNIC (Память, Netronome)
-           │                 │  Минимум гибкости
-           └─────────────────┘
-                    │
-                    ▼ Больше скорости
-```
+`bind()` is not restricted to servers. A client can bind to a selected local address or port before connecting. A server may listen on a wildcard address, making its scope broader than loopback. `0.0.0.0` is an IPv4 wildcard binding, not a concrete address to advertise to every client. IPv6 wildcard and dual-stack behavior depend on options and platform policy. Inspect the actual listener rather than inferring address families from a configuration's friendly hostname.
 
-**Когда что использовать:**
-| Задача | Инструмент | Почему |
-|--------|-----------|--------|
-| Простой firewall | iptables/nftables | Достаточно быстро, понятно |
-| DDoS mitigation | XDP | Нужна скорость, drop плохих |
-| Traffic shaping | TC | Работает на egress |
-| Deep inspection | Application | Нужен весь payload |
+On Linux, [listen's backlog](https://man7.org/linux/man-pages/man2/listen.2.html) concerns completely established connections waiting to be accepted and is capped by `somaxconn`. Incomplete handshake state has other controls. The backlog is neither the number of requests the server can execute nor an unlimited way to absorb overload. A backlog can reduce immediate refusals during a short burst while increasing waiting time beyond client deadlines. Sustainable admission still depends on available descriptors, workers, memory and downstream capacity.
 
----
+`accept()` returns a new descriptor without transforming the listener into that connection. Closing the listener prevents future acceptance through that reference; accepted sockets have their own lifetimes. The [Linux accept documentation](https://man7.org/linux/man-pages/man2/accept.2.html) also states that the new socket does not inherit file status flags such as `O_NONBLOCK`. An event-driven C server should use `accept4()` with the desired supported flags or set them explicitly and check errors. Language runtimes may impose additional behavior; do not infer raw syscall flags solely from a high-level object's cached mode.
 
-### Модель 2: File Descriptor как универсальный интерфейс
+For nonblocking connection establishment, `EINPROGRESS` means the attempt continues. Writable readiness later is a reason to inspect the result, not proof of success. [The connect contract](https://man7.org/linux/man-pages/man2/connect.2.html) calls for checking `SO_ERROR`. The local exercise observes both outcomes: a successful listener connection returns zero error, while a connection to a bound but non-listening endpoint becomes writable with `ECONNREFUSED`. Reading `SO_ERROR` consumes the pending error, so record it before another diagnostic action changes what a later read sees.
 
-**Принцип:** В Unix всё — файл. Сокеты, pipes, устройства — всё через fd.
+A refused connection, timeout, TLS failure and application rejection describe different stages. A refusal can arise from a reset generated by a closed endpoint or a rejecting intermediary. A timeout establishes that the caller's observation budget expired; it does not identify the exact drop point. An HTTP response proves the exchange progressed further, yet its status and body still need application interpretation. [Network Dns Tls](../02-protocols/network-dns-tls.md) adds resolver and authenticated-service boundaries to this sequence.
 
-```
-ЕДИНЫЙ ИНТЕРФЕЙС I/O
-
-┌─────────────────────────────────────────────────────────────┐
-│                        Application                           │
-│                                                              │
-│   read(fd, buf, n)     write(fd, buf, n)     close(fd)      │
-│                                                              │
-└──────────────────────────┬───────────────────────────────────┘
-                           │
-          ┌────────────────┼────────────────┐
-          │                │                │
-    ┌─────▼─────┐    ┌─────▼─────┐    ┌─────▼─────┐
-    │  fd = 3   │    │  fd = 4   │    │  fd = 5   │
-    │  Socket   │    │  File     │    │  Pipe     │
-    │ TCP:8080  │    │ /var/log  │    │ stdin→    │
-    └───────────┘    └───────────┘    └───────────┘
-
-Преимущества:
-• epoll()/select() работает со ВСЕМИ типами fd
-• Один код для разных источников I/O
-• Передача fd между процессами (Unix sockets)
-```
+## Readiness, progress and event-loop ownership
 
-**Практическое применение:**
-```c
-// Один event loop для всего:
-int epfd = epoll_create1(0);
-
-// Добавляем сокет
-epoll_ctl(epfd, EPOLL_CTL_ADD, socket_fd, &ev);
-
-// Добавляем файл (inotify)
-epoll_ctl(epfd, EPOLL_CTL_ADD, inotify_fd, &ev);
-
-// Добавляем таймер
-epoll_ctl(epfd, EPOLL_CTL_ADD, timer_fd, &ev);
-
-// Один wait для всех!
-while (1) {
-    int n = epoll_wait(epfd, events, MAX_EVENTS, -1);
-    for (int i = 0; i < n; i++) {
-        if (events[i].data.fd == socket_fd) handle_network();
-        if (events[i].data.fd == inotify_fd) handle_file();
-        if (events[i].data.fd == timer_fd) handle_timer();
-    }
-}
-```
+A readiness API asks whether an operation can make progress under its current conditions. It does not reserve bytes for the notified thread, parse a request, guarantee successful connection establishment, or report that a durable write has completed. Another consumer may read first. EOF and errors can also make an operation ready. Nonblocking I/O remains necessary so that stale readiness cannot unexpectedly block the whole event loop.
 
----
+`select()` exposes descriptor sets; the common glibc `fd_set` representation has a fixed `FD_SETSIZE`, documented in [select(2)](https://man7.org/linux/man-pages/man2/select.2.html). `poll()` accepts an array rather than that fixed bitmap. Neither difference removes process resource limits. Linux [epoll](https://man7.org/linux/man-pages/man7/epoll.7.html) maintains an interest list and ready list across calls, avoiding the need to resubmit and scan a full userspace descriptor set in the same manner. Registration, event delivery, wakeups, contention and application processing still have costs. “epoll is O(1), therefore millions of connections are cheap” is not an adequate capacity argument.
 
-### Модель 3: Netfilter как конвейер с КПП
+Level-triggered delivery repeats readiness while the condition persists. If three stream bytes are available and the application reads one, another wait can report that the remaining two bytes are readable. Edge-triggered delivery reports changes in readiness and requires a careful progress loop. If the application reads just one byte and waits for a fresh edge, the remaining bytes may sit unread indefinitely without a new transition. The exercise makes both behaviors observable on actual Linux sockets using the same payload.
 
-**Принцип:** Пакет проходит через цепочку hooks. Каждый hook может DROP/ACCEPT/изменить пакет.
+A small drain helper illustrates the relevant distinction. This is exactly the function used by the full runnable fixture. The caller must own an already nonblocking stream socket; this function accumulates a bounded fixture's bytes and is not a production unbounded buffering policy.
 
+```python
+def drain(sock):
+    """Drain a nonblocking stream until EAGAIN or EOF; return bytes and EOF flag."""
+    chunks = []
+    while True:
+        try:
+            data = sock.recv(4096)
+        except BlockingIOError:
+            return b''.join(chunks), False
+        if not data:
+            return b''.join(chunks), True
+        chunks.append(data)
 ```
-МАТРИЦА: ЧТО ГДЕ ПРОИСХОДИТ
-
-                    Входящий         Транзитный        Исходящий
-                    (к нам)          (через нас)       (от нас)
-                       │                  │                │
-    PREROUTING ────────┼──────────────────┼────────────────┘
-    (nat, mangle)      │                  │
-                       │                  │
-                       ▼                  ▼
-                   ┌───────┐          ┌───────┐
-    INPUT ─────────│ LOCAL │          │FORWARD│──────────────┐
-    (filter)       │  ?    │          │       │              │
-                   └───┬───┘          └───────┘              │
-                       │                                     │
-                       ▼                                     │
-                  Application                                │
-                       │                                     │
-                       ▼                                     │
-    OUTPUT ────────────┼─────────────────────────────────────┤
-    (filter, nat)      │                                     │
-                       │                                     │
-    POSTROUTING ───────┴─────────────────────────────────────┘
-    (nat, mangle)
-
-ТИПИЧНЫЕ СЦЕНАРИИ:
-┌────────────────────────────────────────────────────────────┐
-│ Сценарий              │ Hooks                              │
-├────────────────────────────────────────────────────────────┤
-│ Firewall (блокировка) │ INPUT, FORWARD, OUTPUT (filter)    │
-│ DNAT (port forward)   │ PREROUTING (nat)                   │
-│ SNAT/Masquerade       │ POSTROUTING (nat)                  │
-│ Изменить TTL          │ mangle (любой hook)                │
-│ Маркировка пакетов    │ mangle → policy routing            │
-└────────────────────────────────────────────────────────────┘
-```
-
----
 
-### Модель 4: Namespace как виртуализация на уровне ядра
+`False` means the operation stopped because it would block, not because the peer finished. `True` means orderly EOF was observed after any collected bytes. Connection reset and other errors propagate for the connection owner to classify and clean up. A production protocol parser would consume chunks incrementally, enforce frame and memory limits, and maintain state between readiness notifications. It should not collect an arbitrary peer's entire lifetime output in a list.
 
-**Принцип:** Namespace = иллюзия собственной системы без накладных расходов VM.
-
+```mermaid
+flowchart LR
+    W[Wait for readiness] --> R[Try nonblocking operation]
+    R -->|bytes| P[Parse within memory and work budget]
+    P --> R
+    R -->|would block| W
+    R -->|EOF| E[Finish or reject incomplete protocol state]
+    R -->|error| C[Classify and clean up owned connection]
 ```
-СРАВНЕНИЕ ИЗОЛЯЦИИ
-
-ВИРТУАЛЬНАЯ МАШИНА:
-┌─────────────────────────────────────────────────────────────┐
-│  Host OS                                                     │
-│  ┌─────────────────┐  ┌─────────────────┐                   │
-│  │      VM 1       │  │      VM 2       │                   │
-│  │  ┌───────────┐  │  │  ┌───────────┐  │                   │
-│  │  │ Guest OS  │  │  │  │ Guest OS  │  │  ← Целая ОС!     │
-│  │  │ (kernel)  │  │  │  │ (kernel)  │  │                   │
-│  │  └───────────┘  │  │  └───────────┘  │                   │
-│  │  App            │  │  App            │                   │
-│  └─────────────────┘  └─────────────────┘                   │
-│  Hypervisor                                                  │
-└─────────────────────────────────────────────────────────────┘
-Overhead: Гигабайты RAM, секунды на старт
-
-КОНТЕЙНЕРЫ (Namespaces):
-┌─────────────────────────────────────────────────────────────┐
-│  Host OS (один kernel для всех!)                            │
-│                                                              │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐                   │
-│  │Container1│  │Container2│  │Container3│                   │
-│  │  App     │  │  App     │  │  App     │  ← Только app    │
-│  │          │  │          │  │          │                   │
-│  │ NS: net, │  │ NS: net, │  │ NS: net, │  ← Изоляция через│
-│  │ pid, mnt │  │ pid, mnt │  │ pid, mnt │     namespaces   │
-│  └──────────┘  └──────────┘  └──────────┘                   │
-│                                                              │
-│  Shared Kernel                                               │
-└─────────────────────────────────────────────────────────────┘
-Overhead: Мегабайты RAM, миллисекунды на старт
-```
-
-**Типы Linux Namespaces:**
-| Namespace | Что изолирует | Пример использования |
-|-----------|--------------|---------------------|
-| **net** | Сетевые интерфейсы, routing, iptables | Своя сеть в контейнере |
-| **pid** | Process IDs | PID 1 в контейнере |
-| **mnt** | Mount points | Свой /etc, /var |
-| **user** | UID/GID | root в контейнере ≠ root на хосте |
-| **uts** | Hostname | Своё имя хоста |
-| **ipc** | IPC resources | Изоляция shared memory |
 
----
+Draining to `EAGAIN` does not justify starving other connections. A high-volume connection can dominate an event loop. If a work budget interrupts processing while bytes remain, an edge-triggered implementation must keep its own ready queue or use an appropriate rearm strategy; simply waiting for a new edge recreates the original bug. `EPOLLONESHOT` can help hand work to one worker until explicit rearming, but requires correct ownership, error and wakeup handling. The [epoll manual](https://man7.org/linux/man-pages/man7/epoll.7.html) discusses starvation and ready-list patterns.
 
-### Модель 5: sk_buff как "конверт" в ядре
+Write readiness is similarly limited. A successful `send()` can accept only a prefix, and a subsequent call can return `EAGAIN`. Keep the unsent suffix, bound queued bytes, and subscribe to writable events when work actually remains. Permanently requesting writable events on an otherwise idle level-triggered socket can create a busy loop. CPU-heavy parsing, synchronous filesystem calls or an unbounded handler can also stall an event loop even when socket I/O is nonblocking. [Performance Optimization](../../architecture/performance-optimization.md) connects these mechanisms to scheduling, backpressure and measurement.
 
-**Принцип:** sk_buff — это структура, которая "обёртывает" пакет и несёт метаданные по всему стеку.
+Epoll's supported-object boundary is explicit. [epoll_ctl(2)](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html) describes `EPERM` for a target that does not support epoll, such as a regular file. The fixture actually attempts that registration and checks the error. Regular-file notifications and asynchronous disk completion need their own interfaces; a shared integer-descriptor representation is not a promise of interchangeable behavior.
 
-```
-sk_buff (Socket Buffer) — СТРУКТУРА ПАКЕТА В ЯДРЕ
-
-┌─────────────────────────────────────────────────────────────┐
-│                        sk_buff                               │
-├─────────────────────────────────────────────────────────────┤
-│  Метаданные (дешёвые операции):                             │
-│  ┌─────────────────────────────────────────────────────────┐│
-│  │ • dev: указатель на net_device (откуда пришёл)          ││
-│  │ • protocol: ETH_P_IP, ETH_P_IPV6...                     ││
-│  │ • mark: метка для policy routing                        ││
-│  │ • priority: QoS                                          ││
-│  │ • timestamp: когда получен                               ││
-│  │ • destructor: callback при освобождении                 ││
-│  └─────────────────────────────────────────────────────────┘│
-│                                                              │
-│  Указатели на данные (zero-copy где возможно):              │
-│  ┌─────────────────────────────────────────────────────────┐│
-│  │  head ──► [headroom]                                    ││
-│  │  data ──► [MAC header][IP header][TCP header][payload]  ││
-│  │  tail ──► [tailroom]                                    ││
-│  │  end  ──►                                               ││
-│  └─────────────────────────────────────────────────────────┘│
-│                                                              │
-│  Почему headroom/tailroom?                                  │
-│  • Добавление/удаление заголовков без копирования!          │
-│  • Encapsulation: просто сдвигаем data назад               │
-│  • Decapsulation: сдвигаем data вперёд                     │
-└─────────────────────────────────────────────────────────────┘
-
-ОПЕРАЦИИ (O(1), без копирования данных):
-┌────────────────────────────────────────────────────────────┐
-│ skb_push(skb, len)   — добавить заголовок (data -= len)    │
-│ skb_pull(skb, len)   — убрать заголовок (data += len)      │
-│ skb_put(skb, len)    — добавить данные в конец             │
-│ skb_trim(skb, len)   — обрезать хвост                      │
-└────────────────────────────────────────────────────────────┘
-```
-
-**Почему XDP быстрее:**
-```
-ТРАДИЦИОННЫЙ ПУТЬ:
-  NIC → DMA → Driver → alloc_skb() ← ДОРОГО! (~200 циклов)
-                          ↓
-                       sk_buff
-                          ↓
-                    Network stack
-
-XDP ПУТЬ:
-  NIC → DMA → Driver → XDP program → DROP/PASS/REDIRECT
-                       (xdp_buff — легче чем sk_buff!)
-
-  sk_buff создаётся ТОЛЬКО если XDP_PASS!
-```
+## The kernel packet path is a model with branches
 
----
+A typical physical receive path includes NIC queues and DMA, driver processing, NAPI polling, protocol handling, routing, policy hooks and socket delivery. Locally generated packets start elsewhere. Loopback traffic has no physical NIC DMA path; bridged, tunneled, redirected or accelerated traffic can traverse different branches. A diagram is useful when it states the case it represents instead of pretending to be an exact call graph for every kernel and device.
 
-## Linux Network Stack
+[NAPI](https://docs.kernel.org/networking/napi.html) coordinates event notification and polling in networking drivers. Under typical operation a driver schedules processing and polls batches with a budget, rather than requiring one fresh interrupt for each received packet. NAPI can also interact with threaded processing and busy polling. It is not merely a synonym for interrupt coalescing: hardware coalescing and software polling are related mechanisms with different controls and latency consequences.
 
-### Почему всё через файловые дескрипторы?
+Queues determine where work can accumulate. RSS distributes receive traffic across hardware queues, commonly keeping a flow's order through consistent selection. RPS can steer receive processing in software; RFS aims at application locality; XPS influences transmit queue selection. The kernel's [scaling guide](https://docs.kernel.org/networking/scaling.html) explains these separate facilities. Adding queues or spreading all interrupts across all CPUs can increase cross-core traffic rather than improve a workload. Measure flow distribution, per-queue drops, CPU saturation and NUMA locality before changing affinity.
 
-Unix философия: "всё есть файл". Сокет — это файловый дескриптор, как и обычный файл. Это позволяет:
-- Использовать одни и те же системные вызовы (`read`, `write`, `close`) для файлов, сокетов, pipes
-- Передавать сокеты между процессами как файловые дескрипторы
-- Использовать `select`/`poll`/`epoll` для мультиплексирования любых I/O источников
+Three structures help organize Linux internals. `net_device` represents a network interface, including virtual interfaces. `struct sock` holds protocol/socket state and related queues and timers. [`struct sk_buff`](https://docs.kernel.org/networking/skbuff.html) is metadata describing packet data and processing context; the data need not be one contiguous allocation. Shared data references and cloned SKBs mean a metadata object is not always the sole owner of all bytes it describes.
 
-**Путь пакета через стек:** NIC прерывание → драйвер создаёт `sk_buff` → L2 (ethernet) → L3 (IP, routing decision, netfilter) → L4 (TCP/UDP) → socket buffer → приложение через `read()`.
+Headroom allows a header to be prepended when sufficient writable space exists. Tailroom permits extension under corresponding capacity constraints. Operations such as `skb_push()` and `skb_pull()` adjust the visible data region; they do not magically create unlimited space or make every transform copy-free. Shared or non-linear data can require unsharing, copying or linearization for an operation. Kernel code must respect those preconditions, header offsets and ownership lifetimes.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  LINUX NETWORK STACK                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  USER SPACE                                                      │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │  Application (curl, nginx, Chrome...)                        ││
-│  │  ┌─────────────────────────────────────────────────────────┐││
-│  │  │  libc (glibc, musl)                                     │││
-│  │  │  socket(), bind(), listen(), accept(), connect()        │││
-│  │  │  send(), recv(), read(), write()                        │││
-│  │  └─────────────────────────────────────────────────────────┘││
-│  └─────────────────────────────────────────────────────────────┘│
-│                          │ System calls                          │
-│  ========================│=======================================│
-│                          ▼                                       │
-│  KERNEL SPACE                                                    │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │  Socket Layer                                                ││
-│  │  ┌─────────────────────────────────────────────────────────┐││
-│  │  │  struct socket, struct sock                             │││
-│  │  │  Protocol families: AF_INET, AF_INET6, AF_UNIX         │││
-│  │  └─────────────────────────────────────────────────────────┘││
-│  └─────────────────────────────────────────────────────────────┘│
-│                          │                                       │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │  Transport Layer (L4)                                        ││
-│  │  ┌───────────────┐  ┌───────────────┐  ┌───────────────┐   ││
-│  │  │     TCP       │  │     UDP       │  │    SCTP       │   ││
-│  │  │  tcp_v4_rcv() │  │  udp_rcv()    │  │               │   ││
-│  │  └───────────────┘  └───────────────┘  └───────────────┘   ││
-│  └─────────────────────────────────────────────────────────────┘│
-│                          │                                       │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │  Network Layer (L3)                                          ││
-│  │  ┌───────────────┐  ┌───────────────┐                       ││
-│  │  │     IPv4      │  │     IPv6      │                       ││
-│  │  │   ip_rcv()    │  │  ipv6_rcv()   │                       ││
-│  │  │   ip_output() │  │               │                       ││
-│  │  └───────────────┘  └───────────────┘                       ││
-│  │  Routing: ip_route_input(), ip_route_output()               ││
-│  │  Netfilter hooks: PREROUTING, FORWARD, POSTROUTING          ││
-│  └─────────────────────────────────────────────────────────────┘│
-│                          │                                       │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │  Link Layer (L2)                                             ││
-│  │  ┌───────────────────────────────────────────────────────┐  ││
-│  │  │  net_device structure                                  │  ││
-│  │  │  dev_queue_xmit(), netif_receive_skb()                │  ││
-│  │  │  Bridge, VLAN, Bonding                                 │  ││
-│  │  └───────────────────────────────────────────────────────┘  ││
-│  └─────────────────────────────────────────────────────────────┘│
-│                          │                                       │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │  Device Driver                                               ││
-│  │  ┌───────────────────────────────────────────────────────┐  ││
-│  │  │  NIC Driver (e1000, ixgbe, mlx5...)                   │  ││
-│  │  │  NAPI (New API) for interrupt coalescing              │  ││
-│  │  │  XDP hook (before sk_buff allocation)                 │  ││
-│  │  └───────────────────────────────────────────────────────┘  ││
-│  └─────────────────────────────────────────────────────────────┘│
-│                          │                                       │
-│  ========================│=======================================│
-│                          ▼                                       │
-│  HARDWARE (NIC)                                                  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+An SKB also need not correspond one-to-one with an on-wire Ethernet frame. [Segmentation and aggregation offloads](https://docs.kernel.org/networking/segmentation-offloads.html) can represent work before hardware segmentation or after receive aggregation. A capture above the device can consequently show large apparent packets or checksum fields awaiting offload. Those observations are not automatically evidence that a giant Ethernet frame or bad checksum crossed the physical network. Capture location, device features and direction belong in the explanation.
 
-### sk_buff структура
+These distinctions connect packet inspection to [Network Tcpdump Wireshark](../04-operations/network-tcpdump-wireshark.md) and [Network Observability](../04-operations/network-observability.md). A count at XDP, one at a Netfilter hook, one at an interface and one in the application may refer to different units and stages. Counter disagreement can reflect aggregation, encapsulation, drops, retransmissions, or scope rather than a broken tool. Establish the accounting boundary before dividing one counter by another.
 
-**Почему sk_buff, а не просто массив байт?**
+## Routing and Netfilter decide different things
 
-Обработка пакета требует добавления/удаления заголовков на разных уровнях. Наивный подход — копировать данные при каждом добавлении заголовка. `sk_buff` решает это через указатели: `head`, `data`, `tail`, `end`. Добавление заголовка — это просто сдвиг указателя `data` назад (`skb_push`), без копирования payload.
+A route selects how the kernel should reach a destination under its lookup policy. A firewall decides whether traffic is permitted at a policy point. Forwarding between interfaces also requires the relevant forwarding configuration. NAT rewrites selected addresses or ports and relies on mapping state. A valid route does not override a drop; a NAT rule does not enable forwarding; an `accept` does not create a listener. The earlier [Network Ip Routing](../01-fundamentals/network-ip-routing.md) exercise separately demonstrates forwarding and address translation with owned virtual links.
 
-**Headroom/Tailroom:** При создании `sk_buff` резервируется место спереди (для будущих заголовков) и сзади (для padding). Это позволяет проходить весь стек без reallocations.
+For a simplified routed IPv4/IPv6 packet arriving from an interface, the useful Netfilter model is PREROUTING before the routing decision, then INPUT for locally delivered traffic or FORWARD for transit traffic, followed by POSTROUTING on the forwarded egress path. Locally generated traffic uses OUTPUT and POSTROUTING, subject to rerouting and other implementation details. This is a conceptual IP path; bridge/netdev families, loopback, flow offload, tunnels and redirects require their corresponding paths. The primary [hook documentation](https://wiki.nftables.org/wiki-nftables/index.php/Netfilter_hooks) names those distinctions.
 
+```mermaid
+flowchart LR
+    I[Arriving IP traffic] --> PRE[PREROUTING]
+    PRE --> R[Routing decision]
+    R -->|local| IN[INPUT]
+    IN --> APP[Local application]
+    R -->|transit| F[FORWARD]
+    F --> POST[POSTROUTING]
+    APP -->|local output| OUT[OUTPUT]
+    OUT --> POST
+    POST --> E[Egress path]
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                    sk_buff (socket buffer)                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  struct sk_buff — основная структура для пакетов в Linux        │
-│                                                                  │
-│  ┌─────────────────────────────────────────────────────────────┐│
-│  │                    sk_buff metadata                          ││
-│  │  ┌────────────────────────────────────────────────────────┐ ││
-│  │  │ *next, *prev      — linked list                        │ ││
-│  │  │ *sk               — owning socket                      │ ││
-│  │  │ *dev              — network device                     │ ││
-│  │  │ len               — data length                        │ ││
-│  │  │ protocol          — L3 protocol                        │ ││
-│  │  │ pkt_type          — packet class                       │ ││
-│  │  │ *head, *data      — buffer pointers                    │ ││
-│  │  │ *tail, *end       — buffer limits                      │ ││
-│  │  └────────────────────────────────────────────────────────┘ ││
-│  └─────────────────────────────────────────────────────────────┘│
-│                                                                  │
-│  Buffer layout:                                                  │
-│                                                                  │
-│  head ──► ┌──────────────────────┐                              │
-│           │     headroom         │  ← skb_reserve()             │
-│  data ──► ├──────────────────────┤                              │
-│           │                      │                              │
-│           │    packet data       │  ← skb_put() extends         │
-│           │                      │                              │
-│  tail ──► ├──────────────────────┤                              │
-│           │     tailroom         │                              │
-│  end  ──► └──────────────────────┘                              │
-│                                                                  │
-│  Операции:                                                       │
-│  • skb_reserve(skb, len)  — резервирует headroom                │
-│  • skb_put(skb, len)      — добавляет данные в конец            │
-│  • skb_push(skb, len)     — добавляет header спереди            │
-│  • skb_pull(skb, len)     — убирает header спереди              │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Sockets API
 
-### Почему API такой низкоуровневый?
+Netfilter is kernel infrastructure. `iptables` and `nft` are userspace configuration interfaces with different rule models; an installed iptables command can use the nftables compatibility backend rather than the older legacy backend. Inspect actual versions and ownership before assuming two tools manage independent firewalls. In nftables, tables group objects within a family. A base chain attaches to a hook and priority; a regular chain sees traffic only when referenced. Priorities order work at the same hook, including interactions with internal facilities such as connection tracking.
 
-Berkeley Sockets (1983) создавались для C на Unix. Цель — минимальная абстракция над TCP/IP. Каждый системный вызов — одна операция в протоколе:
-- `socket()` — создать endpoint
-- `bind()` — привязать к локальному адресу
-- `listen()` — перевести в режим ожидания (только TCP)
-- `accept()` — принять входящее соединение
-- `connect()` — инициировать соединение
+The [nftables chain guide](https://wiki.nftables.org/wiki-nftables/index.php/Configuring_chains) makes an important asymmetry explicit. A drop takes effect immediately. An accept ends evaluation in that chain, but a later base chain at the same hook may still drop the packet. Equal priorities do not provide a guaranteed chain order. “The first matching rule wins” is therefore too crude: a matching counter or log statement may continue, jumps and returns change control flow, and even a terminal accept in one base chain need not be the final policy outcome.
 
-Современные языки (Go, Python, Node.js) оборачивают это в высокоуровневые абстракции, но под капотом всё те же системные вызовы.
+The full fixture installs two owned INPUT chains in one private namespace. The first accepts the test port at priority 0; the second drops it at priority 10. Connection attempts time out and both rule counters increase. Removing only the later owned chain allows the same listener to be reached. This gives a concrete explanation for a common production symptom: an application's allow rule can be correct within its chain while another controller's later policy still denies traffic. Inspect the whole relevant hook and its owners.
 
-### Системные вызовы
+## Stateful policy, NAT and transactional configuration
 
-```c
-// Основные socket системные вызовы
+[Connection tracking](https://wiki.nftables.org/wiki-nftables/index.php/Matching_connection_tracking_stateful_metainformation) classifies packets relative to tracked flow state. `new`, `established`, `related`, `invalid` and untracked conditions are not application authentication states. An established flow can carry a malicious request, and a TCP handshake's completion does not authenticate a user. A UDP flow can be tracked without TCP-style establishment. State expiration, asymmetric paths and deliberately untracked traffic affect what a rule can match.
 
-// 1. Создание сокета
-int socket(int domain, int type, int protocol);
-// domain: AF_INET (IPv4), AF_INET6 (IPv6), AF_UNIX (local)
-// type: SOCK_STREAM (TCP), SOCK_DGRAM (UDP), SOCK_RAW
-// protocol: обычно 0 (автовыбор)
+Stateful NAT typically establishes a binding from the first packet of a flow and applies that association to subsequent packets. The [NAT documentation](https://wiki.nftables.org/wiki-nftables/index.php/Performing_Network_Address_Translation_(NAT)) explains this distinction from evaluating every data packet against NAT rules as though it were a new flow. Rule changes need not immediately rebind existing flows. DNAT changes a destination; SNAT changes a source; masquerading chooses an appropriate source dynamically. Port publishing, route reachability and permission remain separate questions. NAT is not an authentication system.
 
-// 2. Привязка к адресу (сервер)
-int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+Policy installation has its own lifecycle. [Atomic nftables batch loading](https://wiki.nftables.org/wiki-nftables/index.php/Atomic_rule_replacement) can avoid the intermediate state created by many separate successful commands. In the fixture, a batch first proposes a table and then contains an invalid rule; the operation fails and the prior ruleset remains identical. `nft -c` checks a candidate without installing it, demonstrated by the checked-only table remaining absent. These checks establish local configuration behavior, not that the policy meets a production access requirement.
 
-// 3. Прослушивание (TCP сервер)
-int listen(int sockfd, int backlog);
-// backlog: размер очереди pending connections
+An atomic but wrong policy can still disconnect every administrator at once. Production management requires explicit ownership, a reviewed candidate, environment-specific validation, working recovery access and a tested rollback procedure. Blind `flush ruleset`, changing a shared INPUT policy, or scheduling an unconditional later flush can remove unrelated owners' policy and create an exposure. This chapter's exercise changes only named namespaces inside its disposable VM. Treat controller-owned cloud, Docker and Kubernetes rules as managed resources with their own reconciliation behavior.
 
-// 4. Принятие соединения (TCP сервер)
-int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
-// Блокирует до нового соединения
-// Возвращает НОВЫЙ socket для клиента
+The [nft manual](https://netfilter.org/projects/nftables/manpage.html) is the reference for families, sets, maps, expressions, counters and verdicts. Sets can express a collection of addresses or ports without duplicating a long sequence of near-identical rules. A set still needs lifecycle ownership, correct address-family handling and an update policy. Rule structure and kernel support matter more than translating iptables syntax line by line and assuming the resulting policy has identical behavior.
 
-// 5. Подключение (клиент)
-int connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+## Namespaces isolate a network view, not a kernel
 
-// 6. Отправка/получение
-ssize_t send(int sockfd, const void *buf, size_t len, int flags);
-ssize_t recv(int sockfd, void *buf, size_t len, int flags);
+A [network namespace](https://man7.org/linux/man-pages/man7/network_namespaces.7.html) gives processes a distinct view of interfaces, routes, protocol stacks, socket port space and firewall rules, among other resources. Two namespaces can both bind `127.0.0.1` to the same TCP port because these are different loopback stacks. The fixture creates exactly that situation, then confirms that neither listener appears on the parent namespace's loopback. “Localhost” always needs the context of the network stack in which the operation runs.
 
-// Или универсальные read/write:
-ssize_t read(int fd, void *buf, size_t count);
-ssize_t write(int fd, const void *buf, size_t count);
+A [`veth` pair](https://man7.org/linux/man-pages/man4/veth.4.html) provides linked virtual interfaces, often with ends in different namespaces. It supplies connectivity, not an address plan, route, bridge, DNS policy or authorization rule. Bringing up a pair without the required addresses and routes does not create Internet access. Conversely, assigning a route does not guarantee permission through the host's forwarding policy. The bridge, VLAN and next-hop lab in [Network Physical Layer](../01-fundamentals/network-physical-layer.md) and [Network Ip Routing](../01-fundamentals/network-ip-routing.md) supplies the lower-level experiment; it is not counted again here.
 
-// 7. UDP специфичные (без connect)
-ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
-               const struct sockaddr *dest_addr, socklen_t addrlen);
-ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
-                 struct sockaddr *src_addr, socklen_t *addrlen);
+Namespace references also have lifetimes. Processes, open namespace handles and named namespace mounts can keep a namespace alive. Removing a name is not the same as proving all processes and references are gone. A fixture must stop the processes it started before removing its own names, and must not clean up other sessions' namespaces merely because they have similar-looking interfaces. The executable runner has explicit names inside a fresh container and cleans them in `finally` blocks; the outer owner removes the whole disposable VM afterward.
 
-// 8. Закрытие
-int close(int fd);
-int shutdown(int sockfd, int how);
-// how: SHUT_RD, SHUT_WR, SHUT_RDWR
-```
-
-### TCP Server Example (C)
-
-```c
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
-
-#define PORT 8080
-#define BUFFER_SIZE 1024
-
-int main() {
-    int server_fd, client_fd;
-    struct sockaddr_in address;
-    socklen_t addrlen = sizeof(address);
-    char buffer[BUFFER_SIZE] = {0};
-
-    // 1. Create socket
-    server_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (server_fd < 0) {
-        perror("socket failed");
-        exit(EXIT_FAILURE);
-    }
-
-    // Socket options (reuse address)
-    int opt = 1;
-    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
-    // 2. Bind
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = INADDR_ANY;  // 0.0.0.0
-    address.sin_port = htons(PORT);        // host to network short
-
-    if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
-        perror("bind failed");
-        exit(EXIT_FAILURE);
-    }
-
-    // 3. Listen
-    if (listen(server_fd, 10) < 0) {  // backlog = 10
-        perror("listen failed");
-        exit(EXIT_FAILURE);
-    }
-
-    printf("Server listening on port %d\n", PORT);
-
-    // 4. Accept loop
-    while (1) {
-        client_fd = accept(server_fd, (struct sockaddr *)&address, &addrlen);
-        if (client_fd < 0) {
-            perror("accept failed");
-            continue;
-        }
-
-        // Get client info
-        char client_ip[INET_ADDRSTRLEN];
-        inet_ntop(AF_INET, &address.sin_addr, client_ip, INET_ADDRSTRLEN);
-        printf("Client connected: %s:%d\n", client_ip, ntohs(address.sin_port));
-
-        // 5. Read request
-        ssize_t bytes_read = read(client_fd, buffer, BUFFER_SIZE - 1);
-        if (bytes_read > 0) {
-            buffer[bytes_read] = '\0';
-            printf("Received: %s\n", buffer);
-
-            // 6. Send response
-            const char *response = "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nHello World!";
-            write(client_fd, response, strlen(response));
-        }
-
-        // 7. Close client
-        close(client_fd);
-    }
-
-    close(server_fd);
-    return 0;
-}
-```
-
-### Non-blocking I/O и Event Loop
-
-**Проблема:** Один поток = одно соединение. Для 10,000 соединений нужно 10,000 потоков. Каждый поток — ~1MB стека. Это не масштабируется.
-
-**Решение:** Non-blocking I/O + event loop. Один поток обрабатывает тысячи соединений. Вместо блокирующего `read()` (ждёт данные) используем `epoll_wait()` — он сообщает, какие сокеты готовы к чтению.
-
-**Почему epoll, а не select/poll?**
-- `select`: O(n) на каждый вызов, лимит 1024 fd
-- `poll`: O(n), без лимита, но всё равно медленно
-- `epoll`: O(1) добавление/удаление, O(готовых) при wait. Nginx, Redis, Node.js используют epoll.
-
-```c
-// Multiplexing: обработка множества соединений
-
-// 1. select() — старый способ (max 1024 fd)
-int select(int nfds, fd_set *readfds, fd_set *writefds,
-           fd_set *exceptfds, struct timeval *timeout);
-
-// 2. poll() — улучшенный select
-int poll(struct pollfd *fds, nfds_t nfds, int timeout);
+A network namespace does not supply PID, mount, user, IPC, UTS, cgroup or time namespace behavior. Those are separate mechanisms. A filesystem path to a Unix socket also depends on filesystem visibility; the abstract Unix socket namespace has its own network-namespace semantics. A container runtime assembles multiple mechanisms and policy choices. Host-network containers can deliberately share a network stack, and Kubernetes containers in one Pod commonly share one. Never derive a complete isolation boundary from the word “container.”
 
-// 3. epoll — Linux-специфичный, масштабируется (миллионы fd)
-int epoll_create1(int flags);
-int epoll_ctl(int epfd, int op, int fd, struct epoll_event *event);
-int epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout);
-```
-
-```c
-// epoll example (основа для nginx, Redis, Node.js)
-
-#include <sys/epoll.h>
-
-#define MAX_EVENTS 1000
-
-int main() {
-    int epoll_fd = epoll_create1(0);
-    struct epoll_event ev, events[MAX_EVENTS];
-
-    // Add server socket to epoll
-    ev.events = EPOLLIN;  // Ready to read
-    ev.data.fd = server_fd;
-    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, server_fd, &ev);
-
-    while (1) {
-        // Wait for events (blocking)
-        int nfds = epoll_wait(epoll_fd, events, MAX_EVENTS, -1);
-
-        for (int i = 0; i < nfds; i++) {
-            if (events[i].data.fd == server_fd) {
-                // New connection
-                int client_fd = accept(server_fd, ...);
-
-                // Make non-blocking
-                fcntl(client_fd, F_SETFL, O_NONBLOCK);
-
-                // Add to epoll
-                ev.events = EPOLLIN | EPOLLET;  // Edge-triggered
-                ev.data.fd = client_fd;
-                epoll_ctl(epoll_fd, EPOLL_CTL_ADD, client_fd, &ev);
-            } else {
-                // Handle client data
-                handle_client(events[i].data.fd);
-            }
-        }
-    }
-}
-```
-
-### Socket Options
-
-**Зачем нужны socket options?**
+Containers on a Linux host share that kernel. On macOS, Docker's Linux networking usually exists inside a Linux VM rather than inside the Darwin host stack. Rootless networking, userspace forwarding and platform port exposure can introduce additional paths. A successful host loopback connection to a published port consequently does not prove that the same binding or NAT rule exists on a native Linux host. [Network Docker Deep Dive](network-docker-deep-dive.md) and [Network Kubernetes Deep Dive](network-kubernetes-deep-dive.md) continue those implementation-specific routes.
 
-Поведение сокета по умолчанию не всегда оптимально. Примеры:
-- **SO_REUSEADDR**: После `close()` порт занят ~60 сек (TIME_WAIT). Без этой опции перезапуск сервера падает с "Address already in use".
-- **TCP_NODELAY**: По умолчанию TCP буферизует маленькие пакеты (алгоритм Nagle) для эффективности. Для интерактивных протоколов (SSH, игры) это создаёт лаги — отключаем.
-- **SO_KEEPALIVE**: TCP не знает, что соединение "умерло" (клиент выключился без FIN). Keepalive периодически проверяет.
+## eBPF and XDP: attachment context before performance claims
 
-```c
-// Важные опции сокетов
+[eBPF](https://docs.kernel.org/bpf/index.html) is a family of kernel facilities for running verified programs at supported attachment points, with program types, maps, helpers and lifecycle interfaces. Networking is one application; tracing and other kernel instrumentation are others. “A plugin without recompiling the kernel” is a useful first intuition but leaves out permissions, verifier restrictions, kernel configuration, BTF/CO-RE portability, JIT behavior and the specific attachment contract. These decide which program can load and what it can observe or change.
 
-// Reuse address (быстрый restart сервера)
-int opt = 1;
-setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+The [verifier](https://docs.kernel.org/bpf/verifier.html) analyzes program behavior and permitted memory access for its program type. It is neither a proof of business-policy correctness nor a promise that every program written in C can execute. A program can pass verification and drop the wrong tenant's traffic. Observability code can collect sensitive data or impose overhead even when memory access is constrained. Map lifetime and pinned objects need explicit ownership, just like sockets and firewall tables.
 
-// Reuse port (multiple processes на одном порту)
-setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
+Native XDP commonly executes in a driver's receive path before creation of a conventional SKB for the packet. Generic/SKB mode provides a different attachment path after SKB creation; hardware offload has device-specific constraints. Native support cannot be inferred from the interface's name alone. A local loopback test does not certify a physical driver's native mode, and a successful program load does not measure packet rate or latency. Record device, driver, mode, program, traffic shape and CPU resources for a meaningful experiment.
 
-// TCP keepalive
-setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &opt, sizeof(opt));
+Actions such as PASS, DROP, TX and REDIRECT select different outcomes at that hook. PASS hands work onward; it does not mean application acceptance. Redirect can send traffic to another device, CPU or an appropriate map-backed target under the supported program model. [AF_XDP](https://docs.kernel.org/networking/af_xdp.html) connects suitable XDP steering to userspace packet I/O, with queue, UMEM and copy/zero-copy mode constraints. It is not a free replacement for TCP parsing, congestion control or every kernel service a normal application relies on.
 
-// TCP_NODELAY (disable Nagle's algorithm)
-setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &opt, sizeof(opt));
+TC attachment, socket-related BPF hooks, XDP and application processing see different context and have different powers. An early drop can avoid later work, which is useful for some packet filters; an early hook may lack authenticated application identity or a reassembled encrypted request. Traffic shaping also requires a suitable queueing and scheduling design. There is no universal table in which XDP always processes a fixed multiple of iptables packets per second. Benchmark the actual program, packet sizes, flows, queues, hardware and required semantics.
 
-// Send/receive buffer sizes
-int bufsize = 1024 * 1024;  // 1MB
-setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufsize, sizeof(bufsize));
-setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufsize, sizeof(bufsize));
+Cilium is an example of a larger system built with these facilities. Its [kube-proxy replacement documentation](https://docs.cilium.io/en/stable/network/kubernetes/kubeproxy-free/) describes required configuration, supported environments and operation. Installing a CNI is not equivalent to enabling every replacement, policy or L7 feature. Cluster identity, agents, controllers, routing, proxies where applicable and kernel support form part of the system. This chapter reviews that architectural connection through primary docs; it does not install Cilium or validate its production throughput.
 
-// Timeout
-struct timeval tv;
-tv.tv_sec = 5;
-tv.tv_usec = 0;
-setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+## Tuning begins with an exhausted resource
 
-// Получение информации
-int error;
-socklen_t len = sizeof(error);
-getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len);
-```
+A service can be limited by descriptors, CPU, packet queues, accepted-connection queues, socket memory, connection-tracking state, ephemeral port space or downstream work. These limits have different owners and scopes. Increasing the wrong one may defer failure, multiply memory use or let clients wait longer without completing useful requests. Start with workload, symptom, measurement interval and the exact counter or error that identifies pressure.
 
----
+| Observation | Candidate mechanism | Next evidence to collect |
+|---|---|---|
+| `EMFILE` during accept/open | Process descriptor limit or descriptor leak | `/proc/<pid>/fd`, process limits, connection lifetimes |
+| `ENFILE` | System-wide open-file pressure | System limit and system-wide ownership |
+| Many waiting established connections | Accept loop stalled or admission mismatch | Listener queue, event-loop/worker progress, CPU and downstream waits |
+| Send repeatedly would block | Peer/window/congestion or local buffering pressure | Socket queue and TCP information, application output budget |
+| Per-queue device drops | Receive path or queue pressure | Queue/driver counters, CPU/IRQ distribution and workload |
+| New translated flows fail | Mapping/state/tuple resource pressure | Conntrack usage, NAT path and destination distribution |
 
-## Netfilter и iptables
+The fixture lowers `RLIMIT_NOFILE` only in a child process, opens descriptors until it observes `EMFILE`, and closes them. It does not change the parent or a real service's limits. [getrlimit(2)](https://man7.org/linux/man-pages/man2/getrlimit.2.html) defines resource-limit behavior. Increasing `nofile` does not fix a leaked connection, and a running systemd service does not automatically inherit an interactive shell's later `ulimit` change. [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) documents service resource controls and their configuration scope.
 
-### Почему Netfilter, а не фильтрация в приложении?
+Buffer sizes require similar precision. Linux `SO_SNDBUF` and `SO_RCVBUF` have documented bookkeeping behavior; getsockopt can report a doubled value. The fixture requests a 65,536-byte send buffer and observes 131,072 on its tested kernel. This is not a promised useful payload queue for every application or a universal memory consumption per connection. Autotuning, global pressure, per-socket limits, queued data structures and application buffers influence the actual footprint. Multiplying one nominal number by every connection is only a declared estimate.
 
-Firewall на уровне приложения: пакет проходит весь сетевой стек, создаётся `sk_buff`, копируется в userspace, приложение решает DROP — и всё это зря. Тысячи таких пакетов в секунду = DDoS успешен.
+[The current IP sysctl reference](https://docs.kernel.org/networking/ip-sysctl.html) describes controls such as forwarding, TCP memory and keepalive behavior, reverse-path filtering and TIME-WAIT reuse. Their scope, valid values and interactions matter. Reverse-path filtering can interact with asymmetric routing; keepalive detects a particular kind of idle failure rather than an application health check; changing TIME-WAIT policy is not a generic server-restart repair. Diagnose `EADDRINUSE` by actual bindings, socket state, wildcard/family scope and reuse requirements first.
 
-**Netfilter** — это hooks в ядре. Пакет проверяется ДО того, как достигнет приложения. DROP на уровне ядра — это наносекунды, не микросекунды.
+`SO_REUSEADDR` does not let an arbitrary process steal a live listener's address; the fixture checks the conflicting bind. `SO_REUSEPORT` is a separate, supported-platform mechanism with group and identity constraints. `TCP_NODELAY` changes small-write behavior rather than guaranteeing faster service. Backlog and SYN-cookie controls affect different handshake/admission stages. The [socket manual](https://man7.org/linux/man-pages/man7/socket.7.html), kernel reference and [Network Transport Layer](../01-fundamentals/network-transport-layer.md) provide the mechanisms; none justify a pasteable “high-performance sysctl” block for every machine.
 
-**5 hooks = 5 точек перехвата:**
-- PREROUTING — до routing decision (DNAT здесь)
-- INPUT — для локальных процессов
-- FORWARD — для пересылаемых пакетов (роутер)
-- OUTPUT — от локальных процессов
-- POSTROUTING — после routing (SNAT/MASQUERADE здесь)
+## A diagnostic narrative you can reproduce
 
-### Netfilter Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  NETFILTER HOOKS                                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Network                                                         │
-│  Interface                                                       │
-│     │                                                            │
-│     ▼                                                            │
-│  ┌──────────────┐                                               │
-│  │  PREROUTING  │  ← Первый hook (до routing decision)          │
-│  │  (raw, nat,  │    DNAT происходит здесь                       │
-│  │   mangle)    │                                                │
-│  └──────┬───────┘                                               │
-│         │                                                        │
-│         ▼                                                        │
-│  ┌──────────────┐    Routing                                    │
-│  │   Routing    │    Decision                                    │
-│  │   Decision   │    ─────────                                   │
-│  └──────┬───────┘    For me? → INPUT                            │
-│         │            Forward? → FORWARD                          │
-│         │                                                        │
-│    ┌────┴────┐                                                  │
-│    │         │                                                   │
-│    ▼         ▼                                                   │
-│  ┌─────┐  ┌─────────┐                                           │
-│  │INPUT│  │ FORWARD │  ← Пересылаемые пакеты (router/firewall)  │
-│  │     │  │         │                                            │
-│  └──┬──┘  └────┬────┘                                           │
-│     │          │                                                 │
-│     ▼          │                                                 │
-│  ┌──────┐      │                                                │
-│  │Local │      │                                                │
-│  │Process      │                                                │
-│  └──┬──┘      │                                                 │
-│     │          │                                                 │
-│     ▼          │                                                 │
-│  ┌──────┐      │                                                │
-│  │OUTPUT│      │  ← Локально сгенерированные пакеты             │
-│  └──┬──┘      │                                                 │
-│     │          │                                                 │
-│     └────┬─────┘                                                │
-│          │                                                       │
-│          ▼                                                       │
-│  ┌───────────────┐                                              │
-│  │  POSTROUTING  │  ← Последний hook (после routing)            │
-│  │  (nat, mangle)│    SNAT/MASQUERADE происходит здесь          │
-│  └───────────────┘                                              │
-│          │                                                       │
-│          ▼                                                       │
-│      Network                                                     │
-│      Interface                                                   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+Suppose a local client cannot reach a service expected on port 8443. First establish where the client and server run: host, VM, container or Pod; network namespace; address family; and intended destination. Inspect listeners with [ss](https://man7.org/linux/man-pages/man8/ss.8.html) in the correct namespace. A process listening on its private loopback is not reachable through a different stack's loopback, even if both print `127.0.0.1:8443`.
 
-### iptables Tables и Chains
+If the listener exists, distinguish resolution, connection establishment, TLS and application stages. Inspect the selected route and source address, then relevant policy hooks and counters. A packet arriving at an interface does not prove it reached INPUT, a socket buffer or the process. An allow counter in an early chain does not exclude a later drop. A successful connect followed by an application timeout directs attention toward accept/worker progress, protocol framing, dependencies and deadlines rather than repeating route changes.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 iptables TABLES                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  1. filter (default) — фильтрация пакетов                       │
-│     Chains: INPUT, FORWARD, OUTPUT                               │
-│     Actions: ACCEPT, DROP, REJECT                                │
-│                                                                  │
-│  2. nat — Network Address Translation                            │
-│     Chains: PREROUTING (DNAT), OUTPUT, POSTROUTING (SNAT)        │
-│     Actions: SNAT, DNAT, MASQUERADE, REDIRECT                    │
-│                                                                  │
-│  3. mangle — модификация пакетов                                │
-│     Chains: все пять                                             │
-│     Actions: TOS, TTL, MARK                                      │
-│                                                                  │
-│  4. raw — до connection tracking                                 │
-│     Chains: PREROUTING, OUTPUT                                   │
-│     Actions: NOTRACK                                             │
-│                                                                  │
-│  5. security — SELinux                                           │
-│     Chains: INPUT, FORWARD, OUTPUT                               │
-│                                                                  │
-│  Порядок обработки (PREROUTING):                                 │
-│  raw → mangle → nat                                              │
-│                                                                  │
-│  Порядок обработки (INPUT):                                      │
-│  mangle → filter → security                                      │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
+Use read-only observations where possible. Capture a narrow, owned test flow with a stated interface and packet boundary; remember offloads and encryption before interpreting bytes. Conntrack entries, socket queues, application request IDs, event-loop profiles and kernel counters answer different questions. Record a hypothesis and a discriminating observation. “Networking is slow” becomes useful when it is narrowed to, for example, a process that remains writable/readable but does no application work for a measured interval.
 
-### iptables Commands
+The [full Linux fixture](../examples/os-network-lab/linux_os_contract.py) implements the controlled contrasts in this chapter. Its wrapper requires an explicitly owned `colima-tech-os-*` context and a dedicated mounted `tech-os-owned-*` directory. The container is privileged because it creates namespaces and nftables objects, but runs with no external network inside a separately disposable Linux VM. This is a resource scope requirement, not a claim that privileged containers isolate hostile code.
 
 ```bash
-# Просмотр правил
-iptables -L                    # Все chains в filter
-iptables -L -v -n              # С счётчиками, без DNS resolve
-iptables -t nat -L             # NAT table
-iptables -S                    # В формате команд
-
-# Политика по умолчанию
-iptables -P INPUT DROP         # Блокировать всё входящее
-iptables -P FORWARD DROP       # Блокировать forwarding
-iptables -P OUTPUT ACCEPT      # Разрешить исходящее
-
-# Разрешить established/related connections
-iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-
-# Разрешить loopback
-iptables -A INPUT -i lo -j ACCEPT
-
-# Разрешить SSH
-iptables -A INPUT -p tcp --dport 22 -j ACCEPT
-
-# Разрешить HTTP/HTTPS
-iptables -A INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT
-
-# Блокировать IP
-iptables -A INPUT -s 192.168.1.100 -j DROP
-
-# Rate limiting (защита от brute force)
-iptables -A INPUT -p tcp --dport 22 -m conntrack --ctstate NEW \
-         -m recent --set --name SSH
-iptables -A INPUT -p tcp --dport 22 -m conntrack --ctstate NEW \
-         -m recent --update --seconds 60 --hitcount 4 --name SSH -j DROP
-
-# NAT: MASQUERADE для динамического IP
-iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE
-
-# NAT: SNAT для статического IP
-iptables -t nat -A POSTROUTING -o eth0 -j SNAT --to-source 203.0.113.1
-
-# Port forwarding (DNAT)
-iptables -t nat -A PREROUTING -p tcp --dport 8080 -j DNAT --to-destination 10.0.0.2:80
-iptables -A FORWARD -p tcp -d 10.0.0.2 --dport 80 -j ACCEPT
-
-# Удаление правила
-iptables -D INPUT -p tcp --dport 22 -j ACCEPT
-iptables -D INPUT 3    # По номеру
-
-# Очистка
-iptables -F            # Flush все chains
-iptables -X            # Удалить custom chains
-iptables -t nat -F     # Flush NAT
-
-# Сохранение/восстановление
-iptables-save > /etc/iptables.rules
-iptables-restore < /etc/iptables.rules
+# Prerequisites: an explicitly owned disposable Linux VM/context and mounted workspace.
+# Build the os-network-lab Dockerfile in that VM; pass its resulting image name.
+python3 300-systems/networking/examples/linux_os_runtime.py \
+  --context "$LESSON_DOCKER_CONTEXT" \
+  --image "$LESSON_IMAGE" \
+  --shared-workspace "$LESSON_SHARED_WORKSPACE"
 ```
 
-### nftables — Modern Replacement
+The runner returns named checks and observed versions. It closes its sockets and epoll objects, isolates the descriptor-limit experiment in a child, stops its namespace servers and removes only its owned namespaces. The recorded [execution evidence](../../../900-system/_audits/os-network-checks-2026-10-30.json) also describes VM cleanup and the difference between native checks and primary-source-only explanations. No XDP/eBPF program, physical NIC performance, public firewall, cloud account or host sysctl modification is inferred from this fixture.
 
-**Почему nftables вместо iptables?**
+## Practice the boundaries, then continue
 
-iptables создавался в 1998, когда IPv6 был экзотикой. Для IPv6 сделали отдельный `ip6tables`, для ARP — `arptables`, для bridging — `ebtables`. Четыре утилиты с похожим, но разным синтаксисом.
+<details>
+<summary>An edge-triggered socket contains three bytes; the handler reads one and waits. Why can it stall?</summary>
 
-**nftables** (2014) — единая замена всего. Плюсы:
-- Один синтаксис для IPv4/IPv6/ARP/bridging
-- Атомарные обновления (нет race conditions при замене правил)
-- Лучшая производительность (optimized matching)
-- Встроенные sets и maps (в iptables нужен ipset)
+Readability has not necessarily transitioned again. Drain nonblocking reads to `EAGAIN`, or retain application-ready work with a correct fairness/rearm strategy. A fresh wait alone does not promise another edge for the two bytes left behind.
 
-```bash
-# nftables — замена iptables/ip6tables/arptables/ebtables
-# Один синтаксис для всего
+</details>
 
-# Просмотр
-nft list ruleset
-nft list tables
-nft list table inet filter
+<details>
+<summary>An INPUT rule accepts the connection, but a later-priority base chain drops it. Which rule is broken?</summary>
 
-# Создание таблицы
-nft add table inet filter    # inet = IPv4 + IPv6
+Neither fact alone identifies an incorrect rule. An accept in one base chain is not a global override. Review all relevant chains, priorities and owners against the intended policy; the fixture demonstrates both counters increasing before the drop takes effect.
 
-# Создание chain
-nft add chain inet filter input { type filter hook input priority 0 \; policy drop \; }
-nft add chain inet filter forward { type filter hook forward priority 0 \; policy drop \; }
-nft add chain inet filter output { type filter hook output priority 0 \; policy accept \; }
+</details>
 
-# Правила
-nft add rule inet filter input ct state established,related accept
-nft add rule inet filter input iif lo accept
-nft add rule inet filter input tcp dport 22 accept
-nft add rule inet filter input tcp dport { 80, 443 } accept
-nft add rule inet filter input ip saddr 192.168.1.0/24 accept
+<details>
+<summary>Why does closing descriptor 7 fail to close the socket when descriptor 11 is its duplicate?</summary>
 
-# Rate limiting
-nft add rule inet filter input tcp dport 22 ct state new \
-    limit rate 3/minute accept
+Both reference the same underlying open file description. Releasing one reference does not release the other. Shared status flags and directional shutdown also need to be understood before handing a socket to another owner.
 
-# NAT
-nft add table nat
-nft add chain nat postrouting { type nat hook postrouting priority 100 \; }
-nft add rule nat postrouting oifname "eth0" masquerade
+</details>
 
-# Port forwarding
-nft add chain nat prerouting { type nat hook prerouting priority -100 \; }
-nft add rule nat prerouting tcp dport 8080 dnat to 10.0.0.2:80
-```
+<details>
+<summary>The process has `EMFILE`. Should the operator first raise every network buffer and backlog?</summary>
 
-```
-# nftables config file (/etc/nftables.conf)
-#!/usr/sbin/nft -f
+No. Establish descriptor ownership, current limits and leaked/stuck lifetimes. Buffers and backlog solve different constraints; they can increase resource consumption without creating a descriptor for accept.
 
-flush ruleset
+</details>
 
-table inet filter {
-    chain input {
-        type filter hook input priority 0; policy drop;
+For an extension, introduce a bounded parser and output queue into an event loop, then test partial input, partial writes, EOF in the middle of a frame, stale event identity and cancellation. Explain which state belongs to the connection and which belongs to a request. Do not call the extension production-ready merely because an echo exchange passes.
 
-        # Established connections
-        ct state established,related accept
+Brian “Beej” Hall's [*Guide to Network Programming*](https://beej.us/guide/bgnet/html/split/) is a useful practical route into C socket interfaces. Larry Peterson and Bruce Davie's [*Computer Networks: A Systems Approach*](https://book.systemsapproach.org/) connects network design with the systems underneath it. Use books to develop the model, then the cited Linux manuals and kernel/project docs for current implementation behavior. Historical BSD traces or API ancestry do not substitute for a tested current Linux path; a chronology is unnecessary when it introduces inaccurate release dates.
 
-        # Loopback
-        iif lo accept
-
-        # ICMP
-        ip protocol icmp accept
-        ip6 nexthdr icmpv6 accept
-
-        # SSH (rate limited)
-        tcp dport 22 ct state new limit rate 3/minute accept
-
-        # HTTP/HTTPS
-        tcp dport { 80, 443 } accept
-
-        # Log dropped
-        log prefix "nftables drop: " limit rate 5/minute
-    }
-
-    chain forward {
-        type filter hook forward priority 0; policy drop;
-    }
-
-    chain output {
-        type filter hook output priority 0; policy accept;
-    }
-}
-```
-
----
-
-## Network Namespaces
-
-### Почему Docker использует namespaces?
-
-Проблема: как дать контейнеру свой IP, свои iptables, свою routing table, не затрагивая хост?
-
-**Network namespace** — изолированная копия сетевого стека. У каждого namespace свои:
-- Интерфейсы (eth0 в контейнере ≠ eth0 на хосте)
-- Routing table
-- iptables/nftables rules
-- /proc/net/*
-
-**veth pair** — виртуальный "кабель" между namespaces. Пакет, отправленный в один конец, появляется на другом. Docker создаёт veth: один конец в контейнере (eth0), другой на хосте (подключен к docker0 bridge).
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 NETWORK NAMESPACES                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Network namespace = изолированный сетевой стек                 │
-│  • Свои интерфейсы                                               │
-│  • Своя routing table                                            │
-│  • Свои iptables                                                 │
-│  • Используется в Docker, Kubernetes                             │
-│                                                                  │
-│  ┌───────────────────┐     ┌───────────────────┐                │
-│  │   Host namespace  │     │  Container ns     │                │
-│  │                   │     │                   │                │
-│  │  eth0 (physical)  │     │  eth0 (veth)      │                │
-│  │  docker0 (bridge) │     │  lo               │                │
-│  │  veth123          │═════│  (connected)      │                │
-│  │                   │     │                   │                │
-│  └───────────────────┘     └───────────────────┘                │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-```bash
-# Управление network namespaces
-
-# Создать namespace
-ip netns add test_ns
-
-# Список namespaces
-ip netns list
-
-# Выполнить команду в namespace
-ip netns exec test_ns ip addr
-ip netns exec test_ns ping 8.8.8.8
-
-# Создать veth pair (виртуальный кабель)
-ip link add veth0 type veth peer name veth1
-
-# Переместить один конец в namespace
-ip link set veth1 netns test_ns
-
-# Настроить адреса
-ip addr add 10.0.0.1/24 dev veth0
-ip netns exec test_ns ip addr add 10.0.0.2/24 dev veth1
-
-# Поднять интерфейсы
-ip link set veth0 up
-ip netns exec test_ns ip link set veth1 up
-ip netns exec test_ns ip link set lo up
-
-# Теперь можно пинговать
-ping 10.0.0.2
-ip netns exec test_ns ping 10.0.0.1
-
-# Дать доступ в интернет
-# На хосте:
-echo 1 > /proc/sys/net/ipv4/ip_forward
-iptables -t nat -A POSTROUTING -s 10.0.0.0/24 -j MASQUERADE
-
-# В namespace:
-ip netns exec test_ns ip route add default via 10.0.0.1
-
-# Удалить namespace
-ip netns del test_ns
-```
-
----
-
-## eBPF и XDP
-
-### Почему eBPF называют "революцией в Linux"?
-
-Раньше для нового функционала в сетевом стеке нужно было:
-1. Написать kernel module
-2. Убедить maintainers принять его в mainline
-3. Ждать годы, пока дистрибутивы обновятся
-
-**eBPF** позволяет загружать программы в ядро БЕЗ модификации ядра. Программа на C компилируется в BPF bytecode, загружается через `bpf()` syscall, verifier проверяет безопасность (нет infinite loops, нет invalid memory access), JIT компилирует в native code.
-
-**XDP (eXpress Data Path)** — самый ранний hook, на уровне драйвера NIC. Пакет ещё не прошёл через стек, `sk_buff` не создан. DROP на XDP — это 10-20 миллионов пакетов в секунду. Cloudflare использует XDP для защиты от DDoS.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    eBPF (extended BPF)                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  eBPF = программы в ядре без модификации ядра                   │
-│                                                                  │
-│  User Space                Kernel Space                          │
-│  ┌────────────────┐       ┌────────────────────────────────────┐│
-│  │                │       │                                    ││
-│  │  BPF program   │──────►│  Verifier (safety check)           ││
-│  │  (C → BPF      │       │         │                          ││
-│  │   bytecode)    │       │         ▼                          ││
-│  │                │       │  JIT compiler → native code        ││
-│  └────────────────┘       │         │                          ││
-│                           │         ▼                          ││
-│  ┌────────────────┐       │  ┌──────────────────────────────┐  ││
-│  │                │       │  │     BPF program (running)     │  ││
-│  │  BPF maps      │◄─────►│  │                              │  ││
-│  │  (shared data) │       │  │  Hooks:                       │  ││
-│  │                │       │  │  • XDP (packet processing)    │  ││
-│  └────────────────┘       │  │  • tc (traffic control)       │  ││
-│                           │  │  • socket                     │  ││
-│                           │  │  • tracepoints               │  ││
-│                           │  │  • kprobes                    │  ││
-│                           │  └──────────────────────────────┘  ││
-│                           └────────────────────────────────────┘│
-│                                                                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  XDP (eXpress Data Path) — самый быстрый hook                   │
-│                                                                  │
-│  ┌─────────┐                                                    │
-│  │   NIC   │                                                    │
-│  └────┬────┘                                                    │
-│       │                                                          │
-│       ▼                                                          │
-│  ┌─────────┐     XDP Actions:                                   │
-│  │   XDP   │───► XDP_DROP    — отбросить (DDoS защита)          │
-│  │  hook   │───► XDP_PASS    — передать в стек                  │
-│  └────┬────┘───► XDP_TX      — отправить обратно                │
-│       │     ───► XDP_REDIRECT— перенаправить                    │
-│       ▼                                                          │
-│  ┌─────────┐                                                    │
-│  │ sk_buff │     До создания sk_buff!                           │
-│  │ alloc   │     → Минимальные затраты                          │
-│  └─────────┘                                                    │
-│                                                                  │
-│  Производительность:                                             │
-│  • iptables: ~1M pps                                             │
-│  • XDP: ~10-20M pps (10-20x быстрее)                            │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Cilium — eBPF-based networking
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    CILIUM (Kubernetes)                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  Cilium заменяет:                                                │
-│  • kube-proxy (iptables) → eBPF load balancing                  │
-│  • CNI plugin → eBPF networking                                  │
-│  • Network policies → eBPF enforcement                           │
-│                                                                  │
-│  Преимущества:                                                   │
-│  • 30%+ higher throughput vs iptables                            │
-│  • L7 visibility (HTTP, gRPC, Kafka)                             │
-│  • Identity-based security (не IP-based)                         │
-│  • Native support для Service Mesh                               │
-│                                                                  │
-│  ┌──────────────────────────────────────────────────────────┐   │
-│  │  Pod A                      Pod B                         │   │
-│  │  ┌──────┐                  ┌──────┐                      │   │
-│  │  │ App  │                  │ App  │                      │   │
-│  │  └──┬───┘                  └──┬───┘                      │   │
-│  │     │                         │                          │   │
-│  │  ┌──┴───┐                  ┌──┴───┐                      │   │
-│  │  │ veth │                  │ veth │                      │   │
-│  │  └──┬───┘                  └──┬───┘                      │   │
-│  │     │      eBPF programs      │                          │   │
-│  │     │      ┌─────────────┐    │                          │   │
-│  │     └──────┤   Cilium    ├────┘                          │   │
-│  │            │   eBPF      │                               │   │
-│  │            └─────────────┘                               │   │
-│  └──────────────────────────────────────────────────────────┘   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Tuning сетевого стека
-
-### Почему дефолты не оптимальны?
-
-Linux по умолчанию настроен для "среднего" сервера 2000-х годов: небольшой трафик, мало соединений. На современном сервере с 10,000+ соединений и 10 Gbps NIC дефолты становятся bottleneck.
-
-**Типичные проблемы:**
-- `net.core.somaxconn=128` — очередь accept() переполняется под нагрузкой
-- `net.ipv4.tcp_max_syn_backlog=128` — SYN flood забивает очередь
-- Маленькие буферы — потеря пакетов на high-bandwidth links
-- TIME_WAIT накопление — исчерпание портов при частых соединениях
-
-```bash
-# Важные sysctl параметры для high-performance networking
-
-# TCP backlog (pending connections)
-sysctl -w net.core.somaxconn=65535
-sysctl -w net.ipv4.tcp_max_syn_backlog=65535
-
-# Buffer sizes
-sysctl -w net.core.rmem_max=16777216
-sysctl -w net.core.wmem_max=16777216
-sysctl -w net.ipv4.tcp_rmem="4096 87380 16777216"
-sysctl -w net.ipv4.tcp_wmem="4096 65536 16777216"
-
-# TIME_WAIT connections
-sysctl -w net.ipv4.tcp_tw_reuse=1
-sysctl -w net.ipv4.tcp_fin_timeout=15
-
-# Keepalive
-sysctl -w net.ipv4.tcp_keepalive_time=600
-sysctl -w net.ipv4.tcp_keepalive_intvl=60
-sysctl -w net.ipv4.tcp_keepalive_probes=3
-
-# Local port range
-sysctl -w net.ipv4.ip_local_port_range="1024 65535"
-
-# Enable IP forwarding (для роутинга)
-sysctl -w net.ipv4.ip_forward=1
-
-# Disable source routing (security)
-sysctl -w net.ipv4.conf.all.accept_source_route=0
-
-# Enable SYN cookies (SYN flood protection)
-sysctl -w net.ipv4.tcp_syncookies=1
-
-# Reverse path filtering (anti-spoofing)
-sysctl -w net.ipv4.conf.all.rp_filter=1
-
-# Persistent (add to /etc/sysctl.conf or /etc/sysctl.d/)
-```
-
-### File Descriptor Limits
-
-```bash
-# Лимиты на open files (сокеты = файлы)
-
-# Проверить текущие лимиты
-ulimit -n           # soft limit
-ulimit -Hn          # hard limit
-
-# Увеличить для текущей сессии
-ulimit -n 65535
-
-# Permanent: /etc/security/limits.conf
-*               soft    nofile          65535
-*               hard    nofile          65535
-
-# Для systemd сервисов: /etc/systemd/system/myservice.service.d/limits.conf
-[Service]
-LimitNOFILE=65535
-
-# System-wide limit
-sysctl -w fs.file-max=2097152
-```
-
----
-
-## Диагностика
-
-```bash
-# ss — modern replacement для netstat
-ss -tuln              # TCP/UDP listening sockets
-ss -s                 # Summary statistics
-ss -p                 # Show process
-ss -t state established  # Established TCP
-ss -o state time-wait    # TIME_WAIT connections
-
-# Network statistics
-netstat -s            # Protocol statistics
-cat /proc/net/snmp    # SNMP counters
-cat /proc/net/sockstat  # Socket statistics
-
-# Interface statistics
-ip -s link            # Packets, bytes, errors
-ethtool -S eth0       # NIC-level stats
-
-# Connection tracking
-conntrack -L          # List tracked connections
-conntrack -S          # Statistics
-
-# Routing
-ip route              # Routing table
-ip route get 8.8.8.8  # Path to destination
-
-# ARP
-ip neigh              # ARP cache
-
-# tcpdump — packet capture
-tcpdump -i eth0 port 80
-tcpdump -i any -nn 'tcp port 443'
-tcpdump -w capture.pcap  # Save to file
-
-# Netfilter debugging
-iptables -L -v -n --line-numbers
-iptables -t nat -L -v -n
-dmesg | grep nf       # Netfilter logs
-```
-
----
-
-## Подводные камни
-
-### Проблема 1: Connection refused vs timeout
-
-```
-Connection refused (ECONNREFUSED):
-─────────────────────────────────
-• Порт закрыт (no listener)
-• iptables REJECT
-• TCP RST получен
-
-Connection timeout:
-───────────────────
-• Пакеты DROP (iptables DROP)
-• Неправильный routing
-• Firewall без response
-```
-
-### Проблема 2: Too many open files
-
-```
-Error: "Too many open files"
-───────────────────────────
-
-1. Проверить лимит: ulimit -n
-2. Проверить использование: ls /proc/<pid>/fd | wc -l
-3. Увеличить лимит (см. выше)
-
-Причины:
-• Socket leaks (не закрытые соединения)
-• TIME_WAIT накопление
-• Слишком много concurrent connections
-```
-
-### Проблема 3: NAT и connection tracking
-
-```
-conntrack table full:
-─────────────────────
-
-dmesg: "nf_conntrack: table full, dropping packet"
-
-Решение:
-sysctl -w net.netfilter.nf_conntrack_max=262144
-sysctl -w net.netfilter.nf_conntrack_tcp_timeout_time_wait=30
-
-Или использовать eBPF вместо iptables NAT
-```
-
----
-
-## Actionable
-
-**Для разработчиков:**
-- Используйте SO_REUSEADDR для серверов
-- epoll для high-concurrency (не select/poll)
-- TCP_NODELAY для low-latency протоколов
-
-**Для DevOps:**
-- nftables вместо iptables для новых систем
-- Tune sysctl для production нагрузок
-- Network namespaces для изоляции
-
-**Для SRE:**
-- eBPF/Cilium для Kubernetes networking
-- Мониторинг conntrack table
-- XDP для DDoS protection
-
----
-
-## Связь с другими темами
-
-[[networking-overview]] — обзорная карта сетевых технологий, которая помещает сетевой стек ОС в контекст всех уровней. Пока обзор объясняет «что» (модель OSI, протоколы), этот материал объясняет «как» (syscalls, sk_buff, netfilter). Рекомендуется изучить обзор для понимания общей архитектуры, затем перейти к реализации в ядре.
-
-[[network-transport-layer]] — TCP/UDP/QUIC реализованы внутри сетевого стека ОС, и системные вызовы socket(), bind(), listen(), accept() являются интерфейсом к этой реализации. Понимание TCP state machine на уровне протокола дополняется знанием того, как ядро управляет sk_buff, congestion control и socket buffers. Эти материалы дополняют друг друга — один теоретический, другой имплементационный.
-
-[[network-ip-routing]] — маршрутизация в Linux реализована через routing table ядра, а netfilter/iptables позволяют фильтровать и манипулировать пакетами на уровне IP. Понимание IP-адресации, подсетей и NAT на концептуальном уровне необходимо перед изучением iptables chains и nftables правил в ядре.
-
-[[docker-for-developers]] — Docker использует Linux network primitives (namespaces, veth pairs, bridges, iptables) для создания изолированных сетей контейнеров. Понимание сетевого стека ОС объясняет, как docker0 bridge работает «под капотом» и почему port mapping реализован через iptables NAT rules. Рекомендуется изучить OS networking перед Docker networking deep dive.
-
-[[network-cloud-modern]] — eBPF и Cilium, описанные в этом материале, являются технологической основой для Service Mesh и cloud-native networking. XDP для DDoS protection, eBPF для observability — всё это реализовано на уровне сетевого стека ОС и используется в Kubernetes networking (Cilium CNI).
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Joy W., Fabry R., Leffler S., McKusick M. (1983). 4.2BSD Networking Implementation Notes — Berkeley CSRG
-- RFC 1122 (1989). Requirements for Internet Hosts — Communication Layers (Braden, ed.)
-- Libenzi D. (2002). "/dev/epoll — A Scalable I/O Event Notification Mechanism" — Linux Kernel Mailing List
-- Starovoitov A. (2014). "BPF — in-kernel virtual machine" — Linux Plumbers Conference
-
-### Онлайн-ресурсы
-- [Linux Kernel Networking Documentation](https://www.kernel.org/doc/html/latest/networking/index.html) — проверено 2025-12-18
-- [Beej's Guide to Network Programming](https://beej.us/guide/bgnet/) — проверено 2025-12-18
-- [nftables Wiki](https://wiki.nftables.org/) — проверено 2025-12-18
-- [eBPF.io](https://ebpf.io/) — проверено 2025-12-18
-- [Cilium Documentation](https://docs.cilium.io/) — проверено 2025-12-18
-- [Linux Performance: Network](https://www.brendangregg.com/linuxperf.html) — проверено 2025-12-18
-
-### Книги
-
-- **Stevens W.R. (1994). TCP/IP Illustrated, Volume 1: The Protocols.** — Классический справочник, который детально описывает работу TCP/IP стека с точки зрения реализации в ядре. Трассировки пакетов в книге показывают то же поведение, которое можно наблюдать через tcpdump на Linux.
-
-- **Comer D. (2015). Internetworking with TCP/IP, Volume 1, 6th Edition.** — Системный подход к реализации TCP/IP, включая socket API, buffer management и взаимодействие ядра с сетевыми устройствами. Даёт фундамент для понимания Linux networking stack.
-
-- **Peterson L., Davie B. (2011). Computer Networks: A Systems Approach, 5th Edition.** — Книга с системным подходом, которая объясняет реализацию сетевых стеков в операционных системах: от device drivers до socket layer. Полезна для понимания архитектуры sk_buff и netfilter hooks.
-
----
-
-**Последняя верификация**: 2025-12-18
-**Уровень достоверности**: high
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему после перезапуска сервиса он не может занять порт и выдаёт EADDRINUSE, хотя старый процесс уже завершён?
-> TCP-соединения после закрытия остаются в состоянии TIME_WAIT (2 минуты по умолчанию) для обработки запоздавших пакетов. Порт считается занятым. Решение: использовать SO_REUSEADDR (позволяет bind к порту в TIME_WAIT) или SO_REUSEPORT (несколько процессов на одном порту для load balancing).
-
-> [!question]- Как eBPF/XDP ускоряет обработку пакетов по сравнению с iptables?
-> iptables обрабатывает пакеты в kernel space, но проходит через весь сетевой стек (L2->L3->L4->netfilter chains). XDP перехватывает пакеты на уровне драйвера NIC, до создания sk_buff, что экономит allocation и копирование. XDP может DROP/REDIRECT пакет за наносекунды, iptables --- за микросекунды. Разница 10-100x.
-
-> [!question]- Настроили iptables с политикой INPUT DROP, и потеряли SSH-доступ. Что пошло не так и как предотвратить?
-> При смене политики на DROP без предварительного правила ACCEPT для SSH (порт 22) все входящие пакеты отбрасываются, включая SSH-сессию. Правильный порядок: сначала добавить ACCEPT для SSH, затем менять политику. Страховка: cron-задача, снимающая правила через 5 минут, или out-of-band доступ (IPMI/console).
-
----
-
-## Ключевые карточки
-
-Что такое socket в контексте ОС?
-?
-Socket --- файловый дескриптор (fd), через который приложение взаимодействует с сетевым стеком ядра. Системные вызовы: socket() создаёт, bind() привязывает к адресу, listen() начинает слушать, accept() принимает соединение, read()/write() обмен данными. "Всё есть файл" в Unix.
-
-Что такое netfilter и iptables?
-?
-Netfilter --- фреймворк в ядре Linux для обработки пакетов. Iptables --- утилита для настройки правил netfilter. 5 точек перехвата (hooks): PREROUTING, INPUT, FORWARD, OUTPUT, POSTROUTING. Правила в таблицах (filter, nat, mangle) обрабатываются по цепочкам, первое совпадение --- действие.
-
-Что такое network namespace?
-?
-Network namespace --- изолированный сетевой стек (свои интерфейсы, routing table, iptables, порты). Docker создаёт отдельный namespace для каждого контейнера. Контейнеры не видят сетевые интерфейсы хоста. Связь через veth-пары (виртуальный кабель между namespaces).
-
-Как работает epoll для обработки множества соединений?
-?
-epoll --- механизм Linux для мониторинга множества fd без polling. Приложение регистрирует fd в epoll, ядро уведомляет о готовности. O(1) для проверки событий вместо O(n) у select/poll. Основа nginx, Node.js, и других высоконагруженных серверов.
-
-Что такое sk_buff?
-?
-sk_buff (socket buffer) --- структура ядра Linux, описывающая сетевой пакет. Содержит указатели на данные, метаданные (протокол, интерфейс), headroom/tailroom для добавления/удаления заголовков при прохождении через стек. Аллокация sk_buff --- одна из основных затрат при обработке пакетов.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[network-docker-deep-dive]] | Как namespaces, veth, bridges используются в Docker |
-| Углубиться | [[network-performance-optimization]] | TCP tuning, буферы ядра, sysctl параметры |
-| Смежная тема | [[os-processes-threads]] | Процессы, fd, epoll в контексте ОС |
-| Обзор | [[networking-overview]] | Вернуться к карте раздела |
-
----
-
-*Последнее обновление: 2026-01-09 --- Добавлены педагогические секции: 5 аналогий (socket, путь пакета, netfilter/iptables, network namespace, eBPF/XDP), 6 типичных ошибок с СИМПТОМ/РЕШЕНИЕ, 5 ментальных моделей*
+Continue to [Network Docker Deep Dive](network-docker-deep-dive.md) for namespace, bridge and port-publishing composition, then [Network Kubernetes Deep Dive](network-kubernetes-deep-dive.md) and [Network Cloud Modern](network-cloud-modern.md) for distributed ownership and provider paths. [Os Processes Threads](../../../100-foundations/operating-systems/os-processes-threads.md) deepens process and execution context; [Network Performance Optimization](../04-operations/network-performance-optimization.md), [Network Troubleshooting Advanced](../04-operations/network-troubleshooting-advanced.md) and [Network Observability](../04-operations/network-observability.md) connect these contracts to operational diagnosis. Their individual review status remains recorded in [Networking Overview](../01-fundamentals/networking-overview.md) and the vault inventory.

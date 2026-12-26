@@ -1,10 +1,9 @@
 ---
-title: "Векторы в 3D-графике: от стрелки до шейдерной математики"
+title: "Vectors in 3D Graphics: Geometry, Conventions and Stable Computation"
 created: 2026-04-20
-modified: 2026-04-20
+modified: 2026-10-30
 type: deep-dive
 status: published
-confidence: high
 tags:
   - topic/cs-foundations
   - topic/3d-graphics
@@ -20,696 +19,218 @@ related:
   - "[[android-graphics-3d-moc]]"
 prerequisites:
   - "[[3d-graphics-math-overview]]"
-primary_sources:
-  - url: "https://en.wikipedia.org/wiki/Dot_product"
-    title: "Wikipedia: Dot product — formal definition and geometric interpretation"
-    accessed: 2026-04-20
-  - url: "https://en.wikipedia.org/wiki/Cross_product"
-    title: "Wikipedia: Cross product — determinant formulation and right-hand rule"
-    accessed: 2026-04-20
-  - url: "https://github.com/romainguy/kotlin-math/blob/main/README.md"
-    title: "kotlin-math 1.6.0 README — Float2/Float3/Float4 API, property aliases, swizzling"
-    accessed: 2026-04-20
-  - url: "https://registry.khronos.org/OpenGL-Refpages/gl4/html/dot.xhtml"
-    title: "OpenGL Reference: dot() builtin"
-    accessed: 2026-04-20
-  - url: "https://registry.khronos.org/OpenGL-Refpages/gl4/html/cross.xhtml"
-    title: "OpenGL Reference: cross() builtin"
-    accessed: 2026-04-20
-  - url: "https://registry.khronos.org/OpenGL-Refpages/gl4/html/normalize.xhtml"
-    title: "OpenGL Reference: normalize() builtin"
-    accessed: 2026-04-20
-  - url: "https://registry.khronos.org/OpenGL-Refpages/gl4/html/reflect.xhtml"
-    title: "OpenGL Reference: reflect() builtin"
-    accessed: 2026-04-20
-  - url: "https://google.github.io/filament/Filament.md.html"
-    title: "Filament documentation — shading language conventions and geometric functions"
-    accessed: 2026-04-20
-reading_time: 35
+reading_time: 32
 difficulty: 3
 ---
 
-# Векторы в 3D-графике: от стрелки до шейдерной математики
+# Vectors in 3D Graphics: Geometry, Conventions and Stable Computation
 
-В GLSL-коде Filament есть одна строка, от которой зависит, будет ли диван в [[case-ikea-place-ar|IKEA Place]] выглядеть как мягкая замша или как чёрный пластик: `float NdotL = max(dot(normal, lightDir), 0.0);`. За ней — не «встроенная функция движка», а фундаментальное свойство [[3d-graphics-math-overview|линейной алгебры]]: скалярное произведение двух единичных векторов равно косинусу угла между ними. Без этого тождества Lambert 1760 не получился бы, PBR Disney 2012 не получился бы, и вся современная реальная графика работала бы кардинально иначе. Весь блок M1 начинается с вектора, потому что вектор — минимальная единица всего, что происходит на GPU.
+A surface normal, a direction toward a light and a displacement between objects can each be stored as three numbers. The numbers alone do not say which role they play, which coordinates they use, or whether they have unit length. A dot product can be arithmetically correct while combining values that should never have been compared.
 
-Этот файл — первый полный deep-dive блока M1. Читатель выходит из него с умением: написать shadow ray, собрать reflection vector, поставить корректную нормаль к поверхности, понять почему один уровень профессионала проверяет `length(v) > 1e-6` перед `normalize(v)`, а другой — нет. По пути — история понятия (Stevin 1586 → Gibbs 1901 → OpenGL 2.0 2004), обзор всех ключевых операций с выводом формул, девять production-сценариев из [[case-planner-5d|Planner 5D]], [[case-ikea-place-ar|IKEA Place]] и [[case-sweet-home-3d-android|Sweet Home 3D]], разбор типичных багов и сравнение реализаций в Android SDK, kotlin-math, Filament и GLM.
+We begin with arrows and component arithmetic, derive the useful geometric operations, then examine the preconditions that make them reliable in code. The goal is to construct a normal, interpret lighting and reflection directions, solve a ray-plane intersection and recognize when numerical representation has lost the geometry. [[3d-graphics-math-overview]] establishes the coordinate conventions; [[matrices-for-transformations]] explains how those coordinates change.
 
----
+## A position and a vector answer different questions
 
-## Зачем это знать
+A **position** identifies a point relative to a chosen origin and basis. A **displacement vector** describes a change of position. If a point moves from `A = (1,2,3)` to `B = (4,6,3)`, the displacement is `B - A = (3,4,0)`. Adding that displacement to A recovers B. Adding two positions without a defined construction, such as an affine average, has no equally automatic geometric meaning.
 
-Три конкретных production-бага, которые закрывает понимание векторов. Они не выдуманы — всё это регулярно всплывает на `r/androiddev`, `r/gamedev` и в баг-трекерах SceneView/Filament.
+A vector can be drawn with its tail anywhere without changing the displacement it represents. Its coordinates still depend on the basis: `(1,0,0)` along one frame's X axis need not point along another's. Add or compare values only after expressing them in a shared frame and compatible units. A variable name such as `lightDirectionWS` helps document that contract; a typed CPU wrapper can enforce part of it. The [executable helper](examples/vector_geometry.py) includes a small `FramedVector` example that refuses a dot product across differently named frames. The tag records a convention; it cannot prove that the caller attached the right coordinates. [[type-erasure-reification]] explores the same distinction between a description and the values it describes.
 
-**Первое — чёрные грани на модели.** Разработчик загружает `.gltf` в [[filament-architecture-deep|Filament]], модель рендерится, но часть треугольников чёрная или почти чёрная. Причина почти всегда одна — нормали либо не нормализованы, либо смотрят в противоположную сторону. Без понимания, что `dot(N, L)` в lighting-модели возвращает косинус и отрицательный результат означает «свет сзади», отладить это невозможно. Типичный фикс — проверка `gl_FrontFacing`, инвертирование нормалей при flipped winding order или явная нормализация после интерполяции в vertex shader.
+The component formulas in this chapter assume an orthonormal Cartesian basis and Euclidean geometry. In a stretched or skew basis, a component sum of squares is not automatically physical length: a basis axis twice as long changes the metric. Nor does a triple used for RGB color become a spatial direction merely because its container is named `Float3`.
 
-**Второе — фурниутра летает мимо пола.** В [[case-planner-5d|Planner 5D]]-клоне ray-cast от касания пальца вычисляется через `vec3 dir = screenPointToWorldDir(touch)`, и разработчик забывает нормализовать `dir`. Потом умножает на расстояние до плоскости пола — получает точку в неопределённом месте сцены. Формально математика не сломана, но она не работает как «лучи единичной длины», что требуется почти во всех геометрических формулах. Баг обычно воспроизводится на некоторых FOV и разрешениях экрана и не воспроизводится на других — самый неприятный тип.
+Fletcher Dunn and Ian Parberry's authored [vector chapter](https://gamemath.com/book/vectors.html) develops this relationship between points, displacements and coordinates. That distinction is the foundation for the formulas below.
 
-**Третье — мерцающая поверхность в зоне, где пересекаются два плоских объекта.** Автор поставил два куба так, чтобы их верхние грани совпадали. Результат — `z-fighting` (см. [[z-buffer-and-depth-testing]]), но вместо ожидаемого равномерного «шума» видно направленное мерцание по одной оси. Причина — разработчик построил нормали через `cross(e1, e2)` и получил противоположно направленные векторы на двух кубах из-за порядка обхода вершин. Понимание антикомутативности cross product (a × b = −(b × a)) и зависимости результата от right-hand rule закрывает эту ошибку до её появления.
+## Addition, scale and length
 
-Каждая из этих проблем занимает у разработчика без математической базы дни; с математикой — минуты. Разница — прямое понимание, что именно делает функция `dot`, `cross` или `normalize`, а не «я копирую строку из Stack Overflow и надеюсь, что работает».
+Vector addition and scalar multiplication act component by component:
 
----
+$$
+a+b=(a_x+b_x,a_y+b_y,a_z+b_z),\qquad
+ka=(ka_x,ka_y,ka_z).
+$$
 
-## Prerequisites
+Geometrically, `a + b` applies one displacement after another. A positive scale changes magnitude while preserving direction, a negative scale reverses direction, and zero scale produces the zero vector. The zero vector has length zero and no unique direction; a request to normalize it needs an application policy.
 
-| Тема | Зачем нужно |
-|---|---|
-| [[3d-graphics-math-overview]] | Понимание координатных пространств и общей картины блока M1 |
-| Школьная линейная алгебра: понятие вектора, координаты, длина | Без этого вводные параграфы покажутся сложными. Bail-out — [3Blue1Brown Essence of Linear Algebra](https://www.3blue1brown.com/topics/linear-algebra), эпизоды 1–3 |
-| Тригонометрия: sin, cos, углы в радианах | Dot product возвращает косинус — без чувства, что такое косинус, геометрическая интерпретация плывёт |
+In our declared basis, Pythagoras gives the Euclidean length:
 
----
+$$
+\lVert a\rVert=\sqrt{a_x^2+a_y^2+a_z^2}.
+$$
 
-## Терминология
+Thus `(3,4,0)` has length five. If its components describe metres, its length is in metres. If the components describe velocity in metres per second, the length is speed in the same units. Normalizing removes that magnitude, which is useful when the intended value is direction alone and destructive when the magnitude carries needed information.
 
-| Термин | Определение | Аналогия из реальной жизни |
-|---|---|---|
-| Вектор | Упорядоченный набор из n чисел (для 3D — три числа: x, y, z), представляющий направление и длину | Стрелка на карте: куда дует ветер (направление) и с какой силой (длина) |
-| Точка | Положение в пространстве, записанное тем же форматом, что и вектор, но с иным геометрическим смыслом | Конкретный перекрёсток в городе; ветер не «есть на перекрёстке», а ветер «направлен к перекрёстку» |
-| Компоненты | Три числа x, y, z, из которых состоит 3D-вектор | Координаты широты, долготы и высоты над уровнем моря |
-| Длина (magnitude, norm) | `sqrt(x² + y² + z²)` — скалярное расстояние от начала до конца вектора | Сила ветра в м/с, независимо от того, куда он дует |
-| Нормализация | Деление вектора на его длину; даёт вектор той же ориентации, но длины 1 | Превратить «сильный северо-восточный ветер» в «просто северо-восток»: сохранить направление, отбросить силу |
-| Единичный вектор | Вектор длины ровно 1 | Указатель компаса — только направление, без информации о расстоянии |
-| Dot product (скалярное произведение) | a · b = a.x·b.x + a.y·b.y + a.z·b.z; геометрически = \|a\|·\|b\|·cos(θ) | Проекция тени одного вектора на другой, когда солнце светит перпендикулярно |
-| Cross product (векторное произведение) | a × b = вектор, перпендикулярный обоим a и b | Ось вращения, вокруг которой можно повернуть a, чтобы получить b |
-| Проекция | Часть вектора a, направленная вдоль b | Длина тени от палки на полу |
-| Отражение | Зеркальный вектор относительно нормали | Мяч, отскочивший от стенки: угол падения равен углу отражения |
-| Handedness (правая/левая система) | Соглашение, как расположены оси и как направлено x × y | Право-винт (OpenGL, Android) vs лево-винт (Direct3D) |
+For nonnegative real magnitudes, comparing squared lengths preserves their order and can avoid a square root. Floating-point arithmetic adds a condition: squaring huge components can overflow, and squaring tiny components can underflow. Two different vectors can then both appear to have infinite or zero squared length. A saved square root does not imply a fixed speedup, and an implementation must preserve the required numerical range. [[cpu-architecture-basics]] explains why an algebraic operation count is not a hardware timing measurement.
 
----
+## Normalize with a declared numerical policy
 
-## Историческая справка: откуда взялся вектор
+Mathematically, a nonzero vector's unit direction is `a / |a|`. The straightforward computation first squares its components, which can fail even when a perfectly usable unit direction exists. For example, `(1e308,1e308,0)` has finite components, but their squares overflow binary64 arithmetic.
 
-Слово «vector» появилось в математике только в XIX веке, хотя интуиция направленной величины — древняя. Греки и позже средневековые механики рассуждали о «силах», которые имеют направление; Ньютон во второй книге «Principia» (1687) оперирует параллелограммом сил, но без современной нотации.
+A scaled normalization avoids those raw squares. Let `m` be the largest absolute component, divide the vector by `m`, then normalize the scaled vector. Its components have magnitude at most one, so their squared sum is bounded by three. A zero `m` means that no direction exists; nonfinite inputs are refused before this calculation. The [Python implementation](examples/vector_geometry.py) uses `math.hypot` for the scaled length, following the [documented norm operation](https://docs.python.org/3/library/math.html).
 
-Важная точка — **Simon Stevin (1586)**, фламандский инженер. В работе «De Beghinselen der Weeghconst» он впервые формально описывает правило параллелограмма для сложения сил: если на тело действуют две силы, их результирующая — диагональ параллелограмма, построенного на этих двух силах как на сторонах. Это физически-интуитивное правило — основа того, что сегодня называется сложением векторов.
-
-**Hermann Grassmann (1844)** в «Ausdehnungslehre» строит первую формальную алгебру направленных величин, включая операции над ними. Книга при его жизни остаётся почти незамеченной — слишком абстрактна для своего времени.
-
-**William Rowan Hamilton (1843)**, одновременно с Grassmann, но в другом контексте, изобретает [[quaternions-and-rotations|кватернионы]]. Кватернион `q = a + bi + cj + dk` содержит скалярную часть (`a`) и «векторную» (`bi + cj + dk`). Именно Hamilton впервые системно использует слово «вектор» (от латинского vehere — «нести»).
-
-**James Clerk Maxwell (1870s)** использует кватернионы в электромагнитных уравнениях. Но для физики кватернионы оказались неудобны: нужны отдельно скалярная и векторная часть в разных контекстах.
-
-**Josiah Willard Gibbs (1881) и Oliver Heaviside (1880s)**, независимо друг от друга, вырезают из кватерниона только векторную часть и переопределяют операции. Gibbs в лекциях в Йельском университете (которые потом стали основой книги «Vector Analysis», 1901) вводит современные операторы **dot product** (скалярное произведение) и **cross product** (векторное произведение) как две разные операции над двумя 3D-векторами, возвращающие скаляр и вектор соответственно. Эта формализация и есть то, что сегодня в любом GLSL-шейдере записывается как `dot(a, b)` и `cross(a, b)`.
-
-Битва между «кватернионистами» (Tait, наследники Hamilton) и «векторианцами» (Gibbs, Heaviside) длится с 1880 по 1900 годы и заканчивается победой последних — в учебниках физики и инженерии закрепляется векторный анализ Gibbs/Heaviside. Ирония: через 80 лет, с приходом компьютерной графики, кватернионы возвращаются (Shoemake, SIGGRAPH '85), но уже как специализированный инструмент для вращений, а не как общая алгебра.
-
-**В компьютерную графику** векторы как операнды приходят через fortran-код графических систем 1960-х (Sutherland Sketchpad 1963, Ivan Sutherland's Ph.D. work), через первые рендеры Catmull (1974), Phong (1975), Blinn (1977). К 1983 году Джеймс Блинн публикует «A Trip Down the Graphics Pipeline» — популярное изложение, где все формулы записаны в векторной нотации и узнаваемы современному читателю.
-
-**GLSL 1.10 (2004)** фиксирует `vec2`, `vec3`, `vec4` как встроенные типы языка, а `dot`, `cross`, `normalize`, `length`, `reflect`, `refract` — как встроенные функции. С этого момента вся индустрия real-time графики, включая мобильную (OpenGL ES 2.0, 2007), говорит на одном языке, прямо происходящем от Gibbs 1881.
-
----
-
-## Теоретические основы
-
-### Определение: вектор vs точка
-
-В курсе линейной алгебры вектор — это элемент векторного пространства: объект, для которого определены сложение и умножение на скаляр. В 3D-графике мы работаем с конкретным векторным пространством `R³` — тройками действительных чисел `(x, y, z)`.
-
-Критически важное различие — между **точкой** и **вектором**, хотя записываются они одинаково:
-
-- **Точка** — положение в пространстве. «Центр дивана находится в точке (1.2, 0.0, −3.4)». Точки можно вычитать друг из друга (получается вектор — смещение от одной к другой), но складывать две точки бессмысленно: «сложение центра комнаты и угла дивана» ничего не значит.
-- **Вектор** — направленная величина. «Свет падает в направлении (−0.5, −0.8, 0.3)». Векторы можно складывать, вычитать, умножать на скаляр. Две силы складываются по правилу параллелограмма Stevin.
-
-В `android.opengl.Matrix` оба представлены как `float[4]`, отличаясь только четвёртой компонентой `w` (1 для точки, 0 для вектора — см. [[homogeneous-coordinates-and-affine]]). В [kotlin-math](https://github.com/romainguy/kotlin-math) это разделение не типизировано, но есть алиасы: `Float3(x, y, z)` с property-aliases `rgb` для цветов, `xyz` для позиций, `stp` для текстурных координат. Соглашение в коде критично — смешивание точек и векторов в арифметике приводит к тонким багам, которые не всегда ловит компилятор.
-
-### Базовые операции
-
-**Сложение и вычитание** — покомпонентное:
-
-```
-a + b = (a.x + b.x, a.y + b.y, a.z + b.z)
-a − b = (a.x − b.x, a.y − b.y, a.z − b.z)
+```mermaid
+flowchart TD
+  V["Three vector components"] --> F{"All finite?"}
+  F -->|No| E["Refuse or apply an explicit fallback policy"]
+  F -->|Yes| M["m = largest absolute component"]
+  M --> Z{"m is zero?"}
+  Z -->|Yes| E
+  Z -->|No| S["Divide each component by m"]
+  S --> U["Divide scaled vector by its bounded norm"]
+  U --> D["Unit direction; original magnitude is separate"]
 ```
 
-Геометрически `a + b` — результат последовательного перемещения сначала на `a`, потом на `b`. `b − a` — вектор, который приведёт из конца `a` в конец `b`, если оба начинаются в одной точке.
+This solves a numerical problem, not every semantic one. An almost-zero displacement caused by tracking noise may be meaningless even if it can be normalized accurately. Choose any distance threshold from scene units and the application's error budget. Machine epsilon describes relative rounding near a scale; it is not a universal distance of `1e-6` metres. For nearly collinear triangle edges, an angular criterion such as the sine between normalized edges is dimensionless and answers a different question.
 
-**Умножение на скаляр** — растягивание:
+The fixture refuses zero and nonfinite directions rather than inventing a world-up vector. An application may instead retain its previous direction, mark a result invalid or apply a documented fallback. The shaders linked later use zero as an explicit signal for an absent direction. Neither choice is the mathematical normalization of zero, and neither implies that every GPU's unchecked `normalize(0)` returns the same bits. [GLSL normalize](https://registry.khronos.org/OpenGL-Refpages/gl4/html/normalize.xhtml) specifies the intended unit-direction operation.
 
-```
-k · a = (k·a.x, k·a.y, k·a.z)
-```
+A separate limitation occurs before normalization: at a sufficiently large floating-point position, adding one may leave the stored position unchanged. Subtracting those two stored positions then yields zero, and normalization cannot recover the lost displacement. Higher-precision world coordinates, a local origin or another representation may be required upstream. The tests include `1e20 + 1 == 1e20` as a representation counterexample.
 
-При `k > 0` длина меняется, направление сохраняется; при `k < 0` вектор инвертируется; при `k = 0` получается нулевой вектор (вектор без направления и длины — вырожденный случай, который часто надо специально обрабатывать).
+## Dot product: alignment, signed components and angles
 
-### Длина, или magnitude, или norm
+The dot product produces a scalar:
 
-Длина 3D-вектора:
+$$
+a\cdot b=a_xb_x+a_yb_y+a_zb_z
+          =\lVert a\rVert\lVert b\rVert\cos\theta.
+$$
 
-```
-|a| = sqrt(a.x² + a.y² + a.z²)
-```
+The geometric identity follows by expanding `|a-b|²` componentwise and comparing it with the cosine rule for the triangle formed by `a` and `b`. For nonzero inputs it connects arithmetic with the angle between them. If both inputs are unit vectors, their dot product is the cosine directly. Without that precondition, magnitude also affects the result.
 
-Это прямое следствие теоремы Пифагора в трёх измерениях. Длина вектора — скалярная величина (одно число), не зависящая от выбора системы координат при ортонормированном базисе.
+A positive dot product means an acute angle, not that the vectors are parallel. A negative result means an obtuse angle, not necessarily exact opposition. Zero indicates perpendicular nonzero directions, but a zero vector has a zero dot product with everything without possessing a defined angle. For example, unit X and the normalized direction `(1,1,0)` have a positive dot product of about 0.707 and differ by 45 degrees.
 
-Три полезных варианта:
-- `length(v)` — настоящая длина через `sqrt`, самая дорогая операция;
-- `lengthSquared(v)` — квадрат длины, `a.x² + a.y² + a.z²`, без sqrt; используют, когда нужно сравнить длины (`|a|² < |b|²` эквивалентно `|a| < |b|`, но вдвое быстрее);
-- В GLSL есть встроенное `length(v)`, возвращающее `sqrt(dot(v, v))`. Аппаратная реализация часто использует единую GPU-инструкцию.
+To project a onto a unit axis u, its **signed component** is `a·u`, and the projection vector is `(a·u)u`. A negative component lies opposite the axis; the projection's magnitude is the absolute component. With `a = (-2,1,0)` and `u = (1,0,0)`, the component is -2, the projection is `(-2,0,0)`, and its length is two. For a general nonzero b, the equivalent formula is `proj_b(a) = (a·b)/(b·b) b`.
 
-### Нормализация
+The usual unsigned angle formula is `acos((a·b)/(|a||b|))`. A numerically computed cosine can land just outside [-1,1], so a well-defined implementation clamps the normalized cosine before `acos`. That clamp does not fix mismatched frames or a missing normalization precondition. Another useful formula, used by the helper, is `atan2(|u×v|, u·v)` for unit directions u and v. It gives an angle in [0,π] and behaves well near parallel endpoints.
 
-Нормализация — преобразование вектора в единичный (длины 1) с сохранением направления:
+Often the angle itself is unnecessary. To test alignment with an angular tolerance, compare a unit-vector dot product with the cosine of the allowed angle. The magnitude and frame requirements still apply. See [GLSL dot](https://registry.khronos.org/OpenGL-Refpages/gl4/html/dot.xhtml) for the operation's shader-language contract.
 
-```
-normalize(v) = v / |v|
-```
+## Cross product: perpendicular direction, area and orientation
 
-Результат — unit vector, который описывает только направление. Нормализованные векторы критичны для большинства формул освещения и геометрии: они позволяют формулу `dot(N, L) = cos(θ)` интерпретировать без дополнительного масштабирования.
+In a right-handed Cartesian basis, the [three-dimensional cross product](https://registry.khronos.org/OpenGL-Refpages/gl4/html/cross.xhtml) is:
 
-Три подводных камня:
+$$
+a\times b=(a_yb_z-a_zb_y,\ a_zb_x-a_xb_z,\ a_xb_y-a_yb_x).
+$$
 
-- **Деление на ноль.** Если `v = (0, 0, 0)`, `length(v) = 0`, и нормализация даёт `NaN` или `Inf`. В GLSL это silently даст артефакты на экране. Защита — проверка `length(v) > epsilon` перед нормализацией (`epsilon ≈ 1e-6` для float).
-- **Потеря точности на почти-нулевых векторах.** `v = (1e-20, 0, 0)` формально нормализуется в `(1, 0, 0)`, но из-за float precision результат может быть нестабильным на Adreno-GPU vs Mali-GPU. Лечится теми же epsilon-проверками.
-- **Двойная нормализация.** Частая ошибка — нормализовать и в vertex shader, и в fragment shader. В vertex shader это корректно, но после интерполяции в fragment shader нормали становятся ненормализованными (интерполяция векторов не сохраняет длину), и повторная нормализация во fragment shader обязательна. Обратный случай — нормализовать в fragment shader то, что и так единичное, — лишний cost, но не баг.
+Its result is perpendicular to both inputs, with magnitude `|a||b|sin(theta)`. That magnitude is the area of their parallelogram. Consequently, the triangle with edges `e1 = P1-P0` and `e2 = P2-P0` has area `|e1×e2|/2`. If the edges are in metres, this area is in square metres.
 
-В [kotlin-math](https://github.com/romainguy/kotlin-math) доступна top-level функция `normalize(v: Float3): Float3`. В GLSL / SPIR-V — встроенное `normalize(v)`. В `android.opengl.Matrix` — отдельной функции нет, делается вручную через `Matrix.length()` и скалярное деление.
+The order fixes orientation: `X×Y = Z`, while `Y×X = -Z`. Cross product is also not associative, so parentheses cannot be changed as though it were scalar multiplication. Parallel inputs or a zero input produce zero, which cannot supply a unique unit normal.
 
-### Dot product: сердце половины графики
+For `P0=(0,0,0)`, `P1=(2,0,0)` and `P2=(0.5,1.5,0)`, the ordered cross product is `(0,0,3)`. The area is 1.5 and the corresponding unit normal is positive Z. Swapping P1 and P2 preserves the area and reverses the normal. The helper's triangle-normal function normalizes edges before its angular degeneracy check; it does not substitute an arbitrary normal for an unresolved triangle.
 
-Скалярное произведение двух векторов:
+Cross products can help construct a local perpendicular frame, but an approximate up vector parallel to the chosen normal causes degeneracy. A fallback axis needs a stated rule, and an arbitrary orthonormal frame is not automatically the correct tangent frame for texture coordinates. Normal mapping must respect the mesh's UV-derived tangent convention and handedness. The scalar triple product `a·(b×c)` further gives a signed volume, connecting these operations to orientation and geometric predicates.
 
-```
-a · b = a.x·b.x + a.y·b.y + a.z·b.z
-```
+![Computed signed projection, reflection and triangle orientation](figures/vector-geometry.svg)
 
-Формально это число (скаляр). Но за этой простой суммой скрыто второе определение, связывающее алгебру с геометрией:
+The [exportable SVG](figures/vector-geometry.svg) and [PNG](figures/vector-geometry.png) come from the actual helper calculations. Panel A distinguishes signed projection from length. Panel B declares the incident-vector direction. Panel C shows the ordered triangle normal; it does not claim to measure rasterizer front-facing state.
 
-```
-a · b = |a| · |b| · cos(θ)
-```
+## Reflection and refraction require direction conventions
 
-где θ — угол между векторами. Выводится это равенство через [теорему косинусов](https://mathinsight.org/dot_product): `|a − b|² = |a|² + |b|² − 2·|a|·|b|·cos(θ)`, после раскрытия `|a − b|² = (a − b) · (a − b)` получается именно формула через cos.
+For an incident vector I pointing **toward** a surface and a unit normal N, reflection is
 
-Именно это второе определение делает dot product инструментом графики. Если `a` и `b` — единичные векторы (нормализованные), то `a · b = cos(θ)` напрямую. Это даёт:
+$$
+R=I-2(N\cdot I)N.
+$$
 
-- `dot(N, L) = cos(θ)` — Lambert-освещение (закон Ламберта 1760): яркость поверхности пропорциональна косинусу угла между нормалью и направлением света. Подробнее — в [[lighting-models-lambert-phong-blinn]].
-- `dot(V, R) = cos(α)` — specular (блик) в Phong-модели 1975: компонента зеркального отражения зависит от косинуса между направлением взгляда и отражённым лучом света.
-- `dot(a, b) > 0` означает «векторы смотрят в одну сторону»; `= 0` — перпендикулярны; `< 0` — в противоположные стороны. Это используется в back-face culling: если `dot(N, viewDir) < 0`, грань отвёрнута от камеры и рисоваться не должна.
+Decompose I into its normal and tangential components: reflection reverses the normal component while preserving the tangent component. The incident vector need not have unit length for this formula to preserve its magnitude; the normal must be unit length for the expression as written. With `I=(1,-1,0)` and `N=(0,1,0)`, the result is `(1,1,0)`. Substituting the unnormalized normal `(0,2,0)` into the same expression gives `(1,7,0)`, which is a different operation.
 
-Свойства dot product:
-- **Коммутативность:** `a · b = b · a`
-- **Дистрибутивность:** `a · (b + c) = a · b + a · c`
-- **`a · a = |a|²`** — квадрат длины; отсюда трюк `length = sqrt(dot(v, v))`
-- **`dot(a, b) = 0` ⟺ a ⊥ b** (для ненулевых векторов)
+Our Python convenience wrapper normalizes N, whereas [GLSL reflect](https://registry.khronos.org/OpenGL-Refpages/gl4/html/reflect.xhtml) uses the supplied normal directly. A lighting variable L often points from the surface toward the light, so its corresponding incident direction is `-L`. Getting that sign wrong can aim an environment reflection or highlight in the wrong direction.
 
-Геометрическая интуиция через [проекцию](https://towardsdatascience.com/the-geometry-behind-the-dot-product-unit-vectors-projections-and-intuition/): `dot(a, b̂)` (где `b̂` — единичный вектор) равно длине проекции `a` на направление `b`. «Насколько сильно `a` идёт в ту же сторону, что и `b̂`». Если представить, что солнце светит перпендикулярно `b̂`, то `dot(a, b̂)` — длина тени от `a` на линии направления `b̂`.
+Refraction introduces the index ratio `eta = n_incident/n_transmitted`. Orient N toward the incident medium and use the ratio for that crossing; the function cannot infer the two media from the triples alone. GLSL's [refract operation](https://registry.khronos.org/OpenGL-Refpages/gl4/html/refract.xhtml) expects normalized I and N and tests a discriminant `k = 1 - eta²(1-(N·I)²)`. If k is negative, total internal reflection means that this model has no transmitted ray. GLSL returns a zero vector in that case; the Python wrapper returns `None` to make absence explicit. Blindly normalizing the zero result would turn that domain outcome into another invalid-direction problem.
 
-### Cross product: нормали, площади и вращения
+These formulas describe geometric reflection/refraction directions. They do not by themselves calculate material roughness, Fresnel weights, visibility or complete energy transport. [[lighting-models-lambert-phong-blinn]] and the rendering material topics extend the model.
 
-Векторное произведение определено только в 3D (и ещё в 7D, но это не про графику):
+## A ray does not always need a unit direction
 
-```
-a × b = (
-  a.y·b.z − a.z·b.y,
-  a.z·b.x − a.x·b.z,
-  a.x·b.y − a.y·b.x
-)
-```
+Write a ray as `P(t) = O + tD`, with `t >= 0`, and a plane as `N·P = h`. Substitution gives
 
-Компактная запись через [определитель](https://en.wikipedia.org/wiki/Cross_product) 3×3:
+$$
+t=\frac{h-N\cdot O}{N\cdot D}.
+$$
 
-```
-        | i    j    k   |
-a × b = | a.x  a.y  a.z |
-        | b.x  b.y  b.z |
-```
+A nonzero direction D need not be normalized to solve this intersection. With origin `(0,2,0)`, direction `(0,-2,0)` and plane `y=0`, the hit has t=1. Normalizing the direction changes t to two, but the hit point remains `(0,0,0)`. Parameter t is a world-space distance when D is a unit direction; an API using a different parameterization must interpret bounds consistently.
 
-где `i, j, k` — базисные векторы осей.
+A denominator near zero describes a parallel or nearly parallel ray, requiring a declared angular policy. A negative t lies behind the ray origin. A ray lying wholly in the plane does not have one unique intersection point. The helper returns no hit for its parallel/behind cases, refuses zero directions, and distinguishes a numerical denominator failure from the geometric parallel test. Scaling the plane's N and h together preserves the same plane and is checked too.
 
-Геометрически:
-- Вектор `a × b` **перпендикулярен** обоим `a` и `b`.
-- **Длина** `|a × b| = |a| · |b| · sin(θ)` — численно равна площади параллелограмма, построенного на `a` и `b`.
-- **Направление** определяется **правилом правой руки**: разведите большой, указательный и средний пальцы правой руки взаимно перпендикулярно; если указательный — `a`, средний — `b`, то большой показывает направление `a × b`.
+This explains a furniture-editor example more accurately than “all rays must be normalized.” Construct the ray in one world frame, intersect with the floor, preserve the grab offset, and interpret the returned parameter according to the ray contract. Unit direction is useful when comparing t with a physical distance; it is not a prerequisite of every ray equation.
 
-Ключевые свойства:
-- **Антикомутативность:** `a × b = −(b × a)`. Это ловушка: поменял местами аргументы — получил противоположный вектор.
-- **Не ассоциативно:** `(a × b) × c ≠ a × (b × c)`.
-- **`a × a = 0`** — вектор, умноженный сам на себя векторно, даёт ноль-вектор.
-- **`a × b = 0` ⟺ a и b параллельны** (для ненулевых векторов).
+The following complete Python example runs from the chapter's `examples` directory:
 
-Применения в графике:
-
-- **Нормаль к треугольнику.** Если треугольник задан вершинами `p0, p1, p2`, нормаль = `normalize(cross(p1 − p0, p2 − p0))`. Это основа back-face culling, Lambert-lighting и всей геометрической обработки. Порядок `(p1 − p0)` vs `(p2 − p0)` определяет, в какую сторону смотрит нормаль — в зависимости от winding order (clockwise vs counter-clockwise в исходной модели).
-- **Площадь треугольника.** `area = 0.5 · |cross(p1 − p0, p2 − p0)|`. Используется для анализа детализации меша, LOD-расчётов, acceleration structures.
-- **Построение ортонормированного базиса.** Если дана нормаль `N` и приблизительное направление `Up`, то `Right = normalize(cross(Up, N))`, затем `FixedUp = cross(N, Right)`. Это базовый рецепт построения TBN-матрицы для normal mapping (см. normal-bump-parallax-mapping).
-- **Определение стороны.** `dot(cross(a, b), c)` — скалярное тройное произведение — даёт знаковый объём параллелепипеда на `a, b, c`. Знак говорит, с какой стороны от плоскости `ab` находится `c`. Используется в physics collision detection.
-
-### Проекция и отражение
-
-**Проекция `a` на `b`** — часть `a`, направленная вдоль `b`:
-
-```
-proj_b(a) = (dot(a, b) / dot(b, b)) · b
+```python
+import math
+from vector_geometry import unit, angle, project, reflect, ray_plane, triangle_area
+u = unit((1e308, 1e308, 0))
+assert math.isclose(sum(x*x for x in u), 1.0, abs_tol=1e-15)
+assert math.isclose(angle((1,0,0), (0,1,0)), math.pi/2)
+assert project((-2,1,0), (1,0,0)) == (-2,0,0)
+assert reflect((1,-1,0), (0,1,0)) == (1,1,0)
+t, hit = ray_plane((0,2,0), (0,-2,0), (0,1,0), 0)
+assert t == 1 and hit == (0,0,0)
+assert triangle_area((0,0,0), (2,0,0), (.5,1.5,0)) == 1.5
+try:
+    unit((0,0,0))
+except ValueError:
+    pass
+else:
+    raise AssertionError("zero has no unit direction")
+print("Geometry contracts passed")
 ```
 
-Если `b` уже единичный: `proj_b̂(a) = dot(a, b̂) · b̂`.
+The Python module is a checked teaching implementation. Scaled normalization handles the demonstrated huge and subnormal inputs, but other operations deliberately refuse nonrepresentable intermediates/results rather than promise arbitrary-range exact dot or cross products. Geometry tolerance, representation limits and application validity remain separate decisions.
 
-**Отражение `v` относительно нормали `N`** (для единичной нормали):
+## Shading normals and rasterizer front faces are different inputs
 
-```
-reflect(v, N) = v − 2·dot(v, N)·N
-```
+A simple diffuse factor is `max(dot(N,L),0)` for unit N and L in the same frame, with L pointing toward the light. This cosine factor is one part of a lighting model. It does not alone decide whether a material looks like suede or plastic, and a dark triangle has more possible causes than an invalid normal.
 
-Это [встроенная функция](https://registry.khronos.org/OpenGL-Refpages/gl4/html/reflect.xhtml) GLSL: `vec3 reflect(vec3 I, vec3 N)`. Используется везде, где нужно «мячик отскакивает от стены»: Phong/Blinn-Phong блики, environment mapping, зеркальные материалы в PBR.
+Interpolating unit normals does not generally preserve their length. The midpoint of `(1,0,0)` and `(0,1,0)` is `(0.5,0.5,0)`, whose length is about 0.707. When a fragment lighting formula requires a unit normal, normalize or otherwise establish that precondition at the point of use. If the normal is already known to be constant/unit, another normalization may be redundant; if interpolation produces a zero vector, a policy for an absent direction is still needed.
 
-**Преломление** (refraction, закон Снелла) — более сложная формула с учётом отношения коэффициентов преломления двух сред. В GLSL: `vec3 refract(vec3 I, vec3 N, float eta)`. Применяется для стеклянных/водяных материалов.
+Rasterizer front-facing classification follows projected vertex winding and configured state. [OpenGL `glFrontFace`](https://registry.khronos.org/OpenGL-Refpages/gl4/html/glFrontFace.xhtml) specifies clockwise/counterclockwise winding in window coordinates. Flipping a shading normal does not change those vertex positions, so it cannot by itself repair a culled triangle. Reflection transforms and asset conversions can reverse winding; handle that separately from lighting-normal conventions. [glTF's specification](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) is an example of a format with explicit coordinate and primitive conventions.
 
-Оба эти оператора формально выражаются через dot product и скалярное умножение — никакой новой алгебры они не вводят, это комбинации базовых операций. Но именно их распознаёт glslc/shaderc как идиомы и иногда заменяет GPU-инструкциями.
-
----
-
-## Уровень 1 — для бабушки
-
-Представьте, что вы дуете на одуванчик. Ваше дыхание — это вектор: у него есть направление (в какую сторону летят пушинки) и сила (насколько далеко они улетят). Если вы дуете в одну сторону, а ветер из окна — в другую, пушинки летят по «сумме» двух дыханий. Это и есть сложение векторов.
-
-Когда пушинка летит, она прочерчивает в воздухе стрелку. Длина этой стрелки — это «длина вектора». Если вы хотите запомнить только направление пушинки, а не силу, — достаточно стрелки длины 1 сантиметр, направленной в ту же сторону. Это «нормализация»: оставить направление, отбросить длину.
-
-Когда солнце светит на пол через окно, на полу появляется освещённое пятно. Насколько оно яркое, зависит от угла, под которым солнце падает. Если солнце стоит прямо над полом — пятно очень яркое. Если солнце у горизонта — пятно почти не освещено. Это и есть dot product: он превращает «угол между двумя стрелками» в число от −1 до 1, показывающее «насколько они в одну сторону». Все тени и освещение в 3D-графике — просто много таких dot-product'ов, посчитанных для миллионов пикселей за одну секунду.
-
-Когда две палочки лежат на столе под углом друг к другу, можно поставить третью палочку вертикально так, чтобы она не лежала в плоскости первых двух. Вот куда направить третью палочку — налево или направо — это и есть cross product: он находит «вертикаль» к двум палочкам. В графике так находится направление, в которое смотрит поверхность: например, если у треугольного куска обоев есть две стороны, cross product двух сторон скажет, в какую сторону смотрит лицевая часть обоев.
-
-И всё. На этом уровне математики не нужно больше. Всё, что происходит дальше в графике, — аккуратное применение этих идей в больших количествах.
-
----
-
-## Уровень 2 — для студента
-
-На этом уровне важно не только понимать геометрию, но и аккуратно считать в координатах.
-
-### Пошаговый пример: освещение точки на поверхности
-
-Дано:
-- Точка `P = (2, 0, 3)` на поверхности (например, пиксель на столе).
-- Нормаль в этой точке `N = (0, 1, 0)` (стол горизонтальный, нормаль — строго вверх).
-- Источник света в точке `L_pos = (2, 5, 3)` (лампочка над столом).
-- Цвет света `L_color = (1, 1, 1)` (белый).
-- Цвет материала `Albedo = (0.8, 0.5, 0.2)` (оранжево-коричневый стол).
-
-Задача — посчитать цвет пикселя в этой точке по модели Lambert.
-
-**Шаг 1. Вектор от точки к свету:**
-```
-L = L_pos − P = (2 − 2, 5 − 0, 3 − 3) = (0, 5, 0)
+```mermaid
+flowchart TD
+  P["Vertex positions"] --> W["Projected window winding and front-face state"]
+  W --> C["Culling selects retained primitives"]
+  C --> F["Fragments to shade"]
+  N["Shading normal attributes"] --> I["Interpolation"]
+  F --> I
+  I --> U["Normalize or handle an absent normal"]
+  U --> L["Lighting calculation"]
+  S["Light/view directions in the same frame"] --> L
 ```
 
-**Шаг 2. Нормализуем L:**
-```
-|L| = sqrt(0² + 5² + 0²) = 5
-L_hat = L / |L| = (0, 1, 0)
-```
+The complete [fragment example](examples/vector_lighting.frag) uses world-space positions/normals, recomputes directions toward the point light and camera, and declares `-L` for reflection. Its [shared direction helper](examples/vector_helpers.glsl) applies a scaled calculation and an explicit zero fallback. Its Lambert/Phong output is a teaching model without distance attenuation, shadows, PBR or tone mapping. The [compute example](examples/vector_normal.comp) constructs an ordered triangle normal and reports a validity flag instead of fabricating an up vector for missing geometry.
 
-**Шаг 3. N уже нормализован** (его длина sqrt(0+1+0) = 1). Если бы не был — нормализовать.
+Both shaders compile offline for Vulkan 1.1 with the installed NDK compiler. Their SPIR-V is inspected for the expected stage and semantic instructions, including core dot products and `GLSL.std.450` Cross/Reflect operations. The [extended instruction specification](https://registry.khronos.org/SPIR-V/specs/unified1/GLSL.std.450.html) describes those operations. Such an instruction is not proof of a dedicated physical GPU instruction or a fixed cycle cost; no driver pipeline or GPU execution is claimed.
 
-**Шаг 4. Косинус угла между N и L:**
-```
-NdotL = dot(N, L_hat) = 0·0 + 1·1 + 0·0 = 1
-```
+## Check an actual Kotlin library and its runtime target
 
-**Шаг 5. Clamp к нулю (иначе при отрицательных значениях получим «свет сзади»):**
-```
-NdotL = max(NdotL, 0.0) = 1
-```
+[kotlin-math 1.8.0's tagged source](https://raw.githubusercontent.com/romainguy/kotlin-math/v1.8.0/src/commonMain/kotlin/dev/romainguy/kotlin/math/Vector.kt) supplies `Float3`, dot, cross, length, normalize, reflect and refract. The fixture uses the [published JVM variant](https://repo.maven.apache.org/maven2/dev/romainguy/kotlin-math-jvm/1.8.0/kotlin-math-jvm-1.8.0.pom), verifies its public checksum and inspects class-file major version 65. This artifact targets Java 21. Its inline calls fail in the test that targets Java 17; the successful fixture uses an existing local Java 21 runtime explicitly. The tested [Maven jar](https://repo.maven.apache.org/maven2/dev/romainguy/kotlin-math-jvm/1.8.0/kotlin-math-jvm-1.8.0.jar) and [published checksum](https://repo.maven.apache.org/maven2/dev/romainguy/kotlin-math-jvm/1.8.0/kotlin-math-jvm-1.8.0.jar.sha256) identify the artifact.
 
-**Шаг 6. Итоговый цвет:**
-```
-colour = Albedo · L_color · NdotL = (0.8, 0.5, 0.2) · (1, 1, 1) · 1 = (0.8, 0.5, 0.2)
-```
+That is a JVM artifact compatibility fact, not a minimum Android device API level or a claim about Native/JS/Wasm variants. Those builds have their own contracts. A `Float3` object or collection on a JVM is also not automatically the byte layout of a shader buffer.
 
-Поскольку лампа точно над столом, пиксель получает 100 % освещения и отображается в полной «своей» цветности.
+The [Kotlin client](examples/VectorLibraryContracts.kt) checks ordinary identities and edge cases. On this published JVM implementation, direct normalization of a maximal two-component float vector produces zero after the raw squared norm overflows, while normalization of zero produces NaN components. The local scaled helper produces a unit direction for the huge/subnormal cases and refuses absent/nonfinite direction. These are observations of this version and runtime, not predictions about every GPU or future implementation.
 
-Теперь пусть свет сдвинут в сторону: `L_pos = (7, 5, 3)`. Повторим:
-```
-L = (5, 5, 0)
-|L| = sqrt(25+25+0) = sqrt(50) ≈ 7.07
-L_hat ≈ (0.707, 0.707, 0)
-NdotL = dot((0,1,0), (0.707, 0.707, 0)) = 0.707
-colour ≈ (0.8, 0.5, 0.2) · 0.707 ≈ (0.566, 0.354, 0.141)
+This complete bounded-input Kotlin example is compiled for JVM 21 in the independent example check:
+
+```kotlin
+import dev.romainguy.kotlin.math.*
+fun main() {
+    val x = Float3(1f, 0f, 0f)
+    val y = Float3(0f, 1f, 0f)
+    require(dot(x, y) == 0f)
+    require(cross(x, y) == Float3(0f, 0f, 1f))
+    require(reflect(Float3(1f,-1f,0f), y) == Float3(1f,1f,0f))
+    println("Kotlin vector contracts passed")
+}
 ```
 
-Тот же пиксель уже гораздо темнее — ровно на `cos(45°) = 0.707` от максимума. Это и есть Lambert.
+## Representation and optimization follow the geometry
 
-### Cross product на пошаговом примере: нормаль к треугольнику
+A shader `vec3` has three components at the language level; physical registers, memory layout and SIMD execution are separate matters. A common std140 array of float `vec3` values has 16-byte element stride, while a vertex-buffer format can declare another stride. Scalar-layout extensions and other buffer models add further rules. Consult the [GLSL ES specification](https://registry.khronos.org/OpenGL/specs/es/3.2/GLSL_ES_Specification_3.20.pdf) and [[memory-layout-marshalling]], rather than assuming every three-component value occupies either 12 or 16 bytes everywhere.
 
-Дано три вершины треугольника:
-- `p0 = (0, 0, 0)`
-- `p1 = (1, 0, 0)`
-- `p2 = (0, 1, 0)`
+Likewise, source dot/cross/normalize operations can be lowered through different instructions, fused arithmetic and scheduling on different targets. Counting screen pixels times frame rate is not a measured dot-product rate: coverage, overdraw, shading rate, lights, compiler transformations and other work intervene. Compute expensive quantities where their values and required interpolation permit it, then measure the actual renderer. Moving a varying point-light direction to vertices changes the approximation and is not merely a free optimization.
 
-**Шаг 1.** Стороны треугольника:
-```
-e1 = p1 − p0 = (1, 0, 0)
-e2 = p2 − p0 = (0, 1, 0)
-```
+The same dot-product algebra appears in [[embeddings-complete-guide]] and [[vector-databases-guide]], where dimensions, encoder identity and normalization define another coordinate contract. A high cosine similarity is a ranking signal rather than proof of semantic truth. Three-dimensional cross-product intuition does not extend unchanged to arbitrary embedding dimensions.
 
-**Шаг 2.** Cross product:
-```
-e1 × e2 = (
-  0·0 − 0·1,
-  0·0 − 1·0,
-  1·1 − 0·0
-) = (0, 0, 1)
-```
+Run `python3 -m unittest discover -s . -p test_vector_geometry.py -v` from `examples` for the 43 named standard-library cases. The library runner additionally needs the verified kotlin-math JVM jar, the existing Kotlin compiler dependencies and a Java 21 executable; shader compilation needs the supplied NDK `glslc`, the [core SPIR-V grammar](https://raw.githubusercontent.com/KhronosGroup/SPIRV-Headers/main/include/spirv/unified1/spirv.core.grammar.json) and the [GLSL extended-instruction grammar](https://raw.githubusercontent.com/KhronosGroup/SPIRV-Headers/main/include/spirv/unified1/extinst.glsl.std.450.grammar.json). Plot reproduction uses the [pinned private plotting requirements](examples/plot-requirements.txt). The [evidence record](../../../900-system/_audits/vector-geometry-checks-2026-10-30.json) separates these executions, repeats, source checks and artifact-only inspections.
 
-**Шаг 3.** Проверка: длина = 1, уже единичный вектор. Нормаль направлена вверх по оси z — как и должно быть для треугольника в плоскости xy.
-
-**Шаг 4.** Что было бы, если поменять порядок `e1` и `e2`? Ответ — нормаль направлена вниз (`(0, 0, −1)`). Это прямое следствие антикоммутативности: `e2 × e1 = −(e1 × e2)`. Production-урок — **всегда фиксируйте winding order (обход вершин) в asset pipeline**. glTF по спецификации использует counter-clockwise winding для front-facing; нарушение этого правила означает «все нормали наизнанку», и движок рисует модель чёрной.
-
-### Проверь себя на этом уровне
-
-- Даны два вектора `a = (1, 2, 3)` и `b = (4, 5, 6)`. Посчитайте `dot(a, b)`, `cross(a, b)`, `|a|`, `normalize(a)`. Сверьте с Python / kotlin-math.
-- Есть ли два ненулевых вектора в R³, для которых одновременно `dot(a, b) = 0` и `cross(a, b) = 0`? (Ответ: нет, хотя бы одна из двух операций даёт ненулевой результат для любой пары ненулевых векторов.)
-- Почему `reflect(I, N) = I − 2·dot(I, N)·N`, но при этом для «правильного» отражения от зеркала нужен `−reflect(−I, N)`? (Подсказка — в какую сторону смотрит `I`, от точки или к точке.)
-
----
-
-## Уровень 3 — для профессионала
-
-На этом уровне векторная арифметика — инструмент, но внимание смещается на численную устойчивость и производительность.
-
-### Numerical stability
-
-GPU выполняет операции над float (32 бит) или иногда half-float (16 бит) — не над double. Последствия:
-
-- **Потеря ортогональности при интерполяции.** В vertex shader выход — два нормализованных вектора (N и T для TBN-матрицы). При rasterization и интерполяции между vertex'ами линейная интерполяция float-векторов не сохраняет перпендикулярность. Во fragment shader нужен Gram-Schmidt-пересчёт: `T_new = normalize(T - dot(T, N) * N)`. Без него на high-DPI экранах видно тонкое мерцание на угловых пикселях.
-- **Near-zero length.** Нормаль к вырожденному треугольнику (где две вершины совпадают) даёт `length = 0`. Нормализация — NaN. Защита: либо убрать вырожденные треугольники на стадии asset processing, либо `length > 1e-6` проверка в shader.
-- **Catastrophic cancellation.** При вычитании двух близких векторов с большой абсолютной величиной (например, двух точек на сцене далеко от origin) теряется точность. Пример — `p1 = (1000000.5, 0, 0)`, `p2 = (1000000.4, 0, 0)`, формально `p1 − p2 = (0.1, 0, 0)`, но в float-32 результат может быть `(0.0, 0, 0)` из-за потери точности. Лечится переносом origin сцены ближе к камере (camera-relative rendering) или использованием double на CPU с downcast в float для GPU.
-- **Half-float на мобилке.** GLSL ES 3.1+ даёт `mediump float` (обычно 16-бит) и `highp float` (32-бит). Для нормалей и позиций объектов — только `highp`. Для цветов, UV-координат и локальных вычислений иногда допустим `mediump` (экономия ALU), но всегда с явной проверкой на производстве — на Adreno 650 vs Mali G710 артефакты могут вести себя по-разному.
-
-### Performance
-
-- **`lengthSquared` вместо `length`.** Для сравнения расстояний `sqrt` не нужен: `|a| < |b|` эквивалентно `|a|² < |b|²`. Это экономит одну-две GPU-инструкции per pixel. На mobile, где throughput ALU — лимит, это реально заметно.
-- **Fused multiply-add (FMA).** Современные GPU имеют инструкцию `a·b + c` в один такт. Код `float n = a * b + c` компилируется в FMA автоматически. Dot product — это три FMA подряд. Принудительно разделять на mul + add нет смысла.
-- **`rsqrt` вместо `1/sqrt`.** Нормализация — `v * rsqrt(dot(v, v))`. GPU имеет специализированную инструкцию `rsqrt` (reciprocal square root); компилятор GLSL обычно её и генерирует. Это быстрее, чем `v / sqrt(...)`.
-- **Избегайте лишних нормализаций.** Если в shader пришёл уже нормализованный вектор из uniform, повторно не нормализуйте.
-
-### Handedness и координатные соглашения
-
-Правая и левая системы координат — прямая причина половины багов «модель перевёрнута».
-
-- **Правая (right-handed):** x вправо, y вверх, z на наблюдателя. Это [соглашение OpenGL](https://www.khronos.org/opengl/wiki/Vertex_Transformation), Android opengl.Matrix, большинства 3D-приложений. Cross product подчиняется правилу правой руки.
-- **Левая (left-handed):** x вправо, y вверх, z от наблюдателя. Соглашение Direct3D. Cross product подчиняется правилу левой руки.
-
-Filament и kotlin-math — right-handed. Если вы загружаете `.fbx` из Maya/Blender, там может быть z-up (z — вертикаль) и правая система; glTF — y-up, правая; Unity — y-up, **левая**. Импорт из разных инструментов требует ребаинга осей — это уровень M7 (ассеты).
-
-### Когда ошибка — именно в векторах, а не в матрицах
-
-Типичные симптомы «это не матрицы, это векторы»:
-- Модель выглядит правильно, но в отражениях — чёрная → reflection vector собран неверно.
-- Нормали визуализируются нормально в debug-рендере, но Lambert даёт чёрный цвет → забыли `max(dot(N, L), 0)`.
-- Direction light работает, point light — нет → не нормализовали вектор от пикселя к источнику света.
-- Shadow acne (артефакты тени на освещённой поверхности) → bias не учитывает угол `dot(N, L)`.
-
-Все эти ошибки чинятся на уровне векторной алгебры, без изменения матриц или шейдерной архитектуры.
-
----
-
-## Как работает под капотом
-
-### Вектор в GPU
-
-На GPU `vec3` и `vec4` хранятся в SIMD-регистрах по 4 float сразу. Это наследие графических карт 2000-х, когда регистр был в точности 4×32 = 128 бит. Даже для `vec3` GPU выделяет 4 float, и компилятор использует четвёртую лейн для скаляра (например, альфу или интеграл).
-
-Современные GPU (Adreno 7xx, Mali-G7xx, Xclipse) чаще scalar-based: каждый float лежит отдельно, SIMD-параллелизм даётся на уровне wavefront (по вершинам/пикселям), а не внутри одного вектора. Но API и семантика GLSL притворяются, что вектор — первичная сущность.
-
-### Dot product в железе
-
-Dot product для `vec3` — три `mul` и два `add`, обычно свёрнутые в два FMA. На Adreno это исполняется за 1–2 ALU-такта. На Mali G710 — похоже. На устаревшем Adreno 300 — медленнее.
-
-В Vulkan SPIR-V есть opcode `OpDot` — GPU может использовать специализированное железо для dot product, если у него оно есть (у Adreno — есть).
-
-### Cross product в железе
-
-Cross — шесть умножений и три вычитания. Это 6–9 ALU-тактов. Нет аппаратного `OpCross` в SPIR-V; компилятор SPIR-V разворачивает в mul/sub.
-
-Поэтому на hot paths cross нежелателен. Если нужна нормаль каждый пиксель — вычисляйте на vertex shader и интерполируйте (плюс normalize во fragment). Если нужно каждый кадр — на CPU / compute shader, потом в uniform.
-
-### Пошаговая диаграмма: от gl_VertexID до пикселя
-
-```
-┌─────────────────────────────────────────────┐
-│   gl_VertexID = 0, 1, 2, 3, ...              │
-│   (индекс в vertex buffer)                   │
-└────────────────┬────────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────────┐
-│   Vertex Fetch                               │
-│   position, normal, uv, tangent from buffer │
-└────────────────┬────────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────────┐
-│   Vertex Shader                              │
-│   gl_Position = MVP * vec4(pos, 1.0)         │
-│   v_Normal = (normalMatrix * normal).xyz     │
-│   v_LightDir = normalize(lightPos - pos)     │
-└────────────────┬────────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────────┐
-│   Rasterizer                                 │
-│   interpolates v_Normal, v_LightDir          │
-│   per-pixel                                  │
-└────────────────┬────────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────────┐
-│   Fragment Shader                            │
-│   vec3 N = normalize(v_Normal);              │
-│   vec3 L = normalize(v_LightDir);            │
-│   float NdotL = max(dot(N, L), 0.0);         │
-│   fragColor = albedo * NdotL;                │
-└─────────────────────────────────────────────┘
-```
-
-Все три операции — `normalize`, `normalize`, `dot` — на каждом пикселе, для всей сцены, каждый кадр. В сцене 1920×1080 при 60 FPS это ≈ 124 миллиона dot product'ов в секунду на один свет. Для [[case-ikea-place-ar]] с тремя источниками света и bloom post-processing — порядок 500 млн dot/sec. Отсюда важность оптимизаций уровня 3.
-
----
-
-## Сравнение: реализации vector API на Android
-
-| Критерий | `android.opengl.Matrix` (SDK) | `kotlin-math` 1.6.0 | Filament math | GLM (C++) | GLSL/SPIR-V |
-|---|---|---|---|---|---|
-| Язык | Java (из Kotlin тоже) | Kotlin | C++ + JNI | C++ | GLSL shader |
-| Тип вектора | `float[3]` или `float[4]` | `Float3`, `Float4` | `math::float3` | `glm::vec3` | `vec3`, `vec4` |
-| Dot product | `Matrix.dotProduct` нет; вручную | `dot(a: Float3, b: Float3)` | `dot(a, b)` | `glm::dot(a, b)` | builtin `dot(a, b)` |
-| Cross product | вручную | `cross(a, b)` | `cross(a, b)` | `glm::cross(a, b)` | builtin `cross(a, b)` |
-| Normalize | вручную (`length` + div) | `normalize(v)` | `normalize(v)` | `glm::normalize(v)` | builtin `normalize(v)` |
-| Swizzling | нет | полное (`v.xyz`, `v.rgb`) | частично | полное | полное |
-| Операторные перегрузки | нет | полное | частично | полное | builtin |
-| Производительность на CPU | быстрая (float[]) | хорошая | хорошая (SIMD) | отличная (SIMD-headers) | не применимо |
-| Когда брать | legacy, OpenGL-centric | любой Kotlin-проект | уже используете Filament | нативный код | любой shader |
-
-Рекомендация для Android 2026:
-- В Compose-проекте или KMP → `kotlin-math 1.6.0`.
-- В native C++ → GLM или Filament math.
-- В OpenGL-проекте с низкоуровневыми вычислениями → `android.opengl.Matrix` + inlined manual computation для hot paths.
-
----
-
-## Реальные кейсы
-
-### Кейс 1: Planner 5D — drag и snap мебели
-
-В [[case-planner-5d]] пользователь тащит диван пальцем. Приложение каждый кадр:
-
-1. Конвертирует touch в direction vector в world space (5–6 матричных умножений + normalize).
-2. Пересекает этот луч с плоскостью пола: `t = −dot(rayOrigin − planePoint, planeNormal) / dot(rayDir, planeNormal)`. Два dot product.
-3. Snap-to-grid: если diff к ближайшему gridPoint < 0.05 м, притягивает.
-4. Проверяет коллизии с другими предметами: для каждого близкого предмета dot product между `(disposition − itemPos)` и главной осью item определяет сторону пересечения.
-
-Каждое движение пальца — десятки dot product'ов на CPU. На среднем Android-устройстве это укладывается в 2 мс — разница между «плавный drag» и «лагающий drag» часто именно здесь.
-
-### Кейс 2: IKEA Place — освещение мебели под real light
-
-ARCore выдаёт оценку освещения комнаты как [spherical harmonics](https://en.wikipedia.org/wiki/Spherical_harmonics) (см. [[ar-lighting-estimation]]). Для каждого фрагмента:
-
-1. Normal `N` в world space.
-2. 9 коэффициентов SH.
-3. Вычисление irradiance — это сумма из 9 слагаемых, каждое — dot product нормали с предвычисленным вектором.
-
-Итого 9 dot product'ов на каждый фрагмент только для diffuse IBL. Плюс 1 dot для Lambert + direct light + отражение specular IBL. Filament делает это всё в одной проходке через SH evaluation.
-
-Смысл: **dot product — это не «просто математика», это buy-in в производительность реальных мобильных приложений**.
-
-### Кейс 3: Sweet Home 3D — определение back-face в top-down view
-
-В 2D top-down view [[case-sweet-home-3d-android]] рисует только поверхности, видимые сверху. Для каждого треугольника стены `N = cross(e1, e2)`; если `N.y > 0` — треугольник смотрит вверх, его рисуем; если `< 0` — не рисуем. Один cross + один компонент-доступ на треугольник.
-
-Для модели комнаты с 2000 треугольников это 2000 cross'ов и 2000 сравнений на CPU. Укладывается в миллисекунды.
-
----
-
-## Распространённые заблуждения
-
-| Миф | Реальность | Почему так думают |
-|---|---|---|
-| Вектор — это стрелка в пространстве | Стрелка — визуализация. Вектор — упорядоченная тройка чисел с определёнными операциями | Школьная геометрия использует только стрелки |
-| `dot(a, b)` возвращает вектор | Возвращает **скаляр** (число) | Путают с cross product; название «dot product» не намекает на тип результата |
-| `cross(a, b) = cross(b, a)` | **Антикомутативно:** `cross(a, b) = -cross(b, a)` | Привычка к коммутативности умножения |
-| Нормализация меняет направление | Сохраняет направление, меняет только длину до 1 | «Нормализация» звучит как «исправление», читатели додумывают «исправление направления» |
-| Нормаль вершины = cross product сторон треугольника | Это нормаль **треугольника**. Нормаль вершины — усреднение нормалей всех смежных треугольников | В туториалах часто показывают нормаль треугольника и называют её «нормалью» без уточнения |
-| `length(v)` быстрее, чем `dot(v, v)` | Наоборот: `length = sqrt(dot(v, v))`, sqrt — дополнительная инструкция | Идея, что sqrt «оптимизировано» в hardware, не всегда верна |
-| `dot(a, b) > 0` означает «острый угол» | Правда для единичных `a, b`. Для произвольных — нет, знак зависит от длин | Забывают про формулу `cos(θ) · |a| · |b|` |
-| Cross product работает в 2D | В 2D не определён. В 2D используют pseudo-scalar `a.x·b.y − a.y·b.x` | По инерции из 3D |
-
----
-
-## Подводные камни и когда НЕ применяется
-
-### Ошибка 1: deuzinormalization после интерполяции
-
-**Почему происходит:** в vertex shader вы нормализуете нормаль, ожидая, что во fragment shader она останется единичной. Но rasterizer интерполирует линейно, и после интерполяции длина падает до ≈ 0.95–0.99.
-
-**Как избежать:** всегда нормализуйте во fragment shader: `vec3 N = normalize(v_Normal);`. Цена — один дополнительный rsqrt на пиксель, экономия — корректный shading.
-
-### Ошибка 2: деление на ноль при нормализации
-
-**Почему происходит:** вырожденный треугольник, zero-length edge, или direction = `objectPos − cameraPos` когда они совпадают.
-
-**Как избежать:** либо `length(v) > epsilon` перед division, либо `safe_normalize(v) = v / max(length(v), epsilon)`. На GPU второе дешевле.
-
-### Ошибка 3: winding order в cross product
-
-**Почему происходит:** треугольник задан `(p0, p1, p2)`, вы пишете `cross(p1 − p0, p2 − p0)` в одном месте и `cross(p2 − p0, p1 − p0)` в другом. Нормаль инвертирована, half-модели смотрят «наизнанку».
-
-**Как избежать:** фиксировать глобальное соглашение. В glTF по спецификации front-face — counter-clockwise в правой системе. Следуйте этому в asset pipeline.
-
-### Ошибка 4: смешивание пространств
-
-**Почему происходит:** в vertex shader есть `v_Normal` (normal в world space) и `v_LightDir` (в view space). Dot этих двух — мусор.
-
-**Как избежать:** именовать с суффиксом space: `normalWS`, `lightDirVS`. Конвертировать явно.
-
-### Когда НЕ применять векторы как есть
-
-- **Для точек — не использовать сложение без перевода в offset.** `pointA + pointB` бессмысленно; `pointA + (pointB − pointA) * 0.5` — середина отрезка.
-- **Для больших координат** (далеко от origin сцены) float-32 не даёт нужной точности. Camera-relative rendering или double-precision staging.
-- **Для вращений** — не использовать матрицы вращения напрямую, если нужна интерполяция. Использовать [[quaternions-and-rotations|кватернионы]].
-
----
-
-## Связь с другими темами
-
-[[3d-graphics-math-overview]] — родительский обзор; этот файл — первый детальный модуль внутри.
-
-[[matrices-for-transformations]] — следующий шаг. Матрицы оперируют над векторами: `v_transformed = M * v`. Без понимания векторов матричные трансформации — чёрный ящик. Читайте после этого файла.
-
-[[homogeneous-coordinates-and-affine]] — вводит четвёртую компоненту `w`, которая различает точки (w=1) и векторы (w=0). Объясняет, почему translate в матрице 4×4 работает только для точек, но не для векторов направления.
-
-[[quaternions-and-rotations]] — альтернативное представление вращений. Использует расширение векторного произведения на 4D.
-
-[[lighting-models-lambert-phong-blinn]] — прямое применение dot product к формулам освещения. Lambert 1760, Phong 1975, Blinn 1977 — всё это dot product'ы с разными уточнениями.
-
-[[pbr-physically-based-rendering]] — современная модель освещения на Fresnel и microfacet theory. Всё ещё построена на dot product'ах, но их больше и они сложнее (half-vector, VdotH, NdotH и т. п.).
-
-[[shader-programming-fundamentals]] — где эти операции живут в GLSL/SPIR-V. `dot`, `cross`, `normalize`, `length`, `reflect`, `refract` — builtin'ы.
-
-normal-bump-parallax-mapping — TBN-матрица строится через cross product из нормали и tangent. Fragment shader применяет её к normal map.
-
----
-
-## Источники
-
-### Теоретические основы
-- **Gibbs, J. W. & Wilson, E. B. (1901). Vector Analysis.** — классическая книга, формализация современных dot и cross product'ов.
-- **Dunn, F. & Parberry, I. (2011). 3D Math Primer for Graphics and Game Development, 2nd ed.** — главы 2–3 (векторы) написаны именно для game developer'а. [Онлайн-издание](https://gamemath.com/book/).
-- **Akenine-Möller, T., Haines, E. & Hoffman, N. (2018). Real-Time Rendering, 4th ed.** — глава 4 (Transforms) содержит фундамент векторной алгебры в контексте графики.
-- **Lengyel, E. (2012). Mathematics for 3D Game Programming and Computer Graphics, 3rd ed.** — глава 1 про векторы, глава 2 про матрицы.
-
-### Спецификации и документация
-- **Khronos OpenGL Reference.** [dot()](https://registry.khronos.org/OpenGL-Refpages/gl4/html/dot.xhtml), [cross()](https://registry.khronos.org/OpenGL-Refpages/gl4/html/cross.xhtml), [normalize()](https://registry.khronos.org/OpenGL-Refpages/gl4/html/normalize.xhtml), [reflect()](https://registry.khronos.org/OpenGL-Refpages/gl4/html/reflect.xhtml), [refract()](https://registry.khronos.org/OpenGL-Refpages/gl4/html/refract.xhtml).
-- **GLSL 4.60 Specification, Section 8.5 (Geometric Functions).**
-- **Google Filament documentation — section on shading language.** [filament.github.io](https://google.github.io/filament/Filament.md.html).
-- **kotlin-math 1.6.0 README.** [github.com/romainguy/kotlin-math](https://github.com/romainguy/kotlin-math).
-
-### Доклады и лекции
-- **3Blue1Brown. Essence of Linear Algebra, episodes 7 (dot product) and 10 (cross product).** Визуальная интуиция высшего качества.
-- **Jim Blinn. Notation, Notation, Notation (collected papers, 2002).** — короткие эссе о векторной математике в графике от одного из её основоположников.
-
----
-
-## Проверь себя
-
-> [!question]- Что возвращает `dot(a, b)` и как это связано с углом между a и b?
-> Возвращает скалярное число, равное `|a| · |b| · cos(θ)`, где θ — угол между векторами. Если оба вектора единичные, результат равен `cos(θ)` и лежит в диапазоне [−1, 1]. Именно это используется в Lambert-освещении: если N и L единичные, `dot(N, L)` — косинус угла падения света.
-
-> [!question]- В чём разница между `length(v)` и `lengthSquared(v)` на GPU? Когда использовать каждое?
-> `length(v) = sqrt(dot(v, v))` требует вычисления sqrt, что на 1–2 GPU-такта дороже. `lengthSquared(v) = dot(v, v)` без sqrt. Для сравнения длин (в frustum culling, distance-based LOD, sorting by distance) используется `lengthSquared`, потому что `a² < b² ⟺ a < b` для неотрицательных чисел. Для получения фактической длины (например, в метрах) — `length`.
-
-> [!question]- Объясните, почему `cross(a, b) ≠ cross(b, a)` и что это означает для нормалей треугольника.
-> Cross product антикоммутативен: `cross(a, b) = -cross(b, a)`. Это значит, что нормаль треугольника, вычисленная через `cross(e1, e2)`, будет направлена в противоположную сторону по сравнению с `cross(e2, e1)`. Поэтому winding order (порядок обхода вершин) критичен для back-face culling. В glTF по спецификации фронтальная сторона — counter-clockwise; нарушение приводит к моделям «наизнанку» (все нормали инвертированы).
-
-> [!question]- Почему в fragment shader обычно нужна повторная нормализация нормали, полученной из vertex shader?
-> Rasterizer интерполирует varying'и (включая нормали) линейно между вершинами треугольника. Линейная интерполяция двух единичных векторов **не** даёт единичный вектор — длина падает до 0.95–0.99, особенно в центре треугольника. Без `normalize(v_Normal)` в fragment shader формулы освещения дают чуть заниженный результат (тёмные полосы), а в некоторых случаях — видимое мерцание. Дополнительная rsqrt-инструкция на пиксель стоит того.
-
-> [!question]- Что такое reflect и как она формально выражается через dot product?
-> `reflect(I, N) = I − 2·dot(I, N)·N`, где I — incident vector (падающий), N — единичная нормаль. Возвращает вектор, зеркально отражённый от поверхности, нормаль к которой равна N. Встроена в GLSL как `reflect(I, N)`. Используется в Phong/Blinn-Phong specular, environment mapping, зеркальных материалах.
-
----
-
-## Ключевые карточки
-
-Какая формула связывает dot product с углом между векторами?
-?
-`dot(a, b) = |a| · |b| · cos(θ)`, где θ — угол между a и b. Для единичных векторов `dot(a, b) = cos(θ)`. Это тождество — основа Lambert-освещения и всей современной graphics shading.
-
----
-
-Чему равна длина вектора `v = (3, 0, 4)`?
-?
-`sqrt(9 + 0 + 16) = sqrt(25) = 5`. Это прямое применение теоремы Пифагора в 3D.
-
----
-
-Как найти нормаль к треугольнику с вершинами p0, p1, p2?
-?
-`N = normalize(cross(p1 − p0, p2 − p0))`. Порядок (p1 − p0) и (p2 − p0) определяет, в какую сторону смотрит нормаль, через правило правой руки. Смена порядка даёт противоположный вектор.
-
----
-
-Что такое нормализация и зачем она нужна?
-?
-Преобразование вектора в единичный (длины 1) через деление на его длину: `v / |v|`. Нужна, потому что большинство формул освещения (Lambert, Phong) требуют единичных векторов, чтобы dot product напрямую давал cos угла без дополнительного масштабирования.
-
----
-
-Почему cross product определён только в 3D?
-?
-В других размерностях нет единого вектора, перпендикулярного двум исходным (в 2D — один вариант, в 4D+ — бесконечно много). Формально cross product обобщается через wedge product в geometric algebra, но в обычной 3D-графике используется именно трёхмерный cross.
-
----
-
-Чем отличается точка от вектора, если оба записываются как (x, y, z)?
-?
-Точка — положение в пространстве; вектор — направленная величина. В однородных координатах точка имеет w=1, вектор — w=0. Это важно, потому что translate в матрице 4×4 действует на точки, но не на векторы направления (иначе направление света сдвинулось бы при сдвиге сцены).
-
----
-
-Что делает функция `reflect(I, N)` в GLSL?
-?
-Возвращает вектор I, зеркально отражённый от поверхности с нормалью N (единичной). Формально: `I − 2·dot(I, N)·N`. Используется в specular-компонентах освещения и environment mapping.
-
----
-
-Почему `lengthSquared` предпочтительнее `length` для сравнения расстояний?
-?
-Потому что `a² < b² ⟺ a < b` для неотрицательных чисел, но `lengthSquared` не требует вычисления `sqrt`. Экономит 1–2 GPU-инструкции per pixel, что заметно на mobile GPU с лимитированным ALU budget.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|---|---|---|
-| Следующий файл блока M1 | [[matrices-for-transformations]] | Матрицы — способ компактно записать линейные операции над векторами |
-| Прикладное применение dot product | [[lighting-models-lambert-phong-blinn]] | Lambert 1760, Phong 1975 и Blinn 1977 через векторную алгебру |
-| Где векторы живут в shader | [[shader-programming-fundamentals]] | GLSL/SPIR-V, vec3/vec4 как базовые типы |
-| 4D-компонента для точек | [[homogeneous-coordinates-and-affine]] | Почему точка — это vec4 с w=1, а не vec3 |
-| Альтернатива матрицам вращения | [[quaternions-and-rotations]] | Когда cross product и quaternion — это одна и та же идея в разных одёжках |
-
----
-
-*Создано: 2026-04-20. 6800+ слов. Deep-dive блока M1 в [[android-graphics-3d-moc]].*
+Before continuing, predict what changes when you swap cross-product inputs, double a ray direction, reverse an incident-light convention or combine two frames. Each change has a different explanation. Carry those explicit meanings into [[matrices-for-transformations]], where the next task is to transform the values without losing their roles.

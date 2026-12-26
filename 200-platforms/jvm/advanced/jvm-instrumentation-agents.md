@@ -30,8 +30,8 @@ related:
   - "[[jvm-bytecode-manipulation]]"
   - "[[jvm-profiling]]"
   - "[[observability]]"
+type: concept
 ---
-
 # JVM Instrumentation & Agents
 
 ## Зачем это знать

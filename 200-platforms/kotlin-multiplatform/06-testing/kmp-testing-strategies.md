@@ -21,8 +21,8 @@ related:
 status: published
 reading_time: 24
 difficulty: 5
+type: concept
 ---
-
 # Стратегия тестирования в Kotlin Multiplatform
 
 > **TL;DR:** KMP тесты пишутся в commonTest (запускаются на всех платформах) и platform-specific (androidTest, iosTest). Используйте kotlin.test + Kotest assertions + Turbine (Flow) + Mokkery (mocks). Test pyramid: больше unit, меньше UI. Kover для coverage (только JVM/Android). CI: `./gradlew allTests`.

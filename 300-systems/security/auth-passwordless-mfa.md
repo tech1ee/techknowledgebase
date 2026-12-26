@@ -1,700 +1,209 @@
 ---
-title: "Passkeys, MFA и современная аутентификация: от паролей к беспарольному будущему"
+title: "Passwords, MFA, and Passkeys: Proof, Enrollment, and Recovery"
 created: 2026-02-11
-modified: 2026-02-11
+modified: 2026-10-28
+technical_review: 2026-10-28
 type: deep-dive
 status: published
 confidence: high
+lang: en
 tags:
   - topic/security
   - type/deep-dive
   - level/intermediate
 related:
-  - "[[authentication-authorization]]"
-  - "[[auth-sessions-jwt-tokens]]"
-  - "[[auth-enterprise-sso]]"
-  - "[[security-cryptography-fundamentals]]"
+  - "authentication-authorization.md"
+  - "auth-sessions-jwt-tokens.md"
+  - "auth-enterprise-sso.md"
+  - "security-cryptography-fundamentals.md"
 prerequisites:
-  - "[[authentication-authorization]]"
-  - "[[security-cryptography-fundamentals]]"
-reading_time: 31
+  - "authentication-authorization.md"
+  - "security-cryptography-fundamentals.md"
+reading_time: 29
 difficulty: 6
 ---
 
-# Passkeys, MFA и современная аутентификация: от паролей к беспарольному будущему
+# Passwords, MFA, and Passkeys: Proof, Enrollment, and Recovery
 
-81% утечек данных связаны с украденными или слабыми паролями (Verizon DBIR 2024). Пароли -- механизм аутентификации, изобретённый в 1961 году для многопользовательской системы MIT, -- до сих пор остаются главным способом входа в системы. Passkeys представляют собой крупнейший сдвиг в аутентификации за шесть десятилетий: замену shared secret на асимметричную криптографию с привязкой к домену. Этот материал проходит весь путь -- от хеширования паролей до беспарольного будущего.
+An authentication system must answer more than whether a proof is mathematically valid. It must establish whose authenticator produced the proof, what operation the proof authorizes, and whether that authenticator is still allowed to act. Enrollment and recovery determine who can acquire that authority. Sessions determine how long the result remains useful after the ceremony ends.
 
----
+Consider a customer who signs in with a passkey, loses a phone, and asks support to enroll a replacement. The passkey protocol can resist a phishing site while the support workflow gives an attacker the account. Conversely, a carefully designed recovery process cannot compensate for storing passwords with a fast unsalted hash. Security depends on the complete lifecycle, so this chapter moves from stored secrets through OTP and public-key proofs to enrollment, recovery, and operational policy.
 
-## Теоретические основы
+Read [Authentication Authorization](authentication-authorization.md) first for identity versus permission and [Security Cryptography Fundamentals](security-cryptography-fundamentals.md) for hashes, HMAC, and signatures. After this chapter, follow [Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md) for session containment and [Auth Enterprise Sso](auth-enterprise-sso.md) for the organization that vouches for the user. A passkey authenticates a person through a registered credential; [Auth Api Service Patterns](auth-api-service-patterns.md) addresses workloads with different enrollment and runtime constraints.
 
-> **Определение.** Многофакторная аутентификация (MFA) — метод подтверждения личности, требующий предъявления доказательств из двух или более независимых категорий (факторов): знание (knowledge), владение (possession), биометрия (inherence). Беспарольная аутентификация (passwordless) исключает фактор знания, заменяя shared secret на асимметричную криптографию.
+## What a factor proves
 
-### Таксономия факторов аутентификации
+Authentication factors are commonly grouped as knowledge, possession, and inherence. A password is knowledge. A cryptographic authenticator demonstrates possession of a key. A biometric measurement can activate an authenticator locally. Two knowledge questions do not become MFA merely because they occupy two screens, and an IP address or typing pattern is a risk signal rather than another NIST authentication factor.
 
-| Фактор | Категория | Примеры | Уязвимости |
-|--------|-----------|---------|------------|
-| Знание (knowledge) | Что ты знаешь | Пароль, PIN, security question | Фишинг, brute-force, утечка БД |
-| Владение (possession) | Что ты имеешь | TOTP-приложение, YubiKey, телефон (SMS) | SIM-swap, кража устройства |
-| Биометрия (inherence) | Кто ты есть | Отпечаток пальца, Face ID, голос | Spoofing, невозможность замены |
-| Местоположение | Где ты находишься | GPS, IP-геолокация | VPN/proxy, GPS spoofing |
-| Поведение | Как ты действуешь | Динамика нажатий, pattern of life | Имитация, low accuracy |
+The factor must appear in the verified protocol. A mobile application that displays a fingerprint prompt and then sends an editable `biometricPassed=true` field has not given the server a cryptographic biometric proof. An authenticator that requires a PIN or biometric before using its registered private key can combine possession with local activation. The server verifies the resulting protocol evidence and its user-verification flag under the chosen authenticator policy; it does not receive a fingerprint image from WebAuthn.
 
-### Историческая хронология
+Independence also needs a threat model. A password manager can hold both a password and a TOTP seed, making device or vault compromise relevant to both. That does not erase the protocol's factor categories, but it changes which attacks remain independent. Number matching can reduce accidental push approval without making a push protocol equivalent to origin-bound public-key authentication. Compare mechanisms by the attack they resist and the recovery they permit, rather than counting prompts.
 
-| Год | Событие | Значение |
-|-----|---------|----------|
-| 1961 | CTSS (MIT) — первая парольная система | Фернандо Корбато, shared secret для многопользовательского доступа |
-| 1998 | RFC 2289 — OTP (One-Time Password) | S/KEY: одноразовые пароли на основе хеш-цепочки |
-| 2005 | RFC 4226 — HOTP (HMAC-based OTP) | HMAC-SHA1 с counter; основа для аппаратных токенов (RSA SecurID) |
-| 2011 | RFC 6238 — TOTP (Time-based OTP) | HMAC-SHA1 с `floor(unix_time / 30)`; Google Authenticator |
-| 2019 | W3C WebAuthn (Brand C. et al.) | Асимметричная криптография в браузере; credential привязан к origin |
-| 2022 | FIDO Alliance — passkeys | Discoverable WebAuthn credentials с облачной синхронизацией |
-| 2025 | NIST SP 800-63-4 (Grassi P. et al.) | Argon2id, отказ от complexity requirements, phishing-resistant MFA для AAL2+ |
+[NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) defines authentication assurance levels within its scope. It is not a universal legal requirement for every bank, hospital, or SaaS product. A particular product, certification, contract, or jurisdiction can impose additional requirements.
 
-### Уровни аутентификации по NIST SP 800-63-4
+| Level | Central boundary | Consequence for implementation |
+|---|---|---|
+| AAL1 | Control of an allowed authenticator | A password can qualify under the complete applicable requirements |
+| AAL2 | Proof of two distinct factors | Verifiers must offer a phishing-resistant option; the document also specifies stronger requirements for federal staff access |
+| AAL3 | Phishing-resistant public-key authentication with a non-exportable key and two factors | Hardware protection, approved cryptography and validation requirements apply; syncable authenticators are excluded |
 
-| Уровень | Требования | Phishing-resistant | Примеры |
-|---------|-----------|-------------------|---------|
-| AAL1 | Один фактор (любой) | Нет | Пароль, SMS OTP |
-| AAL2 | Два фактора, рекомендуется phishing-resistant | Рекомендуется | Пароль + TOTP, passkey |
-| AAL3 | Два фактора, hardware-bound, обязательно phishing-resistant | Обязательно | YubiKey + PIN, Secure Enclave passkey |
+A generic “passkey plus Face ID” label does not certify AAL3. A synced passkey requires exportability for synchronization, whereas AAL3 requires a non-exportable authentication key. A device-bound credential is not automatically AAL3 either: its complete authenticator, protocol, verifier, and operational requirements still matter.
 
-> **Фундаментальный принцип WebAuthn.** Credential криптографически привязан к origin (домену). Authenticator создаёт уникальную пару ключей для каждого `(rpId, user)`, и приватный ключ никогда не покидает устройство. Фишинговый сайт с другим origin не сможет получить подпись для чужого credential — защита встроена в протокол, а не делегирована пользователю.
+## Password verification protects against offline guessing
 
-**См. также:** [[security-cryptography-fundamentals]] — HMAC, ECDSA, Ed25519, лежащие в основе TOTP и WebAuthn; [[auth-enterprise-sso]] — интеграция FIDO2/passkeys с корпоративным SSO.
+A server should store a password verifier rather than the original password. On login it applies the configured password-hashing procedure and verifies the result. A database thief can still guess candidate passwords offline, so one-way hashing does not make weak passwords unrecoverable. The important question is how much work each guess costs and which additional secrets the thief obtained.
 
----
+General-purpose hashes such as SHA-256 are fast by design. Password-hashing schemes add a work factor; memory-hard designs also require substantial working memory. A **salt** is a random per-record value that prevents equal passwords from producing the same stored representation and defeats reuse of a single precomputed table across all records. It is stored with the verifier, so it is not a second password. A **pepper** is an additional secret kept separately from the password database; its benefit depends on the separation surviving the actual compromise.
 
-## Зачем это знать
+Argon2id combines data-independent and data-dependent memory access. It makes the attacker's time/memory tradeoffs more expensive; it does not make GPU guessing impossible. Multiplying GPU cores by an assumed per-hash memory allocation is not a reliable password-cracking benchmark. Real attack cost depends on the implementation, parameters, hardware, password distribution, and any compromised pepper.
 
-Пароли фундаментально сломаны. Не "неидеальны", не "требуют улучшения" -- сломаны на архитектурном уровне. Пароль -- это shared secret: он известен и пользователю, и серверу. Любой скомпрометированный endpoint уничтожает безопасность. Пароль фишится -- пользователь вводит его на поддельном сайте. Пароль переиспользуется -- утечка одного сервиса компрометирует десятки других. Пароль забывается -- средний пользователь управляет 100+ аккаунтами. Пароль утекает -- серверы взламываются, базы данных крадутся.
+Use [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106.html) for Argon2's algorithm and profiles, and [OWASP's password-storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) for deployment choices. At this review, OWASP's headline Argon2id minimum is **19 MiB, two iterations, parallelism one**, with other equivalent tradeoff configurations also listed. The earlier blanket “OWASP requires 64 MB and three iterations” claim was incorrect. NIST 800-63B-4 requires suitable salted password hashing and describes approved-scheme guidance; it does not name Argon2id as its primary recommendation.
 
-Индустрия активно движется от паролей. Google: 800M+ аккаунтов с включёнными passkeys (рост 352% за год). Microsoft: passkeys по умолчанию для новых аккаунтов с мая 2025. Apple: кросс-платформенная поддержка passkeys начиная с iOS 26. NIST SP 800-63-4 (июль 2025) рекомендует Argon2id для хеширования и phishing-resistant аутентификацию для уровня AAL2+.
+| Scheme | Useful distinction | Operational concern |
+|---|---|---|
+| Argon2id | Tunable memory, passes, and parallelism | Admit enough legitimate logins without allowing attackers to exhaust hashing memory |
+| scrypt | Memory-hard design with `N`, `r`, and `p` parameters | Parameter combinations and implementation limits need explicit configuration |
+| bcrypt | Adaptive work factor; commonly used in existing systems | The 72-byte input boundary requires deliberate handling, especially with Unicode |
+| PBKDF2-HMAC | Iterated PRF; relevant to approved-module requirements | OWASP lists HMAC-SHA-256 with 600,000 or more iterations for its FIPS-oriented recommendation; module approval is a separate question |
 
-Для разработчика понимание полного спектра -- от password hashing до passkeys -- это не факультативный навык. Если вы проектируете систему аутентификации сегодня и не учитываете passkeys, вы строите систему, которая устареет до запуска. Если вы не понимаете, почему MD5 -- катастрофа, вы не сможете оценить правильность решений в существующей кодовой базе.
+Increasing bcrypt's cost by one approximately doubles its work, not an implementation-independent number of milliseconds. Do not silently truncate a UTF-8 password at 72 bytes. Blindly adding `SHA-256(password)` before bcrypt is also not a universal migration recipe: encoding, null bytes in some implementations, and password-shucking risks need consideration. Prefer a supported verifier format and a documented migration path.
 
----
+Here is a complete local Argon2id exercise after installing the linked requirements:
 
-## Терминология
+```python
+from argon2 import PasswordHasher, Type
 
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **Password hash** | Результат одностороннего преобразования пароля | Отпечаток пальца: по нему невозможно восстановить палец, но можно проверить совпадение |
-| **Salt** | Случайная строка, добавляемая к паролю перед хешированием | Уникальный серийный номер на каждом замке одной модели -- даже одинаковые ключи дают разные замки |
-| **Pepper** | Секрет на уровне приложения, добавляемый к паролю | Секретный ингредиент повара -- хранится отдельно от рецепта, не в базе данных |
-| **Key Derivation Function (KDF)** | Функция, превращающая пароль в криптографический ключ с контролируемой стоимостью | Замок с регулируемой сложностью: можно добавить штифтов, и каждая попытка подбора займёт дольше |
-| **MFA** | Multi-Factor Authentication -- проверка двумя+ независимыми факторами | Вход в банковскую ячейку: нужен и ключ (have), и подпись (know) |
-| **TOTP** | Time-Based One-Time Password -- одноразовый код, привязанный ко времени | Код на электронном табло: каждые 30 секунд новое число, прошлое бесполезно |
-| **HOTP** | HMAC-Based One-Time Password -- код, привязанный к счётчику | Билет с номером в очереди: следующий всегда больше предыдущего |
-| **WebAuthn** | W3C-стандарт аутентификации через публичные ключи в браузере | Электронная подпись: сервер проверяет, но никогда не видит приватный ключ |
-| **FIDO2** | Набор стандартов (WebAuthn + CTAP2) для беспарольной аутентификации | Платёжный терминал + банковская карта: стандартизированный протокол взаимодействия |
-| **Passkey** | Discoverable credential: WebAuthn-ключ, синхронизируемый между устройствами | Цифровой ключ от машины: работает с телефона, синхронизируется через облако, нельзя скопировать |
-| **Authenticator** | Platform (встроенный: Touch ID) или roaming (внешний: YubiKey) | Встроенный замок в двери vs навесной замок, который можно принести с собой |
-| **Credential** | Учётные данные, привязанные к конкретному origin | Пропуск в здание: работает только в конкретном бюро пропусков |
-| **Challenge** | Случайные байты от сервера, которые authenticator подписывает | Контрольное слово: банк называет случайное число, вы доказываете, что имеете секрет |
-| **Attestation** | Доказательство свойств authenticator при регистрации | Сертификат качества замка от производителя -- подтверждает, что это настоящий YubiKey |
-| **Assertion** | Доказательство владения ключом при аутентификации | Подпись на документе -- подтверждение, что вы -- это вы, без раскрытия приватного ключа |
-| **Phishing resistance** | Невозможность использования credential на поддельном домене | Ключ, который физически не вставляется в чужой замок -- форма замочной скважины уникальна |
-
----
-
-## Prerequisites
-
-| Prerequisite | Что нужно знать | Почему |
-|-------------|----------------|--------|
-| [[authentication-authorization]] | Разница AuthN vs AuthZ, обзор способов аутентификации, OAuth 2.0 flows | Текущий файл углубляет конкретные механизмы AuthN, не повторяя базовые концепции |
-| [[security-cryptography-fundamentals]] | Хеширование, HMAC, асимметричное шифрование, цифровые подписи | Passkeys построены на ECDSA, TOTP на HMAC-SHA1, password hashing на KDF -- без криптографии всё остаётся "магией" |
-
----
-
-## Историческая справка
-
-История аутентификации -- это 64 года эскалации: каждое десятилетие атакующие находили способ обойти защиту, а защитники отвечали усложнением. Проследим эту цепочку от первого пароля до passkeys.
-
-**1961 -- Первые компьютерные пароли (MIT CTSS).** Фернандо Корбато создаёт Compatible Time-Sharing System -- первую систему с множественным доступом. Нескольким пользователям нужен доступ к своим файлам на общем компьютере. Решение: текстовый файл с паролями, хранящимися открытым текстом. В 1966 году программный баг показал этот файл всем пользователям -- первая утечка паролей в истории компьютеров. Корбато впоследствии назвал пароли "своего рода кошмаром".
-
-**1976 -- Unix crypt() (Роберт Моррис).** Роберт Моррис (отец автора "червя Морриса") реализует первое хеширование паролей в Unix. Пароль пропускается через модифицированный DES с 25 итерациями и 12-bit salt. Революционная идея: сервер хранит не пароль, а его хеш. При логине введённый пароль хешируется и сравнивается с хранимым значением. Исходный пароль невозможно восстановить из хеша математически.
-
-**1999 -- bcrypt (Нильс Провос, Дэвид Мазьер).** Публикация "A Future-Adaptable Password Scheme" для OpenBSD. Ключевая идея: adaptive cost factor -- стоимость хеширования растёт вместе с ростом мощности оборудования. Каждое увеличение cost на 1 удваивает время вычисления. bcrypt включает встроенную salt и остаётся самым широко развёрнутым KDF спустя 27 лет.
-
-**2009 -- scrypt (Колин Персиваль).** Первая широко известная memory-hard функция, разработанная для Tarsnap. Прорыв: для вычисления хеша нужна не только CPU-мощность, но и значительный объём оперативной памяти. GPU имеет тысячи ядер, но мало памяти на ядро -- memory-hardness делает GPU-атаки непрактично дорогими.
-
-**2013-2015 -- Password Hashing Competition, Argon2.** Международное соревнование по аналогии с AES Competition. 24 алгоритма-кандидата. Победитель -- Argon2 (авторы: Бирюков, Дину, Ховратович из Люксембургского университета). Три варианта: Argon2d (data-dependent, устойчив к TMTO), Argon2i (data-independent, устойчив к side-channel), Argon2id (гибрид, рекомендованный для production).
-
-**2012 -- Основание FIDO Alliance.** PayPal, Lenovo, Infineon и другие основывают FIDO (Fast IDentity Online) Alliance. Цель: открытые стандарты аутентификации без паролей. Мотивация проста -- пароли стали главным вектором атак, и индустрии нужна фундаментально другая архитектура.
-
-**2019 -- WebAuthn W3C Recommendation.** WebAuthn становится официальным веб-стандартом. Браузеры получают нативный API для публично-ключевой аутентификации. Проблема: credential привязан к одному физическому устройству -- потеря устройства = потеря доступа ко всем WebAuthn-аккаунтам.
-
-**2022 -- Apple, Google, Microsoft анонсируют passkeys.** Три платформы синхронно объявляют поддержку synced passkeys -- WebAuthn credentials, синхронизируемых через облачные хранилища. Это решает проблему привязки к устройству и делает беспарольную аутентификацию практичной для массового пользователя.
-
-**2024-2025 -- Passkeys становятся mainstream.** Google: 800M+ аккаунтов, 2.5B аутентификаций. Microsoft: passkeys по умолчанию (май 2025). FIDO Alliance: 15B+ аккаунтов поддерживают passkeys.
-
-**2025, июль -- NIST SP 800-63-4.** Обновлённые гайдлайны цифровой идентификации: Argon2id рекомендован для password hashing. SMS OTP не рекомендован для AAL2+. Phishing-resistant аутентификация обязательна для AAL3 и рекомендована для AAL2. Passkeys и WebAuthn квалифицируются для AAL2 и AAL3.
-
-```
-Эволюция аутентификации (1961-2025):
-
-1961    1976     1999    2009    2015     2019     2022     2025
- │       │        │       │       │        │        │        │
- ▼       ▼        ▼       ▼       ▼        ▼        ▼        ▼
-CTSS    Unix    bcrypt  scrypt  Argon2  WebAuthn Passkeys  NIST
-plain   crypt()  adapt-  memory  PHC     W3C     synced   SP800
-text    (DES)   ive     hard    winner   Rec     creds    -63-4
- │               cost                     │
- │                                        │
-Shared secret (пароли)           Public-key crypto (passkeys)
-─────────────────────           ─────────────────────────────
-Сервер знает секрет             Сервер знает только публичный ключ
-Фишится                         Привязано к домену (origin)
-Переиспользуется                Уникально для каждого сервиса
+policy = PasswordHasher(memory_cost=19456, time_cost=2,
+                        parallelism=1, type=Type.ID)
+password = "a long passphrase used only in this exercise"
+encoded = policy.hash(password)  # Fresh salt; format includes version and cost.
+assert policy.verify(encoded, password)
+assert not policy.check_needs_rehash(encoded)
 ```
 
-Мы прошли 64 года эволюции. Теперь разберём каждый слой в деталях -- начнём с фундамента: как правильно хранить пароли, если ваша система их всё ещё использует.
+The [executable contract](examples/password_hash_contract.py) additionally checks distinct salts, rejection of a wrong password, long Unicode input, and verification followed by rehashing of an older record. Its eight checks use argon2-cffi 25.1.0. They establish library behavior, not production latency or approved-module certification. During a real migration, verify the old record first, then replace it with a new verifier under concurrency control. Never rehash the old hash and mistake that for rehashing the user's password.
 
----
+Choose cost using measurements under expected concurrency and failure load. If one verification allocates 19 MiB, many simultaneous verifications can consume significant memory even when each is individually affordable. Apply bounded admission and rate controls before the expensive work, while avoiding an account-lockout policy that lets an attacker deny service to a victim. [Architecture Rate Limiting](../architecture/architecture-rate-limiting.md) explains the distinction between attempt rate and concurrent resource use.
 
-## Password Hashing: защита паролей при хранении
+## Password policy should support the verifier and the person
 
-### Почему MD5/SHA -- катастрофа
+NIST 800-63B-4 requires a minimum of **15 characters for a password used alone**. It permits a minimum of eight when the password is used only as part of MFA, and recommends allowing a maximum of at least 64 characters. These are different cases, not a universal eight-character rule. If Unicode is accepted, length is counted in code points; a consistent normalization policy belongs before hashing, not an undocumented transformation during recovery.
 
-Криптографические хеш-функции общего назначения -- MD5, SHA-1, SHA-256 -- проектировались для скорости. Это их прямое назначение: быстро вычислить хеш файла для проверки целостности, быстро подписать сообщение. Но скорость -- враг безопасности паролей.
+The guidance prohibits additional composition rules and periodic changes without evidence of compromise. It requires checking a proposed password against a blocklist of common, expected, or compromised values, allowing password managers and autofill, and permitting paste. Knowledge-based questions and unauthenticated password hints are not acceptable substitutes. A blocklist lookup should not send the user's full password to an arbitrary service; a locally maintained list or a deliberately designed privacy-preserving lookup has a different disclosure boundary.
 
-Цифры: RTX 4090 вычисляет ~70 миллиардов MD5-хешей в секунду. SHA-256: ~22 миллиарда в секунду. Пароль из 8 символов (полный charset: 95 ASCII-символов) -- это ~6.6 квадриллионов комбинаций. При 22 миллиардах SHA-256 в секунду полный перебор занимает ~3.5 дня. Для MD5 -- менее суток. Это не "теоретическая" атака -- это реальность, доступная любому с одной видеокартой за $1600.
+Length helps when it increases uncertainty. An obviously repeated phrase is not made strong by counting its characters, but a verifier cannot infer a password's exact entropy from its appearance. Claims such as “this eight-character example has exactly 52 bits” require a stated random-generation process. Encourage unique generated passwords or suitable passphrases and make the supported manager workflow easy to use.
 
-Аналогия из жизни: представьте дверной замок, который можно пробовать открывать со скоростью 70 миллиардов ключей в секунду. Не имеет значения, насколько сложная форма у ключа -- при такой скорости любой замок конечной сложности будет подобран. KDF (Key Derivation Functions) решают эту проблему, заставляя замок "ждать" между попытками -- как если бы после каждой неудачной попытки механизм замка намеренно замедлялся на четверть секунды.
+A password reset also changes authority. Issue a random, purpose-bound, expiring token; keep a digest rather than a usable bearer in the database, and consume it atomically. Use an approved public base URL instead of an untrusted Host header when constructing links. Avoid account enumeration in responses and leakage through logs or referrers. A successful reset needs a defined session-containment policy; invalidating a database record does not instantly retract every copied access token or cached decision.
 
-### Argon2id: победитель PHC, рекомендация NIST
+## OTP changes the proof, not the phishing boundary
 
-Argon2id -- гибридный вариант Argon2, рекомендованный NIST SP 800-63-4 (июль 2025) и OWASP. Он объединяет защиту от side-channel атак (свойство Argon2i: data-independent доступ к памяти в первой половине вычислений) с максимальной устойчивостью к time-memory trade-off атакам (свойство Argon2d: data-dependent доступ во второй половине).
+HOTP uses a shared secret and a moving counter. Its core operation is HMAC followed by dynamic truncation and reduction to the selected number of decimal digits. TOTP uses a time-derived counter, usually a 30-second step in common deployments. [RFC 4226](https://www.rfc-editor.org/rfc/rfc4226.html) and [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238.html) define the algorithms and test vectors; RFC 6238 also specifies SHA-256 and SHA-512 variants.
 
-Ключевое свойство Argon2id -- memory-hardness. Для вычисления одного хеша алгоритм требует значительный объём оперативной памяти (рекомендация OWASP: 64 MB минимум). Это делает параллельные атаки на GPU и ASIC непрактично дорогими. GPU NVIDIA RTX 4090 имеет 16384 ядра, но только 24 GB видеопамяти. При 64 MB на хеш можно параллельно вычислять не более 375 хешей -- вместо миллиардов при использовании SHA-256. Разница в эффективности атаки: шесть порядков.
+The TOTP computation is:
 
-Три параметра определяют стоимость Argon2id: **memory** -- объём RAM на каждое вычисление (OWASP: 64 MB+), **time** -- количество проходов по памяти (рекомендация: 3+), **parallelism** -- число потоков (обычно 1-4 для серверных приложений). Увеличение memory -- самый эффективный рычаг: GPU имеет много ядер, но ограниченную память, и именно это делает memory-hard функции эффективной защитой.
+`counter = floor((Unix time - T0) / period)`
 
-Аналогия: представьте сейф, для открытия которого нужна не только отмычка (CPU), но и большой рабочий стол (RAM). Взломщик может принести тысячу отмычек (ядра GPU), но если каждая отмычка требует отдельный стол размером с комнату -- параллельный взлом становится физически невозможным. У вас тысяча отмычек, но только три комнаты.
+`code = HOTP(secret, counter)`
 
-Следующий фрагмент показывает настройку Argon2id -- обратите внимание на комментарии к каждому параметру.
+The verifier must know the actual algorithm, period, digit count, and secret. It cannot authenticate a new code by comparing against a single irreversible hash of the original seed. Protect that seed with a key-management design because theft lets an attacker generate future codes. The enrollment QR is a secret-bearing provisioning artifact and belongs outside logs, analytics, and ordinary screenshots.
 
-```kotlin
-// Argon2id: почему именно эти параметры
-val argon2Config = Argon2Config(
-    type = Argon2Type.ARGON2_ID,  // Гибрид: устойчив к side-channel + TMTO
-    memoryCostKB = 65536,          // 64 MB RAM -- делает GPU-атаку дорогой
-    timeCost = 3,                  // 3 итерации -- баланс: ~300ms на сервере
-    parallelism = 1,               // 1 поток -- предотвращает DoS при пиках
-    hashLength = 32,               // 256-bit выход
-    saltLength = 16                // 128-bit уникальная случайная соль
-)
-// OWASP 2025: 64MB/3 итерации -- минимум для production
-// Время хеширования: 200-500ms (тюнить под конкретное железо)
+The [small algorithm and lifecycle model](examples/authenticator_lifecycle_lab.py) makes the counter encoding, truncation, and replay state explicit. From the examples directory:
+
+```python
+from authenticator_lifecycle_lab import hotp, step
+
+secret = b"12345678901234567890"  # Public RFC test key, never a real enrollment.
+assert hotp(secret, 0) == "755224"
+assert hotp(secret, step(59), digits=8) == "94287082"
 ```
 
-Каждый параметр -- компромисс. Больше памяти -- лучше защита, но выше нагрузка на сервер при пиках логинов. Больше итераций -- дольше перебор для атакующего, но и дольше ожидание для пользователя. Практическое правило: настройте параметры так, чтобы одно хеширование занимало 200-500 мс на вашем production-сервере. Слишком быстро -- слабая защита. Слишком медленно -- DoS на login endpoint.
+The [19 tests](examples/test_authenticator_lifecycle_lab.py) cover the HOTP vectors and all three RFC TOTP hash variants, then exercise expiry and persistent replay state. A configurable adjacent-step window tolerates clock skew at the cost of accepting more guesses. It is a policy choice, not a protocol requirement to always accept three steps. HOTP needs controlled look-ahead/resynchronization; TOTP still needs clock synchronization and a replay rule.
 
-### bcrypt: проверенный временем стандарт (1999)
+A time window alone does not make a successful OTP one-time. Two requests can present the same still-valid value. Claim the accepted credential/step under an atomic authority and reject reuse while valid. The model demonstrates one winner across concurrent SQLite connections and retains the claim after reopening. It also handles a code that happens to match multiple accepted steps together. This bounded model has no endpoint throttling, enrollment, distributed cache, or complete authenticator service.
 
-bcrypt, основанный на шифре Blowfish, ввёл революционную концепцию adaptive cost factor. Параметр cost (work factor) определяет число итераций по формуле 2^cost. Cost 10 = 1024 итерации (~100 мс). Cost 12 = 4096 итераций (~250 мс). Cost 14 = 16384 итерации (~1 сек). Каждое увеличение cost на 1 удваивает время. Через 10 лет, когда оборудование станет вдвое быстрее, достаточно увеличить cost на 1 -- и уровень защиты восстановлен.
+A live phishing proxy can relay a password and TOTP before either expires. SMS and voice introduce additional telephone-network and number-reassignment risks. NIST treats PSTN out-of-band authentication as **restricted**, with required risk handling and alternatives; it does not categorically confine all SMS use to AAL1. TOTP and PSTN codes are not phishing-resistant. Avoid presenting a jurisdiction-specific legal prohibition without its actual current source.
 
-bcrypt включает 16-байтовую salt как часть выходного формата: `$2b$12$salt22chars.hash31chars`. Разработчику не нужно отдельно управлять salt -- это устраняет целый класс ошибок. Ограничение: bcrypt обрабатывает максимум 72 байта пароля. Для большинства реальных паролей это не проблема (72 ASCII-символа -- очень длинный пароль), но при работе с Unicode (символ UTF-8 может занимать до 4 байт) или при использовании passphrase следует знать об этом лимите. Распространённый паттерн: `bcrypt(SHA-256(password))` -- SHA-256 нормализует длину, bcrypt обеспечивает cost factor.
+## WebAuthn binds public-key proofs to the relying party
 
-### scrypt: memory-hard предшественник Argon2 (2009)
+WebAuthn separates a **relying party** (RP), a **client** such as a browser, and an **authenticator**. The authenticator manages a credential private key; the RP stores a credential ID and public key associated with an account. The browser mediates the origin and RP-ID rules. FIDO2 also includes CTAP, the client-to-authenticator protocol; WebAuthn is not a raw arbitrary-message-signing API.
 
-scrypt стал первой широко известной memory-hard функцией. Три параметра: N (CPU/memory cost, степень 2, обычно 2^14 до 2^20), r (block size, обычно 8), p (parallelism, обычно 1). scrypt менее гибок, чем Argon2 -- параметры взаимосвязаны нелинейно, и нельзя независимо управлять памятью и временем. Но scrypt проверен 15+ годами эксплуатации в production (Tarsnap, Litecoin, множество web-приложений) и остаётся надёжным выбором.
+An origin includes scheme, host, and port. An RP ID is a domain identifier under WebAuthn's rules and does not include a scheme or port. Different allowed origins can use the same RP ID when properly configured. Therefore “a unique key for exactly one origin and one user” is too simple: accounts can enroll multiple credentials, and an RP can deliberately support a set of origins. Overbroad origin acceptance or untrusted enrollment defeats assumptions that a signature alone cannot restore.
 
-### PBKDF2: устаревший, но живой (2000)
-
-PBKDF2 (Password-Based Key Derivation Function 2) -- HMAC-based KDF, стандартизированный в NIST SP 800-132. Единственный настраиваемый параметр -- число итераций (OWASP 2025: 600,000 для HMAC-SHA-256). Критический недостаток: PBKDF2 не memory-hard. Каждая итерация требует минимум RAM, что позволяет GPU атаковать с полной параллельностью. PBKDF2 остаётся в compliance-требованиях (FIPS 140-2) и используется в legacy-системах, но для новых проектов не рекомендуется.
-
-### Сравнение KDF
-
-| Свойство | Argon2id | bcrypt | scrypt | PBKDF2 |
-|----------|----------|--------|--------|--------|
-| **Год** | 2015 | 1999 | 2009 | 2000 |
-| **Memory-hard** | Да (настраиваемо) | Нет (4 KB) | Да (настраиваемо) | Нет |
-| **GPU/ASIC устойчивость** | Высокая | Средняя | Высокая | Низкая |
-| **NIST 2025 рекомендация** | Да (primary) | Допустим | Допустим | Допустим (legacy) |
-| **Max password length** | Неограничен | 72 байта | Неограничен | Неограничен |
-| **Гибкость параметров** | Высокая (3 оси) | Низкая (1 ось) | Средняя (2 оси) | Низкая (1 ось) |
-| **Рекомендуемые параметры** | m=64MB, t=3, p=1 | cost=12 | N=2^17, r=8, p=1 | 600K iter (SHA-256) |
-| **Рекомендация** | Новые системы | Существующие системы | Допустим | Только для compliance |
-
-От хранения паролей перейдём к политикам -- NIST SP 800-63-4 перевернул многие устоявшиеся практики.
-
----
-
-## Password Policies: революция NIST SP 800-63-4 (июль 2025)
-
-В июле 2025 года NIST опубликовал SP 800-63-4 -- обновлённые гайдлайны цифровой идентификации. Многие рекомендации противоречат тому, что индустрия делала десятилетиями.
-
-**Минимум 8 символов -- БЕЗ требований к сложности.** NIST больше не требует обязательных спецсимволов, цифр, заглавных букв. Исследования показали: complexity requirements приводят к предсказуемым паттернам. Пользователи пишут `P@ssw0rd!`, `Summer2025!`, `Company1!` -- формально соответствует требованиям, фактически угадывается за минуты.
-
-**Проверка против базы утечек.** Каждый новый пароль должен проверяться по спискам скомпрометированных паролей (Have I Been Pwned API: 900M+ утёкших паролей). Пароль `correcthorsebatterystaple` формально отличный (25 символов), но он утёк -- и потому небезопасен.
-
-**Никакой принудительной ротации.** Периодическая смена паролей (каждые 90 дней) была стандартом десятилетия. NIST говорит: это вредно. Пользователи при ротации создают последовательности: `Password1`, `Password2`, `Password3`. Атакующий, знающий один пароль из цепочки, легко предскажет следующий. Менять пароль нужно только при подозрении на компрометацию.
-
-**Разрешить paste в поля паролей.** Запрет вставки из буфера обмена мешал менеджерам паролей -- единственному инструменту, который реально повышает безопасность для массового пользователя. NIST явно требует разрешить paste.
-
-**Никаких security questions.** "Девичья фамилия матери", "Название первой школы" -- ответы угадываемы, фишимы и гуглятся через социальные сети. NIST официально признал security questions небезопасным механизмом.
-
-**SMS не рекомендован для AAL2+.** SMS OTP уязвим к SIM-swapping и перехвату через SS7. Для уровней аутентификации AAL2 и выше NIST рекомендует phishing-resistant методы: passkeys, hardware security keys.
-
-> **Ключевая идея:** NIST 800-63-4 -- это отказ от security theater (видимость безопасности) в пользу evidence-based security. Complexity requirements *выглядели* безопасно, но на практике делали пароли слабее. Принудительная ротация *выглядела* как усиление, но создавала предсказуемые паттерны.
-
----
-
-## Password Reset: безопасное восстановление доступа
-
-Восстановление пароля -- одна из самых уязвимых точек любой системы аутентификации. Даже если пароль хеширован Argon2id и защищён MFA, слабый reset flow обнуляет все усилия.
-
-**Email-токены** -- стандартный подход. Сервер генерирует криптографически случайный токен (256+ бит энтропии), хранит его в хешированном виде (чтобы утечка БД не дала готовые reset-ссылки), отправляет ссылку на email. Токен ограничен по времени (15-30 минут) и одноразовый. Критически важно: после успешного reset все существующие сессии пользователя должны быть инвалидированы.
-
-**Recovery codes** -- одноразовые коды, генерируемые при настройке MFA. Пользователь получает 8-10 кодов и хранит их в безопасном месте (менеджер паролей, распечатка в сейфе). Каждый код можно использовать один раз. Это "аварийный выход" при потере второго фактора -- телефона с TOTP, аппаратного ключа.
-
-**Security questions -- DEPRECATED.** NIST SP 800-63-4 явно запрещает. Ответы на "Девичья фамилия матери?" и "Название первой школы?" -- гуглятся, фишатся или угадываются через социальные сети. Это security theater в чистом виде: создаёт иллюзию безопасности, но снижает её.
-
-**Account recovery** при потере всех факторов -- нерешённая проблема индустрии. Варианты: identity verification через службу поддержки (дорого, медленно, уязвимо к социальной инженерии), trusted contacts (как у Apple -- доверенные контакты подтверждают вашу личность), задержка восстановления (24-72 часа, чтобы реальный владелец заметил попытку).
-
----
-
-## MFA: Multi-Factor Authentication
-
-### Факторы аутентификации
-
-Идея MFA проста: одного фактора недостаточно. Если пароль украден -- нужен второй барьер. Безопасность MFA определяется не количеством шагов, а количеством *независимых* факторов из разных категорий.
-
-```
-Факторы аутентификации:
-
-┌───────────────────┐  ┌───────────────────┐  ┌───────────────────┐
-│   SOMETHING YOU   │  │   SOMETHING YOU   │  │   SOMETHING YOU   │
-│      KNOW         │  │      HAVE         │  │       ARE         │
-│    (знание)       │  │    (владение)     │  │   (биометрия)     │
-├───────────────────┤  ├───────────────────┤  ├───────────────────┤
-│ Пароль            │  │ Телефон (TOTP)    │  │ Отпечаток пальца  │
-│ PIN-код           │  │ Hardware key      │  │ Face ID           │
-│ Кодовое слово     │  │ Smart card        │  │ Голос             │
-│                   │  │ Passkey device    │  │ Радужная оболочка │
-├───────────────────┤  ├───────────────────┤  ├───────────────────┤
-│ (+) Привычно      │  │ (+) Физическое    │  │ (+) Уникально     │
-│ (-) Фишинг,       │  │     владение      │  │ (-) Нельзя сменить│
-│     утечки,       │  │ (-) Потеря,       │  │     при утечке,   │
-│     угадывание    │  │     кража         │  │     false reject  │
-└───────────────────┘  └───────────────────┘  └───────────────────┘
-
-Дополнительные факторы (emerging):
-┌───────────────────┐  ┌───────────────────┐
-│   SOMETHING YOU   │  │   SOMEWHERE YOU   │
-│       DO          │  │       ARE         │
-│   (поведение)     │  │   (локация)       │
-├───────────────────┤  ├───────────────────┤
-│ Паттерн набора    │  │ GPS-координаты    │
-│ Скорость печати   │  │ IP-адрес          │
-│ Жесты             │  │ Wi-Fi сеть        │
-│ (-) Экспериментал.│  │ (-) Легко подделать│
-└───────────────────┘  └───────────────────┘
+```mermaid
+sequenceDiagram
+    participant U as Person
+    participant C as Browser and authenticator
+    participant R as Relying party
+    U->>R: Start an allowed enrollment or login
+    R->>R: Store challenge, ceremony, account/session, and expiry
+    R->>C: Public-key options with expected RP ID
+    C->>U: Request presence and required local verification
+    U->>C: Approve using supported authenticator
+    C->>R: Credential and ceremony response
+    R->>R: Verify bindings, signed data, and credential policy
+    R->>R: Atomically consume transaction and update state
+    R-->>U: Establish scoped session or complete enrollment
 ```
 
-Критически важно: два фактора одной категории -- это не MFA. Пароль + секретный вопрос = два фактора "знание", а не двухфакторная аутентификация. Настоящая MFA комбинирует разные категории: знание + владение, владение + биометрия.
+During registration, the RP creates options with an unpredictable challenge, an opaque user handle, supported algorithms, and its authenticator policy. It must authorize **which account** receives the new credential before accepting it. An attacker who can enroll their own key into a victim's account needs no cryptographic break afterward. Registration verification checks the ceremony, challenge, origin, RP ID, presence/verification requirements, public-key encoding, and attestation policy before storing the credential.
 
-| Комбинация | Пример | Уровень |
-|-----------|--------|---------|
-| Знание + владение | Пароль + TOTP с телефона | AAL2 (но не phishing-resistant) |
-| Знание + биометрия | PIN + Face ID | AAL2 |
-| Владение + биометрия | Passkey (устройство + Face ID) | AAL2-AAL3 (phishing-resistant) |
-| Знание + знание | Пароль + секретный вопрос | НЕ MFA |
+Attestation can convey evidence about an authenticator and its provenance, subject to trusted metadata and privacy policy. It is not synonymous with a generic device-health verdict. `none` attestation does not establish a manufacturer or hardware model. Some services can accept that deliberately; a hardware-restricted service needs a stronger, supported policy rather than trusting a caller-supplied device label.
 
-Аналогия: сейф с двумя замками *разного типа*. Один открывается ключом (владение), другой -- кодом (знание). Даже если вор узнал код, без физического ключа сейф не откроется. Два кодовых замка -- слабее, чем код + ключ: один метод атаки (подсмотреть) компрометирует оба.
+For authentication, the server resolves the credential to its registered account and validates any returned user handle against that relationship. It checks the expected challenge and ceremony type, configured origin, RP-ID hash, and required flags. The signed bytes are **`authenticatorData || SHA-256(clientDataJSON)`**. Verifying only `authenticatorData`, as the former chapter did, leaves out the client data required by the protocol and is not correct WebAuthn verification.
 
-### TOTP: Time-Based One-Time Password (RFC 6238)
+[WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) became a W3C Recommendation on August 25, 2026. Read its registration and authentication algorithms rather than inferring verification from a simplified diagram. Use a maintained implementation for CBOR/COSE, signature encoding, extensions, and algorithm policy. [SimpleWebAuthn's server documentation](https://simplewebauthn.dev/docs/packages/server) explains the caller's expected-value inputs and persisted credential record.
 
-TOTP -- самый распространённый второй фактор после SMS. Механизм элегантен: клиент и сервер делят общий секрет (обычно 160-320 бит, закодированный в Base32). Одноразовый код вычисляется из этого секрета и текущего времени.
+The [software-authenticator contract](examples/webauthn_contract.mjs) builds an ES256 credential and feeds actual messages to SimpleWebAuthn 14.0.3. Its **17 checks** cover registration, correct assertion validation, wrong origin/RP/challenge/type/key, presence and verification flags, modified client data, the incomplete signature construction, credential IDs, counters, and backup flags. These synthesized messages do not demonstrate browser enforcement, hardware protection, biometric matching, or authenticator certification. The fixture itself chooses flags, which is why those properties need a real authenticator trust policy where required.
 
-Формула: `TOTP = Truncate(HMAC-SHA1(secret_key, floor(unix_timestamp / 30)))`. Результат HMAC -- 160-bit значение. Из него через dynamic truncation извлекаются 4 байта, которые преобразуются в 6-значный код через остаток от деления на 10^6. Каждые 30 секунд `floor(timestamp / 30)` увеличивается на 1 -- и код меняется.
+## Passkeys change credential availability and the user journey
 
-Регистрация происходит через QR-код, содержащий URI формата `otpauth://totp/Service:user@email?secret=BASE32SECRET&issuer=Service`. Приложение (Google Authenticator, Authy, 1Password) сканирует QR, сохраняет секрет и начинает генерировать коды. Сервер принимает код из текущего 30-секундного окна и соседних (±1 окно), чтобы компенсировать рассинхронизацию часов (clock drift).
+A passkey is a FIDO discoverable credential used for passwordless sign-in. Passkeys can be **synced** or **device-bound**. A platform authenticator is not necessarily nonexportable, and a roaming security key is not defined by cloud synchronization. Discoverability lets the authenticator offer credentials without the RP first sending a username-specific credential list; it does not dispense with account binding on the server.
 
-```
-Механизм TOTP:
+With synced passkeys, the provider's protected synchronization and recovery system makes credentials available on additional authorized devices. Private keys are not sent to the RP, but claiming they “never leave the original device” is incorrect for synced credentials. Apple's [passkey security guide](https://support.apple.com/en-us/102195) describes its protected synchronization architecture. Cross-device use and credential-provider support depend on actual platforms and versions; do not substitute an adoption percentage for a tested client matrix.
 
-  Регистрация (однократно):
-  ┌────────┐  QR с секретом (Base32)  ┌────────────────┐
-  │ Сервер │ ────────────────────────▶ │ Authenticator  │
-  │        │                           │ (Google Auth)  │
-  └────────┘                           └────────────────┘
-  Оба хранят: SECRET = "JBSWY3DPEHPK3PXP"
+WebAuthn's backup-eligibility and backup-state flags distinguish whether a credential can be backed up and whether it is currently backed up. They do not identify a cloud provider or prove that a particular backup can be recovered. Signature counters are also not a universal login count: zero counters are permitted, and a non-increasing nonzero counter is a risk signal with possible cloning, malfunction, or ordering explanations. Preserve the library's result and apply a documented policy; challenge freshness and consumption remain essential even with a counter.
 
-  Генерация кода (каждые 30 сек):
+Conditional mediation can offer passkeys through browser autofill. The username field commonly uses `autocomplete="username webauthn"`, and the credential request uses conditional mediation when supported. Detect capability, keep a deliberate alternative action, handle cancellation, and bind the returned response to the same server transaction. “Autofill first” is a user-interface choice, not an assurance level or an instruction to remove recovery.
 
-  unix_time = 1707500000
-  time_step = floor(1707500000 / 30) = 56916666
+Phishing resistance follows from the authenticator/client/RP bindings under their assumptions. It does not guarantee an uncompromised endpoint, prevent a stolen established session, or authorize a payment simply because login succeeded. A step-up ceremony must bind to the right account and operation, and the server must decide whether the authentication is sufficiently recent and strong for that operation.
 
-  Authenticator:                    Сервер:
-  HMAC-SHA1(secret, 56916666)      HMAC-SHA1(secret, 56916666)
-  → truncate → "482901"            → truncate → "482901"
+## Enrollment and recovery are authority changes
 
-  Пользователь вводит: 482901
-  Сервер проверяет:    482901 == 482901 → OK
+Adding a TOTP seed, passkey, phone number, or recovery address can give a new party future access. Require appropriate recent authentication, bind the action to the intended account, notify through existing trusted channels, and retain an audit trail that excludes raw secrets. Do not let an ordinary stolen session enroll a permanent replacement authenticator without considering the increased authority.
 
-  Сервер также принимает:
-  - код для 56916665 (предыдущие 30 сек) -- clock drift
-  - код для 56916667 (следующие 30 сек) -- clock drift
+Recovery codes are usually random one-use secrets with protected storage and an explicit purpose. Email magic links can simplify occasional sign-in, but access to the mailbox and its own recovery becomes part of the account's security. A link can leak through forwarding or telemetry, and automated scanners can visit it before the person does. Avoid completing a sensitive action on an unauthenticated GET alone; use a confirmation/transaction flow and a defined scanner/cross-device policy. NIST explicitly excludes email as an out-of-band authenticator in its specified authentication model; a consumer product's email workflow is not thereby certified to a NIST AAL.
+
+```mermaid
+flowchart LR
+    A[Existing trusted authenticator] --> B[Authorize enrollment change]
+    C[Approved recovery evidence] --> D[Recovery policy and containment]
+    B --> E[Bind new credential to account]
+    D --> E
+    E --> F[Notify and record change]
+    D --> G[Revoke or restrict old authority]
+    G --> H[Check sessions, tokens, and decision caches]
 ```
 
-Следующий фрагмент иллюстрирует концепцию вычисления TOTP -- в production всегда используйте проверенную библиотеку (kotlinx-datetime, Apache Commons Codec).
+The local lifecycle model binds a recovery bearer to an account, purpose, and expiry, stores only its digest, and atomically consumes it while incrementing an account epoch. Its tests show one concurrent winner and demonstrate that a cached old epoch remains old. This is a state-transition example, not proof that email delivery or support identity verification is secure. A recipient must consult current state for an epoch change to affect its decision.
 
-```kotlin
-// Концепция TOTP: HMAC от секрета + временного окна
-fun generateTOTP(secretKey: ByteArray): String {
-    val timeStep = System.currentTimeMillis() / 1000 / 30  // 30-сек окно
-    val timeBytes = ByteBuffer.allocate(8)
-        .putLong(timeStep).array()                         // 8-byte big-endian
-    val hmac = Mac.getInstance("HmacSHA1").apply {
-        init(SecretKeySpec(secretKey, "HmacSHA1"))
-    }.doFinal(timeBytes)
-    // Dynamic truncation: последний nibble → offset → 4 байта → 6 цифр
-    val offset = hmac.last().toInt() and 0x0F
-    val code = ((hmac[offset].toInt() and 0x7F) shl 24 or
-        (hmac[offset + 1].toInt() and 0xFF shl 16) or
-        (hmac[offset + 2].toInt() and 0xFF shl 8) or
-        (hmac[offset + 3].toInt() and 0xFF)) % 1_000_000
-    return code.toString().padStart(6, '0')  // Ведущие нули важны
-}
-```
+Plan for a lost authenticator before rollout: multiple enrolled credentials, accessible alternatives, protected recovery codes, and a carefully governed support path can serve different populations. A forced password fallback can weaken an intended phishing-resistant policy, while a universal biometric requirement can exclude people or devices. Make the acceptable recovery assurance, delay, notification, and containment decisions explicit instead of calling recovery “solved” by a backup button.
 
-Этот код показывает внутреннюю механику, но в реальных системах критичны дополнительные аспекты: rate limiting на проверку кодов (6 цифр = 1M комбинаций -- без rate limiting brute force тривиален), шифрование TOTP-секретов на сервере (если БД утечёт, атакующий не должен получить секреты в открытом виде) и корректная обработка clock drift.
+## Platform biometrics and rollout need separate validation
 
-### HOTP: counter-based одноразовые пароли (RFC 4226)
+On Apple platforms, LocalAuthentication can evaluate a local policy; Keychain access control can gate use of a protected item. An arbitrary successful `LAContext` call is not itself a fresh remote proof, and a `ThisDeviceOnly` accessibility class does not automatically mean the key was generated in Secure Enclave. For Android, [BiometricPrompt and Keystore integration](https://developer.android.com/identity/sign-in/biometric-auth) distinguishes authenticator strengths and cryptographic operations. `CryptoObject` support and allowed fallback depend on the platform and selected policy.
 
-HOTP -- предшественник TOTP, использующий счётчик вместо времени: `HOTP = Truncate(HMAC-SHA1(secret, counter))`. Каждое использование увеличивает counter на 1. Проблема: если пользователь нажал кнопку на токене 5 раз, не введя коды, counter на клиенте ушёл вперёд. Сервер компенсирует это look-ahead window (проверяет следующие N значений), но при большом расхождении требуется ресинхронизация. TOTP избавлен от этой проблемы -- время является общим "счётчиком", не требующим синхронизации. HOTP встречается в аппаратных токенах без часов и в legacy-системах.
+Claims that Face ID cannot be spoofed by any mask, that every Android face sensor has the same strength, or that every local biometric result is signed by StrongBox are too broad. Follow the relevant platform threat model and supported device behavior. [Ios Permissions Security](../../200-platforms/ios/09-system/ios-permissions-security.md) and [Android Permissions Security](../../200-platforms/android/10-quality/android-permissions-security.md) supply the platform route, but their individual review dates still matter.
 
----
+Measure enrollment completion, login success, recovery outcomes, cancellation, and accessibility failures without logging secret material. Distinguish an unavailable authenticator from user refusal and from an invalid cryptographic response. Roll out with a tested combination of browsers, native credential providers, security keys, managed devices, and account-recovery paths. This is more useful than unsupported forecasts about how many years passwords will remain.
 
-## WebAuthn/FIDO2: аутентификация на публичных ключах
+## Reproduce and extend the exercises
 
-Переход от паролей и TOTP к WebAuthn -- это не эволюция, а смена парадигмы. Пароль и TOTP -- shared secrets: обе стороны знают секрет. WebAuthn -- asymmetric crypto: сервер знает только публичный ключ, приватный ключ *никогда* не покидает устройство. Компрометация сервера не компрометирует аутентификацию.
+The [Python requirements](examples/authenticator_requirements.txt) pin the actual hash and XML-verification runtime. The [Node manifest](examples/webauthn-runtime/package.json) and [lock](examples/webauthn-runtime/package-lock.json) pin WebAuthn dependencies. Install into a private temporary environment, then run `password_hash_contract.py` and `webauthn_contract.mjs` with an absolute `node_modules` directory argument. The standard-library tests run through unittest discovery in `examples/`. These examples use public fixture keys or ephemeral keys and make no real-account requests.
 
-### Архитектура
+1. Explain why a salt prevents shared precomputation but does not stop guessing one weak password. Identify what a separately stored pepper changes.
+2. A TOTP is accepted twice within thirty seconds. Identify the missing state transition and the race that a read-then-write implementation permits.
+3. A passkey assertion has a valid signature and the right RP-ID hash but a challenge from another login. Explain the remaining attack and the required transaction binding.
+4. A synced passkey has user verification enabled. Explain why that does not make it an AAL3 authenticator under NIST 800-63B-4.
+5. An employee recovers an account through email, while an old session still works. Trace the authority that must be contained and the cache assumptions needed to meet a revocation objective.
 
-WebAuthn определяет три роли. **Relying Party (RP)** -- сервер, которому нужна аутентификация (ваш сайт, API). **Client** -- браузер, посредник между RP и authenticator, отвечающий за origin validation. **Authenticator** -- устройство или модуль, генерирующий и хранящий криптографические ключи.
-
-Authenticators бывают двух типов. **Platform authenticator** -- встроен в устройство: Secure Enclave (iPhone), TPM (Windows), TEE (Android). Преимущество: всегда доступен, не нужно ничего носить с собой. Недостаток: привязан к конкретному устройству. **Roaming authenticator** -- внешнее устройство: YubiKey, Google Titan Key, SoloKeys. Подключается по USB, NFC или BLE. Преимущество: работает с любым компьютером. Недостаток: можно потерять.
-
-### Регистрация (credential creation)
-
-При регистрации authenticator генерирует новую пару ключей, привязанную к конкретному origin (домену). Сервер получает только публичный ключ.
-
-```
-WebAuthn: Регистрация (credential creation)
-
-  Пользователь       Браузер (Client)       Authenticator          Сервер (RP)
-       │                    │                     │                     │
-       │  "Создать passkey" │                     │                     │
-       │───────────────────▶│                     │                     │
-       │                    │  1. POST /register  │                     │
-       │                    │─────────────────────────────────────────▶│
-       │                    │                     │   2. Challenge      │
-       │                    │                     │   (32+ случайных   │
-       │                    │◀─────────────────────────────────────────│   байт)
-       │                    │                     │                     │
-       │                    │  3. navigator       │                     │
-       │                    │  .credentials       │                     │
-       │                    │  .create(options)   │                     │
-       │                    │────────────────────▶│                     │
-       │                    │                     │                     │
-       │  4. Подтвердить    │                     │                     │
-       │  (Face ID / PIN)   │                     │                     │
-       │───────────────────▶│                     │                     │
-       │                    │  5. Новая пара      │                     │
-       │                    │  ключей для origin  │                     │
-       │                    │  "example.com"      │                     │
-       │                    │◀────────────────────│                     │
-       │                    │                     │                     │
-       │                    │  6. Публичный ключ + attestation         │
-       │                    │─────────────────────────────────────────▶│
-       │                    │                     │  7. Сохранить       │
-       │                    │                     │     публичный ключ │
-       │                    │                     │     + credential ID │
-       │                    │                     │                     │
-       │                    │    Приватный ключ ОСТАЁТСЯ               │
-       │                    │    на устройстве (Secure Enclave/TEE)    │
-```
-
-### Аутентификация (assertion)
-
-При входе сервер отправляет challenge. Authenticator проверяет origin, находит credential для этого домена, подписывает challenge приватным ключом. Сервер проверяет подпись публичным ключом. Приватный ключ не раскрывается -- передаётся только подпись.
-
-Серверная проверка assertion в TypeScript -- обратите внимание на проверку origin, которая обеспечивает phishing resistance.
-
-```typescript
-// Проверка assertion: origin binding -- основа phishing resistance
-async function verifyAssertion(
-  assertion: AuthenticatorAssertionResponse,
-  storedCredential: StoredCredential
-) {
-  const clientData = JSON.parse(
-    Buffer.from(assertion.clientDataJSON).toString()
-  );
-  // КРИТИЧЕСКАЯ ПРОВЕРКА: origin должен совпадать с нашим доменом
-  if (clientData.origin !== 'https://example.com') {
-    throw new Error('Origin mismatch — возможен phishing');
-  }
-  // Проверка подписи сохранённым публичным ключом
-  const isValid = await crypto.subtle.verify(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    storedCredential.publicKey,
-    assertion.signature,     // Подпись приватным ключом (на устройстве)
-    assertion.authenticatorData
-  );
-  if (!isValid) throw new Error('Invalid signature');
-}
-```
-
-Проверка origin -- именно то свойство, которое делает WebAuthn phishing-resistant. Credential привязан к конкретному домену (`example.com`). Если пользователь зайдёт на `examp1e.com` (фишинговый сайт), authenticator не найдёт credential для этого origin и не подпишет challenge. Это не "сложно обойти" -- это *математически невозможно* в рамках протокола.
-
-### Phishing resistance: почему это важно
-
-Сравним phishing resistance разных методов. Пароль: пользователь вводит на любом сайте, который попросит -- нулевая привязка к домену. TOTP: 6-значный код не привязан к домену -- пользователь введёт его на фишинговом сайте так же легко, как на настоящем. Real-time phishing proxy (Evilginx2, Modlishka) перехватывает оба фактора одновременно. WebAuthn/Passkeys: credential привязан к origin -- authenticator физически отказывается подписывать challenge для чужого домена. Фишинг невозможен.
-
----
-
-## Passkeys: WebAuthn для массового пользователя
-
-### Что изменили passkeys
-
-WebAuthn до passkeys имел критическую проблему: credential привязан к одному физическому устройству. Потерял телефон -- потерял все WebAuthn credentials. Купил новый ноутбук -- регистрация заново на каждом сайте. Для security-энтузиастов это допустимо. Для обычного пользователя -- барьер, убивающий adoption.
-
-Passkeys -- это discoverable WebAuthn credentials, синхронизируемые через облачное хранилище. iCloud Keychain синхронизирует passkeys между всеми Apple-устройствами пользователя (end-to-end encrypted). Google Password Manager -- между Android-устройствами и Chrome. 1Password, Dashlane, Bitwarden -- кросс-платформенно. Криптография остаётся той же (ECDSA/Ed25519, origin binding), но UX становится сопоставим с автозаполнением паролей.
-
-Аналогия из реального мира: цифровой ключ от автомобиля. Ваш цифровой ключ синхронизирован между iPhone, Apple Watch и телефоном супруга через iCloud. Потеряли телефон -- ключ остаётся на часах и в облаке. Купили новый телефон -- ключ появляется автоматически. Ключ нельзя скопировать вне экосистемы (end-to-end encrypted sync), нельзя использовать для другой машины (origin binding) и невозможно подделать (asymmetric crypto). Но при этом вы не думаете о криптографии -- просто подносите телефон к машине.
-
-### Данные adoption (2025)
-
-Passkeys перешли из "emerging technology" в mainstream. Google: 800M+ аккаунтов с passkeys, 352% рост год к году, 2.5B аутентификаций. Microsoft: passkeys по умолчанию для новых аккаунтов с мая 2025, рост использования 120%. Apple: расширенная кросс-платформенная поддержка в iOS 26. FIDO Alliance: 15B+ аккаунтов поддерживают passkey-аутентификацию, 1B+ людей активировали хотя бы один passkey.
-
-Adoption по платформам неравномерен: ~55-60% на мобильных устройствах (встроенная биометрия делает UX бесшовным), ~20% на десктопе (меньше устройств с биометрией). Enterprise-сектор отстаёт: legacy-системы, compliance-требования, необходимость поддерживать сотни internal tools. Passkeys сосуществуют с паролями ещё минимум 5-7 лет.
-
-### Conditional UI (Autofill)
-
-Одна из причин успеха passkeys -- интеграция в привычный UX. Conditional UI позволяет браузеру показывать passkeys в том же autofill-dropdown, где появляются сохранённые пароли. Пользователю не нужно искать кнопку "Login with passkey" -- браузер предлагает passkey рядом с паролем. При наличии passkey он отображается первым, мотивируя пользователя к переходу.
-
-Для разработчика интеграция требует `autocomplete="webauthn"` на поле ввода и вызова `navigator.credentials.get()` с флагом `mediation: "conditional"`. Браузер сам управляет UI -- не нужен custom passkey modal или отдельная кнопка.
-
----
-
-## Magic Links
-
-Magic link -- URL с криптографически случайным токеном, отправляемый на email пользователя. Механизм: сервер генерирует токен (256+ бит), сохраняет его хеш с привязкой к email и TTL (15-30 минут), отправляет ссылку `https://app.com/auth/verify?token=abc123`. Пользователь кликает -- сервер проверяет хеш токена, время, одноразовость. Токен использован -- удаляется.
-
-UX-компромиссы: зависимость от доступа к email (нет email -- нет входа), задержка доставки (5-30 секунд, иногда минуты), плохо работает для мобильных приложений (переключение между email-клиентом и приложением, Universal Links/App Links помогают, но не всегда). Magic links популярны в SaaS (Slack, Notion, Medium) и хороши для low-frequency login, но не подходят для приложений с частым входом.
-
----
-
-## Биометрическая аутентификация
-
-### Критически важное различие
-
-Самое опасное заблуждение о биометрии: "Face ID/Touch ID -- это аутентификация по лицу/отпечатку". Нет. Биометрические данные *не передаются серверу*. Биометрия используется локально для разблокировки криптографического ключа, а ключ аутентифицирует пользователя. Ваш отпечаток пальца не "путешествует" по сети -- он никогда не покидает Secure Enclave (iOS) или TEE (Android).
-
-Это фундаментальное различие. Если бы отпечаток передавался серверу, утечка базы данных скомпрометировала бы биометрию навсегда -- нового пальца не вырастить. Но поскольку биометрия остаётся локальной, компрометация сервера не влияет на неё. Сервер хранит только публичный ключ, который бесполезен для атакующего.
-
-### iOS: Face ID / Touch ID и Secure Enclave
-
-На iOS биометрические данные обрабатываются в Secure Enclave -- отдельном процессоре с изолированной памятью, физически отделённом от основного CPU. Операционная система *не имеет доступа* к biometric templates. Приложение использует LAContext для запроса биометрии, результат -- разблокировка ключа в Keychain. Флаг `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` гарантирует, что ключ не синхронизируется и не покидает устройство.
-
-Face ID использует TrueDepth-камеру с инфракрасным проектором -- 30,000 точек создают карту глубины лица. Обмануть фотографией невозможно (нет глубины), 3D-маской -- тоже (материал отражает ИК-излучение иначе, чем живая кожа). Подробная платформенная реализация -- в [[ios-permissions-security]].
-
-### Android: BiometricPrompt и классы биометрии
-
-Android определяет три класса биометрии. **Class 3 (Strong):** hardware-backed, spoof-resistant, Spoofing Acceptance Rate < 7%. Включает качественные fingerprint-сканеры и Face Authentication с глубинной картой (Face Unlock на Pixel). Результат подписывается аппаратным ключом в TEE или StrongBox. **Class 2 (Weak):** convenience biometric, менее строгая проверка -- некоторые fingerprint-сканеры бюджетных устройств. **Class 1:** минимальная безопасность, непригодна для финансовых операций.
-
-BiometricPrompt API унифицирует работу со всеми типами. Для криптографических операций используется KeyStore с `setUserAuthenticationRequired(true)` -- ключ заблокирован до прохождения биометрии. Liveness detection защищает от фотографий и 3D-моделей. Подробная платформенная реализация -- в [[android-permissions-security]].
-
----
-
-## SMS OTP: почему этот метод уходит в прошлое
-
-SMS OTP был первым массовым вторым фактором с начала 2010-х. Он лучше, чем ничего. Но его уязвимости настолько серьёзны, что NIST SP 800-63-4 явно не рекомендует SMS для AAL2+.
-
-**SIM-swapping.** Атакующий звонит оператору, представляется жертвой и переводит номер на свою SIM-карту. Социальная инженерия, поддельные документы, подкуп сотрудников -- всё используется. После переноса номера все SMS приходят атакующему. FBI в 2024 году зарегистрировало более 68,000 обращений по SIM swap с убытками более $68M. Это не экзотическая атака -- это индустрия.
-
-**SS7 protocol interception.** SS7 (Signaling System 7) -- протокол сигнализации телекоммуникационных сетей, разработанный в 1970-х, когда участниками были только государственные операторы. Сегодня доступ к SS7 можно получить за несколько тысяч долларов. Через SS7 перехватываются SMS, отслеживается местоположение абонента, перенаправляются вызовы. Атака не требует физического доступа к устройству жертвы.
-
-**Регуляторное давление растёт.** ОАЭ: мандат об устранении SMS OTP к марту 2026 для всех государственных сервисов. Европейская PSD2 ужесточает требования к Strong Customer Authentication. NIST: SMS не рекомендован для AAL2+. Тренд однозначен.
-
-SMS OTP остаётся допустимым для low-risk сценариев (подтверждение подписки, некритичные аккаунты). Но для финансов, здравоохранения, enterprise -- SMS больше не считается достаточным.
-
----
-
-## NIST SP 800-63-4 (июль 2025): уровни аутентификации
-
-NIST определяет три Authentication Assurance Level (AAL) -- уровня гарантий аутентификации. Для федеральных систем США это *требования*, для остальной индустрии -- де-факто стандарт.
-
-| | AAL1 | AAL2 | AAL3 |
-|---|---|---|---|
-| **Факторы** | 1 (любой) | 2+ (MFA) | 2+ (один hardware-bound) |
-| **Phishing-resistant** | Не требуется | РЕКОМЕНДОВАНО | ТРЕБУЕТСЯ |
-| **Hardware authenticator** | Не требуется | Не требуется | ТРЕБУЕТСЯ |
-| **Допустимые методы** | Пароль | Passkey, FIDO2 key + PIN | YubiKey с PIN, passkey + biometric |
-| **SMS OTP** | Допустим | Не рекомендован | Недопустим |
-| **Argon2id** | Рекомендован | Рекомендован | Рекомендован |
-| **Примеры** | Форум, блог | Банкинг, SaaS, email | Гос. системы, оборонка, здравоохранение |
-
-Главное изменение: для AAL2 теперь *рекомендована* phishing-resistant аутентификация. Passkeys/WebAuthn квалифицируются для AAL2 и AAL3. TOTP -- для AAL2 (но без phishing resistance). SMS OTP -- формально допустим только для AAL1. Это определяет архитектурные решения: если продукт обрабатывает финансовые данные, passkeys -- не "приятный бонус", а compliance-требование.
-
----
-
-## Распространённые заблуждения
-
-**"Биометрия -- это пароль."** Нет. Пароль -- shared secret, передаваемый серверу. Биометрия -- локальное подтверждение, разблокирующее криптографический ключ. Отпечаток не "путешествует" по сети. Компрометация сервера не раскрывает биометрию -- потому что её там никогда не было.
-
-**"Длинные пароли всегда лучше."** Частично. Entropy (энтропия) важнее длины. Пароль `aaaaaaaaaaaaaaaa` (16 символов, ~0 бит энтропии) слабее, чем `k9#Lm2$x` (8 символов, ~52 бит). Но при равной случайности длина побеждает: каждый дополнительный символ из 95-символьного ASCII charset добавляет ~6.5 бит энтропии.
-
-**"MFA делает пароль неважным."** Нет. Если первый фактор -- `123456`, а второй -- TOTP, real-time phishing proxy (Evilginx2) перехватывает оба фактора одновременно. MFA повышает планку, но не компенсирует катастрофически слабый первый фактор.
-
-**"Passkeys заменяют все методы аутентификации."** Нет. Passkeys -- для человек-к-машине аутентификации. Machine-to-machine (service-to-service) использует API keys, mutual TLS, OAuth client credentials. CLI-инструменты используют Device Authorization Flow (RFC 8628). Shared accounts плохо совместимы с passkeys. Passkeys не универсальны.
-
-**"SMS OTP достаточно для всего."** Нет. SIM-swapping и SS7 -- не теоретические угрозы, а ежедневная реальность. FBI: 68,000+ случаев SIM swap в 2024. Для финансов и здравоохранения SMS OTP недопустим по NIST и по здравому смыслу.
-
----
-
-## Подводные камни
-
-**Passkey account recovery.** Что если пользователь потерял ВСЕ устройства и не имеет доступа к облачному аккаунту? Это нерешённая проблема индустрии. Варианты: recovery codes (пользователи теряют их в 40%+ случаев), trusted contacts (Apple), identity verification через поддержку (дорого, уязвимо к социальной инженерии). Проектируйте recovery flow *до* запуска passkeys, не после.
-
-**Biometric false rejection.** Мокрые пальцы не распознаются Touch ID. Face ID хуже работает с масками. Люди с определёнными заболеваниями кожи не могут использовать fingerprint. Accessibility -- не опция, а требование: всегда предоставляйте альтернативный метод (PIN, password).
-
-**TOTP secret storage.** Если пользователь потерял телефон и не сохранил backup codes -- восстановление доступа превращается в кошмар для поддержки. На сервере TOTP-секреты должны храниться зашифрованными (не в открытом виде). При настройке MFA всегда генерируйте recovery codes и настоятельно рекомендуйте их сохранить.
-
-**Password hashing DoS.** Argon2id с параметрами 64MB/3 итерации -- ~300ms CPU + 64MB RAM на один запрос. Если атакующий отправляет 1000 запросов на `/login` в секунду, это 64 GB RAM и 300 секунд CPU-time. Rate limiting на login endpoint обязателен. Также рассмотрите proof-of-work challenge перед хешированием.
-
----
-
-## Когда НЕ применяется
-
-Беспарольная аутентификация -- не серебряная пуля. Есть контексты, где passkeys и биометрия неприменимы или неуместны.
-
-**Machine-to-machine.** Сервисы общаются между собой без участия человека. API keys, mutual TLS, OAuth client credentials, service accounts -- здесь нет "пользователя", который приложит палец. Passkeys здесь бессмысленны. Подробнее в [[auth-sessions-jwt-tokens]] (API-токены) и будущем [[auth-api-service-patterns]].
-
-**Shared devices.** Киоски, терминалы в аэропортах, компьютеры в библиотеках. Биометрическая аутентификация на shared device создаёт риск: passkey может остаться на устройстве, доступном следующему пользователю. Для shared devices -- одноразовые коды или QR-based аутентификация через личный телефон.
-
-**Headless/CLI environments.** Терминал без GUI не может показать биометрический prompt или QR-код passkey. Для CLI используется Device Authorization Flow (RFC 8628): пользователь получает URL и код, открывает URL на устройстве с GUI, вводит код и авторизуется. Passkey используется на этапе авторизации через браузер, но не напрямую в CLI.
-
----
-
-## Связь с другими темами
-
-**[[authentication-authorization]]** -- hub-файл, дающий обзор AuthN vs AuthZ, основные способы аутентификации, OAuth 2.0, RBAC/ABAC. Текущий материал углубляет конкретные механизмы подтверждения личности: password hashing, MFA, WebAuthn, passkeys. Рекомендуется как prerequisite -- без понимания общей картины детали теряют контекст.
-
-**[[auth-sessions-jwt-tokens]]** -- разбирает, что происходит ПОСЛЕ аутентификации: как сохранять состояние (sessions vs JWT vs opaque tokens). Passkeys и MFA определяют, КАК пользователь подтверждает личность. Sessions и JWT определяют, КАК сервер помнит об этом подтверждении между запросами. Два файла -- две стороны одного процесса.
-
-**[[auth-enterprise-sso]]** -- MFA и passkeys в enterprise-контексте: интеграция FIDO2 с SSO (SAML, OIDC), управление passkeys через MDM, compliance-требования (SOC 2, ISO 27001). Если вы строите B2B продукт -- enterprise SSO с passkey support будет требованием крупных клиентов.
-
-**[[security-cryptography-fundamentals]]** -- криптографический фундамент всего в этом файле: хеш-функции (SHA-256, bcrypt, Argon2) для password hashing, HMAC-SHA1 для TOTP, ECDSA/Ed25519 для WebAuthn, public-key crypto для passkeys. Без понимания криптографических примитивов passkeys остаются "магией".
-
-**[[android-permissions-security]]** и **[[ios-permissions-security]]** -- платформенная реализация биометрии и WebAuthn. BiometricPrompt + KeyStore + Credential Manager API на Android. LAContext + Secure Enclave + AuthenticationServices на iOS. Текущий файл описывает концепции и протоколы; платформенные файлы -- конкретный код, API и подводные камни.
-
----
-
-## Источники
-
-### Теоретические основы
-
-**Bonneau, J. et al. (2012). "The Quest to Replace Passwords: A Framework for Comparative Evaluation of Web Authentication Schemes"** — фундаментальная работа от Cambridge и Microsoft Research. Авторы определили 25 свойств (usability, deployability, security), по которым оцениваются все альтернативы паролям, и проанализировали 35 схем. Ни одна не превосходила пароли по всем критериям одновременно -- что объясняет, почему замена паролей заняла десятилетия. **Почему читать:** даёт framework для оценки любого метода аутентификации -- включая passkeys.
-
-**Grassi, P. et al. (2025). NIST SP 800-63-4 "Digital Identity Guidelines"** — обновлённый национальный стандарт: рекомендации по password hashing (Argon2id), отказ от complexity requirements и принудительной ротации, уровни аутентификации (AAL1-3), требования к phishing-resistant MFA, запрет security questions. **Почему читать:** де-факто стандарт для всей индустрии.
-
-**Brand, C. et al. (2019). W3C Web Authentication: An API for accessing Public Key Credentials** — W3C Recommendation, определяющая WebAuthn API -- протокол, на котором построены passkeys. **Почему читать:** техническая спецификация на уровне отдельных полей (`PublicKeyCredentialCreationOptions`, `AuthenticatorAttestationResponse`, origin validation).
-
-**Provos, N. & Mazieres, D. (1999). "A Future-Adaptable Password Scheme"** — оригинальная статья о bcrypt. 8 страниц, одна ключевая идея (adaptive cost factor), 27 лет релевантности. **Почему читать:** образец элегантного инженерного мышления.
-
-**Biryukov, A., Dinu, D., Khovratovich, D. (2015). "Argon2: the memory-hard function for password hashing and other applications"** — описание победителя Password Hashing Competition. Объясняет, почему memory-hardness критична, и как Argon2 достигает настраиваемого баланса между временем, памятью и параллелизмом.
-
-**M'Raihi, D. et al. (2005). RFC 4226: HOTP — An HMAC-Based One-Time Password Algorithm.** IETF. — формальная спецификация HOTP, фундамент для TOTP (RFC 6238) и аппаратных токенов.
-
-### Практические руководства
-
-**FIDO Alliance. (2024). "Passkeys Developer Guide".** — практическое руководство по реализации passkeys: регистрация, аутентификация, conditional UI, cross-device flows. Содержит примеры для веб и мобильных платформ.
-
-**OWASP. (2025). "Multi-Factor Authentication Cheat Sheet".** — рекомендации по выбору и реализации MFA: какие факторы комбинировать, как обрабатывать recovery, rate limiting для OTP.
-
-**Yubico. (2024). "WebAuthn Developer Guide".** — пошаговое руководство по реализации серверной и клиентской части WebAuthn с примерами кода и обработкой edge cases.
-
----
-
-*Создано: 2026-02-11*
-
----
-
-## Проверь себя
-
-> [!question]- Почему memory-hardness Argon2id критичнее, чем увеличение числа итераций PBKDF2, при защите от GPU-атак?
-> GPU имеет тысячи ядер, но ограниченный объём памяти на каждое ядро. PBKDF2 не требует значительной RAM, поэтому GPU может атаковать с полной параллельностью (миллиарды хешей в секунду). Argon2id требует 64+ MB на каждое вычисление, что ограничивает параллелизм GPU до сотен потоков вместо тысяч -- разница в эффективности атаки составляет шесть порядков. Увеличение итераций PBKDF2 линейно замедляет атаку, но не устраняет преимущество GPU в параллелизме.
-
-> [!question]- Компания использует TOTP как второй фактор и считает систему защищённой от фишинга. Проанализируйте, почему это убеждение ошибочно, и предложите альтернативу.
-> TOTP-код -- это 6-значное число, не привязанное к домену. Пользователь введёт его на фишинговом сайте так же легко, как на настоящем. Real-time phishing proxy (Evilginx2, Modlishka) перехватывает и пароль, и TOTP одновременно, ретранслируя их на настоящий сервер. Для phishing resistance необходимы WebAuthn/passkeys, где credential криптографически привязан к origin -- authenticator откажется подписывать challenge для чужого домена.
-
-> [!question]- Как связаны концепции из криптографии (HMAC, асимметричное шифрование, цифровые подписи) с тремя разными механизмами аутентификации: TOTP, password hashing и passkeys?
-> TOTP использует HMAC-SHA1: общий секрет + текущее время дают одноразовый код. Password hashing (Argon2id, bcrypt) использует KDF -- однонаправленные функции для безопасного хранения паролей. Passkeys используют асимметричную криптографию и цифровые подписи (ECDSA/Ed25519): приватный ключ подписывает challenge, сервер проверяет подпись публичным ключом. Каждый механизм опирается на разные криптографические примитивы, обеспечивая разный уровень безопасности.
-
-> [!question]- Вы проектируете систему аутентификации для мобильного банковского приложения. Какой уровень AAL по NIST SP 800-63-4 вы выберете и какие конкретные методы реализуете?
-> Для банковского приложения необходим минимум AAL2, желательно AAL3. Реализация: passkeys как основной метод (phishing-resistant, удовлетворяет AAL2-AAL3), биометрия (Face ID / BiometricPrompt) для разблокировки приватного ключа на устройстве, hardware-backed ключи через Secure Enclave (iOS) или StrongBox (Android). SMS OTP недопустим для AAL2+ по NIST. TOTP допустим для AAL2, но не обеспечивает phishing resistance. Recovery flow: recovery codes + trusted contacts.
-
----
-
-## Ключевые карточки
-
-Почему MD5 и SHA-256 непригодны для хеширования паролей?
-?
-Они проектировались для скорости. GPU вычисляет ~70 миллиардов MD5 или ~22 миллиарда SHA-256 хешей в секунду, что позволяет перебрать 8-символьный пароль за часы. KDF (bcrypt, Argon2id) намеренно замедляют каждую попытку.
-
-Что такое memory-hardness и почему она важна для password hashing?
-?
-Memory-hardness означает, что для вычисления одного хеша требуется значительный объём RAM (например, 64 MB для Argon2id). GPU имеет тысячи ядер, но ограниченную память, поэтому параллельные атаки становятся непрактично дорогими.
-
-Чем passkey отличается от обычного WebAuthn credential?
-?
-Passkey -- это discoverable WebAuthn credential, синхронизируемый через облачное хранилище (iCloud Keychain, Google Password Manager). Обычный WebAuthn credential привязан к одному устройству -- потеря устройства означает потерю доступа.
-
-Как WebAuthn обеспечивает phishing resistance?
-?
-Credential криптографически привязан к origin (домену). Authenticator проверяет origin и отказывается подписывать challenge для чужого домена. Фишинговый сайт examp1e.com не получит подпись для credential, зарегистрированного на example.com.
-
-Какие три параметра определяют стоимость Argon2id?
-?
-Memory (объём RAM, рекомендация OWASP: 64 MB+), time (число проходов по памяти, рекомендация: 3+), parallelism (число потоков, обычно 1-4). Memory -- самый эффективный рычаг против GPU-атак.
-
-Почему NIST SP 800-63-4 отказался от complexity requirements и принудительной ротации паролей?
-?
-Complexity requirements ведут к предсказуемым паттернам (P@ssw0rd!, Summer2025!). Принудительная ротация порождает последовательности (Password1, Password2). Оба подхода создают иллюзию безопасности, но на практике ослабляют пароли.
-
-Почему биометрия (Face ID, Touch ID) -- это НЕ передача пароля серверу?
-?
-Биометрические данные никогда не покидают устройство. Они используются локально для разблокировки криптографического ключа в Secure Enclave (iOS) или TEE (Android). Сервер получает только подпись, созданную этим ключом, а не биометрию.
-
-Почему SMS OTP не рекомендован NIST для AAL2 и выше?
-?
-SMS уязвим к SIM-swapping (перенос номера на SIM атакующего) и перехвату через SS7 (протокол 1970-х без защиты от несанкционированного доступа). FBI зарегистрировало более 68,000 случаев SIM swap в 2024 году.
-
-Что такое TOTP и из каких компонентов вычисляется одноразовый код?
-?
-TOTP (Time-Based One-Time Password) -- код, вычисляемый по формуле HMAC-SHA1(shared_secret, floor(unix_time / 30)). Из результата HMAC через dynamic truncation извлекается 6-значный код. Код меняется каждые 30 секунд.
-
-В чём ключевое отличие AAL2 от AAL3 по NIST SP 800-63-4?
-?
-AAL2 требует MFA и рекомендует phishing-resistant методы. AAL3 требует MFA с обязательным hardware-bound authenticator (YubiKey, Secure Enclave) и обязательной phishing resistance. AAL3 применяется для гос. систем, обороны, здравоохранения.
-
----
-
-## Куда дальше
-
-| Направление | Файл | Зачем |
-|-------------|------|-------|
-| Общая картина AuthN и AuthZ | [[authentication-authorization]] | Вернуться к hub-файлу и увидеть, как password hashing, MFA и passkeys вписываются в общую архитектуру аутентификации и авторизации |
-| Сессии и токены после аутентификации | [[auth-sessions-jwt-tokens]] | Понять, что происходит после успешной аутентификации: как сервер запоминает пользователя через sessions, JWT и opaque tokens |
-| Enterprise SSO и FIDO2 в корпорациях | [[auth-enterprise-sso]] | Разобраться, как passkeys и MFA интегрируются с SAML, OIDC, MDM и compliance-требованиями крупных компаний |
-| Криптографический фундамент | [[security-cryptography-fundamentals]] | Углубить понимание HMAC, ECDSA, хеш-функций и асимметричной криптографии, на которых построены все механизмы из этого файла |
-| Биометрия и безопасность на Android | [[android-permissions-security]] | Изучить платформенную реализацию: BiometricPrompt, KeyStore, Credential Manager API и классы биометрии |
-| Биометрия и безопасность на iOS | [[ios-permissions-security]] | Изучить платформенную реализацию: LAContext, Secure Enclave, AuthenticationServices и особенности Face ID / Touch ID |
-| Machine-to-machine аутентификация | [[auth-api-service-patterns]] | Разобраться с API keys, mutual TLS и OAuth client credentials -- методами аутентификации для сценариев без участия человека |
+For the algorithmic roots, read M'Raihi and colleagues' HOTP/TOTP RFCs, Biryukov, Dinu, Khovratovich, and colleagues' Argon2 specification in RFC 9106, and Provos and Mazières' [bcrypt paper](https://www.usenix.org/legacy/events/usenix99/provos/provos_html/). The historical contribution is adaptive verification cost, not a timeless parameter value. Pair those roots with current NIST requirements, OWASP implementation guidance, and WebAuthn's full verification algorithms. Continue to [Auth Enterprise Sso](auth-enterprise-sso.md) to see how the same authenticator becomes one part of a federated trust and lifecycle system.

@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [cto, vpe, director, staff-engineer]
 teaches:
   - создание tech vision
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 8
 difficulty: 7
 ---
-
 # Техническое видение и стратегия
 
 > **TL;DR:** Tech vision — это North Star: куда двигаемся технически и ЗАЧЕМ. Не про технологии ради технологий, а про enable бизнеса. Vision без roadmap — мечты. Roadmap без vision — суета. Документируй, communicate, update регулярно.

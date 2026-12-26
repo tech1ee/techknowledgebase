@@ -1,243 +1,73 @@
 ---
-title: "Programming Foundations: обзор раздела"
+title: "Programming foundations: a guide to making changes"
+aliases:
+  - "Programming Foundations: обзор раздела"
 created: 2025-12-22
-modified: 2026-02-19
+modified: 2026-11-06
 type: overview
-status: published
+status: reviewed
+lang: en
 tags:
   - topic/programming
   - type/overview
   - level/beginner
 ---
 
-# Programming Foundations: обзор раздела
+# Programming foundations: a guide to making changes
 
-> Принципы, паттерны, тестирование, обработка ошибок, парадигмы и инструменты — фундамент качественного кода
+Programming practice is easier to learn when its ideas are attached to a real change. Principles, patterns, tests, error handling, paradigms, and tools are not a ladder of rules to memorize. They are different ways to reason about a program: what behavior must remain true, where a decision belongs, how a change can be checked, and what may fail outside the code we control.
 
----
+This guide follows one small scenario throughout: an application calculates a shipping quote. A product change introduces a second shipping rule for eligible orders. The challenge is not to choose a fashionable pattern. It is to make the rule understandable, protect the behavior customers already rely on, and leave the system easy to change when the actual requirements become clearer.
 
-## Теоретические основы
+## Begin with behavior, then find the boundary
 
-> **Software Engineering Foundations** — совокупность принципов, паттернов, методологий и практик, определяющих качество программного обеспечения: корректность, сопровождаемость, расширяемость и надёжность.
+Before editing, write down what a quote means. For example: the selected rule receives the destination and the order's relevant properties; it either returns a non-negative amount in a defined currency or a specific rejection such as “destination not served.” Decide where rounding occurs and whether a tax or discount is already included. These details are part of the contract. A class diagram cannot settle them, and a successful compilation cannot prove that two parts of the application agree on them.
 
-### Карта раздела
+Separate facts from decisions. The destination and package dimensions are inputs. Which shipping policy applies is a decision. The carrier's current price is an external fact that may arrive late or fail. Keeping those ideas distinct helps locate responsibilities without immediately creating more classes. The [[oop-fundamentals]] and [[coupling-cohesion]] notes provide vocabulary for ownership and change boundaries; [[error-handling]] examines how expected rejection differs from an unexpected failure.
 
-| Область | Ключевые работы | Основоположники |
-|---------|-----------------|-----------------|
-| **Принципы проектирования** | SOLID, DRY, KISS, YAGNI | Роберт Мартин (2000), Энди Хант и Дейв Томас (1999) |
-| **Паттерны проектирования** | GoF: 23 паттерна (Creational, Structural, Behavioral) | Gamma, Helm, Johnson, Vlissides (1994) |
-| **Парадигмы** | ООП, ФП, конкурентное программирование | Алан Кей (1967), Хаскелл Карри (1958), Хоар (1978) |
-| **Тестирование** | Пирамида тестов, TDD, Mocking | Кент Бек (1999), Мартин Фаулер (2007) |
-| **Качество кода** | Code smells, рефакторинг, legacy | Мартин Фаулер (1999), Майкл Физерс (2004) |
-| **Устойчивость** | Circuit Breaker, Retry, Bulkhead | Майкл Найгард (2007) |
+A common counterexample is to put every condition in a large controller because that is the file already being edited. This is initially direct, but becomes difficult to test when selection, pricing, remote calls, and presentation all change together. The opposite mistake is to split each condition into a class before there are genuinely different rules. A useful boundary localizes a decision that changes for a reason the rest of the system should not need to know about.
 
-### Хронология ключевых идей
+## Choose the smallest design that expresses real variation
 
-- **1967** — Алан Кей: концепция объектно-ориентированного программирования (Smalltalk)
-- **1972** — Дейкстра: структурное программирование ("Go To Statement Considered Harmful", 1968)
-- **1988** — Барбара Лисков: принцип подстановки (Liskov Substitution Principle)
-- **1994** — "Банда четырёх" (GoF): "Design Patterns" — каталог 23 паттернов
-- **1999** — Мартин Фаулер: "Refactoring" — систематизация рефакторинга
-- **2000** — Роберт Мартин: формулировка принципов SOLID
-- **2003** — Кент Бек: "Test-Driven Development: By Example"
+If the application has two policies selected from order data, a small [[strategy-pattern]] implementation may make the variation explicit: each policy follows the same contract, and a separate decision chooses which policy applies. A focused [[factory-pattern]] can own construction if creating a policy requires configuration or dependencies. Composition can help keep these parts replaceable without forcing them into an inheritance tree; see [[composition-vs-inheritance]].
 
-### Связи
+But Strategy is a counterexample when offered without a problem. If there is one stable formula and no foreseeable variation, a well-named function with a few explicit inputs can be easier to read. An interface with one implementation, a registry that can never change, and several forwarding classes add navigation without giving the system a useful choice. Begin with the direct expression. Introduce a seam when a second real rule, independently changing dependency, or test boundary demonstrates its value.
 
-- [[cs-fundamentals-overview]] — алгоритмическая база, на которой строятся принципы
-- [[kotlin-overview]] — язык примеров в этом разделе
-- [[architecture-moc]] — архитектурный уровень поверх паттернов проектирования
+This is how to use principles such as [[solid-principles]] and [[dry-kiss-yagni]]: as questions, not commands. Does one module have reasons to change independently? Does an abstraction remove duplication that would otherwise drift, or merely hide two lines? Are we implementing a requirement or guessing at a future one? “YAGNI” does not mean ignore a stated requirement; it warns against paying now for optional behavior with no evidence that it will be needed. The best design is contextual: the same extra indirection may be wasteful in a small script and worthwhile at a boundary used by several independently evolving components.
 
----
+## Make the behavior observable before broadening the design
 
-Этот раздел содержит универсальные знания о программировании, не привязанные к конкретному языку или платформе. Все примеры кода написаны на идиоматическом Kotlin, но концепции применимы к любому ООП-языку. Раздел организован в 7 пакетов — от базовых принципов до инструментов сборки.
+A useful first test describes the behavior a caller depends on. Given an eligible order and destination, the quote uses the new rule; for an unsupported destination it reports the documented rejection; an existing order still receives the existing rule. Test boundary values such as zero weight and the exact eligibility threshold. Then add lower-level tests only where they explain a calculation or decision that could otherwise be mistaken.
 
----
+This example is not a claim that one test arrangement fits every codebase. A [[testing-fundamentals]] portfolio starts from the system's risks and feedback cost. A [[tdd-practice]] loop can help when a small observable behavior is known: write a failing example, implement the simplest behavior, then improve the design while keeping the example green. If the requirement is still ambiguous, a test may expose that uncertainty rather than resolve it. For a remote carrier, a unit test of policy selection cannot establish that the real carrier uses the same field names, currency, timeout, or error semantics. That boundary needs an appropriate integration or contract check as well.
 
-## Структура раздела
+A frequent mistake is to mock every collaborator and then conclude that the complete workflow works because isolated tests pass. Such tests can faithfully assert a conversation that no production component actually has. Choose a fake, stub, mock, or real dependency according to the behavior being checked; [[mocking-strategies]] discusses the trade-offs. Tests increase confidence in specified observations. They cannot prove that an unstated rule, a production configuration, or a remote service behaves correctly.
 
-```
-programming/
-├── 01-principles/         6 файлов — ООП, SOLID, Clean Code, композиция
-├── 02-design-patterns/    9 файлов — GoF паттерны с Kotlin-примерами
-├── 03-code-quality/       3 файла  — запахи кода, рефакторинг, legacy
-├── 04-testing/            3 файла  — основы тестирования, TDD, моки
-├── 05-error-handling/     2 файла  — обработка ошибок, устойчивость
-├── 06-paradigms/          2 файла  — ФП, конкурентность
-├── 07-tooling/            4 файла  — типы, сборка, зависимости, модули
-└── programming-overview.md          ← вы здесь
-```
+## Treat failures and effects as part of the design
 
-**Всего: 29 файлов** в 7 пакетах.
+The policy's “not served” result is an expected domain outcome. A DNS failure, timeout, or malformed carrier response is a different kind of event. Decide which layer can recover, which failures should be shown to a caller, and which need operational visibility. Do not report an invented price when the carrier is unavailable merely to make the request appear successful.
 
----
+Retries need particular care. If requesting a quote is read-only, retrying a transient failure may be safe under the carrier's contract. If a later operation purchases a label, the same retry could create duplicate charges unless the operation supports an idempotency key or another deduplication guarantee. A retry policy is not universally safe just because the error looks temporary. The [[resilience-patterns]] and [[error-handling]] notes cover deadlines, retries, circuit breakers, and failure representation; the operation's semantics determine which mechanism is appropriate.
 
-## 01 — Принципы проектирования
+This is also where paradigms and concurrency enter naturally. A pure function that calculates a local amount is straightforward to test and can be evaluated independently. A remote request has effects, timing, and cancellation. Functional techniques can keep the calculation separate from those effects; concurrent execution may help when independent lookups can safely proceed together. It can also make state races and partial failures harder to reason about. See [[functional-programming]] and [[concurrency-fundamentals]] when the problem involves effects or overlapping work, rather than adopting a paradigm as a goal by itself.
 
-Фундаментальные принципы, которые определяют, как структурировать код: ООП, SOLID, чистый код, баланс между абстракцией и простотой.
+## Use tools to shorten the feedback loop
 
-| Файл | Тема |
-|------|------|
-| [[oop-fundamentals]] | Основы ООП: инкапсуляция, наследование, полиморфизм, абстракция |
-| [[solid-principles]] | 5 принципов SOLID с примерами и антипаттернами |
-| [[clean-code]] | Именование, функции, комментарии, форматирование |
-| [[dry-kiss-yagni]] | DRY, KISS, YAGNI — баланс простоты и переиспользования |
-| [[composition-vs-inheritance]] | Когда наследовать, когда компоновать, делегирование |
-| [[coupling-cohesion]] | Связанность и сцепленность: метрики качества модулей |
+A compiler or type checker can catch some invalid combinations before a program runs. Tests check selected runtime behavior. A build system decides which inputs and tasks must be processed; dependency resolution selects artifacts; modules define visibility and compilation boundaries. These mechanisms support one another, but they answer different questions. A passing build is not a behavior specification, and a declared type does not prove that a destination is served or that a remote response is trustworthy. The notes on [[type-systems-theory]], [[build-systems-theory]], [[dependency-resolution]], and [[module-systems]] explain those boundaries in detail.
 
----
+For a small change, keep the feedback loop legible: inspect the existing behavior, make one coherent edit, run the narrow check that covers it, then run broader checks required by the project's build. If the change modifies public behavior or a dependency boundary, expand validation accordingly. The aim is not to run every tool after every keystroke; it is to catch the relevant class of mistake soon enough that its cause remains clear.
 
-## 02 — Паттерны проектирования
+## A route through the notes
 
-Классические GoF-паттерны: creational, structural, behavioral. Каждый паттерн разобран с проблемой, решением, Kotlin-кодом и антипаттернами.
+The companion [[programming-moc]] maps all 29 topic notes in seven groups. For a first pass, read [[oop-fundamentals]], [[clean-code]], [[dry-kiss-yagni]], and [[testing-fundamentals]] while making small changes in code you can run. Then study [[solid-principles]] and [[design-patterns-overview]] alongside one concrete variation; follow it with [[strategy-pattern]] or another pattern only when its intent matches the problem. Practice reading a maintenance signal with [[code-smells]] and making one behavior-preserving change from the [[refactoring-catalog]].
 
-| Файл | Тема |
-|------|------|
-| [[design-patterns-overview]] | Обзор классификации и принципы выбора паттернов |
-| [[singleton-pattern]] | Единственный экземпляр: object, thread-safety, DI |
-| [[factory-pattern]] | Создание объектов без привязки к конкретным классам |
-| [[builder-pattern]] | Пошаговое построение сложных объектов |
-| [[strategy-pattern]] | Взаимозаменяемые алгоритмы через интерфейс |
-| [[observer-pattern]] | Реакция на события без жёсткой связи |
-| [[decorator-pattern]] | Динамическое добавление поведения к объектам |
-| [[adapter-pattern]] | Совместимость несовместимых интерфейсов |
-| [[state-pattern]] | Поведение объекта зависит от его состояния |
+Next, trace how the same change interacts with [[error-handling]] and [[resilience-patterns]]. Study [[functional-programming]] or [[concurrency-fundamentals]] when state, effects, or independent work make those ideas relevant. Finish by exploring the tooling notes as needed for a real project. This is a suggested route, not a schedule or a mastery test: a reader who needs to resolve a dependency conflict can start at [[dependency-resolution]], while a reader debugging a race can begin with [[concurrency-fundamentals]]. Each focused note should supply its own prerequisites and examples.
 
----
+As you read, keep returning to four questions: What behavior must remain true? Where does this decision belong? What evidence would reveal a regression? Which assumptions cross a runtime, module, network, or organizational boundary? Those questions connect the notes more reliably than memorizing a catalogue. For the larger algorithmic and mathematical foundations, continue to [[cs-fundamentals-overview]]; for architecture-level boundaries, see [[architecture-moc]]. The examples in this collection use Kotlin in places, but that does not make the underlying trade-offs exclusive to object-oriented languages or to Android. Adapt the implementation to the language, runtime, and constraints of the system you are actually changing.
 
-## 03 — Качество кода
+## Further reading
 
-Как распознать проблемы в коде, систематически их устранять и работать с legacy-кодовой базой.
+The topic notes include sources close to their specific claims. For wider study, the GoF title is a useful pointer to a named pattern vocabulary, not a checklist for every codebase; Fowler's *Refactoring* discusses changes intended to preserve behavior. Read them alongside concrete code and tests rather than treating any book as proof that one design is universally best.
 
-| Файл | Тема |
-|------|------|
-| [[code-smells]] | Каталог запахов кода: Long Method, God Class, Feature Envy и др. |
-| [[refactoring-catalog]] | Техники рефакторинга: Extract, Move, Rename, Inline |
-| [[legacy-code-strategies]] | Стратегии работы с legacy: Strangler Fig, характеризующие тесты |
-
----
-
-## 04 — Тестирование
-
-Стратегии тестирования, TDD-цикл и техники изоляции зависимостей.
-
-| Файл | Тема |
-|------|------|
-| [[testing-fundamentals]] | Пирамида тестов, Unit/Integration/E2E, AAA-паттерн |
-| [[tdd-practice]] | Red-Green-Refactor, когда TDD полезен и когда нет |
-| [[mocking-strategies]] | Mocks, stubs, fakes: изоляция зависимостей в тестах |
-
----
-
-## 05 — Обработка ошибок
-
-Стратегии обработки ошибок и паттерны устойчивости для production-систем.
-
-| Файл | Тема |
-|------|------|
-| [[error-handling]] | Exceptions vs Result, fail-fast, defensive programming |
-| [[resilience-patterns]] | Circuit Breaker, Retry, Timeout, Bulkhead, Fallback |
-
----
-
-## 06 — Парадигмы программирования
-
-Функциональное программирование и конкурентность — парадигмы, дополняющие ООП.
-
-| Файл | Тема |
-|------|------|
-| [[functional-programming]] | Чистые функции, иммутабельность, функции высшего порядка |
-| [[concurrency-fundamentals]] | Потоки, синхронизация, модели конкурентности |
-
----
-
-## 07 — Инструменты и теория
-
-Теоретические основы инструментов: системы типов, сборка, зависимости, модули.
-
-| Файл | Тема |
-|------|------|
-| [[type-systems-theory]] | Статическая vs динамическая типизация, type inference, generics |
-| [[build-systems-theory]] | Инкрементальная сборка, task graph, кэширование |
-| [[dependency-resolution]] | Разрешение зависимостей, version conflicts, lock-файлы |
-| [[module-systems]] | Модульность: пакеты, visibility, границы модулей |
-
----
-
-## С чего начать
-
-Рекомендуемый порядок для тех, кто только начинает:
-
-```
-1. [[oop-fundamentals]]           — базовые концепции ООП
-2. [[solid-principles]]           — 5 принципов проектирования
-3. [[clean-code]]                 — как писать читаемый код
-4. [[dry-kiss-yagni]]             — баланс простоты
-5. [[design-patterns-overview]]   — зачем нужны паттерны
-6. [[strategy-pattern]]           — первый паттерн для изучения
-7. [[testing-fundamentals]]       — основы тестирования
-8. [[code-smells]]                — учимся видеть проблемы в коде
-9. [[error-handling]]             — обработка ошибок
-10. [[functional-programming]]    — ФП как дополнение к ООП
-```
-
-После этого можно углубляться в любой пакет по интересам.
-
----
-
-## Как использовать этот раздел
-
-Принципы и паттерны — это **эвристики**, не законы физики. Они помогают в большинстве случаев, но слепое следование приводит к overengineering.
-
-```
-Правильный подход:
-  Понять ПОЧЕМУ принцип работает
-    → Оценить контекст: размер проекта, команда, сроки
-      → Применить с учётом trade-offs
-
-НЕ: "SOLID говорит — значит делаю"
-ДА: "SOLID здесь поможет, потому что..."
-```
-
----
-
-## Связь с другими разделами
-
-| Раздел | Связь |
-|--------|-------|
-| [[cs-fundamentals-overview]] | Алгоритмы и структуры данных — основа, на которой строятся принципы |
-| [[kotlin-overview]] | Kotlin — язык примеров в этом разделе, идиоматические паттерны |
-| [[android-overview]] | Android — основная платформа применения этих принципов |
-| [[jvm-overview]] | JVM — рантайм, на котором работает Kotlin |
-| [[architecture-moc]] | Архитектурные паттерны — уровень выше паттернов проектирования |
-
----
-
-## Источники
-
-### Теоретические основы
-
-- Gamma E., Helm R., Johnson R., Vlissides J. (1994). *Design Patterns: Elements of Reusable Object-Oriented Software*. — каталог 23 паттернов проектирования ("Банда четырёх"), определивший язык общения разработчиков
-- Martin R.C. (2000). *Design Principles and Design Patterns*. — формулировка принципов SOLID
-- Liskov B., Wing J. (1994). *A Behavioral Notion of Subtyping*. ACM TOPLAS — формальное определение принципа подстановки Лисков
-
-### Практические руководства
-
-- Robert C. Martin "Clean Code" (2008)
-- Martin Fowler "Refactoring" (2018, 2nd edition)
-- Joshua Bloch "Effective Java" (2018, 3rd edition)
-- Michael Feathers "Working Effectively with Legacy Code" (2004)
-- Michael T. Nygard "Release It!" (2018, 2nd edition)
-
----
-
-## Статистика раздела
-
-| Метрика | Значение |
-|---------|----------|
-| Всего файлов | 29 |
-| Пакетов | 7 |
-| Последнее обновление | 2026-02-19 |
-
----
-
-*Создано: 2025-12-22 | Обновлено: 2026-02-19*
+- Gamma, E., Helm, R., Johnson, R., and Vlissides, J. [*Design Patterns: Elements of Reusable Object-Oriented Software*](https://www.pearson.com/en-us/subject-catalog/p/design-patterns-elements-of-reusable-object-oriented-software/P200000003329). Addison-Wesley, 1994.
+- Fowler, M. [*Refactoring: Improving the Design of Existing Code*](https://martinfowler.com/books/refactoring.html), second edition, 2018.

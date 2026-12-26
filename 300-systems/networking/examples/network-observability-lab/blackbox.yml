@@ -1,0 +1,6 @@
+modules:
+  owned_http_2xx:
+    prober: http
+    timeout: 1s
+    http:
+      preferred_ip_protocol: ip4

@@ -1,11 +1,11 @@
 ---
-title: "Фоновая работа: история ограничений, WorkManager, Foreground Services"
+title: "Android background work: WorkManager, jobs, alarms, and foreground services"
 created: 2025-12-17
-modified: 2026-02-13
+modified: 2026-11-07
 type: deep-dive
 area: android
 confidence: high
-cs-foundations: [process-scheduling, power-management, job-scheduling, constraint-satisfaction]
+cs-foundations: [process-lifecycle, power-management, scheduling, reliability, idempotency]
 tags:
   - topic/android
   - topic/background-processing
@@ -19,1136 +19,314 @@ related:
   - "[[android-async-evolution]]"
   - "[[android-executors]]"
   - "[[android-service-internals]]"
+  - "[[android-on-device-ai]]"
 prerequisites:
   - "[[android-app-components]]"
   - "[[android-threading]]"
   - "[[android-activity-lifecycle]]"
-reading_time: 47
+reading_time: 27
 difficulty: 6
 ---
 
-# Фоновая работа: история ограничений, WorkManager, Foreground Services
+# Android background work: WorkManager, jobs, alarms, and foreground services
 
-Фоновая работа в Android — это область, которая **радикально изменилась** за последние 10 лет. То, что работало в Android 5.0, может быть полностью заблокировано в Android 15. Google постепенно закручивал гайки, реагируя на жалобы пользователей о батарее и производительности. Понимание этой истории критически важно для выбора правильного подхода.
+Suppose a person edits a photo, presses **Upload**, and immediately leaves the app. A short, interruptible transfer can be a WorkManager request; for a qualifying long transfer directly started by the user on Android 14+, compare the UIDT contract below. Either way, it should resume when a suitable network is available, survive ordinary process death, and avoid creating a second copy if a retry follows an uncertain response. Now compare that with a navigation session: the user expects location updates and a visible, ongoing indication while the route is active. These are both “background work,” but they have different promises and should use different Android mechanisms.
 
-> **Prerequisites:**
-> - [[android-overview]] — базовое понимание Android-приложений и их lifecycle
-> - [[android-activity-lifecycle]] — почему background работа нужна когда Activity уничтожена
-> - [[os-processes-threads]] — потоки и процессы на уровне ОС
-> - [[kotlin-coroutines]] — корутины для асинхронной работы (рекомендуется)
+The central design question is not “How can I keep my process alive?” Android owns process lifetime and may reclaim a process when it needs memory. Ask instead: **What work is owed to the user, when is it useful, what conditions must hold, and what should happen if the process disappears?** Choose a system API whose contract matches those answers. A coroutine is useful while its owning scope exists; it is not a durable job scheduler. A foreground service makes an ongoing, user-noticeable activity visible; it is not a way to evade background limits. WorkManager persists eligible deferrable work; it does not promise execution at a wall-clock deadline.
 
----
+> **Prerequisites:** [[android-app-components]], [[android-activity-lifecycle]], [[android-process-memory]], and [[android-threading]]. For a related end-to-end example, see [[android-on-device-ai]]: downloading a model for later use is deferred persistent work, while generating a result for the screen currently open is foreground work.
 
-## Теоретические основы
+## Choose the contract before the API
 
-### Job Scheduling: от теории операционных систем к Android
+Start with a decision, not with a service class. “It must continue after the Activity closes” is not yet enough: does it need to happen eventually, remain visible while active, happen at a precise time, or transfer data because the user just asked it to?
 
-> **Job Scheduling** — задача планирования выполнения задач с ограничениями (constraint satisfaction). В теории операционных систем это формализуется как задача оптимизации: минимизировать потребление ресурсов (CPU, батарея, сеть) при выполнении набора задач с constraint-ами (connectivity, charging, idle).
-
-| Подход к фоновой работе | Теоретическая модель | Ограничения |
-|------------------------|---------------------|-------------|
-| `AlarmManager.setExact()` | Deterministic scheduling — задача запускается точно в указанное время | Нет constraint satisfaction, нет batching |
-| `JobScheduler` (API 21) | Constraint-based scheduling — система решает когда выполнить | Только системный API, нет backward compat |
-| `WorkManager` | Constraint-based + persistence + chaining | Рекомендуемый подход: DAG задач с constraints |
-
-### Модель приоритетов процессов и фоновые ограничения
-
-> Android использует модель **multilevel feedback queue** (Corbató et al., MIT, 1962) для приоритизации процессов: foreground → visible → service → cached → empty. Low Memory Killer (lmkd) убивает процессы с наименьшим приоритетом. Каждое ограничение фоновой работы (Doze, App Standby, Background Execution Limits) — это инструмент повышения приоритета foreground-приложений за счёт background.
-
-> Формально, Android Doze Mode реализует **batched deferred execution**: задачи накапливаются и выполняются в maintenance windows. Это оптимизирует energy consumption по закону: `E_total = E_wakeup × N_wakeups + E_processing × T_processing`. Сокращение N_wakeups через batching даёт экспоненциальную экономию батареи.
-
-### WorkManager: Directed Acyclic Graph (DAG) задач
-
-> WorkManager моделирует зависимости между задачами как **DAG** (направленный ациклический граф). `WorkContinuation.then()` и `WorkManager.beginWith().then()` создают рёбра в графе. Topological sort определяет порядок выполнения. Это та же модель, что использует Gradle для task graph и Make для build dependencies.
-
-> **Связь**: Job Scheduling → [[os-scheduling]], Process Priorities → [[android-process-memory]], DAG → [[android-gradle-fundamentals]]
-
----
-
-## Терминология
-
-| Термин | Значение |
-|--------|----------|
-| **Doze Mode** | Системный режим глубокого сна для экономии батареи (Android 6.0+) |
-| **App Standby** | Ограничения для неиспользуемых приложений (Android 6.0+) |
-| **App Standby Buckets** | Категории приложений с разными ограничениями (Android 9+) |
-| **WorkManager** | Jetpack API для отложенной фоновой работы (рекомендуемый) |
-| **Foreground Service** | Service с уведомлением, видимым пользователю |
-| **JobScheduler** | Системный API для планирования задач (API 21+) |
-| **Expedited Work** | Срочная работа в WorkManager с повышенным приоритетом |
-
----
-
-## Хронология ограничений: как Google закручивал гайки
-
-### Проблема: "Android жрёт батарею"
-
-До Android 6.0 разработчики могли делать в фоне практически всё что угодно. Результат был катастрофическим для пользователей:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ЧТО ПРОИСХОДИЛО ДО ANDROID 6.0                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Пользователь кладёт телефон и идёт спать                      │
-│                                                                 │
-│  00:00  Батарея: 100%                                           │
-│  00:05  Facebook: startService() → синхронизация                │
-│  00:07  Twitter: AlarmManager → проверка уведомлений            │
-│  00:10  Gmail: startService() → проверка почты                  │
-│  00:12  WhatsApp: startService() → синхронизация                │
-│  00:15  Instagram: AlarmManager → обновление ленты              │
-│  00:20  Facebook: опять синхронизация                           │
-│  ...    100+ приложений будят телефон каждые 5-10 минут         │
-│  06:00  Батарея: 40%                                            │
-│                                                                 │
-│  Причина: каждое приложение работало независимо, без            │
-│  координации. CPU не мог уйти в глубокий сон.                   │
-│                                                                 │
-│  Обзоры в Play Store: "★☆☆☆☆ Android убивает батарею!"         │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    A[What does the user expect?] --> B{Must it happen at a precise clock time?}
+    B -->|Yes, and precision is core functionality| C[AlarmManager exact alarm<br/>with the required special access]
+    B -->|No| D{Did the user explicitly start a transfer on Android 14+?}
+    D -->|Yes| E[JobScheduler user-initiated data transfer]
+    D -->|No| F{Must progress remain visible while ongoing?}
+    F -->|Yes| G[Foreground service<br/>valid type, start context, notification]
+    F -->|No| H{Must eligible work be retried or deferred persistently?}
+    H -->|Yes| I[WorkManager<br/>constraints, retry, unique work]
+    H -->|No| J[Coroutine / executor in the right lifecycle scope]
+    K[Server event] --> L[Push delivery such as FCM,<br/>then handle a short event]
 ```
 
-Google понял, что нужны жёсткие системные ограничения. Началась эпоха "закручивания гаек".
+This tree is a guide, not an exemption table. Platform versions, target SDK, permissions, user action, and the exact task affect whether a mechanism is available. In particular, receiving a broadcast or push message does not grant a general right to start a long-running service. Treat the applicable API documentation and policy as part of the contract.
 
----
+| Need | Typical fit | What it does **not** promise |
+|---|---|---|
+| Work tied to a visible screen or short interaction | Lifecycle-aware coroutine, executor, or another in-process mechanism | Survival after process death |
+| Deferrable work that should be retried and rescheduled | WorkManager | An exact start time or uninterrupted execution |
+| A currently active, user-noticeable activity | Foreground service (FGS), with a truthful type | Immunity from every limit or an indefinite runtime |
+| A user-started upload/download on Android 14+ | JobScheduler user-initiated data transfer (UIDT), where its contract fits | A hidden generic job or immunity from cancellation |
+| A user-facing event at a precise time | Exact `AlarmManager` alarm, only if precision is central | A generic periodic-work scheduler |
+| A remote event | Push, commonly FCM, followed by appropriately bounded processing | Guaranteed immediate delivery or permission to do arbitrary work |
 
-### Android 6.0 Marshmallow (API 23) — 2015: Doze Mode и App Standby
+The useful connection to [[android-process-memory]] is process importance: foreground UI, visible components, and active services influence how the system prioritizes processes, but **process importance is not durable storage**. Store the work description and progress outside volatile process memory. The related OS idea is [[os-scheduling]]: the system arbitrates constrained resources; an app expresses eligibility and priority instead of controlling a private timer that overrides the scheduler. Android documents these boundaries in its [process lifecycle guidance](https://developer.android.com/guide/components/activities/process-lifecycle).
 
-**Что изменилось:**
+## Three different kinds of “survival”
 
-Google ввёл два механизма для борьбы с фоновой активностью:
+These are often collapsed into one misleading claim that a task “runs in the background.” Keep them separate:
 
-**Doze Mode** — системное состояние глубокого сна:
-- Активируется когда устройство: экран выключен + не на зарядке + неподвижно
-- В Doze: сеть заблокирована, wakelocks игнорируются, alarms и jobs откладываются
-- Периодические "maintenance windows" (окна обслуживания) позволяют выполнить накопившуюся работу
-- Чем дольше устройство в Doze, тем реже окна (экспоненциальный рост интервалов)
+1. **Thread survival:** a thread continues while its process and runtime remain alive. The system can kill the process; a coroutine or `ExecutorService` does not preserve itself by existing.
+2. **Work-record survival:** a scheduler can keep a request and arrange a later attempt after process death or reboot, subject to the API’s contract, constraints, and platform state. WorkManager is designed for this category.
+3. **Effect correctness:** if an operation is attempted more than once, the outside world still ends in the intended state. This is the application’s responsibility—usually idempotency, a server-side idempotency key, a durable checkpoint, or reconciliation.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    DOZE MODE: КАК ЭТО РАБОТАЕТ                   │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Время:    00:00   01:00   02:00   03:00   04:00   05:00        │
-│            ─────┬──────┬────────┬──────────────┬────────        │
-│                 │      │        │              │                │
-│  Doze:     ████ │ ████ │ ██████ │ ████████████ │ ████████       │
-│            Deep │ Deep │ Deep   │ Deep         │ Deep           │
-│                 │      │        │              │                │
-│  Maintenance:   ▼      ▼        ▼              ▼                │
-│            ─────────────────────────────────────────────        │
-│                                                                 │
-│  Интервалы между maintenance windows растут:                    │
-│  15 мин → 30 мин → 1 час → 2 часа → 4 часа...                   │
-│                                                                 │
-│  В maintenance window:                                          │
-│  - Выполняются отложенные jobs                                  │
-│  - Доставляются отложенные alarms                              │
-│  - Доступна сеть                                               │
-│  - Все приложения обрабатываются одновременно (batching)        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+Surviving an ordinary process death is not the same as surviving force-stop, user cancellation, uninstall, cleared application data, invalid credentials, permanent failure, or a constraint that never becomes true. Schedulers cannot make a server accept a request, make a network appear, or promise that the user will not cancel work.
 
-**App Standby** — ограничения для неиспользуемых приложений:
-- Если пользователь не взаимодействовал с приложением несколько дней
-- Сеть ограничена до 1 раза в день
-- Jobs и syncs откладываются
+### A reliability model for retries
 
-**Что продолжало работать:**
-- Foreground Services (с уведомлением)
-- High-priority FCM (Firebase Cloud Messaging)
-- AlarmManager.setExactAndAllowWhileIdle() — но только несколько раз в час
+Consider a client that sends a payment request. The server processes the payment, but the response is lost. The worker cannot know whether the effect occurred; blindly repeating a non-idempotent request could charge twice. No Android scheduling policy can resolve that ambiguity. The client and service need an idempotency key or a queryable operation identifier. For a photo upload, a content hash plus a server-side “create if absent” operation can make retries safe. For a large file, persist the upload session and acknowledged byte range, then resume from the durable checkpoint.
 
-**Влияние на разработчиков:**
-- Нельзя было полагаться на точное время выполнения фоновых задач
-- Пришлось использовать FCM для важных уведомлений вместо polling
-- Начали использовать JobScheduler вместо AlarmManager для не-срочных задач
+This resembles distributed-systems delivery semantics: a scheduler may retry attempts, but “exactly once” across a phone, network, and server is not a consequence of unique work or a worker result. Design the **effect** to be idempotent and make the local record reflect acknowledged progress. See [[architecture-resilience-patterns]] and [[api-rest-deep-dive]] for retry and request-safety patterns.
 
----
+## Doze and App Standby: why clocks are not yours to control
 
-### Android 7.0 Nougat (API 24) — 2016: Doze-on-the-Go
+Android introduced power-management restrictions because independent timers, wakeups, scans, and network polls prevent the device from sleeping efficiently. [Doze](https://developer.android.com/training/monitoring-device-state/doze-standby) applies when the system considers the device idle under its power policy; [App Standby Buckets](https://developer.android.com/topic/performance/appstandby) apply restrictions to apps based on usage state and standby bucket. The system can defer network access, jobs, syncs, and alarms and batch eligible work into maintenance opportunities. Exact timing and eligibility depend on device state and platform policy. There is no portable “maintenance window every N minutes” schedule to build a product promise around.
 
-**Что изменилось:**
+Standby buckets such as `active`, `working_set`, `frequent`, `rare`, and `restricted` communicate a system assessment of app use. They affect scheduling opportunities and quotas, but the effective policy is not a universal fixed table of “X jobs per hour.” It changes with Android release, target SDK, exemptions, charging/idle state, user interaction, and sometimes device-maker behavior. Do not reproduce numeric quotas from a single experiment as platform guarantees.
 
-Google расширил Doze Mode:
-- **Doze-on-the-Go**: облегчённый Doze активируется даже когда устройство движется
-- Раньше нужно было "неподвижно лежать", теперь достаточно "экран выключен + не на зарядке"
-- Implicit broadcasts ограничены: CONNECTIVITY_ACTION больше не доставляется в manifest receivers
+The product implication is simple: if a sync can occur later, express its requirements as constraints and allow batching. If the user expects a notification of a server event, use an appropriate push strategy rather than polling every few minutes. If the user expects a precise alarm-clock event, that is a distinct, user-visible function with a special permission model and battery cost.
 
-**Почему убрали CONNECTIVITY_ACTION:**
+> **Counterexample:** A periodic timer in a service that wakes every 15 minutes is not a reliable workaround for deferred work. It consumes resources while alive, loses its state when the process is reclaimed, and still faces execution limits. Use periodic WorkManager only when the work is genuinely periodic and inexact; use an alarm only when time semantics require an alarm.
+
+## WorkManager: persistent, deferrable work
+
+WorkManager is Jetpack’s recommended API for [persistent, deferrable work](https://developer.android.com/develop/background-work/background-tasks/persistent) that should be scheduled and retried even when the app process is no longer alive. It stores work requests, applies constraints, observes their state, and delegates to a platform scheduler suitable for the device. “Persistent” describes the scheduling record, not a guarantee of immediate or uninterrupted execution. A request requiring unmetered network can remain blocked until that network is available; a user can stop the app; an attempt can fail permanently.
+
+### A worker should have a small, explicit contract
+
+For the photo example, store the photo in app-owned durable storage first. Pass a stable identifier—not an Activity, open stream, or large object—in `Data`. The worker loads current state, performs an idempotent upload, and records a server acknowledgment. This Kotlin example shows the worker’s shape; `PhotoRepository` represents application code that must implement the durable and idempotent behavior described above. A minimal Android project compiling this pattern is preserved in [the WorkManager example](../../../900-system/_audits/examples-2026-11-07/android-background-work/README.md); the build compiles and packages but does not execute against a device.
 
 ```kotlin
-// ❌ До Android 7.0 — это будило ВСЕ приложения при изменении сети
-// AndroidManifest.xml
-<receiver android:name=".NetworkReceiver">
-    <intent-filter>
-        <action android:name="android.net.conn.CONNECTIVITY_CHANGE"/>
-    </intent-filter>
-</receiver>
-
-// Проблема: 100 приложений с таким receiver = 100 процессов стартуют
-// при каждом подключении/отключении WiFi
-
-// ✅ Android 7.0+ — регистрация только программно, пока приложение живо
-class MyActivity : Activity() {
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            // Сеть доступна
-        }
-    }
-
-    override fun onStart() {
-        connectivityManager.registerDefaultNetworkCallback(networkCallback)
-    }
-
-    override fun onStop() {
-        connectivityManager.unregisterNetworkCallback(networkCallback)
-    }
-}
-```
-
----
-
-### Android 8.0 Oreo (API 26) — 2017: Background Execution Limits
-
-**Переломный момент.** Это был самый радикальный релиз в плане ограничений. Google фактически "убил" традиционные background services.
-
-**Что изменилось:**
-
-1. **Background Services убиты:**
-   - Если приложение в фоне, startService() выбрасывает IllegalStateException
-   - Даже если service уже запущен, он будет убит через ~1 минуту после ухода приложения в фон
-   - START_STICKY больше не помогает — service всё равно убивается
-
-```kotlin
-// ❌ Больше не работает на Android 8.0+ (targetSdk 26+)
-class MySyncService : Service() {
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        thread {
-            syncData() // Эта работа будет прервана через ~1 минуту
-        }
-        return START_STICKY // Не поможет — service убьют
-    }
-}
-
-// Вызов из фона:
-context.startService(Intent(context, MySyncService::class.java))
-// Результат: IllegalStateException на Android 8.0+
-```
-
-2. **Implicit Broadcast Receivers ограничены:**
-   - Большинство implicit broadcasts не доставляются receivers, объявленным в manifest
-   - ACTION_PACKAGE_REPLACED, ACTION_NEW_OUTGOING_CALL и другие — больше не работают через manifest
-   - Только несколько исключений: BOOT_COMPLETED, LOCALE_CHANGED и др.
-
-3. **Background Location ограничен:**
-   - Приложения в фоне получают location updates значительно реже (несколько раз в час)
-
-**Рекомендуемые альтернативы:**
-
-| Было | Стало (Android 8.0+) |
-|------|----------------------|
-| startService() в фоне | JobScheduler / WorkManager |
-| Постоянный background service | Foreground Service (с уведомлением) |
-| Implicit broadcast в manifest | Программная регистрация или explicit broadcasts |
-| Polling в service | FCM + WorkManager |
-
----
-
-### Android 9 Pie (API 28) — 2018: App Standby Buckets
-
-**Что изменилось:**
-
-Google ввёл более гранулярную систему ограничений — **App Standby Buckets**. Вместо бинарного "используется/не используется" появилось 5 категорий:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    APP STANDBY BUCKETS                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ACTIVE (Активный)                                              │
-│  ─────────────────                                              │
-│  Приложение сейчас используется или использовалось только что   │
-│  • Foreground activity                                          │
-│  • Foreground service запущен                                   │
-│  • Пользователь нажал на уведомление                           │
-│  Ограничения: НЕТ                                               │
-│                                                                 │
-│  WORKING SET (Рабочий набор)                                    │
-│  ───────────────────────────                                    │
-│  Приложение используется регулярно, но не прямо сейчас          │
-│  • Запускается каждый день                                      │
-│  Ограничения: МЯГКИЕ (отложенные jobs)                          │
-│                                                                 │
-│  FREQUENT (Частое использование)                                │
-│  ────────────────────────────                                   │
-│  Приложение используется часто, но не каждый день               │
-│  • Запускается несколько раз в неделю                          │
-│  Ограничения: СРЕДНИЕ (jobs отложены дольше, alarms реже)       │
-│                                                                 │
-│  RARE (Редкое использование)                                    │
-│  ──────────────────────────                                     │
-│  Приложение используется редко                                  │
-│  • Запускается раз в месяц                                      │
-│  Ограничения: СТРОГИЕ (сеть ограничена, jobs раз в день)        │
-│                                                                 │
-│  RESTRICTED (Ограниченный) — добавлен в Android 12              │
-│  ─────────────────────────                                      │
-│  Система считает приложение проблемным                          │
-│  • Потребляет много ресурсов                                    │
-│  • Пользователь редко взаимодействует                          │
-│  Ограничения: МАКСИМАЛЬНЫЕ (jobs раз в день в 10-мин окне)      │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Конкретные лимиты по bucket'ам:**
-
-| Bucket | Jobs | Alarms | Network |
-|--------|------|--------|---------|
-| Active | Без ограничений | Без ограничений | Без ограничений |
-| Working Set | Отложены до 2 часов | До 6 в час | Без ограничений |
-| Frequent | Отложены до 8 часов | До 2 в час | Без ограничений |
-| Rare | Отложены до 24 часов | До 2 в день | До 1 раза в день |
-| Restricted | 1 раз в день (10-мин окно) | 1 в день | Раз в день |
-
-**Важно:** производители устройств могут менять критерии присвоения bucket'ов. Samsung, Xiaomi, Huawei добавляют собственные ограничения поверх стандартных Android.
-
----
-
-### Android 10 (API 29) — 2019: Background Location и Foreground Service Types
-
-**Что изменилось:**
-
-1. **ACCESS_BACKGROUND_LOCATION** — новое отдельное разрешение:
-   - До Android 10: ACCESS_FINE_LOCATION давало доступ к GPS везде
-   - Android 10+: для доступа к GPS в фоне нужно отдельное разрешение
-   - Пользователь должен явно разрешить "Allow all the time"
-
-2. **Foreground Service Types** (начало):
-   - Foreground services с location должны указывать android:foregroundServiceType="location"
-
-```xml
-<!-- AndroidManifest.xml -->
-<service
-    android:name=".LocationService"
-    android:foregroundServiceType="location">
-</service>
-```
-
----
-
-### Android 11 (API 30) — 2020: Deprecated APIs
-
-**Что изменилось:**
-
-1. **AsyncTask deprecated:**
-   - AsyncTask был проблемным с момента создания (утечки памяти, crashes при rotation)
-   - Google официально deprecated его
-   - Рекомендация: Kotlin Coroutines или java.util.concurrent
-
-2. **IntentService deprecated:**
-   - IntentService не имел смысла после background execution limits Android 8.0
-   - Рекомендация: WorkManager для большинства случаев
-
-3. **Foreground Service Type для камеры/микрофона:**
-   - Services использующие камеру/микрофон должны указывать соответствующий type
-
----
-
-### Android 12 (API 31) — 2021: Exact Alarms и Restricted Bucket
-
-**Что изменилось:**
-
-1. **SCHEDULE_EXACT_ALARM требует разрешения:**
-   - Раньше любое приложение могло устанавливать точные alarms
-   - Теперь нужно разрешение + пользователь может отключить в настройках
-
-```kotlin
-// Проверка разрешения (Android 12+)
-if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-    val alarmManager = getSystemService<AlarmManager>()
-    if (!alarmManager.canScheduleExactAlarms()) {
-        // Направить пользователя в настройки
-        startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
-    }
-}
-```
-
-2. **Restricted bucket** добавлен в App Standby Buckets (см. выше)
-
-3. **Expedited Work в WorkManager 2.7.0:**
-   - Новый способ запуска срочной работы
-   - Заменяет foreground services для коротких задач
-
----
-
-### Android 14 (API 34) — 2023: Foreground Service Types обязательны
-
-**Переломный момент для Foreground Services.**
-
-**Что изменилось:**
-
-Все Foreground Services ОБЯЗАНЫ указывать тип. Без типа — crash.
-
-**Доступные типы:**
-
-| Тип | Использование | Разрешение |
-|-----|---------------|------------|
-| camera | Запись видео, фото в фоне | FOREGROUND_SERVICE_CAMERA |
-| connectedDevice | Bluetooth, USB устройства | FOREGROUND_SERVICE_CONNECTED_DEVICE |
-| dataSync | Синхронизация данных | FOREGROUND_SERVICE_DATA_SYNC |
-| health | Фитнес-трекеры | FOREGROUND_SERVICE_HEALTH |
-| location | GPS-навигация | FOREGROUND_SERVICE_LOCATION |
-| mediaPlayback | Музыка, подкасты | FOREGROUND_SERVICE_MEDIA_PLAYBACK |
-| mediaProjection | Запись экрана | FOREGROUND_SERVICE_MEDIA_PROJECTION |
-| microphone | Запись звука | FOREGROUND_SERVICE_MICROPHONE |
-| phoneCall | VoIP звонки | FOREGROUND_SERVICE_PHONE_CALL |
-| remoteMessaging | SMS на другом устройстве | FOREGROUND_SERVICE_REMOTE_MESSAGING |
-| shortService | Короткие задачи (<3 мин) | Не требуется |
-| specialUse | Особые случаи | FOREGROUND_SERVICE_SPECIAL_USE |
-| systemExempted | Системные приложения | — |
-
-```xml
-<!-- AndroidManifest.xml -->
-<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-<uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
-
-<service
-    android:name=".NavigationService"
-    android:foregroundServiceType="location">
-</service>
-```
-
-```kotlin
-// Kotlin код
-startForeground(
-    NOTIFICATION_ID,
-    notification,
-    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-)
-```
-
-**Play Console:** Нужно декларировать использование foreground services в Play Console и объяснить зачем они нужны.
-
----
-
-### Android 15 (API 35) — 2024: dataSync ограничен, новые типы
-
-**Что изменилось:**
-
-1. **dataSync timeout:**
-   - Максимум 6 часов работы в течение 24 часов
-   - После 6 часов система вызывает onTimeout() — нужно остановить service
-   - **dataSync будет deprecated в будущих версиях**
-
-```kotlin
-class SyncService : Service() {
-    // Android 15+: система вызовет этот метод после 6 часов работы
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        // Есть несколько секунд чтобы остановить service
-        stopSelf(startId)
-    }
-}
-```
-
-2. **Новый тип mediaProcessing:**
-   - Для конвертации медиа-файлов
-   - Тоже ограничен 6 часами в 24-часовом периоде
-
-3. **BOOT_COMPLETED ограничения:**
-   - Нельзя запускать camera, dataSync, mediaPlayback, phoneCall foreground services из BOOT_COMPLETED receiver
-   - Нужно использовать WorkManager для отложенного запуска
-
-**Рекомендуемая миграция с dataSync:**
-
-| Сценарий | Альтернатива |
-|----------|--------------|
-| Передача данных по сети по запросу пользователя | User-Initiated Data Transfer Jobs |
-| Периодическая синхронизация | WorkManager |
-| Короткая критическая задача | shortService foreground type |
-
----
-
-## Эволюция API для фоновой работы
-
-### Deprecated APIs: что НЕ использовать
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              DEPRECATED: НЕ ИСПОЛЬЗУЙТЕ                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  AsyncTask (deprecated API 30)                                  │
-│  ─────────────────────────────                                  │
-│  Проблемы:                                                      │
-│  • Утечки памяти (ссылка на Activity)                          │
-│  • Crash при повороте экрана                                   │
-│  • Не переживает смерть процесса                               │
-│  • Нет гарантии выполнения                                     │
-│  Замена: Kotlin Coroutines, WorkManager                         │
-│                                                                 │
-│  IntentService (deprecated API 30)                              │
-│  ─────────────────────────────────                              │
-│  Проблемы:                                                      │
-│  • Убивается на Android 8.0+ через ~1 минуту                   │
-│  • Не работает в фоне                                          │
-│  Замена: WorkManager                                            │
-│                                                                 │
-│  JobIntentService (deprecated)                                  │
-│  ────────────────────────────                                   │
-│  Был временным решением между IntentService и WorkManager       │
-│  Замена: WorkManager                                            │
-│                                                                 │
-│  AlarmManager для не-срочных задач                              │
-│  ────────────────────────────────                               │
-│  Проблемы:                                                      │
-│  • Требует SCHEDULE_EXACT_ALARM на Android 12+                 │
-│  • Не учитывает Doze, battery optimization                     │
-│  Замена: WorkManager (для не-срочных), AlarmManager (только     │
-│  для реальных будильников)                                     │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### JobScheduler: низкоуровневый API
-
-JobScheduler (API 21+) — системный API для планирования задач. WorkManager использует его внутри на API 23+.
-
-**Когда использовать напрямую:**
-- Нужны API недоступные в WorkManager (setPrefetch, setUserInitiated)
-- Очень специфичные требования к планированию
-
-**Когда НЕ использовать:**
-- На API 21-22 есть серьёзные баги
-- Много boilerplate кода
-- Нет автоматического retry и backoff
-- Не переживает reboot без дополнительного кода
-
-```kotlin
-// JobScheduler — много boilerplate
-class SyncJobService : JobService() {
-    override fun onStartJob(params: JobParameters): Boolean {
-        thread {
-            try {
-                syncData()
-                jobFinished(params, false) // false = не нужен reschedule
-            } catch (e: Exception) {
-                jobFinished(params, true) // true = нужен reschedule
-            }
-        }
-        return true // работа выполняется асинхронно
-    }
-
-    override fun onStopJob(params: JobParameters): Boolean {
-        // Система хочет остановить job
-        return true // true = reschedule
-    }
-}
-
-// Планирование
-val jobScheduler = getSystemService<JobScheduler>()
-val job = JobInfo.Builder(JOB_ID, ComponentName(this, SyncJobService::class.java))
-    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-    .setPersisted(true) // переживает reboot
-    .build()
-jobScheduler.schedule(job)
-```
-
----
-
-## WorkManager: рекомендуемое решение
-
-### Почему WorkManager, а не JobScheduler напрямую
-
-| Критерий | JobScheduler | WorkManager |
-|----------|--------------|-------------|
-| Минимальный API | 21 (баги до 23) | 14 (через fallback) |
-| Boilerplate | Много | Минимум |
-| Цепочки задач | Нет | Да |
-| Уникальные задачи | Ручная реализация | ExistingWorkPolicy |
-| Наблюдение за статусом | Нет | LiveData/Flow |
-| Тестирование | Сложно | TestWorkerBuilder |
-| Retry с backoff | Ручная реализация | Встроенный |
-| Hilt интеграция | Нет | @HiltWorker |
-
-### Как WorkManager работает внутри
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    WORKMANAGER INTERNALS                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  WorkManager автоматически выбирает backend:                    │
-│                                                                 │
-│  API 23+ (Android 6.0+)                                         │
-│  └─→ JobScheduler                                               │
-│      • Системный сервис                                         │
-│      • Оптимизирован для батареи                                │
-│      • Учитывает Doze и App Standby                            │
-│                                                                 │
-│  API 14-22 (старые устройства)                                  │
-│  └─→ AlarmManager + BroadcastReceiver                           │
-│      • Fallback для старых устройств                           │
-│      • Менее эффективен                                        │
-│                                                                 │
-│  Хранение:                                                      │
-│  └─→ SQLite database                                            │
-│      • Задачи переживают reboot                                │
-│      • Переживают убийство процесса                            │
-│      • Room под капотом                                        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Практическое использование
-
-```kotlin
-// build.gradle.kts
-dependencies {
-    implementation("androidx.work:work-runtime-ktx:2.9.0")
-
-    // Для Hilt
-    implementation("androidx.hilt:hilt-work:1.1.0")
-    ksp("androidx.hilt:hilt-compiler:1.1.0")
-}
-```
-
-```kotlin
-// Worker с Hilt
-@HiltWorker
-class SyncWorker @AssistedInject constructor(
-    @Assisted context: Context,
-    @Assisted params: WorkerParameters,
-    private val repository: DataRepository,  // Инжектируется через Hilt
-    private val analytics: Analytics
-) : CoroutineWorker(context, params) {
+class UploadPhotoWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        val photoId = inputData.getString(KEY_PHOTO_ID)
+            ?: return Result.failure()
+
         return try {
-            // Получаем input data
-            val userId = inputData.getString("user_id")
-                ?: return Result.failure()
+            // The repository uses a stable idempotency key and persists the
+            // server's acknowledgment before returning success.
+            val uploaded = PhotoRepository(applicationContext)
+                .uploadIfNeeded(photoId, idempotencyKey = photoId)
 
-            // Выполняем работу
-            val data = repository.syncUserData(userId)
-
-            // Возвращаем output data
-            val output = workDataOf("synced_items" to data.size)
-            Result.success(output)
-
+            if (uploaded) Result.success()
+            else Result.retry()
         } catch (e: IOException) {
-            // Сетевая ошибка — повторить позже
-            analytics.logError("sync_network_error", e)
+            // Retry only failures that may become successful later.
             Result.retry()
-
-        } catch (e: Exception) {
-            // Фатальная ошибка — не повторять
-            analytics.logError("sync_fatal_error", e)
+        } catch (e: AuthenticationException) {
+            // A permanent/account-action failure should not loop forever.
             Result.failure()
         }
     }
-}
-```
-
-### Constraints: когда выполнять
-
-```kotlin
-val constraints = Constraints.Builder()
-    .setRequiredNetworkType(NetworkType.CONNECTED)     // Нужен интернет
-    .setRequiresBatteryNotLow(true)                    // Не на низком заряде
-    .setRequiresCharging(false)                        // Не обязательно на зарядке
-    .setRequiresStorageNotLow(true)                    // Достаточно места
-    .setRequiresDeviceIdle(false)                      // Не обязательно idle
-    .build()
-
-val request = OneTimeWorkRequestBuilder<SyncWorker>()
-    .setConstraints(constraints)
-    .setInputData(workDataOf("user_id" to "123"))
-    .setBackoffCriteria(
-        BackoffPolicy.EXPONENTIAL,  // 30s → 60s → 120s → ...
-        WorkRequest.MIN_BACKOFF_MILLIS,
-        TimeUnit.MILLISECONDS
-    )
-    .addTag("sync")
-    .build()
-
-WorkManager.getInstance(context)
-    .enqueueUniqueWork(
-        "user_sync_123",
-        ExistingWorkPolicy.REPLACE,  // Заменить существующую
-        request
-    )
-```
-
-### Expedited Work: срочная работа
-
-Для срочных задач, которые должны начаться немедленно:
-
-```kotlin
-val expeditedRequest = OneTimeWorkRequestBuilder<UrgentWorker>()
-    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-    .build()
-
-WorkManager.getInstance(context).enqueue(expeditedRequest)
-```
-
-**Ограничения Expedited Work:**
-- Квота на количество expedited работ в день
-- Если квота исчерпана, OutOfQuotaPolicy определяет поведение
-- Не для долгих задач (предназначено для коротких срочных операций)
-
-### Periodic Work: периодические задачи
-
-```kotlin
-// Минимальный интервал — 15 минут
-val periodicRequest = PeriodicWorkRequestBuilder<SyncWorker>(
-    repeatInterval = 1,
-    repeatIntervalTimeUnit = TimeUnit.HOURS,
-    flexTimeInterval = 15,  // Окно гибкости: ±15 минут
-    flexTimeIntervalUnit = TimeUnit.MINUTES
-)
-    .setConstraints(
-        Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.UNMETERED) // Только WiFi
-            .build()
-    )
-    .build()
-
-WorkManager.getInstance(context)
-    .enqueueUniquePeriodicWork(
-        "hourly_sync",
-        ExistingPeriodicWorkPolicy.UPDATE,  // Обновить существующую
-        periodicRequest
-    )
-```
-
----
-
-## Foreground Services: когда WorkManager не подходит
-
-### Когда использовать Foreground Service
-
-Foreground Service нужен когда:
-1. **Пользователь осознаёт, что что-то происходит** — музыка играет, навигация работает
-2. **Задача должна выполняться непрерывно** — не может быть отложена системой
-3. **Задача долгая и не может быть разбита** — загрузка большого файла
-
-### Когда НЕ использовать Foreground Service
-
-- Периодическая синхронизация → WorkManager
-- Отправка аналитики → WorkManager
-- Любая отложенная работа → WorkManager
-- Короткие задачи по событию → WorkManager с Expedited
-
-### Реализация (Android 14+)
-
-```xml
-<!-- AndroidManifest.xml -->
-<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
-<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-
-<service
-    android:name=".MusicService"
-    android:foregroundServiceType="mediaPlayback"
-    android:exported="false">
-</service>
-```
-
-```kotlin
-class MusicService : Service() {
-
-    private val binder = MusicBinder()
-    private var mediaPlayer: MediaPlayer? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> startMusic(intent.getStringExtra(EXTRA_TRACK_URL)!!)
-            ACTION_STOP -> stopMusic()
-        }
-        return START_NOT_STICKY
-    }
-
-    private fun startMusic(url: String) {
-        // КРИТИЧНО: вызвать в первые 5 секунд после startForegroundService()
-        val notification = createNotification()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
-
-        mediaPlayer = MediaPlayer().apply {
-            setDataSource(url)
-            prepareAsync()
-            setOnPreparedListener { start() }
-        }
-    }
-
-    private fun createNotification(): Notification {
-        // Создаём notification channel (Android 8+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Music Playback",
-                NotificationManager.IMPORTANCE_LOW  // LOW = без звука
-            )
-            notificationManager.createNotificationChannel(channel)
-        }
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Playing Music")
-            .setContentText("Artist - Track Name")
-            .setSmallIcon(R.drawable.ic_music)
-            .setOngoing(true)  // Нельзя смахнуть
-            .addAction(R.drawable.ic_pause, "Pause", pausePendingIntent)
-            .addAction(R.drawable.ic_stop, "Stop", stopPendingIntent)
-            .setStyle(
-                androidx.media.app.NotificationCompat.MediaStyle()
-                    .setShowActionsInCompactView(0, 1)
-            )
-            .build()
-    }
-
-    private fun stopMusic() {
-        mediaPlayer?.release()
-        mediaPlayer = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    override fun onBind(intent: Intent): IBinder = binder
-
-    inner class MusicBinder : Binder() {
-        fun getService(): MusicService = this@MusicService
-    }
 
     companion object {
-        const val ACTION_START = "start"
-        const val ACTION_STOP = "stop"
-        const val EXTRA_TRACK_URL = "track_url"
-        private const val NOTIFICATION_ID = 1
-        private const val CHANNEL_ID = "music_playback"
+        const val KEY_PHOTO_ID = "photo_id"
     }
 }
 ```
 
-### shortService: для коротких критических задач
-
-Новый тип в Android 14 для задач до 3 минут:
+Then describe **when** it is eligible. `NetworkType.CONNECTED` means a connected network is available; it does not mean Wi-Fi, unlimited data, or that the server is reachable. Add `UNMETERED` only when the product really should wait for an unmetered connection. Constraints narrow eligibility; they do not reserve a network for the worker.
 
 ```kotlin
-// Короткий foreground service — без специального разрешения
-class QuickSyncService : Service() {
+val request = OneTimeWorkRequestBuilder<UploadPhotoWorker>()
+    .setInputData(workDataOf(UploadPhotoWorker.KEY_PHOTO_ID to photoId))
+    .setConstraints(
+        Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build(),
+    )
+    .setBackoffCriteria(
+        BackoffPolicy.EXPONENTIAL,
+        WorkRequest.MIN_BACKOFF_MILLIS,
+        TimeUnit.MILLISECONDS,
+    )
+    .build()
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(
-            NOTIFICATION_ID,
-            createNotification(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
-        )
-
-        // Должен завершиться за 3 минуты!
-        serviceScope.launch {
-            try {
-                quickSync()
-            } finally {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-            }
-        }
-
-        return START_NOT_STICKY  // SHORT_SERVICE не поддерживает sticky
-    }
-
-    // Система вызовет если превысим 3 минуты
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        stopSelf(startId)
-    }
-}
+WorkManager.getInstance(context).enqueueUniqueWork(
+    "upload-photo:$photoId",
+    ExistingWorkPolicy.KEEP,
+    request,
+)
 ```
 
-**Ограничения shortService:**
-- Максимум ~3 минуты работы
-- Нельзя START_STICKY
-- Нельзя запустить другой foreground service из shortService
+`KEEP` avoids enqueuing another unfinished request with the same unique name. It does **not** deduplicate server-side effects if the worker is retried. `REPLACE` cancels/replaces existing work; `APPEND` adds work after the existing chain, including failure semantics that should be chosen deliberately. A unique name is an application-level coordination key, not a lock across different names or a distributed transaction.
 
----
+### Results, retry, and state
 
-## Тестирование в условиях Doze и ограничений
+Workers return `Result.success()`, `Result.failure()`, or `Result.retry()`. Retry uses configured backoff; it is not a request to spin immediately. A worker should return `retry` for plausibly transient conditions and `failure` for terminal conditions that need user or application action. If upstream state can change, validate it on every attempt. Persist a meaningful checkpoint before acknowledging a stage so that a new worker instance can resume.
 
-### ADB команды для тестирования
+Work states include `ENQUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `BLOCKED`, and `CANCELLED`. A request may be delayed while constraints are unmet. A chain can express prerequisites, but the graph describes dependencies—not an exact execution time or a universal FIFO guarantee. Keep input/output payloads small; use a database or file for larger state. Observe work for UI status, but do not use an observer as the source of truth for critical server state.
 
-```bash
-# Проверить текущий bucket приложения
-adb shell am get-standby-bucket com.example.myapp
+Unique work solves a common enqueue race: two screens or app entry points may ask for the same logical sync. Choose `KEEP`, `REPLACE`, `APPEND`, or a related policy according to whether new intent should be ignored, supersede existing work, or follow it. This is distinct from idempotency: deduplicating scheduling requests cannot retract an HTTP operation already accepted by a remote service.
 
-# Установить bucket вручную
-adb shell am set-standby-bucket com.example.myapp active
-adb shell am set-standby-bucket com.example.myapp rare
-adb shell am set-standby-bucket com.example.myapp restricted
+### Periodic and expedited work are not deadlines
 
-# Принудительно включить Doze
+Periodic WorkManager requests are intentionally inexact. The [minimum repeat interval](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work#schedule-periodic-work) is 15 minutes, and a flex interval can define a window in which the work is eligible. Battery saving, quotas, constraints, and system batching can move the actual execution later. Do not use it for an alarm clock, an exact reminder, or a promise such as “this runs at 09:00.” For one-time work, use a one-time request rather than encoding it as a periodic task.
+
+[Expedited work](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work#schedule-expedited-work) requests higher priority for eligible, time-sensitive work, subject to quota. It is for short work that is important to the user now—not an escape hatch for indefinite processing. If quota is unavailable, choose explicitly whether WorkManager should fall back to ordinary work or drop the request. A long operation may need to show progress using an appropriate foreground mechanism or, for a directly user-started transfer on Android 14+, UIDT. The word “expedited” does not promise a particular start latency.
+
+### Work chains: order dependencies, not magic reliability
+
+Use a chain when one result must precede another: prepare a file, upload it, then update metadata. If the upload is retried, the later stage waits according to the chain’s policy. For independent files, parallel work may be appropriate, followed by a dependent aggregation step. Keep operations idempotent; a chain coordinates work requests but cannot create an atomic transaction spanning local disk and a remote server.
+
+```mermaid
+flowchart LR
+    A[Read durable upload record] --> B[Prepare / checksum]
+    B --> C[Upload chunk or object<br/>idempotent server operation]
+    C --> D[Persist acknowledgment]
+    D --> E[Notify UI / clean up]
+    C -. transient network failure .-> F[Backoff and retry]
+    F --> C
+```
+
+## Foreground services: visible ongoing work
+
+Use an FGS only when the activity is noticeable to the user while it runs: for example, active navigation, media playback, a call, or a transfer the user is watching. Android’s [FGS overview](https://developer.android.com/develop/background-work/services/fgs) describes this visibility contract. An FGS increases process importance and displays an ongoing notification. It remains subject to background-start rules, type-specific requirements, user cancellation, process/system limits, and version-specific timeouts. It is not a generic “keep alive” switch.
+
+On Android 8.0 (API 26)+, an app that starts an FGS using `startForegroundService()` must promote it with `startForeground()` within five seconds. Modern Android adds further requirements. For apps targeting API 31+, [background starts are generally restricted](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start) except for documented exemptions. For apps targeting API 34+, declare the appropriate FGS type and its type-specific permission, in addition to `FOREGROUND_SERVICE`; some types also require a runtime permission or an eligible while-in-use state. A manifest declaration alone does not make a background launch valid.
+
+The type must match the real work. For example, navigation/location, media playback, data sync, and camera capture have distinct declarations and prerequisites. If a purpose-built scheduler exists, prefer it for deferrable work. Android 15 restricts starting a `dataSync` FGS from a `BOOT_COMPLETED` receiver for apps targeting API 35+, and applies time limits to some service types.
+
+For apps targeting API 35+ on Android 15+, all `dataSync` FGS instances share up to six hours of background time in a rolling 24-hour period; `mediaProcessing` has a separate six-hour budget. When a limit is reached, `Service.onTimeout()` is called and the service must stop promptly. Bringing the app to the foreground resets the relevant timer as documented by Android. The `shortService` type has a much shorter timeout and stricter behavior; it is not a replacement for data sync. Treat these limits as lifecycle requirements: persist resumable state, handle timeout, and make the user-visible action stoppable.
+
+### Foreground notification and permission nuance
+
+An FGS requires a notification to communicate ongoing work. Android 13 introduced the runtime `POST_NOTIFICATIONS` permission for notifications, but [denying it does not by itself prevent an app from starting an FGS](https://developer.android.com/develop/ui/views/notifications/notification-permission#exemptions). The system still indicates FGS activity through system UI (including the active-app/task-manager surface), even when the notification is not shown in the notification drawer. Therefore, explain why a permission helps the user, request it in context when appropriate, and never assume a denied notification permission means the operation can be hidden.
+
+> **Counterexample:** A nightly analytics sync is not user-noticeable merely because the developer wants it to finish quickly. Use deferrable work, batch events, and retry safely. An always-on service that wakes periodically to imitate a scheduler spends battery and still does not guarantee a deadline.
+
+## User-initiated data transfer on Android 14+
+
+Android 14 introduced JobScheduler’s user-initiated data transfer jobs for qualifying uploads and downloads that the user explicitly starts and expects to continue. This API supplies an appropriate system-managed execution model and user-visible progress surface. The current Android guide describes this API through `JobScheduler` directly; it does not document a Jetpack WorkManager wrapper for UIDT jobs. Declare the required job metadata and follow the documented notification/progress contract. It is designed for a directly user-initiated transfer, not periodic sync, silent prefetch, or a transfer that simply happens to be large.
+
+The UIDT contract is exempt from App Standby Bucket quotas, but that does not mean “unlimited” or uncancellable. The system and user can stop work, constraints and job conditions matter, and the app must support stop/retry and persist progress. Where the task qualifies, prefer UIDT over a long-running WorkManager worker that would otherwise need an FGS. Work through the [UIDT stop and scheduling rules](https://developer.android.com/develop/background-work/background-tasks/uidt). WorkManager itself can run a long worker through an FGS on supported configurations, but doing so can consume job quota and requires a valid service type on newer Android targets.
+
+## Alarms: use clock time only when clock time is the feature
+
+An `AlarmManager` alarm is appropriate for a user-facing time event that should be triggered outside the process lifetime. Most apps should prefer an inexact alarm or WorkManager. Android’s [alarm guide](https://developer.android.com/develop/background-work/services/alarms) explains the exact/inexact distinction. On Android 12+ devices, `SCHEDULE_EXACT_ALARM` is the user-granted special-access option. Apps targeting API 33+ may instead declare `USE_EXACT_ALARM` only when their core use case qualifies; it is granted differently and is subject to Play policy. Check access and handle revocation before relying on `SCHEDULE_EXACT_ALARM`.
+
+Use an exact alarm when precision is central to a core alarm-clock or calendar-style function—not merely to refresh a feed “on schedule.” Exact alarms are resource-intensive and intentionally harder to obtain. An inexact `set()` alarm is never delivered before its trigger time, but on Android 12+ it may be invoked within a system-defined window (commonly up to an hour) unless power restrictions such as Doze or Battery Saver defer it further. A `setWindow()` window targeted by Android 12+ apps is subject to a ten-minute minimum in the documented case. These are API guarantees and caveats, not a promise that all devices behave identically under all restrictions.
+
+If the alarm’s receiver must perform more than a short action, use the receiver to schedule a job or WorkRequest. Do not perform network transfer in the receiver and assume it can run arbitrarily long. Also distinguish elapsed time from civil time: “in 30 minutes” and “at 7:30 local time” respond differently to reboot, time-zone changes, daylight-saving transitions, and clock edits. Store the intended semantic event and reschedule appropriately when required.
+
+## Version timeline: which constraint changed?
+
+| Platform milestone | Practical lesson |
+|---|---|
+| Android 6 (API 23) | Doze and App Standby defer background activity under power-saving conditions. Do not assume an alarm or network request wakes a sleeping device on your preferred schedule. |
+| Android 7 (API 24) | Doze behavior broadened; manifest-declared implicit broadcasts were restricted. Use supported callbacks or scheduled work rather than waking every app on common system events. |
+| Android 8 (API 26) | Background service starts and implicit broadcasts were limited; `startForegroundService()` has the five-second promotion requirement. Move deferrable work to a scheduler. |
+| Android 9 (API 28) | App Standby buckets refined resource restrictions according to usage. Avoid hard-coding a quota table as if it were a stable app contract. |
+| Android 12 (API 31) | Background FGS starts are restricted with specific exemptions; exact alarm access rules apply to relevant targets. |
+| Android 13 (API 33) | Notification permission is runtime-controlled; exact alarm permission/use-case rules distinguish `SCHEDULE_EXACT_ALARM` and `USE_EXACT_ALARM`. |
+| Android 14 (API 34) | Apps targeting API 34+ must declare FGS types and associated permissions as applicable. JobScheduler UIDT provides a contract for qualifying user-started transfers. |
+| Android 15 (API 35) | `dataSync` and `mediaProcessing` FGS limits apply to target-35+ apps; `dataSync` FGS launch from `BOOT_COMPLETED` is restricted for those targets. |
+
+Compatibility is often keyed to both the device OS and the app’s target SDK, not just the phone’s Android version. Read the behavior-change page for each platform release and test the target configurations your app supports. The table is a map for investigation, not an exhaustive list of every exception or later change.
+
+## Test under the condition you claim to support
+
+Do not validate deferred work only on a plugged-in emulator with an active screen. Test process death, device idle, network loss, constrained networks, retries, duplicate enqueue, user cancellation, app update/reboot where relevant, notification-permission denial, and API/target-SDK transitions. Android’s [Doze test procedure](https://developer.android.com/training/monitoring-device-state/doze-standby#testing_doze) is a starting point for device-level checks. Inject repositories and clocks so worker logic can be tested independently; use WorkManager’s testing library and test driver to control constraints and initial delays in unit/integration tests. Those tests verify your code path, not the OEM’s full scheduler policy.
+
+On a development device, the official Doze testing flow uses `adb` to force idle and then restore the device. A representative sequence is:
+
+```sh
 adb shell dumpsys deviceidle force-idle
-
-# Симулировать maintenance window
-adb shell dumpsys deviceidle step
-
-# Выключить Doze
+# Inspect the app's observable state and log the work result.
 adb shell dumpsys deviceidle unforce
-
-# Показать статус Doze
-adb shell dumpsys deviceidle
-
-# Показать все pending jobs
-adb shell dumpsys jobscheduler
-
-# Показать WorkManager jobs
-adb shell dumpsys jobscheduler | grep -A 20 "WorkManager"
+adb shell dumpsys deviceidle step
 ```
 
-### Тестирование WorkManager
+Use the documented test instructions for the OS version rather than treating a hand-run command as a production guarantee. For Android 15 FGS timeout behavior, Android’s compatibility flag can enable the test path on a compatible Android 15 device:
 
-```kotlin
-@RunWith(AndroidJUnit4::class)
-class SyncWorkerTest {
-
-    private lateinit var context: Context
-
-    @Before
-    fun setup() {
-        context = ApplicationProvider.getApplicationContext()
-
-        // Инициализация WorkManager для тестов
-        val config = Configuration.Builder()
-            .setMinimumLoggingLevel(Log.DEBUG)
-            .setExecutor(SynchronousExecutor())
-            .build()
-
-        WorkManagerTestInitHelper.initializeTestWorkManager(context, config)
-    }
-
-    @Test
-    fun syncWorker_succeeds_withNetwork() {
-        // Arrange
-        val request = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setInputData(workDataOf("user_id" to "123"))
-            .build()
-
-        val workManager = WorkManager.getInstance(context)
-        val testDriver = WorkManagerTestInitHelper.getTestDriver(context)!!
-
-        // Act
-        workManager.enqueue(request).result.get()
-
-        // Симулируем выполнение constraints
-        testDriver.setAllConstraintsMet(request.id)
-
-        // Assert
-        val workInfo = workManager.getWorkInfoById(request.id).get()
-        assertThat(workInfo.state).isEqualTo(WorkInfo.State.SUCCEEDED)
-    }
-}
+```sh
+adb shell am compat enable FGS_INTRODUCE_TIME_LIMITS your.package.name
 ```
 
----
+Also test the failure paths your data contract depends on. Kill the process after the server has accepted a request but before the client records the response. If retry causes a duplicate effect, fix idempotency/checkpointing rather than changing scheduler API. Observe WorkManager’s state and Android’s job/FGS diagnostics; do not infer correctness from a log line saying only “scheduled.”
 
-## Выбор решения: Decision Tree
+### A compact scenario matrix
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│           КАКОЕ РЕШЕНИЕ ВЫБРАТЬ ДЛЯ ФОНОВОЙ РАБОТЫ?              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Пользователь ЖДЁТ результат прямо сейчас?                      │
-│  (загрузка данных при открытии экрана)                          │
-│  │                                                              │
-│  ├─ ДА → Coroutines в ViewModel                                 │
-│  │       viewModelScope.launch { ... }                          │
-│  │                                                              │
-│  └─ НЕТ → Задача должна выполниться НЕМЕДЛЕННО?                 │
-│           │                                                     │
-│           ├─ ДА → Пользователь осознаёт что происходит?         │
-│           │       (музыка, навигация, большая загрузка)         │
-│           │       │                                             │
-│           │       ├─ ДА → Foreground Service                    │
-│           │       │                                             │
-│           │       └─ НЕТ → Короткая задача (<3 мин)?            │
-│           │               │                                     │
-│           │               ├─ ДА → shortService или              │
-│           │               │       WorkManager Expedited         │
-│           │               │                                     │
-│           │               └─ НЕТ → WorkManager                  │
-│           │                                                     │
-│           └─ НЕТ → Задача может подождать?                      │
-│                   (синхронизация, аналитика, backup)            │
-│                   │                                             │
-│                   ├─ ДА → WorkManager                           │
-│                   │       OneTimeWorkRequest или                │
-│                   │       PeriodicWorkRequest                   │
-│                   │                                             │
-│                   └─ Нужно ТОЧНОЕ время?                        │
-│                       (будильник, напоминание)                  │
-│                       │                                         │
-│                       ├─ ДА → AlarmManager                      │
-│                       │       setExactAndAllowWhileIdle()       │
-│                       │       (требует разрешение на Android 12+)│
-│                       │                                         │
-│                       └─ НЕТ → WorkManager                      │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+| Scenario | Expected design response |
+|---|---|
+| Photo upload waits for Wi-Fi | WorkManager request stays ineligible until its constraint is satisfied; it must not spin. |
+| Network disappears mid-upload | Worker stops/fails/retries according to the API, resumes from durable state, and uses an idempotent server operation. |
+| User taps “Cancel upload” | Cancel the corresponding unique work/UIDT job and persist the user’s choice so an app restart does not silently enqueue it again. |
+| User leaves during a transfer they explicitly started | Use UIDT when its Android 14+ contract fits; otherwise choose a documented, valid visible-work API and handle stop conditions. |
+| A reminder is due at 08:00 | Use an alarm only if exact clock-time behavior is central; otherwise use an inexact reminder and explain its timing semantics. |
+| App receives a push while backgrounded | Process the message within its allowed path; schedule longer work instead of starting an unrestricted service. |
+| One-time model download for a later offline session | Use WorkManager for eligible deferrable or interruptible downloads; assess UIDT for a qualifying longer transfer directly started by the user on Android 14+. In both cases, persist progress, support cancellation, and verify model integrity; see [[android-on-device-ai]]. |
 
----
+## Common reasoning errors
 
-## Чеклист
+### “The process is alive, therefore the work is safe”
 
-```
-□ Понимаю историю ограничений и почему они введены
-□ Не использую deprecated APIs (AsyncTask, IntentService)
-□ WorkManager для отложенных/периодических задач
-□ Foreground Service только когда пользователь осознаёт работу
-□ startForeground() в первые 5 секунд
-□ foregroundServiceType указан для всех Foreground Services (API 34+)
-□ Constraints для экономии батареи
-□ Тестирую в Doze mode и разных standby buckets
-□ FCM для push-уведомлений (не polling)
-□ Unique work для избежания дубликатов
-□ Expedited work для срочных коротких задач
-□ Учитываю ограничения разных вендоров (Samsung, Xiaomi)
-```
+False. Process liveness is temporary, and memory is volatile. Persist the job’s intent and checkpoint independently. A foreground process may be less likely to be killed, but that probability is not a completion guarantee.
 
----
+### “Unique Work means exactly once”
 
-## Мифы и заблуждения
+False. Unique work helps coordinate enqueues under one application-defined name. Retries, process death after a remote commit, and multiple keys still require idempotent external effects.
 
-| Миф | Реальность |
-|-----|-----------|
-| "Coroutines заменили WorkManager" | Разные инструменты для разных задач. Coroutines — in-process async. WorkManager — guaranteed execution после смерти процесса |
-| "Service = background work" | Service не гарантирует выполнение. Система может убить процесс. Для гарантии: WorkManager или Foreground Service с notification |
-| "Foreground Service всегда работает" | Android 14+ ограничивает типы Foreground Services. Только определённые use cases (location, mediaPlayback). Остальное → WorkManager |
-| "WorkManager медленный" | WorkManager schedules work, не выполняет сам. Для срочных задач: setExpedited(). Латентность от системного scheduling |
-| "AlarmManager точнее WorkManager" | WorkManager использует AlarmManager/JobScheduler под капотом. setExact() AlarmManager игнорируется в Doze. Нет преимущества |
-| "Wake locks решают проблему Doze" | Wake locks частично работают, но не в Deep Doze. Злоупотребление wake locks = battery drain = плохие отзывы. Не рекомендуется |
-| "dataSync Foreground Service для sync" | Android 15 deprecated dataSync type. Используйте WorkManager с setExpedited() или shortService type. Миграция обязательна |
-| "Background restrictions обходятся" | Технически возможно, но Google Play Policy violation. Приложение может быть заблокировано. Следуйте guidelines |
-| "Периодическая работа = точное время" | PeriodicWorkRequest имеет flex window. Система группирует работы для battery optimization. Минимальный интервал 15 минут |
-| "OneTimeWorkRequest для повторяющихся задач" | Можно, но сложнее управлять. PeriodicWorkRequest автоматически reschedules. OneTime требует ручного enqueue в onSuccess |
+### “A foreground service has no timeout”
 
----
+False. It has a user-visibility purpose, launch constraints, type-specific permissions and requirements, user controls, and newer time budgets. A generic data-sync FGS is not exempt because it has a notification.
 
-## CS-фундамент
+### “Periodic work runs every 15 minutes”
 
-| CS-концепция | Как применяется в Background Work |
-|--------------|-----------------------------------|
-| **Process Lifecycle** | Android убивает процессы по приоритету. Background процесс = низкий приоритет. WorkManager schedules независимо от процесса |
-| **Job Scheduling** | Батчинг задач для энергоэффективности. Система группирует wake ups. Trade-off: latency vs battery |
-| **Constraints Satisfaction** | WorkManager выполняет при соблюдении constraints (network, charging). CSP-like scheduling |
-| **Retry with Backoff** | ExponentialBackoff при failure. Jitter для избежания thundering herd. Configurable policy |
-| **Work Queues** | WorkManager = persistent queue. FIFO, но с приоритетами. Survives process death через SQLite |
-| **State Machine** | Work states: ENQUEUED → RUNNING → SUCCEEDED/FAILED/CANCELLED. Observable через LiveData/Flow |
-| **Idempotency** | ExistingWorkPolicy: KEEP, REPLACE, APPEND. Важно для unique work при restart |
-| **Deferrable Execution** | Deferred не означает когда-нибудь. Система выполнит при первой возможности соблюдения constraints |
-| **Power Management** | Doze, App Standby Buckets, Battery Saver. Понимание режимов критично для надёжной работы |
-| **Foreground Promotion** | Background → Foreground при критичности. setForegroundAsync() в Worker. Требует notification |
+False. Fifteen minutes is the minimum repeat interval for periodic work. Actual execution is inexact and can be later due to constraints and system policy.
 
----
+### “Exact alarms are just a more reliable WorkManager”
 
-## Источники и дальнейшее чтение
+False. Alarms express time semantics, consume scarce resources, and have special access and policy conditions. WorkManager expresses deferred task eligibility and persistence. Select based on the user-facing contract.
 
-### Теоретические основы
-| Источник | Применение |
-|----------|-----------|
-| Corbató F. et al. *An Experimental Time-Sharing System* (1962, AFIPS) | Multilevel Feedback Queue → приоритеты фоновых процессов |
-| Coffman E. et al. *Computer and Job-Shop Scheduling Theory* (1976) | Job Scheduling — теория планирования задач |
-| Tanenbaum A. *Modern Operating Systems* (1992) | Process priority model, preemptive scheduling |
+## Further connections
 
-### Книги
-- Meier R. (2022). Professional Android, 4th Edition. — комплексное руководство по Android-разработке, включая Services, WorkManager и background execution limits
-- Moskala M. (2022). Kotlin Coroutines: Deep Dive. — корутины и их применение для фоновой работы: CoroutineWorker, viewModelScope, structured concurrency
-- Phillips B. et al. (2022). Android Programming: The Big Nerd Ranch Guide, 5th Edition. — практический учебник с разделами по background work и Services
+- **Process and component lifecycle:** [[android-process-memory]], [[android-app-components]], [[android-activity-lifecycle]], and [[android-service-internals]] explain what an Android process and service are—and what they do not guarantee.
+- **Concurrency:** [[android-threading]], [[android-async-evolution]], and [[android-executors]] explain in-process execution. Background scheduling is a different layer from thread management.
+- **Networking and server correctness:** [[android-networking]], [[architecture-resilience-patterns]], and [[api-rest-deep-dive]] connect OS retries to HTTP failure ambiguity and safe repeated operations.
+- **Data and offline operation:** [[android-data-persistence]], [[android-room-deep-dive]], and [[android-on-device-ai]] show how durable records, files, and model downloads make scheduled work resumable.
+- **Push:** [[android-firebase-platform]] helps distinguish event-driven delivery from polling. Push delivery itself is not an exact-time guarantee.
 
-### Практические руководства
-- [Android Developers: Optimize for Doze and App Standby](https://developer.android.com/training/monitoring-device-state/doze-standby)
-- [Android Developers: App Standby Buckets](https://developer.android.com/topic/performance/appstandby)
-- [Android Developers: Background Execution Limits](https://developer.android.com/about/versions/oreo/background)
-- [Android Developers: Foreground Service Types](https://developer.android.com/develop/background-work/services/fgs/service-types)
-- [Android 15 Changes: dataSync Migration](https://developer.android.com/about/versions/15/changes/datasync-migration)
+## Check your understanding
 
----
+1. A worker uploads a document, receives a timeout, and retries. How can you avoid creating two remote documents if the first request succeeded but its response was lost?
+2. Why is a 15-minute periodic request not a valid way to promise a reminder at exactly 09:00?
+3. A person taps “Download for offline use,” then closes the screen. What data must be durable before work starts, and how will cancellation and integrity checks work?
+4. What extra evidence would you need before choosing an FGS instead of WorkManager for an upload?
+5. Why does a unique WorkManager name not make a database update and remote API call one atomic transaction?
 
-## Связь с другими темами
+## References and source notes
 
-**[[android-activity-lifecycle]]** — когда Activity уходит в background (onStop/onDestroy), все привязанные к ней coroutines в lifecycleScope отменяются. Понимание lifecycle объясняет, почему для длительных задач нужен WorkManager или Foreground Service вместо coroutines в Activity scope. Изучайте lifecycle перед background work.
+Platform contracts and version behavior were checked against first-party Android documentation on 2026-11-06. The source cache and per-URL receipts are preserved under `900-system/_audits/source-cache-2026-11-06/android-background-work/`.
 
-**[[android-process-memory]]** — Android использует Low Memory Killer для освобождения памяти, убивая фоновые процессы по приоритету. Foreground Service повышает приоритет процесса, защищая его от LMK. Понимание приоритетов процессов критично для выбора правильного механизма фоновой работы и гарантий выполнения.
+1. [Optimize for Doze and App Standby](https://developer.android.com/training/monitoring-device-state/doze-standby)
+2. [App Standby Buckets](https://developer.android.com/topic/performance/appstandby)
+3. [Background Execution Limits (Android 8)](https://developer.android.com/about/versions/oreo/background)
+4. [Persistent work with WorkManager](https://developer.android.com/develop/background-work/background-tasks/persistent)
+5. [Define work requests, periodic and expedited work](https://developer.android.com/develop/background-work/background-tasks/persistent/getting-started/define-work)
+6. [Manage and uniquely name work](https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/manage-work)
+7. [Chain work](https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/chain-work)
+8. [Long-running workers and foreground execution](https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running)
+9. [Foreground services overview](https://developer.android.com/develop/background-work/services/fgs)
+10. [Launch a foreground service](https://developer.android.com/develop/background-work/services/fgs/launch)
+11. [Restrictions on starting foreground services from the background](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)
+12. [Foreground service types and permissions](https://developer.android.com/develop/background-work/services/fgs/service-types)
+13. [Foreground service timeouts](https://developer.android.com/develop/background-work/services/fgs/timeout)
+14. [Alarms and exact-alarm access](https://developer.android.com/develop/background-work/services/alarms)
+15. [User-initiated data transfers](https://developer.android.com/develop/background-work/background-tasks/uidt)
+16. [Android 15 foreground-service behavior changes](https://developer.android.com/about/versions/15/changes/foreground-service-types)
+17. [Optimize battery use for background work](https://developer.android.com/develop/background-work/background-tasks/optimize-battery)
+18. [Broadcasts and background limits](https://developer.android.com/develop/background-work/background-tasks/broadcasts)
+19. [Android process lifecycle](https://developer.android.com/guide/components/activities/process-lifecycle)
+20. [Notification permission and FGS exemptions](https://developer.android.com/develop/ui/views/notifications/notification-permission#exemptions)
 
-**[[android-app-components]]** — Service является одним из четырёх компонентов Android и основным механизмом для длительной фоновой работы. Foreground Service требует notification и declaration в манифесте. BroadcastReceiver может инициировать фоновую работу через goAsync() с последующей делегацией в WorkManager.
-
-**[[kotlin-coroutines]]** — coroutines являются основным инструментом для short-lived асинхронных операций (сетевые запросы, DB queries). viewModelScope и lifecycleScope обеспечивают автоматическую отмену при уничтожении компонента. Однако для задач, переживающих процесс, необходим WorkManager с CoroutineWorker.
-
-**[[android-data-persistence]]** — Room + WorkManager — стандартный паттерн для offline-first приложений: данные сохраняются локально в Room, а WorkManager синхронизирует их с сервером при наличии connectivity. Понимание persistence необходимо для проектирования надёжной фоновой синхронизации.
-
-**[[android-networking]]** — сетевые запросы часто выполняются в background, и правильный выбор механизма зависит от требований: coroutines для immediate requests, WorkManager для deferred sync, Foreground Service для long-running uploads/downloads. Constraints в WorkManager (NetworkType.CONNECTED) обеспечивают выполнение только при наличии сети.
-
----
-
----
-
-## Проверь себя
-
-> [!question]- Почему WorkManager предпочтительнее Foreground Service для периодических задач?
-> WorkManager: 1) Гарантированное выполнение (даже после перезагрузки). 2) Оптимизирован для батареи (батчинг, Doze-aware). 3) Constraints (сеть, зарядка). 4) Не требует уведомления. Foreground Service: для задач, которые пользователь осознает (музыка, навигация). Периодический sync -- WorkManager. Streaming музыки -- Foreground Service.
-
-> [!question]- Сценарий: приложение должно синхронизировать данные каждые 15 минут, даже без запуска. Как реализовать?
-> PeriodicWorkRequest с минимальным интервалом 15 минут. Constraints: NetworkType.CONNECTED. setBackoffCriteria для retry. ExistingPeriodicWorkPolicy.KEEP для предотвращения дубликатов. Тестирование: WorkManagerTestRule в androidTest. Мониторинг: getWorkInfoByIdLiveData().
-
-
----
-
-## Ключевые карточки
-
-Какие ограничения фоновой работы в Android?
-?
-Android 8+: background service limits (убивается через 1 мин). Android 12+: foreground service launch restrictions из background. Android 13+: exact alarms требуют permission. Android 14+: foreground service type обязателен. Тренд: всё строже.
-
-Когда использовать WorkManager vs другие API?
-?
-WorkManager: deferrable, guaranteed (sync data, upload logs). AlarmManager: exact timing (будильник). Foreground Service: long-running user-aware (музыка, навигация). Coroutines: immediate, lifecycle-bound (загрузка экрана).
-
-Что такое Constraints в WorkManager?
-?
-Условия выполнения: NetworkType (CONNECTED, UNMETERED), requiresCharging, requiresBatteryNotLow, requiresStorageNotLow, requiresDeviceIdle. Worker запускается только когда все constraints выполнены.
-
-Как реализовать WorkManager с Hilt?
-?
-@HiltWorker class SyncWorker @AssistedInject constructor(@Assisted context: Context, @Assisted params: WorkerParameters, val repo: Repository) : CoroutineWorker(context, params). HiltWorkerFactory в Application. Configuration.Builder.setWorkerFactory().
-
-Что такое CoroutineWorker?
-?
-Worker для suspend функций: override suspend fun doWork(): Result. Вызывается на Dispatchers.Default. Возвращает Result.success(), Result.failure(), Result.retry(). Замена synchronous Worker для async операций.
-
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[android-async-evolution]] | Полная история асинхронности в Android |
-| Углубиться | [[android-service-internals]] | Service lifecycle для Foreground Service |
-| Смежная тема | [[ios-background-execution]] | Background execution в iOS |
-| Обзор | [[android-overview]] | Вернуться к карте раздела |
-
-
-*Проверено: 2026-01-09 — Педагогический контент проверен*
-
+The legacy `.../persistent/how-to/define-work`, `.../how-to/testing-worker-impl`, old exact-alarm route, and older version-change paths returned 404 during the check. They are not cited; current links above replace them. The [Android 16 behavior-change reference](https://developer.android.com/about/versions/16/behavior-changes-16) was inspected, but no Android 16 scheduler rule was added here beyond what that page documents. Platform behavior evolves: recheck official docs when raising `targetSdk` or changing service types.

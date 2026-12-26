@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, director, vpe]
 teaches:
   - DORA metrics
@@ -23,7 +22,6 @@ prerequisites:
 reading_time: 6
 difficulty: 6
 ---
-
 # Метрики инженерии
 
 > **TL;DR:** Что меряешь — тем управляешь. Но: Lines of Code = bad metric. Story points = bad metric. DORA metrics (deploy frequency, lead time, MTTR, change failure) — научно validated. Developer satisfaction тоже metric. Не меряй всё — выбери 3-5 key metrics.

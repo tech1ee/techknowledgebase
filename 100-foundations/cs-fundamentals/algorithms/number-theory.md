@@ -1,7 +1,7 @@
 ---
-title: "Теория чисел для алгоритмов"
+title: Number Theory for Algorithms
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 tags:
@@ -11,1235 +11,294 @@ tags:
 related:
   - "[[combinatorics]]"
   - "[[dynamic-programming]]"
+  - "[[string-algorithms]]"
 prerequisites:
   - "[[recursion-fundamentals]]"
   - "[[big-o-complexity]]"
   - "[[arrays-strings]]"
-
-reading_time: 37
+aliases:
+  - Теория чисел для алгоритмов
+reading_time: 45
 difficulty: 7
 ---
 
 # Number Theory for Algorithms
 
-## Теоретические основы
+Integer algorithms become reliable when the mathematical domain and the machine representation agree. A remainder is not ordinary division, a modular inverse may not exist, and reducing operands does not guarantee that their product fits a machine word. Number theory supplies the proofs that tell us which transformations preserve the answer.
 
-> **Теория чисел** (Number Theory) — раздел математики, изучающий свойства целых чисел: делимость, простоту, сравнения (модулярная арифметика). В алгоритмах теория чисел применяется для криптографии, хеширования и комбинаторных вычислений.
+Read [[big-o-complexity]] for operation counts and [[arrays-strings]] for indexed tables; [[recursion-fundamentals]] explains recursive formulations, although the implementations here are iterative. Complete [Python](../examples/number_models.py) and [Kotlin](../examples/NumberAlgorithms.kt) companions implement signed GCD and Bézout coefficients, exact modular arithmetic, compatible congruence systems, primality, factorization, totients, prime factorial tables and Lucas queries.
 
-### Ключевые теоремы
+## Euclid preserves the set of common divisors
 
-| Теорема | Автор, год | Формулировка |
-|---------|-----------|--------------|
-| **Алгоритм Евклида** | Евклид, ~300 до н.э. | gcd(a, b) = gcd(b, a mod b); O(log min(a,b)) |
-| **Решето Эратосфена** | Эратосфен, ~200 до н.э. | Нахождение всех простых до n за O(n log log n) |
-| **Малая теорема Ферма** | Ферма, 1640 | Если p простое, то a^(p-1) ≡ 1 (mod p) для gcd(a,p)=1 |
-| **Функция Эйлера** | Эйлер, 1763 | phi(n) = количество чисел от 1 до n, взаимно простых с n |
-| **Теорема Эйлера** | Эйлер, 1763 | a^phi(n) ≡ 1 (mod n) для gcd(a,n)=1; обобщение малой теоремы Ферма |
-| **CRT (Китайская теорема об остатках)** | Сунь-цзы, ~3-5 вв. | Система x ≡ aᵢ (mod mᵢ) имеет единственное решение mod M = ∏mᵢ |
+A common divisor of `a` and `b` also divides `a-qb` for every integer `q`. Conversely, a divisor of `b` and `a-qb` divides `a`. Taking `q` as the integer quotient proves `gcd(a,b)=gcd(b,a mod b)`, so replacing the pair by the divisor and remainder preserves exactly the information needed.
 
-### Модулярная арифметика в CP
+Work with magnitudes and return a nonnegative GCD. The companions define `gcd(0,0)=0`, `gcd(a,0)=abs(a)`, and zero LCM whenever either argument is zero. For nonzero inputs, `lcm(a,b)=abs((a/gcd(a,b))*b)`. Dividing before multiplying avoids an unnecessary intermediate product, but the final LCM can still exceed a fixed integer type.
 
-> **Стандартные модули:** 10^9 + 7 (простое, fits в int32 при умножении через int64) и 998244353 (простое, 2^23 * 7 * 17 + 1 — удобно для NTT). Модулярный обратный элемент: a^(-1) ≡ a^(p-2) (mod p) по малой теореме Ферма.
-
-### Функция Эйлера
-
-> **phi(n)** вычисляется через разложение на простые множители: phi(n) = n * ∏(1 - 1/p) для всех простых p, делящих n. Мультипликативная функция: phi(a*b) = phi(a)*phi(b) при gcd(a,b)=1.
-
-### Связи
-
-- [[combinatorics]] — модулярная арифметика для C(n,k) mod p
-- [[big-o-complexity]] — анализ сложности теоретико-числовых алгоритмов
-- [[dynamic-programming]] — DP с модулярными вычислениями
-
----
-
-## TL;DR
-
-Ключевые алгоритмы: **GCD** (Euclid) — O(log min(a,b)), **Modular Exponentiation** — O(log n), **Prime Check** — O(√n), **Sieve** — O(n log log n). Modular inverse через Fermat: a^(p-1) ≡ 1 (mod p). Extended Euclid для ax + by = gcd. Chinese Remainder Theorem для систем сравнений.
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: GCD — "общая мера"
-
-Представь, что у тебя есть две верёвки длиной 48 см и 18 см. Нужно нарезать их на куски **одинаковой длины**, чтобы не осталось остатков.
-
-```
-Вопрос: Какой максимальный размер кусков?
-
-Верёвка 1: |████████████████████████████████████████████████| 48 см
-Верёвка 2: |██████████████████| 18 см
-
-Наивно: пробуем все делители 48 и 18...
-
-Алгоритм Евклида (хитрый способ):
-  "Если 48 и 18 делятся на d, то и 48-18 делится на d!"
-
-  48 → вычитаем 18 дважды → остаток 12
-  18 → вычитаем 12        → остаток 6
-  12 → вычитаем 6 дважды  → остаток 0
-
-  Остаток = 0? Ответ = последний ненулевой = 6!
-
-Проверка: 48 = 8 × 6, 18 = 3 × 6 ✓
+```mermaid
+flowchart LR
+  A["48,18"] -->|"48 = 2 times 18 + 12"| B["18,12"]
+  B -->|"18 = 1 times 12 + 6"| C["12,6"]
+  C -->|"12 = 2 times 6 + 0"| D["6,0: GCD 6"]
 ```
 
-**Почему это работает?** Общие делители (a, b) = общие делители (b, a mod b). Так мы "сжимаем" числа, пока одно не станет 0.
+Remainders shrink the positive problem until one value is zero. Consecutive Fibonacci inputs explain the classical worst-case remainder count, which is logarithmic in the smaller positive operand. Zero inputs need a direct convention rather than evaluating `log(0)`. These step bounds count divisions; a division between large integers still has a bit-operation cost. The [authored Euclidean analysis](https://cp-algorithms.com/algebra/euclid-algorithm.html) separates the invariant from its complexity argument.
 
----
+### Extended Euclid keeps a certificate of the GCD
 
-### Аналогия 2: Модульная арифметика — "часы"
+Bézout’s identity asks for `x,y` such that `ax+by=gcd(a,b)`. Extended Euclid carries coefficient pairs alongside the current remainders. If the remainder update is `new = old-q*current`, apply that same linear combination to the coefficient pairs, preserving the identity at every iteration.
 
-Представь циферблат с 12 позициями (как обычные часы).
+For `48,18`, one result is `x=-1,y=3`, because `48*(-1)+18*3=6`. The pair `1,-2` would give twelve and is not a valid certificate. Valid coefficients need not be unique; checking the identity and nonnegative GCD is more useful than demanding one arbitrary coefficient choice.
 
-```
-12-часовой циферблат (mod 12):
+The iterative companion computes on absolute inputs, then restores coefficient signs for the original signed values. This also handles the minimum signed `Long`, whose positive magnitude cannot fit in `Long`. Python integers and Kotlin `BigInteger` represent that magnitude and larger coefficients exactly. The [extended-Euclid derivation](https://cp-algorithms.com/algebra/extended-euclid-algorithm.html) explains the coefficient recurrence.
 
-      12
-    11  1
-  10      2
-  9        3
-  8        4
-    7   5
-      6
+```python
+from number_models import gcd, lcm, extended_gcd, mod_mul, mod_pow
 
-Сложение: 10 + 5 = 15 → 15 mod 12 = 3 (стрелка на 3)
-Умножение: 4 × 5 = 20 → 20 mod 12 = 8 (стрелка на 8)
-
-Программисты используют mod = 10^9 + 7
-Это как часы с миллиардом делений!
+certificate = extended_gcd(48, 18)
+assert certificate.gcd == 6 and 48*certificate.x + 18*certificate.y == 6
+assert gcd(-2**63, 0) == 2**63
+assert gcd(0, 0) == lcm(0, 0) == 0
+assert mod_mul(2**63-2, 2**63-2, 2**63-1) == 1
+assert mod_pow(3, 13, 1000) == 323
 ```
 
-**Зачем это?**
-- Числа не переполняются (всегда < mod)
-- Результат предсказуем
-- 10^9 + 7 — простое число (важно для деления!)
+## A residue class preserves congruence, not every operation
 
----
+For positive modulus `m`, integers `a` and `b` are congruent when `m` divides `a-b`. Choose the canonical representative in `0..m-1`. Addition, subtraction and multiplication respect congruence, so reducing operands preserves the final mathematical residue.
 
-### Аналогия 3: Fast Exponentiation — "удвоение"
+That algebra does not prevent machine overflow before reduction. The value `10^18` fits signed 64-bit arithmetic, contrary to a tempting overflow example. A real counterexample uses `m=2^63-1` and `a=b=m-1`: the exact product has residue one, but multiplying the already reduced operands in signed `Long` overflows.
 
-Нужно вычислить 2^16. Сколько умножений?
+The companions use exact multiplication followed by reduction. `BigInteger` is arbitrary precision, not a fixed 128-bit type; its [official Java contract](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/math/BigInteger.html) documents arithmetic, modular operations and exceptions. A wider machine type, proven operand bounds or carefully overflow-safe modular multiplication are other valid implementation choices, each with its own domain.
 
-```
-Наивный способ: 2×2×2×2×2×2×2×2×2×2×2×2×2×2×2×2 = 16 умножений
+Kotlin/Java `%` is a remainder and may be negative for negative dividends. Python’s remainder with positive modulus is already nonnegative. [Java `floorMod`](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/Math.html#floorMod(long,long)) and `BigInteger.mod` provide useful positive-modulus conventions, but normalizing a result after an earlier overflowing subtraction cannot recover the lost value.
 
-Хитрый способ (возведение в квадрат):
-  2^1 = 2           (1 умножение)
-  2^2 = 2 × 2 = 4   (1 умножение)
-  2^4 = 4 × 4 = 16  (1 умножение)
-  2^8 = 16 × 16     (1 умножение)
-  2^16 = 256 × 256  (1 умножение)
+The arithmetic helpers permit modulus one, whose only canonical residue is zero. This matters for exponent zero: the multiplicative identity represented modulo one is `1 mod 1=0`. Inverse APIs require modulus at least two, making the ordinary unit/inverse contract explicit.
 
-  Итого: 4 умножения! (вместо 16)
+### Binary exponentiation preserves the remaining product
 
-Для 2^1000: log₂(1000) ≈ 10 умножений (вместо 1000)
-```
+Write the exponent in binary. Maintain `result * base^remaining ≡ originalBase^originalExponent (mod m)`. An odd remaining exponent contributes one factor of the current base to the result; squaring the base and halving the remaining exponent preserve the invariant.
 
-**Для произвольного показателя:**
-```
-3^13 = ?
-13 = 8 + 4 + 1 (в двоичном: 1101)
+For `3^13 mod 1000`, the remaining exponents are `13,6,3,1`. The corresponding bases are `3,9,81,561`, and the result after each bit is `3,3,243,323`. The companion skips the unused square after the final bit. For a positive exponent it performs `bitLength-1` squarings and `popcount` accumulator multiplications, rather than claiming exactly one multiplication per exponent bit.
 
-3^13 = 3^8 × 3^4 × 3^1
+The algorithm uses `O(log exponent)` modular multiplications, with an explicit nonnegative exponent contract and `result=1 mod m` initially. It defines the zero-exponent empty product even when the base is zero. Negative powers are a different inverse operation; the [Python three-argument pow contract](https://docs.python.org/3/library/functions.html#pow) supports some negative exponents when the base is invertible, while this tutorial’s `mod_pow` deliberately keeps that operation separate.
 
-Вычисляем степени двойки:
-  3^1 = 3
-  3^2 = 9
-  3^4 = 81
-  3^8 = 6561
+The [authored binary-exponentiation treatment](https://cp-algorithms.com/algebra/binary-exp.html) connects this invariant to matrices and other associative operations. Logarithmically many multiplications are not constant-duration big-integer work: operand bit lengths and the multiplication/reduction algorithms still contribute to runtime.
 
-Ответ: 6561 × 81 × 3 = 1594323
-```
+## Modular division first asks whether the divisor is a unit
 
----
+An inverse `b^-1 mod m` satisfies `b*b^-1 ≡ 1`. Bézout’s identity proves that it exists exactly when `gcd(b,m)=1`: if the GCD is one, its coefficient supplies the inverse; if the GCD is larger, it divides every linear combination and cannot divide one.
 
-### Аналогия 4: Решето Эратосфена — "отсеивание"
+Thus `10/3 mod 7` means `10*5 mod 7=1`, because `3*5 ≡ 1`. Integer quotient division would instead compute `10//3=3` and answer a different question. The [authored inverse treatment](https://cp-algorithms.com/algebra/module-inverse.html) develops both the Euclidean method and prime-modulus shortcuts.
 
-Представь, что нужно найти все простые числа до 30.
+For prime `p` and a nonzero residue `a`, Fermat gives `a^(p-1) ≡ 1`, so `a^(p-2)` is an inverse. Both conditions matter. With composite modulus ten, `3^8 mod 10=1`, but the inverse of three is seven. A modulus being a popular constant does not justify applying a prime theorem without establishing its assumptions.
 
-```
-Начинаем со списка: 2 3 4 5 6 7 8 9 10 11 12 13 14 15 ... 30
+### A nonunit can still give a solvable equation
 
-Шаг 1: 2 простое. Вычёркиваем все кратные 2:
-       2 3 ✗ 5 ✗ 7 ✗ 9 ✗  11 ✗  13 ✗  15 ...
-       (4, 6, 8, 10, 12, 14... вычеркнуты)
+Failure of a unique inverse does not mean every division-like congruence is impossible. To solve `b*x ≡ a (mod m)`, let `g=gcd(b,m)`. A solution exists exactly when `g` divides `a`; dividing the entire equation by `g` then gives one class modulo `m/g`.
 
-Шаг 2: 3 простое. Вычёркиваем кратные 3:
-       2 3 ✗ 5 ✗ 7 ✗ ✗ ✗  11 ✗  13 ✗  ✗  ...
-       (9, 15, 21, 27 вычеркнуты)
+For `6x ≡ 8 mod 14`, the GCD is two and the reduced equation is `3x ≡ 4 mod 7`, so `x ≡ 6 mod 7`. This describes two residues modulo fourteen, six and thirteen. By contrast, `6x ≡ 7 mod 14` is impossible because its right side is not divisible by two.
 
-Шаг 3: 4 уже вычеркнуто, пропускаем
-
-Шаг 4: 5 простое. Вычёркиваем кратные 5:
-       (25 вычеркнуто)
-
-√30 ≈ 5.5 → Достаточно! Всё что осталось — простые:
-2, 3, 5, 7, 11, 13, 17, 19, 23, 29
+```mermaid
+block-beta
+  columns 8
+  h0["x"] x0["0"] x1["1"] x2["2"] x3["3"] x4["4"] x5["5"] x6["6"]
+  r0["6x mod 14"] a0["0"] a1["6"] a2["12"] a3["4"] a4["10"] a5["2"] a6["8: solution"]
+  h1["x"] x7["7"] x8["8"] x9["9"] x10["10"] x11["11"] x12["12"] x13["13"]
+  r1["6x mod 14"] a7["0"] a8["6"] a9["12"] a10["4"] a11["10"] a12["2"] a13["8: solution"]
+  style a6 fill:#dbeafe,stroke:#1d4ed8
+  style a13 fill:#dbeafe,stroke:#1d4ed8
 ```
 
----
+The companion returns a canonical `Congruence(residue,period)` for all solutions, or `None`/`null` for inconsistency. A zero coefficient is handled too: `0*x ≡ 0` permits every integer, while a noncongruent right side permits none. Exceptions are reserved for invalid domains or a requested inverse that does not exist.
 
-### Аналогия 5: Китайская теорема об остатках — "загадка"
+```python
+from number_models import inverse, mod_divide, linear_congruence, Congruence
 
-Классическая загадка (3-й век, Китай):
-
+assert inverse(3, 10) == 7
+assert mod_divide(10, 3, 7) == 1
+solution = linear_congruence(8, 6, 14)  # Solve 6*x == 8 modulo 14.
+assert solution == Congruence(6, 7)
+assert [x for x in range(14) if solution.contains(x)] == [6,13]
+assert linear_congruence(7, 6, 14) is None
 ```
-"Солдаты построились в колонну по 3 — остался 2.
- Построились по 5 — остался 3.
- Построились по 7 — остался 2.
- Сколько солдат?"
-
-Математически:
-  x ≡ 2 (mod 3)  → x = 3k + 2
-  x ≡ 3 (mod 5)  → x = 5m + 3
-  x ≡ 2 (mod 7)  → x = 7n + 2
-
-CRT говорит: такой x СУЩЕСТВУЕТ и ЕДИНСТВЕНЕН (mod 3×5×7 = 105)
-
-Решение: x = 23
-
-Проверка:
-  23 = 7×3 + 2 → остаток 2 при делении на 3 ✓
-  23 = 4×5 + 3 → остаток 3 при делении на 5 ✓
-  23 = 3×7 + 2 → остаток 2 при делении на 7 ✓
-```
-
----
-
-### Числовой пример: Вычисление C(10, 3) mod 7
-
-```
-C(10, 3) = 10! / (3! × 7!) = (10 × 9 × 8) / (3 × 2 × 1) = 720 / 6 = 120
-
-Но что если mod = 7?
-
-Наивно: 120 mod 7 = 1
-
-С модульной арифметикой (без вычисления 120):
-  10! mod 7 = ?
-  10! = 3628800
-  3628800 mod 7 = 0  (потому что 7 входит в 10!)
-
-  0 / что_угодно = 0 ≠ 120 mod 7 = 1  ❌
-
-Проблема: делить на 0 нельзя!
-
-ПРАВИЛЬНЫЙ способ — обратный элемент:
-  C(n, r) = n! × (r!)^(-1) × (n-r)!^(-1) mod p
-
-  Вычисляем:
-  3!^(-1) mod 7 = 6^(-1) mod 7 = 6^(7-2) mod 7 = 6^5 mod 7 = 6
-
-  Проверка: 6 × 6 = 36 mod 7 = 1 ✓
-
-Результат: fact[10] × invFact[3] × invFact[7] mod 7 = 1
-```
-
----
-
-## Часть 2: Почему теория чисел сложная
-
-### Типичные ошибки студентов
-
-#### Ошибка 1: Переполнение при умножении
-
-**Симптом:** Неправильные результаты для больших чисел
-
-```
-// ❌ ОШИБКА: a × b переполняется до взятия mod
-val a = 1_000_000_000L
-val b = 1_000_000_000L
-val mod = 1_000_000_007L
-val result = a * b % mod  // a * b = 10^18, переполнение Long!
-
-// ✅ ПРАВИЛЬНО: берём mod ДО умножения
-val result = (a % mod) * (b % mod) % mod
-
-// ✅ ЕЩЁ ЛУЧШЕ: используем 128-bit умножение (BigInteger)
-val result = BigInteger.valueOf(a).multiply(BigInteger.valueOf(b))
-    .mod(BigInteger.valueOf(mod)).toLong()
-```
-
----
-
-#### Ошибка 2: Отрицательный остаток
-
-**Симптом:** Отрицательные числа в результате
-
-```
-// ❌ ОШИБКА: (a - b) может быть отрицательным
-val a = 3L
-val b = 10L
-val mod = 7L
-val result = (a - b) % mod  // -7 % 7 = 0, но (-3) % 7 = -3 в Kotlin!
-
-// В Kotlin/Java: -10 % 7 = -3 (не 4!)
-
-// ✅ ПРАВИЛЬНО: добавляем mod для гарантии положительного результата
-val result = ((a - b) % mod + mod) % mod  // ((3-10) % 7 + 7) % 7 = (-7+7) % 7 = 0 ✓
-// Или для -3: ((-3) % 7 + 7) % 7 = (-3 + 7) % 7 = 4 ✓
-```
-
----
-
-#### Ошибка 3: Деление по модулю без инверсии
-
-**Симптом:** Неправильные результаты при делении
-
-```
-// ❌ ОШИБКА: нельзя просто делить в модульной арифметике!
-val a = 10L
-val b = 3L
-val mod = 7L
-val result = (a / b) % mod  // 10/3 = 3 (целочисленное), 3 % 7 = 3 ❌
-
-// Правильный ответ: 10/3 mod 7 = 10 × 3^(-1) mod 7
-
-// ✅ ПРАВИЛЬНО: умножаем на обратный элемент
-val invB = modPow(b, mod - 2, mod)  // 3^5 mod 7 = 5
-val result = a * invB % mod  // 10 × 5 mod 7 = 50 mod 7 = 1 ✓
-
-// Проверка: 1 × 3 = 3 ≡ 10 mod 7? 10 mod 7 = 3 ✓
-```
-
----
-
-#### Ошибка 4: modPow с нулевым показателем
-
-**Симптом:** Неправильный результат для a^0
-
-```
-// ❌ ОШИБКА: начинаем с base вместо 1
-fun modPow(base: Long, exp: Long, mod: Long): Long {
-    var result = base  // НЕПРАВИЛЬНО! a^0 должно быть 1
-    var e = exp
-    // ...
-}
-
-// ✅ ПРАВИЛЬНО: начинаем с нейтрального элемента
-fun modPow(base: Long, exp: Long, mod: Long): Long {
-    var result = 1L  // a^0 = 1
-    var b = base % mod
-    var e = exp
-
-    while (e > 0) {
-        if (e and 1L == 1L) result = result * b % mod
-        b = b * b % mod
-        e = e shr 1
-    }
-    return result
-}
-```
-
----
-
-#### Ошибка 5: Использование Fermat для НЕпростого mod
-
-**Симптом:** Неправильный обратный элемент
-
-```
-// ❌ ОШИБКА: теорема Ферма работает только для простого mod!
-val a = 3L
-val mod = 10L  // НЕ простое!
-val inv = modPow(a, mod - 2, mod)  // 3^8 mod 10 = 6561 mod 10 = 1
-
-// Проверка: 3 × 1 = 3 ≠ 1 mod 10 ❌
-
-// ✅ ПРАВИЛЬНО: используем расширенный Евклид для непростых mod
-fun modInverseExtGcd(a: Long, mod: Long): Long {
-    val (gcd, x, _) = extendedGcd(a, mod)
-    if (gcd != 1L) throw Exception("Обратного не существует!")
-    return (x % mod + mod) % mod
-}
-
-// Для a=3, mod=10: gcd(3, 10) = 1
-// 3×7 + 10×(-2) = 21 - 20 = 1
-// Инверсия: 7. Проверка: 3 × 7 = 21 mod 10 = 1 ✓
-```
-
----
-
-#### Ошибка 6: Факториал содержит mod как множитель
-
-**Симптом:** 0 вместо правильного ответа
-
-```
-// ❌ ОШИБКА: n! mod p = 0 если n >= p (p входит в n!)
-val mod = 7L
-val fact7 = 5040L  // 7!
-val factMod = fact7 % mod  // 0! Потому что 7! = 7 × 6 × 5 × ... делится на 7
-
-// C(10, 3) mod 7 = ?
-// fact[10] mod 7 = 0 (потому что 10! содержит 7)
-// 0 × invFact[3] × invFact[7] = 0 ❌ (правильно = 1)
-
-// ✅ ПРАВИЛЬНО: теорема Лукаса для p <= n
-// C(n, r) mod p = C(n mod p, r mod p) × C(n/p, r/p) mod p (рекурсивно)
-
-fun lucasTheorem(n: Long, r: Long, p: Long): Long {
-    if (r == 0L) return 1
-    val ni = n % p
-    val ri = r % p
-    if (ri > ni) return 0
-    return nCr(ni.toInt(), ri.toInt()) * lucasTheorem(n / p, r / p, p) % p
-}
-```
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: Модульная арифметика = "циклические часы"
-
-```
-Представь часы с 'mod' делениями:
-
-       0
-    m-1  1
-   m-2    2
-   ...    ...
-      m/2
-
-Операции:
-  a + b → (a + b) mod m  (сдвиг стрелки вправо)
-  a - b → (a - b + m) mod m (сдвиг влево)
-  a × b → (a × b) mod m (многократный сдвиг)
-  a / b → a × b^(-1) mod m (НЕЛЬЗЯ просто делить!)
-
-Обратный элемент b^(-1):
-  "Сколько раз сдвинуться, чтобы b × b^(-1) = 1?"
-  Существует только если gcd(b, m) = 1
-```
-
----
-
-### Модель 2: GCD через "общие кирпичи"
-
-```
-Представь числа как стену из кирпичей:
-
-48 = |████|████|████|████|████|████|████|████|  (8 кирпичей по 6)
-18 = |████|████|████|                            (3 кирпича по 6)
-
-GCD = размер наибольшего кирпича, из которого
-      можно сложить ОБЕ стены без остатка
-
-Алгоритм Евклида:
-  "Вычтем меньшую стену из большей"
-  48 - 18 = 30
-  30 - 18 = 12
-  18 - 12 = 6
-  12 - 6 = 6
-  6 - 6 = 0 → GCD = 6
-```
-
----
-
-### Модель 3: Таблица выбора алгоритма
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                  ТЕОРИЯ ЧИСЕЛ: ЧТО ИСПОЛЬЗОВАТЬ            │
-├────────────────────────────────────────────────────────────┤
-│                                                            │
-│ НУЖЕН GCD(a, b)?                                          │
-│   → Евклид: O(log min(a, b))                              │
-│   → gcd(a, b) = gcd(b, a mod b)                           │
-│                                                            │
-│ НУЖЕН a^n mod m?                                          │
-│   → Binary exponentiation: O(log n)                       │
-│   → Возводим в квадрат, умножаем по битам n               │
-│                                                            │
-│ НУЖЕН a^(-1) mod m?                                       │
-│   → m простое: a^(m-2) mod m (Ферма)                      │
-│   → m любое: Extended Euclidean (если gcd(a,m)=1)         │
-│                                                            │
-│ НУЖНЫ ВСЕ простые до n?                                   │
-│   → Решето Эратосфена: O(n log log n)                     │
-│                                                            │
-│ НУЖНО ПРОВЕРИТЬ простое ли n?                             │
-│   → n небольшое: пробное деление O(√n)                    │
-│   → n большое: Miller-Rabin O(k log³ n)                   │
-│                                                            │
-│ СИСТЕМА x ≡ aᵢ (mod mᵢ)?                                  │
-│   → Китайская теорема об остатках (CRT)                   │
-│   → Требует: mᵢ попарно взаимно просты                    │
-│                                                            │
-└────────────────────────────────────────────────────────────┘
-```
-
----
-
-### Модель 4: Комбинаторика с модулем — "три массива"
-
-```
-Для вычисления C(n, r) mod p за O(1) нужны три массива:
-
-fact[i] = i! mod p
-invFact[i] = (i!)^(-1) mod p
-inv[i] = i^(-1) mod p (опционально)
-
-Предвычисление O(n):
-
-Шаг 1: Факториалы (прямой ход)
-  fact[0] = 1
-  fact[i] = fact[i-1] × i mod p
-
-Шаг 2: Инверсия последнего
-  invFact[n] = fact[n]^(p-2) mod p  (теорема Ферма)
-
-Шаг 3: Обратные факториалы (обратный ход)
-  invFact[i] = invFact[i+1] × (i+1) mod p
-
-Запрос O(1):
-  C(n, r) = fact[n] × invFact[r] × invFact[n-r] mod p
-```
-
----
-
-### Модель 5: Extended Euclidean — "коэффициенты Безу"
-
-```
-Задача: найти x, y такие что ax + by = gcd(a, b)
-
-Это уравнение Безу. Решение ВСЕГДА существует!
-
-ИНТУИЦИЯ:
-  gcd(48, 18) = 6
-  Найти x, y: 48x + 18y = 6
-
-  Решение: x = 1, y = -2
-  Проверка: 48×1 + 18×(-2) = 48 - 36 = 12 ≠ 6 ???
-
-  Ой, неправильно! Пересчитаем:
-  extGcd(48, 18) → extGcd(18, 12) → extGcd(12, 6) → extGcd(6, 0)
-
-  База: (6, x=1, y=0) — 6×1 + 0×0 = 6 ✓
-  Назад: для (12, 6): x=0, y=1-2×0=1 — 12×0 + 6×1 = 6 ✓
-  Назад: для (18, 12): x=1, y=0-1×1=-1 — 18×1 + 12×(-1) = 6 ✓
-  Назад: для (48, 18): x=-1, y=1-2×(-1)=3 — 48×(-1) + 18×3 = 6 ✓
-
-ПРИМЕНЕНИЕ:
-  a × x ≡ 1 (mod m)
-  → ax + my = 1 (если gcd(a,m)=1)
-  → x = модульный обратный a по mod m
-```
-
----
-
-## Зачем это нужно?
-
-**Проблема:**
-
-```
-Вычислить 2^1000000007 mod (10^9 + 7)
-
-Наивно: умножаем 2 миллиард раз → TLE
-С fast power: ~30 умножений → мгновенно
-```
-
-**Применения:**
-
-| Область | Использование |
-|---------|---------------|
-| Криптография | RSA, Diffie-Hellman |
-| Hashing | Modular arithmetic |
-| Combinatorics | nCr mod p |
-| Competitive | Модульная арифметика |
-
----
-
-## GCD (Greatest Common Divisor)
-
-### Euclid's Algorithm
 
 ```kotlin
-/**
- * Алгоритм Евклида для НОД (наибольший общий делитель)
- *
- * МАТЕМАТИКА:
- * gcd(a, b) = gcd(b, a mod b)
- *
- * ПОЧЕМУ ЭТО РАБОТАЕТ:
- * Если d делит и a, и b, то d также делит (a - k×b) для любого k.
- * Особенно d делит (a mod b) = a - (a/b)×b.
- * Поэтому общие делители (a, b) = общие делители (b, a mod b).
- *
- * ПОШАГОВЫЙ ПРИМЕР (gcd(48, 18)):
- * gcd(48, 18) → gcd(18, 48 mod 18) = gcd(18, 12)
- * gcd(18, 12) → gcd(12, 18 mod 12) = gcd(12, 6)
- * gcd(12, 6)  → gcd(6, 12 mod 6) = gcd(6, 0)
- * gcd(6, 0)   → 6 (база: gcd(a, 0) = a)
- *
- * СЛОЖНОСТЬ: O(log min(a, b))
- */
-fun gcd(a: Long, b: Long): Long {
-    return if (b == 0L) a else gcd(b, a % b)
-}
+import numberstudy.*
+import java.math.BigInteger
 
-// Iterative version (то же самое, но без рекурсии)
-fun gcdIterative(a: Long, b: Long): Long {
-    var x = a
-    var y = b
-    while (y != 0L) {
-        val temp = y
-        y = x % y
-        x = temp
-    }
-    return x
+fun main() {
+    fun b(value: Long) = BigInteger.valueOf(value)
+    val certificate = extendedGcd(b(48), b(18))
+    check(b(48)*certificate.x + b(18)*certificate.y == b(6))
+    check(inverse(b(3), b(10)) == b(7))
+    check(linearCongruence(b(8), b(6), b(14)) == Congruence(b(6), b(7)))
 }
-
-/**
- * LCM (наименьшее общее кратное) через GCD
- *
- * ФОРМУЛА: lcm(a, b) = a × b / gcd(a, b)
- *
- * ПОРЯДОК ВАЖЕН ДЛЯ OVERFLOW:
- * a / gcd(a, b) * b — сначала делим, потом умножаем
- * a * b / gcd(a, b) — может переполниться при умножении!
- *
- * ПРИМЕР: lcm(12, 18)
- * gcd(12, 18) = 6
- * lcm = 12 / 6 * 18 = 2 * 18 = 36 ✓
- */
-fun lcm(a: Long, b: Long): Long = a / gcd(a, b) * b
 ```
 
-**Сложность**: O(log min(a, b))
+## Generalized CRT merges compatible residue classes
 
-### Extended Euclidean Algorithm
+Suppose the current result is `x ≡ r mod M` and the next condition is `x ≡ a mod m`. Write `x=r+Mk`; the new condition becomes `M*k ≡ a-r mod m`. It is solvable exactly when `gcd(M,m)` divides `a-r`.
+
+After division by that GCD, invert the reduced `M` modulo the reduced `m`, solve for `k`, and normalize the combined residue modulo `lcm(M,m)`. The companion repeatedly performs this merge. It accepts negative input residues and positive moduli, treats modulus one as unconstraining, and returns all integers `(0 mod 1)` for the empty system.
+
+For `x ≡ 2 mod 6` and `x ≡ 8 mod 14`, the difference is six and the shared GCD is two. Reducing gives `3k ≡ 3 mod 7`, so `k=1 mod 7` and `x=8 mod 42`. A pair such as `x ≡ 1 mod 2` and `x ≡ 0 mod 4` has no solution because the residues disagree modulo the shared factor two.
+
+```mermaid
+flowchart LR
+  A["Current: r=2, M=6; next: a=8, m=14"] --> B["g=2; difference=6 is divisible by g"]
+  B --> C["3k = 3 modulo 7; k=1 modulo 7"]
+  C --> D["x=2+6=8 modulo lcm(6,14)=42"]
+```
+
+Pairwise coprime moduli are a useful sufficient condition: every residue system is then compatible, and the final period is their product. For non-coprime inputs, compatibility is conditional and the period is the LCM, not generally the product. The [authored CRT treatment](https://cp-algorithms.com/algebra/chinese-remainder-theorem.html) explains this distinction and reconstruction methods.
+
+```python
+from number_models import crt, Congruence
+
+assert crt([(2,3), (3,5), (2,7)]) == Congruence(23,105)
+assert crt([(2,6), (8,14)]) == Congruence(8,42)
+assert crt([(1,2), (0,4)]) is None
+assert crt([(-1,5), (4,5), (99,1)]) == Congruence(4,5)
+assert crt([]) == Congruence(0,1)
+```
 
 ```kotlin
-/**
- * Расширенный алгоритм Евклида
- *
- * ЗАДАЧА:
- * Найти x, y такие что ax + by = gcd(a, b) (уравнение Безу)
- *
- * ПРИМЕНЕНИЕ:
- * - Нахождение модульного обратного: ax ≡ 1 (mod m)
- * - Решение линейных диофантовых уравнений
- *
- * МАТЕМАТИКА ОБРАТНОГО ХОДА:
- * Если на рекурсивном шаге: b×x' + (a mod b)×y' = gcd
- *
- * Подставляем a mod b = a - (a/b)×b:
- * b×x' + (a - (a/b)×b)×y' = gcd
- * a×y' + b×(x' - (a/b)×y') = gcd
- *
- * Значит: x = y', y = x' - (a/b)×y'
- *
- * ПОШАГОВЫЙ ПРИМЕР (extGcd(35, 15)):
- *
- * Прямой ход:
- * extGcd(35, 15) → extGcd(15, 5) → extGcd(5, 0)
- *
- * База: extGcd(5, 0) = (gcd=5, x=1, y=0)
- * Проверка: 5×1 + 0×0 = 5 ✓
- *
- * Обратный ход:
- * extGcd(15, 5): x=0, y = 1 - (15/5)×0 = 1
- * Результат: (5, 0, 1). Проверка: 15×0 + 5×1 = 5 ✓
- *
- * extGcd(35, 15): x=1, y = 0 - (35/15)×1 = -2
- * Результат: (5, 1, -2). Проверка: 35×1 + 15×(-2) = 35 - 30 = 5 ✓
- */
-data class ExtGcdResult(val gcd: Long, val x: Long, val y: Long)
+import numberstudy.*
+import java.math.BigInteger
 
-fun extendedGcd(a: Long, b: Long): ExtGcdResult {
-    if (b == 0L) {
-        // База: a×1 + 0×0 = a = gcd(a, 0)
-        return ExtGcdResult(a, 1, 0)
-    }
-
-    val result = extendedGcd(b, a % b)
-    // Обратный ход: пересчитываем коэффициенты
-    // x = y', y = x' - (a/b)×y'
-    return ExtGcdResult(
-        result.gcd,
-        result.y,
-        result.x - (a / b) * result.y
-    )
+fun main() {
+    fun b(value: Long) = BigInteger.valueOf(value)
+    check(crt(listOf(b(2) to b(3), b(3) to b(5), b(2) to b(7))) == Congruence(b(23),b(105)))
+    check(crt(listOf(b(2) to b(6), b(8) to b(14))) == Congruence(b(8),b(42)))
+    check(crt(listOf(b(1) to b(2), b(0) to b(4))) == null)
 }
 ```
 
----
+Exact integer arithmetic also protects the reconstructed period and intermediate products when several individually small moduli combine beyond `Long`. CRT does not recover an arbitrary original integer uniquely without a range assumption; it identifies a residue class, with infinitely many integer members.
 
-## Modular Arithmetic
+## Primality, sieving and factorization answer different questions
 
-### Fast Exponentiation
+A prime is an integer greater than one with no positive divisors other than one and itself. A composite has a factor no larger than its square root, so trial division can stop once `d>n/d`. That comparison avoids overflowing `d*d` in a fixed-width implementation.
+
+Trial division is simple and useful for small inputs, but `O(sqrt(n))` divisor work is exponential in the number of bits of `n`. The [authored primality reference](https://cp-algorithms.com/algebra/primality_tests.html) discusses stronger tests, including Miller–Rabin and its bounded deterministic witness sets.
+
+The companion’s `prime64` uses the first twelve prime bases `2,3,5,7,11,13,17,19,23,29,31,37` over the explicit domain `0<=n<2^64`. This witness set gives a deterministic answer in that domain. The unsigned range is represented by exact integers, so values above signed `Long.MAX_VALUE` are still expressible. Inputs outside that domain are rejected rather than silently claiming the same theorem for arbitrary integers.
+
+Miller–Rabin decomposes `n-1=2^s*d` with odd `d`, then checks powers starting at `a^d mod n` for the strong-prime conditions. A witness can prove compositeness. Passing an arbitrary fixed set of bases does not establish primality outside its proved range; Java `isProbablePrime` has a different probabilistic API contract. Even Fermat’s necessary condition has composite counterexamples, such as `2^560 ≡ 1 mod 561`.
+
+### Sieve all primes in a bounded interval
+
+To find every prime through a nonnegative limit `N`, mark composites beginning at `p²` for each still-unmarked prime `p<=sqrt(N)`. Smaller multiples already have a smaller prime factor. The companion handles limits zero and one directly, then returns primes in increasing order.
+
+The [authored sieve analysis](https://cp-algorithms.com/algebra/sieve-of-eratosthenes.html) gives `O(N log log N)` marking work and `O(N)` storage. The Kotlin implementation uses a wide marking index so advancing the last multiple cannot wrap an `Int`; the array length is checked before allocation. A segmented sieve changes storage by processing blocks and keeping base primes, but it is a different implementation from this full-interval table.
+
+### Factorization supplies the primes needed by a totient
+
+Trial factorization repeatedly removes a candidate divisor, recording its exponent and shrinking the remaining positive integer. Once the candidate exceeds the remaining square root, any remaining value greater than one is prime. For `360`, the factors are `2^3 * 3^2 * 5`.
+
+The API accepts positive inputs, defines the factorization of one as the empty list, and rejects zero and negatives. This prevents the zero-input loop in which dividing zero by two never changes it. The [authored factorization overview](https://cp-algorithms.com/algebra/factorization.html) explains trial division and faster approaches such as Pollard’s rho; a fast primality test alone does not factor the integer.
+
+Euler’s totient counts residues coprime to `n`, with `phi(1)=1`. Removing the multiples of each distinct prime factor gives
+
+`phi(n) = n * product(1-1/p)`.
+
+The companion evaluates the integer-safe update `result -= result/p` once per distinct prime. Totient is multiplicative when its arguments are coprime; for non-coprime inputs that product rule can fail. Euler’s theorem `a^phi(m) ≡ 1 mod m` also requires `gcd(a,m)=1`, as developed in the [authored totient treatment](https://cp-algorithms.com/algebra/phi-function.html).
+
+Multiplication by a unit permutes the invertible residue classes: if `a*u ≡ a*v`, cancellation by the inverse of `a` gives `u ≡ v`. Multiply every member of that finite permutation before and after applying `a`; the two products differ by `a^phi(m)`, and the product of units can itself be cancelled. This proves Euler’s theorem and explains why dropping the unit condition breaks the argument.
+
+```python
+from number_models import prime64, sieve, factorize, totient, mod_pow
+
+assert sieve(20) == (2,3,5,7,11,13,17,19)
+assert factorize(360) == ((2,3),(3,2),(5,1))
+assert totient(36) == 12 and totient(1) == 1
+assert mod_pow(2,560,561) == 1 and not prime64(561)
+assert prime64(18446744073709551557)
+```
+
+## Factorial tables work only while every required inverse exists
+
+For prime `p` and a precomputation limit strictly below `p`, each factorial is nonzero modulo `p`. Compute factorials forward, invert the final factorial once using Fermat, and obtain earlier inverse factorials backward via `invFact[i-1]=invFact[i]*i mod p`.
+
+Then `C(n,r)=fact[n]*invFact[r]*invFact[n-r] mod p`, and ordered selection uses `P(n,r)=fact[n]*invFact[n-r] mod p`. After preprocessing, these use a constant number of modular operations per query. Preprocessing includes table work, one exponentiation and the companion’s bounded-domain primality validation; it is not merely an unexplained collection of three arrays.
+
+The immutable Python table and private Kotlin arrays enforce `0<=limit<p` and a prime modulus verified in the supported 64-bit domain. Queries reject `n` outside the precomputed range. For a valid `n`, an out-of-range selection size returns zero. [The authored binomial treatment](https://cp-algorithms.com/combinatorics/binomial-coefficients.html) distinguishes prime factorial tables, Lucas digits and composite-modulus methods.
+
+For `C(10,3) mod 7`, the exact answer is `120 mod 7=1`. However, `10! mod 7` and `7! mod 7` are both zero, so the factorial-inverse expression has no defined inverse denominator. Replacing that denominator by a power does not repair division by a nonunit.
+
+### Lucas reduces a large query to base-prime digits
+
+Write `n` and `r` in base prime `p`. Lucas gives `C(n,r) ≡ product(C(n_i,r_i)) mod p`; if any digit `r_i>n_i`, the answer is zero. Every digit factorial needed lies below `p`, so a complete table through `p-1` provides valid inverses.
+
+The digit rule comes from `(1+x)^p ≡ 1+x^p mod p`: the intermediate binomial coefficients are divisible by prime `p`. Expanding the base-`p` digits of `n` therefore factors `(1+x)^n` into digit-sized polynomials. Comparing the coefficient of `x^r` yields the product of digit binomials, with a zero contribution when a required digit exceeds the available one.
+
+For `10=1*7+3` and `3=0*7+3`, the two factors are `C(3,3)=1` and `C(1,0)=1`. Their product gives the required answer one, without ever attempting to invert `7!`.
+
+```mermaid
+block-beta
+  columns 4
+  h0["Base-7 digit"] h1["n = 10"] h2["r = 3"] h3["Digit binomial"]
+  d0["Units"] n0["3"] r0["3"] c0["C(3,3) = 1"]
+  d1["Sevens"] n1["1"] r1["0"] c1["C(1,0) = 1"]
+  product["Lucas result: 1 times 1 = 1 modulo 7"]:4
+```
+
+The implementation processes digits iteratively and supports exact large `n,r`. It requires a complete digit table; a partial factorial table cannot answer arbitrary Lucas digits. Building that table costs `O(p)` storage and table work, so an enormous prime does not make table-based Lucas inexpensive merely because the number of digits is small.
+
+```python
+from number_models import PrimeBinomial
+
+small = PrimeBinomial(6,7)
+assert small.choose(6,3) == 6
+assert small.lucas(10,3) == 1
+assert small.lucas(7,1) == 0
+huge = 7**100 + 7**50 + 3
+assert small.lucas(huge,1) == 3 and small.lucas(huge,huge) == 1
+large_prime = PrimeBinomial(100,1_000_000_007)
+assert large_prime.choose(10,3) == 120
+```
 
 ```kotlin
-/**
- * Быстрое возведение в степень по модулю: a^n mod m за O(log n)
- *
- * ИДЕЯ (Binary Exponentiation):
- * Представляем показатель n в двоичном виде и используем:
- * a^n = a^(2^k₁) × a^(2^k₂) × ... где k₁, k₂... — позиции единичных битов
- *
- * ПОШАГОВЫЙ ПРИМЕР (3^13 mod 1000):
- * 13 в двоичном = 1101
- *
- * Итерация | e (bin) | бит | base    | result
- * ---------|---------|-----|---------|--------
- * 0        | 1101    | 1   | 3       | 1×3 = 3
- * 1        | 110     | 0   | 3²=9    | 3 (без изм.)
- * 2        | 11      | 1   | 9²=81   | 3×81 = 243
- * 3        | 1       | 1   | 81²=6561| 243×561 = ...
- *
- * Результат: 3^13 = 1594323 mod 1000 = 323
- *
- * СЛОЖНОСТЬ: O(log n) — число битов в показателе
- */
-fun modPow(base: Long, exp: Long, mod: Long): Long {
-    var result = 1L
-    var b = base % mod
-    var e = exp
+import numberstudy.*
+import java.math.BigInteger
 
-    while (e > 0) {
-        // Если текущий бит = 1, умножаем result на текущую степень base
-        if (e and 1L == 1L) {
-            result = result * b % mod
-        }
-        // Возводим base в квадрат для следующего бита
-        // base^1 → base^2 → base^4 → base^8 → ...
-        b = b * b % mod
-        e = e shr 1
-    }
-
-    return result
+fun main() {
+    fun b(value: Long) = BigInteger.valueOf(value)
+    val table = PrimeBinomial(6,b(7))
+    check(table.lucas(b(10),b(3)) == BigInteger.ONE)
+    check(table.lucas(b(7),BigInteger.ONE) == BigInteger.ZERO)
+    val huge = b(7).pow(100) + b(7).pow(50) + b(3)
+    check(table.lucas(huge,BigInteger.ONE) == b(3))
+    check(prime64(BigInteger("18446744073709551557")))
 }
 ```
 
-### Modular Inverse
+Composite moduli require additional reasoning. Binomial coefficients modulo prime powers track prime valuations and the remaining invertible parts; coprime prime-power results can then be combined by CRT. This chapter does not disguise a prime-only factorial formula as a composite-modulus implementation; [[combinatorics]] develops the counting perspective further.
 
-```kotlin
-/**
- * Модульный обратный элемент через малую теорему Ферма
- *
- * ТЕОРЕМА ФЕРМА:
- * Если p простое и gcd(a, p) = 1, то a^(p-1) ≡ 1 (mod p)
- *
- * СЛЕДСТВИЕ:
- * a^(p-1) ≡ 1 (mod p)
- * a × a^(p-2) ≡ 1 (mod p)
- * Значит: a^(-1) ≡ a^(p-2) (mod p)
- *
- * ПРИМЕР: 3^(-1) mod 7
- * 3^(7-2) = 3^5 = 243 mod 7 = 5
- * Проверка: 3 × 5 = 15 mod 7 = 1 ✓
- *
- * ОГРАНИЧЕНИЕ: p должно быть простым!
- */
-fun modInverse(a: Long, p: Long): Long {
-    return modPow(a, p - 2, p)
-}
+## Choose the arithmetic model along with the algorithm
 
-/**
- * Модульный обратный через расширенный Евклид
- *
- * ПРЕИМУЩЕСТВО: работает для любого mod, если gcd(a, mod) = 1
- * (не требует, чтобы mod было простым)
- *
- * ИДЕЯ:
- * ax + (mod)y = gcd(a, mod) = 1
- * ax ≡ 1 (mod mod)
- * Значит x — это a^(-1) mod mod
- */
-fun modInverseExtGcd(a: Long, mod: Long): Long {
-    val result = extendedGcd(a, mod)
-    if (result.gcd != 1L) throw IllegalArgumentException("Inverse doesn't exist")
-    return (result.x % mod + mod) % mod  // Гарантируем положительный результат
-}
-```
+| Need | Implemented starting point | Essential condition or cost |
+| --- | --- | --- |
+| Common divisors and coefficients | Iterative Euclid / extended Euclid | Nonnegative GCD, exact signed coefficients, explicit zero conventions |
+| Large exponent modulo `m` | Binary exponentiation | Nonnegative exponent, positive modulus, bit costs beyond multiplication count |
+| Unique modular division | Extended-Euclid inverse | Divisor coprime to modulus; inverse API uses `m>=2` |
+| A possibly nonunique modular equation | Linear congruence | Right side divisible by the shared GCD |
+| Several residue conditions | Generalized CRT merge | Compatibility modulo shared factors; final period is LCM |
+| One candidate primality | Trial division / deterministic 64-bit Miller–Rabin | Numerical range and witness theorem stated |
+| Every prime through a limit | Full sieve | Linear interval storage |
+| Totient and prime powers | Positive trial factorization | Primality checking and factoring are separate tasks |
+| Repeated binomial queries | Prime factorial table / Lucas | Table bounds, prime modulus and complete digit preprocessing |
 
-### Modular Division
+Popular moduli serve different purposes. `998244353 = 119*2^23+1` supports particular power-of-two transform lengths, while “prime” alone does not give every convolution length. The [AtCoder convolution contract](https://atcoder.github.io/ac-library/production/document_en/convolution.html) requires a prime modulus and a sufficient power of two dividing `modulus-1`; it does not promise arbitrary transform sizes for a popular constant.
 
-```kotlin
-/**
- * Деление по модулю: a/b mod p = a × b^(-1) mod p
- *
- * В модульной арифметике нельзя просто делить!
- * Нужно умножить на обратный элемент.
- *
- * ПРИМЕР: 10/3 mod 7
- * 3^(-1) mod 7 = 5 (см. выше)
- * 10 × 5 mod 7 = 50 mod 7 = 1
- *
- * Проверка: 1 × 3 = 3 ≡ 10 mod 7? 10 mod 7 = 3 ✓
- */
-fun modDivide(a: Long, b: Long, p: Long): Long {
-    return a * modInverse(b, p) % p
-}
-```
+For library use, check the operation’s domain rather than inferring it from a familiar name. [Python math](https://docs.python.org/3/library/math.html) documents GCD/LCM and exact binomial helpers, while `BigInteger` separates modular inversion, exponentiation and probabilistic primality. The companions’ independent tests use exact library arithmetic, residue enumeration and Pascal recurrence as references, with no claim that educational trial factorization is a cryptographic key-generation pipeline.
 
----
+## Roots, practice and cross-topic connections
 
-## Prime Numbers
+[Euclid’s Book VII, Proposition 2](https://mathcs.clarku.edu/~djoyce/java/elements/bookVII/propVII2.html) presents the greatest-common-measure problem in a historical formulation. [The Euler Archive’s record](https://scholarlycommons.pacific.edu/euler-works/271/) identifies *Theoremata arithmetica nova methodo demonstrata* with a 1763 publication date. Historical text and archive metadata establish roots; they are not evidence that the old texts contain these exact APIs or modern operation-count analyses.
 
-### Primality Test
+For a broader mathematical treatment, use Hardy and Wright’s *An Introduction to the Theory of Numbers* alongside the authored algorithm references. [[string-algorithms]] shows why hash arithmetic needs exact reduction and an explicit collision model; [[combinatorics]] connects inverses to counting, and [[dynamic-programming]] uses modular counts without changing the recurrence’s meaning.
 
-```kotlin
-/**
- * Проверка простоты числа за O(√n)
- *
- * ПОЧЕМУ ДОСТАТОЧНО ПРОВЕРИТЬ ДО √n:
- * Если n = a × b и a > √n, то b < √n.
- * Значит, если есть делитель > √n, мы уже нашли его "пару" < √n.
- *
- * ОПТИМИЗАЦИИ:
- * 1. n < 2 → не простое (по определению)
- * 2. n = 2 → простое (единственное чётное простое)
- * 3. n чётное → не простое
- * 4. Проверяем только нечётные делители (3, 5, 7, ...)
- *    Все чётные делители уже отсеяны проверкой на чётность
- *
- * ПОШАГОВЫЙ ПРИМЕР (isPrime(17)):
- * 17 >= 2 ✓, 17 ≠ 2, 17 нечётное
- * i=3: 3² = 9 <= 17, 17 % 3 = 2 ≠ 0
- * i=5: 5² = 25 > 17 → выход из цикла
- * Результат: true (17 простое)
- *
- * СЛОЖНОСТЬ: O(√n)
- */
-fun isPrime(n: Long): Boolean {
-    if (n < 2) return false
-    if (n == 2L) return true
-    if (n % 2 == 0L) return false
+Start by checking a Bézout certificate and normalizing negative residues. Then distinguish an absent inverse from an inconsistent linear congruence, merge both compatible and incompatible CRT systems, and factor one before considering zero. Compare a prime-test verdict with a supplied factorization, and explain why a Fermat success is not a proof of primality.
 
-    var i = 3L
-    while (i * i <= n) {
-        if (n % i == 0L) return false
-        i += 2  // Проверяем только нечётные (3, 5, 7, ...)
-    }
-
-    return true
-}
-```
-
-**Сложность**: O(√n)
-
-### Sieve of Eratosthenes
-
-```kotlin
-/**
- * Решето Эратосфена — найти все простые до n
- *
- * АЛГОРИТМ:
- * 1. Создаём массив [0..n], все помечены как простые
- * 2. Для каждого i от 2 до √n:
- *    Если i простое, вычёркиваем все кратные i (2i, 3i, 4i...)
- * 3. Оставшиеся — простые числа
- *
- * ОПТИМИЗАЦИЯ: начинаем с i² вместо 2i
- * Все кратные i, меньшие i², уже вычеркнуты:
- * - 2i вычеркнуто при i=2
- * - 3i вычеркнуто при i=3
- * - ...
- * - (i-1)×i вычеркнуто при предыдущих простых
- *
- * ВИЗУАЛИЗАЦИЯ (n = 20):
- *
- * Начало: 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20
- *
- * i=2: вычёркиваем 4, 6, 8, 10, 12, 14, 16, 18, 20
- *      2 3 . 5 . 7 . 9 .  11 .  13 .  15 .  17 .  19 .
- *
- * i=3: вычёркиваем 9, 15 (начинаем с 9 = 3²)
- *      2 3 . 5 . 7 . . .  11 .  13 .  .  .  17 .  19 .
- *
- * i=4: √20 ≈ 4.5, выход из цикла
- *
- * Результат: 2, 3, 5, 7, 11, 13, 17, 19
- *
- * СЛОЖНОСТЬ: O(n log log n) — почти линейная
- */
-fun sieve(n: Int): BooleanArray {
-    val isPrime = BooleanArray(n + 1) { true }
-    isPrime[0] = false
-    if (n >= 1) isPrime[1] = false
-
-    var i = 2
-    while (i * i <= n) {
-        if (isPrime[i]) {
-            // Начинаем с i², меньшие кратные уже вычеркнуты
-            var j = i * i
-            while (j <= n) {
-                isPrime[j] = false
-                j += i
-            }
-        }
-        i++
-    }
-
-    return isPrime
-}
-
-/**
- * Получить список простых чисел из решета
- */
-fun getPrimes(n: Int): List<Int> {
-    val isPrime = sieve(n)
-    return (2..n).filter { isPrime[it] }
-}
-```
-
-### Prime Factorization
-
-```kotlin
-/**
- * Разложение на простые множители (факторизация)
- *
- * ИДЕЯ:
- * Последовательно делим n на все возможные простые делители,
- * пока не останется 1 (или простое число > √n).
- *
- * ОПТИМИЗАЦИИ:
- * 1. Обрабатываем 2 отдельно → потом только нечётные
- * 2. Проверяем делители до √n (если остаток > 1, это простое)
- *
- * ПОШАГОВЫЙ ПРИМЕР (n = 360):
- * 360 / 2 = 180 → factors[2] = 1
- * 180 / 2 = 90  → factors[2] = 2
- * 90 / 2 = 45   → factors[2] = 3
- * 45 / 3 = 15   → factors[3] = 1
- * 15 / 3 = 5    → factors[3] = 2
- * 5 не делится на 3, проверяем 5: √5 ≈ 2.2 < 3, выход
- * 5 > 1 → factors[5] = 1
- *
- * Результат: {2: 3, 3: 2, 5: 1}
- * Проверка: 2³ × 3² × 5 = 8 × 9 × 5 = 360 ✓
- *
- * СЛОЖНОСТЬ: O(√n)
- */
-fun primeFactorization(n: Long): Map<Long, Int> {
-    val factors = mutableMapOf<Long, Int>()
-    var num = n
-
-    // Обрабатываем 2 отдельно — после этого num нечётное
-    while (num % 2 == 0L) {
-        factors[2] = factors.getOrDefault(2, 0) + 1
-        num /= 2
-    }
-
-    // Проверяем только нечётные делители до √num
-    var i = 3L
-    while (i * i <= num) {
-        while (num % i == 0L) {
-            factors[i] = factors.getOrDefault(i, 0) + 1
-            num /= i
-        }
-        i += 2
-    }
-
-    // Если остаток > 1, это простой множитель > √n
-    // Такой множитель может быть только один (иначе n > остаток²)
-    if (num > 1) {
-        factors[num] = 1
-    }
-
-    return factors
-}
-```
-
----
-
-## Chinese Remainder Theorem
-
-### Задача
-
-```
-Система:
-x ≡ a₁ (mod m₁)
-x ≡ a₂ (mod m₂)
-...
-
-Если m₁, m₂, ... попарно взаимно просты,
-существует единственное решение x mod (m₁ × m₂ × ...)
-```
-
-### Реализация
-
-```kotlin
-/**
- * Китайская теорема об остатках (CRT)
- *
- * ЗАДАЧА:
- * Найти x, удовлетворяющий системе:
- * x ≡ a₁ (mod m₁)
- * x ≡ a₂ (mod m₂)
- * ...
- *
- * УСЛОВИЕ: m₁, m₂, ... попарно взаимно просты
- *
- * АЛГОРИТМ:
- * 1. M = m₁ × m₂ × ... (общий модуль)
- * 2. Для каждого i:
- *    Mᵢ = M / mᵢ
- *    yᵢ = Mᵢ⁻¹ mod mᵢ (обратный элемент)
- * 3. x = Σ(aᵢ × Mᵢ × yᵢ) mod M
- *
- * ПОШАГОВЫЙ ПРИМЕР:
- * x ≡ 2 (mod 3)
- * x ≡ 3 (mod 5)
- * x ≡ 2 (mod 7)
- *
- * M = 3 × 5 × 7 = 105
- *
- * i=0: M₀ = 105/3 = 35, y₀ = 35⁻¹ mod 3 = 2 (35×2 = 70 ≡ 1 mod 3)
- * i=1: M₁ = 105/5 = 21, y₁ = 21⁻¹ mod 5 = 1 (21×1 = 21 ≡ 1 mod 5)
- * i=2: M₂ = 105/7 = 15, y₂ = 15⁻¹ mod 7 = 1 (15×1 = 15 ≡ 1 mod 7)
- *
- * x = (2×35×2 + 3×21×1 + 2×15×1) mod 105
- *   = (140 + 63 + 30) mod 105 = 233 mod 105 = 23
- *
- * Проверка: 23 mod 3 = 2 ✓, 23 mod 5 = 3 ✓, 23 mod 7 = 2 ✓
- */
-fun chineseRemainderTheorem(
-    remainders: LongArray,
-    moduli: LongArray
-): Long {
-    val n = remainders.size
-    var M = 1L
-    for (m in moduli) M *= m
-
-    var x = 0L
-    for (i in 0 until n) {
-        val Mi = M / moduli[i]
-        val yi = modInverseExtGcd(Mi, moduli[i])
-        x = (x + remainders[i] * Mi % M * yi % M) % M
-    }
-
-    return (x + M) % M
-}
-```
-
----
-
-## Combinatorics with Modular Arithmetic
-
-### Factorial and Inverse Factorial
-
-```kotlin
-/**
- * Комбинаторика с модульной арифметикой
- *
- * ЗАДАЧА:
- * Вычислять C(n, r) и P(n, r) по модулю за O(1) после предвычисления
- *
- * ИДЕЯ:
- * 1. Предвычисляем fact[i] = i! mod p для всех i
- * 2. Предвычисляем invFact[i] = (i!)⁻¹ mod p
- * 3. C(n, r) = n! / (r! × (n-r)!) = fact[n] × invFact[r] × invFact[n-r]
- *
- * ТРЮК ВЫЧИСЛЕНИЯ invFact:
- * Вместо n вызовов modPow (дорого!) используем:
- * 1. Вычисляем invFact[maxN] = (maxN!)⁻¹ через modPow
- * 2. invFact[i] = invFact[i+1] × (i+1)
- *    Потому что: (i!)⁻¹ = ((i+1)!)⁻¹ × (i+1)
- *
- * ПОШАГОВЫЙ ПРИМЕР (maxN = 5, mod = 7):
- *
- * Прямой ход (факториалы):
- * fact[0] = 1
- * fact[1] = 1 × 1 = 1
- * fact[2] = 1 × 2 = 2
- * fact[3] = 2 × 3 = 6
- * fact[4] = 6 × 4 = 24 mod 7 = 3
- * fact[5] = 3 × 5 = 15 mod 7 = 1
- *
- * Инверсия последнего:
- * invFact[5] = 1⁻¹ mod 7 = 1^(7-2) mod 7 = 1
- *
- * Обратный ход (обратные факториалы):
- * invFact[4] = invFact[5] × 5 = 1 × 5 = 5
- * invFact[3] = invFact[4] × 4 = 5 × 4 = 20 mod 7 = 6
- * ...
- *
- * СЛОЖНОСТЬ:
- * - Предвычисление: O(n)
- * - Запрос: O(1)
- */
-class ModCombinatorics(maxN: Int, private val mod: Long = 1_000_000_007) {
-    private val fact = LongArray(maxN + 1)
-    private val invFact = LongArray(maxN + 1)
-
-    init {
-        // Шаг 1: Предвычисляем факториалы
-        // fact[i] = i! mod p
-        fact[0] = 1
-        for (i in 1..maxN) {
-            fact[i] = fact[i - 1] * i % mod
-        }
-
-        // Шаг 2: Инверсия последнего факториала через теорему Ферма
-        // (maxN!)⁻¹ = (maxN!)^(p-2) mod p
-        invFact[maxN] = modPow(fact[maxN], mod - 2, mod)
-
-        // Шаг 3: Обратный ход для остальных
-        // (i!)⁻¹ = ((i+1)!)⁻¹ × (i+1)
-        for (i in maxN - 1 downTo 0) {
-            invFact[i] = invFact[i + 1] * (i + 1) % mod
-        }
-    }
-
-    /**
-     * Биномиальный коэффициент C(n, r) = n! / (r! × (n-r)!)
-     * Количество способов выбрать r элементов из n
-     */
-    fun nCr(n: Int, r: Int): Long {
-        if (r < 0 || r > n) return 0
-        return fact[n] * invFact[r] % mod * invFact[n - r] % mod
-    }
-
-    /**
-     * Перестановки P(n, r) = n! / (n-r)!
-     * Количество способов упорядоченно выбрать r элементов из n
-     */
-    fun nPr(n: Int, r: Int): Long {
-        if (r < 0 || r > n) return 0
-        return fact[n] * invFact[n - r] % mod
-    }
-}
-```
-
----
-
-## Распространённые ошибки
-
-### 1. Overflow при умножении
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: a * b может overflow Long
-val result = a * b % mod
-
-// ✅ ПРАВИЛЬНО: приводим к mod перед умножением
-val result = (a % mod) * (b % mod) % mod
-```
-
-### 2. Отрицательный остаток
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: (a - b) % mod может быть отрицательным
-val result = (a - b) % mod
-
-// ✅ ПРАВИЛЬНО: добавляем mod
-val result = ((a - b) % mod + mod) % mod
-```
-
-### 3. modPow с exp = 0
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: не обрабатываем exp = 0
-fun modPow(base: Long, exp: Long, mod: Long): Long {
-    var result = base  // Должен быть 1!
-    // ...
-}
-
-// ✅ ПРАВИЛЬНО:
-fun modPow(base: Long, exp: Long, mod: Long): Long {
-    var result = 1L  // a^0 = 1, начинаем с нейтрального элемента умножения
-    // ...
-}
-```
-
----
-
-## Практика
-
-### LeetCode задачи
-
-| # | Название | Сложность | Тема |
-|---|----------|-----------|------|
-| 50 | Pow(x, n) | Medium | Fast exponentiation |
-| 204 | Count Primes | Medium | Sieve |
-| 1201 | Ugly Number III | Medium | LCM, Binary Search |
-| 1862 | Sum of Floored Pairs | Hard | Number theory |
-| 2183 | Count Array Pairs Divisible by K | Hard | GCD |
-
----
-
-## Связанные темы
-
-### Prerequisites
-- Modular arithmetic basics
-- Recursion
-
-### Unlocks
-- [Combinatorics](./combinatorics.md)
-- Cryptography algorithms
-- Competitive programming math
-
----
-
-## Источники
-
-### Теоретические основы
-
-- Euclid (~300 до н.э.). *Elements, Book VII*. — алгоритм нахождения наибольшего общего делителя, один из древнейших алгоритмов
-- Euler L. (1763). *Theoremata arithmetica nova methodo demonstrata*. — функция Эйлера phi(n), теорема Эйлера a^phi(n) ≡ 1 (mod n)
-- Fermat P. (1640). *Малая теорема Ферма*. — a^(p-1) ≡ 1 (mod p); основа модулярной инверсии в competitive programming
-- Hardy G.H., Wright E.M. (2008). *An Introduction to the Theory of Numbers, 6th ed.* — классический учебник по аналитической и алгебраической теории чисел
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [CP-Algorithms: Euclidean](https://cp-algorithms.com/algebra/euclid-algorithm.html) | Reference | GCD |
-| 2 | [CP-Algorithms: Sieve](https://cp-algorithms.com/algebra/sieve-of-eratosthenes.html) | Reference | Primes |
-| 3 | [CP-Algorithms: Binary Exp](https://cp-algorithms.com/algebra/binary-exp.html) | Reference | Fast power |
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему алгоритм Евклида для GCD работает за O(log(min(a,b)))?
-> На каждом шаге gcd(a,b) = gcd(b, a%b). Остаток a%b < a/2 (доказывается для обоих случаев: b > a/2 и b <= a/2). Значит за два шага числа уменьшаются минимум вдвое. Итого O(log(min(a,b))) шагов.
-
-> [!question]- Зачем нужна модулярная арифметика в competitive programming?
-> Числа в ответах могут быть огромными (например, число путей в графе). Модулярная арифметика (обычно mod 10^9+7 или 998244353) позволяет работать с числами фиксированного размера. (a+b)%m = ((a%m)+(b%m))%m, аналогично для умножения.
-
-> [!question]- Как быстрое возведение в степень работает за O(log n)?
-> a^n через binary exponentiation: если n чётное, a^n = (a^(n/2))^2. Если нечётное, a^n = a * a^(n-1). Каждый шаг уменьшает n вдвое. Вместо n умножений -- log n. Работает и с модулем: (a*b) % m.
-
----
-
-## Ключевые карточки
-
-Что такое GCD и как вычислить?
-?
-Greatest Common Divisor: наибольший общий делитель. Алгоритм Евклида: gcd(a,b) = gcd(b, a%b), базовый случай gcd(a,0) = a. O(log(min(a,b))). Расширенный Евклид: находит x,y что ax + by = gcd(a,b).
-
-Что такое модулярная арифметика?
-?
-Арифметика по модулю m: (a+b)%m, (a*b)%m. Вычитание: (a-b+m)%m. Деление: a/b = a * b^(-1) mod m, где b^(-1) = b^(m-2) mod m (малая теорема Ферма, m -- простое). Модуль 10^9+7 -- стандарт CP.
-
-Что такое решето Эратосфена?
-?
-Нахождение всех простых до n за O(n log log n). Начинаем с 2, вычёркиваем все кратные. Переходим к следующему невычеркнутому. Оптимизация: начинаем вычёркивание с p^2, идём до sqrt(n).
-
-Что такое binary exponentiation?
-?
-Быстрое возведение a^n за O(log n). Если n чётное: a^n = (a^(n/2))^2. Нечётное: a^n = a * a^(n-1). С модулем: pow(a, n, m). Применение: модулярная инверсия, матричное возведение в степень.
-
-Что такое Китайская теорема об остатках (CRT)?
-?
-Если m1, m2, ..., mk попарно взаимно просты, система x = a_i (mod m_i) имеет единственное решение mod M = m1*m2*...*mk. Позволяет разбить задачу по модулям и объединить результаты.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[algorithms/combinatorics]] | Комбинаторика для подсчёта |
-| Углубиться | [[algorithms/dp-optimization]] | Матричное возведение для линейных рекуррентностей |
-| Смежная тема | [[algorithms/string-algorithms]] | Хеширование строк использует модулярную арифметику |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-01-09 — добавлены педагогические секции (интуиция GCD/модульной арифметики/решета, 6 типичных ошибок, 5 ментальных моделей)*
+Finally derive factorial-query assumptions and reproduce the base-seven Lucas example. Run `python3 100-foundations/cs-fundamentals/examples/check_number.py` from the vault root for the [complete checks](../examples/check_number.py). They execute all chapter fragments and compare signed identities, exhaustive small residue systems, prime/factor reconstruction, coprime totient counts and binomial/Lucas results with independent references. Native Kotlin exercises the same public arithmetic contracts, including values beyond `Long` and huge Lucas digit sequences.

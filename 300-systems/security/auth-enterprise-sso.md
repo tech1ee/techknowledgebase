@@ -1,666 +1,211 @@
 ---
-title: "Enterprise SSO: SAML, Kerberos и федеративная аутентификация"
+title: "Enterprise SSO and Federation: Assertions, Tickets, and Account Lifecycle"
 created: 2026-02-11
-modified: 2026-02-11
+modified: 2026-10-28
+technical_review: 2026-10-28
 type: deep-dive
 status: published
 confidence: high
+lang: en
 tags:
   - topic/security
   - type/deep-dive
   - level/intermediate
 related:
-  - "[[authentication-authorization]]"
-  - "[[auth-oauth2-oidc]]"
-  - "[[auth-passwordless-mfa]]"
-  - "[[auth-api-service-patterns]]"
+  - "authentication-authorization.md"
+  - "auth-oauth2-oidc.md"
+  - "auth-passwordless-mfa.md"
+  - "auth-api-service-patterns.md"
 prerequisites:
-  - "[[auth-oauth2-oidc]]"
-  - "[[authentication-authorization]]"
-reading_time: 29
+  - "auth-oauth2-oidc.md"
+  - "authentication-authorization.md"
+reading_time: 28
 difficulty: 7
 ---
 
-# Enterprise SSO: SAML, Kerberos и федеративная аутентификация
+# Enterprise SSO and Federation: Assertions, Tickets, and Account Lifecycle
 
-В корпорации со 100 внутренними сервисами сотрудник не может помнить 100 паролей. Single Sign-On решает эту проблему: один логин открывает доступ ко всему. Но за кажущейся простотой стоят протоколы с 35-летней историей -- Kerberos (1988), LDAP (1993), SAML (2005). Каждый из них отвечает на свой вопрос и несёт в себе архитектурные решения своей эпохи. Этот материал разбирает механику enterprise-аутентификации до уровня отдельных шагов протоколов, объясняя не только "как", но и "почему именно так".
+An employee signs in through an identity provider, opens a customer database, and later leaves the company. These events belong to different systems. The identity provider authenticates the person; the application validates a federated result and establishes its own session; provisioning changes the employee's local account. A successful login protocol does not by itself guarantee that departure removes every existing session and API credential.
 
----
+Single sign-on reduces repeated authentication across services. **Federation** distributes identity assertions across an established trust relationship, which can exist within one organization or across several. Neither term implies that every service receives the same cookie or that one login grants every permission. Local sessions, application membership, and resource authorization remain separate decisions.
 
-## Теоретические основы
+Start with [Authentication Authorization](authentication-authorization.md) and [Auth Oauth2 Oidc](auth-oauth2-oidc.md) for proof, token purpose, issuer binding, and OAuth/OIDC transactions. [Auth Passwordless Mfa](auth-passwordless-mfa.md) explains how the identity provider might authenticate the employee. This chapter then develops SAML, Kerberos, LDAP, and SCIM according to the different jobs they perform. Follow [Auth Authorization Models](auth-authorization-models.md) for the permission decision after identity is established.
 
-> **Определение.** Single Sign-On (SSO) — архитектурный паттерн, при котором единственный акт аутентификации (у централизованного Identity Provider) предоставляет доступ ко множеству независимых сервисов (Service Providers) без повторного ввода учётных данных. Федерация расширяет SSO за границы одной организации через установление взаимного доверия (Trust Relationship).
+## Separate the systems before choosing a protocol
 
-### Хронология протоколов федеративной аутентификации
+A product can use OIDC for a browser application, SAML for a customer's integration, Kerberos for an internal service, and LDAP behind its directory. That is not necessarily redundant architecture. Each protocol's trust and lifecycle boundary is different.
 
-| Год | Протокол / Стандарт | Авторы / Организация | Ключевая идея |
-|-----|---------------------|---------------------|---------------|
-| 1988 | Kerberos V4 | MIT (Neuman C., Steiner J., Schiller J.) | Symmetric-key аутентификация через Ticket Granting; пароль никогда не передаётся по сети |
-| 1993 | LDAP v2 | Yeong W., Howes T., Kille S. (RFC 1487) | Lightweight-протокол доступа к каталогам X.500 |
-| 2003 | Kerberos V5 | RFC 4120 (Neuman C. et al.) | Cross-realm authentication, pre-authentication, новые encryption types |
-| 2005 | SAML 2.0 | OASIS (Hughes J., Maler E.) | XML-based assertions: IdP подписывает утверждения, SP проверяет подпись |
-| 2007 | OAuth 1.0 | Hammer-Lahav E. (Twitter, Ma.gnolia) | Делегирование доступа без передачи пароля |
-| 2014 | OpenID Connect (OIDC) | Sakimura N. et al. (OpenID Foundation) | Identity layer поверх OAuth 2.0; JWT-based ID Token |
-| 2015 | SCIM 2.0 | RFC 7643, 7644 (Hunt P. et al.) | REST API для автоматического provisioning/deprovisioning пользователей |
-| 2020 | OIDC Federation | OpenID Foundation | Автоматическое установление доверия между IdP и SP без ручного обмена метаданными |
+| Mechanism | Primary job | What it does not automatically provide |
+|---|---|---|
+| SAML browser SSO | Carry an authentication assertion from an IdP to an SP | Local account lifecycle, application authorization, or universal API access |
+| OpenID Connect | Provide an identity layer over OAuth with a defined ID-token validation contract | Trust in an arbitrary discovered issuer or automatic application membership |
+| Kerberos | Issue and validate tickets for named services within configured realms and trust paths | A general user directory or the elimination of weak-password attacks |
+| LDAP | Access directory entries and support authentication mechanisms including Bind/SASL | Browser federation or implicit TLS for every connection |
+| SCIM | Exchange user/group resources and lifecycle changes | Instant revocation in every downstream cache and token consumer |
 
-### Архитектура IdP / SP
+SAML names the application a **service provider** (SP); OIDC commonly calls it a **relying party** (RP), and the issuing OIDC role is an **OpenID Provider** (OP). Kerberos uses a **key distribution center** (KDC), with authentication-service and ticket-granting-service roles. These roles need not map one-to-one to physical machines.
 
-| Компонент | SAML 2.0 | OIDC | Kerberos |
-|-----------|----------|------|----------|
-| Центр доверия | IdP (Identity Provider) | OP (OpenID Provider) | KDC (Key Distribution Center) |
-| Потребитель | SP (Service Provider) | RP (Relying Party) | Application Server |
-| Формат утверждения | XML Assertion (подписанный) | JWT ID Token | Kerberos Ticket (зашифрованный) |
-| Транспорт | HTTP Redirect / POST | HTTP Redirect + backchannel | UDP/TCP (порт 88) |
-| Provisioning | Нет (дополняется SCIM) | Нет (дополняется SCIM) | Встроен в AD (LDAP) |
+Centralizing authentication can reduce duplicated passwords and improve policy enforcement, but it concentrates availability and signing authority. An IdP outage can block new logins while existing application sessions continue. An IdP compromise can produce trusted-looking proofs, subject to each application's enrollment and authorization rules. Design both the blast radius and the permitted degraded behavior; SSO is not inherently safer or less safe merely because there is one central component.
 
-### SCIM — автоматический provisioning
+## SAML starts with configured trust
 
-> **SCIM (System for Cross-domain Identity Management)** — REST API-стандарт (RFC 7643/7644), решающий задачу lifecycle management: автоматическое создание, обновление и удаление аккаунтов пользователей во всех подключённых сервисах при изменениях в корпоративном каталоге. SSO отвечает на вопрос «как войти», SCIM — на вопрос «как создать/удалить аккаунт».
+SAML 2.0 is a family of XML assertions, protocols, bindings, and profiles. Its Web Browser SSO profile is the focus here. Read the [OASIS technical overview](https://docs.oasis-open.org/security/saml/Post2.0/sstc-saml-tech-overview-2.0.html) for how those pieces fit, then the relevant core/profile/binding specifications for the integration contract. Describing every SAML use as browser redirects would exclude other profiles and uses.
 
-**См. также:** [[auth-oauth2-oidc]] — детальная механика OIDC как современной альтернативы SAML; [[security-cryptography-fundamentals]] — цифровые подписи и X.509 сертификаты, фундамент доверия в SAML и Kerberos.
+Before accepting a customer's login, the SP needs trusted configuration: the IdP entity ID, expected endpoints, accepted signing keys/metadata, the SP entity ID, and allowed assertion-consumer-service (ACS) endpoints. An XML document with a certificate inside it does not establish trust in that certificate. Metadata can be distributed manually or through a governed federation; XML versus JSON does not determine whether trust is automatic.
 
----
+In a multi-tenant SaaS application, bind that configuration to the intended customer tenant. Do not select an arbitrary IdP URL from a browser field and then treat its claims as company authority. A domain hint can help routing, but an email suffix is not proof of tenant membership. Changes to IdP configuration are high-authority administration operations and need stronger controls than editing an ordinary profile field.
 
-## Зачем это знать
+A SAML assertion can carry authentication, attribute, or authorization-decision statements. A browser SSO integration often consumes an authentication statement and selected attributes, then applies its own policy. The assertion says that an issuer vouches for a subject under specified conditions; it does not prove the person is generally trustworthy or grant an `admin` role merely because an arbitrary attribute is named `role`.
 
-Даже если вы не enterprise-разработчик, рано или поздно вы столкнётесь с SSO. Кнопка "Войти через корпоративный аккаунт" в Jira, Slack, Figma -- это SAML или OIDC Federation. Когда вы открываете ноутбук в офисе и без повторного ввода пароля попадаете в корпоративную почту, файловый сервер и wiki -- это Kerberos. Когда HR добавляет нового сотрудника и его аккаунт автоматически появляется в 20 сервисах -- это SCIM поверх LDAP.
+## Follow the SP-initiated browser transaction
 
-Понимание SSO-протоколов критично для трёх задач. Во-первых, отладка: "почему пользователь не может войти через SSO?" -- без знания SAML flow вы не прочитаете логи IdP. Во-вторых, интеграция: ваше приложение должно поддерживать "Login with Okta/Azure AD" -- это конкретная инженерная задача с конкретными подводными камнями (XML Signature Wrapping, certificate rotation, clock skew). В-третьих, безопасность: SAML signature wrapping attacks и Kerberos Golden Ticket -- это реальные векторы атак, которые эксплуатируются в production.
+Suppose a person opens the SP without an application session. The SP creates an `AuthnRequest`, remembers its request ID and browser/tenant context, and sends the browser to the configured IdP. With the HTTP-Redirect binding, the XML request is DEFLATE-compressed, Base64-encoded, and URL-encoded into the request parameters according to the binding. A binding signature has its own construction; it is not interchangeable with an enveloped XML signature.
 
----
+The IdP authenticates the person or reuses an acceptable IdP session. Its policy may require recent authentication or a stronger method. The IdP then returns a response through the configured browser binding, often an auto-submitted HTTP-POST form to the ACS. This is a profile/binding choice, not a universal law that SAML responses are always too large for all URLs. The SP validates the response and assertion before establishing a separate local session.
 
-## Терминология
-
-| Термин | Значение | Аналогия из жизни |
-|--------|----------|-------------------|
-| **SSO** | Single Sign-On -- один вход во все сервисы | Браслет в аквапарке: купил один билет, получил браслет, показываешь его на каждой горке |
-| **SLO** | Single Logout -- выход из всех сервисов разом | Сдал браслет на выходе -- все горки закрыты для тебя |
-| **IdP** | Identity Provider -- сервер, подтверждающий личность | Паспортный стол: единственное место, которому все доверяют |
-| **SP** | Service Provider -- сервис, принимающий подтверждение | Аэропорт: не выдаёт паспорта, но проверяет их |
-| **Assertion** | Утверждение IdP о пользователе (XML-документ в SAML) | Справка с печатью: "Этот человек -- Иванов, инженер, отдел R&D" |
-| **SAML** | Security Assertion Markup Language -- XML-протокол SSO | Язык, на котором написана справка -- формальный, со штампами |
-| **Kerberos** | Протокол сетевой аутентификации (MIT, 1988) | Система пропусков в закрытом городке: центральная проходная выдаёт пропуска |
-| **KDC** | Key Distribution Center -- центр выдачи билетов Kerberos | Центральная проходная: знает всех жителей и все здания |
-| **TGT** | Ticket-Granting Ticket -- "билет для получения билетов" | Удостоверение личности: с ним можно получить пропуск в любое здание |
-| **Service Ticket** | Билет доступа к конкретному сервису | Пропуск в конкретное здание: открывает одну дверь |
-| **LDAP** | Lightweight Directory Access Protocol -- протокол каталога | Телефонный справочник компании: ФИО, отдел, должность, телефон |
-| **DN** | Distinguished Name -- уникальный путь записи в LDAP | Полный адрес: "Алиса Смит, отдел Разработки, компания Acme" |
-| **Federation** | Доверие между организациями для взаимной аутентификации | Шенгенская зона: виза одной страны принимается в 27 других |
-| **Trust Relationship** | Установленное доверие между IdP и SP | Договор между странами о взаимном признании паспортов |
-| **Metadata** | XML-документ с настройками IdP/SP (сертификаты, URL) | Визитная карточка организации: адрес, телефон, печать |
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужна | Ссылка |
-|------|-------------|--------|
-| OAuth 2.0 и OIDC | OIDC -- современная альтернатива SAML, сравнение протоколов | [[auth-oauth2-oidc]] |
-| AuthN vs AuthZ | Базовые понятия: identity, access control, сессии, токены | [[authentication-authorization]] |
-| HTTP и TLS | Redirect, POST, cookies, шифрование канала | Общие знания |
-| Криптография | Цифровые подписи, сертификаты X.509, симметричное шифрование | [[security-cryptography-fundamentals]] |
-
----
-
-## Историческая справка: от Kerberos до Passkeys в корпорациях
-
-История enterprise-аутентификации -- это история масштабирования доверия. Каждый протокол появлялся как ответ на конкретную инфраструктурную проблему своей эпохи.
-
-**1988 -- Kerberos (MIT Project Athena).** В MIT тысячи студентов и преподавателей использовали общие рабочие станции. Нужен был способ аутентифицировать пользователя один раз и давать доступ к файловым серверам, принтерам и email без повторного ввода пароля. Результат -- Kerberos, названный в честь Цербера (трёхголовый пёс, охраняющий вход в Аид) за три компонента протокола: клиент, сервер, KDC. Принципиальное решение: пароль никогда не передаётся по сети.
-
-**1993 -- LDAP (RFC 1487).** X.500 Directory Service (стандарт ITU-T) был мощным, но невероятно сложным -- требовал полного OSI-стека. LDAP создали как "лёгкую" альтернативу, работающую поверх TCP/IP. Задача: единый каталог сотрудников, групп и ресурсов. Идея дерева DN (`cn=Alice,ou=Engineering,dc=company,dc=com`) оказалась настолько удачной, что живёт без изменений более 30 лет.
-
-**2000 -- Active Directory (Windows 2000).** Microsoft объединил Kerberos и LDAP в единый продукт. Domain Controller стал одновременно KDC (Kerberos) и LDAP-сервером. Это превратило Windows-сети в полноценные SSO-инфраструктуры: залогинился на рабочей станции -- получил доступ ко всем ресурсам домена.
-
-**2002 -- SAML 1.0 (OASIS).** Kerberos работал прекрасно внутри локальной сети, но интернет всё изменил. Компании начали использовать SaaS-приложения (Salesforce появился в 1999), и нужен был способ передавать identity через браузер между организациями. SAML решил эту задачу: XML-документ с утверждением "этот пользователь аутентифицирован", подписанный IdP и переданный через browser redirect.
-
-**2005 -- SAML 2.0.** Объединение SAML 1.1, Liberty Alliance ID-FF и Shibboleth. Стал стандартом де-факто для enterprise SSO и остаётся им по сей день. По данным Okta (2025), более 80% enterprise SSO-интеграций используют SAML 2.0.
-
-**2014 -- OpenID Connect.** Современная альтернатива SAML на базе OAuth 2.0. JSON вместо XML, JWT вместо XML Assertion, REST вместо SOAP. Активно вытесняет SAML в новых интеграциях, но enterprise legacy -- мощная инерция.
-
-**2020-е -- SCIM и Passkeys.** SCIM (System for Cross-domain Identity Management) решает проблему provisioning: автоматическое создание и удаление аккаунтов. Passkeys в корпоративном контексте: FIDO2 security keys как phishing-resistant альтернатива паролю для SSO.
-
----
-
-## Что такое SSO и как оно работает
-
-Single Sign-On -- это архитектурный паттерн, при котором пользователь аутентифицируется один раз и получает доступ к множеству сервисов без повторного ввода учётных данных. Ключевое слово здесь -- "паттерн", а не протокол. SSO можно реализовать через SAML, OIDC, Kerberos или даже через shared cookies в одном домене. Протокол -- это способ реализации; SSO -- это цель.
-
-**Аналогия: браслет в аквапарке.** Вы приходите в аквапарк, покупаете билет на кассе (аутентификация), и получаете водонепроницаемый браслет (token/assertion). На каждой горке контролёр проверяет браслет, а не просит покупать новый билет. Касса -- это IdP, горки -- это SP, браслет -- это SAML Assertion или Kerberos TGT. Если вы потеряли браслет, нужно вернуться на кассу. Если касса закрылась -- ни одна горка не работает (Single Point of Failure).
-
-На высоком уровне SSO работает по одной схеме независимо от протокола:
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                       SSO: общая схема                       │
-│                                                              │
-│  Пользователь ──> Сервис A (SP)                              │
-│       |              |                                       │
-│       |         "Не знаю тебя,                               │
-│       |          спроси у IdP"                               │
-│       |              |                                       │
-│       v              v                                       │
-│  Identity Provider (IdP)                                     │
-│       |                                                      │
-│  "Введи логин/пароль"                                        │
-│  (только если ещё не залогинен)                              │
-│       |                                                      │
-│       v                                                      │
-│  IdP выдаёт Assertion/Token                                  │
-│       |                                                      │
-│       |──> Сервис A: "Добро пожаловать!"                     │
-│       |──> Сервис B: "Добро пожаловать!" (без пароля!)       │
-│       |──> Сервис C: "Добро пожаловать!" (без пароля!)       │
-│                                                              │
-└──────────────────────────────────────────────────────────────┘
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant S as Service provider
+    participant I as Trusted identity provider
+    B->>S: Open protected application
+    S->>S: Store request, browser, tenant, and expiry
+    S-->>B: Redirect with AuthnRequest
+    B->>I: Deliver configured SSO request
+    I->>I: Authenticate or reuse allowed IdP session
+    I-->>B: Form carrying SAMLResponse
+    B->>S: POST to registered ACS
+    S->>S: Verify signed object and all profile bindings
+    S->>S: Consume request and replay state, then check account
+    S-->>B: Establish local application session
 ```
 
-Принципиальный момент: после первой аутентификации IdP запоминает сессию пользователя (обычно через cookie на домене IdP). Когда пользователь переходит к Сервису B, SP перенаправляет его к IdP, IdP видит активную сессию и сразу выдаёт assertion без повторного запроса пароля. Для пользователя это выглядит как мгновенный вход.
+The important verification conditions are connected rather than interchangeable:
 
-SSO даёт три критических преимущества для enterprise. Во-первых, снижение password fatigue -- сотрудники помнят один пароль вместо двадцати, что уменьшает обращения в help desk на 30-50% (по данным Gartner). Во-вторых, централизованный контроль -- при увольнении сотрудника достаточно деактивировать его в IdP, и все сервисы становятся недоступны мгновенно. В-третьих, единая точка enforcement: MFA, conditional access, гео-фенсинг настраиваются в одном месте, а не в пятидесяти.
+- **Trust and signed-object selection:** accept an allowed algorithm and configured issuer key, and read claims from the object actually verified.
+- **Request and browser context:** match the expected request and consume it under a bounded transaction; validate RelayState according to its own binding and redirect policy.
+- **Recipient and audience:** verify the relevant response destination, bearer recipient, and audience restrictions against the intended ACS/SP.
+- **Time and subject confirmation:** enforce assertion/confirmation validity, accepted clock skew, and the required bearer or other confirmation method.
+- **Replay and account policy:** atomically reject repeated proofs under the defined authority, then enforce the current tenant/account and local authorization rules.
 
-Но SSO создаёт и серьёзную проблему: Single Point of Failure. Если IdP скомпрометирован, атакующий получает доступ ко всем сервисам. Если IdP недоступен -- никто не может войти никуда. Именно поэтому IdP -- самый защищённый и отказоустойчивый компонент инфраструктуры.
+`InResponseTo` alone is not a replay database. Two requests can present the same matching assertion unless the request/assertion state is consumed correctly. Short validity reduces the reuse period but does not make two uses within that period impossible. If multiple workers accept assertions, their replay authority must preserve the intended one-use rule across workers and restarts.
 
----
+IdP-initiated SSO can deliver an unsolicited response without an SP-created request. That loses the normal correlation boundary and needs explicit support and compensating policy; it should not be accidentally accepted as if a matching request existed. Federation changes the source of an identity result, not the need to bind it to a safe application journey.
 
-## SAML 2.0: Security Assertion Markup Language
+## A valid XML signature is necessary evidence, not the whole decision
 
-SAML -- доминирующий протокол enterprise SSO. Несмотря на возраст (20 лет), он остаётся стандартом для интеграции корпоративных приложений с identity-провайдерами. Причина живучести -- зрелость экосистемы: тысячи enterprise-приложений "из коробки" поддерживают SAML. SAML -- это не способ аутентификации сам по себе, а протокол передачи результатов аутентификации от IdP к SP.
+An XML signature covers referenced data after defined transforms and canonicalization. It does not necessarily cover every node in the HTTP message or envelope. **Signature wrapping** exploits a mismatch between the element verified and the element the application later reads. A valid signed assertion can coexist with a malicious unsigned assertion if the parser accepts an unexpected structure and claim extraction selects the wrong one.
 
-### Архитектура: три роли
+Use a maintained SAML implementation with an explicit accepted profile, restricted XML parsing, structural validation, unique IDs, algorithm rules, and safe signed-object selection. Disabling external entities is necessary for a different class of XML problems; it does not by itself solve signature wrapping. Likewise, a signature library alone is not a complete SAML service provider. [OWASP's SAML guidance](https://cheatsheetseries.owasp.org/cheatsheets/SAML_Security_Cheat_Sheet.html) connects the profile validation and XML attack surfaces.
 
-SAML определяет три роли. **Principal** -- пользователь, который хочет получить доступ. **Identity Provider (IdP)** -- сервис, хранящий учётные данные и выдающий assertions (Okta, Azure Entra ID, Keycloak). **Service Provider (SP)** -- приложение, принимающее assertions (Salesforce, Jira, Slack).
+The [signed-assertion contract](examples/saml_assertion_contract.py) uses SignXML 5.2.0 with an ephemeral signing key and a configured certificate. It reads the subject only from the verifier's returned `signed_xml`, never a second arbitrary search across the original message. Its **14 checks** include correct verification, wrong issuer/audience/recipient/request, expiry and future validity, an untrusted signing certificate, changed subject, multiple-assertion wrapping shape, duplicate IDs, envelope destination, and local replay behavior.
 
-Доверие между IdP и SP устанавливается заранее через обмен **метаданными** -- XML-документами, содержащими сертификаты, URL endpoints и поддерживаемые bindings. Без этого предварительного обмена SSO не работает. Это как обмен дипломатическими верительными грамотами: прежде чем посольство заработает, страны должны обменяться документами и признать друг друга.
+The first positive test exposed canonicalization context: signing an assertion and later adding an envelope namespace affected inclusive canonicalization. The fixture now explicitly uses exclusive canonicalization and retains real signature validation. This demonstrates a reason to keep XML transforms and parsing inside a well-defined implementation; ignoring a failed signature is not a repair.
 
-### Структура SAML Assertion
+The fixture is deliberately a restricted signed-assertion profile. It does not implement full SAML response/status/schema validation, metadata, binding signatures, browser correlation, encrypted assertions, or durable distributed replay. It even demonstrates that independent in-memory replay sets accept the same proof. Use it to study refusal boundaries, then implement an actual application through a maintained SAML stack configured against the chosen profile.
 
-SAML Assertion -- это XML-документ, который IdP подписывает своим закрытым ключом. Он содержит три типа утверждений. **Authentication Statement**: "пользователь X аутентифицирован в момент T методом M" (например, паролем + MFA). **Attribute Statement**: "пользователь X имеет email Y, принадлежит группе Z, его роль -- admin". **Authorization Decision Statement**: "пользователь X имеет право выполнить действие A на ресурсе R" (используется крайне редко).
+A signing certificate and a TLS certificate also have different trust roles. Many SAML integrations trust an explicitly configured signing key rather than performing ordinary web-PKI validation of every assertion certificate. Expiry behavior therefore depends on the implementation and metadata policy; the earlier “every SP stops exactly at certificate expiry” rule was too broad. Plan signing-key rollover: distribute a new trusted key before use, confirm consumers have it, switch issuance, and retire the old key according to the accepted-proof lifetime and compromise policy. Keep issuer-key overlap controlled rather than accepting any embedded certificate.
 
-На практике SP интересуют первые два типа. Authentication Statement подтверждает, что пользователь "настоящий". Attribute Statement предоставляет данные для авторизации: email для создания аккаунта, группы для назначения ролей. Authorization Decision Statement почти никогда не встречается в реальных реализациях -- авторизация обычно происходит на стороне SP на основе атрибутов.
+## Kerberos proves possession through tickets and session keys
 
-Ниже -- минимальная структура SAML Response, показывающая ключевые элементы. Обратите внимание на привязку к конкретному запросу и ограничение по времени.
+Kerberos addresses network authentication with configured realm trust. Its modern base specification, [RFC 4120](https://www.rfc-editor.org/rfc/rfc4120.html), was published in **July 2005**, not 2003. The 1988 work by Steiner, Neuman, and Schiller explains the earlier design roots; subsequent specifications extend encryption, preauthentication, transport, and deployment behavior. An old book cannot establish today's accepted encryption configuration.
 
-```xml
-<samlp:Response ID="_resp123" InResponseTo="_req456">
-  <saml:Assertion ID="_assert789">
-    <!-- Кто выдал assertion и когда -->
-    <saml:Issuer>https://idp.company.com</saml:Issuer>
-    <ds:Signature><!-- XML Digital Signature --></ds:Signature>
-    <!-- Условия: для кого, до какого момента -->
-    <saml:Conditions NotBefore="2026-02-11T10:00:00Z"
-                     NotOnOrAfter="2026-02-11T10:05:00Z">
-      <saml:AudienceRestriction>
-        <saml:Audience>https://app.example.com</saml:Audience>
-      </saml:AudienceRestriction>
-    </saml:Conditions>
-    <!-- Факт аутентификации и метод -->
-    <saml:AuthnStatement AuthnInstant="2026-02-11T10:00:00Z">
-      <saml:AuthnContext>
-        <saml:AuthnContextClassRef>
-          urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport
-        </saml:AuthnContextClassRef>
-      </saml:AuthnContext>
-    </saml:AuthnStatement>
-  </saml:Assertion>
-</samlp:Response>
-```
+The client first obtains initial credentials through the authentication service. In the password-based case, the client uses a long-term key derived from the password; other preauthentication methods, including public-key approaches, also exist. The KDC returns a ticket-granting ticket (TGT) protected for the ticket-granting service and a reply that lets the client obtain the associated session key under the selected mechanism. The client cannot simply alter the TGT's contents because it is protected under the service's key.
 
-В этом примере `InResponseTo` привязывает ответ к конкретному запросу (защита от replay), `NotOnOrAfter` ограничивает время жизни (5 минут -- типичное значение), `AudienceRestriction` гарантирует, что assertion предназначен конкретному SP. XML Digital Signature покрывает всё содержимое assertion -- любое изменение инвалидирует подпись.
+To reach a particular service, the client presents the TGT and an authenticator to the ticket-granting service. It receives a service ticket and a client/service session key. It then presents the service ticket plus a fresh authenticator to the named service. Where mutual authentication is requested, the service returns the appropriate authenticated reply, demonstrating possession of the session key. The service still decides what the authenticated principal may do.
 
-### SP-Initiated Flow: самый распространённый сценарий
+| Exchange | What becomes available | Important boundary |
+|---|---|---|
+| AS exchange | Initial credentials, often including a TGT | The chosen preauthentication and reply-key protection determine what was proven |
+| TGS exchange | Ticket and session key for the requested service principal | A TGT is not itself a ticket accepted by every application service |
+| Application exchange | Authentication to the intended service, optionally mutual | Ticket lifetime, authenticator freshness, replay handling, and server identity matter |
 
-В 90% случаев пользователь начинает с обращения к SP (открывает Salesforce, Jira, внутренний портал). Это называется SP-Initiated Flow. Разберём каждый шаг детально.
+“The password is not sent as a plaintext protocol field” does not mean weak passwords cannot be guessed offline. RFC 4120 explicitly says password-guessing attacks are not solved by Kerberos. Encrypted timestamp preauthentication avoids some unauthenticated credential acquisition, but captured password-derived material can still support guessing under the relevant method and encryption type. Avoid the former claim that preauthentication eliminates offline brute force.
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                   SAML SP-INITIATED FLOW                         │
-│                                                                  │
-│  ┌──────┐          ┌──────────┐          ┌──────────┐           │
-│  │ User │          │    SP    │          │   IdP    │           │
-│  │      │          │(Salesforce)         │ (Okta)   │           │
-│  └──┬───┘          └────┬─────┘          └────┬─────┘           │
-│     │  1. GET /dashboard     │                │                 │
-│     │───────────────────────>│                │                 │
-│     │                        │                │                 │
-│     │  2. 302 Redirect       │                │                 │
-│     │<───────────────────────│                │                 │
-│     │  + AuthnRequest (XML)  │                │                 │
-│     │                        │                │                 │
-│     │  3. GET /sso + AuthnRequest             │                 │
-│     │────────────────────────────────────────>│                 │
-│     │                        │                │                 │
-│     │  4. Форма логина (если нет сессии)      │                 │
-│     │<────────────────────────────────────────│                 │
-│     │                        │                │                 │
-│     │  5. POST login + password + MFA         │                 │
-│     │────────────────────────────────────────>│                 │
-│     │                        │                │                 │
-│     │  6. HTML auto-submit form               │                 │
-│     │     с SAMLResponse     │                │                 │
-│     │<────────────────────────────────────────│                 │
-│     │                        │                │                 │
-│     │  7. POST /acs + SAMLResponse            │                 │
-│     │───────────────────────>│  8. Валидация  │                 │
-│     │                        │  подписи,      │                 │
-│     │                        │  атрибутов     │                 │
-│     │  9. 200 OK /dashboard  │                │                 │
-│     │<───────────────────────│                │                 │
-│     │                        │                │                 │
-└──────────────────────────────────────────────────────────────────┘
-```
+Service principal names identify the intended service, and keytabs or equivalent service-key storage let that service process its tickets. In Active Directory, domain controllers provide KDC roles alongside other directory services. LDAP, DNS, group policy, and Kerberos are different parts of that product, not synonyms. Multiple KDCs/DCs improve availability, but existing tickets can also remain usable while new issuance is unavailable; an outage does not instantly invalidate every application session.
 
-**Шаги 1-2:** Пользователь открывает Salesforce. SP не знает, кто он, и генерирует AuthnRequest -- XML-документ с идентификатором запроса, URL для ответа (ACS URL) и информацией о себе. SP перенаправляет браузер на IdP, приложив AuthnRequest в URL (HTTP-Redirect binding): XML кодируется в Base64, сжимается Deflate-алгоритмом и добавляется как query parameter.
+Clock synchronization matters because tickets and authenticators have time conditions. Exact skew is configuration-dependent, so a commonly configured five-minute allowance is not a universal protocol constant. Service naming, key versions, encryption policy, DNS assumptions, and clock state all belong in diagnosis. SPNEGO negotiates authentication mechanisms; it is not a tunnel that magically supplies KDC reachability. Kerberos is not forbidden on the Internet, but deploying it across networks requires deliberate reachability, trust, naming, and endpoint policy.
 
-**Шаги 3-5:** Браузер попадает на IdP (Okta). Если у пользователя нет активной сессии на IdP, он видит форму логина. Вводит пароль, проходит MFA. Если сессия уже есть (пользователь ранее залогинился через другой SP) -- IdP пропускает этот шаг. Это и есть момент Single Sign-On: повторный ввод пароля не требуется.
+Delegation allows a service to act in a user's context under configured constraints. Unconstrained delegation increases the consequences of service compromise; constrained and resource-based designs also need precise trust and configuration review. Theft of privileged KDC/service key material can enable forged tickets. A golden-ticket incident is a key-compromise and directory-recovery problem, not a reason to prescribe an unqualified “rotate twice now” command. Coordinate supported recovery, replication, credential containment, and service impact through the current platform procedure.
 
-**Шаги 6-7:** IdP создаёт SAML Response с Assertion, подписывает его закрытым ключом, и возвращает браузеру HTML-страницу с автоматически отправляемой формой (HTTP-POST binding). Почему не redirect? Потому что SAML Response слишком большой для URL -- XML с подписью и атрибутами может занимать десятки килобайт. Браузер POST-ом отправляет Response на ACS (Assertion Consumer Service) URL -- заранее зарегистрированный endpoint SP.
+## LDAP provides directory operations and authentication mechanisms
 
-**Шаги 8-9:** SP валидирует XML-подпись с помощью публичного ключа IdP (из метаданных), проверяет `NotBefore`/`NotOnOrAfter`, `AudienceRestriction`, `InResponseTo`. Если всё корректно -- создаёт локальную сессию и показывает dashboard.
+LDAP's directory information tree contains entries identified by distinguished names (DNs), with schemas defining their attributes. For example, `uid=alice,ou=People,dc=example,dc=test` is a DN; `mail=alice@example.test` is an attribute value that can be searched. DN syntax and search-filter syntax have different escaping rules. Concatenating an untrusted username into a filter can change the query rather than search for that exact person.
 
-### IdP-Initiated Flow
+LDAP supports Bind operations, including simple and SASL mechanisms, so “LDAP is not an authentication protocol” obscures part of the standard. A directory product can also participate in a larger authentication architecture. [RFC 4513](https://www.rfc-editor.org/rfc/rfc4513.html) defines LDAP authentication methods and security mechanisms; [RFC 4515](https://www.rfc-editor.org/rfc/rfc4515.html) defines filter syntax and escaping.
 
-В этом сценарии пользователь начинает с портала IdP (Okta Dashboard, Azure MyApps). Нажимает иконку приложения -- IdP сразу отправляет SAML Response на ACS URL SP без предварительного AuthnRequest. Разница с SP-Initiated: нет `InResponseTo` для валидации. Это делает flow менее безопасным -- SP не может привязать response к конкретному запросу и проверить state.
+A common password-checking adapter uses an authenticated, least-privileged service connection to search a fixed base for exactly one permitted entry, then uses a separate connection to attempt the user's bind. It must fail on zero or multiple results, reject an empty supplied password, check operation results, and avoid reusing a user's bind identity on a shared service connection. A successful empty-password **unauthenticated bind** is not proof of the user's password; RFC 4513 explicitly warns about this trap.
 
-Тем не менее, IdP-Initiated Flow широко используется в корпоративных порталах, потому что он удобен: сотрудник открывает Okta Dashboard, видит плитки всех доступных приложений, кликает -- и попадает сразу в нужный сервис.
+Before a simple name/password bind, establish a protected channel with verified server identity. Direct TLS and successful StartTLS are possible approaches; if StartTLS fails, do not silently continue without the required protection. Port 389 does not inherently mean plaintext for the rest of a negotiated connection, and merely setting an “SSL” option does not establish a correct trust/name policy.
 
-### Подпись и шифрование Assertions
-
-Assertion **подписывается** закрытым ключом IdP. SP **верифицирует** подпись публичным ключом IdP (полученным через метаданные). Подпись обязательна -- без неё SP не может доверять содержимому assertion. Опционально assertion может быть зашифрован публичным ключом SP, чтобы обеспечить конфиденциальность (например, если assertion содержит sensitive-атрибуты вроде SSN или медицинских данных).
-
-На практике шифрование используется реже, чем подпись, потому что транспорт уже защищён TLS. Но для regulated industries (здравоохранение, финансы) шифрование assertion -- часть compliance-требований. Важно понимать: подпись защищает целостность (никто не изменил assertion), шифрование защищает конфиденциальность (никто не прочитал assertion).
-
-### SAML Bindings: способы передачи сообщений
-
-Bindings определяют, как SAML-сообщения передаются по HTTP. **HTTP-Redirect** -- AuthnRequest кодируется в Base64, сжимается Deflate и передаётся как query parameter в URL. Подходит для небольших сообщений (AuthnRequest), но не для Response (ограничение длины URL ~8 KB). **HTTP-POST** -- сообщение передаётся в теле POST-запроса через auto-submitting HTML-форму. Используется для SAML Response, который слишком большой для URL. **SOAP (Artifact)** -- server-to-server коммуникация: SP получает artifact (короткую ссылку), и по back-channel запрашивает полный Response у IdP. Самый безопасный (assertion не проходит через браузер), но и самый сложный в реализации.
-
----
-
-## Kerberos: протокол сетевой аутентификации
-
-Kerberos решает задачу, с которой SAML не справляется: аутентификация внутри локальной сети без передачи пароля по каналу связи. В мире SAML пароль вводится на странице IdP (хотя и по TLS). В мире Kerberos пароль вообще не покидает клиентскую машину -- вместо него используется криптографическое доказательство знания пароля через symmetric key derivation.
-
-### Три участника: "три головы Цербера"
-
-Протокол назван в честь Цербера -- трёхголового пса из греческой мифологии, охраняющего вход в царство Аида. Три "головы" протокола: **Client** (пользователь), **KDC** (Key Distribution Center), **Service** (целевой сервер). KDC состоит из двух логических компонентов: **Authentication Server (AS)** -- проверяет начальную аутентификацию, и **Ticket-Granting Server (TGS)** -- выдаёт билеты к конкретным сервисам.
-
-**Аналогия: доверенная курьерская служба.** Представьте город, где все здания закрыты и охраняются. Чтобы попасть в любое здание, нужно обратиться в центральное бюро пропусков (KDC). Шаг 1: вы приходите в бюро и доказываете свою личность, показывая паспорт (AS-REQ). Шаг 2: бюро выдаёт вам "общий пропуск" (TGT), действующий 8-10 часов -- целый рабочий день. Шаг 3: с общим пропуском вы идёте в другое окно бюро (TGS) и просите пропуск в конкретное здание. Шаг 4: получаете "пропуск в здание X" (Service Ticket), который запечатан так, что прочитать его может только охрана здания X. Вы не можете подделать или изменить пропуск -- вы просто передаёте его как есть.
-
-### Kerberos Flow: шаг за шагом
-
-```
-┌──────────┐       ┌──────────────────────┐       ┌──────────┐
-│  Client  │       │         KDC          │       │  Service │
-│ (Алиса)  │       │  ┌─────┐  ┌─────┐   │       │(Файловый │
-│          │       │  │ AS  │  │ TGS │   │       │ сервер)  │
-└────┬─────┘       │  └──┬──┘  └──┬──┘   │       └────┬─────┘
-     │              │     │       │       │            │
-     │ 1. AS-REQ:   │     │       │       │            │
-     │ "Я Алиса"    │     │       │       │            │
-     │ + timestamp   │     │       │       │            │
-     │──────────────────> │       │       │            │
-     │              │     │       │       │            │
-     │ 2. AS-REP:   │     │       │       │            │
-     │ TGT + session │     │       │       │            │
-     │ key (для TGS) │     │       │       │            │
-     │<────────────────── │       │       │            │
-     │              │     │       │       │            │
-     │ [Расшифровывает    │       │       │            │
-     │  session key своим │       │       │            │
-     │  паролем]    │     │       │       │            │
-     │              │     │       │       │            │
-     │ 3. TGS-REQ:  │     │       │       │            │
-     │ TGT + "дай билет   │       │       │            │
-     │ к файловому серверу"│       │       │            │
-     │───────────────────────────> │       │            │
-     │              │     │       │       │            │
-     │ 4. TGS-REP:  │     │       │       │            │
-     │ Service Ticket│     │       │       │            │
-     │ + session key │     │       │       │            │
-     │<──────────────────────────  │       │            │
-     │              │     │       │       │            │
-     │ 5. AP-REQ: Service Ticket                       │
-     │────────────────────────────────────────────>    │
-     │              │     │       │       │  Расшифро-  │
-     │              │     │       │       │  вывает     │
-     │ 6. AP-REP: подтверждение (mutual auth)          │
-     │<────────────────────────────────────────────    │
-     │              │     │       │       │            │
-```
-
-**Шаг 1 (AS-REQ):** Алиса отправляет AS своё имя и зашифрованный timestamp (pre-authentication). Пароль не передаётся! Timestamp зашифрован ключом, производным от пароля Алисы. Это защита от offline brute-force: без правильного ключа KDC не ответит.
-
-**Шаг 2 (AS-REP):** AS находит Алису в базе, проверяет pre-auth (расшифровывает timestamp ключом Алисы из базы). Если timestamp корректен -- генерирует TGT (зашифрован ключом `krbtgt`, который знает только KDC) и session key (зашифрован ключом Алисы). Только Алиса может расшифровать session key. TGT она расшифровать не может -- просто хранит его.
-
-**Шаг 3 (TGS-REQ):** Алиса хочет доступ к файловому серверу. Она отправляет TGT и authenticator (timestamp, зашифрованный session key) в TGS. Authenticator доказывает, что запрос от того же пользователя, которому выдан TGT -- session key знает только Алиса и KDC.
-
-**Шаг 4 (TGS-REP):** TGS расшифровывает TGT ключом `krbtgt`, извлекает session key, проверяет authenticator. Если всё верно -- генерирует Service Ticket, зашифрованный ключом файлового сервера, и новый session key для коммуникации с сервером.
-
-**Шаг 5 (AP-REQ):** Алиса предъявляет Service Ticket файловому серверу. Сервер расшифровывает его своим ключом и видит: "KDC подтверждает, что это Алиса, аутентификация произошла в 10:05".
-
-**Шаг 6 (AP-REP, mutual authentication):** Сервер возвращает ответ, зашифрованный session key. Только легитимный сервер знает этот ключ (он был внутри Service Ticket). Это доказывает Алисе, что она общается с настоящим файловым сервером, а не с подставным.
-
-Обратите внимание: пароль Алисы использовался только на шаге 1 для шифрования timestamp. Он никогда не передавался по сети. Это фундаментальное свойство Kerberos.
-
-### Active Directory и Kerberos
-
-В Windows-мире Kerberos -- протокол аутентификации по умолчанию с Windows 2000. Domain Controller выполняет роль KDC. Когда сотрудник логинится в Windows (Ctrl+Alt+Del, ввод пароля), машина получает TGT от Domain Controller. Далее при обращении к любому ресурсу домена -- файловому серверу, принтеру, SharePoint, Exchange -- автоматически запрашивается Service Ticket. Пользователь ничего не замечает.
-
-Это и есть "настоящий" SSO -- бесшовный, невидимый, без redirects и XML. Пользователь один раз ввёл пароль при включении компьютера, и весь рабочий день обращается к десяткам сервисов без повторной аутентификации. Service Principal Names (SPN) в AD связывают сервисы с учётными записями: `HTTP/intranet.corp.com@CORP.COM` указывает, что HTTP-сервис на `intranet.corp.com` принадлежит конкретной AD-записи.
-
-### Ограничения Kerberos
-
-Несмотря на элегантность, у Kerberos есть существенные ограничения. **Синхронизация часов:** билеты содержат timestamps, допустимое расхождение -- обычно 5 минут. Если часы клиента и KDC разошлись -- аутентификация провалится с cryptic error message. NTP обязателен для всех машин в домене.
-
-**Single Point of Failure:** KDC недоступен -- вся аутентификация останавливается. Решается репликацией: в AD несколько Domain Controllers, каждый является KDC. Но репликация вносит свои проблемы (consistency, split-brain).
-
-**Не для интернета:** Kerberos спроектирован для LAN, где клиент и KDC находятся в одной сети. Через интернет работает плохо -- нужен VPN или SPNego/Negotiate. Для веб-приложений за пределами корпоративной сети используют SAML или OIDC.
-
-**Delegation complexity:** передача прав от сервиса к сервису (когда веб-сервер обращается к базе данных от имени пользователя) реализуется через constrained или unconstrained delegation. Unconstrained delegation -- серьёзная уязвимость: скомпрометированный сервер может представиться любым пользователем к любому сервису.
-
----
-
-## LDAP: Lightweight Directory Access Protocol
-
-LDAP -- это не протокол аутентификации. Это протокол доступа к директории -- специализированной базе данных, оптимизированной для чтения и организованной как дерево. Но поскольку в директории хранятся учётные записи, LDAP стал неотъемлемой частью enterprise-аутентификации: IdP хранят пользователей в LDAP, VPN проверяет credentials через LDAP, WiFi-контроллеры аутентифицируют через RADIUS + LDAP.
-
-### Структура LDAP-директории
-
-LDAP организует данные как дерево (Directory Information Tree -- DIT). Каждый узел имеет Distinguished Name (DN) -- уникальный путь от корня дерева к записи.
-
-**Аналогия: бумажный справочник компании.** Представьте большую организацию с тысячей сотрудников. Справочник организован по отделам: на верхнем уровне -- название компании, затем отделы (Engineering, Marketing, HR), внутри отделов -- сотрудники. DN сотрудника Алисы: `cn=Alice Smith,ou=Engineering,dc=company,dc=com`. Это как полный адрес: "Алиса Смит, отдел Разработки, компания Company.com". Вы можете искать по отделу (`ou=Engineering`), по имени (`cn=Alice*`), или по любому атрибуту (email, телефон, должность).
-
-```
-┌───────────────────────────────────────────────────────────┐
-│               LDAP Directory Information Tree              │
-│                                                           │
-│                    dc=corp,dc=com                          │
-│                    /            \                          │
-│              ou=People        ou=Groups                    │
-│             /    |    \          |    \                    │
-│         cn=Alice cn=Bob cn=Carol cn=devs cn=admins        │
-│                                                           │
-│  DN для Alice:                                            │
-│  cn=Alice Smith,ou=People,dc=corp,dc=com                  │
-│                                                           │
-│  Атрибуты Alice:                                          │
-│  +-- cn: Alice Smith          (common name)               │
-│  +-- sn: Smith                (surname)                   │
-│  +-- mail: alice@corp.com                                 │
-│  +-- uid: asmith                                          │
-│  +-- userPassword: {SSHA}...  (хешированный)              │
-│  +-- memberOf: cn=devs,ou=Groups,dc=corp,dc=com           │
-│  +-- objectClass: inetOrgPerson                           │
-└───────────────────────────────────────────────────────────┘
-```
-
-**dc** (domain component) -- компоненты доменного имени. `dc=corp,dc=com` соответствует `corp.com`. **ou** (organizational unit) -- подразделение. **cn** (common name) -- имя записи. DN читается справа налево: "Alice Smith в подразделении People домена corp.com". LDAP-записи определяются через **objectClass** -- схему, задающую набор обязательных и опциональных атрибутов. Например, `objectClass: inetOrgPerson` требует `cn` и `sn` (surname), и разрешает `mail`, `telephoneNumber`, `title`.
-
-### LDAP Bind: аутентификация через LDAP
-
-"Bind" -- это операция подключения к LDAP-серверу с учётными данными. Simple bind: клиент отправляет DN и пароль. Если LDAP-сервер принимает bind -- аутентификация успешна. Важный момент: пользователь обычно не знает свой DN (он вводит email или username), поэтому типичная аутентификация двухэтапная.
-
-Ниже -- минимальный пример LDAP-аутентификации, показывающий двухэтапный процесс: сначала поиск DN, затем bind с паролем пользователя.
+The following complete text-filter helper illustrates the distinction between a literal value and LDAP query syntax:
 
 ```python
-import ldap3
+from federation_lifecycle_lab import escape_filter
 
-# Шаг 1: bind под сервисным аккаунтом для поиска DN
-server = ldap3.Server('ldaps://ldap.company.com', use_ssl=True)
-svc = ldap3.Connection(server,
-    user='cn=svc-auth,ou=Services,dc=company,dc=com',
-    password='service_password')
-svc.bind()
-
-# Шаг 2: поиск DN пользователя по email
-svc.search('dc=company,dc=com',
-    '(mail=alice@company.com)', attributes=['cn', 'memberOf'])
-user_dn = svc.entries[0].entry_dn
-
-# Шаг 3: re-bind найденным DN — проверка пароля пользователя
-user_conn = ldap3.Connection(server, user=user_dn, password='user_pwd')
-if user_conn.bind():  # Успешный bind = пароль верный
-    groups = svc.entries[0].memberOf  # Группы для авторизации
+supplied = "alice*)(uid=*)"
+query = "(mail=" + escape_filter(supplied) + ")"
+assert query == r"(mail=alice\2a\29\28uid=\2a\29)"
 ```
 
-Критическое правило безопасности: всегда использовать LDAPS (LDAP over TLS, порт 636) или StartTLS. Plain LDAP (порт 389) передаёт пароль открытым текстом -- в 2026 году это грубая ошибка, которая гарантированно провалит security audit.
+The helper implements escaping for text assertion values and is tested against metacharacters, NUL, and ordinary Unicode. It is not a directory client, a DN encoder, or a TLS test. A deployed adapter should use its maintained LDAP library's supported filter handling, explicit TLS verification, timeouts, size limits, least-privileged search scope, and tested failure behavior. Group attributes returned by a directory still need an application mapping and freshness contract; `memberOf` alone does not establish a universal effective-permission algorithm.
 
-### LDAP vs Active Directory
+## Federation distributes trust, not merely metadata URLs
 
-Частый вопрос: "LDAP и Active Directory -- это одно и то же?". Нет. Active Directory использует LDAP как один из протоколов доступа наряду с Kerberos, DNS, NTLM и Group Policy. AD добавляет поверх LDAP: Kerberos-аутентификацию, групповые политики (GPO), репликацию между Domain Controllers, интеграцию с DNS. LDAP -- это протокол, Active Directory -- это продукт, который этот протокол использует. В Linux-мире чистый LDAP (OpenLDAP, 389 Directory Server) используется отдельно, без экосистемы AD.
+Ordinary OIDC discovery describes the endpoints and keys of an issuer already selected under a trust policy. Dynamic client registration supplies another protocol operation. Neither means “trust any issuer that returns plausible JSON.” [Auth Oauth2 Oidc](auth-oauth2-oidc.md) explains issuer mix-up and transaction binding at the client boundary.
 
----
+[OpenID Federation 1.0](https://openid.net/specs/openid-federation-1_0.html) reached **Final on February 17, 2026**. It defines signed entity statements, trust chains to configured trust anchors, metadata policies, and related federation operations. It is not simply OIDC discovery renamed, nor a promise of trust without administration. A relying party needs to know its accepted anchors, validate the chain and policy, and deal with expiry, rollover, and availability under the actual deployment.
 
-## Федерация: доверие между организациями
+SAML federations can similarly distribute governed metadata through aggregations or bilateral relationships. A hub/aggregate reduces pairwise metadata management but concentrates operational trust; a bilateral mesh has different administration and scaling costs. Federation can cross organizational boundaries, but its definition does not require a border crossing. Eduroam is a useful cross-organization identity example, yet its access federation is based on the relevant EAP/RADIUS architecture, not evidence that it uses browser SAML SSO.
 
-Федерация расширяет SSO за пределы одной организации. Если SSO -- это "один логин для всех сервисов моей компании", то федерация -- "один логин для сервисов разных компаний, которые доверяют друг другу".
+The assurance of the resulting assertion depends on the issuer's authentication and the federation's policy. [NIST SP 800-63C-4](https://pages.nist.gov/800-63-4/sp800-63c.html) addresses federation and assertions; its federation assurance concepts are separate from the authenticator assurance levels in 800-63B-4. A claim about an authentication method must be interpreted under a configured context contract. An unfamiliar `acr` value or SAML authentication-context string does not automatically satisfy a requested assurance policy.
 
-**Аналогия: Шенгенская зона.** 27 стран Евросоюза договорились признавать визы друг друга. Если у вас виза Германии -- вы можете пройти паспортный контроль во Франции, не получая отдельную французскую визу. Каждая страна (IdP) выдаёт свои визы (assertions), и все остальные страны (SP) их принимают. Для этого нужно предварительное соглашение (Trust Relationship) и обмен образцами виз и печатей (Metadata exchange).
+## SCIM connects employment changes to application state
 
-### SAML Federation
+SCIM 2.0 separates its [core schema, RFC 7643](https://www.rfc-editor.org/rfc/rfc7643.html), from the [protocol, RFC 7644](https://www.rfc-editor.org/rfc/rfc7644.html). It exchanges users, groups, and supported extensions through defined HTTP operations. A provisioning client may be part of an IdP product, but SCIM does not require HR changes to propagate instantly or guarantee that every service implements every resource operation.
 
-В SAML-федерации несколько организаций обмениваются метаданными. Есть две топологии. **Hub-and-spoke:** центральный федеративный хаб (например, InCommon для университетов США) хранит метаданные всех участников. Каждый IdP и SP регистрируется в хабе, хаб распространяет агрегированные метаданные. Это масштабируется до тысяч участников. **Mesh:** каждая пара IdP-SP обменивается метаданными напрямую. Проще для малого числа участников, но количество связей растёт как O(n^2).
+The service provider assigns its resource `id`. The client may supply `externalId`, which is scoped to the provisioning domain. Keep an authenticated source and tenant around that value; employee `42` from one customer's connector is not employee `42` from every other connector. An email address is mutable and can be reassigned, so matching two records by email is not sufficient proof that their accounts should be merged.
 
-Реальные примеры федерации: **eduroam** -- студент одного университета подключается к Wi-Fi другого университета, используя учётные данные своего вуза. **InCommon** -- более 1200 участников в США. **Login.gov** -- единая аутентификация для государственных сервисов США. **B2B-партнёрства:** компания A интегрирует свой портал с IdP компании B, чтобы сотрудники B могли работать в системах A без создания отдельных аккаунтов.
+The `active` attribute represents administrative status, with its definitive meaning specified by the service provider. A typical `false` means suspension. Define whether suspension blocks new login, existing sessions, API tokens, background jobs, group memberships, and eventual reactivation. Do not infer deletion of data or instant credential revocation from the JSON boolean alone. Also distinguish `false` from a missing value or the string `"false"`.
 
-### OIDC Federation
-
-Более современный подход использует OpenID Connect Discovery и Dynamic Client Registration. Вместо XML-метаданных -- JSON-документы, доступные по стандартным URL (`/.well-known/openid-configuration`). Вместо предварительного обмена сертификатами -- автоматическое обнаружение. Стандарт OpenID Connect Federation (2023) формализует цепочки доверия через Federation Entities. Пока уступает SAML Federation по распространённости в образовании и госсекторе, но активно растёт в коммерческом B2B.
-
----
-
-## Identity Providers: сравнение
-
-| Провайдер | Тип | Протоколы SSO | Стоимость | Лучше для |
-|-----------|-----|---------------|-----------|-----------|
-| **Okta** | SaaS | SAML, OIDC, WS-Fed | $$$ | Enterprise, compliance, 7000+ интеграций |
-| **Auth0** (Okta) | SaaS/PaaS | OIDC, SAML | $$ | Разработчики, B2C + B2B гибрид |
-| **Keycloak** | Open-source | SAML, OIDC | Free (self-hosted) | Полный контроль, кастомизация |
-| **Azure Entra ID** | SaaS | SAML, OIDC, WS-Fed | $$ (с M365) | Microsoft-экосистема |
-| **Google Workspace** | SaaS | SAML, OIDC | $ (с Workspace) | Google-экосистема |
-| **Ping Identity** | SaaS/On-prem | SAML, OIDC | $$$ | Гибридный enterprise, финансы |
-
-Выбор IdP определяется несколькими факторами: существующая инфраструктура (Azure Entra ID -- естественный выбор для Microsoft-магазинов), требования compliance (SOC 2, FedRAMP), бюджет (Keycloak бесплатен, но требует эксплуатации) и количество готовых интеграций (Okta лидирует с 7000+ pre-built connectors).
-
----
-
-## SAML vs OIDC: детальное сравнение
-
-| Критерий | SAML 2.0 | OIDC |
-|----------|----------|------|
-| **Формат данных** | XML | JSON |
-| **Транспорт** | HTTP-Redirect, HTTP-POST, SOAP | HTTP REST |
-| **Формат токена** | XML Assertion | JWT (ID Token) |
-| **Подпись** | XML Signature (XMLDsig) | JWS (JSON Web Signature) |
-| **Мобильная поддержка** | Слабая (тяжёлый XML, большие payload) | Отличная (компактный JSON/JWT) |
-| **Сложность** | Высокая (XML namespaces, canonicalization) | Средняя |
-| **Зрелость** | 20+ лет в enterprise | 10+ лет, активно растёт |
-| **Типичные use cases** | Enterprise legacy, госсектор | Современный web/mobile, B2C |
-| **Экосистема библиотек** | Ограничена, часто устаревшая | Богатая, активно поддерживается |
-| **Discovery** | Обмен метаданными вручную (XML) | `.well-known` endpoints (JSON) |
-
-Главная разница -- в "весе" протокола. SAML несёт наследие XML-эры: namespaces, canonicalization (C14N), Enveloped Signatures. Одна ошибка в canonicalization -- и подпись невалидна. Отладка SAML-проблем требует глубокого понимания XML-стека. OIDC, построенный на JSON и JWT, значительно проще для разработчиков и инструментов.
-
-На практике IdP (Okta, Entra ID) поддерживают оба протокола одновременно. Одно приложение может использовать SAML, другое -- OIDC, и оба работают через один IdP. Это позволяет постепенно мигрировать с SAML на OIDC без big-bang перехода.
-
----
-
-## Дерево принятия решений
-
-```
-Какой SSO-протокол выбрать?
-
-Есть legacy-системы с SAML?
-+-- ДА --> Сохранить SAML, добавлять OIDC постепенно
-+-- НЕТ --> Greenfield-проект?
-    +-- ДА --> OIDC (современный, проще, лучше для mobile)
-    +-- НЕТ --> Нужна интеграция с Windows AD?
-        +-- ДА --> Kerberos (внутренняя сеть)
-        |          + SAML/OIDC (внешние приложения)
-        +-- НЕТ --> OIDC
+```mermaid
+flowchart LR
+    H[Authoritative employment change] --> Q[Provisioning delivery and retry]
+    Q --> V[Authenticated tenant/source mapping]
+    V --> D[Versioned local account update]
+    D --> N[Refuse new login]
+    D --> S[Contain local sessions]
+    D --> T[Handle tokens, jobs, and policy caches]
+    S --> R[Verify revocation objective]
+    T --> R
 ```
 
-Ключевой инсайт: выбор определяется не "что лучше", а "что уже есть у клиента и какой сценарий". Enterprise-продукт, претендующий на серьёзный рынок, обычно должен поддерживать и SAML, и OIDC.
+SCIM supports conditional resource operations where the provider supports versioning/ETags, plus structured PATCH operations. Discover supported features and enforce their actual semantics. Conditional updates can prevent a stale writer from undoing a newer suspension; they do not establish HR event ordering by themselves. A connector must reconcile retries, lost acknowledgements, conflicting updates, and the authority allowed to reactivate an account.
 
----
+The [local lifecycle model](examples/federation_lifecycle_lab.py) keys people by `(tenant, source, source_id)`, keeps an optimistic version, and atomically suspends an account while removing its local sessions. Login assumes a protocol adapter has already verified the proof, then consults current account state. It never treats a new login as permission to recreate or reactivate a disabled account. Its [16 tests](examples/test_federation_lifecycle_lab.py) cover source/tenant isolation, email changes, stale versus current updates, one concurrent version winner, restart persistence, and LDAP text-filter escaping.
 
-## Типичные уязвимости и ошибки
+This is not a SCIM HTTP server or a claim that real products expose the same version field. It demonstrates the underlying invariant. An application that caches `active=true`, validates old offline tokens, or delegates long-running work can retain authority after this local transaction. Measure that end-to-end interval and give it a revocation objective. [Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md), [Auth Authorization Models](auth-authorization-models.md), and [Distributed Systems Cap Consistency](../architecture/distributed-systems-cap-consistency.md) explain why a local write and globally fresh authorization are different guarantees.
 
-**SAML Replay Attack.** Атакующий перехватывает SAML Response и отправляет его повторно. Защита: проверка `InResponseTo` (привязка к конкретному AuthnRequest), хранение использованных assertion ID (one-time use enforcement), жёсткий `NotOnOrAfter` (5 минут или меньше).
+## Deployment choices follow integration and operating requirements
 
-**Clock Skew.** SAML assertions содержат `NotBefore` и `NotOnOrAfter`. Если часы SP и IdP расходятся более чем на допустимый skew (обычно 2-3 минуты) -- все assertions будут отклонены. Решение: NTP-синхронизация на всех серверах. В Kerberos проблема ещё критичнее -- допуск по умолчанию 5 минут.
+Use the protocols the relying applications and customer policies actually support. OIDC authorization code with PKCE and an external user agent often fits new native clients; a broker can federate upstream to SAML without embedding an IdP password page in a WebView. SAML remains an appropriate supported customer integration when its profile and implementation meet requirements. JWT compactness alone is not the main reason to select a native flow.
 
-**Certificate Rotation.** IdP-сертификаты имеют срок действия (обычно 1-3 года). Когда сертификат истекает -- все SP перестают валидировать assertions. Это не "потом когда-нибудь" -- это "в ночь истечения тысячи людей не могут работать". Ротация должна быть запланирована: сначала IdP публикует новый сертификат в метаданных (оба сертификата активны), затем SP обновляют метаданные, затем старый сертификат удаляется.
+For existing Windows/domain services, inventory Kerberos, directory, service-key, device-management, and DNS dependencies before changing the IdP. Replacing a SaaS login page does not replace a KDC or migrate local service principals. A staged coexistence design can keep internal dependencies while moving web federation. Neither a universal “keep AD forever” rule nor an arbitrary company-size cutoff is a useful architecture decision.
 
-**XML Signature Wrapping.** Класс атак, специфичный для SAML. Атакующий модифицирует структуру XML-документа так, что подпись по-прежнему валидна (покрывает оригинальный элемент), но SP обрабатывает модифицированный элемент. Причина: XPath для подписанного элемента и XPath для обработки могут указывать на разные узлы. Десятки CVE связаны с этой атакой. Защита: строгая валидация структуры XML, использование проверенных SAML-библиотек, запрет DTD и external entities.
+Compare managed IdPs and self-hosted systems through actual requirements: accepted protocols, provisioning and group mapping, phishing-resistant policy, key rollover, tenant isolation, audit export, recovery controls, residency, operational staffing, and cost under the intended contract. [Keycloak's application-security overview](https://www.keycloak.org/securing-apps/overview) is one primary implementation reference; Microsoft Entra ID, Okta/Auth0, Google, and Ping have their own product and edition boundaries. Do not replace that analysis with unsupported `$$$` rankings or a stale connector count. Self-hosted software still has upgrade, backup, availability, and incident-response costs.
 
-**Kerberos Golden Ticket.** Если атакующий получает хеш учётной записи `krbtgt` (из Active Directory) -- он может генерировать TGT для любого пользователя с любыми привилегиями, включая несуществующих пользователей. Это полная компрометация домена. Защита: регулярная ротация пароля `krbtgt` (дважды -- у аккаунта два слота ключей), мониторинг аномальных TGT через решения типа Microsoft Defender for Identity.
+SSO also does not force a single global logout primitive. Local application logout, IdP logout, and federated session notifications have different reach. Browser restrictions, unreachable consumers, cached authority, and already admitted operations affect completion. Define what the button promises and how failed notifications are recovered. Short sessions can bound some exposure but do not make a missed revocation event disappear.
 
-**Single Logout (SLO).** Когда пользователь нажимает "Выйти" в одном SP -- должен ли он выйти из всех? SAML SLO пытается уведомить все SP, но если один SP недоступен в момент logout -- сессия остаётся активной. На практике полноценный global logout -- нерешённая проблема. Многие организации вместо SLO используют короткие session timeouts.
+## Diagnose the boundary that failed
 
----
+Capture a correlation ID and sanitized reasons across the transaction, while excluding raw assertions, session cookies, and private keys. For SAML, separate trust-key/algorithm failure from request, recipient, audience, time, and account-state rejection. For OIDC, distinguish discovery/issuer selection, code exchange, ID-token verification, and local membership. For Kerberos, inspect service names, key versions, encryption policy, clock state, and credential cache lifetime. For LDAP, distinguish TLS establishment, service bind, search cardinality, and user bind.
 
-## SCIM: автоматическое управление пользователями
+Operational tests should include signing-key overlap and retirement, stale metadata, missing claims, duplicate delivery, replay across workers, account suspension during login, and recovery while the IdP is unavailable. Some tests need a real IdP or directory environment; the local fixtures here establish only their named boundaries. Avoid “all green” dashboards that merely confirm an HTTP endpoint responds while authentication is failing.
 
-SCIM (System for Cross-domain Identity Management) решает задачу, которую SSO не покрывает: provisioning и deprovisioning. SSO отвечает на вопрос "как пользователю войти?", а SCIM -- "как создать и удалить аккаунт пользователя во всех сервисах?".
+1. A signed assertion has the right issuer and subject but the wrong audience. Explain why accepting it would confuse authority intended for another service.
+2. An SP verifies one XML element and reads a different element's subject. Explain why the valid signature cannot rescue that processing path.
+3. An employee is suspended by SCIM and an old login assertion arrives. Trace which authoritative state should prevent reactivation, then identify where existing sessions can still survive.
+4. Kerberos preauthentication is enabled. Explain why “the password never travels in plaintext” and “offline guessing is impossible” are different claims.
+5. An application discovers endpoints from an unknown issuer. Explain what discovery established, what trust is still missing, and how a configured federation trust anchor changes the problem.
 
-Когда HR нанимает нового сотрудника и добавляет его в IdP, SCIM автоматически создаёт аккаунты во всех подключённых SP (Slack, Jira, GitHub Enterprise, AWS). Когда сотрудник увольняется -- SCIM деактивирует все аккаунты. Без SCIM администратор вручную заходит в каждый из 50 сервисов и создаёт/удаляет аккаунты -- процесс, который занимает часы и неизбежно содержит ошибки.
-
-SCIM -- это REST API для CRUD-операций над пользователями и группами, стандартизированный через RFC 7643 (Core Schema) и RFC 7644 (Protocol). IdP (Okta, Azure Entra ID) выступает как SCIM client, а SP (Slack, Jira) -- как SCIM server. Связка SSO + SCIM обеспечивает полный lifecycle management: создание аккаунта (SCIM) -> аутентификация (SSO) -> деактивация (SCIM).
-
----
-
-## Распространённые заблуждения
-
-> "SSO означает меньше безопасности -- одна точка входа = одна точка взлома"
-
-Наоборот. SSO **повышает** безопасность: одна точка аутентификации означает одно место для MFA, одно место для мониторинга, одно место для enforcement политик. Без SSO каждый из 50 сервисов имеет свой логин, часто со слабым паролем и без MFA. С SSO -- один сильный пароль + MFA на IdP защищает все 50 сервисов. Это как разница между 50 дешёвыми замками и одним банковским сейфом.
-
-> "SAML устарел, нужно срочно мигрировать на OIDC"
-
-SAML 2.0 не устарел. Он зрел, стабилен и поддерживается всеми enterprise IdP. По данным Okta (2025), более 80% enterprise SSO-интеграций работают на SAML. Миграция с SAML на OIDC без бизнес-причины -- пустая трата ресурсов. Для новых интеграций OIDC предпочтительнее, но существующие SAML-интеграции работают надёжно и покрываются compliance-стандартами.
-
-> "Kerberos -- это только для Windows"
-
-Kerberos -- открытый стандарт (RFC 4120). Linux и macOS полноценно поддерживают Kerberos. MIT Kerberos, Heimdal -- свободные реализации. Mac в доменной среде Active Directory использует Kerberos для SSO. Kerberos -- это не продукт Microsoft, а протокол MIT, который Microsoft интегрировал в Active Directory.
-
-> "SSO устраняет проблему паролей"
-
-SSO сокращает количество паролей до одного, но этот единственный пароль становится критически важным. Компрометация SSO-пароля открывает доступ ко всем сервисам. Поэтому enterprise SSO почти всегда сопровождается MFA, а в 2025-2026 годах -- переходом на phishing-resistant методы (FIDO2, passkeys). SSO не устраняет проблему паролей -- он концентрирует её в одной точке, где можно применить максимальную защиту.
-
----
-
-## Когда НЕ применяется
-
-**Маленькая команда (< 20 человек, < 5 сервисов).** Overhead от настройки SSO-инфраструктуры (IdP, метаданные, сертификаты, ротация) не оправдан. Google Workspace OAuth или GitHub OAuth -- достаточно.
-
-**Consumer-facing приложения (B2C).** Обычные пользователи не имеют корпоративного IdP. Используйте social login (Google, Apple Sign-In) через OIDC, а не enterprise SAML. SAML спроектирован для корпоративных сценариев.
-
-**Stateless API-to-API коммуникация.** Серверные сервисы аутентифицируются через OAuth 2.0 client credentials, API keys или mTLS -- не через SAML assertions. SAML спроектирован для browser-based flows с redirect-ами. Для machine-to-machine взаимодействия он не подходит ни архитектурно, ни практически.
-
----
-
-## Связь с другими темами
-
-- [[auth-oauth2-oidc]] -- OIDC как современная альтернатива SAML для SSO; OAuth 2.0 как фундамент OIDC. Текущий файл сравнивает SAML и OIDC, а детали OIDC -- в auth-oauth2-oidc
-- [[authentication-authorization]] -- hub-статья: AuthN vs AuthZ, обзор всех методов аутентификации и авторизации. Рекомендуется как prerequisite
-- [[auth-passwordless-mfa]] -- MFA в контексте enterprise SSO: FIDO2 security keys для корпоративной аутентификации, TOTP в связке с IdP
-- [[auth-api-service-patterns]] -- паттерны аутентификации для API и сервисов, включая SSO tokens для API-доступа и machine-to-machine auth
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-1. **Neuman, C. et al. (2005). RFC 4120: The Kerberos Network Authentication Service (V5).** Полная спецификация Kerberos от авторов протокола. Разделы 1-3 дают архитектурное понимание, раздел 5 -- формат сообщений. Единственный первоисточник.
-
-2. **Hughes, J. & Maler, E. (2005). SAML 2.0 Technical Overview. OASIS Committee Draft.** Официальный технический обзор SAML 2.0, написанный понятнее, чем полная спецификация. Объясняет flows, bindings и profiles с диаграммами.
-
-3. **Howes, T., Smith, M. & Good, G. (2003). *Understanding and Deploying LDAP Directory Services.* Addison-Wesley.** Исчерпывающее руководство по LDAP от Tim Howes -- одного из создателей протокола. Покрывает schema design, replication, security, naming conventions.
-
-4. **Sakimura, N. et al. (2014). OpenID Connect Core 1.0.** OpenID Foundation. — Спецификация OIDC: ID Token, UserInfo endpoint, authentication flows. Определяет identity layer поверх OAuth 2.0.
-
-5. **Hunt, P. et al. (2015). RFC 7643/7644: SCIM — System for Cross-domain Identity Management.** IETF. — Спецификация REST API для автоматического provisioning. Определяет схемы User/Group и CRUD-операции.
-
-### Практические руководства
-
-6. **Garman, J. (2003). *Kerberos: The Definitive Guide.* O'Reilly Media.** Переводит RFC 4120 на «человеческий» язык. Подробно разбирает AD-интеграцию, cross-realm authentication и delegation. Единственная книга, полностью посвящённая Kerberos.
-
-7. **Shibboleth Project Documentation (shibboleth.net).** Эталонная реализация SAML SP и IdP. Документация содержит практические примеры конфигурации, troubleshooting-гайды и best practices.
-
-8. **Okta Developer Documentation (developer.okta.com).** Практическое руководство по интеграции SAML/OIDC/SCIM с современными IdP: пошаговые гайды, SDK, обработка edge cases (certificate rotation, clock skew).
-
----
-
-## Проверь себя
-
-> [!question]- Почему в Kerberos пароль пользователя никогда не передаётся по сети, и какую конкретную проблему это решает по сравнению с SAML, где пароль вводится на странице IdP?
-> В Kerberos клиент шифрует timestamp ключом, производным от пароля (pre-authentication), и отправляет только зашифрованный timestamp. KDC проверяет его, используя копию ключа из своей базы. Это исключает перехват пароля даже при компрометации сетевого канала. В SAML пароль вводится на веб-странице IdP и передаётся по TLS -- безопасность зависит от целостности TLS-соединения. Kerberos был спроектирован для эпохи, когда шифрование канала не было гарантировано (LAN 1988 года), поэтому защита встроена на уровне протокола, а не транспорта.
-
-> [!question]- Компания мигрирует с on-premise Active Directory на облачный IdP (Okta). Внутренние сервисы используют Kerberos, а SaaS-приложения -- SAML. Какую стратегию вы выберете и почему нельзя просто "выключить" AD?
-> Нельзя выключить AD одномоментно, потому что Kerberos требует KDC в локальной сети -- облачный IdP не может выдавать Kerberos-тикеты для on-premise ресурсов (файловые серверы, принтеры, SharePoint on-prem). Стратегия: настроить Okta как федеративный IdP для всех SaaS (SAML/OIDC), сохранить AD как KDC для внутренних ресурсов, связать Okta с AD через агент синхронизации (Okta AD Agent). Постепенно переводить внутренние сервисы на веб-интерфейсы с OIDC, и только после полного отказа от Kerberos-зависимых сервисов можно деcommission AD.
-
-> [!question]- Как XML Signature Wrapping атака связана с общей проблемой разделения парсинга и валидации в системах безопасности? Приведите аналогию из другого домена.
-> XML Signature Wrapping эксплуатирует расхождение между тем, какой XML-элемент покрыт подписью (по XPath), и тем, какой элемент SP фактически обрабатывает. Подпись валидна, но применяется к "старому" элементу, а SP читает подменённый. Это частный случай TOCTOU (Time of Check / Time of Use) -- проверяется одно, используется другое. Аналогия из веб-безопасности: HTTP Request Smuggling, где фронтенд и бэкенд по-разному парсят границы HTTP-запросов. Общий принцип: если валидация и обработка используют разные парсеры или разные пути к данным -- возникает вектор атаки.
-
-> [!question]- При проектировании мобильного приложения с поддержкой корпоративного SSO вы выбираете между SAML и OIDC. Какой протокол предпочтительнее и какие технические ограничения мобильной платформы определяют выбор?
-> OIDC предпочтительнее для мобильных приложений по трём причинам. Во-первых, формат: JSON/JWT компактнее XML -- меньше трафик и быстрее парсинг на устройстве. Во-вторых, flow: OIDC использует Authorization Code + PKCE, адаптированный для native apps (RFC 8252), тогда как SAML HTTP-POST binding требует WebView для обработки HTML auto-submit form -- это создаёт UX-проблемы и риски безопасности (WebView может утечь cookies). В-третьих, экосистема: AppAuth SDK для iOS/Android поддерживает OIDC нативно, а зрелых мобильных SAML-библиотек практически нет.
-
-## Ключевые карточки
-
-Что такое SSO и какую главную проблему он решает?
-?
-SSO (Single Sign-On) -- архитектурный паттерн, при котором пользователь аутентифицируется один раз и получает доступ ко всем сервисам без повторного ввода пароля. Решает проблему password fatigue в корпорациях с десятками внутренних систем.
-
-Какие три типа утверждений содержит SAML Assertion?
-?
-Authentication Statement (кто, когда, каким методом аутентифицирован), Attribute Statement (email, группы, роли пользователя), Authorization Decision Statement (разрешение на действие -- используется крайне редко). На практике SP используют первые два типа.
-
-В чём разница между SP-Initiated и IdP-Initiated SAML Flow?
-?
-SP-Initiated: пользователь обращается к SP, SP генерирует AuthnRequest и перенаправляет к IdP. IdP-Initiated: пользователь начинает с портала IdP и кликает на приложение. IdP-Initiated менее безопасен -- нет InResponseTo для привязки ответа к запросу.
-
-Из каких компонентов состоит Kerberos KDC и какова роль каждого?
-?
-KDC состоит из Authentication Server (AS) -- проверяет начальную аутентификацию и выдаёт TGT, и Ticket-Granting Server (TGS) -- выдаёт Service Tickets к конкретным сервисам на основе предъявленного TGT. Оба компонента работают на одном сервере (Domain Controller в AD).
-
-Что такое Golden Ticket атака в Kerberos и почему она критична?
-?
-Атакующий, получивший хеш учётной записи krbtgt из Active Directory, может генерировать TGT для любого пользователя с любыми привилегиями. Это полная компрометация домена. Защита: регулярная двойная ротация пароля krbtgt и мониторинг аномальных TGT.
-
-Чем LDAP отличается от Active Directory?
-?
-LDAP -- протокол доступа к директории (древовидной базе данных). Active Directory -- продукт Microsoft, который использует LDAP как один из протоколов наряду с Kerberos, DNS, NTLM и GPO. В Linux-мире LDAP (OpenLDAP) используется отдельно, без экосистемы AD.
-
-Почему LDAP-аутентификация двухэтапная?
-?
-Пользователь вводит email или username, а не DN. Поэтому сначала сервисный аккаунт ищет DN пользователя по атрибуту (mail, uid) через LDAP search, затем выполняется re-bind найденным DN с паролем пользователя. Успешный bind означает верный пароль.
-
-Что такое SCIM и какую задачу он решает поверх SSO?
-?
-SCIM (System for Cross-domain Identity Management) -- REST API для автоматического создания и удаления аккаунтов пользователей во всех сервисах. SSO решает "как войти", SCIM решает "как создать/удалить аккаунт". При найме HR добавляет сотрудника в IdP -- SCIM создаёт аккаунты во всех SP.
-
-Почему SAML Response передаётся через HTTP-POST, а не HTTP-Redirect?
-?
-SAML Response содержит XML Assertion с цифровой подписью и атрибутами -- это десятки килобайт. URL имеет ограничение длины около 8 KB, поэтому HTTP-Redirect не подходит. HTTP-POST использует auto-submitting HTML-форму для передачи Response в теле запроса.
-
-Что такое федерация и чем она отличается от обычного SSO?
-?
-SSO -- один логин для всех сервисов одной организации. Федерация -- один логин для сервисов разных организаций, установивших взаимное доверие (Trust Relationship) через обмен метаданными. Пример: eduroam позволяет студенту одного вуза подключаться к Wi-Fi другого.
-
-## Куда дальше
-
-| Направление | Файл | Зачем |
-|-------------|------|-------|
-| Основы аутентификации | [[authentication-authorization]] | Hub-статья: AuthN vs AuthZ, обзор всех методов -- prerequisite для глубокого понимания SSO |
-| OAuth 2.0 и OIDC | [[auth-oauth2-oidc]] | Детальная механика OIDC -- современной альтернативы SAML для SSO |
-| MFA и Passwordless | [[auth-passwordless-mfa]] | FIDO2/passkeys как phishing-resistant дополнение к enterprise SSO |
-| API-аутентификация | [[auth-api-service-patterns]] | Machine-to-machine auth, SSO tokens для API -- то, что SAML не покрывает |
-| Криптографические основы | [[security-cryptography-fundamentals]] | Цифровые подписи, X.509 сертификаты -- основа доверия в SAML и Kerberos |
-| Модели авторизации | [[auth-authorization-models]] | RBAC, ABAC, ReBAC -- что происходит после аутентификации через SSO |
-
----
-
-*Создано: 2026-02-11*
+The primary reading route is OASIS's overview followed by the selected SAML profile and binding, RFC 4120's architecture and security considerations, RFC 4513/4515 for directory authentication and filter semantics, and RFC 7643/7644 for lifecycle resources and operations. [Tim Howes, Mark Smith, and Gordon Good's LDAP book](https://www.informit.com/store/understanding-and-deploying-ldap-directory-services-9780672323164) supplies historical directory design context; it cannot establish current TLS or product defaults. Pair the architectural roots with current implementation documentation and execution evidence. Continue through [Auth Api Service Patterns](auth-api-service-patterns.md) for workload identity and [Database Design Optimization](../databases/database-design-optimization.md) for the persistent constraints that make identity lifecycle rules survive concurrent requests.

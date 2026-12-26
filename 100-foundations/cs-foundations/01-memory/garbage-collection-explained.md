@@ -1,8 +1,10 @@
 ---
-title: "Garbage Collection: как компьютер убирает за тобой"
+title: "Garbage collection: reachability, barriers and reclamation"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
+area: cs-foundations
+confidence: high
 reading_time: 26
 difficulty: 5
 status: published
@@ -17,833 +19,166 @@ prerequisites:
   - "[[memory-model-fundamentals]]"
 ---
 
-# Garbage Collection: как компьютер убирает за тобой
+# Garbage collection: reachability, barriers and reclamation
 
-> **TL;DR:** Garbage Collection — автоматическое освобождение неиспользуемой памяти. Изобретён в 1959 году для Lisp. Два базовых подхода: tracing (находим живое) и reference counting (считаем ссылки). Современные сборщики используют поколения (молодые объекты умирают быстро) и работают параллельно с программой. JVM предлагает 7 коллекторов для разных задач. Kotlin/Native использует mark-and-sweep без поколений.
+A cache retains an object the application no longer needs. Somewhere else, two objects reference each other after their last external owner disappears. A tracing collector preserves the first object and can reclaim the second pair. Both decisions follow reachability; the collector does not know which data the product still considers useful.
 
----
+Read [[memory-model-fundamentals]] first for object lifetime, storage and allocation. This chapter develops tracing through a finite object graph, then adds relocation, generations and mutation during marking. Runtime examples distinguish a language contract from an observed collection. [[reference-counting-arc]] develops ownership through reference counts, while [[memory-safety-ownership]] connects both approaches to valid access and resource lifetime.
 
-## Теоретические основы: формальный базис сборки мусора
+## Roots define the collector's starting points
 
-### GC как задача достижимости на графе
+Represent objects as nodes and strong references as directed edges. Roots are the runtime's starting references into that graph: for example, relevant live references in execution state, globals or registered foreign handles. Their exact representation depends on the runtime. A source local that appears in scope is not necessarily retained as a root until the closing brace; compilers and runtimes reason about actual liveness.
 
-> **Формальное определение:** Garbage Collection — определение множества **недостижимых** (unreachable) узлов в ориентированном графе объектов G = (V, E), где V — объекты в heap, E — ссылки между ними, и R ⊆ V — корневое множество (roots: стек, глобальные переменные, регистры). Объект v **живой** ⟺ ∃ путь из r ∈ R в v.
+On a fixed graph, tracing starts from roots and repeatedly visits strong outgoing edges. Objects reached through that process must be preserved under the model. Unreachable objects are candidates for reclamation. A visited set prevents a cycle from causing infinite traversal, and a shared target is visited as one object even when several paths reach it.
 
-Это задача **graph reachability** — фундаментальная задача теории графов, решаемая за O(V+E) через BFS/DFS.
+Run the Python graph examples from this chapter's `examples` directory.
 
-### Историческая атрибуция
+```python
+from tracing_models import Heap, Object
 
-| Подход | Автор | Год | Ключевая идея |
-|--------|-------|-----|---------------|
-| **Mark-and-Sweep** | John McCarthy | 1960 | Пометить живое от roots, убрать остальное |
-| **Reference Counting** | George E. Collins | 1960 | Счётчик ссылок на каждый объект |
-| **Copying (Semi-Space)** | C.J. Cheney | 1970 | Копировать живое в новое пространство |
-| **Generational** | David Ungar | 1984 | Молодые объекты умирают быстро (infant mortality) |
-| **Tri-color Marking** | Dijkstra et al. | 1978 | Формальная основа для concurrent GC |
-
-### Generational Hypothesis: эмпирический закон
-
-> **Гипотеза (Ungar, 1984):** Большинство объектов умирают молодыми — ~80-90% объектов не переживают первую сборку мусора.
-
-Это **эмпирическое наблюдение**, а не доказанная теорема. Оно верно для типичных приложений (веб-серверы, GUI, бизнес-логика), но может нарушаться для cache-heavy или batch-processing программ.
-
-Следствие: разделяем heap на **Young** (собираем часто и быстро) и **Old** (собираем редко и полно). Это основа **всех** современных generational GC.
-
-### Tracing vs Reference Counting: дуальность
-
-> **Теорема (Bacon, Cheng, Rajan, 2004):** Tracing GC и Reference Counting — **дуальные** подходы. Tracing находит **живые** объекты (optimistic: считает всё мёртвым, пока не доказано обратное). RC отслеживает **мёртвые** объекты (pessimistic: считает всё живым, пока счётчик не обнулится).
-
-| Аспект | Tracing (Mark-and-Sweep) | Reference Counting |
-|--------|--------------------------|-------------------|
-| **Находит** | Живое (от roots) | Мёртвое (count = 0) |
-| **Циклы** | Собирает автоматически | Не видит без cycle detector |
-| **Паузы** | Stop-the-World (или concurrent) | Инкрементальные (но может быть cascade) |
-| **Throughput** | Выше (batch processing) | Ниже (overhead на каждую ссылку) |
-| **Latency** | Менее предсказуемая | Более предсказуемая |
-| **Используется** | JVM, Go, .NET | Swift ARC, Kotlin/Native, Python (+ cycle detector) |
-
-### Tri-color Marking: основа concurrent GC
-
-> **Формализация (Dijkstra, Lamport, et al., 1978):** Три цвета:
-> - **Белый** = не посещён (кандидат на удаление)
-> - **Серый** = посещён, но не все дети обработаны
-> - **Чёрный** = посещён, все дети обработаны
-
-**Инвариант:** Чёрный объект никогда не указывает на белый (tri-color invariant). Это позволяет GC работать **параллельно** с мутатором (приложением) — основа ZGC, Shenandoah, G1.
-
-### Связи
-
-- [[memory-model-fundamentals]] — Stack vs Heap, зачем нужен GC
-- [[reference-counting-arc]] — RC как альтернатива tracing GC
-- [[jvm-memory-model]] — GC в контексте JVM
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Stack vs Heap** | GC работает с heap-памятью | [[memory-model-fundamentals]] |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Garbage** | Объекты, к которым нет доступа | Грязные тарелки, которые больше никому не нужны |
-| **Roots** | Точки входа в граф объектов (стек, глобальные переменные) | Входные двери в здание |
-| **Reachable** | Объект, к которому можно добраться от roots | Комната, до которой можно дойти от входа |
-| **Mark** | Пометить объект как живой | Наклейка "не выбрасывать" |
-| **Sweep** | Удалить непомеченные объекты | Уборка всего без наклеек |
-| **Compaction** | Дефрагментация — сдвинуть объекты вместе | Сложить книги на полке без пробелов |
-| **STW (Stop-the-World)** | Пауза приложения для GC | Закрыть ресторан на санитарный день |
-| **Generational** | Разделение heap на поколения | Отдельная корзина для скоропортящегося |
-
----
-
-## ПОЧЕМУ существует Garbage Collection
-
-### Проблема: ручное управление памятью
-
-В [[memory-model-fundamentals]] мы разобрали, что heap-память требует явного управления. В языках C/C++ программист сам вызывает `malloc`/`free` или `new`/`delete`. Это создаёт целый класс ошибок:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              ОШИБКИ РУЧНОГО УПРАВЛЕНИЯ ПАМЯТЬЮ                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Memory Leak          Забыл вызвать free()                    │
-│   ──────────────       → память никогда не освободится         │
-│                        → приложение "течёт"                    │
-│                                                                 │
-│   Use-After-Free       Используешь объект после free()         │
-│   ──────────────       → undefined behavior                    │
-│                        → crash или security vulnerability      │
-│                                                                 │
-│   Double-Free          Вызвал free() дважды для одного адреса  │
-│   ──────────────       → corrupted heap                        │
-│                        → crash                                 │
-│                                                                 │
-│   Dangling Pointer     Указатель на освобождённую память       │
-│   ──────────────       → те же проблемы что use-after-free     │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+heap = Heap({
+    "cache": Object(strong=frozenset({"payload"})),
+    "payload": Object(size=8),
+    "cycle_a": Object(strong=frozenset({"cycle_b"})),
+    "cycle_b": Object(strong=frozenset({"cycle_a"})),
+})
+assert heap.trace({"cache"}) == {"cache", "payload"}
+assert heap.unreachable({"cache"}) == {"cycle_a", "cycle_b"}
+assert heap.trace(set()) == set()
 ```
 
-Эти ошибки коварны: программа может работать годами, пока не произойдёт "правильная" комбинация событий. Отладка занимает дни и недели.
+The [executable graph model](examples/tracing_models.py) uses immutable named objects with declared byte sizes, strong edges and weak edges. It validates its graph before tracing. These identifiers are model identities, rather than native addresses or a complete runtime object layout. Deterministic ordering makes the examples reproducible; real collector cost also includes root discovery, scanned data, metadata and implementation work beyond an abstract graph walk.
 
-### История: John McCarthy и Lisp (1959-1960)
-
-В конце 1950-х John McCarthy в MIT работал над языком Lisp для искусственного интеллекта. Lisp манипулировал связанными списками, которые постоянно создавались и уничтожались. Ручное управление памятью было бы кошмаром.
-
-McCarthy придумал элегантное решение: пусть компьютер сам определяет, какая память больше не используется. Он описал алгоритм mark-and-sweep всего в трёх абзацах своей статьи 1960 года. Термин "garbage collection" впервые появился именно там.
-
-Интересно, что McCarthy сначала отложил реализацию GC, потому что тестировал только маленькие примеры. Когда память стала заканчиваться на реальных программах, команда быстро реализовала сборщик.
-
-В том же 1960 году George E. Collins предложил альтернативный подход — reference counting. Вместо периодического обхода графа объектов, каждый объект хранит счётчик ссылок на себя. Когда счётчик обнуляется, объект сразу удаляется.
-
-### Что на самом деле делает GC
-
-Есть популярное заблуждение: "GC — это когда операционная среда автоматически освобождает неиспользуемую память". Raymond Chen из Microsoft объясняет, почему это неправильно:
-
-> Это как сказать, что работа пожарного — "ездить на красной машине и поливать водой".
-
-GC не столько освобождает память, сколько **симулирует компьютер с бесконечной памятью**. С точки зрения программиста, ты просто создаёшь объекты, и они существуют пока нужны. Не надо думать об освобождении — память как будто бесконечная.
-
----
-
-## ЧТО такое Garbage Collection
-
-### Главный вопрос: что считать мусором?
-
-GC не может читать мысли программиста. Он использует консервативное приближение: **память считается нужной, если к ней можно добраться по ссылкам от известных "корней"**.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ГРАФ ОБЪЕКТОВ В ПАМЯТИ                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ROOTS (корни)                                                 │
-│   ├── Stack: локальные переменные                              │
-│   ├── Globals: глобальные переменные                           │
-│   └── CPU registers: текущие значения                          │
-│                                                                 │
-│         │                                                       │
-│         ▼                                                       │
-│   ┌─────────┐     ┌─────────┐     ┌─────────┐                  │
-│   │ Object  │────▶│ Object  │────▶│ Object  │  ← REACHABLE     │
-│   │    A    │     │    B    │     │    C    │                  │
-│   └─────────┘     └─────────┘     └─────────┘                  │
-│                                                                 │
-│                                                                 │
-│   ┌─────────┐     ┌─────────┐                                  │
-│   │ Object  │────▶│ Object  │  ← UNREACHABLE (garbage)         │
-│   │    D    │◀────│    E    │                                  │
-│   └─────────┘     └─────────┘                                  │
-│        ▲               │                                        │
-│        └───────────────┘  (цикл!)                              │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph Reachable["Reachable through a root"]
+        R["Root slot: cache"] --> C["Cache owner"] --> P["Payload retained"]
+    end
+    subgraph Unreachable["No incoming path from a root"]
+        A["Cycle A"] --> B["Cycle B"]
+        B --> A
+    end
 ```
 
-Объекты A, B, C достижимы от корней — они живые. Объекты D и E ссылаются друг на друга, но от корней к ним не добраться — это мусор.
+A strong-reference cache can therefore create a **logical leak** while the collector behaves correctly. The remedy is to change retention policy, such as removing entries, closing subscriptions or bounding the cache. Repeatedly requesting GC cannot reclaim an object that the application still strongly retains. Conversely, dropping one reference does not prove that every other path has disappeared.
 
-### Два фундаментальных подхода
+## Mark, reclaim and move are separate choices
 
-Исследователи из Cornell доказали интересный факт: tracing и reference counting — это дуалы друг друга, как материя и антиматерия. Tracing находит живые объекты и удаляет остальное. Reference counting находит мёртвые объекты (с нулевым счётчиком) и удаляет их.
+A simple mark-and-sweep design marks reachable objects and makes unmarked storage available for reuse. Mark metadata might live in headers, side tables or another representation; one header bit is not a universal format. Sweeping can leave free ranges separated by surviving objects. The allocation consequences follow the fragmentation model in [[memory-model-fundamentals]].
 
-Все реальные сборщики — гибриды этих двух подходов.
+A copying or compacting design moves surviving data into another layout and updates the references that must follow it. Forwarding information preserves identity when several references designate the same object, and cycles need consistent rewriting. A moving runtime must also manage roots, foreign handles, pinning or other supported interfaces so callers do not keep an invalid raw address.
 
----
+The model's `copy_live` packs live objects into a fresh symbolic space, returns a forwarding map and rewrites modeled strong and weak fields. It refuses insufficient destination capacity without changing the source. The tests verify that two references to one target use the same new offset, a cycle's edges are both rewritten, and a weak-only target becomes absent. It is a layout model, not a native moving collector.
 
-## Алгоритм Mark-and-Sweep: пошаговое объяснение
+```python
+from tracing_models import Heap, Object
 
-### Аналогия: инвентаризация на складе
-
-Чтобы по-настоящему понять mark-and-sweep, представь себе огромный склад. На складе тысячи коробок. Некоторые нужны — к ним приходят люди, берут товар, приносят обратно. Другие забыты — их никто не заказывает, но они занимают место.
-
-Как определить, какие коробки можно выбросить? Нельзя просто спросить каждую коробку "ты нужна?" — коробки не умеют отвечать. Но есть журнал заказов: список всех активных клиентов и того, что им нужно.
-
-**Шаг 1 (Mark):** Берём журнал заказов (roots). Идём по каждому заказу: клиент A заказал коробку 7, в коробке 7 есть ссылка на коробку 12, а в 12 — на коробку 3. Клеим на каждую посещённую коробку наклейку "НУЖНА". Проходим так по всем заказам.
-
-**Шаг 2 (Sweep):** Идём по всему складу. Все коробки без наклейки — выбрасываем. Те, что с наклейкой — снимаем наклейку (для следующей инвентаризации).
-
-Вот и весь алгоритм. Он удивительно прост в идее, хотя дьявол, как всегда, в деталях.
-
-### Формальное описание
-
-Классический tracing GC работает в две фазы:
-
-**Фаза 1: Mark (разметка).**
-
-Начинаем с корней и обходим граф объектов в глубину (DFS) или в ширину (BFS). Каждый посещённый объект помечаем битом "живой". Для пометки используется один бит в заголовке объекта — поэтому overhead минимален.
-
-```
-Алгоритм MARK (словами):
-
-1. Создать рабочий стек (worklist)
-2. Поместить в worklist все корневые ссылки
-3. Пока worklist не пуст:
-   a. Извлечь объект из worklist
-   b. Если объект уже помечен → пропустить
-   c. Пометить объект битом "живой"
-   d. Для каждой ссылки внутри объекта:
-      - Добавить referenced объект в worklist
-4. Готово: все достижимые объекты помечены
+heap = Heap({
+    "a": Object(size=3, strong=frozenset({"b"})),
+    "b": Object(size=5),
+    "c": Object(size=2, strong=frozenset({"b"})),
+})
+copied = heap.copy_live({"a", "c"}, capacity=10)
+assert copied["forwarding"] == {"a": 0, "b": 3, "c": 8}
+assert copied["records"][0]["strong"] == (3,)
+assert copied["records"][8]["strong"] == (3,)  # Both aliases still designate b.
 ```
 
-Обрати внимание на проверку "уже помечен" в пункте 3b. Без неё алгоритм зациклится на циклических ссылках (D ↔ E из примера выше). Это то, что делает mark-and-sweep устойчивым к циклам — в отличие от reference counting.
+In a pure equal-size two-space design, one space receives live data while the other is being reclaimed; enough destination space is essential. Region-based and generational implementations use different reserve arrangements. Treating “GC needs exactly twice the memory” or “optimal GC needs six times the memory” as a universal rule loses the collector, workload and accounting assumptions.
 
-**Фаза 2: Sweep (уборка).**
+Tracing and naive immediate reference counting also answer different operational questions. In the model, peeling zero-count objects reclaims an unreachable acyclic chain but retains an unreachable strong cycle. Tracing from an empty root set reclaims that cycle. Real reference-counted runtimes can add weak references or cycle handling; their costs and behavior belong to the specific implementation. This comparison does not establish a universal throughput or latency winner.
 
-Проходим по всей памяти heap линейно, от начала до конца. Непомеченные объекты — мусор, освобождаем их память, добавляя освободившийся блок в free list.
+## Generations collect a subset without forgetting incoming references
 
-```
-Алгоритм SWEEP (словами):
+Generational collection exploits a workload tendency: many allocated objects become unreachable after a short lifetime. The tendency can justify frequent collection of a young population while scanning older data less often. It is an empirical design opportunity, not a fixed 80–90% survival statistic for every program. A cache-heavy or batch workload can have a different lifetime distribution.
 
-1. Установить указатель scan на начало heap
-2. Пока scan не достиг конца heap:
-   a. Если объект по адресу scan помечен:
-      - Сбросить метку (для следующего цикла GC)
-      - Сдвинуть scan на размер объекта
-   b. Если объект НЕ помечен:
-      - Освободить память (добавить в free list)
-      - Сдвинуть scan на размер объекта
-3. Готово: непомеченные объекты удалены
-```
+Collecting only young objects introduces a correctness problem. A live old object can point into the young population even if no direct root names the young object. The collector needs a way to account for such incoming references. Remembered sets and coarse card tracking are examples; their representation and maintenance differ across runtimes.
 
-### Преимущества Mark-and-Sweep
+```python
+from tracing_models import Heap, Object
 
-- **Обрабатывает циклы.** В примере выше D↔E образуют цикл, но они недостижимы от корней — будут удалены. Алгоритм не зависит от структуры ссылок — только от достижимости.
-- **Нет overhead при работе программы.** Во время обычной работы никаких лишних операций — только при запуске GC. Это контрастирует с reference counting, где каждая операция присваивания ссылки несёт накладные расходы.
-
-### Недостатки
-
-- **Stop-the-World.** Классический mark-and-sweep останавливает всё приложение на время сборки. Если heap большой — пауза может быть секунды.
-- **Фрагментация.** После удаления объектов в памяти остаются "дырки". Со временем невозможно выделить большой непрерывный блок, хотя суммарно памяти достаточно.
-
----
-
-## ПОЧЕМУ Stop-The-World паузы неизбежны
-
-### Аналогия: уборка в ресторане
-
-Представь ресторан, который работает 24/7. Менеджер решает провести генеральную уборку — убрать со столов грязную посуду. Но есть проблема: пока уборщик идёт от стола к столу, гости продолжают есть. Кто-то ставит новую тарелку на стол, который уборщик уже проверил (и пометил как "чистый"). Кто-то забирает тарелку со стола, который уборщик ещё не проверил.
-
-Результат: уборщик может случайно убрать тарелку, которой ещё пользуется гость (use-after-free). Или пропустить тарелку, которую уже поставили на "проверенный" стол (memory leak).
-
-Самое простое решение: закрыть ресторан на 30 минут. Гости ждут, но уборка гарантированно корректна. Это и есть Stop-The-World.
-
-### Формальная причина: задача согласованности
-
-Проблема глубже, чем кажется. Mark-and-sweep предполагает, что граф объектов **не меняется** во время обхода. Но программа (mutator, в терминологии GC) постоянно модифицирует граф: создаёт новые объекты, удаляет ссылки, перенаправляет указатели.
-
-Рассмотрим конкретный сценарий. GC начал фазу Mark, пометил объект A как живой и перешёл к сканированию ссылок A. В это время программа:
-
-1. Создаёт ссылку из A на новый объект Z
-2. Удаляет единственную ссылку из B на объект C
-
-GC уже просканировал A (не видит Z). GC ещё не дошёл до B (не знает, что C теперь недостижим). Результат: Z — живой объект, но GC не помечен. При sweep Z будет удалён. Это катастрофа — программа получит dangling pointer.
-
-Dijkstra, Lamport и другие исследователи в 1970-х доказали: без какой-либо формы координации между GC и программой корректная сборка мусора невозможна. STW — самая простая форма координации: "программа не работает — GC может спокойно сканировать".
-
-> **Ключевая идея:** STW паузы — не баг и не лень разработчиков. Это фундаментальное следствие того, что GC работает с общими данными, которые программа модифицирует. Уменьшить паузы можно (concurrent GC), устранить полностью — нельзя (нужен хотя бы краткий момент согласования).
-
----
-
-## Tricolor Abstraction: модель для понимания concurrent GC
-
-### Зачем нужны три цвета
-
-Когда GC работает параллельно с программой, сложно рассуждать о корректности. Dijkstra, Lamport, Martin и Scholten в 1978 году предложили модель "трёх цветов" — tricolor abstraction. Это не реализация, а способ думать о том, что происходит.
-
-Каждый объект в каждый момент времени имеет один из трёх цветов:
-
-**Белый (White)** — объект ещё не обнаружен GC. В начале все объекты белые. Белые объекты в конце работы — мусор.
-
-**Серый (Grey)** — объект обнаружен (достижим), но его ссылки ещё не просканированы. Серый объект — это "заметка для себя": мы знаем, что он живой, но ещё не проверили, на кого он ссылается.
-
-**Чёрный (Black)** — объект полностью обработан. Он достижим, и все его ссылки просканированы. Чёрный объект — это "дело закрыто".
-
-### Пошаговая визуализация
-
-Рассмотрим граф из 6 объектов. Root → A → B → C, A → D, отдельно E → F (недостижимы от root).
-
-```
-Шаг 0: Начало — все белые
-  Root → [A:W] → [B:W] → [C:W]
-                ↘ [D:W]
-         [E:W] → [F:W]
-
-  W = White (не обнаружен)
-
-
-Шаг 1: Корни становятся серыми
-  Root → [A:G] → [B:W] → [C:W]
-                ↘ [D:W]
-         [E:W] → [F:W]
-
-  G = Grey (обнаружен, ссылки не просканированы)
-
-
-Шаг 2: Сканируем A → находим B и D
-  Root → [A:B] → [B:G] → [C:W]
-                ↘ [D:G]
-         [E:W] → [F:W]
-
-  B = Black (полностью обработан)
-  A стал чёрным — все его ссылки (B, D) обнаружены
-
-
-Шаг 3: Сканируем B → находим C
-  Root → [A:B] → [B:B] → [C:G]
-                ↘ [D:G]
-         [E:W] → [F:W]
-
-  B стал чёрным, C стал серым
-
-
-Шаг 4: Сканируем C (нет ссылок) и D (нет ссылок)
-  Root → [A:B] → [B:B] → [C:B]
-                ↘ [D:B]
-         [E:W] → [F:W]
-
-  Серых объектов больше нет — STOP
-
-
-Шаг 5: Результат
-  Чёрные (живые): A, B, C, D
-  Белые (мусор):  E, F  ← будут удалены
+heap = Heap({
+    "old_owner": Object(strong=frozenset({"young_payload"})),
+    "young_payload": Object(),
+})
+young = {"young_payload"}
+assert "young_payload" in heap.trace({"old_owner"})
+assert heap.minor_live(young, {"old_owner"}, set()) == set()
+assert heap.minor_live(young, {"old_owner"}, {"young_payload"}) == young
 ```
 
-### Инвариант трёх цветов
+The middle result is the counterexample: a partial collector supplied with an incomplete boundary misses globally reachable data. The final result includes the remembered target and preserves it. This finite model does not configure a JVM card table; it explains why tracking incoming references is necessary when the collector deliberately avoids scanning part of the heap.
 
-Корректность алгоритма обеспечивается одним простым инвариантом:
+Extra remembered information can instead retain some garbage temporarily. That is an overhead or delayed-reclamation issue rather than the same failure as missing a live object. Young collection also does not claim to reclaim every old object. Promotion, aging thresholds and collection-set selection are additional policy decisions, not evidence that old data becomes permanently live.
 
-> **Tri-color invariant:** Чёрный объект никогда не ссылается напрямую на белый объект.
+## Mutation during marking requires a protocol
 
-Почему это важно? Если чёрный объект ссылается на белый — белый может быть удалён, хотя он достижим. Чёрный объект уже "обработан", GC не будет сканировать его снова. Значит, белый объект, на который он ссылается, останется незамеченным.
+In a tricolor explanation, white objects have not been discovered, gray objects are discovered but still need their outgoing edges processed, and black objects have been scanned. On an unchanged graph, draining the gray work reaches a fixed point. If the application mutates references while scanning proceeds, the collector needs a protocol that preserves the reachability property it is trying to establish.
 
-В STW-варианте инвариант тривиально соблюдается: программа остановлена, граф не меняется. В concurrent-варианте нужны специальные механизмы (barriers), чтобы программа не создала "запрещённую" связь чёрный → белый.
+Consider rooted object A with no outgoing edges and otherwise-unreachable B. The collector scans A and makes it black. The application then stores A→B. If the collector simply finishes with no remaining gray work, B remains white despite now being reachable. The [incremental model and tests](examples/test_tracing_models.py) reproduce that schedule.
 
-### Почему именно три цвета, а не два
-
-Может возникнуть вопрос: зачем серый? Не достаточно ли просто "обнаружен / не обнаружен" (два цвета)?
-
-Ответ: серый цвет — это граница между обработанной частью графа (чёрная) и необработанной (белая). Без этой границы невозможно понять, какие объекты ещё нужно просканировать. Серая "волна" продвигается через граф: за ней — чёрные (обработанные), перед ней — белые (неизвестные).
-
-Представь это как фронт пожара: огонь (серый) движется, за ним — выжженная земля (чёрный), перед ним — нетронутый лес (белый). Когда огонь потух (серых нет) — всё определено.
-
----
-
-## Алгоритм Copying (Semi-space)
-
-Cheney в 1970 году предложил другой подход. Делим heap пополам:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     COPYING COLLECTION                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ДО СБОРКИ:                                                   │
-│   ┌────────────────────────┬────────────────────────┐          │
-│   │    FROM-SPACE          │     TO-SPACE           │          │
-│   │  [A][.][B][.][C][.]    │     (пусто)            │          │
-│   └────────────────────────┴────────────────────────┘          │
-│                                                                 │
-│   ПОСЛЕ СБОРКИ:                                                │
-│   ┌────────────────────────┬────────────────────────┐          │
-│   │    FROM-SPACE          │     TO-SPACE           │          │
-│   │  (теперь пусто)        │  [A][B][C]             │          │
-│   └────────────────────────┴────────────────────────┘          │
-│                                                                 │
-│   Мусор остался в FROM-SPACE, живое скопировано в TO-SPACE     │
-│   Потом пространства меняются ролями                           │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A["A scanned black; B still white"] --> B["Mutator stores A to B edge"]
+    B --> C{"Insertion barrier used in this model?"}
+    C -->|No| D["No gray work: new reachable B can be missed"]
+    C -->|Yes| E["Shade B gray; enqueue its scan"]
+    E --> F["Drain gray work; B becomes marked"]
 ```
 
-### Как это работает
+The model's insertion-update barrier shades the newly referenced target when a black owner is changed. That maintains the chosen property for its fixed-object, single-threaded schedule. It does not implement allocation during marking, native races, weak processing or every production collector's invariant.
 
-1. Аллоцируем только в FROM-space
-2. Когда FROM-space заполнен, начинаем сборку
-3. Копируем живые объекты в TO-space (компактно, без дырок)
-4. Меняем FROM и TO местами
-5. Старое FROM-space теперь полностью свободно
+Another family of protocols preserves a snapshot of reachability at the start of marking. G1's documented snapshot-at-the-beginning, or SATB, semantics can retain objects that become unreachable during that marking cycle; a later cycle can reclaim them. Its correctness argument is not the same as asserting that every black object always lacks a white outgoing edge. The checked [JDK 27 GC guide, G1 marking and remembered-set sections](https://docs.oracle.com/en/java/javase/27/gctuning/hotspot-virtual-machine-garbage-collection-tuning-guide.pdf), explains this behavior and its region/card tracking.
 
-### Преимущества
+A GC write or read barrier is runtime bookkeeping tied to collector correctness. It is distinct from an application's mutex, memory-ordering fence or language happens-before relationship, even when an implementation uses ordering instructions internally. Adding a collector does not synchronize an application's shared mutable invariant; [[os-synchronization]] remains relevant.
 
-- **Нет фрагментации.** Объекты копируются компактно.
-- **Быстрое выделение.** Просто двигаем указатель (bump pointer allocation).
-- **Время пропорционально живым объектам.** Если живого мало — сборка быстрая. Mark-and-sweep тратит время пропорционально всему heap.
+Dijkstra, Lamport, Martin, Scholten and Steffens' [on-the-fly collection discussion](https://www.cs.utexas.edu/~EWD/transcriptions/EWD05xx/EWD595.html) develops collector/mutator cooperation and candidate invariants. The archive warns that this is an automatically prepared transcription. The selected invariant discussion was checked; it is not a proof that the small teaching model implements the whole historical algorithm.
 
-### Недостатки
+## Concurrent, parallel and pause-free are different claims
 
-- **Требует вдвое больше памяти.** Половина heap всегда пустует.
-- **Много копирования.** Долгоживущие объекты копируются снова и снова.
+**Parallel** collection uses several workers for collector work. **Concurrent** collection overlaps some collector work with application execution. A collector can have both properties and still include pauses, handshakes or other coordination boundaries. Concurrent marking can also consume CPU and memory bandwidth that the application would otherwise use.
 
----
+Stop-the-world phases are useful when the runtime needs a stable state for particular operations. They are not a law requiring every collector to stop every application thread for the whole mark and sweep. Nor does “concurrent” certify a hard upper bound on application response time. Scheduling delay, reference processing, allocation pressure and implementation fallback paths all contribute to observed behavior.
 
-Мы разобрали два базовых алгоритма: mark-and-sweep (эффективен по памяти, но фрагментирует) и copying (нет фрагментации, но требует двойной памяти). Можно ли получить лучшее от обоих? Ответ — generational GC, и он основан на эмпирическом наблюдении о поведении реальных программ.
+Collector selection therefore balances pause behavior, throughput, memory headroom, supported platforms and operational complexity. A pause target is not a hard application deadline. A change that lowers the largest GC pause can still worsen total CPU usage or request latency under constrained CPU quota. Use the [GC tuning introduction](https://docs.oracle.com/en/java/javase/27/gctuning/introduction-garbage-collection-tuning.html) to frame the competing goals, then measure the workload and its resource envelope.
 
-## Generational GC: главная оптимизация
+## Read collector names through their runtime and version
 
-### Generational hypothesis: почему она работает
+The JDK 27 Oracle HotSpot guide describes Serial, Parallel, G1 and ZGC choices in its supported context. G1 uses generations and regions together: region layout does not make it nongenerational. Concurrent marking coexists with collection pauses and space-reclamation decisions. The [available-collector guide](https://docs.oracle.com/en/java/javase/27/gctuning/available-collectors.html) supplies the product-specific choices; it does not establish an eternal count of “seven JVM collectors.”
 
-В 1984 году David Ungar опубликовал работу "Generation Scavenging", в которой систематизировал наблюдение, известное ещё с 1970-х: **подавляющее большинство объектов умирает молодыми**.
+ZGC is designed for low pauses with concurrent work and its own resource tradeoffs. Generational ZGC was introduced before the nongenerational mode was removed in JDK 24; the old `ZGenerational` switch is not a current two-mode selection. See [JEP 490](https://openjdk.org/jeps/490) and the [current ZGC guide](https://docs.oracle.com/en/java/javase/27/gctuning/z-garbage-collector.html). Published latency goals and representative results are not a measured guarantee for an arbitrary deployment.
 
-Это не просто "правило большого пальца" — это статистически проверенный факт. Исследования Sun Microsystems (ныне Oracle) на реальных Java-приложениях показали конкретные цифры:
+Vendor builds can support additional choices, and Android ART is a separate runtime. Do not copy a desktop HotSpot flag into an Android app or infer Native behavior from the same Kotlin source. The chapter's Java exercise deliberately selects the locally installed Serial collector so its actual execution evidence remains separate from the current documentation review.
 
-- **80-98% объектов** не переживают первую сборку мусора
-- Типичный объект живёт **менее одного поколения** (между двумя Minor GC)
-- Объекты, пережившие несколько сборок, с высокой вероятностью живут **очень долго**
+Current Kotlin/Native documentation describes a shared heap with concurrent mark-and-sweep and no heap generations, with its own threads, marking participation and tuning options. It does not use Swift ARC for Kotlin objects. Its current CMS terminology must also be distinguished from the former HotSpot CMS collector, removed in JDK 14. Compare [Native memory management](https://kotlinlang.org/docs/native-memory-manager.html), [Native ARC integration](https://kotlinlang.org/docs/native-arc-integration.html) and [JEP 363](https://openjdk.org/jeps/363). Collector implementation and defaults can evolve; retained objects and cross-language release timing need the actual runtime's contract.
 
-Эти числа не случайны. Они отражают паттерн работы программ: большинство объектов — это промежуточные результаты вычислений, временные строки, итераторы, буферы. Они создаются, используются и тут же становятся ненужными.
+## Weak references and cleanup preserve separate lifetimes
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│           INFANT MORTALITY: СМЕРТНОСТЬ ОБЪЕКТОВ                 │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Кол-во        ▓                                              │
-│   объектов      ▓▓                                             │
-│                 ▓▓▓                                            │
-│                 ▓▓▓▓                                           │
-│                 ▓▓▓▓▓                                          │
-│                 ▓▓▓▓▓▓▓                                        │
-│                 ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░░░░░░░           │
-│                 ──────────────────────────────────▶             │
-│                 Очень          Средне         Очень             │
-│                 коротко                       долго             │
-│                                                                 │
-│   Распределение имеет форму "infant mortality":                │
-│   резкий пик слева (много короткоживущих)                      │
-│   длинный хвост справа (немного долгоживущих)                  │
-│                                                                 │
-│   Исследования Sun/Oracle:                                     │
-│   • 92% объектов в типичном Java-приложении                    │
-│     не переживают первый Minor GC                              │
-│   • Средний размер такого объекта: 80-100 байт                 │
-│   • Долгоживущие объекты: кэши, singletons, конфиги            │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+A weak reference lets the application observe a target without keeping it strongly alive by that reference alone. If the application needs to use the target, it typically obtains and retains a suitable strong reference for the operation, then handles the missing-target case. The details of clearing and notification depend on the runtime. Java's [WeakReference](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/ref/WeakReference.html) and [Reference](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/ref/Reference.html) contracts explain reachability and queues; `reachabilityFence` addresses specific lifetime requirements rather than requesting a collection.
+
+A finalizer or cleaner callback is not a deterministic transaction boundary. Finalization can delay reclamation, expose lifecycle hazards and fail to run when an application expects it. Java deprecated finalization for removal through [JEP 421](https://openjdk.org/jeps/421). Use explicit close, scoped cleanup or an ownership API for files, locks, network sessions and other resources whose timely release is part of correctness. A collector managing the wrapper's memory does not by itself close every external resource at the required time.
+
+The local Java program first keeps an object in a strong static cache, then removes that root and observes weak-reference processing. It separately observes collection of an unreachable two-object cycle. These results hold for that run under explicit SerialGC/interpreter and heap flags. The [System.gc contract](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/System.html) gives a request rather than a guarantee that any particular object is collected or processed by a deadline.
+
+The separate CPython program demonstrates reference counting plus cyclic collection. With automatic cyclic GC disabled only in its own process, an ordinary object is released while an unreachable strong cycle remains until explicit collection. A keeper list retains a logically unnecessary object, and promoting a weak target to a temporary strong reference preserves it for use. Read the [Python GC](https://docs.python.org/3/library/gc.html) and [weakref](https://docs.python.org/3/library/weakref.html) documentation with the recorded implementation version; these observations do not establish Kotlin or JVM timing.
+
+## Diagnose the retained population and the cost boundary
+
+When memory grows, separate live payload, unreachable-but-not-yet-reclaimed objects, collector metadata, reserved heap, allocator capacity, native buffers and resident process memory. A high live set can leave little reclaimable space; repeatedly collecting it cannot manufacture capacity. An unchanged RSS after collection also does not prove that no objects were reclaimed. Return-to-OS policy and backing/accounting are separate layers from [[os-memory-management]].
+
+For latency, correlate collection events with application spans, allocation rate, post-collection live size, CPU quota and native/resource activity. Measure distributions and interval boundaries rather than assuming every frame hitch is GC or that a p99 pause is a worst-case bound. Object pooling can reduce some allocation while retaining more memory and adding reset/ownership complexity; it should address an observed workload rather than serve as a universal remedy.
+
+From this chapter's directory:
+
+```bash
+python3 -m unittest discover -s examples -p 'test_tracing_models.py' -v
+python3 examples/check_gc_observations.py
 ```
 
-Аналогия из реальной жизни: продуктовый магазин. Молоко, хлеб, овощи — скоропортящееся, покупается и потребляется быстро (молодые объекты). Консервы, крупы, специи — живут месяцами (старые объекты). Умный менеджер поставит скоропортящееся ближе к кассе и будет проверять его срок годности чаще. Полку с консервами можно проверять раз в месяц.
+Twenty-eight model tests cover roots, strong/weak edges, unreachable cycles, naive counting, relocation, insufficient destination space, remembered targets and a controlled insertion-barrier schedule. The native exercises add six Java 17.0.12 checks and eight CPython 3.14.4 checks. They are separate from model counts and from JDK 27 or Native CMS execution. The [verification record](../../../900-system/_audits/gc-checks-2026-10-30.json) retains exact flags, observed collectors, outputs and source-quality corrections. Both child runtimes exit, temporary classes are removed and the Python collector setting is restored before exit.
 
-### Идея: разделить heap на поколения
+## Roots for further study
 
-Если 80-98% объектов умирает быстро, зачем каждый раз сканировать весь heap? Создадим отдельную область для молодых объектов и будем чистить её часто, а старую — редко.
+John McCarthy's checked [Lisp paper](https://www-formal.stanford.edu/jmc/recursive.pdf) includes a storage-reclamation explanation based on following accessible structures. C. J. Cheney's 1970 *A nonrecursive list compacting algorithm* is another historical root; the [bibliographic record](https://api.crossref.org/works/10.1145/362790.362798) verifies its metadata here, rather than supplying a full-paper implementation review.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  СТРУКТУРА GENERATIONAL HEAP                    │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   YOUNG GENERATION (1/3 heap)        OLD GENERATION (2/3 heap) │
-│   ┌──────────────────────────────┐  ┌────────────────────────┐ │
-│   │ Eden │ S0 │ S1 │             │  │                        │ │
-│   │      │    │    │             │  │   Долгоживущие         │ │
-│   │ Все  │Sur-│Sur-│             │  │   объекты              │ │
-│   │ new  │vi- │vi- │             │  │                        │ │
-│   │ тут  │vor │vor │             │  │                        │ │
-│   └──────────────────────────────┘  └────────────────────────┘ │
-│                                                                 │
-│   Minor GC: часто, быстро           Major GC: редко, долго    │
-│   (только Young Gen)                (весь heap)               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Как работает: жизненный путь объекта
-
-Пройдём по жизни объекта от создания до удаления:
-
-**1. Рождение в Eden.** Новый объект создаётся в Eden — "Райском саду" молодого поколения. Аллокация — простой сдвиг bump pointer, почти мгновенная.
-
-**2. Первый Minor GC.** Когда Eden заполнен, срабатывает Minor GC. Он сканирует только Young Generation (не весь heap!). Живые объекты из Eden копируются в один из Survivor-пространств (S0). Мёртвые — остаются в Eden, который целиком обнуляется.
-
-**3. Следующие Minor GC.** При каждом Minor GC живые объекты копируются между S0 и S1 по очереди. Каждый объект получает "возраст" — число пережитых сборок.
-
-**4. Продвижение (promotion).** Когда возраст объекта превышает порог (обычно 15 для G1), он продвигается (promote) в Old Generation. Значит, объект доказал, что он долгоживущий.
-
-**5. Major GC.** Когда Old Generation заполнен, запускается Major GC (или Full GC), который сканирует весь heap. Это долго, но происходит редко.
-
-### Почему это эффективно: арифметика
-
-Допустим, heap = 1 GB. Young Generation = 300 MB, Old = 700 MB.
-
-- **Без поколений:** Каждый GC сканирует 1 GB. Если 92% мусора — это ~920 MB мусора, но нужно проверить все 1 GB.
-- **С поколениями:** Minor GC сканирует 300 MB. 92% мусора в Young Gen → ~276 MB мусора. Сканируем в 3.3 раза меньше, а собираем ~30% от общего мусора.
-
-Young Gen использует copying collection — быстрый и без фрагментации. Идеально для области, где 92% объектов мертвы: копируем только 8% живых, остальное обнуляется.
-
-Old Gen использует mark-sweep-compact — медленнее, но запускается гораздо реже. Компактификация убирает фрагментацию.
-
-### Межпоколенческие ссылки: проблема и решение
-
-Есть тонкая проблема: объект в Old Generation может ссылаться на объект в Young Generation. При Minor GC мы сканируем только Young Gen, но корни включают ссылки из Old Gen. Сканировать весь Old Gen — это Major GC, что противоречит идее.
-
-Решение: **card table** (или remembered set). Heap Old Generation делится на маленькие "карточки" (обычно 512 байт). Когда программа записывает ссылку из Old в Young, corresponding карточка помечается как "грязная". При Minor GC сканируются только грязные карточки, а не весь Old Gen.
-
-```
-Card Table: отслеживание межпоколенческих ссылок
-
-Old Generation:
-┌────┬────┬────┬────┬────┬────┬────┬────┐
-│    │ *  │    │    │ *  │    │    │    │
-└────┴────┴────┴────┴────┴────┴────┴────┘
-Card:  0    1    2    3    4    5    6    7
-
-Card Table:
-[ 0 ][ 1 ][ 0 ][ 0 ][ 1 ][ 0 ][ 0 ][ 0 ]
-
-* = содержит ссылку на Young Gen (карточка "грязная")
-
-Minor GC сканирует ТОЛЬКО карточки 1 и 4
-вместо всего Old Generation
-```
-
----
-
-## Concurrent GC и барьеры
-
-Главная проблема concurrent GC: пока коллектор сканирует объекты, программа их меняет. Объект может стать недостижимым или, наоборот, достижимым между фазами mark и sweep.
-
-### Решение: барьеры (barriers)
-
-Барьер — это маленький кусок кода, который JVM вставляет при каждой записи или чтении указателя.
-
-**Write barrier** перехватывает запись ссылки. Перед каждым присваиванием ссылочного поля JVM выполняет небольшой код, который уведомляет GC об изменении графа.
-
-```kotlin
-// Программист пишет:
-obj.field = newValue
-
-// JVM выполняет:
-writeBarrier(obj, oldValue, newValue)  // ← барьер
-obj.field = newValue
-```
-
-**Read barrier** перехватывает чтение. Более дорогой, потому что чтений гораздо больше, чем записей.
-
-```kotlin
-// Программист пишет:
-val x = obj.field
-
-// JVM выполняет:
-val x = readBarrier(obj.field)  // ← барьер
-```
-
-Write barriers дешевле (записей меньше чем чтений), поэтому большинство GC используют их. Read barriers используют ZGC и Shenandoah — они сложнее, но позволяют перемещать объекты во время работы программы.
-
----
-
-## КАК это работает на практике: JVM
-
-JVM предлагает 7 сборщиков мусора. Каждый — trade-off между throughput (сколько работы делает приложение) и latency (длина пауз).
-
-### Обзор JVM коллекторов
-
-| Collector | Тип | Паузы | Когда использовать |
-|-----------|-----|-------|-------------------|
-| **Serial** | STW, 1 поток | Долгие | Маленькие heaps, embedded |
-| **Parallel** | STW, N потоков | Средние | Batch jobs, throughput |
-| **G1** | Generational, mostly concurrent | 50-200ms | Default с JDK 9 |
-| **ZGC** | Concurrent, colored pointers | <10ms | Ultra-low latency |
-| **Shenandoah** | Concurrent, forwarding | <10ms | Red Hat, low latency |
-| **Epsilon** | Нет сборки | Нет | Тестирование, короткие программы |
-
-### G1 GC: баланс
-
-G1 (Garbage-First) — default collector с Java 9. Он делит heap на много маленьких регионов (не на два поколения). Регионы могут быть Eden, Survivor или Old. G1 собирает сначала регионы с наибольшим количеством мусора ("garbage first").
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    G1 HEAP STRUCTURE                            │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ┌───┬───┬───┬───┬───┬───┬───┬───┬───┬───┬───┬───┐           │
-│   │ E │ E │ S │ O │ O │ E │ O │ O │ S │ E │ O │ H │           │
-│   └───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┘           │
-│                                                                 │
-│   E = Eden    S = Survivor    O = Old    H = Humongous         │
-│                                                                 │
-│   Регионы НЕ обязаны быть рядом!                               │
-│   G1 сначала собирает регионы с максимумом мусора              │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### ZGC: ultra-low latency
-
-ZGC использует colored pointers — специальные биты в указателях для отслеживания состояния объектов. Это позволяет делать почти всю работу concurrent, с паузами <10ms даже на heap в терабайты.
-
-С JDK 21 ZGC стал generational — получил преимущества обоих подходов.
-
-### Выбор collector
-
-```
-Нужен максимальный throughput?
-├── Heap < 2GB → Serial
-└── Heap > 2GB → Parallel
-
-Нужен баланс throughput/latency?
-└── G1 (default)
-
-Нужны минимальные паузы (<10ms)?
-├── Heap до 32GB → ZGC или Shenandoah
-└── Heap > 32GB → ZGC
-```
-
----
-
-## Kotlin/Native Memory Manager
-
-Kotlin/Native использует собственный memory manager, отличный от JVM. Это важно для KMP — один и тот же Kotlin-код на JVM работает с JVM GC, а на iOS — с Kotlin/Native GC.
-
-### Архитектура
-
-- **Алгоритм:** stop-the-world mark + concurrent sweep
-- **Поколения:** НЕТ (в отличие от JVM)
-- **Запуск:** отдельный поток, по memory pressure или таймеру
-- **Marking:** параллельный (несколько потоков)
-
-### Особенности
-
-```kotlin
-import kotlin.native.internal.GC
-
-// Принудительный запуск GC
-GC.collect()
-
-// Получить информацию о последней сборке
-@OptIn(ExperimentalStdlibApi::class)
-val info = GC.lastGCInfo
-println("Memory after GC: ${info?.memoryUsageAfter}")
-```
-
-### Experimental: concurrent marking
-
-Можно включить concurrent marking для уменьшения пауз:
-
-```kotlin
-// В build.gradle.kts
-kotlin {
-    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget> {
-        binaries.all {
-            freeCompilerArgs += "-Xbinary=gc=cms"
-        }
-    }
-}
-```
-
-### Взаимодействие с Swift/ARC
-
-На iOS Kotlin объекты могут передаваться в Swift код. Swift использует ARC (reference counting), а Kotlin — tracing GC. Они работают вместе:
-
-1. Kotlin-объект в Swift обёрнут в Swift-обёртку с ARC
-2. Пока Swift держит ссылку, Kotlin GC не удалит объект
-3. Когда Swift освобождает обёртку, объект становится доступен для Kotlin GC
-
-Подробнее в [[reference-counting-arc]].
-
----
-
-## Подводные камни
-
-### Мифы о Garbage Collection
-
-**Миф 1: "GC — для ленивых/неопытных разработчиков"**
-
-Реальность: GC даёт архитектурные преимущества. Не тратишь время на отладку use-after-free. Можешь делать сложные структуры данных без страха утечек. Даже эксперты выбирают GC когда он подходит.
-
-**Миф 2: "GC = никаких утечек памяти"**
-
-Реальность: memory leaks возможны! Если ты держишь ссылку на объект, который больше не нужен (забытый listener, растущий кеш), GC не удалит его — объект же достижим.
-
-```kotlin
-// Memory leak в Android — Activity не может быть собрана GC,
-// потому что статический список держит ссылку на Bitmap,
-// а Bitmap принадлежит этой Activity
-class MyActivity : Activity() {
-    companion object {
-        val cache = mutableListOf<Bitmap>()
-    }
-
-    fun loadImage() {
-        cache.add(loadHugeBitmap())  // Bitmap никогда не удалится!
-    }
-}
-```
-
-Этот код демонстрирует, что GC гарантирует безопасность (нет dangling pointers), но не гарантирует оптимальность использования памяти.
-
-**Миф 3: "Память освобождается сразу"**
-
-Реальность: GC недетерминистичен. После `obj = null` объект может жить ещё долго, пока GC не запустится. Нельзя полагаться на timing.
-
-**Миф 4: "Minor GC не паузит приложение"**
-
-Реальность: Minor GC тоже stop-the-world (в классических реализациях). Паузы короче, но они есть.
-
-**Миф 5: "Reference counting избегает пауз GC"**
-
-Реальность: при удалении большого графа объектов RC может иметь длинные паузы — нужно рекурсивно уменьшить счётчики и удалить всю цепочку.
-
-**Миф 6: "GC катастрофически влияет на производительность"**
-
-Реальность: современные GC часто быстрее ручного управления. Bump pointer allocation дешевле malloc. Compaction улучшает cache locality.
-
-### Когда GC НЕ подходит
-
-- **Hard real-time системы** (контроль ракеты, медицинское оборудование) — непредсказуемые паузы недопустимы
-- **Очень ограниченная память** — GC требует overhead (6x память для оптимальной производительности по исследованиям)
-- **Системное программирование** — ядро ОС, драйверы не могут паузить
-
-### Типичные проблемы
-
-| Проблема | Симптом | Решение |
-|----------|---------|---------|
-| Частые Full GC | Высокий CPU, паузы | Увеличить heap, проверить leaks |
-| Долгие паузы | Latency spikes | ZGC/Shenandoah, уменьшить Young Gen |
-| Excessive allocation | GC не успевает | Оптимизировать код, object pooling |
-| Memory leak | Heap растёт без конца | Профилировать, найти retained references |
-
----
-
-## Связь с другими темами
-
-### [[memory-model-fundamentals]] — Фундамент: Stack и Heap
-
-GC работает исключительно с heap-памятью. Понимание того, что такое heap, как устроены аллокаторы и почему heap фрагментируется — необходимая база. Без этого невозможно понять, зачем GC делает compaction (для борьбы с фрагментацией) или почему bump-pointer allocation в Young Generation так быстр (потому что это по сути stack-like allocation в чистом пространстве). Рекомендуется читать memory-model-fundamentals перед этим материалом.
-
-### [[reference-counting-arc]] — Альтернативный подход к управлению памятью
-
-Reference Counting — дуал tracing GC. Если tracing находит живое, то RC находит мёртвое. У каждого подхода свои trade-offs: GC обрабатывает циклы, но имеет STW паузы; RC детерминистичен, но не справляется с циклами. Для KMP-разработчика понимание обоих подходов критично, потому что JVM-таргет использует GC, а iOS-таргет работает в среде Swift ARC. Логично читать после этого материала.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- **McCarthy, J. (1960). "Recursive Functions of Symbolic Expressions and Their Computation by Machine, Part I." CACM.** — Оригинальная статья Lisp, где впервые описан mark-and-sweep GC. Термин "garbage collection" появился здесь
-- **Collins, G.E. (1960). "A Method for Overlapping and Erasure of Lists." CACM.** — Оригинальная статья reference counting
-- **Dijkstra, E.W. et al. (1978). "On-the-Fly Garbage Collection: An Exercise in Cooperation." CACM.** — Tri-color marking: формальная основа concurrent GC
-- **Ungar, D. (1984). "Generation Scavenging." ACM SIGPLAN.** — Formalization of generational hypothesis и generational GC
-- **Bacon, D.F., Cheng, P., Rajan, V.T. (2004). "A Unified Theory of Garbage Collection." ACM OOPSLA.** — Доказательство дуальности tracing и reference counting
-
-### Практические руководства
-
-- **Jones, R. & Lins, R. (1996). Garbage Collection: Algorithms for Automatic Dynamic Memory Management.** — каноническая монография
-- **Wilson, P. (1992). Uniprocessor Garbage Collection Techniques.** — обзорная статья (survey)
-- [Crafting Interpreters: Garbage Collection](https://craftinginterpreters.com/garbage-collection.html) — лучшее объяснение
-- [Cornell CS6120: Unified Theory of GC](https://www.cs.cornell.edu/courses/cs6120/2019fa/blog/unified-theory-gc/) — tracing vs RC как дуалы
-
----
-
-## Проверь себя
-
-> [!question]- Почему generational hypothesis работает, и в каких случаях она может подвести?
-> Generational hypothesis утверждает: большинство объектов умирают молодыми. Это подтверждается статистикой: ~80-90% объектов не переживают первую сборку. Это работает для типичного кода (временные строки, промежуточные результаты). Может подвести, когда: (1) кэши хранят долгоживущие объекты в Young Gen, (2) batch-обработка создаёт много объектов одновременно, (3) паттерн создания объектов не соответствует "infant mortality".
-
-> [!question]- У тебя Android-приложение с jank (пропуск кадров). Как GC может быть причиной и что делать?
-> GC может вызвать jank из-за Stop-The-World пауз: все потоки приложения останавливаются, пока GC работает. Если пауза >16ms — пропуск кадра. Решения: (1) уменьшить аллокации в hot path (object pooling, примитивы вместо boxed), (2) избегать аллокаций в onDraw/onBindViewHolder, (3) использовать SoA вместо AoS для массивов, (4) профилировать через Android Studio Memory Profiler.
-
-> [!question]- Чем принципиально отличаются tracing GC и reference counting?
-> Tracing GC находит живые объекты, обходя граф от корней; всё остальное — мусор. Reference counting считает количество ссылок на каждый объект; когда count = 0 — объект мёртв. Tracing: может собирать циклы, но требует пауз (STW). RC: предсказуемые паузы, но не видит циклические ссылки без дополнительного цикл-детектора. Bacon et al. (2004) показали, что эти подходы — дуалы друг друга.
-
----
-
-## Ключевые карточки
-
-Что такое Garbage Collection?
-?
-Автоматическое освобождение неиспользуемой памяти. GC определяет, какие объекты больше не достижимы из корней (GC roots), и освобождает их память. Изобретён Джоном Маккарти в 1959 году для Lisp.
-
----
-
-Что такое GC Roots?
-?
-Начальные точки обхода графа объектов. Типичные GC roots: локальные переменные на стеке, статические поля классов, JNI references, активные потоки. Всё, что достижимо от roots — живое, остальное — мусор.
-
----
-
-Чем Mark-and-Sweep отличается от Mark-and-Compact?
-?
-Mark-and-Sweep: помечает живые, потом очищает мёртвые. Проблема — фрагментация. Mark-and-Compact: помечает живые, потом сдвигает их в начало heap, устраняя фрагментацию. Compact дороже, но позволяет bump-pointer аллокацию.
-
----
-
-Что такое Stop-The-World (STW) пауза?
-?
-Остановка всех потоков приложения на время работы GC. Необходима для консистентного снимка графа объектов. Современные сборщики (ZGC, Shenandoah) минимизируют STW до <1ms через concurrent фазы.
-
----
-
-Какой GC использует Kotlin/Native?
-?
-Tracing GC на основе mark-and-sweep. Работает concurrently с программой. В отличие от JVM, не использует поколения. С Kotlin 1.7.20+ все ограничения на многопоточность сняты (старая freeze модель заменена).
-
----
-
-Что такое Tricolor Abstraction?
-?
-Метод корректной маркировки при concurrent GC. Три цвета: белый (не посещён, потенциальный мусор), серый (посещён, потомки не обработаны), чёрный (посещён, все потомки обработаны). Write barrier гарантирует, что чёрный не ссылается напрямую на белый.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[reference-counting-arc]] | Изучить альтернативный подход — подсчёт ссылок |
-| Углубиться | [[memory-safety-ownership]] | Понять ownership как альтернативу GC |
-| Смежная тема | [[memory-model-fundamentals]] | Вспомнить основы stack vs heap |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Bacon, Cheng and Rajan's [unified-theory publication](https://research.ibm.com/publications/a-unified-theory-of-garbage-collection) provides an author/publisher abstract connecting tracing and counting; the abstract was checked without claiming the whole proof was read. For a systematic book route, Richard Jones, Antony Hosking and Eliot Moss's [The Garbage Collection Handbook](https://gchandbook.org/) connects algorithms, concurrency and implementation tradeoffs; its author site verifies the book entry, not a full-book reading claim. Continue with [[reference-counting-arc]] to make retained relationships explicit, then [[memory-safety-ownership]] to examine valid access across ownership and borrowing boundaries.

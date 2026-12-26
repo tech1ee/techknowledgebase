@@ -15,9 +15,9 @@ prerequisites:
   - "[[kmp-getting-started]]"
   - "[[kmp-architecture-patterns]]"
 related:
-  - [kmp-migration-from-native]]
+  - "[[kmp-migration-from-native]]"
   - "[[kmp-migration-from-flutter]]"
-  - "[[kmp-getting-started]"
+  - "[[kmp-getting-started]]"
 cs-foundations:
   - interoperability-patterns
   - bridge-architecture
@@ -26,8 +26,8 @@ cs-foundations:
 status: published
 reading_time: 21
 difficulty: 5
+type: concept
 ---
-
 # Миграция с React Native на KMP
 
 > **TL;DR:** RN → KMP миграция возможна поэтапно: через Kotlin/JS можно интегрировать shared Kotlin модуль в существующее RN приложение (reakt-native-toolkit). Или полная перезапись: JS/TS → Kotlin + нативный UI. KMP дает 15-20% меньше памяти, 30% быстрее запуск, 90-95% code reuse. Airbnb перешли на KMP в 2025 с 95% shared code. RN остается лучше для быстрых MVP с JS командой.

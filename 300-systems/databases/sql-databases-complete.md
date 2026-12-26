@@ -1,1638 +1,265 @@
 ---
-title: "SQL Базы данных: PostgreSQL, MySQL, SQLite — Полный гайд"
+title: "PostgreSQL, MySQL, and SQLite: Engine Behavior and Operational Contracts"
+created: 2025-12-30
+modified: 2026-10-28
+technical_review: 2026-10-28
 type: guide
 status: published
+confidence: high
+lang: en
 tags:
   - topic/databases
   - type/guide
   - level/intermediate
 related:
-  - "[[databases-sql-fundamentals]]"
-  - "[[nosql-databases-complete]]"
-  - "[[database-internals-complete]]"
-modified: 2026-02-13
+  - "databases-sql-fundamentals.md"
+  - "nosql-databases-complete.md"
+  - "database-internals-complete.md"
 prerequisites:
-  - "[[databases-sql-fundamentals]]"
-  - "[[databases-transactions-acid]]"
-reading_time: 36
+  - "databases-sql-fundamentals.md"
+  - "databases-transactions-acid.md"
+reading_time: 28
 difficulty: 5
 ---
 
-# SQL Базы данных: PostgreSQL, MySQL, SQLite — Полный гайд
+# PostgreSQL, MySQL, and SQLite: Engine Behavior and Operational Contracts
 
-> **Уровень:** Средний → Продвинутый
-> **Про что этот файл:** три конкретных движка и их эксплуатация — архитектура, планировщик, реализация изоляции, репликация. Сам язык SQL (JOIN, подзапросы, CTE, оконные функции, `GROUP BY`) разобран в [[databases-sql-fundamentals]] и здесь не повторяется.
+The same SQL transaction can run through very different machinery. PostgreSQL coordinates client sessions through server processes and shared state. MySQL separates a server layer from storage engines such as InnoDB. SQLite executes inside the application process and coordinates access to a database file. These choices affect concurrency, recovery, memory, deployment, and the meaning of an operational change.
 
----
+This chapter follows those mechanisms rather than ranking the products as “powerful,” “simple,” and “small.” A mobile application's local database, a shared server handling many independent writers, and a managed service face different operating constraints. Begin with [Databases Overview](databases-overview.md), [Databases Sql Fundamentals](databases-sql-fundamentals.md), and [Databases Transactions Acid](databases-transactions-acid.md); use [Database Internals Complete](database-internals-complete.md) when you need the storage algorithms beneath the behavior described here.
 
-## Prerequisites
+The documentation review is dated October 28, 2026. The new executable fixtures use **PostgreSQL 17.11** and **SQLite 3.53.0** installed locally. Those are test-runtime identities, not a recommendation to deploy an old PostgreSQL patch or a claim that all current PostgreSQL features were executed. MySQL details are checked against Oracle's **MySQL 8.4 manual**; no local MySQL server was executed. Current documentation, installed versions, and deployed capabilities must remain separate facts.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Основы баз данных** | Понимание что такое таблицы, ключи, индексы | [[databases-fundamentals-complete]] |
-| **Базовый SQL** | SELECT, INSERT, UPDATE, DELETE, JOIN | sql-fundamentals |
-| **ACID и транзакции** | Понимание атомарности и изоляции | [[databases-fundamentals-complete]] |
-| **Linux basics** | PostgreSQL/MySQL работают на Linux серверах | Любой курс по Linux |
+## Compare boundaries before feature lists
 
-### Для кого этот материал
-
-| Уровень | Что получите |
-|---------|--------------|
-| **Junior → Middle** | Window functions, CTEs, оптимизация запросов |
-| **Backend разработчик** | Глубокое понимание PostgreSQL vs MySQL vs SQLite |
-| **Data Engineer** | Репликация, High Availability, шардинг |
-
----
-
-## Терминология
-
-> 💡 **Главная аналогия для выбора SQL СУБД:**
->
-> **PostgreSQL** = швейцарский армейский нож — может всё, надёжен, но требует настройки
-> **MySQL** = молоток — простой, быстрый, делает одно дело хорошо
-> **SQLite** = карманный мультитул — всегда с собой, лёгкий, для небольших задач
-
-| Термин | Значение | Аналогия |
-|--------|----------|----------|
-| **MVCC** | Multi-Version Concurrency Control — параллельный доступ без блокировок | **Копии документа** — каждый читает свою версию, никто никого не блокирует |
-| **WAL** | Write-Ahead Logging — запись сначала в лог, потом в данные | **Черновик перед чистовиком** — сначала записал в журнал, потом в книгу |
-| **Buffer Pool** | Кэш страниц данных в RAM | **Рабочий стол** — часто используемые документы под рукой |
-| **Query Planner** | Оптимизатор запросов — выбирает лучший план | **Навигатор** — выбирает маршрут с минимальным временем |
-| **EXPLAIN ANALYZE** | Показывает план выполнения с реальным временем | **Таймер маршрута** — сколько реально заняла каждая часть пути |
-| **Window Function** | Вычисление по "окну" строк без группировки | **Скользящее среднее** — среднее за последние N дней |
-| **CTE** | Common Table Expression — именованный подзапрос | **Промежуточная переменная** — результат подзапроса с именем |
-| **Isolation Level** | Степень изоляции транзакций друг от друга | **Уровень тишины в офисе** — от опенспейса до отдельного кабинета |
-| **Replication** | Копирование данных на другой сервер | **Резервная копия в реальном времени** — второй экземпляр всегда актуален |
-| **Sharding** | Разделение данных по серверам | **Разделение библиотеки по этажам** — книги A-M на 1-м, N-Z на 2-м |
-| **Connection Pooling** | Переиспользование соединений | **Общий телефон в офисе** — не у каждого свой, а один на отдел |
-| **Stored Procedure** | Код на SQL, хранящийся в БД | **Макрос в Excel** — готовая функция, вызываемая по имени |
-| **Extension** | Расширение функциональности (PostGIS, pgvector) | **Плагин в браузере** — добавляет новые возможности |
-
----
-
-## Теоретические основы: формальный базис SQL-движков
-
-### MVCC: формальная семантика (Bernstein & Goodman, 1983)
-
-> **MVCC (Multi-Version Concurrency Control)** — механизм конкурентного доступа, при котором каждая транзакция видит **snapshot** базы данных на определённый момент времени. Формально: вместо блокировки данных СУБД создаёт новые **версии** строк, а читатели работают со старыми версиями.
-
-Ключевой инвариант: **readers never block writers, writers never block readers**. Каждая строка хранит метаинформацию о версии:
-
-| СУБД | Версионирование | Хранение старых версий |
-|------|-----------------|----------------------|
-| **PostgreSQL** | `xmin/xmax` (transaction ID) | В той же таблице (→ нужен VACUUM) |
-| **MySQL/InnoDB** | Hidden `DB_TRX_ID`, rollback pointer | Undo log (отдельное хранилище) |
-| **SQLite** | WAL + page-level versioning | WAL файл |
-
-PostgreSQL MVCC создаёт **dead tuples** при UPDATE (старая версия остаётся в таблице), что требует VACUUM для очистки — фундаментальный trade-off архитектуры.
-
-### WAL и ARIES Recovery (Mohan et al., 1992)
-
-> **WAL (Write-Ahead Logging)** — протокол, гарантирующий durability: перед модификацией страницы данных запись лога **обязана** быть записана на диск. Формальное правило: `log_flush(LSN) happens-before page_write`.
-
-**ARIES** (Algorithms for Recovery and Isolation Exploiting Semantics) — стандартный алгоритм recovery, используемый PostgreSQL и MySQL/InnoDB:
-1. **Analysis** — сканирование лога для определения dirty pages и active transactions
-2. **Redo** — повторение всех операций (idempotent) для восстановления состояния на момент crash
-3. **Undo** — откат незавершённых транзакций
-
-### Isolation Levels: формальное определение аномалий
-
-Стандарт SQL-92 определяет isolation levels через **допускаемые аномалии**:
-
-| Аномалия | Определение | Read Uncommitted | Read Committed | Repeatable Read | Serializable |
-|----------|-------------|:---:|:---:|:---:|:---:|
-| **Dirty Read** | Чтение данных незакоммиченной транзакции | Да | Нет | Нет | Нет |
-| **Non-repeatable Read** | Повторное чтение даёт другой результат | Да | Да | Нет | Нет |
-| **Phantom Read** | Появление новых строк в диапазоне | Да | Да | Да* | Нет |
-| **Write Skew** | Две транзакции читают одно, пишут разное | Да | Да | Да | Нет |
-
-*PostgreSQL Repeatable Read фактически предотвращает phantoms через Snapshot Isolation (Berenson et al., 1995).
-
-> **Связь**: MVCC → [[databases-fundamentals-complete]], WAL/ARIES → [[database-design-optimization]], Isolation Levels → [[databases-fundamentals-complete]]
-
----
-
-## Содержание
-
-1. [Обзор и сравнение](#обзор-и-сравнение)
-2. [PostgreSQL Deep Dive](#postgresql-deep-dive)
-3. [MySQL Deep Dive](#mysql-deep-dive)
-4. [SQLite Deep Dive](#sqlite-deep-dive)
-5. [Оптимизация запросов](#оптимизация-запросов)
-6. [Транзакции и Isolation Levels](#транзакции-и-isolation-levels)
-7. [Репликация и High Availability](#репликация-и-high-availability)
-8. [Практические задания](#практические-задания)
-
----
-
-## Обзор и сравнение
-
-### Три главные SQL СУБД
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    PostgreSQL vs MySQL vs SQLite                    │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  ┌──────────────────┐                                               │
-│  │   PostgreSQL     │  "The World's Most Advanced Open Source      │
-│  │                  │   Relational Database"                        │
-│  │   🐘             │                                               │
-│  │                  │  ✓ Enterprise-grade                           │
-│  │                  │  ✓ ACID + Extensions                          │
-│  │                  │  ✓ Complex queries                            │
-│  │                  │  ✓ Market leader 2024                         │
-│  └──────────────────┘                                               │
-│                                                                     │
-│  ┌──────────────────┐                                               │
-│  │     MySQL        │  "The World's Most Popular Open Source       │
-│  │                  │   Database"                                   │
-│  │   🐬             │                                               │
-│  │                  │  ✓ Web applications                           │
-│  │                  │  ✓ Read-heavy workloads                       │
-│  │                  │  ✓ Simple and fast                            │
-│  │                  │  ✓ Wide hosting support                       │
-│  └──────────────────┘                                               │
-│                                                                     │
-│  ┌──────────────────┐                                               │
-│  │     SQLite       │  "A small, fast, self-contained, full-featured│
-│  │                  │   SQL database engine"                        │
-│  │   🪶             │                                               │
-│  │                  │  ✓ Embedded/serverless                        │
-│  │                  │  ✓ Mobile apps                                │
-│  │                  │  ✓ Zero configuration                         │
-│  │                  │  ✓ Single file                                │
-│  └──────────────────┘                                               │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Детальное сравнение
-
-```
-┌────────────────────┬─────────────────┬─────────────────┬─────────────────┐
-│     Критерий       │   PostgreSQL    │      MySQL      │     SQLite      │
-├────────────────────┼─────────────────┼─────────────────┼─────────────────┤
-│ Архитектура        │ Client-Server   │ Client-Server   │ Embedded        │
-│ Процесс            │ Multi-process   │ Multi-thread    │ In-process      │
-│ Установка          │ Server setup    │ Server setup    │ Zero config     │
-│ Storage            │ Multiple files  │ Multiple files  │ Single file     │
-├────────────────────┼─────────────────┼─────────────────┼─────────────────┤
-│ Max DB size        │ Unlimited       │ Unlimited       │ 281 TB          │
-│ Max row size       │ 1.6 TB          │ 65 KB (InnoDB)  │ 1 GB            │
-│ Concurrent writes  │ Full MVCC       │ Full (InnoDB)   │ Single writer   │
-│ Concurrent reads   │ Unlimited       │ Unlimited       │ Unlimited       │
-├────────────────────┼─────────────────┼─────────────────┼─────────────────┤
-│ SQL Compliance     │ Strict          │ Partial         │ Partial         │
-│ FULL OUTER JOIN    │ ✓               │ ✗ (workaround)  │ ✗               │
-│ RIGHT JOIN         │ ✓               │ ✓               │ ✗               │
-│ Window Functions   │ ✓ (полные)      │ ✓ (MySQL 8.0+)  │ ✓ (3.25+)       │
-│ CTEs               │ ✓ (+ recursive) │ ✓ (MySQL 8.0+)  │ ✓ (3.8.3+)      │
-├────────────────────┼─────────────────┼─────────────────┼─────────────────┤
-│ JSONB/JSON         │ ✓ JSONB (binary)│ ✓ JSON          │ ✗ (text only)   │
-│ Arrays             │ ✓ Native        │ ✗               │ ✗               │
-│ Enums              │ ✓               │ ✓               │ ✗               │
-│ Full-text search   │ ✓ Built-in      │ ✓ Built-in      │ ✓ FTS5          │
-├────────────────────┼─────────────────┼─────────────────┼─────────────────┤
-│ Extensions         │ ✓ Rich ecosystem│ Limited         │ ✗               │
-│ Stored procedures  │ ✓ PL/pgSQL+     │ ✓               │ ✗               │
-│ Triggers           │ ✓               │ ✓               │ ✓               │
-│ Views              │ ✓ + Materialized│ ✓               │ ✓               │
-├────────────────────┼─────────────────┼─────────────────┼─────────────────┤
-│ Default isolation  │ READ COMMITTED  │ REPEATABLE READ │ SERIALIZABLE    │
-│ MVCC               │ ✓               │ ✓ (InnoDB)      │ ✗               │
-│ WAL                │ ✓               │ Redo log        │ ✓ (optional)    │
-├────────────────────┼─────────────────┼─────────────────┼─────────────────┤
-│ Replication        │ Streaming, Logic│ Binlog, Group   │ ✗               │
-│ Sharding           │ Citus extension │ MySQL Cluster   │ ✗               │
-│ Cloud-native       │ ✓               │ ✓               │ ✗               │
-├────────────────────┼─────────────────┼─────────────────┼─────────────────┤
-│ Market share 2025  │ 17.1%           │ 9.4%            │ 5.4%            │
-│ License            │ PostgreSQL (MIT)│ GPL/Commercial  │ Public Domain   │
-└────────────────────┴─────────────────┴─────────────────┴─────────────────┘
-```
-
-### Дерево выбора
-
-```
-                         ЧТО СТРОИМ?
-                              │
-         ┌────────────────────┼────────────────────┐
-         │                    │                    │
-    Mobile/Desktop       Web Application      Enterprise/
-    Embedded System                           Analytics
-         │                    │                    │
-         ▼                    │                    ▼
-      SQLite                  │               PostgreSQL
-                              │
-                     ┌────────┴────────┐
-                     │                 │
-               Read-heavy         Complex queries
-               Simple CRUD        Mixed workload
-                     │                 │
-                     ▼                 ▼
-                   MySQL          PostgreSQL
-
-Конкретные use cases:
-
-SQLite:
-├── iOS/Android apps
-├── Electron desktop apps
-├── IoT/embedded devices
-├── Browser (WebSQL, IndexedDB fallback)
-├── Prototyping
-└── Websites < 100K hits/day
-
-MySQL:
-├── WordPress, Drupal, Joomla
-├── E-commerce (Magento, WooCommerce)
-├── Simple CRUD APIs
-├── Shared hosting environments
-└── Read-heavy workloads
-
-PostgreSQL:
-├── Financial/banking systems
-├── Geospatial (PostGIS)
-├── AI/ML (pgvector)
-├── Time-series (TimescaleDB)
-├── Complex analytics
-├── JSON + relational hybrid
-└── Enterprise applications
-```
-
----
-
-## PostgreSQL Deep Dive
-
-### Архитектура
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                     PostgreSQL Architecture                         │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│   Client Applications                                               │
-│        │ │ │                                                        │
-│        ▼ ▼ ▼                                                        │
-│   ┌─────────────────────────────────────────────────────────────┐   │
-│   │                    Postmaster (Main Process)                │   │
-│   │                    Listens on port 5432                     │   │
-│   └─────────────────────────────────────────────────────────────┘   │
-│        │                                                            │
-│        │ fork()                                                     │
-│        ▼                                                            │
-│   ┌─────────────────────────────────────────────────────────────┐   │
-│   │              Backend Processes (per connection)             │   │
-│   │   ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐           │   │
-│   │   │Backend 1│ │Backend 2│ │Backend 3│ │Backend N│           │   │
-│   │   └─────────┘ └─────────┘ └─────────┘ └─────────┘           │   │
-│   └─────────────────────────────────────────────────────────────┘   │
-│        │                                                            │
-│        ▼                                                            │
-│   ┌─────────────────────────────────────────────────────────────┐   │
-│   │                    Shared Memory                            │   │
-│   │   ┌──────────────┐ ┌──────────────┐ ┌──────────────┐        │   │
-│   │   │ Shared Buffer│ │  WAL Buffer  │ │  Lock Table  │        │   │
-│   │   │    Pool      │ │              │ │              │        │   │
-│   │   └──────────────┘ └──────────────┘ └──────────────┘        │   │
-│   └─────────────────────────────────────────────────────────────┘   │
-│        │                                                            │
-│        ▼                                                            │
-│   ┌─────────────────────────────────────────────────────────────┐   │
-│   │                 Background Workers                          │   │
-│   │   ┌───────────┐ ┌───────────┐ ┌───────────┐ ┌───────────┐   │   │
-│   │   │Autovacuum │ │ WAL Writer│ │Checkpointer│ │ BG Writer │   │   │
-│   │   └───────────┘ └───────────┘ └───────────┘ └───────────┘   │   │
-│   │   ┌───────────┐ ┌───────────┐                               │   │
-│   │   │Stats Coll.│ │ Archiver  │                               │   │
-│   │   └───────────┘ └───────────┘                               │   │
-│   └─────────────────────────────────────────────────────────────┘   │
-│        │                                                            │
-│        ▼                                                            │
-│   ┌─────────────────────────────────────────────────────────────┐   │
-│   │                    Disk Storage                             │   │
-│   │   ┌────────────┐ ┌────────────┐ ┌────────────┐              │   │
-│   │   │ Data Files │ │  WAL Files │ │ CLOG, etc. │              │   │
-│   │   │ (base/)    │ │ (pg_wal/)  │ │            │              │   │
-│   │   └────────────┘ └────────────┘ └────────────┘              │   │
-│   └─────────────────────────────────────────────────────────────┘   │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### JSONB — JSON Binary
-
-```sql
--- ═══════════════════════════════════════════════════════════════
--- СОЗДАНИЕ ТАБЛИЦЫ С JSONB
--- ═══════════════════════════════════════════════════════════════
-
-CREATE TABLE products (
-    id SERIAL PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    attributes JSONB DEFAULT '{}',  -- JSONB колонка
-    created_at TIMESTAMP DEFAULT NOW()
-);
-
--- WHY JSONB vs JSON:
--- JSONB хранит в бинарном формате → быстрее запросы
--- JSONB поддерживает индексы → O(log n) поиск
--- JSONB удаляет дубликаты ключей
--- JSON сохраняет порядок ключей (редко нужно)
-
-
--- ═══════════════════════════════════════════════════════════════
--- ВСТАВКА JSONB ДАННЫХ
--- ═══════════════════════════════════════════════════════════════
-
-INSERT INTO products (name, attributes) VALUES
-('iPhone 15 Pro', '{
-    "brand": "Apple",
-    "colors": ["black", "white", "gold"],
-    "specs": {
-        "storage": 256,
-        "ram": 8,
-        "screen": 6.1
-    },
-    "price": 999.99,
-    "in_stock": true
-}'),
-('Samsung Galaxy S24', '{
-    "brand": "Samsung",
-    "colors": ["black", "purple"],
-    "specs": {
-        "storage": 128,
-        "ram": 8,
-        "screen": 6.2
-    },
-    "price": 799.99,
-    "in_stock": true
-}');
-
-
--- ═══════════════════════════════════════════════════════════════
--- ЗАПРОСЫ К JSONB
--- ═══════════════════════════════════════════════════════════════
-
--- Получить значение по ключу (как JSON)
-SELECT attributes->'brand' FROM products;
--- Результат: "Apple" (с кавычками)
-
--- Получить значение как текст
-SELECT attributes->>'brand' FROM products;
--- Результат: Apple (без кавычек)
-
--- Вложенный доступ
-SELECT attributes->'specs'->>'storage' FROM products;
--- Результат: 256
-
--- Доступ по пути (PostgreSQL 14+)
-SELECT attributes['specs']['storage'] FROM products;
-
--- Проверка существования ключа
-SELECT * FROM products WHERE attributes ? 'brand';
-
--- Проверка значения
-SELECT * FROM products
-WHERE attributes->>'brand' = 'Apple';
-
--- Проверка вложенного значения
-SELECT * FROM products
-WHERE (attributes->'specs'->>'storage')::int > 128;
-
--- Содержит ли JSONB определённую структуру (@>)
-SELECT * FROM products
-WHERE attributes @> '{"brand": "Apple"}';
-
--- Поиск в массиве
-SELECT * FROM products
-WHERE attributes->'colors' ? 'black';
-
-
--- ═══════════════════════════════════════════════════════════════
--- JSONB ИНДЕКСЫ
--- ═══════════════════════════════════════════════════════════════
-
--- GIN индекс для всех операций
-CREATE INDEX idx_products_attrs ON products USING GIN (attributes);
-
--- Индекс на конкретный путь
-CREATE INDEX idx_products_brand
-ON products ((attributes->>'brand'));
-
--- Индекс для jsonb_path_ops (только @>)
-CREATE INDEX idx_products_attrs_path
-ON products USING GIN (attributes jsonb_path_ops);
-
--- WHY GIN:
--- GIN (Generalized Inverted Index) оптимален для:
--- - Полнотекстовый поиск
--- - JSONB ключи/значения
--- - Массивы
--- До 80% ускорение запросов
-
-
--- ═══════════════════════════════════════════════════════════════
--- ОБНОВЛЕНИЕ JSONB
--- ═══════════════════════════════════════════════════════════════
-
--- Добавить/обновить ключ
-UPDATE products
-SET attributes = attributes || '{"discount": 10}'
-WHERE id = 1;
-
--- Удалить ключ
-UPDATE products
-SET attributes = attributes - 'discount'
-WHERE id = 1;
-
--- Обновить вложенное значение
-UPDATE products
-SET attributes = jsonb_set(
-    attributes,
-    '{specs,storage}',
-    '512'
-)
-WHERE id = 1;
-
-
--- ═══════════════════════════════════════════════════════════════
--- АГРЕГАЦИИ С JSONB
--- ═══════════════════════════════════════════════════════════════
-
--- Группировка по JSONB полю
-SELECT
-    attributes->>'brand' as brand,
-    COUNT(*) as count,
-    AVG((attributes->>'price')::numeric) as avg_price
-FROM products
-GROUP BY attributes->>'brand';
-
--- Развернуть массив
-SELECT
-    name,
-    jsonb_array_elements_text(attributes->'colors') as color
-FROM products;
-```
-
-### PostgreSQL Extensions
-
-```sql
--- ═══════════════════════════════════════════════════════════════
--- PostGIS — Геопространственные данные
--- ═══════════════════════════════════════════════════════════════
-
-CREATE EXTENSION IF NOT EXISTS postgis;
-
-CREATE TABLE locations (
-    id SERIAL PRIMARY KEY,
-    name VARCHAR(255),
-    geom GEOMETRY(Point, 4326)  -- WGS84 координаты
-);
-
--- Вставка точки (долгота, широта)
-INSERT INTO locations (name, geom)
-VALUES ('Кремль', ST_SetSRID(ST_MakePoint(37.6173, 55.7520), 4326));
-
--- Найти места в радиусе 5 км
-SELECT name, ST_Distance(
-    geom::geography,
-    ST_SetSRID(ST_MakePoint(37.6, 55.75), 4326)::geography
-) as distance_m
-FROM locations
-WHERE ST_DWithin(
-    geom::geography,
-    ST_SetSRID(ST_MakePoint(37.6, 55.75), 4326)::geography,
-    5000  -- 5000 метров
-)
-ORDER BY distance_m;
-
-
--- ═══════════════════════════════════════════════════════════════
--- pgvector — AI/ML Embeddings
--- ═══════════════════════════════════════════════════════════════
-
-CREATE EXTENSION IF NOT EXISTS vector;
-
-CREATE TABLE documents (
-    id SERIAL PRIMARY KEY,
-    content TEXT,
-    embedding vector(1536)  -- OpenAI ada-002 dimensions
-);
-
--- Создание индекса для ANN поиска
-CREATE INDEX ON documents
-USING ivfflat (embedding vector_cosine_ops)
-WITH (lists = 100);
-
--- Семантический поиск (k-NN)
-SELECT content, 1 - (embedding <=> '[0.1, 0.2, ...]') as similarity
-FROM documents
-ORDER BY embedding <=> '[0.1, 0.2, ...]'  -- cosine distance
-LIMIT 5;
-
--- WHY pgvector:
--- RAG (Retrieval Augmented Generation) для LLM
--- Semantic search вместо keyword search
--- Recommendation systems
--- Image similarity
-
-
--- ═══════════════════════════════════════════════════════════════
--- TimescaleDB — Time-Series
--- ═══════════════════════════════════════════════════════════════
-
-CREATE EXTENSION IF NOT EXISTS timescaledb;
-
-CREATE TABLE metrics (
-    time TIMESTAMPTZ NOT NULL,
-    device_id INT NOT NULL,
-    temperature FLOAT,
-    humidity FLOAT
-);
-
--- Преобразовать в hypertable
-SELECT create_hypertable('metrics', 'time');
-
--- Автоматическая компрессия старых данных
-ALTER TABLE metrics SET (
-    timescaledb.compress,
-    timescaledb.compress_segmentby = 'device_id'
-);
-
-SELECT add_compression_policy('metrics', INTERVAL '7 days');
-
--- Continuous aggregates (материализованные агрегаты)
-CREATE MATERIALIZED VIEW metrics_hourly
-WITH (timescaledb.continuous) AS
-SELECT
-    time_bucket('1 hour', time) AS bucket,
-    device_id,
-    AVG(temperature) as avg_temp,
-    MAX(temperature) as max_temp
-FROM metrics
-GROUP BY bucket, device_id;
-```
-
-### VACUUM и Maintenance
-
-```sql
--- ═══════════════════════════════════════════════════════════════
--- VACUUM — Очистка мёртвых строк
--- ═══════════════════════════════════════════════════════════════
-
--- WHY нужен VACUUM:
--- PostgreSQL использует MVCC (Multi-Version Concurrency Control)
--- При UPDATE/DELETE старые версии строк остаются (dead tuples)
--- VACUUM освобождает место для повторного использования
-
--- Обычный VACUUM (не блокирует таблицу)
-VACUUM table_name;
-
--- VACUUM с анализом статистики
-VACUUM ANALYZE table_name;
-
--- VACUUM FULL — переписывает всю таблицу (блокирует!)
--- Использовать ТОЛЬКО при высоком bloat
-VACUUM FULL table_name;
-
--- Проверить bloat
-SELECT
-    relname as table_name,
-    n_dead_tup as dead_tuples,
-    n_live_tup as live_tuples,
-    round(n_dead_tup * 100.0 / NULLIF(n_live_tup + n_dead_tup, 0), 2) as dead_pct
-FROM pg_stat_user_tables
-ORDER BY n_dead_tup DESC
-LIMIT 10;
-
-
--- ═══════════════════════════════════════════════════════════════
--- AUTOVACUUM — Автоматическая очистка
--- ═══════════════════════════════════════════════════════════════
-
--- Проверить настройки
-SHOW autovacuum;
-SHOW autovacuum_vacuum_threshold;      -- 50 (minimum dead tuples)
-SHOW autovacuum_vacuum_scale_factor;   -- 0.2 (20% of table)
-
--- Формула: vacuum when dead_tuples > threshold + scale_factor * table_rows
-
--- Настройка для конкретной таблицы (высокая активность)
-ALTER TABLE high_activity_table SET (
-    autovacuum_vacuum_threshold = 100,
-    autovacuum_vacuum_scale_factor = 0.1,  -- 10%
-    autovacuum_analyze_threshold = 50,
-    autovacuum_analyze_scale_factor = 0.05
-);
-
-
--- ═══════════════════════════════════════════════════════════════
--- ANALYZE — Обновление статистики
--- ═══════════════════════════════════════════════════════════════
-
--- Обновить статистику для оптимизатора
-ANALYZE table_name;
-
--- Статистика по колонке
-ANALYZE table_name (column_name);
-
--- WHY ANALYZE важен:
--- Query planner использует статистику для выбора плана
--- Устаревшая статистика → плохие планы → медленные запросы
-
-
--- ═══════════════════════════════════════════════════════════════
--- REINDEX — Перестроение индексов
--- ═══════════════════════════════════════════════════════════════
-
--- Перестроить один индекс
-REINDEX INDEX idx_name;
-
--- Перестроить все индексы таблицы
-REINDEX TABLE table_name;
-
--- PostgreSQL 12+: CONCURRENTLY (без блокировки)
-REINDEX INDEX CONCURRENTLY idx_name;
-```
-
----
-
-## MySQL Deep Dive
-
-### Архитектура InnoDB
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                     MySQL InnoDB Architecture                       │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│   ┌─────────────────────────────────────────────────────────────┐   │
-│   │                      MySQL Server                           │   │
-│   │   ┌──────────────┐ ┌──────────────┐ ┌──────────────┐        │   │
-│   │   │   Parser     │ │  Optimizer   │ │   Executor   │        │   │
-│   │   └──────────────┘ └──────────────┘ └──────────────┘        │   │
-│   └─────────────────────────────────────────────────────────────┘   │
-│                              │                                      │
-│                              ▼                                      │
-│   ┌─────────────────────────────────────────────────────────────┐   │
-│   │                    InnoDB Storage Engine                    │   │
-│   │                                                             │   │
-│   │   IN-MEMORY STRUCTURES:                                     │   │
-│   │   ┌────────────────────────────────────────────────────┐    │   │
-│   │   │              Buffer Pool (up to 80% RAM)           │    │   │
-│   │   │   ┌─────────────┐ ┌─────────────┐ ┌─────────────┐  │    │   │
-│   │   │   │ Data Pages  │ │Index Pages  │ │ Change Buf  │  │    │   │
-│   │   │   └─────────────┘ └─────────────┘ └─────────────┘  │    │   │
-│   │   └────────────────────────────────────────────────────┘    │   │
-│   │   ┌─────────────┐ ┌─────────────┐ ┌─────────────┐           │   │
-│   │   │  Log Buffer │ │ Adaptive    │ │ Lock System │           │   │
-│   │   │             │ │ Hash Index  │ │             │           │   │
-│   │   └─────────────┘ └─────────────┘ └─────────────┘           │   │
-│   │                                                             │   │
-│   │   ON-DISK STRUCTURES:                                       │   │
-│   │   ┌─────────────┐ ┌─────────────┐ ┌─────────────┐           │   │
-│   │   │  Redo Log   │ │  Undo Log   │ │ Tablespace  │           │   │
-│   │   │ (Crash Rec.)│ │ (Rollback)  │ │ (.ibd files)│           │   │
-│   │   └─────────────┘ └─────────────┘ └─────────────┘           │   │
-│   │   ┌─────────────┐ ┌─────────────┐                           │   │
-│   │   │ System Tbsp │ │ Doublewrite │                           │   │
-│   │   │ (ibdata1)   │ │   Buffer    │                           │   │
-│   │   └─────────────┘ └─────────────┘                           │   │
-│   │                                                             │   │
-│   └─────────────────────────────────────────────────────────────┘   │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Buffer Pool
-
-```sql
--- ═══════════════════════════════════════════════════════════════
--- BUFFER POOL — Кэш данных в памяти
--- ═══════════════════════════════════════════════════════════════
-
--- Проверить текущий размер
-SHOW VARIABLES LIKE 'innodb_buffer_pool_size';
-
--- Рекомендация: 70-80% RAM для dedicated MySQL server
--- Например, для 16GB RAM:
-SET GLOBAL innodb_buffer_pool_size = 12884901888;  -- 12GB
-
--- Проверить статистику buffer pool
-SHOW ENGINE INNODB STATUS\G
-
--- Посмотреть hit ratio
-SELECT
-    (1 - (
-        Innodb_buffer_pool_reads /
-        Innodb_buffer_pool_read_requests
-    )) * 100 as buffer_pool_hit_ratio
-FROM (
-    SELECT
-        VARIABLE_VALUE as Innodb_buffer_pool_reads
-    FROM performance_schema.global_status
-    WHERE VARIABLE_NAME = 'Innodb_buffer_pool_reads'
-) reads,
-(
-    SELECT
-        VARIABLE_VALUE as Innodb_buffer_pool_read_requests
-    FROM performance_schema.global_status
-    WHERE VARIABLE_NAME = 'Innodb_buffer_pool_read_requests'
-) requests;
-
--- Хороший hit ratio: > 99%
-```
-
-### MySQL 8.0+ Features
-
-```sql
--- ═══════════════════════════════════════════════════════════════
--- WINDOW FUNCTIONS (MySQL 8.0+)
--- ═══════════════════════════════════════════════════════════════
-
--- Ранжирование
-SELECT
-    name,
-    department,
-    salary,
-    ROW_NUMBER() OVER (PARTITION BY department ORDER BY salary DESC) as rank_in_dept,
-    RANK() OVER (ORDER BY salary DESC) as overall_rank
-FROM employees;
-
--- Running total
-SELECT
-    order_date,
-    amount,
-    SUM(amount) OVER (ORDER BY order_date) as running_total
-FROM orders;
-
-
--- ═══════════════════════════════════════════════════════════════
--- CTEs (MySQL 8.0+)
--- ═══════════════════════════════════════════════════════════════
-
--- Simple CTE
-WITH high_value_customers AS (
-    SELECT customer_id, SUM(amount) as total
-    FROM orders
-    GROUP BY customer_id
-    HAVING SUM(amount) > 10000
-)
-SELECT c.name, h.total
-FROM customers c
-JOIN high_value_customers h ON c.id = h.customer_id;
-
--- Recursive CTE (иерархия)
-WITH RECURSIVE category_tree AS (
-    -- Base case
-    SELECT id, name, parent_id, 0 as level
-    FROM categories
-    WHERE parent_id IS NULL
-
-    UNION ALL
-
-    -- Recursive case
-    SELECT c.id, c.name, c.parent_id, ct.level + 1
-    FROM categories c
-    JOIN category_tree ct ON c.parent_id = ct.id
-)
-SELECT * FROM category_tree ORDER BY level, name;
-
-
--- ═══════════════════════════════════════════════════════════════
--- INVISIBLE INDEXES (MySQL 8.0+)
--- ═══════════════════════════════════════════════════════════════
-
--- Сделать индекс невидимым для оптимизатора
-ALTER TABLE products ALTER INDEX idx_price INVISIBLE;
-
--- WHY: Тестирование влияния индекса без его удаления
--- Если производительность упала → вернуть
-ALTER TABLE products ALTER INDEX idx_price VISIBLE;
-
-
--- ═══════════════════════════════════════════════════════════════
--- JSON FUNCTIONS (MySQL 8.0+)
--- ═══════════════════════════════════════════════════════════════
-
-CREATE TABLE products (
-    id INT PRIMARY KEY,
-    name VARCHAR(255),
-    details JSON
-);
-
-INSERT INTO products VALUES
-(1, 'Phone', '{"brand": "Apple", "storage": 256}');
-
--- Извлечение значения
-SELECT JSON_EXTRACT(details, '$.brand') as brand FROM products;
--- Или сокращённо:
-SELECT details->'$.brand' FROM products;
-
--- Как текст (без кавычек)
-SELECT details->>'$.brand' FROM products;
-
--- Поиск по JSON
-SELECT * FROM products
-WHERE JSON_EXTRACT(details, '$.storage') > 128;
-
--- Обновление JSON
-UPDATE products
-SET details = JSON_SET(details, '$.color', 'black')
-WHERE id = 1;
-```
-
----
-
-## SQLite Deep Dive
-
-### Архитектура
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                      SQLite Architecture                            │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│   Application Process                                               │
-│   ┌─────────────────────────────────────────────────────────────┐   │
-│   │                    SQLite Library                           │   │
-│   │   ┌──────────────────────────────────────────────────────┐  │   │
-│   │   │              SQL Compiler                            │  │   │
-│   │   │   ┌─────────┐ ┌─────────┐ ┌─────────────────────┐    │  │   │
-│   │   │   │ Tokenizer│ │ Parser │ │ Code Generator      │    │  │   │
-│   │   │   └─────────┘ └─────────┘ └─────────────────────┘    │  │   │
-│   │   └──────────────────────────────────────────────────────┘  │   │
-│   │   ┌──────────────────────────────────────────────────────┐  │   │
-│   │   │           Virtual Machine (VDBE)                     │  │   │
-│   │   │   Executes bytecode generated by compiler            │  │   │
-│   │   └──────────────────────────────────────────────────────┘  │   │
-│   │   ┌──────────────────────────────────────────────────────┐  │   │
-│   │   │                B-Tree Module                         │  │   │
-│   │   │   ┌─────────────────┐ ┌─────────────────┐            │  │   │
-│   │   │   │ Table B-Trees   │ │ Index B-Trees   │            │  │   │
-│   │   │   └─────────────────┘ └─────────────────┘            │  │   │
-│   │   └──────────────────────────────────────────────────────┘  │   │
-│   │   ┌──────────────────────────────────────────────────────┐  │   │
-│   │   │                   Pager                              │  │   │
-│   │   │   ┌─────────────────┐ ┌─────────────────┐            │  │   │
-│   │   │   │ Page Cache      │ │ Journal/WAL     │            │  │   │
-│   │   │   └─────────────────┘ └─────────────────┘            │  │   │
-│   │   └──────────────────────────────────────────────────────┘  │   │
-│   │   ┌──────────────────────────────────────────────────────┐  │   │
-│   │   │              OS Interface (VFS)                      │  │   │
-│   │   └──────────────────────────────────────────────────────┘  │   │
-│   └─────────────────────────────────────────────────────────────┘   │
-│                              │                                      │
-│                              ▼                                      │
-│   ┌─────────────────────────────────────────────────────────────┐   │
-│   │                   Single Database File                      │   │
-│   │                      (.db / .sqlite)                        │   │
-│   └─────────────────────────────────────────────────────────────┘   │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### WAL Mode — Критическая оптимизация
-
-```sql
--- ═══════════════════════════════════════════════════════════════
--- WAL MODE — Write-Ahead Logging
--- ═══════════════════════════════════════════════════════════════
-
--- Проверить текущий режим
-PRAGMA journal_mode;
-
--- Включить WAL (необратимо в рамках соединения)
-PRAGMA journal_mode = WAL;
-
--- WHY WAL:
--- Rollback mode: Lock всей БД при записи
--- WAL mode: Reads не блокируются writes
-
--- Сравнение производительности:
--- Rollback: ~500 writes/sec
--- WAL: ~3,600 writes/sec (7x faster!)
-
-
--- ═══════════════════════════════════════════════════════════════
--- ПОЛНАЯ ОПТИМИЗАЦИЯ SQLite
--- ═══════════════════════════════════════════════════════════════
-
--- Выполнить при каждом подключении:
-PRAGMA journal_mode = WAL;           -- Включить WAL
-PRAGMA synchronous = NORMAL;         -- Быстрее, всё ещё безопасно
-PRAGMA temp_store = MEMORY;          -- Temp таблицы в RAM
-PRAGMA mmap_size = 30000000000;      -- Memory-mapped I/O (30GB)
-PRAGMA cache_size = -64000;          -- 64MB page cache
-
--- SYNCHRONOUS levels:
--- FULL (default): fsync после каждой транзакции (медленно, безопасно)
--- NORMAL: fsync только на checkpoints (быстро, безопасно в WAL)
--- OFF: нет fsync (очень быстро, риск потери данных при crash)
-
-
--- ═══════════════════════════════════════════════════════════════
--- BUSY TIMEOUT — Ожидание при блокировке
--- ═══════════════════════════════════════════════════════════════
-
--- SQLite позволяет только одного writer'а
--- При конфликте — ждать до 5 секунд
-PRAGMA busy_timeout = 5000;
-
--- Альтернатива: обработка SQLITE_BUSY в коде
-
-
--- ═══════════════════════════════════════════════════════════════
--- VACUUM — Дефрагментация
--- ═══════════════════════════════════════════════════════════════
-
--- Перестроить базу данных (уменьшить размер файла)
-VACUUM;
-
--- WHY: После DELETE место не освобождается автоматически
--- VACUUM переписывает всю БД
-
--- Auto-vacuum (при создании БД)
-PRAGMA auto_vacuum = INCREMENTAL;
-
-
--- ═══════════════════════════════════════════════════════════════
--- ANALYZE — Статистика для оптимизатора
--- ═══════════════════════════════════════════════════════════════
-
-ANALYZE;  -- Обновить статистику всех таблиц
-
--- Проверить план запроса
-EXPLAIN QUERY PLAN
-SELECT * FROM users WHERE email = 'test@example.com';
-```
-
-### SQLite на Android (Room)
-
-```kotlin
-// ═══════════════════════════════════════════════════════════════
-// ROOM DATABASE С ОПТИМИЗАЦИЯМИ
-// ═══════════════════════════════════════════════════════════════
-
-@Database(
-    entities = [User::class, Order::class],
-    version = 1
-)
-abstract class AppDatabase : RoomDatabase() {
-    abstract fun userDao(): UserDao
-    abstract fun orderDao(): OrderDao
-
-    companion object {
-        @Volatile
-        private var INSTANCE: AppDatabase? = null
-
-        fun getInstance(context: Context): AppDatabase {
-            return INSTANCE ?: synchronized(this) {
-                val instance = Room.databaseBuilder(
-                    context.applicationContext,
-                    AppDatabase::class.java,
-                    "app_database"
-                )
-                // WHY: Room по умолчанию включает WAL на API 16+
-                // .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-
-                // Callback для оптимизаций
-                .addCallback(object : RoomDatabase.Callback() {
-                    override fun onOpen(db: SupportSQLiteDatabase) {
-                        super.onOpen(db)
-                        // Дополнительные PRAGMAs
-                        db.execSQL("PRAGMA temp_store = MEMORY")
-                        db.execSQL("PRAGMA cache_size = -8000") // 8MB
-                    }
-                })
-                .build()
-
-                INSTANCE = instance
-                instance
-            }
-        }
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════
-// DAO С ОПТИМИЗИРОВАННЫМИ ЗАПРОСАМИ
-// ═══════════════════════════════════════════════════════════════
-
-@Dao
-interface UserDao {
-    // Используй индексы в WHERE
-    @Query("SELECT * FROM users WHERE email = :email")
-    suspend fun findByEmail(email: String): User?
-
-    // Batch insert (одна транзакция)
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAll(users: List<User>)
-
-    // Пагинация с Room Paging
-    @Query("SELECT * FROM users ORDER BY created_at DESC")
-    fun getAllPaged(): PagingSource<Int, User>
-
-    // Избегай SELECT * для больших таблиц
-    @Query("SELECT id, name, email FROM users")
-    fun getAllBasic(): Flow<List<UserBasic>>
-}
-
-// ═══════════════════════════════════════════════════════════════
-// ИНДЕКСЫ В ENTITY
-// ═══════════════════════════════════════════════════════════════
-
-@Entity(
-    tableName = "users",
-    indices = [
-        Index(value = ["email"], unique = true),
-        Index(value = ["created_at"]),
-        // Composite index для частых запросов
-        Index(value = ["status", "created_at"])
-    ]
-)
-data class User(
-    @PrimaryKey(autoGenerate = true)
-    val id: Long = 0,
-    val name: String,
-    @ColumnInfo(name = "email")
-    val email: String,
-    @ColumnInfo(name = "status")
-    val status: String = "active",
-    @ColumnInfo(name = "created_at")
-    val createdAt: Long = System.currentTimeMillis()
-)
-```
-
----
-
-## Продвинутый SQL — где искать
-
-Оконные функции (`ROW_NUMBER`, `RANK`, `LAG`/`LEAD`, `SUM() OVER`), CTE и рекурсивные запросы — это язык SQL, а не свойство конкретного движка. Они разобраны один раз в [[databases-sql-fundamentals]]: там же порядок выполнения запроса, JOIN, подзапросы, `GROUP BY`/`HAVING` и типичные ошибки.
-
-Ниже — то, что от движка действительно зависит: планировщик и `EXPLAIN`, реализация изоляции, репликация.
-
-Диалектные различия, о которых стоит помнить при переносе таких запросов:
-
-| Возможность | PostgreSQL | MySQL | SQLite |
+| Question | PostgreSQL | MySQL with InnoDB | SQLite |
 |---|---|---|---|
-| Оконные функции | с 8.4 | с 8.0 | с 3.25 |
-| Рекурсивные CTE | да | с 8.0 | да |
-| `MATERIALIZED` / `NOT MATERIALIZED` у CTE | да (с 12) | нет | нет |
-| `FILTER (WHERE ...)` у агрегатов | да | нет (эмулируется `CASE`) | да |
+| Where does SQL execute? | In a database server, normally with a backend process per client connection | In the MySQL server using the selected engine | In a library inside the application process |
+| Where are earlier row states represented? | Tuple versions and visibility metadata, with cleanup/reuse work | Undo records support consistent reads and rollback; purge reclaims obsolete history | Journal-mode-dependent snapshots; WAL readers use committed database/WAL state |
+| What coordinates writes? | Locks, visibility rules, constraints, and chosen isolation | InnoDB locks, undo/MVCC, constraints, and chosen isolation | One active writer per database, coordinated through file/shared-memory locking |
+| What deployment responsibility appears? | Server identities, connections, resource admission, maintenance, recovery | Server and engine configuration, connections, maintenance, recovery | File ownership, connection/thread use, filesystem semantics, lifecycle and backup |
 
-## Оптимизация запросов
+These are starting distinctions, not capacity limits. PostgreSQL and MySQL do not have unlimited concurrent reads or database size in every relevant sense. SQLite is not confined to tiny prototypes, and multiple processes can use it when their access and filesystem assumptions fit. Avoid theoretical maximum-size tables that compare different limits, build options, and row-storage definitions as if they were practical sizing advice.
 
-### EXPLAIN ANALYZE
+SQL support is also versioned. Modern SQLite supports RIGHT and FULL OUTER JOIN, window functions, recursive CTEs, materialization hints, JSON functions and its own JSONB format. It supports application-defined functions and loadable extensions when the build and policy allow them. MySQL's InnoDB, NDB, and other engine behaviors must not be merged into a single capability row. PostgreSQL uses the PostgreSQL License, not simply the MIT license; its [license text](https://www.postgresql.org/about/licence/) defines the actual terms.
 
-```sql
--- ═══════════════════════════════════════════════════════════════
--- EXPLAIN — Показать план выполнения
--- ═══════════════════════════════════════════════════════════════
+## Versions reduce some blocking and create history to manage
 
--- PostgreSQL
-EXPLAIN SELECT * FROM users WHERE email = 'test@example.com';
+MVCC lets a reader use an appropriate earlier version rather than always waiting for a concurrent writer. It does not mean that every transaction gets one snapshot for its entire lifetime. The isolation level and operation determine that boundary. Nor does it eliminate locks: writers can conflict, explicit locking reads wait, and schema or maintenance operations have their own lock requirements.
 
--- С реальной статистикой выполнения
-EXPLAIN ANALYZE SELECT * FROM users WHERE email = 'test@example.com';
+PostgreSQL's [MVCC introduction](https://www.postgresql.org/docs/current/mvcc-intro.html) explains snapshot visibility alongside its locking mechanisms. Its normal Read Committed statements can see different committed states across a transaction. Repeatable Read provides a transaction snapshot with PostgreSQL's documented behavior, while Serializable adds protection against nonserializable outcomes and can require retries. The name Read Uncommitted is accepted but provides Read Committed behavior, not dirty reads. The reviewed two-connection exercises in [Databases Transactions Acid](databases-transactions-acid.md) demonstrate those distinctions.
 
--- Подробный вывод
-EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
-SELECT * FROM users WHERE email = 'test@example.com';
+InnoDB reconstructs earlier versions using [undo information](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-multi-versioning.html). Under its default Repeatable Read, consistent nonlocking reads normally use the established snapshot, while locking reads and writes have different rules. [The isolation manual](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-transaction-isolation-levels.html) explains record/gap/next-key behavior and why a unique-key lookup differs from a range. A generic “Repeatable Read permits phantoms” table is not a substitute for the actual engine's read and lock semantics.
 
--- MySQL
-EXPLAIN SELECT * FROM users WHERE email = 'test@example.com';
-
--- MySQL 8.0+ (подробнее)
-EXPLAIN ANALYZE SELECT * FROM users WHERE email = 'test@example.com';
-
--- SQLite
-EXPLAIN QUERY PLAN SELECT * FROM users WHERE email = 'test@example.com';
-
-
--- ═══════════════════════════════════════════════════════════════
--- КАК ЧИТАТЬ EXPLAIN
--- ═══════════════════════════════════════════════════════════════
-
--- PostgreSQL EXPLAIN output:
-/*
-Seq Scan on users  (cost=0.00..155.00 rows=1 width=200) (actual time=0.5..2.1 rows=1 loops=1)
-  Filter: (email = 'test@example.com'::text)
-  Rows Removed by Filter: 4999
-Planning Time: 0.1 ms
-Execution Time: 2.2 ms
-*/
-
--- Ключевые метрики:
--- cost: оценка стоимости (startup..total)
--- rows: оценочное количество строк
--- actual time: реальное время (ms)
--- Rows Removed by Filter: сколько строк отброшено
-
--- ПЛОХО: Seq Scan (Sequential Scan) = Full Table Scan
--- ХОРОШО: Index Scan, Index Only Scan
-
-
--- ═══════════════════════════════════════════════════════════════
--- ТИПЫ СКАНИРОВАНИЯ
--- ═══════════════════════════════════════════════════════════════
-
--- Seq Scan — полный скан таблицы (O(n))
--- Проблема: медленно для больших таблиц
-Seq Scan on users
-  Filter: (email = 'test@example.com')
-
--- Index Scan — поиск по индексу + чтение данных (O(log n))
-Index Scan using idx_users_email on users
-  Index Cond: (email = 'test@example.com')
-
--- Index Only Scan — данные только из индекса (O(log n), fastest)
--- Возможен если все нужные колонки в индексе
-Index Only Scan using idx_users_email_name on users
-  Index Cond: (email = 'test@example.com')
-
--- Bitmap Index Scan — для множества значений
-Bitmap Heap Scan on users
-  Recheck Cond: (status = 'active')
-  -> Bitmap Index Scan on idx_users_status
-       Index Cond: (status = 'active')
-
-
--- ═══════════════════════════════════════════════════════════════
--- ОПТИМИЗАЦИЯ ПО РЕЗУЛЬТАТАМ EXPLAIN
--- ═══════════════════════════════════════════════════════════════
-
--- ПРОБЛЕМА 1: Seq Scan вместо Index Scan
--- Решение: создать индекс
-CREATE INDEX idx_users_email ON users(email);
-
--- ПРОБЛЕМА 2: Высокий Rows Removed by Filter
--- Решение: добавить колонку в индекс или создать partial index
-CREATE INDEX idx_active_users ON users(email) WHERE status = 'active';
-
--- ПРОБЛЕМА 3: Sort cost высокий
--- Решение: индекс с правильным порядком
-CREATE INDEX idx_users_created ON users(created_at DESC);
-
--- ПРОБЛЕМА 4: Hash Join на больших таблицах
--- Решение: увеличить work_mem или оптимизировать JOIN
-
--- ПРОБЛЕМА 5: Nested Loop слишком много loops
--- Решение: убедиться что есть индекс для JOIN условия
+```mermaid
+flowchart LR
+    R[Reader needs an earlier visible state] --> P[PostgreSQL tuple visibility]
+    R --> I[InnoDB undo reconstruction]
+    R --> S[SQLite WAL snapshot boundary]
+    P --> C[Retain history while needed]
+    I --> C
+    S --> C
+    C --> M[Cleanup, purge, or checkpoint can be delayed]
 ```
 
-### Индексы — Best Practices
+A long-lived reader can therefore impose work even without blocking an ordinary update directly. PostgreSQL may need to retain tuple versions, InnoDB's purge cannot discard undo still needed by a read view, and SQLite may be unable to complete a checkpoint while an older reader is active. A read-only workload is not automatically maintenance-free. Bound transaction lifetimes, close idle transactions, and observe retained history rather than blaming every growth problem on the last writer.
+
+## WAL is an ordering rule, not one universal recovery algorithm
+
+Write-ahead logging requires the relevant log state to reach stable storage before dependent dirty data pages are written under the recovery protocol. A durable commit acknowledgement also depends on the selected flush policy and failure model. Updating a row in a memory buffer is not the same event as writing a page to disk, and generating a log record is not the same as durably flushing it.
+
+[PostgreSQL's WAL explanation](https://www.postgresql.org/docs/current/wal-intro.html) describes redo-based recovery and the relationship to data-file writes. Uncommitted tuple visibility is handled through its transaction/visibility machinery; it should not be described as implementing the complete ARIES analysis/redo/undo algorithm merely because it has WAL. ARIES is an important recovery design to study in [Database Internals Complete](database-internals-complete.md), with its own assumptions and mechanisms.
+
+InnoDB has [redo logging](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-redo-log.html) for recovery and undo information for rollback and earlier versions. The MySQL [binary log](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/binary-log.html) serves a different role, including replication and recovery workflows. “Redo log equals binlog” would hide a critical configuration boundary. Durability and recovery claims need the engine's flush settings, binary-log policy where relevant, storage behavior, and acknowledged-write contract.
+
+SQLite's rollback journal and WAL mode are different recovery/concurrency mechanisms. In WAL mode, committed changes reside in the WAL until checkpoint work transfers the appropriate pages back to the database file. A WAL file is not a user-managed replication stream or an automatic backup. While the database is live, copying only the main file can omit committed state; use a supported backup/snapshot procedure. [Databases Backup Recovery](databases-backup-recovery.md) explains why a recoverable copy and a running replica solve different problems.
+
+## PostgreSQL: processes, shared state, and resource budgets
+
+The [architecture tutorial](https://www.postgresql.org/docs/current/tutorial-arch.html) describes the server and backend processes. Backends share buffers and coordination structures, and background processes perform tasks such as WAL writing, checkpointing, and vacuum work. Historical diagrams that always include a separate statistics-collector process can become stale as implementation details change; use the target version's process and monitoring documentation.
+
+A backend per connection makes admission and pooling relevant, but no fixed “TCP creation always costs 20–50 ms” rule follows. Authentication, TLS, process work, placement, and load affect connection latency. A pool bounds and reuses server connections; transaction pooling also changes the lifetime of session state. Apply the actual pool contract to prepared statements, temporary objects, locks, and session settings. The executed pool exercises in [Database Design Optimization](database-design-optimization.md) are a better starting point than setting the largest possible connection count.
+
+Memory budgets must account for shared buffers, connection-associated work, concurrent query operators, maintenance, extensions, operating-system caching, and headroom. A per-operation allocation multiplied by simultaneous operators and sessions can exceed a casual “per query” estimate. Change resource settings to address measured work; raising a hash/sort budget is not a universal remedy for a slow join.
+
+## PostgreSQL JSON: representation, meaning, and indexable predicates
+
+PostgreSQL `json` preserves its input textual representation, including duplicate object members. `jsonb` stores a decomposed representation, does not preserve formatting/key order, and retains the last value for a duplicate key. The [JSON manual](https://www.postgresql.org/docs/current/datatype-json.html) explains those tradeoffs and indexing. Neither representation is universally faster for every workload, and arbitrary casts can fail if documents contain unexpected types.
+
+This complete fixture is used by the executable contract:
 
 ```sql
--- ═══════════════════════════════════════════════════════════════
--- КОГДА СОЗДАВАТЬ ИНДЕКСЫ
--- ═══════════════════════════════════════════════════════════════
-
--- 1. Колонки в WHERE
-SELECT * FROM orders WHERE customer_id = 123;
--- → CREATE INDEX idx_orders_customer ON orders(customer_id);
-
--- 2. Колонки в JOIN
-SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id;
--- → Индекс на orders.customer_id и customers.id (обычно PK)
-
--- 3. Колонки в ORDER BY
-SELECT * FROM products ORDER BY created_at DESC LIMIT 10;
--- → CREATE INDEX idx_products_created ON products(created_at DESC);
-
--- 4. Колонки с высокой селективностью
--- email: высокая (уникальные значения) ✓
--- status: низкая ('active'/'inactive') — индекс менее эффективен
-
-
--- ═══════════════════════════════════════════════════════════════
--- COMPOSITE (СОСТАВНЫЕ) ИНДЕКСЫ
--- ═══════════════════════════════════════════════════════════════
-
--- Порядок колонок важен!
-CREATE INDEX idx_orders_customer_date ON orders(customer_id, created_at);
-
--- Этот индекс работает для:
-SELECT * FROM orders WHERE customer_id = 123;  -- ✓
-SELECT * FROM orders WHERE customer_id = 123 AND created_at > '2024-01-01';  -- ✓
-SELECT * FROM orders WHERE customer_id = 123 ORDER BY created_at;  -- ✓
-
--- НЕ работает для:
-SELECT * FROM orders WHERE created_at > '2024-01-01';  -- ✗ (не leftmost)
-
--- Правило: индекс (A, B, C) работает для A, AB, ABC, но не для B, C, BC
-
-
--- ═══════════════════════════════════════════════════════════════
--- COVERING INDEX (Index-Only Scan)
--- ═══════════════════════════════════════════════════════════════
-
--- Если SELECT содержит только колонки из индекса — Index Only Scan
-CREATE INDEX idx_orders_covering
-ON orders(customer_id, created_at)
-INCLUDE (status, total);  -- PostgreSQL 11+
-
--- Теперь этот запрос не обращается к таблице:
-SELECT status, total FROM orders
-WHERE customer_id = 123 AND created_at > '2024-01-01';
-
-
--- ═══════════════════════════════════════════════════════════════
--- PARTIAL INDEX (Частичный индекс)
--- ═══════════════════════════════════════════════════════════════
-
--- Индексировать только нужные строки
-CREATE INDEX idx_active_orders
-ON orders(created_at)
-WHERE status = 'active';
-
--- Меньше размер индекса
--- Быстрее UPDATE/INSERT
--- Идеально для часто запрашиваемых подмножеств
-
-
--- ═══════════════════════════════════════════════════════════════
--- АНТИПАТТЕРНЫ
--- ═══════════════════════════════════════════════════════════════
-
--- 1. Функция над индексированной колонкой
-SELECT * FROM users WHERE LOWER(email) = 'test@example.com';  -- ✗ Index не используется
-
--- Решение: Expression index
-CREATE INDEX idx_users_email_lower ON users(LOWER(email));
-
--- 2. LIKE с wildcard в начале
-SELECT * FROM users WHERE name LIKE '%smith';  -- ✗ Index не используется
-
--- Решение: Full-text search или Trigram index
-CREATE INDEX idx_users_name_gin ON users USING GIN (name gin_trgm_ops);
-
--- 3. Implicit type conversion
-SELECT * FROM users WHERE phone = 12345;  -- phone is VARCHAR
--- ✗ Может не использовать индекс
-
--- 4. OR условия
-SELECT * FROM users WHERE email = 'a' OR name = 'b';  -- ✗ Может быть Seq Scan
--- Решение: UNION или composite index
+CREATE TABLE products (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tenant text NOT NULL,
+    name text NOT NULL,
+    attributes jsonb NOT NULL CHECK (jsonb_typeof(attributes) = 'object')
+);
+INSERT INTO products (tenant, name, attributes) VALUES
+('shop', 'Phone', '{"brand":"Alpha","specs":{"storage":256},"nullable":null}'),
+('shop', 'Tablet', '{"brand":"Beta","specs":{"storage":128}}');
 ```
 
----
-
-## Транзакции и Isolation Levels
-
-### Isolation Levels
+The shape constraint rejects an array at the root; it does not impose a complete product schema or authorize a tenant. Decide which values need relational columns/constraints and which can remain flexible attributes. A financial amount or shared referenced identity should not be hidden inside JSON merely to avoid choosing its type and rules.
 
 ```sql
--- ═══════════════════════════════════════════════════════════════
--- УРОВНИ ИЗОЛЯЦИИ ТРАНЗАКЦИЙ
--- ═══════════════════════════════════════════════════════════════
+SELECT attributes -> 'brand' AS json_value,
+       attributes ->> 'brand' AS text_value,
+       attributes #>> '{specs,storage}' AS storage_text
+FROM products WHERE id = 1;
 
--- 1. READ UNCOMMITTED (самый слабый)
--- Проблема: Dirty Read (чтение незакоммиченных данных)
--- PostgreSQL: не поддерживает, эквивалентен READ COMMITTED
+SELECT attributes -> 'absent' IS NULL AS absent_is_sql_null,
+       attributes -> 'nullable' IS NULL AS json_null_is_sql_null,
+       jsonb_typeof(attributes -> 'nullable') AS json_null_type
+FROM products WHERE id = 1;
+```
 
--- 2. READ COMMITTED (PostgreSQL default)
--- Видит только закоммиченные данные
--- Проблема: Non-repeatable Read (повторный SELECT может дать другой результат)
+The first query returns a JSON string, a text string, and text extracted from a nested number. In the second, a missing member produces SQL NULL, while the explicit JSON null remains a JSON value whose type is `null`. Text extraction maps JSON null to SQL NULL as well, so the operator you choose changes which distinction remains visible. The runtime fixture checks both cases.
 
--- 3. REPEATABLE READ (MySQL InnoDB default)
--- Повторные SELECT дают тот же результат
--- Проблема: Phantom Read (новые строки могут появиться)
-
--- 4. SERIALIZABLE (самый строгий)
--- Полная изоляция, как последовательное выполнение
--- Проблема: Низкая производительность, deadlocks
-
--- Установить уровень изоляции:
--- PostgreSQL
-SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
-
--- MySQL
-SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
-
-
--- ═══════════════════════════════════════════════════════════════
--- ПРИМЕР: DIRTY READ
--- ═══════════════════════════════════════════════════════════════
-
--- Session 1:                     -- Session 2:
-BEGIN;
-UPDATE accounts
-SET balance = balance - 100
+```sql
+UPDATE products
+SET attributes = jsonb_set(attributes, '{specs,storage}', '512')
 WHERE id = 1;
-                                  -- При READ UNCOMMITTED:
-                                  SELECT balance FROM accounts WHERE id = 1;
-                                  -- Видит новый баланс (ещё не закоммиченный)!
-ROLLBACK;  -- Откат!
-                                  -- Теперь Session 2 имеет неверные данные
 
-
--- ═══════════════════════════════════════════════════════════════
--- ПРИМЕР: NON-REPEATABLE READ
--- ═══════════════════════════════════════════════════════════════
-
--- Session 1 (READ COMMITTED):    -- Session 2:
-BEGIN;
-SELECT balance FROM accounts WHERE id = 1;
--- Результат: 1000
-                                  BEGIN;
-                                  UPDATE accounts SET balance = 500 WHERE id = 1;
-                                  COMMIT;
-
-SELECT balance FROM accounts WHERE id = 1;
--- Результат: 500 — другое значение!
-COMMIT;
-
-
--- ═══════════════════════════════════════════════════════════════
--- ПРИМЕР: PHANTOM READ
--- ═══════════════════════════════════════════════════════════════
-
--- Session 1 (REPEATABLE READ):   -- Session 2:
-BEGIN;
-SELECT COUNT(*) FROM orders WHERE status = 'pending';
--- Результат: 10
-                                  BEGIN;
-                                  INSERT INTO orders (status) VALUES ('pending');
-                                  COMMIT;
-
-SELECT COUNT(*) FROM orders WHERE status = 'pending';
--- При REPEATABLE READ: всё ещё 10 (snapshot)
--- При READ COMMITTED: 11 (phantom row)
-COMMIT;
-
-
--- ═══════════════════════════════════════════════════════════════
--- DEADLOCK
--- ═══════════════════════════════════════════════════════════════
-
--- Session 1:                     -- Session 2:
-BEGIN;
-UPDATE accounts SET balance = balance - 100 WHERE id = 1;
-                                  BEGIN;
-                                  UPDATE accounts SET balance = balance - 100 WHERE id = 2;
-
-UPDATE accounts SET balance = balance + 100 WHERE id = 2;
--- Ждёт Session 2...
-                                  UPDATE accounts SET balance = balance + 100 WHERE id = 1;
-                                  -- Ждёт Session 1...
-
--- DEADLOCK! БД обнаружит и откатит одну из транзакций
-
--- Решение: упорядочить доступ к ресурсам
--- Всегда обновлять accounts в порядке id
-UPDATE accounts SET balance = balance - 100 WHERE id = 1;
-UPDATE accounts SET balance = balance + 100 WHERE id = 2;
+SELECT jsonb_set('{}'::jsonb, '{missing,leaf}', '1');
+SELECT '{"a":{"x":1,"y":2}}'::jsonb || '{"a":{"x":9}}'::jsonb;
 ```
 
----
+The update changes a nested value without discarding `brand`. The next expression does not invent missing intermediate objects, and `||` replaces a conflicting top-level member rather than recursively merging nested objects. Treating either as an automatic deep-patch operation would lose or omit data. Concurrent updates still need an appropriate row/transaction contract; JSON syntax does not make independent read-modify-write cycles safe.
 
-## Репликация и High Availability
-
-### PostgreSQL Streaming Replication
-
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                PostgreSQL Streaming Replication                    │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│                      ┌─────────────────┐                            │
-│                      │    PRIMARY      │                            │
-│                      │    (Master)     │                            │
-│                      │                 │                            │
-│                      │  Writes + Reads │                            │
-│                      └────────┬────────┘                            │
-│                               │                                     │
-│                    WAL Sender │ (streaming)                         │
-│                               │                                     │
-│              ┌────────────────┼────────────────┐                    │
-│              │                │                │                    │
-│              ▼                ▼                ▼                    │
-│   ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐       │
-│   │    REPLICA 1    │ │    REPLICA 2    │ │    REPLICA 3    │       │
-│   │   (Standby)     │ │   (Standby)     │ │   (Standby)     │       │
-│   │                 │ │                 │ │                 │       │
-│   │   Reads Only    │ │   Reads Only    │ │   Reads Only    │       │
-│   └─────────────────┘ └─────────────────┘ └─────────────────┘       │
-│                                                                     │
-│   Synchronous vs Asynchronous:                                      │
-│   - Sync: Primary ждёт подтверждения от replica                     │
-│   - Async: Primary не ждёт (возможна потеря данных при failover)    │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
-### Базовая настройка репликации
-
-```bash
-# ═══════════════════════════════════════════════════════════════
-# PRIMARY (Master) конфигурация
-# ═══════════════════════════════════════════════════════════════
-
-# postgresql.conf на Primary:
-wal_level = replica
-max_wal_senders = 3
-wal_keep_size = 1GB
-
-# pg_hba.conf — разрешить репликацию:
-host replication replicator 10.0.0.0/24 md5
-
-# Создать пользователя для репликации:
-CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD 'secure_password';
-
-
-# ═══════════════════════════════════════════════════════════════
-# REPLICA (Standby) настройка
-# ═══════════════════════════════════════════════════════════════
-
-# Остановить PostgreSQL на replica
-sudo systemctl stop postgresql
-
-# Скопировать данные с primary
-pg_basebackup -h primary_host -U replicator -D /var/lib/postgresql/data -P
-
-# Создать standby.signal (PostgreSQL 12+)
-touch /var/lib/postgresql/data/standby.signal
-
-# postgresql.conf на Replica:
-primary_conninfo = 'host=primary_host user=replicator password=secure_password'
-hot_standby = on
-
-# Запустить replica
-sudo systemctl start postgresql
-```
+Index selection follows the predicate and operator class:
 
 ```sql
--- ═══════════════════════════════════════════════════════════════
--- МОНИТОРИНГ РЕПЛИКАЦИИ
--- ═══════════════════════════════════════════════════════════════
+CREATE INDEX products_gin ON products USING gin (attributes);
+CREATE INDEX products_brand ON products ((attributes ->> 'brand'));
 
--- На Primary: статус WAL senders
-SELECT
-    client_addr,
-    state,
-    sent_lsn,
-    write_lsn,
-    flush_lsn,
-    replay_lsn,
-    pg_wal_lsn_diff(sent_lsn, replay_lsn) as lag_bytes
-FROM pg_stat_replication;
-
--- На Replica: задержка репликации
-SELECT
-    now() - pg_last_xact_replay_timestamp() as replication_lag;
-
--- Проверить, что replica в режиме read-only
-SHOW transaction_read_only;  -- should be "on"
+SELECT id FROM products WHERE attributes @> '{"brand":"Alpha"}';
+SELECT id FROM products WHERE attributes ->> 'brand' = 'Alpha';
 ```
 
----
-
-## Практические задания
-
-### Задание 1: Проектирование e-commerce
+The default GIN `jsonb_ops` supports containment, supported existence operators, and indexable JSON-path matches. The alternative `jsonb_path_ops` supports `@>`, `@?`, and `@@`, but not key-existence operators such as `?`. It is not merely “the operator class for `@>` only.” An expression index on an extracted member is a different access path, and an index on the whole document does not automatically match every nested expression.
 
 ```sql
--- Спроектируй схему для e-commerce приложения:
--- - Users (покупатели и продавцы)
--- - Products (с JSONB атрибутами)
--- - Categories (иерархия)
--- - Orders (статусы, история)
--- - Reviews (рейтинги)
-
--- Требования:
--- 1. Нормализация до 3NF
--- 2. Правильные индексы
--- 3. Foreign Keys с CASCADE
--- 4. JSONB для гибких атрибутов товаров
--- 5. Recursive CTE для категорий
+CREATE INDEX products_path ON products USING gin (attributes jsonb_path_ops);
+SELECT id FROM products WHERE attributes @@ '$.brand == "Alpha"';
 ```
 
-### Задание 2: Оптимизация запросов
+The [PostgreSQL contract](examples/postgres_engine_contract.py) seeds a larger fixture and checks these access-path distinctions, as well as JSON representation, updates, shape refusal, vacuum, and reindex completion. Where it disables sequential scans, that setting is explicitly an **eligibility diagnostic**; it does not establish that the index is the natural best plan or a performance win. Compare real plans and measurements separately through [Database Design Optimization](database-design-optimization.md).
+
+## Extensions have their own installation, semantics, and lifecycle
+
+An extension can add types, operators, indexes, functions, and background behavior. Its package must be available for the server's platform/version, its SQL objects installed under appropriate privileges, and its upgrade/backup/recovery process understood. A managed service may support only selected versions or features. `CREATE EXTENSION IF NOT EXISTS` cannot install absent native binaries or prove that an existing extension has the intended version.
+
+PostGIS supplies spatial types and functions. [ST_DWithin](https://postgis.net/docs/ST_DWithin.html) uses the geometry's coordinate units for geometry arguments, and meters for geography arguments. A longitude/latitude geometry in SRID 4326 is not automatically a distance in meters. The index expression must fit the chosen geometry/geography predicate; casting a column in a query does not mean an index on a different expression is sufficient.
+
+pgvector adds vector types and distance/index operations. Choose dimension, embedding/version contract, metric, approximate-index parameters, and filter/authorization behavior together. A placeholder vector such as `[0.1,0.2,...]` is not runnable input, and an IVFFlat index should not be treated as a generic empty-table initialization ritual. The [project documentation](https://github.com/pgvector/pgvector) and [Vector Databases Guide](../../400-ai-ml/02-core-skills/vector-databases-guide.md) cover the actual choices; the reviewed PostgreSQL/pgvector exercise already demonstrates real queries and plans with stated limits.
+
+TimescaleDB adds time-series mechanisms whose APIs and policies depend on extension version. Current [Hypercore guidance](https://docs.tigerdata.com/use-timescale/latest/hypercore/) explains the row/column storage route. Historical `compress` and newer columnstore configuration examples should not be mixed into an unversioned recipe. Hypertables, retention, refresh windows, late arrivals, and continuous aggregate visibility each need an explicit policy. These capabilities do not come from core PostgreSQL merely because their SQL resembles ordinary DDL.
+
+## Maintenance preserves visibility and planning information
+
+PostgreSQL needs vacuum work to reclaim reusable space, maintain visibility information, and manage transaction-ID aging. [Routine vacuum guidance](https://www.postgresql.org/docs/current/routine-vacuuming.html) distinguishes ordinary `VACUUM` from `VACUUM FULL`. Ordinary vacuum generally permits ordinary reads/writes, but it takes locks and can conflict with other operations. It usually makes space reusable within the table rather than returning all freed space to the operating system.
+
+`VACUUM FULL` rewrites the table and requires a much stronger lock and extra space. It is not an automatic first response to a high estimated dead-tuple count. Diagnose retention, transaction age, growth patterns, free space, and actual workload first. `n_dead_tup` is an estimate of dead tuples, not a direct measurement of wasted bytes or an exact bloat percentage. A long transaction or replication-related retention can constrain cleanup even if autovacuum is enabled.
+
+`ANALYZE` updates statistics used by the planner; it does not itself compact rows. Index rebuilding is another operation. [REINDEX CONCURRENTLY](https://www.postgresql.org/docs/current/sql-reindex.html) reduces interference with ordinary writes compared with the conventional rebuild, but still has locks, waits, extra work, and restrictions. “Concurrently” does not mean lock-free or instant.
 
 ```sql
--- Дан медленный запрос:
-SELECT
-    u.name,
-    COUNT(o.id) as order_count,
-    SUM(o.total) as total_spent
-FROM users u
-LEFT JOIN orders o ON u.id = o.user_id
-WHERE o.created_at > '2024-01-01'
-GROUP BY u.id, u.name
-HAVING SUM(o.total) > 1000
-ORDER BY total_spent DESC
-LIMIT 10;
-
--- Задания:
--- 1. Запусти EXPLAIN ANALYZE
--- 2. Определи bottlenecks
--- 3. Создай необходимые индексы
--- 4. Перепиши запрос с CTE если нужно
--- 5. Сравни время до/после
+VACUUM (ANALYZE) products;
+REINDEX INDEX CONCURRENTLY products_brand;
 ```
 
-### Задание 3: Window Functions
+Run these outside an explicit transaction block in a disposable fixture with the appropriate privileges. The contract executes both and checks that the query result and resulting index validity are preserved. It does not simulate every concurrent maintenance conflict. In production, use observed thresholds, transaction/replication state, storage headroom, and a rollback/incident plan rather than copying the fixture's settings. Autovacuum is disabled only inside the owned deterministic test cluster, not recommended for deployment.
+
+## InnoDB: clustered records, undo, and buffer management
+
+InnoDB's [clustered index](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-index-types.html) normally organizes records by the primary key; if none is suitable, documented fallback rules apply. Secondary entries include the clustered-key columns needed to locate records. A long clustered key therefore affects more than the primary index. This differs from treating every PostgreSQL secondary index as though it stored a complete clustered primary record.
+
+The [buffer pool](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-buffer-pool.html) caches data/index pages and participates in managing dirty pages. Its size must fit the server's entire memory budget, query/connection demand, co-located processes, and operating environment. A dedicated-server percentage is a planning heuristic, not a universally safe setting. A high cumulative hit ratio can coexist with expensive tail-latency misses, lock waits, or a poor plan; inspect intervals and the work behind the ratio.
+
+Undo retained for a long consistent read requires purge work later, so “InnoDB needs no cleanup” is incorrect. Redo capacity, dirty-page pressure, checkpoints, and purge can affect sustained behavior even when a short isolated query is fast. Verify memory and log settings against the actual version, hardware, and durability target; do not copy a twelve-gigabyte allocation into an unknown machine.
+
+MySQL 8.4 supports window functions, CTEs, JSON features, and [invisible indexes](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/invisible-indexes.html). An invisible secondary index can be excluded from ordinary optimizer consideration while it remains maintained, so the experiment isolates some read-planning consequences rather than removing all write/storage cost. Important constraints and index restrictions still apply. The optimizer may choose different plans after visibility changes, and that outcome requires an actual workload measurement.
+
+MySQL's [JSON type](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/json.html) validates JSON and uses its own representation and functions. PostgreSQL `jsonb`, MySQL JSON, and SQLite JSONB are not binary interchange formats. Expressions such as JSON extraction, generated/indexed values, null handling, and collation need dialect-specific validation when migrating data or queries. The presence of a JSON column is not evidence that all three engines execute identical predicates.
+
+No MySQL server was installed for this review. These paragraphs rely on Oracle's official 8.4 manual, reached through its readable official mirror after direct `dev.mysql.com` requests returned 403. Treat them as documented behavior to test in the intended MySQL environment, not as locally measured performance or a certification of an existing production configuration.
+
+## SQLite: WAL snapshots, one writer, and checkpoint progress
+
+SQLite's [WAL documentation](https://sqlite.org/wal.html) explains concurrent readers and a writer, but also explicitly describes cases that return `SQLITE_BUSY`. Multiple connections/processes can share an appropriate local database; only one writer owns the write transaction at a time. WAL relies on shared-memory/file coordination and is not a general recipe for a database file on an arbitrary network filesystem.
+
+A WAL reader sees the committed state available at its snapshot boundary. If another connection commits after that read begins, the older reader does not simply acquire the new state halfway through its transaction. Attempting to turn that stale read snapshot into a writer can fail with `SQLITE_BUSY_SNAPSHOT`; continuing to retry only the last update is not the same as restarting the read/decision transaction.
+
+```mermaid
+sequenceDiagram
+    participant A as Connection A
+    participant D as SQLite database and WAL
+    participant B as Connection B
+    A->>D: BEGIN and read value 10
+    B->>D: Update value to 20 and commit
+    A->>D: Read again within old snapshot
+    D-->>A: Value 10
+    A->>D: Try to upgrade snapshot and write
+    D-->>A: SQLITE_BUSY_SNAPSHOT
+    A->>D: Roll back and begin a new decision
+    D-->>A: New read can observe value 20
+```
+
+A different conflict occurs when one writer holds a write transaction and another tries to begin one. A busy timeout can wait for some lock conflicts, but it does not make a stale snapshot correct, guarantee fairness, or create parallel writers. `BEGIN IMMEDIATE` can obtain the writer transaction earlier for a bounded read/decision/write operation, at the cost of holding that ownership earlier.
+
+Checkpointing moves eligible WAL state into the database file. A long reader can prevent complete checkpoint/truncation even while a writer commits. The [SQLite contract](examples/sqlite_engine_contract.py) shows a truncate checkpoint reporting busy with an active reader and succeeding after that reader releases its snapshot. An expanding WAL file is therefore a question about workload and checkpoint progress, not automatically evidence that the database is corrupt.
 
 ```sql
--- Напиши запросы используя Window Functions:
--- 1. Ранжирование продавцов по продажам в каждом регионе
--- 2. Скользящее среднее продаж за 7 дней
--- 3. Cumulative sum по месяцам
--- 4. Найти streak (последовательные дни покупок)
--- 5. Сравнение с предыдущим периодом (growth rate)
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
 ```
 
----
+These are explicit choices to read back and validate on the intended connections. WAL mode persists as a database setting and can be changed back when the appropriate access/locking conditions hold; it is not an irreversible connection optimization. Other PRAGMAs have different scopes and constraints. Do not assume every setting in a copied block applies to every future pooled connection.
 
-## Связь с другими темами
+With WAL and `synchronous=NORMAL`, the documented consistency protection differs from durability of the latest acknowledged commits after power loss or hard reboot. `FULL` adds the relevant commit synchronization work under the filesystem/storage assumptions. Neither setting is a universal promise about broken storage hardware. The old blanket “NORMAL is still safe” concealed the durability choice; the [PRAGMA documentation](https://sqlite.org/pragma.html) gives the mode-dependent details.
 
-[[databases-fundamentals-complete]] — Фундаментальные концепции баз данных (таблицы, ключи, индексы, ACID, нормализация) являются необходимым пререквизитом для изучения конкретных SQL СУБД. Без понимания нормальных форм, типов JOIN и isolation levels невозможно эффективно использовать PostgreSQL, MySQL или SQLite. Рекомендуется как обязательный предшествующий материал.
+The executable reads back NORMAL and FULL to verify configuration, but does not claim a power-loss experiment. It also tests WAL-to-rollback-mode transition after closing competing connections. There is no fixed “seven times faster” benchmark in this chapter: measure the required operation, synchronization setting, transaction grouping, storage, and concurrency together.
 
-[[nosql-databases-complete]] — NoSQL-базы данных представляют альтернативный подход к хранению данных, и понимание SQL помогает осознать, от чего именно отказывается каждый тип NoSQL. Многие проекты используют Polyglot Persistence (PostgreSQL для транзакций + Redis для кэша + MongoDB для документов), поэтому знание обоих миров необходимо. Рекомендуется изучать параллельно с SQL.
+## SQLite features and replacement semantics matter to clients
 
-[[database-internals-complete]] — Внутренние механизмы баз данных (B-Tree, WAL, MVCC, Buffer Pool) объясняют, почему PostgreSQL и MySQL ведут себя по-разному при одинаковых запросах. Понимание internals позволяет перейти от механического использования EXPLAIN ANALYZE к осознанной оптимизации: выбор storage engine, настройка параметров, понимание lock contention.
+SQLite [STRICT tables](https://sqlite.org/stricttables.html) strengthen type enforcement, yet still allow documented lossless coercions. In the fixture, text `'42'` becomes an integer while nonnumeric text is rejected for the integer column. Ordinary SQLite's affinity rules are different. A migration must decide whether it depends on permissive storage, rather than assuming a declared column type behaves identically in every engine.
 
-[[database-design-optimization]] — Практическая оптимизация запросов и проектирование схем являются прямым применением знаний из этого документа: индексы для ускорения WHERE, EXPLAIN ANALYZE для диагностики, cursor pagination вместо OFFSET. Рекомендуется как следующий шаг после изучения SQL СУБД для перехода к production-уровню.
+[SQLite JSONB](https://sqlite.org/json1.html) is an internal binary representation with its own performance properties, not PostgreSQL JSONB's format or a promise of identical lookup complexity. The runtime fixture observes a BLOB result and extracts its value. Feature/version/build checks also matter for [materialization hints](https://sqlite.org/lang_with.html), FTS5, application-defined functions, and [extension loading](https://sqlite.org/loadext.html). A feature being present in one Python SQLite build does not prove it exists in every Android system library.
 
-## Источники и дальнейшее чтение
+`INSERT OR REPLACE` is especially easy to misunderstand. Under the relevant conflict behavior, it deletes conflicting rows and inserts a replacement; a foreign-key cascade can therefore remove children. It is not shorthand for updating the existing parent in place. The [conflict documentation](https://sqlite.org/lang_conflict.html) defines the details, and the contract demonstrates a child disappearing after REPLACE while an `ON CONFLICT ... DO UPDATE` preserves it.
 
-### Теоретические основы
+For Android Room, choose entity constraints, DAO operations, transactions, migrations, and connection settings according to their actual semantics. An `OnConflictStrategy.REPLACE` annotation inherits the replacement hazard; use an appropriate update/upsert contract where that is what the application means. [Room's AUTOMATIC journal mode](https://developer.android.com/reference/androidx/room/RoomDatabase.JournalMode) has platform/resource-dependent behavior, so “WAL on every API16+ device” was too broad. A singleton also needs its second instance check under the synchronization boundary; the old double-checked construction omitted it.
 
-- Bernstein P., Goodman N. (1983). *Multiversion Concurrency Control — Theory and Algorithms.* ACM TODS. — Формальное определение MVCC, на котором основаны PostgreSQL и InnoDB.
-- Mohan C. et al. (1992). *ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking.* ACM TODS. — Алгоритм WAL-recovery, используемый PostgreSQL и InnoDB.
-- Berenson H. et al. (1995). *A Critique of ANSI SQL Isolation Levels.* ACM SIGMOD. — Формальный анализ недостатков SQL-92 определений isolation levels; введение Snapshot Isolation.
+Keep paging orders deterministic with a unique tie-breaker. A reactive `Flow` of a large unrestricted result is not the same as bounded paging. Do not label every list insert, caller workflow, or set of suspend functions one atomic business transaction without verifying the DAO/database transaction boundary. The mobile route in [Mobile Databases Complete](mobile-databases-complete.md) develops these concerns further; this engine exercise does not claim an Android/Room runtime test.
 
-### Практические руководства
+## Plans, replication, and recovery complete the engine contract
 
-- Ramakrishnan R., Gehrke J. (2002). *Database Management Systems*. — Полный университетский курс: SQL, query processing, concurrency control, recovery. Фундаментальный учебник для глубокого понимания реляционных СУБД.
-- Kleppmann M. (2017). *Designing Data-Intensive Applications*. — Главы о storage engines (B-Tree vs LSM-Tree), репликации (single-leader, multi-leader, leaderless) и транзакциях объясняют архитектурные решения PostgreSQL, MySQL и SQLite.
-- Petrov A. (2019). *Database Internals*. — Детальный разбор внутренних механизмов СУБД: от структуры страниц и buffer management до distributed transactions. Идеальное дополнение к практическому использованию SQL.
+A plan node is not a moral grade. Sequential scans, bitmap access, nested loops, and hash joins can each be appropriate. Compare estimates with actual rows, loops, waits, I/O and result size, rather than declaring every sequential scan bad and every index-only scan fastest. PostgreSQL index-only access also depends on visibility information, not merely listing all selected columns in the index. The prior storage exercise demonstrates that distinction.
 
----
+Composite-index prefix guidance is useful, but “a nonleading-column condition can never use the index” is too broad. The [current multicolumn-index manual](https://www.postgresql.org/docs/current/indexes-multicolumn.html) describes skip-scan behavior and other access possibilities; installed older versions can differ. Partial/expression predicates must match what the planner can prove, and arbitrary OR-to-UNION rewrites can change duplicate semantics. [Database Design Optimization](database-design-optimization.md) connects those mechanisms to checked counterexamples.
 
----
+Replication introduces another boundary. PostgreSQL physical streaming replays WAL state; logical replication has different object/schema/DDL and identity considerations. In MySQL, replication built around binary logging differs from InnoDB's local redo and from NDB's architecture. A synchronous acknowledgement may concern remote write, flush, or apply depending on the actual mode. It is not a generic proof that every read replica will immediately return the new row.
 
-## Проверь себя
+Avoid copying commands that stop an existing service or overwrite its data directory. The reviewed fixture in [Databases Replication Sharding](databases-replication-sharding.md) creates private clusters and demonstrates flush versus visibility and promotion under stated assumptions. Follow it with [Databases Backup Recovery](databases-backup-recovery.md) and [Databases Monitoring Security](databases-monitoring-security.md) for restores, restricted roles, lock diagnosis and configuration evidence. A production failover additionally needs ownership, fencing, client routing and recovery procedures.
 
-> [!question]- Почему PostgreSQL чаще рекомендуют для новых проектов по сравнению с MySQL?
-> PostgreSQL поддерживает полный ACID с MVCC без блокировки читателей, расширяемые типы данных (JSONB, массивы, hstore), мощные оконные функции, полнотекстовый поиск, CTE с рекурсией, partial и expression индексы. MySQL проще в настройке и имеет обширное сообщество, но исторически уступает в стандартоисполнении SQL и расширяемости.
+## Reproduce the evidence and extend it deliberately
 
-> [!question]- В каком сценарии SQLite лучший выбор, а когда его использовать нельзя?
-> SQLite идеален для мобильных приложений, встроенных систем, прототипирования и single-writer приложений — он serverless, zero-config, весь файл БД. Нельзя использовать при параллельной записи от нескольких процессов, высоком write-concurrency, сетевом доступе к БД и когда нужна репликация — для этого нужен PostgreSQL или MySQL.
+The SQLite script runs with the Python standard library. The PostgreSQL script requires `initdb`, `pg_ctl`, and `psql` on PATH and imports the [owned-cluster helper](examples/owned_postgres.py). It creates a private Unix-socket-only cluster, excludes ambient `PG*` settings, stops the owned server, and removes its temporary files. It never targets a running application database.
 
-> [!question]- Почему MVCC в PostgreSQL работает иначе, чем в MySQL/InnoDB, и как это влияет на vacuum?
-> PostgreSQL хранит старые версии строк в той же таблице (tuple versioning), поэтому требует VACUUM для очистки мёртвых строк. MySQL/InnoDB хранит старые версии в undo log — отдельном пространстве. Подход PostgreSQL упрощает reads, но создаёт bloat без регулярного vacuum. InnoDB не требует отдельной очистки, но undo log может расти при длинных транзакциях.
+```sh
+python3 300-systems/databases/examples/sqlite_engine_contract.py
+python3 300-systems/databases/examples/postgres_engine_contract.py
+```
 
-> [!question]- Когда использовать JSONB в PostgreSQL вместо отдельных таблиц?
-> JSONB подходит для полуструктурированных данных с переменной схемой (настройки пользователя, метаданные), когда структура меняется часто и JOIN по этим данным не нужен. Для данных с фиксированной структурой, частыми JOIN и необходимостью FK — используй обычные таблицы. JSONB поддерживает GIN-индексы для быстрого поиска.
+The scripts establish their named local behaviors, not throughput, power-loss durability, a MySQL installation, a physical mobile device, or a complete HA controller. Chapter SQL examples are additionally executed against their documented fixtures. Keep the actual output, runtime version, source date, and scope with the result when adapting the exercise.
 
----
+1. An ordinary reader does not block an update, yet history/WAL keeps growing. Explain the cleanup boundary separately for PostgreSQL, InnoDB, and SQLite.
+2. A JSON patch replaces a nested object and loses a sibling field. Explain the difference between top-level concatenation, path update, and deep merge.
+3. SQLite refuses an update from a stale read transaction. Explain why a longer busy timeout does not make the earlier decision valid.
+4. A maintenance command includes `CONCURRENTLY`. Identify which locking, waiting, disk-space and transaction restrictions still need investigation.
+5. A copied SQL query works on PostgreSQL but differs on SQLite or MySQL. Check representation, nulls, coercions, collation, isolation and feature version before assuming the optimizer is the problem.
 
-## Ключевые карточки
-
-Какой storage engine использует PostgreSQL?
-?
-PostgreSQL использует единый storage engine на основе heap-таблиц с MVCC (Multi-Version Concurrency Control). Каждая строка хранит xmin/xmax для управления видимостью версий. Индексы — B-Tree по умолчанию.
-
-Чем отличаются InnoDB и MyISAM в MySQL?
-?
-InnoDB — транзакционный движок с ACID, row-level locking, MVCC, foreign keys. MyISAM — нетранзакционный, table-level locking, быстрее для read-only. InnoDB — стандарт с MySQL 5.5, MyISAM практически не используется.
-
-Что такое WAL (Write-Ahead Logging)?
-?
-Механизм, при котором изменения сначала записываются в журнал (WAL), а затем применяются к данным. Обеспечивает durability: при сбое можно восстановить данные из WAL. Используется в PostgreSQL и SQLite (WAL mode).
-
-В чём особенность connection pooling (pgBouncer)?
-?
-pgBouncer держит пул постоянных соединений к PostgreSQL и распределяет их между клиентами. Создание TCP-соединения стоит 20-50 мс, из пула — 0.1-1 мс. Критично для серверов приложений с сотнями процессов.
-
-Что такое Partial Index в PostgreSQL?
-?
-Индекс, покрывающий только часть строк по условию: CREATE INDEX idx ON orders(status) WHERE status = 'pending'. Экономит место и быстрее обновляется. Полезен когда запросы фильтруют по конкретному подмножеству.
-
-Чем PostgreSQL JSONB отличается от JSON?
-?
-JSONB хранит данные в бинарном формате — быстрее чтение и поиск, поддержка GIN-индексов, операторы @> и ?. JSON хранит текст as-is — дешевле запись, но без индексов и медленнее поиск.
-
-Какие уровни изоляции поддерживает PostgreSQL?
-?
-Read Committed (по умолчанию), Repeatable Read, Serializable. PostgreSQL не поддерживает Read Uncommitted — он работает как Read Committed. Serializable использует SSI (Serializable Snapshot Isolation).
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[database-design-optimization]] | EXPLAIN ANALYZE, индексы, оптимизация запросов |
-| Следующий шаг | [[database-internals-complete]] | B-Tree, WAL, MVCC, Buffer Pool под капотом |
-| Углубиться | [[nosql-databases-complete]] | Альтернативный подход: MongoDB, Redis, Cassandra |
-| Смежная тема | [[caching-strategies]] | Redis как кэш перед PostgreSQL, стратегии инвалидации |
-| Обзор | [[databases-overview]] | Вернуться к карте раздела |
-
----
-
-*Создано: 2025-12-30*
-*Обновлено: 2025-12-30*
-*Источники: PostgreSQL/MySQL/SQLite официальная документация, DigitalOcean, Percona, PowerSync*
+For theory, study multiversion concurrency, snapshot-isolation anomalies and recovery algorithms through the primary-paper route in [Database Internals Complete](database-internals-complete.md) and [Databases Transactions Acid](databases-transactions-acid.md). Use those papers to ask precise questions, not to label every implementation with one historical algorithm. Current engine manuals and the executable schedules here supply the bridge from theory to observed behavior. Continue to [Nosql Databases Complete](nosql-databases-complete.md) for alternate models, while retaining the same discipline about operation guarantees and evidence.

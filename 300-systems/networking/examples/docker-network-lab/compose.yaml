@@ -1,0 +1,23 @@
+services:
+  edge:
+    image: ${LESSON_IMAGE:?set an already built local fixture image}
+    environment:
+      LESSON_ID: edge
+    networks: [front]
+    dns: [127.0.0.1]
+  api:
+    image: ${LESSON_IMAGE:?set an already built local fixture image}
+    environment:
+      LESSON_ID: api
+    networks: [front, back]
+    dns: [127.0.0.1]
+  store:
+    image: ${LESSON_IMAGE:?set an already built local fixture image}
+    environment:
+      LESSON_ID: store-fixture
+    networks: [back]
+    dns: [127.0.0.1]
+networks:
+  front: {}
+  back:
+    internal: true

@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="770" viewBox="0 0 1160 770">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#16202A"/>
+</marker>
+<marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#3F4E5C"/>
+</marker>
+<marker id="arrow-warn" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B91C1C"/>
+</marker>
+<marker id="arrow-obs" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B45309"/>
+</marker>
+<marker id="arrow-ok" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#047857"/>
+</marker>
+<marker id="arrow-ctx" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+<path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#1D4ED8"/>
+</marker>
+</defs>
+<rect width="1160" height="770" rx="12" fill="#FCFBF8" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="32" y="40" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#16202A">Inside a Decoder-Only Transformer: Tensor Shapes &amp; Autoregressive KV-Cache Loop</text>
+<text x="32" y="62" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" fill="#3F4E5C">Data flow from UTF-8 text to next-token ID during prefill and cached single-token decode.</text>
+<rect x="32" y="92" width="236" height="94" rx="10" fill="#FFF4ED" stroke="#C2410C" stroke-width="1.8"/>
+<text x="46" y="116" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">1. Input &amp; BPE Tokenizer</text>
+<text x="46.0" y="137.0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.2" fill="#3F4E5C">Text: &quot;The parcel was&quot;</text>
+<text x="46.0" y="155.0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.2" fill="#3F4E5C">Splits into subword IDs:</text>
+<text x="46.0" y="173.0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.2" fill="#3F4E5C">ids: [B, T]  (int32)</text>
+<rect x="32" y="224" width="236" height="94" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+<text x="46" y="248" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">2. Token Embedding Table</text>
+<text x="46.0" y="269.0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.2" fill="#3F4E5C">Lookup row per token ID</text>
+<text x="46.0" y="287.0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.2" fill="#3F4E5C">W_E: [V, d_model]</text>
+<text x="46.0" y="305.0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12.2" fill="#3F4E5C">x_0: [B, T, d_model]</text>
+<line x1="150" y1="186" x2="150" y2="224" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<rect x="304" y="88" width="522" height="504" rx="14" fill="#F8FAFC" stroke="#3730A3" stroke-width="2"/>
+<text x="322" y="114" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#3730A3">3. Repeated N Times (e.g. N = 32..80+ Transformer Layers)</text>
+<line x1="354" y1="138" x2="354" y2="572" stroke="#047857" stroke-width="3.6"/>
+<text x="334" y="425" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#047857" transform="rotate(-90 334 425)">Residual Stream x [B, T, d_model]</text>
+<rect x="388" y="134" width="422" height="56" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="402" y="158" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">Pre-Norm: RMSNorm</text>
+<text x="402.0" y="179.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">Produces normalized h = RMSNorm(x) without shifting mean</text>
+<rect x="388" y="206" width="422" height="154" rx="10" fill="#EEF2FF" stroke="#3730A3" stroke-width="1.8"/>
+<text x="402" y="230" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">Causal Multi-Head / GQA Self-Attention</text>
+<text x="402.0" y="251.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" fill="#3F4E5C">• Project from normalized h:  Q = hW_Q,  K = hW_K,  V = hW_V</text>
+<text x="402.0" y="268.5" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" fill="#3F4E5C">• Apply RoPE rotation to Q and K (relative positions)</text>
+<text x="402.0" y="286.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" fill="#3F4E5C">• Read past K,V from cache &amp; append new K,V (prefill T / decode +1)</text>
+<text x="402.0" y="303.5" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" fill="#3F4E5C">• Score = (Q K^T) / sqrt(d_k) + Causal Mask M</text>
+<text x="402.0" y="321.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" fill="#3F4E5C">• Weights = softmax(Score);  Out = (Weights · V) W_O</text>
+<text x="402.0" y="338.5" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.3" fill="#3F4E5C">• Note: MLA instead caches a compressed latent + decoupled RoPE key</text>
+<rect x="510" y="372" width="178" height="26" rx="13.0" fill="#ECFDF5" stroke="#047857" stroke-width="1.4"/><text x="599.0" y="389.5" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#047857">Residual Add: x = x + Attn</text>
+<rect x="388" y="412" width="422" height="56" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="402" y="436" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">Pre-Norm: RMSNorm</text>
+<text x="402.0" y="457.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">Produces normalized h_2 = RMSNorm(x) before feed-forward block</text>
+<rect x="388" y="480" width="422" height="68" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+<text x="402" y="504" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#16202A">Position-Wise SwiGLU FFN  (or MoE Top-k Router)</text>
+<text x="402.0" y="525.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">Non-linear per-token transform (~2/3 of dense weights)</text>
+<text x="402.0" y="543.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">MoE routes each token to k of E expert FFNs</text>
+<rect x="510" y="558" width="178" height="26" rx="13.0" fill="#ECFDF5" stroke="#047857" stroke-width="1.4"/><text x="599.0" y="575.5" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#047857">Residual Add: x = x + FFN</text>
+<path d="M 268 271 L 312 271 L 312 162 L 354 162" fill="none" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="354" y1="162" x2="388" y2="162" stroke="#047857" stroke-width="1.9" marker-end="url(#arrow-ok)"/>
+<line x1="599" y1="190" x2="599" y2="206" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="599" y1="360" x2="599" y2="372" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="510" y1="385" x2="358" y2="385" stroke="#047857" stroke-width="1.9" marker-end="url(#arrow-ok)"/>
+<line x1="354" y1="440" x2="388" y2="440" stroke="#047857" stroke-width="1.9" marker-end="url(#arrow-ok)"/>
+<line x1="599" y1="468" x2="599" y2="480" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="599" y1="548" x2="599" y2="558" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="510" y1="571" x2="358" y2="571" stroke="#047857" stroke-width="1.9" marker-end="url(#arrow-ok)"/>
+<rect x="862" y="92" width="268" height="102" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+<text x="876" y="116" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">4. Final RMSNorm &amp; LM Head</text>
+<text x="876.0" y="137.0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#3F4E5C">Last token [B, 1, d_model]</text>
+<text x="876.0" y="155.0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#3F4E5C">projects to vocab logits:</text>
+<text x="876.0" y="173.0" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#3F4E5C">logits: [B, V] (e.g. 128k)</text>
+<rect x="862" y="214" width="268" height="126" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+<text x="876" y="238" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">5. Decoding &amp; Sampler</text>
+<text x="876.0" y="259.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">1. Optional grammar mask (-inf)</text>
+<text x="876.0" y="277.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">2. Divide by Temperature T</text>
+<text x="876.0" y="295.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">3. softmax → probabilities</text>
+<text x="876.0" y="313.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">4. Filter (top-k / top-p / min-p)</text>
+<text x="876.0" y="331.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">5. Sample next integer token ID</text>
+<rect x="862" y="360" width="268" height="94" rx="10" fill="#FFF4ED" stroke="#C2410C" stroke-width="1.8"/>
+<text x="876" y="384" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">6. Detokenizer (Output Only)</text>
+<text x="876.0" y="405.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">Maps sampled ID → UTF-8 text</text>
+<text x="876.0" y="423.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">Streams &quot; cracked&quot; to user UI</text>
+<text x="876.0" y="441.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">Not used in decode feedback loop</text>
+<rect x="862" y="474" width="268" height="118" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+<text x="876" y="498" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">Layer KV Cache (HBM)</text>
+<text x="876.0" y="519.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">Stores past K, V (or MLA latent)</text>
+<text x="876.0" y="537.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">Prefill writes T; Decode reads</text>
+<text x="876.0" y="555.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" fill="#3F4E5C">all past &amp; appends 1 new token</text>
+<path d="M 826 143 L 862 143" fill="none" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="996" y1="194" x2="996" y2="214" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="996" y1="340" x2="996" y2="360" stroke="#16202A" stroke-width="1.9" marker-end="url(#arrow)"/>
+<line x1="810" y1="282" x2="862" y2="514" stroke="#1D4ED8" stroke-width="1.9" stroke-dasharray="5,4" marker-start="url(#arrow-ctx)" marker-end="url(#arrow-ctx)"/>
+<g transform="translate(836, 398) rotate(77.4)"><rect x="-48" y="-9" width="96" height="17" rx="4" fill="#FCFBF8"/><text x="0" y="3.5" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#1D4ED8">read / write K,V</text></g>
+<path d="M 1130 277 L 1146 277 L 1146 632 L 150 632 L 150 318" fill="none" stroke="#047857" stroke-width="1.9" marker-end="url(#arrow-ok)"/>
+<text x="640" y="622" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#047857">Autoregressive Decode Loop: append sampled token ID directly → Step 2 (Token Embeddings)</text>
+<rect x="32" y="654" width="1098" height="94" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+<text x="46" y="678" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#16202A">How to Read This Diagram (Tensor Shapes &amp; Key Distinctions)</text>
+<text x="46.0" y="699.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#3F4E5C">• B = batch size, T = sequence length (tokens), d_model = hidden vector size (e.g., 4,096), V = vocabulary size, d_k = per-head dimension.</text>
+<text x="46.0" y="717.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#3F4E5C">• Green feedback arrow returns the integer token ID to Step 2 (Token Embeddings), NOT Step 1 (Tokenizer).</text>
+<text x="46.0" y="735.0" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#3F4E5C">• Blue bidirectional dashed arrow shows Attention both reading cached past K,V entries and appending the new token&#x27;s K,V entry.</text>
+</svg>

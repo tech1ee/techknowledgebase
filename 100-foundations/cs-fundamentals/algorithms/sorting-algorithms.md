@@ -1,2131 +1,316 @@
 ---
-title: "Алгоритмы сортировки"
+title: Sorting Algorithms and Ordering Contracts
 created: 2025-12-30
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 difficulty: intermediate
 confidence: high
-cs-foundations:
-  - divide-and-conquer
-  - comparison-based-sorting
-  - in-place-algorithm
-  - stability-in-sorting
-  - lower-bound-omega-nlogn
-  - adaptive-algorithms
 prerequisites:
   - "[[arrays-strings]]"
   - "[[recursion-fundamentals]]"
   - "[[heaps-priority-queues]]"
   - "[[big-o-complexity]]"
+  - "[[divide-and-conquer]]"
+teaches:
+  - sorted-permutation-and-comparator-contracts
+  - stability-and-multiple-keys
+  - comparison-sorting-lower-bound
+  - insertion-selection-bubble-merge-quick-and-heap
+  - stable-counting-and-signed-radix
+  - adaptive-runs-and-introspective-fallback
+  - external-sorting-and-library-guarantees
+related:
+  - "[[searching-algorithms]]"
+  - "[[two-pointers-pattern]]"
+  - "[[intervals-pattern]]"
 tags:
   - topic/cs-fundamentals
   - type/deep-dive
   - level/intermediate
-  - interview
-related:
-  - "[[searching-algorithms]]"
-  - "[[divide-and-conquer]]"
-  - "[[two-pointers-pattern]]"
-
-reading_time: 89
-difficulty: 4
+reading_time: 55
 ---
 
-# Sorting Algorithms
+# Sorting Algorithms and Ordering Contracts
 
-## TL;DR
+Sorting should return the same observations in a specified order. That sounds simple until records have several keys, equal priorities must retain their arrival order, integer comparisons overflow, or the data no longer fits in memory. An algorithm name alone does not settle those questions.
 
-Sorting algorithms arrange elements in a specific order (ascending/descending). Comparison-based sorts (QuickSort, MergeSort, HeapSort) have O(n log n) lower bound; non-comparison sorts (Counting, Radix) can achieve O(n) for specific constraints. Modern languages use hybrid algorithms: TimSort (Python, Java objects), IntroSort (C++), Dual-Pivot QuickSort (Java primitives).
+A useful sorting contract says what “before” means, whether the input changes, how equal keys are treated, and which resource bounds matter. The fastest measured method for one distribution or representation need not be the right method for another. Prefer a suitable library operation in application code, while studying implementations to understand their guarantees and failure modes.
 
----
+This chapter builds on [[divide-and-conquer]] and [[heaps-priority-queues]]. Complete teaching implementations are available in [Kotlin](../examples/SortingAlgorithms.kt), [Python](../examples/sorting_models.py) and [Java](../examples/SortingJava.java). The merge and three-way quicksort implementations in the preceding chapter remain useful references; their existing verification is not counted again as new implementation work here.
 
-## Теоретические основы: формальный базис сортировки
+## Correctness needs both order and preservation
 
-### Нижняя граница Ω(n log n): почему быстрее нельзя
+A sorting result must be a **permutation of the input**, with adjacent outputs in nondecreasing order under the chosen comparison. Sortedness alone is insufficient: replacing `[1,2,3]` with `[1,1,1]` produces a sorted sequence but loses observations and creates duplicates.
 
-> **Теорема (Information-Theoretic Lower Bound):** Любой алгоритм сортировки, основанный на сравнениях, требует Ω(n log n) сравнений в худшем случае.
+For records, compare keys without confusing them with full object equality. Two payments can have the same amount but different IDs. A stable sort preserves their input order whenever the comparison treats their keys as equal. A sort by amount is not obliged to arrange those IDs alphabetically unless that is an additional key.
 
-**Доказательство через модель дерева решений (Decision Tree Model):**
+A comparator must be consistent: reversing arguments reverses the sign, greater-than relationships are transitive, and observations that compare equal must behave consistently against other observations. The [Java comparator contract](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Comparator.html) spells out these requirements and distinguishes comparison equality from `equals`. A cyclic “rock beats scissors” relation is unsuitable for ordinary sorting.
 
-Каждый comparison-based алгоритм можно представить как бинарное дерево, где каждый внутренний узел — сравнение `a[i] ≤ a[j]`, а каждый лист — одна из n! возможных перестановок. Дерево должно иметь ≥ n! листьев. Высота бинарного дерева с L листьями ≥ log₂(L). Следовательно:
+Do not compare arbitrary `Int` values with `a-b`; the subtraction can wrap and reverse the sign. Use `compareTo`, `Integer.compare` or a key-composition API. Expensive or stateful comparisons introduce another cost or correctness issue. In particular, a comparator that consults changing external state may disagree with itself during one sort.
 
-```
-h ≥ log₂(n!) = Σ log₂(k) для k=1..n ≥ n·log₂(n) - n·log₂(e) = Ω(n log n)
-                                        (по формуле Стирлинга: n! ≈ (n/e)^n · √(2πn))
-```
+### Stability preserves information from an earlier order
 
-Это означает, что **MergeSort и HeapSort асимптотически оптимальны** — они достигают нижней границы.
+Consider records `2:a, 1:b, 2:c, 1:d`, where the number is the key and the letter identifies the original observation. Sorting stably by the number gives `1:b, 1:d, 2:a, 2:c`. The pairs of letters retain their arrival order inside each key group.
 
-**Non-comparison sorts обходят эту границу**, потому что используют дополнительную информацию о данных (диапазон значений, разрядность), а не только результаты попарных сравнений. Counting Sort за O(n+k) — не противоречие, а другая вычислительная модель.
-
-### Стабильность: формальное определение
-
-> **Определение:** Алгоритм сортировки **стабилен** (stable), если для любых двух элементов a[i] = a[j], где i < j в исходном массиве, выполняется i' < j' в отсортированном массиве, где i' и j' — новые позиции этих элементов.
-
-| Алгоритм | Стабильный? | Почему |
-|----------|-------------|--------|
-| **MergeSort** | Да | При слиянии равных берёт из левой половины |
-| **InsertionSort** | Да | Вставляет после равных элементов |
-| **TimSort** | Да | Основан на MergeSort + InsertionSort |
-| **QuickSort** | Нет | Partition переставляет равные элементы |
-| **HeapSort** | Нет | Heap нарушает относительный порядок |
-
-Стабильность критична для **multi-key sorting**: сортировка по имени, затем по возрасту — стабильный sort сохраняет алфавитный порядок внутри одного возраста.
-
-### Корректность: loop invariant
-
-Корректность сортировки доказывается через **инвариант цикла** (loop invariant) — утверждение, истинное перед каждой итерацией:
-
-- **InsertionSort:** "Подмассив a[0..i-1] отсортирован и содержит те же элементы, что исходный a[0..i-1]"
-- **MergeSort:** "Merge(A, B) → C, где C содержит все элементы A∪B в отсортированном порядке" (доказывается индукцией по |A|+|B|)
-- **QuickSort:** "После Partition: все элементы левее pivot ≤ pivot, все правее ≥ pivot"
-
-Это метод Флойда (Robert Floyd, 1967) — формальная верификация через предусловия и постусловия, развитие идей Хоара (C.A.R. Hoare, 1969, "An Axiomatic Basis for Computer Programming").
-
-### Таксономия алгоритмов сортировки
-
-```
-                        SORTING ALGORITHMS
-                              │
-              ┌───────────────┴───────────────┐
-        Comparison-based                Non-comparison
-        Ω(n log n) lower bound          O(n+k) / O(n·d)
-              │                               │
-    ┌─────────┼──────────┐           ┌────────┼────────┐
-    │         │          │           │        │        │
- Simple    Divide &   Selection   Counting  Radix   Bucket
- O(n²)    Conquer    from heap
-    │      O(n log n)  O(n log n)
-    │         │          │
- Insertion  Merge     HeapSort
- Bubble    Quick
- Selection  (avg)
+```mermaid
+block-beta
+    columns 4
+    Title["Stable ordering uses key equality, not whole-record equality"]:4
+    A["2:a"] B["1:b"] C["2:c"] D["1:d"]
+    Note["Sort by number; preserve arrival order within each key"]:4
+    O1["1:b"] O2["1:d"] O3["2:a"] O4["2:c"]
 ```
 
-### Историческая атрибуция
-
-| Алгоритм | Автор | Год | Контекст |
-|----------|-------|-----|----------|
-| **MergeSort** | John von Neumann | 1945 | Одна из первых программ для EDVAC |
-| **InsertionSort** | — | древность | Так сортируют карты в руке |
-| **QuickSort** | C.A.R. Hoare | 1961 | Статья "Algorithm 64" в CACM |
-| **HeapSort** | J.W.J. Williams | 1964 | Одновременно с изобретением heap |
-| **Counting Sort** | Harold Seward | 1954 | MIT Master's thesis |
-| **Radix Sort** | Herman Hollerith | 1887 | Перфокарточные машины для переписи |
-| **TimSort** | Tim Peters | 2002 | Для CPython, адаптивный гибрид |
-| **IntroSort** | David Musser | 1997 | QuickSort + HeapSort fallback |
-
-> **Knuth, "The Art of Computer Programming", Vol. 3 (1973)** — фундаментальная монография по сортировке и поиску, содержит математический анализ среднего числа сравнений для каждого алгоритма.
-
-**Связи:** [[big-o-complexity]] (анализ сложности), [[heaps-priority-queues]] (HeapSort), [[divide-and-conquer]] (MergeSort, QuickSort)
-
----
-
-## Часть 1: Интуиция без кода
-
-> **Цель:** понять ИДЕЮ сортировки до любого кода. Если ты понимаешь эти аналогии — ты уже понимаешь сортировку.
-
-### Ты уже умеешь сортировать
-
-Ты делаешь сортировку каждый день, даже не задумываясь:
-
-| Ситуация | Что ты делаешь | Это и есть... |
-|----------|----------------|---------------|
-| **Раскладываешь карты в руке** | Берёшь новую карту, вставляешь на нужное место | Insertion Sort |
-| **Расставляешь книги на полке** | Находишь самую маленькую, ставишь первой, повторяешь | Selection Sort |
-| **Разбираешь стопку экзаменов** | Делишь пополам, сортируешь каждую часть, сливаешь | Merge Sort |
-| **Ставишь человека по росту** | Выбираешь "среднего", все меньше — налево, больше — направо | QuickSort |
-
-### Аналогия 1: Библиотека
-
-Представь, что ты библиотекарь с 1000 книг на полу. Тебе нужно расставить их по алфавиту.
-
-**Способ 1 (Selection Sort):**
-Находишь книгу на "А", ставишь первой. Потом ищешь следующую "А", ставишь второй. И так далее.
-- **Проблема:** каждый раз ищешь по ВСЕМ оставшимся книгам.
-- **Время:** очень долго (1000 × 1000 = миллион сравнений)
-
-**Способ 2 (Merge Sort):**
-Раздаёшь книги 10 помощникам. Каждый сортирует свои 100 книг. Потом вы вместе СЛИВАЕТЕ отсортированные стопки.
-- **Преимущество:** работаете параллельно, слияние быстрое
-- **Время:** намного быстрее!
-
-**Способ 3 (QuickSort):**
-Берёшь случайную книгу (скажем, на "М"). Просишь всех: "книги до М — налево, после М — направо". Теперь у тебя две стопки. Повторяешь для каждой.
-- **Преимущество:** не нужна дополнительная память
-- **Время:** обычно быстрее всех!
-
-### Аналогия 2: Раздача карт в покере
-
-Когда ты получаешь карты в игре:
-
-```
-Ты получаешь карты по одной: 7♥, 2♠, K♦, 5♣, 9♥
-
-Как ты их сортируешь в руке?
-
-Вариант А: Каждую новую карту вставляешь на своё место
-           (Insertion Sort — так делает большинство людей!)
-
-Вариант Б: Раскладываешь все карты, потом ищешь наименьшую
-           (Selection Sort — медленнее)
-
-Вариант В: Делишь карты пополам, сортируешь каждую половину
-           (Merge Sort — излишне для 5 карт)
-```
-
-**Важный инсайт:** Для МАЛЕНЬКИХ наборов данных (< 50 элементов) простые алгоритмы часто быстрее! Поэтому TimSort использует Insertion Sort для маленьких участков.
-
-### Аналогия 3: Очередь по росту
-
-Учитель физкультуры хочет выстроить класс из 30 человек по росту.
-
-**Способ "Пузырёк" (Bubble Sort):**
-Проходим вдоль очереди. Если сосед слева выше соседа справа — меняем местами. Повторяем пока все не встанут правильно. Самые высокие "всплывают" вверх как пузырьки.
-
-**Способ "Разделяй и властвуй" (QuickSort):**
-```
-1. Учитель встаёт в середину: "Кто ниже меня — налево, выше — направо"
-2. Теперь два "подкласса" по 15 человек
-3. В каждом подклассе выбирается свой "средний"
-4. Повторяем пока в группах по 1-2 человека
-5. Все автоматически стоят по росту!
-```
-
-### Главный инсайт: Разные задачи — разные алгоритмы
-
-| Если тебе нужно... | Используй... | Почему |
-|--------------------|--------------|--------|
-| Отсортировать 10 элементов | Insertion Sort | Простой, быстрый для малых n |
-| Отсортировать миллион | QuickSort/MergeSort | O(n log n) критичен |
-| Сохранить порядок равных | MergeSort | Стабильная сортировка |
-| Работать с малой памятью | HeapSort | O(1) доп. памяти |
-| Сортировать оценки 1-5 | Counting Sort | O(n) для малого диапазона |
-
----
-
-## Часть 2: Почему сортировка сложна для понимания?
-
-> **Цель:** понять, что сортировка — НЕ простая тема, и какие именно аспекты вызывают трудности.
-
-### История: 16 лет до правильного binary search
-
-Джон Бентли (автор "Programming Pearls") утверждал, что **90% профессиональных программистов не могут правильно написать бинарный поиск**. А это проще сортировки!
-
-**Почему сортировка ещё сложнее:**
-
-| Аспект | Трудность |
-|--------|-----------|
-| **Границы индексов** | off-by-one ошибки в low, high, mid |
-| **Условия выхода** | Когда рекурсия останавливается? |
-| **Partition в QuickSort** | Два разных схемы (Lomuto vs Hoare) путают |
-| **Стабильность** | Неочевидно, когда это важно |
-| **Выбор pivot** | Почему первый/последний элемент — плохо? |
-
-### Почему студенты путаются в QuickSort
-
-**Исследования показывают типичные заблуждения:**
-
-1. **"Pivot всегда встаёт на своё место"**
-   - В Lomuto — да
-   - В Hoare — НЕТ! Pivot может быть где угодно в левой части
-
-2. **"QuickSort всегда O(n log n)"**
-   - НЕТ! На отсортированном массиве с плохим pivot — O(n²)
-   - Поэтому важен random pivot или median-of-three
-
-3. **"Partition — это просто"**
-   - Джон Бентли признавал, что годами использовал схему Хоара, не понимая её до конца
-   - Lomuto проще для понимания, но в 3 раза больше swap-ов
-
-### Визуальное мышление vs Код
-
-**Проблема:** сортировка легко визуализируется (переставь карты), но код НЕ интуитивен.
-
-```
-Визуально понятно:              В коде НЕ очевидно:
-┌───┬───┬───┬───┬───┐
-│ 5 │ 2 │ 8 │ 1 │ 9 │          var i = low - 1
-└───┴───┴───┴───┴───┘          for (j in low until high) {
-         ↓                         if (arr[j] <= pivot) {
-┌───┬───┬───┬───┬───┐                  i++
-│ 1 │ 2 │ 5 │ 8 │ 9 │                  swap(arr[i], arr[j])
-└───┴───┴───┴───┴───┘              }
-                               }
-```
-
-**Решение:** трассировка с конкретными числами (см. раздел "Как это работает").
-
-### Что отличает новичка от эксперта
-
-| Новичок | Эксперт |
-|---------|---------|
-| Запоминает код | Понимает ИНВАРИАНТ алгоритма |
-| Путает Lomuto и Hoare | Знает когда какой использовать |
-| Не думает о worst case | Всегда проверяет edge cases |
-| Использует один алгоритм | Выбирает алгоритм под задачу |
-| Пишет сортировку с нуля | Использует встроенные функции |
-
----
-
-## Часть 3: Ментальные модели для сортировки
-
-> **Цель:** дать 3 разных способа ДУМАТЬ о сортировке. Выбери тот, который тебе ближе.
-
-### Модель 1: "Сравни и переставь"
-
-**Идея:** Сортировка = повторять "сравни два элемента → переставь если нужно".
-
-```
-┌─────────────────────────────────────────────────────┐
-│   Любая comparison-based сортировка сводится к:    │
-│                                                     │
-│   1. Выбрать два элемента для сравнения            │
-│   2. Если arr[i] > arr[j] → swap                   │
-│   3. Повторить достаточное количество раз          │
-│                                                     │
-│   Разница между алгоритмами — В ПОРЯДКЕ сравнений  │
-└─────────────────────────────────────────────────────┘
-```
-
-**Алгоритмы через эту модель:**
-- **Bubble Sort:** сравниваем СОСЕДЕЙ, слева направо, много раз
-- **Selection Sort:** сравниваем ПЕРВЫЙ С ОСТАЛЬНЫМИ, находим минимум
-- **Insertion Sort:** сравниваем НОВЫЙ элемент С УЖЕ ОТСОРТИРОВАННЫМИ
-
-**Когда использовать:** для понимания простых O(n²) алгоритмов.
-
-### Модель 2: "Разделяй и властвуй"
-
-**Идея:** Большую задачу разбить на маленькие, решить их, собрать результат.
-
-```
-┌─────────────────────────────────────────────────────┐
-│              DIVIDE AND CONQUER                     │
-│                                                     │
-│   РАЗДЕЛИТЬ: [5,2,8,1] → [5,2] + [8,1]             │
-│                                                     │
-│   РЕШИТЬ:    [5,2] → [2,5]                         │
-│              [8,1] → [1,8]                          │
-│                                                     │
-│   СОЕДИНИТЬ: [2,5] + [1,8] → [1,2,5,8]             │
-│                                                     │
-│   База: массив из 1 элемента УЖЕ отсортирован     │
-└─────────────────────────────────────────────────────┘
-```
-
-**Алгоритмы через эту модель:**
-- **MergeSort:** DIVIDE легко (пополам), CONQUER сложнее (слияние)
-- **QuickSort:** DIVIDE сложнее (partition), CONQUER легко (ничего не делаем!)
-
-**Когда использовать:** для понимания O(n log n) алгоритмов.
-
-### Модель 3: "Структура данных решает"
-
-**Идея:** Используем специальную структуру данных, которая поддерживает порядок.
-
-```
-┌─────────────────────────────────────────────────────┐
-│         SORTING THROUGH DATA STRUCTURES            │
-│                                                     │
-│   Heap (куча):                                      │
-│   • Добавить все элементы в max-heap               │
-│   • Извлекать максимум по одному                   │
-│   • Результат: отсортированный массив              │
-│                                                     │
-│   BST (дерево):                                     │
-│   • Добавить все элементы в BST                    │
-│   • In-order обход                                  │
-│   • Результат: отсортированный массив              │
-└─────────────────────────────────────────────────────┘
-```
-
-**Алгоритм через эту модель:**
-- **HeapSort:** build heap + extract max repeatedly
-
-**Когда использовать:** когда важна память O(1) и гарантированное O(n log n).
-
-### Модель 4: "Не сравнивай, а считай" (Non-comparison)
-
-**Идея:** Если знаем диапазон значений — можем посчитать без сравнений.
-
-```
-┌─────────────────────────────────────────────────────┐
-│              COUNTING, NOT COMPARING                │
-│                                                     │
-│   Оценки студентов: [3, 1, 2, 3, 2, 1, 3, 2]       │
-│   Диапазон: 1-3 (всего 3 возможных значения)       │
-│                                                     │
-│   Считаем:                                          │
-│   • count[1] = 2  (две единицы)                    │
-│   • count[2] = 3  (три двойки)                     │
-│   • count[3] = 3  (три тройки)                     │
-│                                                     │
-│   Результат: [1,1,2,2,2,3,3,3]                     │
-│   Время: O(n + k) где k = диапазон                 │
-└─────────────────────────────────────────────────────┘
-```
-
-**Алгоритмы через эту модель:**
-- **Counting Sort:** считаем сколько каждого значения
-- **Radix Sort:** сортируем по цифрам (единицы → десятки → сотни)
-- **Bucket Sort:** раскладываем по "корзинам"
-
-**Когда использовать:** для integers в известном диапазоне.
-
-### Как выбрать ментальную модель?
-
-```
-                    Какие данные?
-                         │
-         ┌───────────────┼───────────────┐
-         │               │               │
-    Integers в      Любые данные    Данные почти
-    малом диапазоне?  с сравнением?   отсортированы?
-         │               │               │
-         ↓               ↓               ↓
-    Модель 4:       Модель 2:       Модель 1:
-    "Считай"        "Разделяй"      "Вставляй"
-    Counting Sort   MergeSort/      Insertion Sort
-                    QuickSort       (или TimSort)
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-Представьте поисковую систему с миллиардами веб-страниц. Когда пользователь ищет "best restaurants near me", система должна:
-1. Найти релевантные страницы
-2. **Отсортировать по релевантности** за миллисекунды
-3. Показать топ-10 результатов
-
-Без эффективной сортировки каждый поиск занимал бы минуты вместо миллисекунд.
-
-**Где используется:**
-
-| Область | Применение | Масштаб |
-|---------|------------|---------|
-| Базы данных | ORDER BY, индексы | Миллиарды записей |
-| E-commerce | Сортировка товаров по цене/рейтингу | Миллионы товаров |
-| Социальные сети | Лента новостей по времени/релевантности | Миллиарды постов |
-| Финансы | Транзакции по времени | Триллионы операций/год |
-| Операционные системы | Планирование процессов по приоритету | Непрерывно |
-
-**Статистика важности:**
-
-- 25-30% времени CPU тратится на сортировку в типичных приложениях
-- Amazon обрабатывает ~35 заказов/секунду — каждый требует сортировки доступных складов
-- Google сортирует петабайты данных ежедневно для обновления индекса
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| Arrays | Сортировка работает с массивами, понимание индексации обязательно | [[arrays-strings]] |
-| Big O Notation | Анализ сложности алгоритмов O(n log n) vs O(n²) | [[big-o-complexity]] |
-| Recursion | MergeSort и QuickSort — рекурсивные алгоритмы | [[recursion-fundamentals]] |
-| Heaps | HeapSort использует структуру данных heap | [[heaps-priority-queues]] |
-| **CS: Divide & Conquer** | Ключевой паттерн для QuickSort и MergeSort | Разделяй и властвуй |
-| **CS: Amortized Analysis** | Понимание "среднего" случая для QuickSort | Амортизированный анализ |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь, что у тебя есть карточки с числами, разбросанные на столе:
-
-```
-[8] [3] [1] [5] [2]
-```
-
-**Сортировка** — это когда мы расставляем их по порядку:
-
-```
-[1] [2] [3] [5] [8]
-```
-
-Есть разные способы это сделать:
-- **Простой способ**: берём самую маленькую карточку, ставим первой, повторяем
-- **Умный способ**: делим карточки пополам, сортируем каждую половину, потом соединяем
-
-### Формальное определение
-
-**Сортировка** — алгоритм упорядочивания элементов последовательности согласно заданному отношению порядка.
-
-Для массива A[0..n-1] с функцией сравнения ≤:
-- **Результат**: перестановка A' такая, что A'[0] ≤ A'[1] ≤ ... ≤ A'[n-1]
-- **Стабильная сортировка**: если A[i] = A[j] и i < j, то в результате относительный порядок сохраняется
-
-**Нижняя граница**: любая comparison-based сортировка требует Ω(n log n) сравнений в худшем случае (доказывается через дерево решений).
-
----
-
-## Терминология
-
-| Термин | Определение | Пример |
-|--------|-------------|--------|
-| **In-place** | Использует O(1) дополнительной памяти | QuickSort (стек не считаем) |
-| **Stable** | Сохраняет относительный порядок равных элементов | MergeSort |
-| **Comparison-based** | Определяет порядок только через сравнения | QuickSort, MergeSort |
-| **Non-comparison** | Использует свойства ключей (цифры, диапазон) | Counting Sort, Radix Sort |
-| **Adaptive** | Быстрее на частично отсортированных данных | TimSort |
-| **Pivot** | Опорный элемент в QuickSort | Элемент для разделения |
-| **Partition** | Разделение массива относительно pivot | Lomuto, Hoare schemes |
-| **Run** | Последовательность отсортированных элементов | Используется в TimSort |
-| **Heapify** | Преобразование массива в кучу | Первая фаза HeapSort |
-
----
-
-## Как это работает?
-
-### Классификация алгоритмов сортировки
-
-```
-                    SORTING ALGORITHMS
-                           │
-           ┌───────────────┴───────────────┐
-           │                               │
-    COMPARISON-BASED                NON-COMPARISON
-    (Lower bound: Ω(n log n))       (Can achieve O(n))
-           │                               │
-    ┌──────┼──────┐               ┌────────┼────────┐
-    │      │      │               │        │        │
-QuickSort Merge  Heap          Counting  Radix   Bucket
-          Sort   Sort           Sort     Sort    Sort
-    │
-    └─── Hybrid Algorithms:
-         • TimSort (Merge + Insertion)
-         • IntroSort (Quick + Heap + Insertion)
-         • Dual-Pivot QuickSort
-```
-
----
-
-## QuickSort
-
-### Идея
-
-Выбираем **pivot** (опорный элемент), переставляем элементы так, чтобы:
-- Слева от pivot — элементы меньше него
-- Справа от pivot — элементы больше него
-- Рекурсивно сортируем обе части
-
-### Визуализация
-
-```
-Initial: [8, 3, 1, 7, 0, 10, 2]    pivot = 7 (last element)
-
-Partition step:
-  i=-1
-  [8, 3, 1, 7, 0, 10, 2]
-       j
-
-  8 > 7: skip
-  3 < 7: i=0, swap A[0] with A[1]
-  [3, 8, 1, 7, 0, 10, 2]    i=0, j=2
-
-  1 < 7: i=1, swap A[1] with A[2]
-  [3, 1, 8, 7, 0, 10, 2]    i=1, j=3
-
-  7 = 7: skip (Lomuto doesn't move pivot yet)
-  0 < 7: i=2, swap A[2] with A[4]
-  [3, 1, 0, 7, 8, 10, 2]    i=2, j=5
-
-  10 > 7: skip
-  2 < 7: i=3, swap A[3] with A[6]
-  [3, 1, 0, 2, 8, 10, 7]    i=3
-
-  Final: place pivot at i+1
-  [3, 1, 0, 2, 7, 10, 8]
-              ↑
-            pivot in final position
-
-Recursively sort [3,1,0,2] and [10,8]
-```
-
-### Реализация (Kotlin) — с подробным объяснением
-
-```kotlin
-/**
- * QuickSort — один из самых быстрых алгоритмов сортировки на практике
- *
- * @param arr массив для сортировки (сортируется in-place)
- * @param low левая граница сортируемого участка
- * @param high правая граница сортируемого участка
- */
-fun quickSort(arr: IntArray, low: Int = 0, high: Int = arr.lastIndex) {
-    // Условие выхода из рекурсии:
-    // если low >= high, значит участок пустой или из одного элемента
-    if (low < high) {
-        // КЛЮЧЕВОЙ МОМЕНТ: после partition()
-        // элемент на позиции partitionIndex стоит НА СВОЁМ МЕСТЕ!
-        // Все элементы слева от него меньше, справа — больше
-        val partitionIndex = partition(arr, low, high)
-
-        // Рекурсивно сортируем ДВЕ части:
-        // 1. Левую часть: [low, partitionIndex - 1]
-        // 2. Правую часть: [partitionIndex + 1, high]
-        // ВАЖНО: сам partitionIndex НЕ включаем — он уже на месте!
-        quickSort(arr, low, partitionIndex - 1)
-        quickSort(arr, partitionIndex + 1, high)
-    }
-}
-
-/**
- * Partition (схема Ломуто) — разделение массива относительно pivot
- *
- * Идея: выбираем последний элемент как pivot,
- * переставляем элементы так, чтобы:
- * - все элементы < pivot были слева
- * - все элементы > pivot были справа
- * - pivot встал на своё финальное место
- *
- * @return индекс, куда встал pivot
- */
-fun partition(arr: IntArray, low: Int, high: Int): Int {
-    // Выбираем последний элемент как опорный (pivot)
-    // Почему последний? Просто для удобства — не нужно его перемещать во время обхода
-    val pivot = arr[high]
-
-    // i — указатель на ГРАНИЦУ между "меньше pivot" и "больше или равно pivot"
-    // Изначально эта граница ПЕРЕД началом массива (ещё нет элементов < pivot)
-    // Инвариант: arr[low..i] содержит элементы <= pivot
-    var i = low - 1
-
-    // j — текущий элемент, который мы рассматриваем
-    // Обходим все элементы КРОМЕ последнего (он pivot)
-    for (j in low until high) {
-        // Если текущий элемент меньше или равен pivot
-        if (arr[j] <= pivot) {
-            // Расширяем "левую" секцию: сдвигаем границу вправо
-            i++
-            // Меняем местами arr[i] и arr[j]
-            // Это перемещает маленький элемент в левую секцию
-            arr[i] = arr[j].also { arr[j] = arr[i] }
-        }
-        // Если arr[j] > pivot — ничего не делаем, элемент остаётся справа
-    }
-
-    // После цикла:
-    // arr[low..i] — элементы <= pivot
-    // arr[i+1..high-1] — элементы > pivot
-    // arr[high] — сам pivot
-
-    // Ставим pivot на его финальное место (сразу после левой секции)
-    arr[i + 1] = arr[high].also { arr[high] = arr[i + 1] }
-
-    // Возвращаем индекс, где теперь находится pivot
-    return i + 1
-}
-
-// ПОШАГОВЫЙ ПРИМЕР для arr = [8, 3, 1, 7, 0]
-//
-// partition(arr, 0, 4): pivot = 0
-//   Начало: i = -1
-//   j=0: arr[0]=8 > 0 → пропускаем
-//   j=1: arr[1]=3 > 0 → пропускаем
-//   j=2: arr[2]=1 > 0 → пропускаем
-//   j=3: arr[3]=7 > 0 → пропускаем
-//   После цикла: i = -1 (никто не был меньше 0!)
-//   Ставим pivot на i+1=0: swap(arr[0], arr[4])
-//   arr = [0, 3, 1, 7, 8]
-//   return 0
-//
-// Теперь 0 на своём месте!
-// Рекурсия: quickSort([], -1) и quickSort([3,1,7,8], 1, 4)
-```
-
-### Hoare Partition (более эффективная)
-
-Схема Хоара работает иначе: два указателя идут навстречу друг другу от краёв массива, меняя местами "неправильные" элементы.
-
-```kotlin
-/**
- * Partition по схеме Хоара — эффективнее Lomuto!
- *
- * Идея: два указателя i и j двигаются навстречу друг другу.
- * - i ищет элемент >= pivot (должен быть справа)
- * - j ищет элемент <= pivot (должен быть слева)
- * Когда оба нашли — меняем местами и продолжаем.
- *
- * Преимущество: в среднем в 3 раза меньше swap-ов чем Lomuto!
- */
-fun hoarePartition(arr: IntArray, low: Int, high: Int): Int {
-    // Выбираем ПЕРВЫЙ элемент как pivot
-    // В схеме Хоара это удобнее — он естественно попадёт в правильную область
-    val pivot = arr[low]
-
-    // i начинает ПЕРЕД массивом, j — ПОСЛЕ массива
-    // Потому что сначала делаем i++/j-- внутри do-while
-    var i = low - 1
-    var j = high + 1
-
-    while (true) {
-        // ШАГ 1: Двигаем i вправо, пока не найдём элемент >= pivot
-        // Этот элемент "слишком большой" для левой части
-        do { i++ } while (arr[i] < pivot)
-
-        // ШАГ 2: Двигаем j влево, пока не найдём элемент <= pivot
-        // Этот элемент "слишком маленький" для правой части
-        do { j-- } while (arr[j] > pivot)
-
-        // ШАГ 3: Если указатели пересеклись или встретились — конец!
-        // ВАЖНО: возвращаем j, а не позицию pivot
-        // В отличие от Lomuto, pivot НЕ обязательно на своём месте!
-        if (i >= j) return j
-
-        // ШАГ 4: Меняем местами "неправильные" элементы
-        // arr[i] >= pivot должен быть справа
-        // arr[j] <= pivot должен быть слева
-        arr[i] = arr[j].also { arr[j] = arr[i] }
-    }
-}
-
-// ПОШАГОВЫЙ ПРИМЕР для arr = [4, 2, 6, 1, 3], pivot = 4
-//
-// Начало: i = -1, j = 5
-//
-// Итерация 1:
-//   do i++ while arr[i] < 4:
-//     i=0, arr[0]=4, 4 < 4? НЕТ → останавливаемся, i=0
-//   do j-- while arr[j] > 4:
-//     j=4, arr[4]=3, 3 > 4? НЕТ → останавливаемся, j=4
-//   i(0) < j(4)? ДА → swap(arr[0], arr[4])
-//   arr = [3, 2, 6, 1, 4]
-//
-// Итерация 2:
-//   do i++: i=1, arr[1]=2 < 4? ДА → i=2, arr[2]=6 < 4? НЕТ → i=2
-//   do j--: j=3, arr[3]=1 > 4? НЕТ → j=3
-//   i(2) < j(3)? ДА → swap(arr[2], arr[3])
-//   arr = [3, 2, 1, 6, 4]
-//
-// Итерация 3:
-//   do i++: i=3, arr[3]=6 < 4? НЕТ → i=3
-//   do j--: j=2, arr[2]=1 > 4? НЕТ → j=2
-//   i(3) >= j(2)? ДА → return 2
-//
-// Результат: partition вернула 2
-// arr = [3, 2, 1, 6, 4]
-// Элементы [0..2] = [3,2,1] — все <= 4
-// Элементы [3..4] = [6,4] — все >= 4 (но 4 не на финальном месте!)
-//
-// ВАЖНО: при использовании Hoare partition в QuickSort:
-// quickSort(arr, low, partitionIndex)      // НЕ partitionIndex - 1 !
-// quickSort(arr, partitionIndex + 1, high)
-```
-
-### Java
-
-```java
-public class QuickSort {
-    public void quickSort(int[] arr, int low, int high) {
-        if (low < high) {
-            int pi = partition(arr, low, high);
-            quickSort(arr, low, pi - 1);
-            quickSort(arr, pi + 1, high);
-        }
-    }
-
-    private int partition(int[] arr, int low, int high) {
-        int pivot = arr[high];
-        int i = low - 1;
-
-        for (int j = low; j < high; j++) {
-            if (arr[j] <= pivot) {
-                i++;
-                // Swap
-                int temp = arr[i];
-                arr[i] = arr[j];
-                arr[j] = temp;
-            }
-        }
-
-        int temp = arr[i + 1];
-        arr[i + 1] = arr[high];
-        arr[high] = temp;
-
-        return i + 1;
-    }
-}
-```
-
-### Python
+This supports multiple passes. To obtain age ascending and name descending, stably sort by the secondary name key first, then by age. Sorting just the first character of the name is not an equivalent recipe: “Amy” and “Ann” need a full-name comparison. A tuple key with one global `reverse=True` reverses both components rather than selecting independent directions.
 
 ```python
-def quick_sort(arr: list, low: int = 0, high: int = None) -> None:
-    if high is None:
-        high = len(arr) - 1
-
-    if low < high:
-        pi = partition(arr, low, high)
-        quick_sort(arr, low, pi - 1)
-        quick_sort(arr, pi + 1, high)
-
-def partition(arr: list, low: int, high: int) -> int:
-    pivot = arr[high]
-    i = low - 1
-
-    for j in range(low, high):
-        if arr[j] <= pivot:
-            i += 1
-            arr[i], arr[j] = arr[j], arr[i]
-
-    arr[i + 1], arr[high] = arr[high], arr[i + 1]
-    return i + 1
+rows = [(20, "Amy"), (20, "Ann"), (19, "Zoe"), (20, "Bob")]
+by_name = sorted(rows, key=lambda row: row[1], reverse=True)
+result = sorted(by_name, key=lambda row: row[0])
+assert result == [(19, "Zoe"), (20, "Bob"), (20, "Ann"), (20, "Amy")]
+values = [3, 1, 2]
+assert values.sort() is None
+assert values == [1, 2, 3]
 ```
 
----
+Python’s [sorting guide](https://docs.python.org/3/howto/sorting.html) guarantees stable ascending and descending sorts and documents key-based sorting. Reversing an already sorted list is different: it also reverses equal-key observations. Python evaluates a supplied key once per input observation, so keys can avoid repeated expensive extraction; other APIs need their own contract checked.
 
-## MergeSort
+Stable ordering does not automatically make a distributed result deterministic. If the input order of equal-key rows can vary, add a meaningful tie-breaker such as a unique ID when repeatable pagination or output is required. PostgreSQL’s [ordering documentation](https://www.postgresql.org/docs/current/queries-order.html) explains why an unspecified query order must not be relied on. A particular application sort does not provide database ordering guarantees elsewhere in a pipeline.
 
-### Идея
+## What the comparison lower bound actually says
 
-1. **Divide**: Делим массив пополам
-2. **Conquer**: Рекурсивно сортируем каждую половину
-3. **Combine**: Сливаем две отсортированные половины
+For `n` distinguishable observations with distinct keys, a comparison sort must distinguish `n!` possible input orders. A binary decision tree with height `h` has at most `2^h` leaves, so its worst-case height is at least `ceil(log2(n!))`, which is `Omega(n log n)`.
 
-### Визуализация
+This is a worst-case bound for the comparison model. It does not say every input must take `n log n` comparisons, nor that an adaptive sort cannot recognize one already ordered run in linear work. Repeated keys can reduce the information that needs distinguishing. Integer digit extraction or direct indexing uses information beyond the comparison-only model, so counting and radix sorts do not contradict the bound.
 
-```
-         [38, 27, 43, 3, 9, 82, 10]
-                    │
-         ┌──────────┴──────────┐
-         │                     │
-    [38, 27, 43, 3]      [9, 82, 10]
-         │                     │
-    ┌────┴────┐          ┌─────┴─────┐
-    │         │          │           │
-[38, 27]  [43, 3]     [9, 82]      [10]
-    │         │          │           │
-  ┌─┴─┐     ┌─┴─┐      ┌─┴─┐         │
-[38] [27] [43] [3]   [9] [82]      [10]
-  │     │     │   │      │   │        │
-  └──┬──┘     └─┬─┘      └─┬─┘        │
- [27, 38]   [3, 43]    [9, 82]      [10]
-     │          │          │          │
-     └────┬─────┘          └────┬─────┘
-    [3, 27, 38, 43]       [9, 10, 82]
-           │                   │
-           └─────────┬─────────┘
-                     │
-       [3, 9, 10, 27, 38, 43, 82]
-```
+Sorting is also not always the required operation. Finding one maximum takes linear work; maintaining a small top-k heap or using selection can avoid ordering every observation. A search service may rank a candidate set or select its best few results rather than sort every indexed document for each request. See [[heaps-priority-queues]] for these distinctions.
 
-### Merge Step (ключевая операция)
+## Elementary sorts explain different invariants
 
-```
-Merging [3, 27, 38, 43] and [9, 10, 82]:
+Insertion sort keeps a sorted prefix and inserts the next observation into it. Move preceding values only while they are **strictly greater** than the new key; equal keys stay before the new observation. Its movement count depends on inversions, so a useful scalar-model bound is `O(n+I)` for `I` inversions. A vague phrase such as “nearly sorted” is less informative than naming this measure.
 
-Left:  [3, 27, 38, 43]    Right: [9, 10, 82]
-        ↑                          ↑
-        i                          j
+For `[5,2,4]`, insert two into `[5]` to obtain `[2,5]`, then insert four to obtain `[2,4,5]`. The implementation shifts values through a single gap rather than repeatedly sorting the whole prefix. Small subarrays often favor this simple control flow, but a universal cutoff such as fifty elements is not a theorem; library thresholds are implementation choices.
 
-Step 1: 3 < 9  → result = [3],         i++
-Step 2: 27 > 9 → result = [3, 9],      j++
-Step 3: 27 > 10 → result = [3, 9, 10], j++
-Step 4: 27 < 82 → result = [3, 9, 10, 27], i++
-Step 5: 38 < 82 → result = [3, 9, 10, 27, 38], i++
-Step 6: 43 < 82 → result = [3, 9, 10, 27, 38, 43], i++
-Step 7: Left exhausted → append remaining: [3, 9, 10, 27, 38, 43, 82]
-```
+Selection sort instead scans the remaining suffix for its minimum and swaps it into the next output position. The usual version performs `n(n-1)/2` comparisons regardless of input order, with few swaps, and is unstable. A front swap on `2:a, 2:b, 1:c` produces `1:c, 2:b, 2:a` and reverses the equal-key pair.
 
-### Реализация (Kotlin) — с подробным объяснением
+Bubble sort exchanges out-of-order neighbors and settles a boundary after each pass. Swapping only strict inversions preserves stability. An early-exit flag makes an already sorted input linear, while its worst case remains quadratic. [Princeton’s elementary-sort chapter](https://algs4.cs.princeton.edu/21elementary/) develops the sorted-prefix and minimum-selection viewpoints. These algorithms are teaching tools and useful components of hybrids, not universal size-based recommendations.
 
 ```kotlin
-/**
- * MergeSort — стабильный алгоритм сортировки O(n log n)
- *
- * Принцип работы (Divide and Conquer):
- * 1. ДЕЛИМ массив пополам
- * 2. РЕКУРСИВНО сортируем каждую половину
- * 3. СЛИВАЕМ две отсортированные половины
- *
- * @param arr исходный массив
- * @return новый отсортированный массив (не изменяет исходный!)
- */
-fun mergeSort(arr: IntArray): IntArray {
-    // БАЗА РЕКУРСИИ: массив из 0 или 1 элемента уже отсортирован
-    // Это важно! Без этого условия рекурсия никогда не закончится
-    if (arr.size <= 1) return arr
+import sortings.insertionSort
+import sortings.selectionSort
+import sortings.naturalMergeSort
 
-    // Находим середину для деления массива пополам
-    val mid = arr.size / 2
-
-    // РЕКУРСИВНЫЙ ШАГ: сортируем левую и правую половины
-    // sliceArray создаёт КОПИЮ части массива
-    // Левая половина: [0, mid)
-    // Правая половина: [mid, size)
-    val left = mergeSort(arr.sliceArray(0 until mid))
-    val right = mergeSort(arr.sliceArray(mid until arr.size))
-
-    // СЛИЯНИЕ: объединяем две отсортированные половины
-    return merge(left, right)
-}
-
-/**
- * Функция слияния — сердце MergeSort!
- *
- * Принимает две ОТСОРТИРОВАННЫЕ последовательности,
- * возвращает одну ОТСОРТИРОВАННУЮ.
- *
- * Алгоритм: сравниваем первые элементы обеих половин,
- * меньший кладём в результат, сдвигаем указатель.
- */
-fun merge(left: IntArray, right: IntArray): IntArray {
-    // Результат будет размером = сумма размеров входных массивов
-    val result = IntArray(left.size + right.size)
-
-    // Три указателя:
-    var i = 0  // указатель на текущий элемент в LEFT
-    var j = 0  // указатель на текущий элемент в RIGHT
-    var k = 0  // указатель на следующую свободную позицию в RESULT
-
-    // ГЛАВНЫЙ ЦИКЛ: пока в обоих массивах есть элементы
-    while (i < left.size && j < right.size) {
-        // Сравниваем текущие элементы обоих массивов
-        // ВАЖНО: используем <= (а не <) для СТАБИЛЬНОСТИ!
-        // Если left[i] == right[j], берём из LEFT — сохраняем исходный порядок
-        if (left[i] <= right[j]) {
-            result[k++] = left[i++]  // берём из left, сдвигаем i и k
-        } else {
-            result[k++] = right[j++]  // берём из right, сдвигаем j и k
-        }
-    }
-
-    // ДОЗАПИСЬ: один из массивов закончился, копируем остаток другого
-    // Максимум ОДИН из этих циклов выполнится
-    while (i < left.size) result[k++] = left[i++]  // остаток left
-    while (j < right.size) result[k++] = right[j++]  // остаток right
-
-    return result
-}
-
-// ПОШАГОВЫЙ ПРИМЕР для arr = [38, 27, 43, 3]
-//
-// mergeSort([38, 27, 43, 3]):
-//   mid = 2
-//   left = mergeSort([38, 27])
-//     mid = 1
-//     left = mergeSort([38]) → [38] (база!)
-//     right = mergeSort([27]) → [27] (база!)
-//     merge([38], [27]):
-//       i=0, j=0: 38 > 27 → result[0] = 27, j=1
-//       j >= right.size → копируем остаток left
-//       result = [27, 38]
-//
-//   right = mergeSort([43, 3])
-//     mid = 1
-//     left = mergeSort([43]) → [43]
-//     right = mergeSort([3]) → [3]
-//     merge([43], [3]):
-//       i=0, j=0: 43 > 3 → result[0] = 3, j=1
-//       j >= right.size → копируем остаток left
-//       result = [3, 43]
-//
-//   merge([27, 38], [3, 43]):
-//     i=0, j=0: 27 > 3 → result[0] = 3, j=1
-//     i=0, j=1: 27 < 43 → result[1] = 27, i=1
-//     i=1, j=1: 38 < 43 → result[2] = 38, i=2
-//     i >= left.size → копируем остаток right
-//     result = [3, 27, 38, 43]
-//
-// Финальный результат: [3, 27, 38, 43] ✓
-```
-
-### In-place MergeSort (экономим память)
-
-Стандартный MergeSort создаёт много копий массивов (O(n) на каждом уровне).
-Версия ниже использует ОДИН временный массив, который переиспользуется.
-
-```kotlin
-/**
- * In-place MergeSort — версия с одним временным массивом
- *
- * @param arr массив для сортировки (изменяется!)
- * @param temp временный массив (переиспользуется на всех уровнях рекурсии)
- * @param left левая граница сортируемого участка (включительно)
- * @param right правая граница сортируемого участка (включительно)
- */
-fun mergeSortInPlace(arr: IntArray, temp: IntArray = IntArray(arr.size),
-                     left: Int = 0, right: Int = arr.lastIndex) {
-    // База рекурсии: участок из 0 или 1 элемента уже отсортирован
-    if (left >= right) return
-
-    // Вычисляем середину БЕЗ РИСКА ПЕРЕПОЛНЕНИЯ!
-    // Неправильно: (left + right) / 2 — может переполниться при больших значениях
-    // Правильно: left + (right - left) / 2 — сначала вычисляем разницу
-    val mid = left + (right - left) / 2
-
-    // Рекурсивно сортируем левую половину [left, mid]
-    mergeSortInPlace(arr, temp, left, mid)
-    // Рекурсивно сортируем правую половину [mid+1, right]
-    mergeSortInPlace(arr, temp, mid + 1, right)
-    // Сливаем две отсортированные половины
-    mergeInPlace(arr, temp, left, mid, right)
-}
-
-/**
- * Слияние с использованием временного массива
- *
- * ВАЖНО: границы ВКЛЮЧИТЕЛЬНЫЕ! [left, mid] и [mid+1, right]
- */
-fun mergeInPlace(arr: IntArray, temp: IntArray, left: Int, mid: Int, right: Int) {
-    // ОПТИМИЗАЦИЯ: если последний элемент левой половины <= первого правой,
-    // то массив уже отсортирован на этом участке! Пропускаем слияние.
-    // Это даёт O(n) на почти отсортированных данных.
-    if (arr[mid] <= arr[mid + 1]) return
-
-    // Копируем текущий участок во временный массив
-    // Потому что мы будем записывать результат обратно в arr
-    for (k in left..right) temp[k] = arr[k]
-
-    var i = left      // указатель на текущий элемент левой половины (в temp)
-    var j = mid + 1   // указатель на текущий элемент правой половины (в temp)
-    var k = left      // указатель на позицию записи в arr
-
-    // Основной цикл слияния
-    while (i <= mid && j <= right) {
-        if (temp[i] <= temp[j]) {
-            arr[k++] = temp[i++]
-        } else {
-            arr[k++] = temp[j++]
-        }
-    }
-
-    // Копируем остаток ТОЛЬКО из левой половины!
-    // Почему не из правой? Потому что элементы правой половины
-    // уже находятся в arr на своих местах (мы их туда скопировали из temp,
-    // и они остались там же, т.к. мы не дошли до них в основном цикле)
-    while (i <= mid) arr[k++] = temp[i++]
-}
-
-// ПРИМЕР: mergeInPlace на [1, 4, 2, 3]
-// left=0, mid=1, right=3
-// Левая: [1, 4], Правая: [2, 3]
-//
-// Копируем в temp: temp = [1, 4, 2, 3]
-// i=0, j=2, k=0
-//
-// temp[0]=1 <= temp[2]=2 → arr[0]=1, i=1, k=1
-// temp[1]=4 > temp[2]=2 → arr[1]=2, j=3, k=2
-// temp[1]=4 > temp[3]=3 → arr[2]=3, j=4, k=3
-// j > right → выход из основного цикла
-// i=1 <= mid=1 → arr[3]=4
-//
-// Результат: arr = [1, 2, 3, 4] ✓
-```
-
-### Java
-
-```java
-public int[] mergeSort(int[] arr) {
-    if (arr.length <= 1) return arr;
-
-    int mid = arr.length / 2;
-    int[] left = mergeSort(Arrays.copyOfRange(arr, 0, mid));
-    int[] right = mergeSort(Arrays.copyOfRange(arr, mid, arr.length));
-
-    return merge(left, right);
-}
-
-private int[] merge(int[] left, int[] right) {
-    int[] result = new int[left.length + right.length];
-    int i = 0, j = 0, k = 0;
-
-    while (i < left.length && j < right.length) {
-        if (left[i] <= right[j]) {
-            result[k++] = left[i++];
-        } else {
-            result[k++] = right[j++];
-        }
-    }
-
-    while (i < left.length) result[k++] = left[i++];
-    while (j < right.length) result[k++] = right[j++];
-
-    return result;
+data class Record(val key: Int, val id: String)
+fun main() {
+    val rows = listOf(Record(2, "a"), Record(2, "b"), Record(1, "c"))
+    val order = compareBy<Record> { it.key }
+    check(insertionSort(rows, order).map { it.id } == listOf("c", "a", "b"))
+    check(selectionSort(rows, order).map { it.id } == listOf("c", "b", "a"))
+    check(naturalMergeSort(rows, order).map { it.id } == listOf("c", "a", "b"))
 }
 ```
 
-### Python
+## Merge, quick and heap sorting trade different resources
+
+A stable merge sort recursively sorts two halves and merges them. When keys compare equal, it takes the candidate from the left half. A reusable scratch array reduces repeated allocation but still occupies `O(n)` element storage. Calling that implementation “in-place” in the strict constant-auxiliary-space sense is wrong. It may mutate the supplied array while also needing a large buffer; mutation and space are separate properties.
+
+[Princeton’s merge-sort treatment](https://algs4.cs.princeton.edu/22mergesort/) explains the sorted-half invariant and variants. Skipping a merge when the largest left value is already no greater than the smallest right value can make fully sorted input linear for an appropriate implementation. It does not make every informal category of “almost sorted” linear. Recursive slicing also has cumulative allocation costs even when peak live storage remains linear.
+
+Quicksort does most ordering work during partitioning. Lomuto places a pivot occurrence at a final position, whereas Hoare returns a split boundary and need not fix the pivot’s final position. Their recursive intervals differ. For half-open input `[left,right)`, the companion Hoare partition returns a boundary `split` for children `[left,split)` and `[split,right)`; its selected first pivot guarantees progress for valid intervals of length at least two.
+
+For `[8,3,1,7,0,10,2]`, last-element Lomuto chooses two. One valid resulting arrangement is `[1,0,2,7,3,10,8]`: the pivot is at index two, its prefix is no greater than two, and its suffix is greater. Neither side is fully sorted yet. Check these region postconditions and the unchanged multiset before choosing the next recursive intervals.
+
+Randomization supports expected quicksort analysis under a specified random model. It is not amortized analysis, and it does not eliminate all bad executions. Equal-key handling and recursion strategy matter separately. The earlier [[divide-and-conquer]] implementation uses three-way partitioning and recursion only on the smaller unresolved side to control stack depth even when partition work is poor. [Princeton’s quicksort discussion](https://algs4.cs.princeton.edu/23quicksort/) distinguishes these variants; fixed swap-ratio or “always fastest” claims need an actual workload and measurement.
+
+Heapsort builds a max-heap in linear work, then repeatedly exchanges its root with the final active position and repairs the smaller heap. The suffix is sorted while the prefix remains a heap. An **iterative** sift uses constant auxiliary control space; a recursive sift uses logarithmic call depth. The complete heap is shallow even for large feasible arrays, so “heapify will overflow on a very deep arbitrary tree” is the wrong motivation.
+
+The companion range heap uses relative indices and computes child positions only after confirming a node is an internal parent. This avoids a signed index overflow from blindly evaluating `2*i+1` for a large leaf. [Princeton’s heap chapter](https://algs4.cs.princeton.edu/24pq/) and [[heaps-priority-queues]] explain bottom-up construction and sortdown. Standard heapsort is unstable, even though equal primitive numbers alone cannot reveal the lost identity order.
+
+## Counting sort needs a feasible key span
+
+For integer keys between `minimum` and `maximum`, let `K=maximum-minimum+1`. Counting sort allocates a count for each possible key, then places observations into their assigned key ranges. Its time is `O(n+K)`. A stable record-sorting version also needs output storage, so its auxiliary space is `O(n+K)`. Merely rebuilding integer values from frequencies has a different stability question.
+
+Cumulative counts identify the end of each key’s output range. Walking the input backward and decrementing that key’s end position places later equal-key records later. Alternatively, prefix start positions with a forward walk can also be stable. The traversal direction must match the position convention rather than become a memorized rule without an invariant.
 
 ```python
-def merge_sort(arr: list) -> list:
-    if len(arr) <= 1:
-        return arr
+from sorting_models import counting_sort, radix_int32
 
-    mid = len(arr) // 2
-    left = merge_sort(arr[:mid])
-    right = merge_sort(arr[mid:])
-
-    return merge(left, right)
-
-def merge(left: list, right: list) -> list:
-    result = []
-    i = j = 0
-
-    while i < len(left) and j < len(right):
-        if left[i] <= right[j]:
-            result.append(left[i])
-            i += 1
-        else:
-            result.append(right[j])
-            j += 1
-
-    result.extend(left[i:])
-    result.extend(right[j:])
-    return result
+records = [(-2, "a"), (1, "b"), (-2, "c")]
+assert counting_sort(records, key=lambda row: row[0]) == [(-2, "a"), (-2, "c"), (1, "b")]
+values = [-(2**31), 2**31 - 1, 0, -1]
+assert radix_int32(values) == [-(2**31), -1, 0, 2**31 - 1]
 ```
 
----
+In native code, compute the span in a wider type **before subtracting**. The full signed-32-bit domain has `2^32` possible keys; an `Int` expression can overflow before the program even decides whether allocation is feasible. The supplied counting APIs reject spans beyond an explicit configurable allocation budget before allocating. A huge absolute key is not itself a problem if the span is tiny, but a sparse enormous span is a poor counting-array choice.
 
-## HeapSort
+This does not imply that every small-range workload should abandon a tuned comparison sort. Key extraction, record movement, memory traffic and repeated allocations still matter. Choose counting when its range assumptions and storage fit the application, then measure if performance is the deciding factor.
 
-### Идея
+## LSD radix sorting depends on stable passes
 
-1. **Build Max-Heap**: Преобразуем массив в max-heap за O(n)
-2. **Extract Max**: Извлекаем максимум (корень), ставим в конец, восстанавливаем heap
+Least-significant-digit radix sorting processes digits from low significance to high significance. After processing the next digit, stability preserves the ordering already established by lower digits inside each equal current-digit group. If a digit pass reverses ties, even `[11,12]` can become `[12,11]` when their shared tens digit is processed.
 
-### Визуализация
+For `d` digits and radix `B`, a stable counting pass yields `O(d(n+B))` time with `O(n+B)` auxiliary storage. The familiar linear bound assumes digit count and radix are bounded appropriately. Variable-length strings introduce total examined length, alphabet representation and end-of-key handling; MSD and string-specific variants use different progress rules. [Princeton’s radix chapter](https://algs4.cs.princeton.edu/51radix/) includes fixed-width string and 32-bit integer methods.
 
-```
-Array: [4, 10, 3, 5, 1]
+The supplied integer implementation uses **four byte passes over signed 32-bit keys**. Flip the sign bit, then interpret the transformed key as unsigned for digit extraction. This maps signed order monotonically onto unsigned order, including the smallest integer, without taking an unrepresentable positive absolute value.
 
-Step 1: Build Max-Heap
-        4                    10
-       / \                  /  \
-     10   3    →          5    3
-     / \                 / \
-    5   1               4   1
-
-Step 2: Extract Max (10), swap with last
-        1                    5
-       / \                  / \
-      5   3    →          4   3
-     /                   /
-    4                   1
-
-    Sorted: [10]
-
-Step 3: Extract Max (5), swap with last
-        1                    4
-       / \      →           / \
-      4   3                1   3
-
-    Sorted: [5, 10]
-
-Continue until sorted: [1, 3, 4, 5, 10]
+```mermaid
+block-beta
+    columns 4
+    H1["Signed key"] H2["Original bits"] H3["Bits after sign flip"] H4["Unsigned position"]
+    A1["-2^31"] A2["80000000"] A3["00000000"] A4["First"]
+    B1["-1"] B2["FFFFFFFF"] B3["7FFFFFFF"] B4["Before zero"]
+    C1["0"] C2["00000000"] C3["80000000"] C4["After negatives"]
+    D1["2^31-1"] D2["7FFFFFFF"] D3["FFFFFFFF"] D4["Last"]
 ```
 
-### Реализация (Kotlin) — с подробным объяснением
+The Python API rejects values outside this declared key domain, even though Python integers themselves are unbounded. Kotlin’s key type is already `Int`; it extracts bytes with unsigned shifts. This replaces an unsafe decimal loop whose signed `exp*=10` could overflow and whose digit indexing did not support negative values.
 
 ```kotlin
-/**
- * HeapSort — сортировка кучей
- *
- * Принцип работы:
- * 1. СТРОИМ max-heap из массива (родитель >= дети)
- * 2. Максимум (корень) переносим в конец массива
- * 3. Уменьшаем кучу на 1, восстанавливаем свойство кучи
- * 4. Повторяем пока куча не пуста
- *
- * Сложность: O(n log n) — всегда!
- * Память: O(1) — in-place, только несколько переменных
- */
-fun heapSort(arr: IntArray) {
-    val n = arr.size
+import sortings.countingSort
+import sortings.radixInt32
 
-    // ФАЗ 1: ПОСТРОЕНИЕ MAX-HEAP (heapify снизу вверх)
-    //
-    // Почему начинаем с n/2 - 1?
-    // В массиве-куче:
-    // - Элементы [n/2, n-1] — это ЛИСТЬЯ (у них нет детей)
-    // - Элементы [0, n/2-1] — это ВНУТРЕННИЕ узлы (есть хотя бы один ребёнок)
-    //
-    // Листьям не нужна heapify (они уже "кучи" из 1 элемента),
-    // поэтому начинаем с последнего внутреннего узла и идём к корню
-    for (i in n / 2 - 1 downTo 0) {
-        heapify(arr, n, i)
-    }
-
-    // ФАЗ 2: ИЗВЛЕЧЕНИЕ ЭЛЕМЕНТОВ
-    //
-    // После Фазы 1: arr[0] — максимальный элемент!
-    // Алгоритм:
-    // 1. Меняем arr[0] (макс) с arr[i] (последний в куче)
-    // 2. Теперь arr[i] на своём месте, уменьшаем кучу
-    // 3. Восстанавливаем свойство кучи для нового корня
-    for (i in n - 1 downTo 1) {
-        // Шаг 1: Перемещаем текущий максимум (корень) в конец
-        // После этого arr[i] — на своём финальном месте!
-        arr[0] = arr[i].also { arr[i] = arr[0] }
-
-        // Шаг 2: Восстанавливаем max-heap для оставшихся элементов
-        // ВАЖНО: размер кучи теперь i (а не n!)
-        // arr[i..n-1] уже отсортированы и НЕ входят в кучу
-        heapify(arr, i, 0)
-    }
+fun main() {
+    val tagged = listOf(-1 to "a", 256 to "b", -1 to "c", 256 to "d")
+    check(radixInt32(tagged) { it.first } == listOf(-1 to "a", -1 to "c", 256 to "b", 256 to "d"))
+    check(countingSort(listOf(Int.MIN_VALUE, Int.MIN_VALUE + 1), 2) { it } == listOf(Int.MIN_VALUE, Int.MIN_VALUE + 1))
 }
-
-/**
- * heapify — восстановление свойства max-heap для поддерева
- *
- * Свойство max-heap: родитель >= детей
- *
- * @param arr массив-куча
- * @param heapSize текущий размер кучи (элементы за heapSize игнорируются!)
- * @param i индекс корня поддерева, которое нужно "исправить"
- */
-fun heapify(arr: IntArray, heapSize: Int, i: Int) {
-    // Предполагаем, что корень — самый большой
-    var largest = i
-
-    // Формулы для индексов детей (для 0-индексации):
-    // Левый ребёнок: 2*i + 1
-    // Правый ребёнок: 2*i + 2
-    // Родитель: (i - 1) / 2
-    val left = 2 * i + 1
-    val right = 2 * i + 2
-
-    // Проверяем: левый ребёнок больше текущего largest?
-    // ВАЖНО: left < heapSize — проверяем, что ребёнок вообще существует!
-    if (left < heapSize && arr[left] > arr[largest]) {
-        largest = left
-    }
-
-    // Проверяем: правый ребёнок больше текущего largest?
-    if (right < heapSize && arr[right] > arr[largest]) {
-        largest = right
-    }
-
-    // Если largest изменился — нужен swap!
-    if (largest != i) {
-        // Меняем местами корень и наибольший элемент
-        arr[i] = arr[largest].also { arr[largest] = arr[i] }
-
-        // РЕКУРСИЯ: swap мог нарушить свойство кучи в поддереве
-        // Нужно "протолкнуть" бывший корень вниз, пока он не займёт правильное место
-        heapify(arr, heapSize, largest)
-    }
-    // Если largest == i — всё хорошо, свойство выполняется
-}
-
-// ПОШАГОВЫЙ ПРИМЕР для arr = [4, 10, 3, 5, 1]
-//
-// ФАЗА 1: Построение max-heap
-// n = 5, последний внутренний узел = 5/2 - 1 = 1
-//
-// i = 1: heapify от узла arr[1]=10
-//        left = 3 (arr[3]=5), right = 4 (arr[4]=1)
-//        10 > 5 и 10 > 1 → largest = 1, ничего не меняем
-//
-// i = 0: heapify от узла arr[0]=4
-//        left = 1 (arr[1]=10), right = 2 (arr[2]=3)
-//        10 > 4 → largest = 1
-//        swap(arr[0], arr[1]) → arr = [10, 4, 3, 5, 1]
-//        heapify(arr, 5, 1):
-//          left = 3 (arr[3]=5), right = 4 (arr[4]=1)
-//          5 > 4 → largest = 3
-//          swap(arr[1], arr[3]) → arr = [10, 5, 3, 4, 1]
-//
-// Max-heap построен: [10, 5, 3, 4, 1]
-//          10
-//         /  \
-//        5    3
-//       / \
-//      4   1
-//
-// ФАЗА 2: Извлечение
-//
-// i = 4: swap(arr[0], arr[4]) → arr = [1, 5, 3, 4, 10]
-//        heapify(arr, 4, 0):
-//          5 > 1 → swap → arr = [5, 1, 3, 4, 10]
-//          4 > 1 → swap → arr = [5, 4, 3, 1, 10]
-//
-// i = 3: swap(arr[0], arr[3]) → arr = [1, 4, 3, 5, 10]
-//        heapify(arr, 3, 0):
-//          4 > 1 → swap → arr = [4, 1, 3, 5, 10]
-//
-// i = 2: swap(arr[0], arr[2]) → arr = [3, 1, 4, 5, 10]
-//        heapify(arr, 2, 0):
-//          1 нет детей в куче → ничего
-//
-// i = 1: swap(arr[0], arr[1]) → arr = [1, 3, 4, 5, 10]
-//        heapify(arr, 1, 0): пустая куча
-//
-// Финал: [1, 3, 4, 5, 10] ✓
 ```
 
-### Iterative heapify (избегаем stack overflow)
+### Bucket sorting has a distribution assumption
 
-Рекурсивная heapify может переполнить стек на очень больших массивах.
-Итеративная версия безопаснее и чуть быстрее (нет overhead на вызов функций).
+Bucket sorting maps values into ordered groups, sorts within each group, and concatenates the groups. For uniformly distributed independent values in `[0,1)` with a suitable number of equal-width buckets, expected bucket sizes can make total insertion work linear. In general, local work depends on the bucket occupancies, approximately through `sum(size_i²)` for insertion-sorted buckets.
 
-```kotlin
-/**
- * Итеративная версия heapify — без рекурсии
- *
- * Вместо рекурсивных вызовов используем цикл while.
- * Логика та же: находим наибольшего среди узла и детей,
- * если нужен swap — делаем и переходим вниз к поддереву.
- */
-fun heapifyIterative(arr: IntArray, heapSize: Int, startIndex: Int) {
-    var i = startIndex  // Текущий узел, который "просеиваем" вниз
+If almost all values fall into one bucket, that method can take quadratic work. The complete Python example validates finite values in `[0,1)` and a positive bucket count; NaN, infinity and the excluded endpoint one are rejected. A bucket count much larger than the input also costs storage and initialization. “Bucket sort is linear for floats” without these conditions is misleading.
 
-    while (true) {
-        var largest = i
-        val left = 2 * i + 1
-        val right = 2 * i + 2
+## Adaptive merging is more than fixed-size blocks
 
-        // Находим наибольший среди узла и его детей
-        if (left < heapSize && arr[left] > arr[largest]) largest = left
-        if (right < heapSize && arr[right] > arr[largest]) largest = right
+A natural merge sort detects already ordered runs and merges them. The teaching implementation accepts nondecreasing ascending runs and reverses **strictly decreasing** runs. A naive reversal of `3:a, 2:b, 2:c, 1:d` would reverse the equal-key pair, so its descending run stops at equality. Stable merges then preserve identity order.
 
-        // Если узел уже наибольший — свойство max-heap выполняется, выходим!
-        if (largest == i) break
-
-        // Иначе меняем местами и продолжаем вниз по дереву
-        arr[i] = arr[largest].also { arr[largest] = arr[i] }
-
-        // Переходим к поддереву, куда "упал" бывший корень
-        // Это заменяет рекурсивный вызов heapify(arr, heapSize, largest)
-        i = largest
-    }
-}
-
-// Эта версия эквивалентна рекурсивной, но:
-// - Не использует стек вызовов (константная память)
-// - Чуть быстрее (нет overhead на создание stack frame)
-// - Безопаснее на очень глубоких деревьях
-```
-
----
-
-## Non-Comparison Sorting
-
-### Counting Sort
-
-```
-Когда использовать: целые числа в небольшом диапазоне [0, k]
-Время: O(n + k)
-Память: O(k)
-```
-
-```kotlin
-/**
- * Counting Sort — сортировка подсчётом
- *
- * ИДЕЯ: вместо сравнений СЧИТАЕМ, сколько раз встречается каждое число.
- * Это НЕ comparison-based сортировка, поэтому может быть быстрее O(n log n)!
- *
- * Ограничение: работает только для целых чисел в известном диапазоне.
- *
- * Пример: [4, 2, 2, 8, 3, 3, 1]
- * Диапазон: 1-8, range = 8
- * count = [0, 1, 2, 2, 1, 0, 0, 0, 1]  (индекс = значение)
- *              1  2  3  4  5  6  7  8
- * Результат: читаем count слева направо → [1, 2, 2, 3, 3, 4, 8]
- */
-fun countingSort(arr: IntArray): IntArray {
-    if (arr.isEmpty()) return arr
-
-    // Находим диапазон значений
-    val max = arr.maxOrNull()!!
-    val min = arr.minOrNull()!!
-    val range = max - min + 1  // Размер массива подсчёта
-
-    // ШАГ 1: Подсчёт — count[i] хранит количество элементов, равных (i + min)
-    // Почему (i + min)? Чтобы поддерживать отрицательные числа!
-    // Пример: min = -2, max = 2 → range = 5
-    //         count[0] = кол-во "-2", count[2] = кол-во "0", count[4] = кол-во "2"
-    val count = IntArray(range)
-    for (num in arr) {
-        count[num - min]++  // num - min преобразует значение в индекс
-    }
-
-    // ШАГ 2: Кумулятивная сумма — теперь count[i] хранит ПОЗИЦИЮ
-    // count[i] = сколько элементов <= (i + min)
-    // Это нужно для размещения элементов на правильные позиции
-    for (i in 1 until range) {
-        count[i] += count[i - 1]
-    }
-
-    // ШАГ 3: Построение результата
-    // ВАЖНО: обходим arr СПРАВА НАЛЕВО для стабильности!
-    // Элементы с одинаковыми значениями сохраняют относительный порядок.
-    val output = IntArray(arr.size)
-    for (i in arr.indices.reversed()) {  // от последнего к первому
-        val num = arr[i]
-        // count[num - min] - 1 = позиция, куда поставить num
-        // -1 потому что count хранит "сколько всего", а индексы с 0
-        output[count[num - min] - 1] = num
-        // Уменьшаем count, чтобы следующий такой же элемент встал левее
-        count[num - min]--
-    }
-
-    return output
-}
-
-// ПОШАГОВЫЙ ПРИМЕР для arr = [4, 2, 2, 1]
-// min = 1, max = 4, range = 4
-//
-// ШАГ 1: Подсчёт
-// count = [0, 0, 0, 0]  (индексы 0,1,2,3 = значения 1,2,3,4)
-// arr[0]=4: count[4-1]++ → count = [0, 0, 0, 1]
-// arr[1]=2: count[2-1]++ → count = [0, 1, 0, 1]
-// arr[2]=2: count[2-1]++ → count = [0, 2, 0, 1]
-// arr[3]=1: count[1-1]++ → count = [1, 2, 0, 1]
-//
-// ШАГ 2: Кумулятивная сумма
-// count[0] = 1 (осталось 1)
-// count[1] = 1 + 2 = 3 (единиц и двоек всего 3)
-// count[2] = 3 + 0 = 3 (троек нет)
-// count[3] = 3 + 1 = 4 (всего 4 элемента)
-// count = [1, 3, 3, 4]
-//
-// ШАГ 3: Построение (справа налево)
-// i=3: num=1, pos=count[0]-1=0, output[0]=1, count=[0,3,3,4]
-// i=2: num=2, pos=count[1]-1=2, output[2]=2, count=[0,2,3,4]
-// i=1: num=2, pos=count[1]-1=1, output[1]=2, count=[0,1,3,4]
-// i=0: num=4, pos=count[3]-1=3, output[3]=4, count=[0,1,3,3]
-//
-// output = [1, 2, 2, 4] ✓
-```
-
-### Radix Sort (LSD — Least Significant Digit)
-
-```kotlin
-/**
- * Radix Sort — поразрядная сортировка
- *
- * ИДЕЯ: сортируем числа по одной цифре за раз,
- * начиная с МЛАДШЕГО разряда (единицы → десятки → сотни → ...)
- *
- * Для каждого разряда используем Counting Sort (стабильную сортировку!).
- * Стабильность КРИТИЧНА — иначе сортировка по старшим разрядам
- * испортит результат сортировки по младшим.
- *
- * Сложность: O(d × (n + k)), где d = количество разрядов, k = основание (10)
- * Для 32-битных int: d ≤ 10, k = 10 → O(10 × (n + 10)) = O(n)
- */
-fun radixSort(arr: IntArray): IntArray {
-    if (arr.isEmpty()) return arr
-
-    val max = arr.maxOrNull()!!
-    // exp — текущий "вес" разряда (1, 10, 100, 1000, ...)
-    // exp = 1 → единицы
-    // exp = 10 → десятки
-    // exp = 100 → сотни
-    var exp = 1
-    var result = arr.copyOf()
-
-    // Обрабатываем каждый разряд от младшего к старшему
-    // Остановка: когда exp больше максимального числа (все разряды обработаны)
-    while (max / exp > 0) {
-        result = countingSortByDigit(result, exp)
-        exp *= 10  // Переходим к следующему разряду
-    }
-
-    return result
-}
-
-/**
- * Counting Sort для одного разряда
- *
- * @param arr массив для сортировки
- * @param exp "вес" текущего разряда (1, 10, 100, ...)
- * @return отсортированный массив по текущему разряду
- */
-fun countingSortByDigit(arr: IntArray, exp: Int): IntArray {
-    val output = IntArray(arr.size)
-    // Массив для подсчёта цифр 0-9
-    // В десятичной системе только 10 возможных цифр
-    val count = IntArray(10)
-
-    // ШАГ 1: Подсчёт — сколько чисел имеет каждую цифру в текущем разряде
-    for (num in arr) {
-        // Формула извлечения цифры:
-        // (num / exp) — отбрасываем младшие разряды
-        // % 10 — берём последнюю цифру
-        // Пример: num=123, exp=10 → (123/10) % 10 = 12 % 10 = 2 (десятки)
-        val digit = (num / exp) % 10
-        count[digit]++
-    }
-
-    // ШАГ 2: Кумулятивная сумма (для позиций)
-    for (i in 1 until 10) {
-        count[i] += count[i - 1]
-    }
-
-    // ШАГ 3: Построение результата (СПРАВА НАЛЕВО для стабильности!)
-    for (i in arr.indices.reversed()) {
-        val digit = (arr[i] / exp) % 10
-        output[count[digit] - 1] = arr[i]
-        count[digit]--
-    }
-
-    return output
-}
-
-// ПОШАГОВЫЙ ПРИМЕР для arr = [170, 45, 75, 90, 802, 24, 2, 66]
-//
-// max = 802, будем обрабатывать разряды: единицы → десятки → сотни
-//
-// РАУНД 1: exp = 1 (единицы)
-// Цифры единиц: [0, 5, 5, 0, 2, 4, 2, 6]
-// После сортировки по единицам:
-// [170, 90, 802, 2, 24, 45, 75, 66]
-//   ↑0  ↑0   ↑2  ↑2  ↑4  ↑5  ↑5  ↑6
-//
-// РАУНД 2: exp = 10 (десятки)
-// Цифры десятков: [7, 9, 0, 0, 2, 4, 7, 6]
-// После сортировки по десяткам:
-// [802, 2, 24, 45, 66, 170, 75, 90]
-//   ↑0  ↑0  ↑2  ↑4  ↑6   ↑7  ↑7  ↑9
-//
-// РАУНД 3: exp = 100 (сотни)
-// Цифры сотен: [8, 0, 0, 0, 0, 1, 0, 0]
-// После сортировки по сотням:
-// [2, 24, 45, 66, 75, 90, 170, 802]
-//  ↑0  ↑0  ↑0  ↑0  ↑0  ↑0   ↑1   ↑8
-//
-// Готово! [2, 24, 45, 66, 75, 90, 170, 802] ✓
-```
-
----
-
-## Hybrid Algorithms (Production Use)
-
-Реальные библиотеки используют ГИБРИДНЫЕ алгоритмы — комбинации нескольких подходов.
-
-### TimSort (упрощённая идея)
-
-```kotlin
-/**
- * TimSort — гибридный алгоритм, используемый в Python и Java
- *
- * ИДЕЯ: реальные данные часто ЧАСТИЧНО отсортированы.
- * TimSort эксплуатирует это:
- * 1. Находит "runs" — уже отсортированные подпоследовательности
- * 2. Маленькие runs сортирует Insertion Sort
- * 3. Большие runs сливает как в MergeSort
- *
- * Сложность:
- * - O(n) на уже отсортированных данных!
- * - O(n log n) в худшем случае
- * - Стабильный
- */
-const val MIN_RUN = 32  // Минимальный размер run (эмпирически подобран)
-
-fun timSort(arr: IntArray) {
-    val n = arr.size
-
-    // ШАГ 1: Создаём маленькие отсортированные "run" размером MIN_RUN
-    // Для маленьких участков Insertion Sort быстрее из-за низкого overhead
-    // Insertion Sort хорошо работает на почти отсортированных данных
-    for (i in 0 until n step MIN_RUN) {
-        // Сортируем участок [i, min(i + MIN_RUN - 1, n - 1)]
-        insertionSort(arr, i, minOf(i + MIN_RUN - 1, n - 1))
-    }
-
-    // ШАГ 2: Сливаем run-ы, удваивая размер на каждой итерации
-    // Размер run: 32 → 64 → 128 → 256 → ... → n
-    var size = MIN_RUN
-    while (size < n) {
-        // На каждой итерации: сливаем соседние пары run-ов
-        for (left in 0 until n step 2 * size) {
-            val mid = left + size - 1  // Конец первого run
-            val right = minOf(left + 2 * size - 1, n - 1)  // Конец второго run
-
-            // Сливаем только если второй run существует
-            if (mid < right) {
-                mergeInPlace(arr, IntArray(n), left, mid, right)
-            }
-        }
-        size *= 2  // Удваиваем размер для следующей итерации
-    }
-}
-
-/**
- * Insertion Sort — эффективен для маленьких и почти отсортированных массивов
- *
- * Идея: берём элементы по одному и вставляем на правильное место
- * в уже отсортированную часть слева.
- */
-fun insertionSort(arr: IntArray, left: Int, right: Int) {
-    for (i in left + 1..right) {
-        val key = arr[i]  // Элемент, который нужно вставить
-        var j = i - 1
-
-        // Сдвигаем элементы вправо, пока не найдём место для key
-        while (j >= left && arr[j] > key) {
-            arr[j + 1] = arr[j]  // Сдвигаем вправо
-            j--
-        }
-
-        arr[j + 1] = key  // Вставляем на правильное место
-    }
-}
-
-// ПОЧЕМУ TimSort быстр на реальных данных:
-//
-// 1. Реальные данные часто ЧАСТИЧНО отсортированы:
-//    - Логи (по времени)
-//    - Транзакции (по дате)
-//    - Имена (по алфавиту)
-//
-// 2. TimSort НАХОДИТ существующие отсортированные участки:
-//    [1, 2, 3, 9, 8, 7, 4, 5, 6]
-//         ↑run    ↑run     ↑run
-//
-// 3. И СЛИВАЕТ их эффективно:
-//    [1,2,3] + [7,8,9] + [4,5,6] → [1,2,3,4,5,6,7,8,9]
-//
-// Сложность на отсортированных данных: O(n)!
-```
-
-### IntroSort (идея)
-
-```kotlin
-/**
- * IntroSort — "интроспективная сортировка"
- *
- * ИДЕЯ: QuickSort быстрый, но может деградировать до O(n²).
- * IntroSort ОТСЛЕЖИВАЕТ глубину рекурсии и при подозрении
- * на плохой случай переключается на HeapSort (гарантированно O(n log n)).
- *
- * Комбинирует:
- * - QuickSort — для общего случая (быстрый)
- * - HeapSort — если QuickSort начал деградировать
- * - Insertion Sort — для маленьких массивов
- *
- * Используется в: C++ STL std::sort, .NET
- */
-fun introSort(arr: IntArray, maxDepth: Int = 2 * log2(arr.size.toDouble()).toInt()) {
-    introSortHelper(arr, 0, arr.lastIndex, maxDepth)
-}
-
-fun introSortHelper(arr: IntArray, low: Int, high: Int, depthLimit: Int) {
-    val size = high - low + 1
-
-    when {
-        // СЛУЧАЙ 1: Маленький массив — используем Insertion Sort
-        // Для массивов <= 16 элементов Insertion Sort быстрее
-        // из-за низкого overhead (нет рекурсии, простые операции)
-        size <= 16 -> {
-            insertionSort(arr, low, high)
-        }
-
-        // СЛУЧАЙ 2: Достигли лимита глубины — переключаемся на HeapSort
-        // Если QuickSort ушёл слишком глубоко (> 2 * log n уровней),
-        // значит мы попали в плохой случай (например, отсортированный массив
-        // с плохим выбором pivot). HeapSort гарантирует O(n log n).
-        depthLimit == 0 -> {
-            heapSortRange(arr, low, high)
-        }
-
-        // СЛУЧАЙ 3: Нормальный случай — продолжаем QuickSort
-        else -> {
-            val pivot = partition(arr, low, high)
-            // Уменьшаем depthLimit на 1 при каждом рекурсивном вызове
-            introSortHelper(arr, low, pivot - 1, depthLimit - 1)
-            introSortHelper(arr, pivot + 1, high, depthLimit - 1)
-        }
-    }
-}
-
-// ПОЧЕМУ maxDepth = 2 * log2(n)?
-//
-// Для идеального QuickSort глубина рекурсии = log2(n).
-// Если глубина превысила 2 * log2(n), значит что-то пошло не так:
-// - Плохой выбор pivot
-// - Много дубликатов
-// - Специально подобранный "killer input"
-//
-// В таких случаях HeapSort спасает от O(n²).
-```
-
----
-
-## Использование встроенных сортировок
-
-На практике почти ВСЕГДА используйте встроенные сортировки — они оптимизированы и протестированы.
-
-### Kotlin
-
-```kotlin
-// ==================== МАССИВЫ ====================
-
-val arr = intArrayOf(5, 2, 8, 1, 9)
-
-// sort() — сортировка in-place (изменяет исходный массив)
-// Для примитивов (IntArray, LongArray, ...) использует Dual-Pivot QuickSort
-arr.sort()  // arr = [1, 2, 5, 8, 9]
-
-// ==================== СПИСКИ ====================
-
-val list = mutableListOf(5, 2, 8, 1, 9)
-
-// sort() — сортировка in-place (изменяет список)
-// Использует TimSort — стабильная сортировка!
-list.sort()  // list = [1, 2, 5, 8, 9]
-
-// sorted() — возвращает НОВЫЙ отсортированный список (исходный не меняется)
-val original = listOf(5, 2, 8, 1, 9)
-val sorted = original.sorted()  // original = [5,2,8,1,9], sorted = [1,2,5,8,9]
-
-// ==================== КАСТОМНАЯ СОРТИРОВКА ====================
-
-data class Person(val name: String, val age: Int)
-val people = listOf(Person("Alice", 30), Person("Bob", 25))
-
-// sortedBy — сортировка по одному полю
-val byAge = people.sortedBy { it.age }
-// Результат: [Person(Bob, 25), Person(Alice, 30)]
-
-// sortedWith + compareBy — сортировка по нескольким критериям
-// Сначала по возрасту, при равенстве — по имени
-val byAgeThenName = people.sortedWith(compareBy({ it.age }, { it.name }))
-
-// ==================== ПО УБЫВАНИЮ ====================
-
-arr.sortDescending()  // [9, 8, 5, 2, 1]
-val desc = list.sortedByDescending { it }  // новый список по убыванию
-```
-
-### Java
-
-```java
-// ==================== ПРИМИТИВНЫЕ МАССИВЫ ====================
-
-int[] arr = {5, 2, 8, 1, 9};
-// Для примитивов — Dual-Pivot QuickSort (НЕ стабильный!)
-Arrays.sort(arr);  // arr = [1, 2, 5, 8, 9]
-
-// ==================== МАССИВЫ ОБЪЕКТОВ ====================
-
-Integer[] objArr = {5, 2, 8, 1, 9};
-// Для объектов — TimSort (СТАБИЛЬНЫЙ!)
-Arrays.sort(objArr);
-
-// ==================== КАСТОМНАЯ СОРТИРОВКА ====================
-
-// По одному полю
-Arrays.sort(people, Comparator.comparingInt(Person::getAge));
-
-// По нескольким полям: сначала по возрасту, потом по имени
-Arrays.sort(people, Comparator.comparingInt(Person::getAge)
-                              .thenComparing(Person::getName));
-
-// ==================== СПИСКИ ====================
-
-List<Integer> list = Arrays.asList(5, 2, 8, 1, 9);
-// Collections.sort() использует TimSort (стабильный!)
-Collections.sort(list);
-
-// С Java 8+ можно использовать list.sort()
-list.sort(Comparator.naturalOrder());
-list.sort(Comparator.reverseOrder());
-```
-
-### Python
+The implementation merges adjacent runs in balanced rounds. One already sorted or strictly reverse-sorted run needs linear detection work; arbitrary inputs retain an `O(n log n)` bound and linear peak element storage. It is a real adaptive natural merge sort, but it is **not a reimplementation of production TimSort or Powersort**. It has no claim to their detailed run-extension, galloping or merge-scheduling policies.
 
 ```python
-# ==================== СПИСКИ ====================
+from sorting_models import natural_merge_sort, intro_sort
 
-arr = [5, 2, 8, 1, 9]
-
-# sort() — сортировка in-place (изменяет список)
-# Использует TimSort!
-arr.sort()  # arr = [1, 2, 5, 8, 9]
-
-# sorted() — возвращает НОВЫЙ отсортированный список
-original = [5, 2, 8, 1, 9]
-new_list = sorted(original)  # original не изменился!
-
-# ==================== КАСТОМНАЯ СОРТИРОВКА ====================
-
-# Сортировка по ключу
-people.sort(key=lambda p: p.age)
-
-# Сортировка по нескольким критериям (кортеж!)
-sorted(people, key=lambda p: (p.age, p.name))
-
-# ==================== ПО УБЫВАНИЮ ====================
-
-arr.sort(reverse=True)  # [9, 8, 5, 2, 1]
-sorted(arr, reverse=True)
-
-# Для сложных ключей с разным направлением:
-# - по возрасту возрастание, при равенстве по имени убывание
-sorted(people, key=lambda p: (p.age, p.name), reverse=True)  # оба убывают
-
-# Для разных направлений нужны трюки:
-sorted(people, key=lambda p: (p.age, -ord(p.name[0])))  # возраст ↑, имя ↓
+rows = [(3, "a"), (2, "b"), (2, "c"), (1, "d")]
+assert natural_merge_sort(rows, key=lambda row: row[0]) == sorted(rows, key=lambda row: row[0])
+result, stats = intro_sort(list(range(100, 0, -1)), depth_limit=0)
+assert result == list(range(1, 101))
+assert stats["heap_fallbacks"] == 1 and stats["partitions"] == 0
 ```
 
----
+The [CPython 3.14.4 design text](https://raw.githubusercontent.com/python/cpython/v3.14.4/Objects/listsort.txt) describes stable binary insertion for short runs and a **Powersort merge strategy**. It also documents more sophisticated handling of equal sub-runs inside descending runs, so the teaching simplification must not be presented as a current CPython restriction. The retrieved [current development text](https://raw.githubusercontent.com/python/cpython/main/Objects/listsort.txt) likewise describes Powersort; it is a source snapshot, not the runtime executed in this audit.
 
-## Сложность операций
+Sorting fixed blocks of thirty-two with insertion sort and repeatedly merging them is a possible hybrid. Calling it TimSort while omitting natural-run detection and the production merge policy is inaccurate. Allocating a full-length scratch array for every individual merge also wastes work that a reusable buffer avoids.
 
-### Comparison-Based Sorting
+## Introspection supplies a real worst-case fallback
 
-| Algorithm | Best | Average | Worst | Space | Stable |
-|-----------|------|---------|-------|-------|--------|
-| QuickSort | O(n log n) | O(n log n) | O(n²) | O(log n) | No |
-| MergeSort | O(n log n) | O(n log n) | O(n log n) | O(n) | **Yes** |
-| HeapSort | O(n log n) | O(n log n) | O(n log n) | O(1) | No |
-| TimSort | **O(n)** | O(n log n) | O(n log n) | O(n) | **Yes** |
-| IntroSort | O(n log n) | O(n log n) | O(n log n) | O(log n) | No |
+An introspective sort begins with quicksort-like partitioning but limits the partition depth along a path. If the budget expires, it sorts that unresolved interval with heapsort. Small intervals use insertion sort. With a fixed small cutoff and a logarithmic initial depth budget, the combination bounds worst-case work by `O(n log n)` while retaining useful partition behavior.
 
-### Non-Comparison Sorting
+```mermaid
+flowchart LR
+    N["Current unresolved interval"] --> Small{"Small fixed cutoff?"}
+    Small -->|Yes| I["Insertion sort this interval"]
+    Small -->|No| Budget{"Partition budget exhausted?"}
+    Budget -->|Yes| H["Heap-sort this interval"]
+    Budget -->|No| P["Partition into less, equal and greater; reduce budget"]
+    P --> Next["Recurse on smaller unresolved side; iterate over larger side"]
+    Next --> N
+```
 
-| Algorithm | Time | Space | When to Use |
-|-----------|------|-------|-------------|
-| Counting Sort | O(n + k) | O(k) | Small range integers |
-| Radix Sort | O(d(n + k)) | O(n + k) | Fixed-length integers/strings |
-| Bucket Sort | O(n + k) | O(n) | Uniformly distributed floats |
+The companion’s fallback calls a complete range-heapsort function rather than an undefined helper. A forced-zero-budget check verifies that the heap branch actually executes and sorts the whole unresolved interval. A negative budget is rejected instead of being decremented forever, and empty input never computes a floating logarithm of zero. The cutoff is a parameter for experiments, but the complexity statement assumes it stays a fixed constant rather than growing with `n`.
 
-### Почему QuickSort быстрее на практике?
+David Musser’s 1997 *Introspective Sorting and Selection Algorithms* is identified by its [bibliographic record](https://api.crossref.org/works?query.title=Introspective%20sorting%20and%20selection%20algorithms&rows=1). The original PostScript was retrieved but not rendered into readable paper text locally; no full-paper reading is claimed. Microsoft’s [Array.Sort documentation](https://learn.microsoft.com/en-us/dotnet/api/system.array.sort?view=net-10.0) provides an inspectable production introsort description. This audit does not execute .NET.
 
-Несмотря на O(n²) worst case:
-1. **Cache locality** — последовательный доступ к памяти
-2. **In-place** — не требует дополнительной памяти
-3. **Small constant factor** — меньше операций на элемент
-4. **Modern implementations** — IntroSort избегает worst case
+## Treat library contracts and implementations separately
 
----
-
-## Распространённые ошибки
-
-### 1. Неправильный выбор pivot в QuickSort
+Kotlin’s [`sortedBy`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/sorted-by.html) explicitly promises stability. An extra timestamp key is not required merely to preserve input order. Adding one defines another ordering, which can deliberately differ from stable arrival order. [`sortedWith`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/sorted-with.html) supports an explicit comparator, including independently chosen directions.
 
 ```kotlin
-// ❌ WRONG: Always picking first/last element
-// Worst case O(n²) on sorted/reverse-sorted input
-fun badPartition(arr: IntArray, low: Int, high: Int): Int {
-    val pivot = arr[low]  // Always first element
-    // ...
-}
-
-// ✅ CORRECT: Random pivot or median-of-three
-fun goodPartition(arr: IntArray, low: Int, high: Int): Int {
-    // Random pivot
-    val randomIndex = (low..high).random()
-    arr[randomIndex] = arr[high].also { arr[high] = arr[randomIndex] }
-
-    // Or median-of-three
-    val mid = low + (high - low) / 2
-    val pivotIndex = medianOfThree(arr, low, mid, high)
-    // ...
+fun main() {
+    data class Person(val age: Int, val name: String)
+    val people = listOf(Person(20, "Amy"), Person(20, "Ann"), Person(19, "Zoe"), Person(20, "Bob"))
+    val result = people.sortedWith(compareBy<Person> { it.age }.thenByDescending { it.name })
+    check(result.map { it.name } == listOf("Zoe", "Bob", "Ann", "Amy"))
+    val numbers = intArrayOf(3, 1, 2)
+    val copy = numbers.sorted()
+    check(numbers.contentEquals(intArrayOf(3, 1, 2)) && copy == listOf(1, 2, 3))
+    numbers.sort()
+    check(numbers.contentEquals(intArrayOf(1, 2, 3)))
 }
 ```
 
-### 2. Нестабильная сортировка когда нужна стабильная
+Java’s [Arrays documentation](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Arrays.html) distinguishes primitive overloads and stable object sorting. Its implementation notes name dual-pivot quicksort for primitive cases, but the retrieved [OpenJDK implementation](https://raw.githubusercontent.com/openjdk/jdk/master/src/java.base/share/classes/java/util/DualPivotQuicksort.java) also contains insertion sorting, run merging, counting for particular primitive types and a depth-triggered heap fallback. “Every primitive input runs a plain quicksort” is not an accurate description.
 
-```kotlin
-// ❌ WRONG: Using QuickSort for objects where order matters
-data class Transaction(val amount: Int, val timestamp: Long)
-val transactions = listOf(...)
-transactions.sortedBy { it.amount }  // Order of equal amounts is NOT preserved
+```java
+import java.util.Arrays;
+import java.util.Comparator;
 
-// ✅ CORRECT: Use stable sort (MergeSort/TimSort)
-transactions.sortedWith(compareBy<Transaction> { it.amount }
-    .thenBy { it.timestamp })  // Explicit secondary sort
-```
-
-### 3. Забыли об overflow при вычислении mid
-
-```kotlin
-// ❌ WRONG: Can overflow for large arrays
-val mid = (low + high) / 2
-
-// ✅ CORRECT: Safe calculation
-val mid = low + (high - low) / 2
-```
-
-### 4. Неправильные границы в merge
-
-```kotlin
-// ❌ WRONG: Off-by-one error
-fun merge(arr: IntArray, left: Int, mid: Int, right: Int) {
-    // Copying wrong range
-    for (k in left until right) { /* ... */ }  // Should be left..right
-}
-
-// ✅ CORRECT: Inclusive bounds
-fun merge(arr: IntArray, left: Int, mid: Int, right: Int) {
-    for (k in left..right) { /* ... */ }
-}
-```
-
-### 5. Использование O(n²) алгоритмов для больших данных
-
-```kotlin
-// ❌ WRONG: Bubble/Selection/Insertion sort for large data
-fun bubbleSort(arr: IntArray) {
-    // Fine for n < 100, disaster for n > 10000
-}
-
-// ✅ CORRECT: Use efficient algorithms or built-in sort
-arr.sort()  // O(n log n) guaranteed
-```
-
-### 6. Игнорирование особенностей данных
-
-```kotlin
-// ❌ WRONG: Using comparison sort for small range integers
-val ages = intArrayOf(25, 30, 22, 28, 30, 25, ...)  // Ages 0-150
-ages.sort()  // O(n log n)
-
-// ✅ CORRECT: Use counting sort for O(n)
-fun countingSort(ages: IntArray): IntArray {
-    val count = IntArray(151)  // 0-150
-    for (age in ages) count[age]++
-    // ...
-}
-```
-
-### 7. Бесконечная рекурсия в QuickSort
-
-```kotlin
-// ❌ WRONG: Not excluding pivot from recursive calls
-fun badQuickSort(arr: IntArray, low: Int, high: Int) {
-    if (low < high) {
-        val pi = partition(arr, low, high)
-        badQuickSort(arr, low, pi)     // Should be pi - 1
-        badQuickSort(arr, pi, high)    // Should be pi + 1
-    }
-}
-
-// ✅ CORRECT: Exclude pivot from both calls
-fun quickSort(arr: IntArray, low: Int, high: Int) {
-    if (low < high) {
-        val pi = partition(arr, low, high)
-        quickSort(arr, low, pi - 1)    // Exclude pivot
-        quickSort(arr, pi + 1, high)   // Exclude pivot
+public class SortingExample {
+    record Item(int amount, String id) {}
+    public static void main(String[] args) {
+        Item[] items = { new Item(2, "a"), new Item(1, "b"), new Item(2, "c") };
+        Arrays.sort(items, Comparator.comparingInt(Item::amount));
+        if (!items[0].id().equals("b") || !items[1].id().equals("a") || !items[2].id().equals("c")) {
+            throw new AssertionError("equal amount order changed");
+        }
     }
 }
 ```
 
----
+The executed Kotlin and Java checks use JVM 17, while the cited Java API is version 27 and the source is a current development snapshot. Those are different evidence classes. Primitive equality alone carries no record identity with which to demonstrate stability, and floating-point overloads have their own NaN and signed-zero ordering. The actual Java checks cover those numeric cases.
 
-## Когда какой алгоритм использовать
+C++’s [`sort` and `stable_sort` specification](https://eel.is/c++draft/alg.sort) gives observable guarantees and complexity requirements. It does not require every library to use one named introsort implementation. Likewise, Kotlin common API guarantees should not be generalized into one implementation story for JVM, JavaScript and native targets.
 
-### Decision Tree
+## Missing values, collation and special numbers need a policy
 
-```
-                    Need to sort?
-                         │
-            ┌────────────┴────────────┐
-            │                         │
-     Small array (n < 50)?      Large array?
-            │                         │
-            ↓                         │
-      Insertion Sort            ┌─────┴─────┐
-                                │           │
-                         Integers in    General data?
-                         small range?        │
-                                │           │
-                                ↓           │
-                          Counting Sort     │
-                                      ┌─────┴─────┐
-                                      │           │
-                               Need stability?    Memory
-                                      │         constrained?
-                              ┌───────┴──────┐       │
-                              │              │       ↓
-                             Yes            No    HeapSort
-                              │              │
-                              ↓              ↓
-                         MergeSort     QuickSort
-                          (TimSort)   (IntroSort)
+Python comparisons involving NaN do not define the ordinary numeric total ordering that a sorting explanation may assume. Decide whether to reject, remove or place such values in an explicit category. For example, a key `(is_nan, numeric_value_or_zero)` puts NaNs last without asking NaN comparisons to order them. `None`, mixed incomparable types and locale-aware strings also need deliberate handling.
+
+```python
+import math
+
+values = [float("nan"), 3.0, -1.0, float("nan")]
+ordered = sorted(values, key=lambda x: (math.isnan(x), 0 if math.isnan(x) else x))
+assert ordered[:2] == [-1.0, 3.0]
+assert all(math.isnan(x) for x in ordered[2:])
 ```
 
-### Summary Table
+A lexical string order is not automatically a person-name collation. Case folding, normalization and locale rules can change equivalence classes and tie behavior. Keep a raw ID as a final tie-breaker if reproducibility requires it; do not silently transform the original display value. Long string comparisons can cost much more than one machine-word operation.
 
-| Ситуация | Лучший выбор | Почему |
-|----------|--------------|--------|
-| Общее назначение | Built-in sort | Оптимизирован для языка |
-| Нужна стабильность | MergeSort / TimSort | Сохраняет порядок равных |
-| Ограничена память | HeapSort | O(1) space |
-| Linked list | MergeSort | Только sequential access |
-| Почти отсортировано | TimSort | O(n) для sorted data |
-| Integers 0..k (k small) | Counting Sort | O(n + k) |
-| Фиксированная длина ключей | Radix Sort | O(d × n) |
-| Нужен k-th элемент | QuickSelect | O(n) average |
-| Параллельная обработка | MergeSort | Легко распараллелить |
+## Large data changes the operation being optimized
 
----
+External sorting forms in-memory sorted runs that fit a working budget, writes them to storage, then merges streams in bounded fan-in rounds. Memory budgets must include decoded records and buffers, not only the source file’s byte size. File-descriptor limits constrain fan-in, and stable equal-key merging needs a consistent tie policy across runs.
 
-## Практика
+Python’s [`heapq.merge`](https://docs.python.org/3/library/heapq.html#heapq.merge) lazily merges already sorted input streams; it does not sort arbitrary streams first. A global original sequence number can make equal-key record order explicit across run files. The companion check exercises this merge on small sorted streams, not a production disk sorter or a claim about database spill performance.
 
-### Концептуальные вопросы
+A linked-list merge sort can rearrange node links without array-style random access, but ownership and aliasing still matter. A top-k heap, quickselect or ordered index may avoid full sorting when only a small boundary is needed. Parallel merge strategies change scheduling and span, while synchronization, copying and I/O can dominate measured latency. None of these possibilities justifies an invented universal CPU-share or speed-ratio statistic.
 
-1. **Почему QuickSort быстрее MergeSort на практике, несмотря на O(n²) worst case?**
+## Compare the implementation that meets the contract
 
-   *Ответ:* Cache locality (последовательный доступ к памяти), in-place (нет overhead на allocation), меньший constant factor. Modern implementations используют IntroSort чтобы избежать O(n²).
+| Method in the stated scalar model | Typical useful bound | Auxiliary storage and caveats |
+|---|---|---|
+| Stable insertion sort | `O(n+I)` for inversion count `I`; quadratic worst case | Constant working cells when mutating an array |
+| Selection sort | Quadratic comparisons | Constant working cells; usual swap version unstable |
+| Early-exit bubble sort | Linear best, quadratic worst | Constant working cells; strict swaps preserve stability |
+| Buffered stable merge sort | `O(n log n)` worst | Linear buffer plus control stack; variants can exploit existing order |
+| Plain quicksort | Expected `O(n log n)` under the random model; quadratic worst | Stack depends on recursion strategy; common partitions unstable |
+| Iterative heapsort | `O(n log n)` worst | Constant working cells; usual version unstable |
+| Natural adaptive merging | Linear on one detected run, `O(n log n)` worst | Linear peak element storage; merge policy matters |
+| Introspective sort with fixed cutoff | `O(n log n)` worst | Logarithmic control depth in this implementation; unstable |
+| Stable counting | `O(n+K)` | Linear output plus key-span counts |
+| Fixed-width LSD radix | `O(d(n+B))` | Linear output plus radix counts; stable passes required |
+| Insertion-sorted buckets | Distribution-dependent expected work | Concentrated buckets can be quadratic |
 
-2. **Когда MergeSort лучше QuickSort?**
+The public teaching wrappers generally return fresh outer sequences. Their copy cost is additional to the working-storage entry in the table; the native range heap itself mutates its supplied array. Even an empty or singleton returned sequence must honor the documented alias policy. Record payloads are not deeply copied merely because the outer sequence is new.
 
-   *Ответ:* Когда нужна стабильность, для linked lists (MergeSort не требует random access), для external sorting (данные на диске), для parallel sorting.
+Start with the appropriate built-in sort. Choose alternatives for a concrete requirement: a feasible integer range, an external-memory requirement, a required stability policy, bounded auxiliary space, or a selection problem rather than full ordering. Measure relevant distributions and key-extraction costs if speed determines the choice.
 
-3. **Почему TimSort используется в Python и Java?**
+## Verify preservation, identity and fallback behavior
 
-   *Ответ:* Real-world данные часто частично отсортированы. TimSort использует это: находит "runs" (отсортированные подпоследовательности) и эффективно их сливает. O(n) на отсортированных данных.
+Run `python3 check_sorting.py` from the [examples directory](../examples/check_sorting.py). The [verification receipt](../../../900-system/_audits/sorting-checks-2026-10-31.json) separates model cases, Kotlin and Java conditions, complete chapter mains and inspected diagrams.
 
-4. **Как сделать QuickSort стабильным?**
+For small arrays, compare every algorithm with an independent sorted reference and verify the multiset. Use tagged records to expose stability, test extreme signed values and duplicate-heavy data, and confirm that copied results leave their sources unchanged. Force the introsort fallback rather than assuming a branch exists, and verify that range heapsort leaves sentinel values outside its interval untouched.
 
-   *Ответ:* Использовать дополнительную память для сохранения индексов (как в MergeSort), что делает его похожим на MergeSort. В реальности проще использовать MergeSort.
+For radix sorting, include the smallest and largest signed key and repeated tagged keys across byte boundaries. For counting, reject an enormous span before allocation and also accept a narrow span near a numeric extreme. For natural merging, place equal keys inside a descending-looking sequence so a naive reversal would fail. Finally test the library recipes for full-name mixed directions and special-number policy.
 
-5. **Когда Counting Sort лучше QuickSort?**
-
-   *Ответ:* Когда сортируем integers в диапазоне [0, k] где k = O(n). Тогда Counting Sort даёт O(n + k) = O(n), что лучше O(n log n).
-
-### LeetCode задачи
-
-#### Easy
-- **912. Sort an Array** — базовая сортировка
-- **88. Merge Sorted Array** — merge step из MergeSort
-- **21. Merge Two Sorted Lists** — merge для linked lists
-
-#### Medium
-- **75. Sort Colors** — Dutch National Flag (partition)
-- **148. Sort List** — MergeSort для linked list
-- **215. Kth Largest Element** — QuickSelect
-- **347. Top K Frequent Elements** — sorting + heap
-- **56. Merge Intervals** — sorting as preprocessing
-- **179. Largest Number** — custom comparator
-- **274. H-Index** — counting sort application
-
-#### Hard
-- **315. Count of Smaller Numbers After Self** — merge sort + counting
-- **493. Reverse Pairs** — merge sort + counting
-- **327. Count of Range Sum** — merge sort application
-
----
-
-## Связанные темы
-
-### Prerequisites (что нужно знать до)
-- [Arrays & Basic Operations](../data-structures/arrays.md)
-- [Recursion](./recursion.md)
-- [Time Complexity Analysis](../overview.md)
-- [Heaps](../data-structures/heaps-priority-queues.md) — для HeapSort
-
-### Что открывает (изучить после)
-- [Binary Search](./searching-algorithms.md) — требует отсортированный массив
-- [Divide and Conquer](./divide-and-conquer.md) — общий паттерн
-- [Two Pointers Pattern](../patterns/two-pointers-pattern.md) — часто на отсортированных данных
-- [Merge Intervals Pattern](../patterns/intervals-pattern.md) — требует сортировку
-
----
-
-## Мифы и заблуждения
-
-| Миф | Реальность |
-|-----|-----------|
-| "QuickSort всегда O(n log n)" | Worst case O(n²) на отсортированных данных. **Randomized pivot** нужен |
-| "MergeSort лучше QuickSort" | QuickSort **in-place**, MergeSort требует O(n) памяти. QuickSort часто быстрее на практике |
-| "O(n log n) — предел" | Для comparison-based да. **Counting/Radix Sort** дают O(n) для integers |
-| "Стабильность не важна" | Стабильность критична для **multi-key sorting**. sort by date, then by name |
-| "Arrays.sort = QuickSort" | Java: **Dual-Pivot QuickSort** для primitives, **TimSort** для objects. Разные алгоритмы |
-
----
-
-## CS-фундамент
-
-| CS-концепция | Применение в Sorting |
-|--------------|---------------------|
-| **Divide and Conquer** | MergeSort, QuickSort разбивают массив на части, сортируют рекурсивно, сливают |
-| **In-place Algorithm** | QuickSort, HeapSort работают с O(1) доп памяти. Важно для больших данных |
-| **Stability** | MergeSort стабильна, QuickSort нет. Порядок равных элементов сохраняется |
-| **Lower Bound** | Ω(n log n) для comparison-based. Доказательство через decision tree |
-| **Adaptive Sorting** | TimSort использует already sorted runs. O(n) на частично отсортированных |
-
----
-
-## Источники
-
-### Теоретические основы
-
-- **Knuth, D.E. (1973). "The Art of Computer Programming, Vol. 3: Sorting and Searching."** — Фундаментальная монография. Математический анализ среднего числа сравнений, доказательство нижней границы Ω(n log n), история алгоритмов сортировки
-- **Hoare, C.A.R. (1962). "Quicksort." The Computer Journal, 5(1).** — Оригинальная статья QuickSort. Анализ среднего случая O(n log n), worst case O(n²)
-- **Williams, J.W.J. (1964). "Algorithm 232: Heapsort." CACM, 7(6).** — Изобретение heap и HeapSort
-- **Peters, T. (2002). "Timsort description."** — Описание TimSort для CPython, адаптивный гибрид MergeSort + InsertionSort
-- **Floyd, R.W. (1967). "Assigning Meanings to Programs."** — Метод доказательства корректности алгоритмов через loop invariants
-
-### Практические руководства
-
-1. [Princeton - MergeSort](https://algs4.cs.princeton.edu/22mergesort/) — Academic reference
-2. [Wikipedia - Sorting Algorithm](https://en.wikipedia.org/wiki/Sorting_algorithm) — Overview
-3. [VisuAlgo - Sorting](https://visualgo.net/en/sorting) — Interactive visualization
-4. [Tech Interview Handbook - Sorting](https://www.techinterviewhandbook.org/algorithms/sorting-searching/) — Interview tips
-5. [OpenJDK - DualPivotQuicksort.java](https://github.com/openjdk/jdk/blob/master/src/java.base/share/classes/java/util/DualPivotQuicksort.java) — Production code
-6. [Baeldung - Counting vs Bucket vs Radix](https://www.baeldung.com/cs/radix-vs-counting-vs-bucket-sort) — Non-comparison sorts
-
----
-
-## Навигация
-
-← Предыдущая: [[tries|Tries]]
-→ Следующая: [[searching-algorithms|Searching Algorithms]]
-↑ Вверх: Algorithms MOC
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Quick Sort в среднем O(n log n), но в худшем O(n^2)?
-> В среднем pivot делит массив примерно пополам, давая log n уровней по O(n) работы каждый. В худшем случае (уже отсортированный массив + плохой выбор pivot) одна часть пустая, другая n-1, что даёт n уровней. Решение: randomized pivot или median-of-three.
-
-> [!question]- Тебе нужно отсортировать 10 миллионов записей по возрасту (0-150). Какой алгоритм выбрать и почему?
-> Counting Sort: O(n + k) где k=150 -- линейное время. Не основан на сравнениях, поэтому обходит нижнюю границу O(n log n). Для малого диапазона значений counting sort в разы быстрее comparison-based алгоритмов.
-
-> [!question]- Почему Merge Sort стабилен, а Quick Sort -- нет?
-> Merge Sort при слиянии берёт элемент из левой части при равенстве, сохраняя исходный порядок равных элементов. Quick Sort при разбиении может поменять равные элементы местами относительно pivot. Стабильность важна для сортировки по нескольким ключам.
-
----
-
-## Ключевые карточки
-
-Какова нижняя граница сортировки сравнениями?
-?
-Omega(n log n) -- доказывается через дерево решений. n! возможных перестановок требуют log(n!) = Theta(n log n) сравнений для различения. Counting Sort и Radix Sort обходят это, не используя сравнения.
-
-Чем отличаются Quick Sort, Merge Sort и Heap Sort?
-?
-Quick Sort: O(n log n) avg, O(n^2) worst, in-place, не стабильный. Merge Sort: O(n log n) always, O(n) extra memory, стабильный. Heap Sort: O(n log n) always, in-place, не стабильный. Tim Sort (Python/Java): гибрид Merge+Insertion, стабильный.
-
-Что такое Tim Sort?
-?
-Гибридный алгоритм: использует Insertion Sort для малых подмассивов (runs), затем Merge Sort для объединения. O(n log n) worst, O(n) best (почти отсортированные данные). Стабильный. Используется в Python, Java, Android.
-
-Когда Insertion Sort лучше Quick Sort?
-?
-Для малых массивов (n < 10-50): меньше overhead, лучше cache locality, меньше branch mispredictions. Поэтому Tim Sort переключается на Insertion Sort для коротких runs.
-
-Что значит стабильность сортировки?
-?
-Стабильная сортировка сохраняет относительный порядок равных элементов. Важно при сортировке по нескольким ключам: сортируем по фамилии, затем стабильно по имени -- получаем правильный порядок.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[algorithms/searching-algorithms]] | Алгоритмы поиска в данных |
-| Углубиться | [[algorithms/divide-and-conquer]] | Теория Divide and Conquer (Merge Sort) |
-| Смежная тема | [[data-structures/heaps-priority-queues]] | Heap Sort и Priority Queue |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-01-06 (добавлены педагогические секции: интуиция, почему сложно, ментальные модели)*
+For deeper study, Robert Sedgewick and Kevin Wayne’s *Algorithms* booksite supplies the implementation analyses linked above. Donald Knuth’s [author-maintained TAOCP page](https://www-cs-faculty.stanford.edu/~knuth/taocp.html) identifies *Volume 3: Sorting and Searching* and its editions; the book is a deeper mathematical reference, not a source claimed to have been read in full during this audit. Continue with [[searching-algorithms]] and the sorted-data applications in [[two-pointers-pattern]] and [[intervals-pattern]].

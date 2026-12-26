@@ -21,8 +21,8 @@ related:
   - "[[android-state-management]]"
   - "[[kotlin-channels]]"
 status: published
+type: concept
 ---
-
 # Kotlin Flow: реактивные потоки данных
 
 > **TL;DR:** Flow — реактивные потоки данных на базе корутин. Cold Flow (flow{}) запускается при collect. Hot Flow: StateFlow для состояния (замена LiveData), SharedFlow для событий. Backpressure из коробки через suspend. flowOn для смены Dispatcher, stateIn/shareIn для конвертации cold→hot. В Android: collectAsStateWithLifecycle() в Compose, repeatOnLifecycle в Fragment.

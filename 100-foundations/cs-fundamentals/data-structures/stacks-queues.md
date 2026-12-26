@@ -1,7 +1,7 @@
 ---
-title: "Стеки и очереди: LIFO и FIFO от нуля"
+title: "Stacks and queues: order, capacity and candidate invariants"
 created: 2025-12-29
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 confidence: high
@@ -32,1735 +32,291 @@ unlocks:
 related:
   - "[[linked-lists]]"
   - "[[trees-binary]]"
-
-reading_time: 79
+reading_time: 40
 difficulty: 3
 ---
 
-# Stacks & Queues: структуры с ограниченным доступом
+# Stacks and queues: order, capacity and candidate invariants
 
-> **TL;DR:** Stack = стопка тарелок (LIFO — последний положил, первый взял). Queue = очередь в кассу (FIFO — первый пришёл, первый обслужен). Все операции O(1). Stack нужен для Undo, function calls, DFS. Queue — для BFS, scheduling, буферов. Monotonic Stack — мощный паттерн для "Next Greater Element" за O(n).
+A stack and a FIFO queue can contain the same values yet answer “which item comes out next?” differently. Push A, B and C onto a stack and C comes out first. Enqueue them into an initially empty FIFO queue and A comes out first. These order rules are the abstraction; storage layout, operation cost, capacity and behavior on failure need additional contracts.
 
----
+The order is useful because it matches a problem's dependency. A closing bracket must match the most recent unmatched opening bracket. An unweighted breadth-first traversal processes earlier discovered layers before later ones. A fixed-capacity buffer must decide what to do when another item arrives while every slot is occupied. This chapter connects those requirements to runnable implementations and the invariants that justify their behavior.
 
-## Теоретические основы: формальный базис стеков и очередей
+Read [[arrays-strings]], [[linked-lists]] and [[big-o-complexity]] for the underlying representations and cost models. The complete [Kotlin module](../examples/StacksQueues.kt), [Java counterparts](../examples/StackQueueJava.java) and [Python counterparts](../examples/stacks_queues.py) accompany the examples. They cover ordinary end operations, bracket matching, repeated minima, two-stack FIFO order, a bounded ring and monotonic algorithms.
 
-### Абстрактные типы данных (ADT)
+## Define operations separately from their implementation
 
-> **Определение:** Stack и Queue — **абстрактные типы данных** (ADT), определяемые только через операции и их свойства, без указания реализации.
+An **abstract data type** describes observable operations and relationships between them. For a stack, `push(x)` adds a new top, `peek` observes the top and `pop` removes and returns it. Pushing x onto a valid stack and immediately popping must return x and restore the previous sequence. This statement assumes the push succeeded; a full bounded stack can reject it before any such guarantee applies.
 
-**Stack ADT (LIFO — Last In, First Out):**
-- push(x) — добавить элемент на вершину
-- pop() → x — удалить и вернуть верхний элемент
-- peek() → x — вернуть верхний без удаления
-- **Аксиома:** pop(push(S, x)) = (S, x) — последний положенный = первый взятый
+For a FIFO queue, enqueue appends to the logical rear, peek observes the front and dequeue removes the front. If an existing queue contains `[A,B]`, enqueue C followed by dequeue returns A, leaving `[B,C]`. The new C does not jump ahead of existing items. A **deque**, pronounced “deck,” allows insertion and removal at both ends and can supply either stack or FIFO behavior through a restricted choice of operations.
 
-**Queue ADT (FIFO — First In, First Out):**
-- enqueue(x) — добавить в конец
-- dequeue() → x — удалить и вернуть из начала
-- **Аксиома:** dequeue(enqueue(Q, x₁, x₂, ..., xₙ)) = (Q', x₁) — первый пришёл = первый ушёл
-
-### Историческая атрибуция
-
-- **Stack:** Формализован Фридрихом Бауэром и Клаусом Заммельсоном (1957, Германия). Позднее Alan Turing использовал "burial" и "unburial" (запись и извлечение) в своих ранних работах. Эдсгер Дейкстра применил stack для разбора арифметических выражений (**Shunting-yard algorithm**, 1961)
-- **Queue:** Формализована в контексте **теории массового обслуживания** (Agner Krarup Erlang, 1909 — queueing theory для телефонных сетей)
-
-### Deque: обобщение
-
-> **Определение:** **Deque** (Double-Ended Queue) — ADT, позволяющий вставку и удаление с обоих концов. Deque обобщает и Stack, и Queue.
-
-### Связи
-
-- [[linked-lists]] — реализация stack/queue через linked list
-- [[graph-algorithms]] — Queue для BFS, Stack для DFS
-- [[recursion-fundamentals]] — call stack = аппаратный stack
-
----
-
-## Часть 1: Интуиция без кода — Stack и Queue в жизни
-
-### Stack: Вещи, которые накапливаются
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              STACK В РЕАЛЬНОЙ ЖИЗНИ                              │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    СТОПКА ТАРЕЛОК в посудомойке:                                 │
-│                                                                  │
-│       ┌─────────┐                                                │
-│       │ Тарелка │ ← последняя (её возьмём первой)                │
-│       ├─────────┤                                                │
-│       │ Тарелка │                                                │
-│       ├─────────┤                                                │
-│       │ Тарелка │ ← первая (она внизу, до неё не добраться)      │
-│       └─────────┘                                                │
-│                                                                  │
-│    CTRL+Z (отмена действий):                                     │
-│                                                                  │
-│    Действия: напечатал "Hello" → удалил "o" → добавил "!"        │
-│                                                                  │
-│    Stack действий:                                               │
-│    ┌─────────────────┐                                           │
-│    │ добавил "!"     │ ← последнее (отменится первым)            │
-│    ├─────────────────┤                                           │
-│    │ удалил "o"      │                                           │
-│    ├─────────────────┤                                           │
-│    │ напечатал "Hello"│ ← первое (отменится последним)           │
-│    └─────────────────┘                                           │
-│                                                                  │
-│    Нажал Ctrl+Z → отменится "добавил !" (последнее!)            │
-│                                                                  │
-│    ДРУГИЕ ПРИМЕРЫ STACK:                                         │
-│    • Стопка книг на столе                                        │
-│    • Фишки казино (снимаем сверху)                               │
-│    • Конфеты PEZ (первой выпадает последняя загруженная)         │
-│    • История браузера (назад = последняя страница)               │
-│    • Call Stack в программировании                               │
-└──────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+  Added["Insert A, then B, then C"] --> Stack["LIFO stack: top is C"]
+  Added --> Queue["FIFO queue: front is A"]
+  Stack --> Pop["Remove C; B is next"]
+  Queue --> Take["Remove A; B is next"]
 ```
 
-### Queue: Вещи, которые обрабатываются по очереди
+When a caller needs priority rather than arrival order, a priority queue supplies another rule. Its next item depends on priority, not necessarily insertion order. The [Java Queue interface](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/Queue.html) explicitly includes priority and LIFO exceptions to ordinary FIFO behavior. When this chapter says “queue,” it means the FIFO abstraction unless a concrete API is named. An interface's name does not remove the need to check its implementation's ordering.
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              QUEUE В РЕАЛЬНОЙ ЖИЗНИ                              │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    ОЧЕРЕДЬ В КАССУ:                                              │
-│                                                                  │
-│    КАССА ←── Аня ←── Боря ←── Вася ←── ВХОД                     │
-│      ↓                                                           │
-│    Обслуживают АНЬКУ (она пришла первой!)                        │
-│                                                                  │
-│    ПРИНТЕР:                                                      │
-│                                                                  │
-│    Документы в очереди на печать:                                │
-│    1. Резюме (отправлено 10:00) ← печатается СЕЙЧАС              │
-│    2. Курсовая (отправлено 10:05)                                │
-│    3. Мем (отправлено 10:10)                                     │
-│                                                                  │
-│    Нельзя напечатать мем раньше резюме!                          │
-│    Первый отправленный = первый напечатанный.                    │
-│                                                                  │
-│    ДРУГИЕ ПРИМЕРЫ QUEUE:                                         │
-│    • Эскалатор (первый встал = первый сошёл)                     │
-│    • Автомойка (машины проезжают по порядку)                     │
-│    • Конвейер на заводе                                          │
-│    • Буфер видео (кадры воспроизводятся по порядку)              │
-│    • Message Queue (Kafka, RabbitMQ)                             │
-└──────────────────────────────────────────────────────────────────┘
-```
+A printer, scheduler or message broker may implement additional priority, cancellation, partitioning or retry policies. FIFO dequeue order also does not imply FIFO completion: two workers can remove A then B while B finishes first. For system guarantees, identify the ordering scope and the event being ordered—admission, removal, start, completion or acknowledgement. [[event-driven-architecture]] develops the corresponding distributed-system distinctions.
 
-### Ключевое различие: LIFO vs FIFO
+## End operations become efficient through representation choices
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                    LIFO vs FIFO                                  │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    STACK (LIFO):                                                 │
-│    Last In → First Out                                           │
-│    "Последний пришёл — первый ушёл"                              │
-│                                                                  │
-│    Добавили: A → B → C                                           │
-│    Уберём:   C (последний добавленный!)                          │
-│                                                                  │
-│         ┌───┐                                                    │
-│         │ C │ ← входит и выходит ЗДЕСЬ                           │
-│         ├───┤                                                    │
-│         │ B │                                                    │
-│         ├───┤                                                    │
-│         │ A │                                                    │
-│         └───┘                                                    │
-│                                                                  │
-│    ────────────────────────────────────────────────────────────  │
-│                                                                  │
-│    QUEUE (FIFO):                                                 │
-│    First In → First Out                                          │
-│    "Первый пришёл — первый ушёл"                                 │
-│                                                                  │
-│    Добавили: A → B → C                                           │
-│    Уберём:   A (первый добавленный!)                             │
-│                                                                  │
-│    ┌───┬───┬───┐                                                │
-│    │ A │ B │ C │                                                │
-│    └───┴───┴───┘                                                │
-│      ↑           ↑                                               │
-│    выход       вход                                              │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
+A growable array can implement a stack by adding and removing at its logical end, while a singly linked chain can use its head for both push and pop. A FIFO queue can use a ring buffer or a linked chain with maintained head and tail. The same ADT can therefore have several physical representations, each with its own allocation and locality behavior.
 
----
+Most end operations on [Java ArrayDeque](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/ArrayDeque.html) have amortized constant cost; growth can make a particular operation more expensive. Searching or removing a particular interior value is a different operation and can be linear. Calling every operation “O(1)” confuses the end-operation interface with the larger collection API.
 
-## Часть 2: Почему Stack и Queue бывают сложными?
-
-### Проблема 1: Путаница между Push/Pop и Enqueue/Dequeue
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              ТЕРМИНОЛОГИЯ — ИСТОЧНИК ПУТАНИЦЫ                    │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    ❌ ТИПИЧНАЯ ОШИБКА:                                           │
-│    "push и enqueue — это одно и то же"                           │
-│    "pop и dequeue — это одно и то же"                            │
-│                                                                  │
-│    ✅ ПРАВИЛЬНО:                                                 │
-│                                                                  │
-│    STACK:                    QUEUE:                              │
-│    • push = положить сверху  • enqueue = встать в конец          │
-│    • pop = снять сверху      • dequeue = выйти из начала         │
-│    • peek = посмотреть верх  • peek = посмотреть начало          │
-│                                                                  │
-│    ГЛАВНОЕ РАЗЛИЧИЕ:                                             │
-│    Stack: добавление И удаление с ОДНОГО конца (вершина)         │
-│    Queue: добавление с ОДНОГО конца, удаление с ДРУГОГО          │
-│                                                                  │
-│    МНЕМОНИКА:                                                    │
-│    Stack = "СТопка" — работаем только с верхом                   │
-│    Queue = "Очередь" — входим сзади, выходим спереди             │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Проблема 2: O(n) в неправильных реализациях
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              СКРЫТАЯ ОШИБКА ПРОИЗВОДИТЕЛЬНОСТИ                   │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    ❌ НЕПРАВИЛЬНО (Python):                                      │
-│                                                                  │
-│    queue = []                                                    │
-│    queue.append(1)    # O(1) ✓                                   │
-│    queue.pop(0)       # O(n) ✗ — все элементы сдвигаются!        │
-│                                                                  │
-│    Что происходит при pop(0)?                                    │
-│    [1, 2, 3, 4, 5]                                               │
-│     ↑                                                            │
-│    Удаляем 1, все остальные сдвигаются:                          │
-│    [2, 3, 4, 5]     ← 4 операции сдвига!                         │
-│                                                                  │
-│    Для 1,000,000 элементов: 999,999 сдвигов = O(n)!              │
-│                                                                  │
-│    ✅ ПРАВИЛЬНО (Python):                                        │
-│                                                                  │
-│    from collections import deque                                 │
-│    queue = deque()                                               │
-│    queue.append(1)    # O(1) ✓                                   │
-│    queue.popleft()    # O(1) ✓ — никаких сдвигов!                │
-│                                                                  │
-│    ТА ЖЕ ПРОБЛЕМА В JAVASCRIPT:                                  │
-│    arr.shift() — O(n), не O(1)!                                  │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Проблема 3: Когда Stack, когда Queue?
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              ВЫБОР СТРУКТУРЫ — ТИПИЧНАЯ ПУТАНИЦА                 │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    КЛЮЧЕВОЙ ВОПРОС: Что важнее?                                  │
-│                                                                  │
-│    Последний элемент важнее (LIFO) → STACK                       │
-│    Первый элемент важнее (FIFO) → QUEUE                          │
-│                                                                  │
-│    ПРИМЕРЫ:                                                      │
-│                                                                  │
-│    • Undo (Ctrl+Z):                                              │
-│      Отменяем ПОСЛЕДНЕЕ действие → STACK                         │
-│                                                                  │
-│    • Печать документов:                                          │
-│      Печатаем ПЕРВЫЙ отправленный → QUEUE                        │
-│                                                                  │
-│    • DFS (обход в глубину):                                      │
-│      Сначала идём ГЛУБЖЕ → STACK                                 │
-│      (последний найденный узел исследуем первым)                 │
-│                                                                  │
-│    • BFS (обход в ширину):                                       │
-│      Сначала исследуем СОСЕДЕЙ → QUEUE                           │
-│      (первый найденный узел исследуем первым)                    │
-│                                                                  │
-│    • Проверка скобок:                                            │
-│      Последняя открытая должна закрыться первой → STACK          │
-│                                                                  │
-│    • Задачи в очереди:                                           │
-│      Первая задача выполняется первой → QUEUE                    │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Проблема 4: Monotonic Stack — "что это вообще?"
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              MONOTONIC STACK — СЛОЖНАЯ КОНЦЕПЦИЯ                 │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Обычный Stack: кладём что угодно                              │
-│    [5, 3, 8, 1, 9] — никакого порядка                           │
-│                                                                  │
-│    Monotonic Stack: поддерживаем порядок                         │
-│    [9, 5, 3, 1] — убывающий (каждый следующий меньше)            │
-│    [1, 3, 5, 9] — возрастающий (каждый следующий больше)         │
-│                                                                  │
-│    КАК ПОДДЕРЖИВАТЬ ПОРЯДОК?                                     │
-│    Когда новый элемент "нарушает" порядок — удаляем старые       │
-│                                                                  │
-│    Пример (Decreasing Stack):                                    │
-│    Добавляем 5: [5]                                              │
-│    Добавляем 3: [5, 3]     ← 3 < 5, порядок сохраняется          │
-│    Добавляем 8: [8]        ← 8 > 3 и > 5, удалили их!           │
-│    Добавляем 1: [8, 1]     ← 1 < 8, порядок сохраняется          │
-│                                                                  │
-│    ЗАЧЕМ ЭТО НУЖНО?                                              │
-│    Для задач типа "найди первый больший/меньший элемент"         │
-│    за O(n) вместо O(n²)!                                         │
-│                                                                  │
-│    Когда приходит новый элемент и "выбивает" старые —            │
-│    он и есть "первый больший" для выбитых!                       │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 3: Ментальные модели для Stack и Queue
-
-### Модель 1: "Стопка тарелок" (Stack)
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              МОДЕЛЬ: СТОПКА ТАРЕЛОК                              │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Представь стопку тарелок в посудомойке:                       │
-│                                                                  │
-│       ┌─────────┐                                                │
-│       │ Тарелка │ ← TOP (вершина)                                │
-│       ├─────────┤                                                │
-│       │ Тарелка │                                                │
-│       ├─────────┤                                                │
-│       │ Тарелка │ ← BOTTOM (дно)                                 │
-│       └─────────┘                                                │
-│                                                                  │
-│    ОПЕРАЦИИ:                                                     │
-│    • push = положить тарелку СВЕРХУ                              │
-│    • pop = взять тарелку СВЕРХУ                                  │
-│    • peek = посмотреть на верхнюю (не трогая)                    │
-│                                                                  │
-│    ОГРАНИЧЕНИЕ:                                                  │
-│    Нельзя взять тарелку из середины — сначала сними все сверху!  │
-│                                                                  │
-│    КОГДА ИСПОЛЬЗОВАТЬ:                                           │
-│    Когда нужно работать только с "последним добавленным"         │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 2: "Очередь в кассу" (Queue)
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              МОДЕЛЬ: ОЧЕРЕДЬ В КАССУ                             │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Представь очередь в супермаркете:                             │
-│                                                                  │
-│    КАССА ←── [ Аня ] ←── [ Боря ] ←── [ Вася ] ←── ВХОД         │
-│               FRONT                       REAR                   │
-│             (выход)                     (вход)                   │
-│                                                                  │
-│    ОПЕРАЦИИ:                                                     │
-│    • enqueue = Галя встаёт в конец (за Васей)                    │
-│    • dequeue = Аню обслужили, она уходит                         │
-│    • peek = посмотреть кто следующий (Аня)                       │
-│                                                                  │
-│    ОГРАНИЧЕНИЕ:                                                  │
-│    Нельзя обслужить Васю раньше Ани — это нечестно!              │
-│    (ну, если Вася не VIP с Priority Queue)                       │
-│                                                                  │
-│    КОГДА ИСПОЛЬЗОВАТЬ:                                           │
-│    Когда нужно обрабатывать в порядке поступления                │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 3: "Дверь-турникет" (для понимания одного vs двух концов)
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              МОДЕЛЬ: ДВЕРЬ vs ТУРНИКЕТ                           │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    STACK = ОДНА ДВЕРЬ (вход и выход — одно место):               │
-│                                                                  │
-│           ┌─────────────────┐                                    │
-│    ВХОД → │                 │ → ВЫХОД                            │
-│     ←─────│     КОМНАТА     │─────→                              │
-│     (одна │                 │ (одна                              │
-│     дверь)│                 │ дверь)                             │
-│           └─────────────────┘                                    │
-│                                                                  │
-│    Последний вошёл — стоит у двери — первый выйдет!              │
-│                                                                  │
-│    ────────────────────────────────────────────────────────────  │
-│                                                                  │
-│    QUEUE = ТУРНИКЕТ (вход и выход — разные места):               │
-│                                                                  │
-│           ┌─────────────────┐                                    │
-│    ВХОД → │                 │                                    │
-│     ─────→│     КОРИДОР     │─────→ ВЫХОД                        │
-│    (сзади)│                 │ (спереди)                          │
-│           └─────────────────┘                                    │
-│                                                                  │
-│    Первый вошёл — ближе к выходу — первый выйдет!                │
-│                                                                  │
-│    КОГДА ИСПОЛЬЗОВАТЬ:                                           │
-│    Когда выбираешь структуру — представь дверь или турникет      │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Модель 4: "Call Stack как стопка документов"
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              МОДЕЛЬ: CALL STACK = СТОПКА ДОКУМЕНТОВ              │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│    Рекурсия factorial(4):                                        │
-│                                                                  │
-│    factorial(4) вызывает factorial(3)                            │
-│    factorial(3) вызывает factorial(2)                            │
-│    factorial(2) вызывает factorial(1)                            │
-│    factorial(1) возвращает 1                                     │
-│                                                                  │
-│    Call Stack:                                                   │
-│    ┌─────────────────┐                                           │
-│    │ factorial(1)    │ ← текущий (на вершине)                    │
-│    ├─────────────────┤                                           │
-│    │ factorial(2)    │                                           │
-│    ├─────────────────┤                                           │
-│    │ factorial(3)    │                                           │
-│    ├─────────────────┤                                           │
-│    │ factorial(4)    │ ← первый вызов (внизу)                    │
-│    └─────────────────┘                                           │
-│                                                                  │
-│    Возвращаемся в ОБРАТНОМ порядке:                              │
-│    factorial(1) → factorial(2) → factorial(3) → factorial(4)     │
-│                                                                  │
-│    STACK OVERFLOW = стопка переполнилась!                        │
-│    (слишком глубокая рекурсия)                                   │
-│                                                                  │
-│    КОГДА ИСПОЛЬЗОВАТЬ:                                           │
-│    Для понимания рекурсии и почему бывает Stack Overflow         │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-### Сравнение моделей: когда какую использовать
-
-| Модель | Когда использовать | Помогает понять |
-|--------|-------------------|-----------------|
-| **Стопка тарелок** | Базовое понимание Stack | push/pop с одного конца |
-| **Очередь в кассу** | Базовое понимание Queue | FIFO, fairness |
-| **Дверь vs турникет** | Выбор структуры | Один vs два конца |
-| **Call Stack** | Рекурсия, отладка | Stack Overflow, возврат из функций |
-
----
-
-## 1. Зачем это нужно?
-
-### Представьте ситуацию
-
-Вы работаете в текстовом редакторе и случайно удалили целый абзац. Нажимаете **Ctrl+Z** — и текст возвращается! Как это работает?
-
-```
-Действия пользователя:
-1. Напечатал "Hello"           → сохранили
-2. Напечатал " World"          → сохранили
-3. Удалил "World"              → сохранили
-4. Нажал Ctrl+Z                → ???
-
-Что должно произойти?
-Отменить ПОСЛЕДНЕЕ действие (удаление "World")
-А не первое!
-```
-
-**Это LIFO — Last In, First Out.**
-Последнее действие должно быть отменено первым.
-
----
-
-### Другая ситуация
-
-Вы в очереди в банке. Пришли 10 человек. Кого обслужат первым?
-
-```
-9:00 — Пришёл Иван (1-й в очереди)
-9:05 — Пришла Мария (2-я)
-9:10 — Пришёл Сергей (3-й)
-
-Кого обслужат первым?
-Ивана! Он пришёл первым.
-```
-
-**Это FIFO — First In, First Out.**
-Первый пришёл — первый обслужен.
-
----
-
-### Проблема, которую решают Stack и Queue
-
-```
-УНИВЕРСАЛЬНЫЕ ПРОБЛЕМЫ:
-
-Stack (LIFO):
-├── Отмена действий (Undo/Redo)
-├── Вызов функций (Call Stack)
-├── Обход в глубину (DFS)
-├── Проверка скобок (Parentheses)
-└── Вычисление выражений (Calculator)
-
-Queue (FIFO):
-├── Обработка заявок по порядку
-├── Обход в ширину (BFS)
-├── Планирование задач (Task Scheduling)
-├── Буферизация данных (Streaming)
-└── Message Queues (Kafka, RabbitMQ)
-
-Обе структуры: O(1) для добавления и удаления!
-```
-
----
-
-## 2. Объяснение для 5-летнего
-
-### Stack: Стопка блинов
-
-```
-Мама печёт блины и кладёт их стопкой:
-
-       ┌─────────┐
-       │ Блин 5  │ ← Последний (горячий!)
-       ├─────────┤
-       │ Блин 4  │
-       ├─────────┤
-       │ Блин 3  │
-       ├─────────┤
-       │ Блин 2  │
-       ├─────────┤
-       │ Блин 1  │ ← Первый (уже остыл)
-       └─────────┘
-         СТОПКА
-
-Какой блин ты возьмёшь?
-Верхний! (Блин 5)
-
-Можешь взять нижний?
-Нет! Сначала нужно убрать все верхние.
-
-Это и есть Stack — LIFO:
-Last In (Блин 5) → First Out (его берём первым)
-```
-
-**Другие аналогии Stack:**
-- **PEZ-конфеты** — сначала выпадает последняя загруженная
-- **Стопка книг** — берёшь верхнюю
-- **Покерные фишки** — снимаешь сверху
-- **Ctrl+Z** — отменяешь последнее действие
-
----
-
-### Queue: Очередь в кассу
-
-```
-Супермаркет. Люди встают в очередь:
-
-КАССА                              ВХОД
-  ↓                                  ↓
-┌─────┐   ┌─────┐   ┌─────┐   ┌─────┐
-│ Аня │ → │ Боря│ → │ Вася│ → │ Галя│
-└─────┘   └─────┘   └─────┘   └─────┘
-  FRONT                         REAR
-(первый)                    (последний)
-
-Кого обслужат первым?
-Аню! Она пришла раньше всех.
-
-Может Галя пройти первой?
-Нет! (Если не хочет скандала)
-
-Это и есть Queue — FIFO:
-First In (Аня пришла первой) → First Out (её обслужат первой)
-```
-
-**Другие аналогии Queue:**
-- **Эскалатор** — первый встал, первый сошёл
-- **Автомойка** — машины проезжают по порядку
-- **Принтер** — документы печатаются в порядке отправки
-- **Конвейер** — бутылки двигаются по очереди
-
----
-
-## 3. Терминология
-
-| Термин | Stack | Queue |
-|--------|-------|-------|
-| **Принцип** | LIFO (Last In, First Out) | FIFO (First In, First Out) |
-| **Добавить** | Push (положить сверху) | Enqueue (встать в конец) |
-| **Удалить** | Pop (снять сверху) | Dequeue (выйти из начала) |
-| **Посмотреть** | Peek/Top (верхний элемент) | Peek/Front (первый в очереди) |
-| **Указатели** | 1 (top — вершина) | 2 (front и rear) |
-
-| Дополнительные термины | Определение |
-|------------------------|-------------|
-| **Deque** | Double-Ended Queue — можно добавлять/удалять с обоих концов |
-| **Circular Queue** | Очередь, где конец соединён с началом (экономит память) |
-| **Priority Queue** | Очередь с приоритетами — не FIFO, а по важности |
-| **Monotonic Stack** | Stack с элементами в монотонном порядке (только возрастают или убывают) |
-
----
-
-## 4. Как это работает
-
-### Stack: Пошаговая визуализация
-
-```
-Операции: push(A), push(B), push(C), pop(), peek(), pop()
-
-НАЧАЛО          push(A)         push(B)         push(C)
-┌───┐           ┌───┐           ┌───┐           ┌───┐
-│   │           │   │           │   │           │ C │ ← top
-├───┤           ├───┤           ├───┤           ├───┤
-│   │           │   │           │ B │ ← top     │ B │
-├───┤           ├───┤           ├───┤           ├───┤
-│   │           │ A │ ← top     │ A │           │ A │
-└───┘           └───┘           └───┘           └───┘
-size=0          size=1          size=2          size=3
-
-
-pop() → C       peek() → B      pop() → B
-┌───┐           ┌───┐           ┌───┐
-│   │           │   │           │   │
-├───┤           ├───┤           ├───┤
-│ B │ ← top     │ B │ ← top     │   │
-├───┤           ├───┤           ├───┤
-│ A │           │ A │           │ A │ ← top
-└───┘           └───┘           └───┘
-return C        return B        return B
-size=2          size=2          size=1
-                (не удаляет!)
-```
-
-**Ключевое правило Stack:**
-> Работаем ТОЛЬКО с вершиной (top). Нельзя достать элемент из середины — нужно сначала снять все верхние.
-
----
-
-### Queue: Пошаговая визуализация
-
-```
-Операции: enqueue(A), enqueue(B), enqueue(C), dequeue(), peek()
-
-НАЧАЛО:
-FRONT→ [   ] ←REAR (пустая очередь)
-
-enqueue(A):
-FRONT→ [ A ] ←REAR
-
-enqueue(B):
-FRONT→ [ A | B ] ←REAR
-
-enqueue(C):
-FRONT→ [ A | B | C ] ←REAR
-
-dequeue() → A:
-FRONT→ [ B | C ] ←REAR  (A ушёл, он был первым)
-
-peek() → B:
-FRONT→ [ B | C ] ←REAR  (смотрим на B, но не убираем)
-```
-
-**Ключевое правило Queue:**
-> Добавляем в конец (rear), удаляем из начала (front). Два разных конца!
-
----
-
-### Circular Queue: Почему лучше?
-
-**Проблема Linear Queue:**
-
-```
-После нескольких dequeue:
-
-Linear Queue:
-┌───┬───┬───┬───┬───┬───┬───┬───┐
-│   │   │   │ D │ E │ F │   │   │
-└───┴───┴───┴───┴───┴───┴───┴───┘
-              ↑           ↑
-            FRONT        REAR
-
-Проблема: 3 пустые ячейки слева НЕ ИСПОЛЬЗУЮТСЯ!
-Когда REAR дойдёт до конца — "очередь полна",
-хотя есть свободное место.
-```
-
-**Решение Circular Queue:**
-
-```
-Circular Queue (кольцевой буфер):
-
-        ┌───┐
-     ┌──┤ E │──┐
-   ┌─┤  └───┘  │─┐
- ┌─┤ │    ↑    │ │─┐
- │ D │   REAR  │ A │
- └───┘         └───┘
-   ↑             ↓
- ┌───┐         ┌───┐
- │ C │←────────│ B │
- └───┘  FRONT  └───┘
-
-Когда REAR доходит до конца — он "оборачивается" к началу!
-rear = (rear + 1) % capacity
-
-Память используется на 100%!
-```
-
----
-
-### Deque: Двусторонняя очередь
-
-```
-Deque = Double-Ended Queue
-
-Можно работать с ОБОИХ концов:
-
-     addFirst()                    addLast()
-         ↓                             ↓
-     ┌───────────────────────────────────┐
-     │  [A] [B] [C] [D] [E]              │
-     └───────────────────────────────────┘
-         ↑                             ↑
-    removeFirst()                 removeLast()
-
-
-Deque может работать как:
-- Stack (используем только один конец)
-- Queue (добавляем с одного конца, удаляем с другого)
-- Sliding Window (удаляем "старые" элементы с обоих концов)
-```
-
-**Важно для Java:**
-> Java Stack class считается legacy. Официальная рекомендация: используйте `Deque<E>` (ArrayDeque) вместо Stack!
-
----
-
-## 5. Stack vs Queue: Когда что использовать?
-
-| Критерий | Stack (LIFO) | Queue (FIFO) |
-|----------|--------------|--------------|
-| **Порядок важности** | Последний важнее | Первый важнее |
-| **Пример** | Undo (отменить последнее) | Заявки (обработать первую) |
-| **Обход графа** | DFS (в глубину) | BFS (в ширину) |
-| **Рекурсия** | Call Stack | Не применимо |
-| **Буферизация** | Редко | Часто (потоки данных) |
-
-### Мнемоника для запоминания
-
-```
-Stack = "СТОПКА" — кладёшь сверху, берёшь сверху
-        Как стопка книг или тарелок.
-
-Queue = "ОЧЕРЕДЬ" — встаёшь в конец, выходишь из начала
-        Как очередь в магазине.
-```
-
----
-
-## 6. Complexity Analysis
-
-| Операция | Stack | Queue | Deque |
-|----------|-------|-------|-------|
-| Push/Enqueue | O(1) | O(1) | O(1) |
-| Pop/Dequeue | O(1) | O(1) | O(1) |
-| Peek (Top/Front) | O(1) | O(1) | O(1) |
-| isEmpty | O(1) | O(1) | O(1) |
-| Search | O(n) | O(n) | O(n) |
-| Space | O(n) | O(n) | O(n) |
-
-**Важно о Queue в разных языках:**
-
-```
-ОСТОРОЖНО С JAVASCRIPT!
-
-// НЕПРАВИЛЬНО — O(n) dequeue!
-const queue = [1, 2, 3, 4, 5];
-queue.push(6);      // O(1) ✓
-queue.shift();      // O(n) ✗ — все элементы сдвигаются!
-
-// ПРАВИЛЬНО — используй два стека или custom Deque
-
-ОСТОРОЖНО С PYTHON!
-
-# НЕПРАВИЛЬНО — O(n) dequeue!
-queue = []
-queue.append(1)     # O(1) ✓
-queue.pop(0)        # O(n) ✗ — все элементы сдвигаются!
-
-# ПРАВИЛЬНО
-from collections import deque
-queue = deque()
-queue.append(1)     # O(1) ✓
-queue.popleft()     # O(1) ✓
-```
-
----
-
-## 7. Реализация
-
-### Stack
+[Kotlin ArrayDeque](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/-array-deque/) is a resizable deque that also implements MutableList. That extra interface does not mean arbitrary interior editing has the same cost as an end operation. The examples choose one end consistently for a stack and opposite ends for a FIFO queue:
 
 ```kotlin
-// ПОЧЕМУ: Kotlin ArrayDeque — современный и эффективный
-// КАК: addLast = push, removeLast = pop
-val stack = ArrayDeque<Int>()
+fun main() {
+    val stack = ArrayDeque<Int>()
+    stack.addLast(1)
+    stack.addLast(2)
+    stack.addLast(3)
+    check(stack.removeLast() == 3)
+    check(stack.last() == 2)
 
-// Push: добавить на вершину
-stack.addLast(1)   // stack = [1]
-stack.addLast(2)   // stack = [1, 2]
-stack.addLast(3)   // stack = [1, 2, 3]
-
-// Pop: снять с вершины
-val top = stack.removeLast()  // top = 3, stack = [1, 2]
-
-// Peek: посмотреть вершину (не удаляя)
-val peek = stack.lastOrNull() // peek = 2, stack = [1, 2]
-
-// isEmpty: проверить пустоту
-val empty = stack.isEmpty()   // false
+    val queue = ArrayDeque<Int>()
+    queue.addLast(1)
+    queue.addLast(2)
+    queue.addLast(3)
+    check(queue.removeFirst() == 1)
+    check(queue.first() == 2)
+}
 ```
 
-```java
-// ПОЧЕМУ: Java Stack класс — legacy, используем Deque
-// КАК: push/pop/peek работают с "головой" (началом) Deque
-import java.util.ArrayDeque;
-import java.util.Deque;
+Java's `Deque.push`, `pop` and `peek` use the first end. That is equally valid: what matters for LIFO is that insertion and removal use the **same** end. Mixing Java `push` with a tail removal can silently create a different ordering. Use the [Deque method mapping](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/Deque.html) to identify which end each named operation edits; the API choice also has compatibility implications.
 
-Deque<Integer> stack = new ArrayDeque<>();
+For new LIFO code, the [Java 27 Stack API](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/Stack.html) recommends Deque, while the [current deprecation list](https://docs.oracle.com/en/java/javase/27/docs/api/deprecated-list.html) does not list Stack. The recommendation concerns a legacy API; it does not mean the class is annotated deprecated. The fixture checks the actual Java 17 annotation state rather than treating “old” and “deprecated” as synonyms. Nor does choosing an unsynchronized ArrayDeque automatically reproduce any synchronization behavior a caller previously relied upon.
 
-// Push: добавить на вершину
-stack.push(1);   // stack = [1]
-stack.push(2);   // stack = [2, 1] — голова слева!
-stack.push(3);   // stack = [3, 2, 1]
+### Use Python's appropriate ends without hiding movement costs
 
-// Pop: снять с вершины
-int top = stack.pop();   // top = 3, stack = [2, 1]
-
-// Peek: посмотреть вершину
-int peek = stack.peek(); // peek = 2
-
-// isEmpty
-boolean empty = stack.isEmpty(); // false
-```
+Python lists provide convenient stack operations through `append`, `pop` and `[-1]`. For a FIFO queue, `collections.deque.append` and `popleft` operate at opposite ends without shifting the entire remaining list. The [deque documentation](https://docs.python.org/3/library/collections.html#collections.deque) distinguishes those costs from a list's front insertion and removal.
 
 ```python
-# ПОЧЕМУ: list работает как stack "из коробки"
-# КАК: append = push, pop = pop, [-1] = peek
-stack = []
-
-# Push
-stack.append(1)  # stack = [1]
-stack.append(2)  # stack = [1, 2]
-stack.append(3)  # stack = [1, 2, 3]
-
-# Pop
-top = stack.pop()  # top = 3, stack = [1, 2]
-
-# Peek
-peek = stack[-1]   # peek = 2
-
-# isEmpty
-empty = len(stack) == 0  # False
-```
-
----
-
-### Queue
-
-```kotlin
-// ПОЧЕМУ: ArrayDeque эффективен для обоих концов
-// КАК: addLast = enqueue, removeFirst = dequeue
-val queue = ArrayDeque<Int>()
-
-// Enqueue: добавить в конец
-queue.addLast(1)   // queue = [1]
-queue.addLast(2)   // queue = [1, 2]
-queue.addLast(3)   // queue = [1, 2, 3]
-
-// Dequeue: удалить из начала
-val front = queue.removeFirst() // front = 1, queue = [2, 3]
-
-// Peek: посмотреть первый элемент
-val peek = queue.firstOrNull()  // peek = 2
-```
-
-```java
-// ПОЧЕМУ: Queue интерфейс + LinkedList или ArrayDeque
-// КАК: offer = enqueue, poll = dequeue, peek = peek
-import java.util.LinkedList;
-import java.util.Queue;
-
-Queue<Integer> queue = new LinkedList<>();
-
-// Enqueue
-queue.offer(1);  // queue = [1]
-queue.offer(2);  // queue = [1, 2]
-queue.offer(3);  // queue = [1, 2, 3]
-
-// Dequeue
-int front = queue.poll();  // front = 1, queue = [2, 3]
-
-// Peek
-int peek = queue.peek();   // peek = 2
-```
-
-```python
-# ПОЧЕМУ: collections.deque оптимизирован для обоих концов
-# КАК: append = enqueue, popleft = dequeue
 from collections import deque
 
-queue = deque()
+stack = [1, 2, 3]
+assert stack.pop() == 3
+assert stack[-1] == 2
 
-# Enqueue
-queue.append(1)  # queue = deque([1])
-queue.append(2)  # queue = deque([1, 2])
-queue.append(3)  # queue = deque([1, 2, 3])
-
-# Dequeue
-front = queue.popleft()  # front = 1, queue = deque([2, 3])
-
-# Peek
-peek = queue[0]          # peek = 2
+queue = deque([1, 2, 3])
+assert queue.popleft() == 1
+assert queue[0] == 2
 ```
 
----
+Repeatedly removing the first entry of a contiguous list can move a total of `(n-1)+(n-2)+…+1` entries. That is a representation cost, not a failure of FIFO correctness. [ECMAScript's generic `shift` algorithm](https://tc39.es/ecma262/multipage/indexed-collections.html#sec-array.prototype.shift) also describes index movement and observable property operations; an engine may optimize particular array representations, so a language-level specification is not a universal timing guarantee for every JavaScript array.
 
-## 8. Interview Patterns
+## Specify empty, full and nullable states
 
-### Pattern 1: Valid Parentheses (Проверка скобок)
+A removal can throw, return a tagged result or return a sentinel. Java Queue supplies paired forms such as `remove` versus `poll`, `element` versus `peek`, and `add` versus `offer`. Inspect their failure behavior rather than selecting a short method name and assuming it succeeds. Unboxing a null result into an Int can turn an expected empty state into an unexpected null-pointer failure.
 
-**Задача:** Строка содержит `()`, `{}`, `[]`. Проверить, что все скобки закрыты правильно.
+When null is valid data, it complicates an API that also uses null to report absence. Java ArrayDeque forbids null entries; Kotlin's deque can contain null when its element type permits it. A Kotlin `removeFirstOrNull()` result alone cannot distinguish an empty deque from removing a present null. A throwing removal with a separately known state or an explicit result wrapper can provide the needed distinction. The raw sequential examples do not claim an atomic check-then-remove operation for concurrent use.
 
-```
-"()"      → true   (открыли и закрыли)
-"()[]{}"  → true   (несколько пар)
-"(]"      → false  (открыли (, закрыли ])
-"([)]"    → false  (неправильный порядок)
-"{[]}"    → true   (вложенные скобки)
-```
-
-**Почему Stack?**
-> Последняя открытая скобка должна быть закрыта первой — это LIFO!
-
-```
-Строка: "{[]}"
-
-Шаг 1: '{' — открывающая → push → stack = ['{']
-Шаг 2: '[' — открывающая → push → stack = ['{', '[']
-Шаг 3: ']' — закрывающая → pop '[', проверяем: '[' ↔ ']' ✓
-Шаг 4: '}' — закрывающая → pop '{', проверяем: '{' ↔ '}' ✓
-Шаг 5: stack пуст → TRUE
-```
-
-```kotlin
-fun isValid(s: String): Boolean {
-    val stack = ArrayDeque<Char>()
-    // ПОЧЕМУ: map закрывающих к открывающим для быстрой проверки
-    val pairs = mapOf(')' to '(', '}' to '{', ']' to '[')
-
-    for (char in s) {
-        when {
-            // Открывающая скобка — положить в stack
-            char in pairs.values -> stack.addLast(char)
-            // Закрывающая скобка — проверить и снять
-            char in pairs.keys -> {
-                // ВАЖНО: проверяем isEmpty перед pop!
-                if (stack.isEmpty() || stack.removeLast() != pairs[char]) {
-                    return false
-                }
-            }
-        }
-    }
-    // Stack должен быть пуст (все скобки закрыты)
-    return stack.isEmpty()
-}
-```
-
-```java
-public boolean isValid(String s) {
-    Deque<Character> stack = new ArrayDeque<>();
-    Map<Character, Character> pairs = Map.of(')', '(', '}', '{', ']', '[');
-
-    for (char c : s.toCharArray()) {
-        if (pairs.containsValue(c)) {
-            stack.push(c);
-        } else if (pairs.containsKey(c)) {
-            if (stack.isEmpty() || stack.pop() != pairs.get(c)) {
-                return false;
-            }
-        }
-    }
-    return stack.isEmpty();
-}
-```
+When capacity is bounded, a second failure condition appears: insertion may have no available slot even though the queue is otherwise valid. A full buffer may reject the new item, block until space is available, drop the oldest item, drop the newest item or grow. These are different contracts, not interchangeable implementations of “bounded queue.” Python's `deque(maxlen=2)` discards from the opposite end when appending to a full deque. Its [queue.Queue](https://docs.python.org/3/library/queue.html) instead supports bounded admission with blocking or `Full` for a nonblocking attempt.
 
 ```python
-def is_valid(s: str) -> bool:
-    stack = []
-    pairs = {')': '(', '}': '{', ']': '['}
-
-    for char in s:
-        if char in pairs.values():
-            stack.append(char)
-        elif char in pairs:
-            if not stack or stack.pop() != pairs[char]:
-                return False
-
-    return len(stack) == 0
-```
-
----
-
-### Pattern 2: Min Stack (Stack с O(1) минимумом)
-
-**Задача:** Реализовать stack, который поддерживает `getMin()` за O(1).
-
-**Идея:** Вести два стека — основной и "стек минимумов".
-
-```
-push(5): stack=[5], minStack=[5]
-push(3): stack=[5,3], minStack=[5,3]     // 3 < 5, добавляем
-push(7): stack=[5,3,7], minStack=[5,3]   // 7 > 3, НЕ добавляем
-push(2): stack=[5,3,7,2], minStack=[5,3,2] // 2 < 3, добавляем
-
-getMin() → 2 (вершина minStack)
-
-pop(): stack=[5,3,7], minStack=[5,3]     // 2 == minStack.top, удаляем из обоих
-getMin() → 3
-```
-
-```kotlin
-class MinStack {
-    private val stack = ArrayDeque<Int>()
-    private val minStack = ArrayDeque<Int>()
-
-    fun push(x: Int) {
-        stack.addLast(x)
-        // ПОЧЕМУ <=: если несколько одинаковых минимумов
-        if (minStack.isEmpty() || x <= minStack.last()) {
-            minStack.addLast(x)
-        }
-    }
-
-    fun pop() {
-        val popped = stack.removeLast()
-        // Если удалили минимум — удаляем и из minStack
-        if (popped == minStack.last()) {
-            minStack.removeLast()
-        }
-    }
-
-    fun top(): Int = stack.last()
-
-    fun getMin(): Int = minStack.last()  // O(1)!
-}
-```
-
-```java
-class MinStack {
-    private Deque<Integer> stack = new ArrayDeque<>();
-    private Deque<Integer> minStack = new ArrayDeque<>();
-
-    public void push(int x) {
-        stack.push(x);
-        if (minStack.isEmpty() || x <= minStack.peek()) {
-            minStack.push(x);
-        }
-    }
-
-    public void pop() {
-        int popped = stack.pop();
-        if (popped == minStack.peek()) {
-            minStack.pop();
-        }
-    }
-
-    public int top() { return stack.peek(); }
-
-    public int getMin() { return minStack.peek(); }
-}
-```
-
-```python
-class MinStack:
-    def __init__(self):
-        self.stack = []
-        self.min_stack = []
-
-    def push(self, x: int) -> None:
-        self.stack.append(x)
-        if not self.min_stack or x <= self.min_stack[-1]:
-            self.min_stack.append(x)
-
-    def pop(self) -> None:
-        popped = self.stack.pop()
-        if popped == self.min_stack[-1]:
-            self.min_stack.pop()
-
-    def top(self) -> int:
-        return self.stack[-1]
-
-    def get_min(self) -> int:
-        return self.min_stack[-1]
-```
-
----
-
-### Pattern 3: Queue из двух Stacks
-
-**Задача:** Реализовать Queue, используя только Stack операции.
-
-**Идея:** Два стека — `pushStack` для добавления, `popStack` для удаления.
-
-```
-Почему это работает?
-
-Добавляем 1, 2, 3 в pushStack:
-pushStack = [1, 2, 3]  (3 на вершине)
-popStack = []
-
-Когда нужен dequeue — "переливаем":
-pushStack = []
-popStack = [3, 2, 1]   (1 на вершине!)
-
-Теперь pop() даёт 1 — как раз FIFO!
-```
-
-```kotlin
-class MyQueue {
-    private val pushStack = ArrayDeque<Int>()
-    private val popStack = ArrayDeque<Int>()
-
-    fun push(x: Int) {
-        pushStack.addLast(x)
-    }
-
-    fun pop(): Int {
-        moveIfNeeded()
-        return popStack.removeLast()
-    }
-
-    fun peek(): Int {
-        moveIfNeeded()
-        return popStack.last()
-    }
-
-    fun empty(): Boolean = pushStack.isEmpty() && popStack.isEmpty()
-
-    // ПОЧЕМУ: переливаем только когда popStack пуст
-    // Amortized O(1) — каждый элемент перемещается максимум 1 раз
-    private fun moveIfNeeded() {
-        if (popStack.isEmpty()) {
-            while (pushStack.isNotEmpty()) {
-                popStack.addLast(pushStack.removeLast())
-            }
-        }
-    }
-}
-```
-
-```java
-class MyQueue {
-    private Deque<Integer> pushStack = new ArrayDeque<>();
-    private Deque<Integer> popStack = new ArrayDeque<>();
-
-    public void push(int x) {
-        pushStack.push(x);
-    }
-
-    public int pop() {
-        moveIfNeeded();
-        return popStack.pop();
-    }
-
-    public int peek() {
-        moveIfNeeded();
-        return popStack.peek();
-    }
-
-    public boolean empty() {
-        return pushStack.isEmpty() && popStack.isEmpty();
-    }
-
-    private void moveIfNeeded() {
-        if (popStack.isEmpty()) {
-            while (!pushStack.isEmpty()) {
-                popStack.push(pushStack.pop());
-            }
-        }
-    }
-}
-```
-
-```python
-class MyQueue:
-    def __init__(self):
-        self.push_stack = []
-        self.pop_stack = []
-
-    def push(self, x: int) -> None:
-        self.push_stack.append(x)
-
-    def pop(self) -> int:
-        self._move_if_needed()
-        return self.pop_stack.pop()
-
-    def peek(self) -> int:
-        self._move_if_needed()
-        return self.pop_stack[-1]
-
-    def empty(self) -> bool:
-        return not self.push_stack and not self.pop_stack
-
-    def _move_if_needed(self):
-        if not self.pop_stack:
-            while self.push_stack:
-                self.pop_stack.append(self.push_stack.pop())
-```
-
----
-
-## 9. Monotonic Stack
-
-### Что это?
-
-**Monotonic Stack** — stack, где элементы всегда упорядочены (только возрастают ИЛИ только убывают).
-
-```
-Monotonic Decreasing: [8, 6, 4, 2]  — каждый следующий меньше
-Monotonic Increasing: [2, 4, 6, 8]  — каждый следующий больше
-
-При добавлении нового элемента:
-Если он "нарушает порядок" — удаляем элементы, пока порядок не восстановится.
-```
-
-### Когда использовать?
-
-| Задача | Тип Stack | Что получаем |
-|--------|-----------|--------------|
-| Next Greater Element | Decreasing | Для каждого элемента — первый больший справа |
-| Next Smaller Element | Increasing | Для каждого элемента — первый меньший справа |
-| Previous Greater | Decreasing | Первый больший слева |
-| Previous Smaller | Increasing | Первый меньший слева |
-| Largest Rectangle | Increasing | Площадь максимального прямоугольника |
-
----
-
-### Пример: Next Greater Element
-
-**Задача:** Для каждого элемента найти первый элемент справа, который больше него.
-
-```
-Array: [4, 5, 2, 10, 8]
-
-Для 4:  первый больший справа = 5
-Для 5:  первый больший справа = 10
-Для 2:  первый больший справа = 10
-Для 10: нет большего справа = -1
-Для 8:  нет большего справа = -1
-
-Answer: [5, 10, 10, -1, -1]
-```
-
-**Почему Monotonic Stack?**
-
-```
-Brute Force: для каждого элемента ищем справа → O(n²)
-
-Monotonic Stack: каждый элемент push/pop максимум 1 раз → O(n)!
-
-Идея:
-- Храним элементы, для которых ещё не нашли "больший"
-- Когда приходит новый — он и есть "больший" для всех меньших в стеке
-```
-
-**Визуализация:**
-
-```
-Array: [4, 5, 2, 10, 8]
-Stack: [] (храним ИНДЕКСЫ, monotonic decreasing по значениям)
-
-i=0, num=4:
-  stack пуст → push 0
-  stack = [0]  (values: [4])
-
-i=1, num=5:
-  5 > nums[0]=4 → pop 0, result[0]=5
-  stack пуст → push 1
-  stack = [1]  (values: [5])
-  result = [5, ?, ?, ?, ?]
-
-i=2, num=2:
-  2 < nums[1]=5 → НЕ pop (порядок сохраняется)
-  push 2
-  stack = [1, 2]  (values: [5, 2])
-
-i=3, num=10:
-  10 > nums[2]=2 → pop 2, result[2]=10
-  10 > nums[1]=5 → pop 1, result[1]=10
-  stack пуст → push 3
-  stack = [3]  (values: [10])
-  result = [5, 10, 10, ?, ?]
-
-i=4, num=8:
-  8 < nums[3]=10 → НЕ pop
-  push 4
-  stack = [3, 4]  (values: [10, 8])
-
-Конец: оставшиеся в стеке не имеют greater → result[3]=-1, result[4]=-1
-
-FINAL: [5, 10, 10, -1, -1]
-```
-
-```kotlin
-fun nextGreaterElements(nums: IntArray): IntArray {
-    val n = nums.size
-    val result = IntArray(n) { -1 }  // default: нет большего
-    val stack = ArrayDeque<Int>()    // храним ИНДЕКСЫ
-
-    for (i in 0 until n) {
-        // ПОЧЕМУ while: текущий может быть больше нескольких элементов
-        while (stack.isNotEmpty() && nums[stack.last()] < nums[i]) {
-            // Нашли "next greater" для элемента на вершине
-            result[stack.removeLast()] = nums[i]
-        }
-        stack.addLast(i)
-    }
-    return result
-}
-```
-
-```java
-public int[] nextGreaterElements(int[] nums) {
-    int n = nums.length;
-    int[] result = new int[n];
-    Arrays.fill(result, -1);
-    Deque<Integer> stack = new ArrayDeque<>();
-
-    for (int i = 0; i < n; i++) {
-        while (!stack.isEmpty() && nums[stack.peek()] < nums[i]) {
-            result[stack.pop()] = nums[i];
-        }
-        stack.push(i);
-    }
-    return result;
-}
-```
-
-```python
-def next_greater_elements(nums: list[int]) -> list[int]:
-    n = len(nums)
-    result = [-1] * n
-    stack = []  # stores indices
-
-    for i in range(n):
-        while stack and nums[stack[-1]] < nums[i]:
-            result[stack.pop()] = nums[i]
-        stack.append(i)
-
-    return result
-```
-
----
-
-### Daily Temperatures
-
-**Задача:** Для каждого дня найти, через сколько дней будет теплее.
-
-```
-temps = [73, 74, 75, 71, 69, 72, 76, 73]
-
-День 0 (73°): через 1 день будет 74° → answer[0] = 1
-День 1 (74°): через 1 день будет 75° → answer[1] = 1
-День 2 (75°): через 4 дня будет 76°  → answer[2] = 4
-День 3 (71°): через 2 дня будет 72°  → answer[3] = 2
-...
-
-Answer: [1, 1, 4, 2, 1, 1, 0, 0]
-```
-
-```kotlin
-fun dailyTemperatures(temperatures: IntArray): IntArray {
-    val n = temperatures.size
-    val result = IntArray(n)  // default 0 = никогда не будет теплее
-    val stack = ArrayDeque<Int>()
-
-    for (i in 0 until n) {
-        while (stack.isNotEmpty() && temperatures[stack.last()] < temperatures[i]) {
-            val prevDay = stack.removeLast()
-            // ПОЧЕМУ i - prevDay: расстояние в днях
-            result[prevDay] = i - prevDay
-        }
-        stack.addLast(i)
-    }
-    return result
-}
-```
-
-```java
-public int[] dailyTemperatures(int[] temperatures) {
-    int n = temperatures.length;
-    int[] result = new int[n];
-    Deque<Integer> stack = new ArrayDeque<>();
-
-    for (int i = 0; i < n; i++) {
-        while (!stack.isEmpty() && temperatures[stack.peek()] < temperatures[i]) {
-            int prevDay = stack.pop();
-            result[prevDay] = i - prevDay;
-        }
-        stack.push(i);
-    }
-    return result;
-}
-```
-
-```python
-def daily_temperatures(temperatures: list[int]) -> list[int]:
-    n = len(temperatures)
-    result = [0] * n
-    stack = []
-
-    for i in range(n):
-        while stack and temperatures[stack[-1]] < temperatures[i]:
-            prev_day = stack.pop()
-            result[prev_day] = i - prev_day
-        stack.append(i)
-
-    return result
-```
-
----
-
-## 10. Типичные ошибки
-
-### Ошибка 1: Pop из пустого Stack
-
-```kotlin
-// НЕПРАВИЛЬНО — Stack Underflow!
-val stack = ArrayDeque<Int>()
-val top = stack.removeLast()  // Exception!
-
-// ПРАВИЛЬНО — проверяем isEmpty()
-val stack = ArrayDeque<Int>()
-if (stack.isNotEmpty()) {
-    val top = stack.removeLast()
-}
-// Или используем nullable
-val top = stack.removeLastOrNull()  // null если пуст
-```
-
-### Ошибка 2: O(n) Dequeue в Python/JavaScript
-
-```python
-# НЕПРАВИЛЬНО — O(n) из-за сдвига элементов!
-queue = [1, 2, 3, 4, 5]
-front = queue.pop(0)  # O(n)!
-
-# ПРАВИЛЬНО — O(1)
 from collections import deque
-queue = deque([1, 2, 3, 4, 5])
-front = queue.popleft()  # O(1)!
+from queue import Queue, Full
+
+recent = deque([1, 2], maxlen=2)
+recent.append(3)
+assert list(recent) == [2, 3]
+
+pending = Queue(maxsize=2)
+pending.put_nowait(1)
+pending.put_nowait(2)
+try:
+    pending.put_nowait(3)
+except Full:
+    pass
+else:
+    raise AssertionError("full admission should be rejected")
+assert [pending.get_nowait(), pending.get_nowait()] == [1, 2]
+pending.task_done()
+pending.task_done()
+pending.join()
 ```
 
-```javascript
-// НЕПРАВИЛЬНО — O(n)!
-const queue = [1, 2, 3, 4, 5];
-const front = queue.shift();  // O(n) — все элементы сдвигаются!
+The example uses no worker threads because it checks two concrete admission policies on the same small capacity rather than fairness or scheduling latency. The Java fixture similarly checks a bounded [ArrayBlockingQueue](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/concurrent/ArrayBlockingQueue.html) with nonblocking offers. A producer must react to rejected admission for it to influence an upstream pipeline; ignoring a false result does not create useful backpressure.
 
-// ПРАВИЛЬНО — используй two-stack queue или custom Deque
-```
+## A circular buffer reuses slots with an explicit invariant
 
-### Ошибка 3: Путаница Index vs Value в Monotonic Stack
+A fixed ring stores entries in an array and advances indices with wraparound. A naive array queue whose rear can only move forwards can leave reusable slots stranded at the beginning. A ring fixes that particular representation problem; it is not inherently “better than every linear queue,” because a linked or growable queue already has different reuse rules.
+
+The checked `RingQueue<T>` stores capacity `C>0`, a head index and a logical size. Its live entry at logical offset `i` is in slot `(head+i) mod C` for `0≤i<size`. The next insertion slot is `(head+size) mod C`. Empty means size zero and full means size equals C, so all C slots are available without confusing the two states.
+
+For capacity three, offer 1, 2 and 3, remove 1, then offer 4. The physical slots can be `[4,2,3]` with head at one, while the logical sequence is `[2,3,4]`. Reading physical array order as logical FIFO order would be wrong. The implementation computes index addition in Long before reducing it, so two large valid Int positions cannot overflow during the intermediate sum.
 
 ```kotlin
-// НЕПРАВИЛЬНО — храним значения, не можем найти позицию
-val stack = ArrayDeque<Int>()
-for (num in nums) {
-    while (stack.isNotEmpty() && stack.last() < num) {
-        stack.removeLast()
-        // Куда записать результат? Мы не знаем индекс!
-    }
-    stack.addLast(num)
-}
+import stacksqueues.*
 
-// ПРАВИЛЬНО — храним ИНДЕКСЫ
-val stack = ArrayDeque<Int>()  // indices!
-for (i in nums.indices) {
-    while (stack.isNotEmpty() && nums[stack.last()] < nums[i]) {
-        val idx = stack.removeLast()
-        result[idx] = nums[i]  // Знаем куда записать!
-    }
-    stack.addLast(i)
+fun main() {
+    val ring = RingQueue<Int?>(3)
+    check(ring.offer(1) && ring.offer(2) && ring.offer(3))
+    check(!ring.offer(4))
+    check(ring.remove() == 1)
+    check(ring.offer(4))
+    check(ring.snapshot() == listOf(2, 3, 4))
+
+    val one = RingQueue<Int?>(1)
+    check(one.offer(null))
+    check(one.remove() == null && one.size == 0)
 }
 ```
 
-### Ошибка 4: Забыли Sentinel в Histogram
+When a full offer fails, it leaves the buffer unchanged. Removing or peeking at an empty buffer throws, so a present null remains valid data. Removal clears the vacated slot to avoid retaining a removed referent through that slot. The snapshot is separate outer storage and costs linear work; ordinary offers and removals perform constant bounded-index work without resizing this fixed buffer.
+
+Another ring design leaves one slot unused so equal indices mean empty and the next producer index reaching the consumer index means full. That design stores at most `C-1` entries unless further state distinguishes the cases. [Linux's circular-buffer documentation](https://docs.kernel.org/core-api/circular-buffers.html) discusses such conventions and specific single-producer/single-consumer memory-ordering requirements. Its power-of-two helpers and concurrency rules are not properties automatically inherited by this sequential counted-size implementation.
+
+## Recover the previous minimum with a second stack
+
+A single variable can record the current minimum until that value is popped, but it cannot recover the previous minimum without additional history or a new search. A minimum stack records that history alongside the ordinary value stack. On push, append the new value to the auxiliary stack whenever it is no greater than the current recorded minimum.
+
+Because equal minima can coexist, the comparison must include equality. Push `[2,1,1]`: both copies of one need representation in the minima history. After one pop, the remaining one is still the minimum; after the second, the minimum is two. Using `<` instead of `<=` in this particular design can discard the only minimum record while an equal-valued minimum remains in the value stack.
 
 ```kotlin
-// НЕПРАВИЛЬНО — не все элементы обработаны
-fun largestRectangle(heights: IntArray): Int {
-    val stack = ArrayDeque<Int>()
-    var maxArea = 0
+import stacksqueues.*
 
-    for (i in heights.indices) {
-        while (stack.isNotEmpty() && heights[stack.last()] > heights[i]) {
-            // ...
-        }
-        stack.addLast(i)
-    }
-    // Проблема: stack не пуст! Элементы не обработаны!
-    return maxArea
-}
-
-// ПРАВИЛЬНО — добавляем sentinel (0) в конец
-fun largestRectangle(heights: IntArray): Int {
-    val stack = ArrayDeque<Int>()
-    var maxArea = 0
-
-    for (i in 0..heights.size) {
-        val h = if (i == heights.size) 0 else heights[i]  // sentinel!
-        while (stack.isNotEmpty() && heights[stack.last()] > h) {
-            val height = heights[stack.removeLast()]
-            val width = if (stack.isEmpty()) i else i - stack.last() - 1
-            maxArea = maxOf(maxArea, height * width)
-        }
-        stack.addLast(i)
-    }
-    return maxArea
+fun main() {
+    val values = MinStack()
+    listOf(2, 1, 1).forEach(values::push)
+    check(values.minimum() == 1)
+    check(values.pop() == 1 && values.minimum() == 1)
+    check(values.pop() == 1 && values.minimum() == 2)
 }
 ```
 
----
+The invariant requires the auxiliary top to equal the minimum of the current value stack, while retaining enough duplicate history that removals preserve that relationship. Pop removes from the auxiliary stack only when the popped value equals its top. Empty operations throw in the supplied implementations. Queries read a top entry in constant time; pushes and pops inherit the backing containers' amortized end-operation costs, while worst-case storage is linear in stack depth.
 
-## 11. Вопросы на понимание (без кода)
+An alternative stores a minimum alongside every value, trading more regular storage for a simpler update rule. Arithmetic-encoding tricks require their own overflow and restoration argument. The complete ordinary two-stack version is easier to inspect and does not rely on an encoded sentinel within the Int domain.
 
-### Базовые
+## Build FIFO order from two LIFO stacks
 
-1. **Стопка книг:** Вы положили книги A, B, C (в таком порядке). Какую книгу возьмёте первой?
+Use `incoming` for newly added entries and `outgoing` for entries ready to remove. With both stacks written bottom to top, the logical queue is `reverse(outgoing) + incoming`. When outgoing is nonempty, its top is the oldest entry. Only when it is empty may all incoming entries be transferred by repeated pop and push, reversing their order.
 
-2. **Очередь в банке:** Пришли Аня, Боря, Вася (в таком порядке). Кого обслужат первым?
+For additions 1, 2 and 3, incoming is `[1,2,3]`. Transferring produces outgoing `[3,2,1]`, whose top is one. After removing one, a new four belongs in incoming; it must not be poured onto the still-nonempty outgoing stack ahead of two and three. The “transfer only when empty” condition preserves the global ordering invariant.
 
-3. **LIFO vs FIFO:** Вы пользуетесь Undo (Ctrl+Z). Это LIFO или FIFO? Почему?
-
-4. **Deque:** Чем Deque отличается от обычной Queue?
-
-### Средние
-
-5. **Скобки:** Строка `"([)]"`. Правильная ли она? Объясните почему.
-
-6. **Two Stacks Queue:** Почему Queue из двух стеков имеет amortized O(1)?
-
-7. **Circular Queue:** Зачем нужна circular queue? Какую проблему решает?
-
-8. **Min Stack:** Почему нельзя просто хранить минимум в переменной?
-
-### Продвинутые
-
-9. **Monotonic Stack:** Для задачи "Next Greater Element" — почему используем Decreasing Stack, а не Increasing?
-
-10. **Sentinel:** Зачем в задаче Largest Rectangle добавлять 0 в конец массива?
-
-<details>
-<summary>Ответы</summary>
-
-1. **C** — последняя положенная, первая взятая (LIFO)
-
-2. **Аня** — первая пришла, первая обслужена (FIFO)
-
-3. **LIFO** — отменяется последнее действие первым
-
-4. **Deque** позволяет добавлять/удалять с ОБОИХ концов, Queue — только добавлять в конец, удалять из начала
-
-5. **Неправильная** — `(` ожидает `)`, но встречает `]`. Скобки должны закрываться в обратном порядке открытия.
-
-6. Каждый элемент перемещается между стеками **максимум 1 раз**. N элементов = N перемещений, распределённых на N операций = O(1) amortized.
-
-7. В linear queue после dequeue освобождённые места **не переиспользуются**. Circular queue "оборачивает" rear к началу, используя память на 100%.
-
-8. При pop минимального элемента — нужно знать **новый минимум**. С переменной — потребуется O(n) поиск. С min stack — O(1).
-
-9. **Decreasing Stack**: когда приходит больший элемент, он "выбивает" все меньшие — для них он и есть Next Greater. Если бы Increasing — большие оставались бы в стеке вечно.
-
-10. **Sentinel 0** гарантирует, что все оставшиеся в стеке элементы будут "вытолкнуты" (у них нет меньшего элемента справа, но мы должны посчитать их площадь).
-
-</details>
-
----
-
-## 12. Практика (LeetCode)
-
-| # | Задача | Сложность | Pattern |
-|---|--------|-----------|---------|
-| 20 | Valid Parentheses | Easy | Stack matching |
-| 155 | Min Stack | Medium | Auxiliary stack |
-| 232 | Implement Queue using Stacks | Easy | Two stacks |
-| 225 | Implement Stack using Queues | Easy | Queue rotation |
-| 622 | Design Circular Queue | Medium | Circular array |
-| 496 | Next Greater Element I | Easy | Monotonic stack |
-| 739 | Daily Temperatures | Medium | Monotonic stack |
-| 503 | Next Greater Element II | Medium | Circular + monotonic |
-| 84 | Largest Rectangle in Histogram | Hard | Monotonic + sentinel |
-| 42 | Trapping Rain Water | Hard | Monotonic / Two pointers |
-| 239 | Sliding Window Maximum | Hard | Monotonic deque |
-| 150 | Evaluate Reverse Polish Notation | Medium | Stack evaluation |
-
----
-
-## 13. Связи с другими темами
-
-```
-prerequisites (изучить до):
-├── [[arrays-strings]] — базовые операции с данными
-└── [[linked-lists]] — понимание указателей
-
-stacks-queues
-│
-unlocks (открывает):
-├── [[graph-algorithms]] — BFS использует Queue, DFS использует Stack
-├── [[dfs-bfs-patterns]] — паттерны обхода
-├── [[monotonic-stack-pattern]] — глубже про monotonic
-└── [[trees-binary]] — обход деревьев
+```mermaid
+flowchart TB
+  Start["Need peek or remove"] --> Ready{"outgoing has entries?"}
+  Ready -->|Yes| Use["Use the top of outgoing"]
+  Ready -->|No| Transfer["Move all incoming entries into outgoing"]
+  Transfer --> Check{"outgoing now has entries?"}
+  Check -->|Yes| Use
+  Check -->|No| Empty["Report empty according to the API"]
 ```
 
----
+Each accepted item is pushed into incoming once, transferred at most once and eventually removed at most once. Aggregate stack work over a sequence is linear in the number of operations and admitted items, giving amortized constant queue work when the backing end operations have that bound. A particular peek or removal can still transfer many items and take linear time; it does not have a worst-case constant latency guarantee.
 
-## Мифы и заблуждения
+The Kotlin and Python implementations expose a teaching counter for **moved elements**, separate from all stack instructions and allocation costs. The fixtures interleave adds, peeks and removals and check that moved elements never exceed admitted elements. Repeated peeks with outgoing populated do not transfer again. These are deterministic amortized arguments, not averages over a lucky distribution of calls.
 
-| Миф | Реальность |
-|-----|-----------|
-| "Stack.push в Java современен" | `java.util.Stack` **deprecated**. Используй `ArrayDeque` как stack |
-| "Queue и Deque — одно и то же" | Queue — **FIFO only**. Deque — **double-ended**, можно с обоих концов |
-| "Monotonic stack = обычный stack" | Monotonic stack поддерживает **инвариант** (возрастающий/убывающий). Другая логика push |
-| "Рекурсия = стек" | Рекурсия использует **call stack**. Глубокая рекурсия = stack overflow. Итеративно с explicit stack безопаснее |
-| "Circular queue сложен" | Circular queue — **два указателя** head/tail с модулем. Простая реализация |
+Reversing the simulation direction gives a stack implemented with FIFO queues: make each push rotate existing entries behind the new one, or defer that rotation to pop. One direction pays linear work on push; the other pays it on pop. This exercise demonstrates that an ADT's order law does not prescribe an implementation's cost. A deque is often a simpler direct implementation when the problem does not restrict available operations.
 
----
+## Brackets expose the value of LIFO dependencies
 
-## Связь с другими темами
+For balanced `()`, `[]` and `{}`, each closer must match the most recent unmatched opener. Push openers; on a closer, compare and remove the top opener; fail on mismatch or absence. Finish successfully only when the stack is empty. The string `([)]` fails because its first closer cannot skip the later `[` to reach the earlier `(`.
 
-**[[linked-lists]]** --- стеки и очереди часто реализуются поверх связного списка, что даёт O(1) для push/pop без необходимости предварительного выделения памяти. Singly linked list достаточен для стека (push/pop с головы), а для очереди --- singly linked list с указателем на хвост (enqueue в хвост, dequeue с головы). На практике ArrayDeque обычно быстрее из-за cache locality, но linked list implementation важна для понимания основ и появляется на собеседованиях.
+The supplied matcher has a declared input policy: by default any nonbracket character makes the string invalid. An optional `ignoreOther` mode preserves the common exercise variant that ignores all other units. Neither mode is a programming-language lexer: brackets inside quoted strings, escapes and comments need tokenization before structural matching. Silently ignoring other text does not implement a complete source-code parser.
 
-**[[trees-binary]]** --- DFS на деревьях использует стек (явный или неявный через рекурсию), а BFS использует очередь. Preorder/inorder/postorder обходы --- это варианты DFS с разным порядком обработки узла относительно рекурсивных вызовов. Level-order обход --- это BFS, где очередь хранит узлы текущего уровня. Понимание связи стек--DFS и очередь--BFS критично для решения задач на деревья и графы.
+An empty bracket string is balanced under this definition. An unmatched closer fails immediately, and unmatched openers remain on the stack at exit. With a fixed six-symbol alphabet, each input unit performs bounded work and the worst-case stack holds a linear number of openers. The Python tests use repeated adjacent-pair reduction as a differently structured bounded oracle, rather than duplicating the same stack loop.
 
----
+## A monotonic stack represents unresolved candidates
 
-## CS-фундамент
+A monotonic stack maintains an order among candidate values. Strictness depends on the query: equal values may remain, so “monotonic” does not always mean strictly increasing or decreasing. The useful invariant explains both why an item is still a candidate and why a popped item will never be needed in that role again.
 
-| CS-концепция | Применение в Stacks & Queues |
-|--------------|------------------------------|
-| **LIFO (Last In First Out)** | Stack: последний добавленный элемент удаляется первым. Undo, expression parsing |
-| **FIFO (First In First Out)** | Queue: первый добавленный элемент удаляется первым. BFS, task scheduling |
-| **Monotonic Stack** | Stack с инвариантом монотонности. Next Greater Element за O(n) |
-| **Deque (Double-ended Queue)** | Операции с обоих концов за O(1). Sliding window maximum |
-| **Priority Queue** | Элементы извлекаются по приоритету. Обычно реализуется через Heap |
+For the first **strictly greater** item to the right, scan left to right and store unresolved indices. Their values are non-increasing from bottom to top. When the current value exceeds the top candidate's value, it resolves that candidate; continue popping smaller candidates. Then push the current index as a new unresolved item.
 
----
+For `[4,5,2,10,8]`, the next-greater indices are `[1,3,3,-1,-1]`, corresponding to values `[5,10,10,None,None]`. Index storage tells the algorithm where to write each answer and preserves duplicate positions. A value-only `-1` sentinel is ambiguous on unrestricted signed values: `[-2,-1]` has a real next-greater value of minus one for its first entry. Returning an index with `-1` for absence avoids that ambiguity.
 
-## 14. Источники
+```kotlin
+import stacksqueues.*
 
-- [Tech Interview Handbook - Stack](https://www.techinterviewhandbook.org/algorithms/stack/) — проверено 2025-12-29
-- [Tech Interview Handbook - Queue](https://www.techinterviewhandbook.org/algorithms/queue/) — проверено 2025-12-29
-- [DEV.to - Monotonic Stack Pattern](https://dev.to/alex_hunter_44f4c9ed6671e/monotonic-stacks-the-pattern-that-makes-next-greater-problems-easy-jd6) — проверено 2025-12-29
-- [GeeksforGeeks - Circular Queue](https://www.geeksforgeeks.org/dsa/advantages-of-circular-queue-over-linear-queue/) — проверено 2025-12-29
-- [Baeldung - Java Deque vs Stack](https://www.baeldung.com/java-deque-vs-stack) — проверено 2025-12-29
+fun main() {
+    val values = intArrayOf(4, 5, 2, 10, 8)
+    val next = nextGreaterIndices(values)
+    check(next.contentEquals(intArrayOf(1, 3, 3, -1, -1)))
+    check(next.map { if (it == -1) null else values[it] } == listOf(5, 10, 10, null, null))
+    check(nextGreaterIndices(intArrayOf(-2, -1)).contentEquals(intArrayOf(1, -1)))
+    check(dailyTemperatures(intArrayOf(73,74,75,71,69,72,76,73))
+        .contentEquals(intArrayOf(1,1,4,2,1,1,0,0)))
+}
+```
 
-### Книги
+Why is the current value the **first** greater one for each popped position? Every earlier intervening value was already scanned, and none resolved that still-pending position. The current value finally satisfies the strict comparison. Equal values must not resolve one another for this query; changing `<` to `<=` changes the problem to greater-or-equal.
 
-- **Cormen, Leiserson, Rivest & Stein (2009). "Introduction to Algorithms."** --- глава 10: стеки и очереди как элементарные структуры данных, реализация на массивах с анализом амортизированной сложности
-- **Sedgewick & Wayne (2011). "Algorithms."** --- стеки и очереди с реализацией на основе массивов и связных списков, включая resizing array и итераторы
-- **Aho, Hopcroft & Ullman (1983). "Data Structures and Algorithms."** --- классическое введение в abstract data types: стек и очередь как канонические примеры ADT с разделением интерфейса и реализации
+Every index is pushed once and popped at most once. The nested while loop therefore has linear total progress, with linear candidate/output storage. Daily temperatures uses the same resolved positions but returns `nextIndex-currentIndex`, or zero when no later warmer value exists. An actual answer distance is positive, so zero is unambiguous there. The distances are not the future temperatures themselves.
 
----
+Scanning in the opposite direction or changing strictness gives different candidate invariants for previous-greater, next-smaller and related queries. Do not reuse a comparison merely because a template says “decreasing stack.” [[monotonic-stack-pattern]] develops those variants and the equality choices they require.
 
+## Finish histogram candidates at the right boundary
 
----
+For nonnegative unit-width histogram bars, ask for the largest axis-aligned rectangle under consecutive bars. If a bar of height h spans indices `[left,right)`, its area is `h*(right-left)`. A candidate stack can store indices with nondecreasing heights. A newly shorter bar establishes a right boundary for taller candidates that can no longer extend further.
 
-## Проверь себя
+When popping index p at current position r, the remaining stack top l is the boundary used by this tie convention; if absent, take `l=-1`. The candidate width is `r-l-1`. Equal-height bars may remain with a strict `>` pop condition, so one popped equal-height candidate may initially get a narrower width; the appropriate earlier equal candidate later obtains the wider span. The maximum across completed candidates captures the full rectangle.
 
-> [!question]- Почему стек идеально подходит для проверки сбалансированности скобок, а очередь -- нет?
-> Скобки должны закрываться в обратном порядке открытия (LIFO). Стек естественно реализует это: последняя открывающая скобка -- первая для проверки. Очередь (FIFO) проверяла бы первую открывающую, что нарушает порядок.
+If the input ends in increasing heights, some candidates never see a shorter real bar, but they still need a right boundary at n. The Kotlin and Java implementations explicitly flush the stack after the scan. The Python implementation uses a conceptual final height minus one, after validating all real heights nonnegative, and does not push an out-of-range index. Both approaches handle the end condition without reading a nonexistent element.
 
-> [!question]- У тебя есть только две очереди. Как реализовать стек?
-> Push: добавляем элемент в queue2, затем переливаем все элементы из queue1 в queue2, меняем queue1 и queue2 местами. Pop: просто dequeue из queue1. Push стоит O(n), Pop -- O(1). Альтернативно: Push O(1), Pop O(n).
+A conceptual zero can flush positive heights, but with a strict `>` comparison it does **not** pop zero-height bars. Those bars contribute zero area, so leaving them is harmless if nothing else dereferences a virtual end index. That is more precise than promising that a zero sentinel always empties the stack. The explicit-flush version is straightforward to inspect and avoids that bookkeeping issue.
 
-> [!question]- Что такое монотонный стек и какие задачи он решает?
-> Стек, в котором элементы строго возрастают или убывают. Решает задачи вида Next Greater Element, Maximum Rectangle in Histogram за O(n). При добавлении элемента удаляем с вершины все нарушающие монотонность.
+For `[2,1,5,6,2,3]`, the maximum area is ten. For `[1,2,3]`, it is four, which requires considering the unfinished end candidates. For two bars of height `Int.MAX_VALUE`, the answer is `4,294,967,294`; Kotlin and Java compute height and width as Long **before multiplication**. A later cast cannot repair an overflowing Int product. Empty input returns zero, and negative heights are rejected.
 
-> [!question]- Почему deque (double-ended queue) универсальнее стека и очереди?
-> Deque поддерживает добавление и удаление с обоих концов за O(1). Может работать и как стек (LIFO с одного конца), и как очередь (FIFO с двух концов). Используется в sliding window maximum и BFS с приоритетами.
+Each bar enters and leaves the candidate stack at most once, so the procedure takes linear stack work and linear auxiliary indices. The largest possible nonnegative Int height times an IntArray length fits in Long, which justifies this particular arithmetic domain. It is not a bound for arbitrary BigInteger heights or physical widths supplied by another interface.
 
----
+## A monotonic deque keeps window maxima alive
 
-## Ключевые карточки
+When the outgoing item was the maximum, subtracting it does not identify the next-largest remaining value, so a maximum needs a different maintained state from a sum. Instead, store candidate indices in a deque. Remove expired indices from the front; remove candidates no greater than the new value from the back; append the new index. The remaining values decrease from front to back, and the front identifies the maximum of the current window.
 
-Что такое стек (Stack)?
-?
-Абстрактный тип данных LIFO: последний добавленный элемент извлекается первым. Операции: push O(1), pop O(1), peek O(1). Применение: скобки, DFS, undo, call stack.
+Because a newer value remains available at least as long, an older candidate no greater than it is dominated: wherever both are in a future window, the new value is at least as good and expires later. Removing the older equal candidate is safe when the result is only the maximum value; an API returning the earliest maximizing index would need a different equality policy. Indices are also essential for determining whether a candidate has expired.
 
-Что такое очередь (Queue)?
-?
-Абстрактный тип данных FIFO: первый добавленный элемент извлекается первым. Операции: enqueue O(1), dequeue O(1). Применение: BFS, буферизация, планировщик задач.
+The complete `slidingMaximum` requires a valid nonempty width, returns `[3,3,5,5,6,7]` for the standard width-three example `[1,3,-1,-3,5,3,6,7]`, and supports negative values. Total deque work is linear because each index is inserted and removed at most once. Candidate storage is bounded by the window width; the separate output has `n-width+1` entries.
 
-Как реализовать очередь на двух стеках?
-?
-Стек input для enqueue, стек output для dequeue. При dequeue: если output пуст, переливаем все из input в output (порядок инвертируется). Амортизированно O(1) на операцию.
+## Logical order does not supply concurrency or processing guarantees
 
-Что такое circular queue?
-?
-Очередь на массиве фиксированного размера с wrap-around. Указатели head и tail двигаются по кругу: next = (current + 1) % size. Эффективнее обычной очереди на массиве, где нужен сдвиг элементов.
+The examples are sequential data structures. Java ArrayDeque requires external synchronization for concurrent access. Python's documented deque end operations have their own thread-safety guarantees, but a compound “if nonempty, then remove” still needs the coordination required by its full contract. A method-level guarantee does not make every multi-operation protocol atomic.
 
-Какие реальные применения стека?
-?
-Call stack программы (вызовы функций), undo/redo в редакторах, парсинг выражений, DFS обход графов, обратная польская нотация, backtracking алгоритмы.
+For worker pipelines, admission, retrieval and completion accounting are distinct. Python Queue's `task_done()` reports completion for an earlier retrieval, and `join()` waits for outstanding task accounting to reach zero. Removing an item does not itself mean the work succeeded. Acknowledgement, retries and exactly-once external effects require further system design beyond an in-memory FIFO sequence.
 
-Какие реальные применения очереди?
-?
-BFS обход графов, буферизация I/O, планировщик процессов ОС, print queue, message queue (Kafka, RabbitMQ), кэш LRU (с doubly linked list).
+The actual Python fixture also checks graceful `Queue.shutdown(immediate=False)` on the installed runtime: new puts fail, admitted entries can be retrieved and accounted for, then later gets report shutdown. Current documentation and executed runtime versions are recorded separately. This is a local library lifecycle check, not a complete concurrent producer/consumer or broker validation. [[synchronization-primitives]] and [[architecture-resilience-patterns]] connect the structure to coordination and failure handling.
 
----
+A runtime call stack likewise supplies a logical nesting discipline rather than a universal physical-layout promise. The [JVM specification](https://docs.oracle.com/javase/specs/jvms/se17/html/jvms-2.html) allows frames to be heap allocated and a JVM stack's memory to be noncontiguous. Deep recursion can exhaust a resource, while an explicit heap-backed work stack has its own memory limits. Compiler inlining and tail-call behavior need specific implementation evidence; “recursion equals one hardware stack frame per source call” is too broad.
 
-## Куда дальше
+## Learn the abstraction by changing its requirements
 
-| Направление | Куда | Зачем |
+Begin with order traces and explicit empty behavior, then implement repeated-minimum history and a two-stack queue. Next derive the ring's live interval and full state, followed by unresolved next-greater candidates, histogram boundaries and expiring maximum candidates. For each, state which values or indices are stored, why an entry may leave, and what a failure returns without changing.
 
-|-------------|------|-------|
+Further exercises combine these invariants: postfix expression evaluation pops the right operand before the left, division needs a declared rounding and zero-divisor policy, a stack built from queues trades work between operations, a circular next-greater scan needs a bound on how often indices are inserted, and rainwater trapping needs a volume/height argument rather than the histogram area formula. Undo/redo needs action reversal and branching-history policies as well as LIFO storage; a stack alone does not implement a correct editor.
 
-| Следующий шаг | [[data-structures/hash-tables]] | Следующая ключевая структура для интервью |
+The [44 named Kotlin conditions](../examples/StackQueueChecks.kt) compare minimum and queue state with independent bounded sequence models, brackets with pair reduction, next-greater positions with direct scans, histograms with interval enumeration and window maxima with direct windows. Ring capacity, wraparound, nullable entries, rejection and empty-state errors have their own checks. All oracle samples remain inside named conditions.
 
-| Углубиться | [[patterns/monotonic-stack-pattern]] | Продвинутый паттерн на основе стека |
+The [Python suite](../examples/test_stacks_queues.py) has **32 named cases** covering algorithms and actual deque/Queue policies and shutdown. The [Java fixture](../examples/StackQueueJava.java) checks **22 actual conditions**, including Stack annotation state, deque behavior, duplicates, two-stack ordering, overflow-safe histogram area and bounded offers. The [combined runner](../examples/check_stacks_queues.py) executes complete chapter examples and records final hashes. The [evidence record](../../../900-system/_audits/stacks-queues-checks-2026-10-31.json) separates model cases, native conditions, repeated examples and source/visual inspection.
 
-| Смежная тема | [[data-structures/trees-binary]] | Деревья используют стек (DFS) и очередь (BFS) |
+```bash
+cd 100-foundations/cs-fundamentals/examples
+python3 -m unittest -v test_stacks_queues.py
+python3 stacks_queues.py
+```
 
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
+For further study, [Sedgewick and Wayne's treatment](https://algs4.cs.princeton.edu/13stacks/) develops these ADTs and their implementations. Its [resizing-array queue](https://algs4.cs.princeton.edu/13stacks/ResizingArrayQueue.java.html) is a concrete circular-storage variant with its own growth and invariant checks. Read implementation details alongside the abstraction and retain their cost conditions. [[cs-fundamentals-overview]] supplies the broader textbook route.
 
+> [!question]- Why is FIFO not enough to promise FIFO completion?
+> Removal order and processing duration are different. Multiple workers can remove A before B and still complete B first. Name the ordered event and processing model.
 
-*Обновлено: 2026-01-06 — добавлены педагогические секции (интуиция LIFO/FIFO, типичные ошибки, ментальные модели)*
+> [!question]- Why does the minimum history include duplicate minima?
+> Popping one occurrence must leave a record for another equal minimum still present. This design records pushes that are less than or equal to the current minimum.
 
----
+> [!question]- Why does the two-stack queue transfer only when outgoing is empty?
+> Its existing top already represents the oldest admitted item. Moving newer incoming items onto it would place them ahead of older queued entries.
 
-[[linked-lists|← Linked Lists]] | [[cs-fundamentals-overview|CS Fundamentals MOC]] | [[trees-binary|Trees →]]
+> [!question]- Why return next-greater indices instead of minus-one-valued answers?
+> Minus one can be a real greater value for signed inputs. An index sentinel is distinct from every valid position, and an optional derived value preserves absence explicitly.
+
+> [!question]- Why might a full bounded deque be unsuitable for pending tasks?
+> Its configured append policy may discard the oldest task. Rejection, blocking and retention policies need to match the application's delivery contract.
+
+Continue with [[hash-tables]] for lookup assumptions, [[monotonic-stack-pattern]] for candidate proofs, [[graph-algorithms]] and [[dfs-bfs-patterns]] for traversal, and [[trees-binary]] for recursive and iterative work orders.
+
+[[linked-lists|← Linked lists]] | [[hash-tables|Hash tables →]]

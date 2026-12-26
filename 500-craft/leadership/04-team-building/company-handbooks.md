@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: reference
 status: published
-difficulty: beginner
 target-role: [em, director, cto, founder]
 teaches:
   - примеры культурных документов
@@ -20,7 +19,6 @@ related:
 reading_time: 7
 difficulty: 3
 ---
-
 # Справочники компаний
 
 > **TL;DR:** Handbooks — не HR документы, а living documentation культуры и процессов. GitLab: 3000+ страниц public. Valve: знаменитый handbook для flat structure. Basecamp: calm company philosophy. Изучай лучшие примеры, адаптируй под себя.

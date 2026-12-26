@@ -1,7 +1,7 @@
 ---
-title: "Паттерн K-way Merge"
+title: "K-way Merge: Ordered Frontiers, Selection and External Sorting"
 created: 2026-02-08
-modified: 2026-02-13
+modified: 2026-11-01
 type: deep-dive
 status: published
 difficulty: intermediate
@@ -29,1353 +29,412 @@ related:
   - "[[two-heaps-pattern]]"
   - "[[sorting-algorithms]]"
 reading_time: 60
-difficulty: 5
 ---
 
 # K-way Merge Pattern
 
-## Теоретические основы
+Merging works because each source has already solved part of the ordering problem. If every remaining value in a source is at least its current head, that head represents the whole unread suffix when choosing the next global value. A min-heap chooses among those representatives, then advances only the winning source. The frontier stays small.
 
-> **K-way Merge** — алгоритм слияния `K` отсортированных последовательностей в одну отсортированную за `O(N log K)`, где `N` — общее число элементов. Использует min-heap (приоритетную очередь) для эффективного извлечения минимального элемента среди `K` текущих кандидатов.
+Start with [[heaps-priority-queues]], the two-input merge in [[sorting-algorithms]] and node identity in [[linked-lists]]. [[top-k-elements-pattern]] explains a different reason for keeping a small heap: retaining a fixed number of best observations. Here K means the number of input sources; a separate lower-case k denotes an occurrence rank or requested result count. Confusing them hides both the correctness argument and the memory bound.
 
-### Алгоритм
+## The frontier contains one representative per active source
 
-1. Поместить первый элемент каждого из `K` списков в min-heap — `O(K log K)`
-2. Извлечь минимум из heap, добавить в результат — `O(log K)`
-3. Из того же списка, откуда был минимум, добавить следующий элемент в heap
-4. Повторять шаги 2-3 до исчерпания всех списков — всего `N` итераций
+Take the sorted rows `[1,4,7]`, `[2,5,8]` and `[3,6,9]`. Initialize entries `(value,source,position)` as `(1,0,0)`, `(2,1,0)` and `(3,2,0)`. After emitting 1, replace its entry with `(4,0,1)`; the next winner is 2, not necessarily another element from the same row. Emitting 2 and then 3 exposes heads 4, 5 and 6. Continue until every source is exhausted, producing all nine occurrences exactly once.
 
-### Связь с External Sorting
-
-K-way Merge — ключевой примитив **внешней сортировки** (external sort): когда данные не помещаются в оперативную память, файл разбивается на блоки, каждый сортируется отдельно, затем `K` отсортированных блоков сливаются через K-way Merge. Этот же принцип используется в MapReduce и merge-фазе базы данных.
-
-### Сложность
-
-| Операция | Время | Память |
-|----------|-------|--------|
-| Построение heap | `O(K)` | `O(K)` |
-| Извлечение N элементов | `O(N log K)` | `O(K)` |
-| Итого | `O(N log K)` | `O(K)` |
-
-См. также: [[heaps-priority-queues]], [[sorting-algorithms]], [[top-k-elements-pattern]].
-
----
-
-## TL;DR
-
-K-way Merge — паттерн для объединения K отсортированных последовательностей в одну отсортированную. Использует **Min-Heap** для эффективного поиска минимального элемента среди K списков. **Сложность: O(N log K)** время, O(K) память, где N — общее количество элементов. Ключевые задачи: Merge K Sorted Lists, Kth Smallest in Sorted Matrix, Smallest Range Covering K Lists. Паттерн критичен для **external sorting** (данные не помещаются в память).
-
----
-
-## Часть 1: Интуиция без кода
-
-> **Цель:** понять ИДЕЮ K-way Merge до любого кода. Если понимаешь эти аналогии — паттерн уже понятен.
-
-### Ты уже знаешь этот паттерн
-
-Этот паттерн встречается в повседневной жизни:
-
-| Ситуация | Как это работает | Паттерн |
-|----------|------------------|---------|
-| **Очередь из нескольких касс** | Выбираешь кассу с самой короткой очередью | K-way selection |
-| **Слияние колод карт** | Берёшь наименьшую карту из вершин нескольких стопок | K-way merge |
-| **Турнирная сетка** | На каждом этапе сравниваешь победителей групп | Tournament tree |
-| **Сортировка бумаг из разных отделов** | Каждый отдел прислал отсортированные документы | External merge |
-
-### Аналогия 1: Слияние колод карт
-
-Представь 4 отсортированные стопки карт на столе:
-
-```
-Стопка A:  [2, 5, 8, 12]     (сверху 2)
-Стопка B:  [1, 4, 9]         (сверху 1)
-Стопка C:  [3, 7, 10, 15]    (сверху 3)
-Стопка D:  [6, 11]           (сверху 6)
-
-Задача: собрать одну отсортированную стопку.
-
-НАИВНЫЙ СПОСОБ:
-  Каждый раз смотри ВСЕ верхние карты (4 сравнения)
-  Выбери минимальную, положи в результат
-  n карт × k стопок = O(n × k) сравнений
-
-УМНЫЙ СПОСОБ (Min-Heap):
-  Положи все верхние карты в кучу: {1, 2, 3, 6}
-  Вытащи минимум (1) → результат: [1]
-  Добавь следующую карту из стопки B (4): {2, 3, 4, 6}
-  Вытащи минимум (2) → результат: [1, 2]
-  ...
-
-  Каждая операция с кучей = O(log k)
-  n карт × O(log k) = O(n log k) сравнений!
-
-ЭКОНОМИЯ:
-  Для k=100 стопок и n=10000 карт:
-  Наивный: 1,000,000 сравнений
-  С кучей: 66,000 сравнений (в 15 раз быстрее!)
+```mermaid
+flowchart TD
+ A["Row 0: [1,4,7]; head 1"] --> H["Candidate entries: (1,0,0), (2,1,0), (3,2,0)"]
+ B["Row 1: [2,5,8]; head 2"] --> H
+ C["Row 2: [3,6,9]; head 3"] --> H
+ H --> D["Emit 1; advance only row 0"]
+ D --> E["New candidates: (2,1,0), (3,2,0), (4,0,1)"]
+ E --> F["Next emission is 2; advance only row 1"]
 ```
 
-### Аналогия 2: Турнирная сетка
+For correctness, assume the emitted prefix is sorted and each active source contributes its least unread element. Every unread value is at least its own source head, which is at least the heap minimum. Emitting that minimum therefore extends the sorted prefix safely. Replacing it with its successor restores the invariant; an exhausted source contributes nothing. This induction also explains why an unsorted row such as `[4,1]` breaks the argument even though the priority queue itself remains valid.
 
-```
-Представь турнир из 8 игроков, разбитых на 4 группы:
+Entries carry provenance so the algorithm knows which source to advance. A deterministic order `(value,source,position)` preserves within-source order, and source index resolves equal values across sources without asking an opaque iterator or node to define its own comparison method. Only one entry per source is queued, so an iterator or node payload never needs comparison to resolve a remaining tie. Java priority queues may otherwise break equal-priority ties arbitrarily; equal values are still numerically correct, but that weaker contract does not establish stable record order.
 
-Группа A: Иванов лидирует
-Группа B: Петров лидирует
-Группа C: Сидоров лидирует
-Группа D: Козлов лидирует
-
-Кто сильнейший? Нужен турнир между лидерами!
-
-       Финал
-      ┌──┴──┐
-    Semi1  Semi2
-    ┌─┴─┐  ┌─┴─┐
-    A   B  C   D
-
-Min-Heap — это как такой турнир:
-- Вершина = текущий минимум (победитель)
-- Каждое извлечение = O(log k) сравнений
-- Это НАМНОГО лучше, чем сравнивать всех со всеми!
+```python
+from k_way_merge_models import merge_k_sorted_arrays, iter_entries
+rows = [[1,4,7], [2,5,8], [3,6,9]]
+assert merge_k_sorted_arrays(rows) == list(range(1,10))
+assert list(iter_entries([[1,1],[1]])) == [(1,0,0),(1,0,1),(1,1,0)]
+assert merge_k_sorted_arrays([[],[],[]]) == []
 ```
 
-### Аналогия 3: Внешняя сортировка
+Let N be total occurrences and H the number of nonempty sources, with H at most K. Scanning the source collection costs O(K), heap construction costs O(H), and emitting N values costs O(N log(H+1)). The `+1` keeps the bound meaningful for a single source, where reading and writing still take linear work. Reading the root costs O(1); removal and successor insertion can traverse the heap height. Frontier state is O(H); a materialized result adds O(N). These are operation bounds under constant-cost key comparison, not measured speed ratios.
 
-```
-Проблема: Отсортировать 100 GB данных, имея 1 GB RAM.
+Python builds the frontier with `heapify`. The native program passes naturally ordered immutable entries to the collection constructor; the inspected [OpenJDK17 implementation](https://raw.githubusercontent.com/openjdk/jdk17u/master/src/java.base/share/classes/java/util/PriorityQueue.java) reaches bottom-up `heapify`. Repeated individual insertions instead have O(H log(H+1)) worst-case setup. The array wrappers check input order in O(K+N) time, and the native output accumulator plus final `IntArray` can coexist; neither validation nor output staging is free.
 
-Решение:
-1. Раздели данные на 100 частей по 1 GB
-2. Отсортируй каждую часть в памяти
-3. Запиши 100 отсортированных файлов на диск
-4. K-way merge: читай по чуть-чуть из каждого файла,
-   выбирай минимум, пиши в результат
+## Lazy consumption and pairwise alternatives
 
-   ┌──────┐  ┌──────┐  ┌──────┐      ┌──────┐
-   │File 1│  │File 2│  │File 3│ ...  │File K│
-   └──┬───┘  └──┬───┘  └──┬───┘      └──┬───┘
-      ↓         ↓         ↓             ↓
-      └─────────┴─────────┴─────────────┘
-                      ↓
-                  Min-Heap
-                      ↓
-               ┌──────────┐
-               │ Result   │
-               └──────────┘
+Python’s [heapq.merge](https://docs.python.org/3/library/heapq.html) returns an iterator over already sorted inputs. The included `iter_merge` makes the demand pattern visible: its first request obtains one head from each source, and a later request refills only the source whose value was just yielded. Pausing consumption does not pull the rest of every file into memory. Input iterators remain caller-owned; closing the merger cannot replace the surrounding resource scope that keeps their files open until consumption finishes.
 
-Это ЕДИНСТВЕННЫЙ способ сортировать big data!
+A lazy reader cannot prevalidate an infinite source completely. The model checks observed successors and raises on an inversion, but values already yielded cannot be rolled back. Eager array APIs can check all rows first because their input is finite and resident. Those are different validation contracts; a locally valid heap cannot certify an unread suffix.
+
+```python
+from itertools import count, islice
+from k_way_merge_models import iter_merge
+stream = iter_merge([count(0,2), count(1,2)])
+assert list(islice(stream,10)) == list(range(10))
+stream.close()
 ```
 
-### Главный инсайт: Почему heap, а не просто сравнение?
+Two sources need no tournament. Their heads can be compared directly. Balanced pairwise merging also achieves O(N log K): each occurrence participates in at most the number of tree levels, rather than every later merge. Repeatedly merging a growing accumulator with one more source can require O(NK) work on equally sized runs. Its result is still correct, and its cost depends on the merge schedule and run sizes.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    КЛЮЧЕВОЕ НАБЛЮДЕНИЕ                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  НАИВНЫЙ ПОДХОД (линейный поиск минимума):                      │
-│    Для каждого из N элементов:                                  │
-│      Сравни K верхних элементов → найди минимум                 │
-│    → N × K сравнений = O(NK)                                    │
-│                                                                 │
-│  K-WAY MERGE С HEAP:                                            │
-│    Создай Min-Heap из K элементов                               │
-│    Для каждого из N элементов:                                  │
-│      Извлеки минимум из кучи → O(log K)                         │
-│      Вставь следующий элемент → O(log K)                        │
-│    → N × 2 × log K = O(N log K)                                 │
-│                                                                 │
-│  СРАВНЕНИЕ (для K=100, N=1000000):                              │
-│    Наивный: 100,000,000 операций                                │
-│    С heap:  13,000,000 операций (в 7.5 раз быстрее!)            │
-│                                                                 │
-│  ПОЧЕМУ HEAP РАБОТАЕТ:                                          │
-│    - Heap поддерживает порядок "почти автоматически"            │
-│    - Минимум ВСЕГДА на вершине                                  │
-│    - После извлечения: восстановление за O(log K)               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+ A["Eight singleton runs"] --> B["Growing accumulator: output lengths 2+3+4+5+6+7+8"]
+ A --> C["Balanced tree: three rounds, eight output items per round"]
+ B --> D["35 materialized output items"]
+ C --> E["24 materialized output items"]
+ D --> F["Counts describe this model, not comparisons or elapsed time"]
+ E --> F
 ```
 
----
+The executable comparison counts 35 versus 24 materialized output positions for eight singleton runs. It does not predict a hardware speedup. Tournament and loser trees offer another O(log K) frontier-update mechanism, often useful when comparator costs matter; cache behavior and relative speed require an implementation and workload. A binary heap is not literally the same representation as a leaf-based tournament tree.
 
-## Часть 2: Почему K-way Merge бывает сложен?
+## Reusing linked nodes requires ownership and identity
 
-> **Цель:** понять типичные трудности и как их избежать.
+For linked input, an entry stores a node reference, not an index that would require walking from the head. The core merger saves the node’s successor before rewiring it into the result, then queues that successor. It reuses the original nodes and ends the output chain explicitly. As with arrays, equal keys retain source order.
 
-### Отличие от обычного Merge
+The trusted core requires sorted, finite, acyclic, disjoint chains under exclusive ownership. Shared tails are a structural problem: two queue entries can name the same node, so emitting them does not create two independent occurrences. A checked adapter performs [[fast-slow-pointers-pattern|Floyd cycle detection]] before mutation, checks sortedness and compares tail identity. Two finite acyclic singly linked chains intersect exactly when they share their final node, because their suffixes coincide after the first shared node.
 
-**Главная путаница:** K-way Merge — это НЕ просто "merge из merge sort, повторённый K раз":
-
-| Критерий | 2-way Merge | K-way Merge |
-|----------|-------------|-------------|
-| **Количество списков** | 2 | K (любое) |
-| **Поиск минимума** | 1 сравнение | O(log K) с heap |
-| **Структура данных** | Два указателя | Min-Heap |
-| **Общая сложность** | O(n) | O(N log K) |
-
-### Типичные трудности
-
-#### 1. Как хранить элемент в heap — что кроме значения?
-
-```
-ПРОБЛЕМА: Вытащили минимум 3 из heap.
-          Из какого списка он пришёл? Какой следующий?
-
-РЕШЕНИЕ: Храни tuple (value, listIndex, elementIndex)
-
-Пример:
-  List 0: [1, 5, 9]
-  List 1: [2, 4, 8]
-  List 2: [3, 6, 7]
-
-  Heap: [(1, 0, 0), (2, 1, 0), (3, 2, 0)]
-             ↑         ↑         ↑
-           value    listIdx   elemIdx
-
-  Извлекаем (1, 0, 0) → добавляем в результат 1
-  Следующий элемент из списка 0: (5, 0, 1)
-  Heap: [(2, 1, 0), (3, 2, 0), (5, 0, 1)]
+```mermaid
+flowchart LR
+ A["Head A: 1"] --> C["Shared physical tail: 4"]
+ B["Head B: 2"] --> C
+ C --> D["Two references are not two owned nodes"]
+ E["Cycle check, sortedness check, unique tail identities"] --> F["Reject invalid topology before rewiring"]
 ```
 
-#### 2. Что делать, когда список закончился?
+The tail test has a useful memory consequence: keeping one identity per source uses O(K) retained checking state, while storing every visited node would require O(N) on valid disjoint input. Valid input takes expected O(K+N) checking time with constant-cost identity-table operations. The Python adapter reuses the reviewed Floyd helper; Java’s [IdentityHashMap](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/IdentityHashMap.html) provides reference identity for native tail checks. These checks do not grant safe concurrent mutation: the same ownership contract must hold throughout checking and rewiring.
+
+```python
+from k_way_merge_models import ListNode, merge_k_lists_checked
+a = ListNode(1,ListNode(4,ListNode(5)))
+b = ListNode(1,ListNode(3,ListNode(4)))
+c = ListNode(2,ListNode(6))
+head = merge_k_lists_checked([a,b,c])
+values = []
+while head is not None:
+    values.append(head.val)
+    head = head.next
+assert values == [1,1,2,3,4,4,5,6]
+```
+
+## Rank selection depends on the matrix contract
+
+To find the kth-smallest occurrence, stop a merge after k emissions; repeated equal values occupy separate ranks. General sorted rows may be jagged, empty or have unordered first elements. Their frontier must represent every nonempty row. For example, `[[1,100],[0,2]]` has rank-one answer 0; seeding only its first row returns the wrong answer.
+
+The original optimization is valid under its stronger matrix promise. If row heads are nondecreasing, a row with index at least k has at least k earlier row heads no greater than its head. That row cannot improve the kth value, so only the first `min(rows,k)` rows need seeding. Full row-and-column sorting is a convenient stronger promise that implies the ordered-head condition. The native and Python `kthSmallest`/`kth_smallest` APIs check a rectangular monotone matrix, while their general-row counterparts avoid that pruning.
+
+```mermaid
+flowchart TD
+ A["What is guaranteed about the input?"] --> B["Only each row is sorted; empty and jagged rows allowed"]
+ A --> C["Rectangular matrix; rows and columns sorted"]
+ B --> D["Seed every nonempty row"]
+ C --> E["First min(row count,k) rows suffice"]
+ D --> F["Pop k occurrences; equal values count again"]
+ E --> F
+```
+
+A prevalidated general-row query costs O(K + k log(H+1)) operations; checking every input value adds O(N). For the stronger matrix version, frontier size is at most `min(rows,k)`, although the provided order/shape checks still scan the matrix. The original 3-by-3 example has rank-eight answer 13, and the implementation also supports nonsquare rectangular matrices. Invalid rank zero, an oversized rank and an empty matrix are rejected instead of returning a fabricated zero.
+
+```python
+from k_way_merge_models import kth_smallest, kth_smallest_rows
+assert kth_smallest([[1,5,9],[10,11,13],[12,13,15]],8) == 13
+assert kth_smallest([[1,3,5],[2,4,6]],5) == 5
+assert kth_smallest_rows([[1,100],[],[0,2]],1) == 0
+```
+
+[[binary-search-pattern|Value-domain binary search]] offers another rank strategy. For a row-and-column-sorted rectangular matrix, a staircase count of values at most a trial threshold takes O(rows+columns) steps, followed by integer interval narrowing. Its cost depends on the value range as well as shape, whereas partial merge depends on the requested rank. A row-only collection can count within each row by binary search instead. None of these alternatives is universally faster simply because it uses a different primitive.
+
+## The smallest covering interval keeps all sources represented
+
+A covering interval must contain an occurrence from every source. Keep one current value per source, its heap minimum L and its current maximum U. The frontier supplies a valid interval `[L,U]`; compare candidates first by width and then by smaller left endpoint. Empty sources make coverage impossible, so the typed APIs return `None` or `null` rather than sentinel endpoints. For a single nonempty source, its smallest value gives the first width-zero answer.
+
+Advancing a nonminimum while keeping the minimum cannot increase the left endpoint and may increase the maximum. Advance a minimum instead. For any feasible target interval, the first frontier whose heads have all reached its left endpoint has no head above its right endpoint: each row still has a witness within that interval. Thus a visited frontier is at least as narrow as the target. When the minimum’s source is exhausted, every future left endpoint beyond that value would lose its last available witness; the best interval has already been considered.
+
+```mermaid
+flowchart LR
+ A["One head from every source"] --> B["Evaluate [minimum head,current maximum]"]
+ B --> C["Advance a source holding the minimum"]
+ C --> D{"Does that source have a successor?"}
+ D -->|Yes| E["Update maximum; restore complete frontier"] --> B
+ D -->|No| F["Stop: no later left endpoint can cover that source"]
+```
+
+With rows `[4,10,15,24,26]`, `[0,9,12,20]` and `[5,18,22,30]`, the answer `[20,24]` covers witnesses 24, 20 and 22. The maximum can be updated monotonically because only a minimum is replaced by a nondecreasing successor. Both implementations take O(K + N log(K+1)) worst-case merge work and O(K) state after validation. The native width uses `Long`: the distance from `Int.MIN_VALUE` to `Int.MAX_VALUE` exceeds signed `Int`, and overflowing that comparison can preserve a worse interval.
+
+```python
+from k_way_merge_models import smallest_range
+rows = [[4,10,15,24,26],[0,9,12,20],[5,18,22,30]]
+assert smallest_range(rows) == [20,24]
+assert smallest_range([[1,4],[2,5]]) == [1,2]
+assert smallest_range([[],[1]]) is None
+assert smallest_range([[-2**31,0],[2**31-1]]) == [0,2**31-1]
+```
+
+## Pair sums form virtual sorted rows
+
+For sorted arrays A and B, row i consists of `A[i]+B[0]`, `A[i]+B[1]` and so on. Those rows are sorted without allocating the full Cartesian product. Their first values are ordered by A, which justifies seeding only the first `min(k,len(A))` rows for a request of k pairs. Popping `(sum,i,j)` advances only j in that row, so no visited-coordinate set is needed for this particular enumeration.
+
+```mermaid
+flowchart LR
+ A["A=[1,7,11]; B=[2,4,6]"] --> B["Virtual rows: [3,5,7], [9,11,13], [13,15,17]"]
+ B --> C["Emit pair indices (0,0), (0,1), (0,2)"]
+ C --> D["Pairs: [1,2], [1,4], [1,6]"]
+ E["Compare by exact sum, then i, then j"] --> C
+```
+
+Equal values at different indices remain separate pair occurrences. Pairs follow the order `(sum,i,j)`, k=0 returns no pairs, and an oversized request returns all available occurrences. Negative cardinality is rejected. The implementation validates both arrays first; unsorted A would invalidate seed pruning even if each virtual row happened to remain sorted.
+
+Let L be `min(k,len(A)*len(B))` and Q be `min(k,len(A))` when both arrays are nonempty. Enumeration uses O(Q + L log(Q+1)) work and O(Q) frontier state, plus O(L) materialized output and input-validation work. The native sum widens an operand to `Long` before addition; widening an already-overflowed `Int` sum would preserve the wrong value. Python remains exact for larger integers, with arithmetic cost depending on bit length.
+
+```python
+from k_way_merge_models import k_smallest_pairs, smallest_pair_indices
+assert k_smallest_pairs([1,7,11],[2,4,6],3) == [[1,2],[1,4],[1,6]]
+assert smallest_pair_indices([1,1],[1,1],10) == [(0,0),(0,1),(1,0),(1,1)]
+assert k_smallest_pairs([-2**31,0],[-2**31,0],1) == [[-2**31,-2**31]]
+```
+
+## External sorting budgets buffers as well as heap entries
+
+Run generation reads a portion that fits the working-memory budget, sorts it and writes an ordered run. A merge pass reads several runs through input buffers, keeps their current heads in a frontier and writes through an output buffer. A dataset of size D split into runs of capacity C produces `ceil(D/C)` initial runs. C must leave room for sorting workspace, parsing and other live state; a nominal one-gigabyte memory budget does not permit an arbitrary one-gigabyte input chunk.
+
+If one pass can merge F runs, repeated groups shrink the run count by ceiling division until one remains. The executable full-materialization model uses 100 data units, one-unit runs and fan-in ten: 100 initial runs become ten and then one, so two merge passes follow run generation. Counting one read and one write of all data per phase gives 600 transferred units, rather than a timing prediction. Real final streaming, compression, caching and run imbalance can change that accounting.
+
+```mermaid
+flowchart LR
+ A["Run generation: 100 one-unit sorted runs"] --> B["Fan-in ten: first merge pass gives ten runs"]
+ B --> C["Second merge pass gives one run"]
+ D["Budget: input buffers, output buffer, frontier and workspace"] --> B
+ C --> E["Ideal full materialization: read plus write in three phases"]
+ E --> F["600 transfer units; no measured elapsed time"]
+```
+
+A practical fan-in budget includes F input buffers, one output buffer, heap records and codec workspace. Separate files also consume descriptors; engine-specific logical runs need not correspond one-to-one with physical files. The inspected [PostgreSQL tuplesort source](https://doxygen.postgresql.org/tuplesort_8c_source.html) describes balanced k-way merging and prereading about `workMem/M` bytes per logical input tape to improve locality. It also explains multiple passes and the change from pre-15 polyphase merging. These are source-level facts about that implementation, rather than a claim that every database sort or big-data sort uses an identical plan.
+
+The [[../examples/k_way_merge_models.py|file fixture]] uses [ExitStack](https://docs.python.org/3/library/contextlib.html#contextlib.ExitStack) to close its small set of opened inputs and output on success or failure. It rejects output paths that resolve to an input or name the same existing file, using [samefile](https://docs.python.org/3/library/pathlib.html#pathlib.Path.samefile) for hard-link identity. Its integer-line output can be partial after malformed or unsorted input; atomic publication, crash recovery, secure path races and bounded multi-pass scheduling are separate engineering contracts. The fixture does not implement a database executor or a production external-sort service.
+
+```python
+from k_way_merge_models import external_plan
+assert external_plan(100,1,10) == {
+    'initial_runs':100, 'merge_passes':2, 'read_plus_write_bytes':600
+}
+assert external_plan(8,1,2)['merge_passes'] == 3
+```
+
+## An asynchronous source needs a bound before global emission
+
+The head invariant assumes every live source is represented. If source A has supplied 5 while source B has not yet supplied its first value, emitting 5 can be wrong: B may later supply 3. A heap orders known candidates but cannot establish a lower bound on unseen data. Safe emission needs a head, exhaustion or a justified lower bound from each source under the declared ordering, including tie identifiers when stable order matters.
+
+```mermaid
+flowchart TD
+ A["Source A has head 5"] --> C["Available minimum is 5"]
+ B["Source B has no head or lower bound yet"] --> D["B may later supply 3"]
+ C --> E["Emitting 5 now does not prove global order"]
+ D --> E
+ F["Obtain a head, EOF or a justified bound from every live source"] --> G["Then evaluate safe emission under the full order"]
+```
+
+[Flink’s watermark documentation](https://nightlies.apache.org/flink/flink-docs-stable/docs/dev/datastream/event-time/generating_watermarks/) explains progress bounds, out-of-order strategies, idle inputs and alignment. Its downstream watermark follows the slowest relevant input; faster inputs can force buffering, while idle-source policy affects progress. A configured watermark is a processing contract with a late-data policy, not a proof that arbitrarily late events are impossible. Unsorted event-time inputs also need suitable buffering before they can play the role of an ordered source.
+
+This distinction connects frontier algorithms to [[event-driven-architecture]] and [[observability]]: key order, source progress, backpressure, cancellation and ownership belong in the surrounding protocol. Conversely, [Git merge](https://git-scm.com/docs/git-merge) combines changes and records ancestry, including multiple parents; its octopus strategy is not this numeric stream-merging algorithm. Shared vocabulary does not establish a shared ordering invariant.
+
+## Complete native program and further study
+
+Save the following as `KWayMerge.kt`, compile with `kotlinc KWayMerge.kt -include-runtime -d kway.jar`, then run `java -jar kway.jar`. It preserves the five original algorithm families, adds a general-row rank API and a checked linked-node adapter, and declares the nullable range result separately from its throwing legacy adapter.
 
 ```kotlin
-// ОШИБКА:
-val next = lists[listIndex][elementIndex + 1]  // IndexOutOfBounds!
+package kway
 
-// ПРАВИЛЬНО:
-if (elementIndex + 1 < lists[listIndex].size) {
-    heap.add(Triple(
-        lists[listIndex][elementIndex + 1],
-        listIndex,
-        elementIndex + 1
-    ))
-}
-// Иначе просто не добавляем — список исчерпан
-```
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.PriorityQueue
 
-#### 3. Пустые списки в начале
-
-```kotlin
-// ОШИБКА:
-lists.forEach { list ->
-    heap.add(Triple(list[0], ...))  // Crash если list пустой!
+private data class Entry(val key: Long, val source: Int, val position: Int,
+                         val node: ListNode? = null) : Comparable<Entry> {
+    override fun compareTo(other: Entry): Int =
+        compareValuesBy(this, other, { it.key }, { it.source }, { it.position })
 }
 
-// ПРАВИЛЬНО:
-lists.forEachIndexed { index, list ->
-    if (list.isNotEmpty()) {
-        heap.add(Triple(list[0], index, 0))
-    }
+private fun validateRows(rows: List<IntArray>) {
+    for (row in rows) for (j in 1 until row.size)
+        require(row[j-1] <= row[j]) { "rows must be nondecreasing" }
 }
-```
 
-#### 4. Linked Lists vs Arrays
-
-```
-Для массивов:
-  Доступ по индексу: O(1)
-  Храним: (value, listIndex, elementIndex)
-
-Для связных списков:
-  Доступ по индексу: O(n) — НЕЛЬЗЯ!
-  Храним: (value, nodeReference)
-  Следующий = node.next
-
-class HeapEntry(val value: Int, val node: ListNode)
-
-// Для linked lists:
-heap.add(HeapEntry(node.val, node))
-// После извлечения:
-if (entry.node.next != null) {
-    heap.add(HeapEntry(entry.node.next.val, entry.node.next))
+private fun frontier(rows: List<IntArray>, limit: Int = rows.size): PriorityQueue<Entry> {
+    val entries = ArrayList<Entry>()
+    for (i in 0 until minOf(limit, rows.size)) if (rows[i].isNotEmpty())
+        entries.add(Entry(rows[i][0].toLong(), i, 0))
+    return PriorityQueue(entries)
 }
-```
 
-### Что отличает новичка от эксперта
-
-| Новичок | Эксперт |
-|---------|---------|
-| Хранит только значение в heap | Хранит (value, listIndex, elementIndex) |
-| Забывает про пустые списки | Проверяет isEmpty перед добавлением |
-| Использует Array для linked lists | Хранит reference на node |
-| Сливает списки попарно O(NK) | Использует heap O(N log K) |
-| Не знает про external sorting | Понимает применение в big data |
-
----
-
-## Часть 3: Ментальные модели для K-way Merge
-
-> **Цель:** дать 3 разных способа ДУМАТЬ о паттерне.
-
-### Модель 1: "Турнирное дерево"
-
-**Идея:** Min-Heap как турнир — на вершине всегда "победитель" (минимум).
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ТУРНИРНОЕ ДЕРЕВО                             │
-│                                                                 │
-│   Списки: [2,5,8]  [1,4,9]  [3,7]  [6,11]                      │
-│                                                                 │
-│   Min-Heap (турнирное дерево):                                  │
-│                                                                 │
-│                   1 (победитель)                                │
-│                 /   \                                           │
-│                2     3                                          │
-│               /                                                 │
-│              6                                                  │
-│                                                                 │
-│   Извлекаем 1 → добавляем следующий из того же списка (4)       │
-│                                                                 │
-│                   2 (новый победитель)                          │
-│                 /   \                                           │
-│                4     3                                          │
-│               /                                                 │
-│              6                                                  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Merge K Sorted Lists/Arrays.
-
-### Модель 2: "Скользящее окно по K спискам"
-
-**Идея:** Heap содержит "фронт" — по одному элементу из каждого активного списка.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ФРОНТ ИЗ K ЭЛЕМЕНТОВ                         │
-│                                                                 │
-│   List 0: [2, 5, 8, 12]                                        │
-│            ↑                                                    │
-│   List 1: [1, 4, 9]                                            │
-│            ↑                                                    │
-│   List 2: [3, 7, 10, 15]                                       │
-│            ↑                                                    │
-│                                                                 │
-│   Фронт (heap): {1, 2, 3}                                      │
-│                                                                 │
-│   Минимум = 1 → результат [1]                                   │
-│   Продвигаем указатель List 1:                                  │
-│                                                                 │
-│   List 0: [2, 5, 8, 12]                                        │
-│            ↑                                                    │
-│   List 1: [1, 4, 9]                                            │
-│               ↑                                                 │
-│   List 2: [3, 7, 10, 15]                                       │
-│            ↑                                                    │
-│                                                                 │
-│   Фронт (heap): {2, 3, 4}                                      │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Понимание, почему heap размера K, а не N.
-
-### Модель 3: "Producer-Consumer с приоритетами"
-
-**Идея:** K производителей (списков) и один потребитель (результат). Heap — диспетчер.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    PRODUCER-CONSUMER                            │
-│                                                                 │
-│   Producer 0 ──┐                                               │
-│   Producer 1 ──┼──→ [  Min-Heap  ] ──→ Consumer (Result)       │
-│   Producer 2 ──┘     (диспетчер)                               │
-│                                                                 │
-│   Диспетчер (heap):                                            │
-│   - Всегда отдаёт наименьший элемент                           │
-│   - После отдачи запрашивает следующий у того же producer      │
-│   - Если producer исчерпан — не запрашивает                    │
-│                                                                 │
-│   Гарантия: Consumer получает элементы в отсортированном       │
-│             порядке, даже если producers работают асинхронно!  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Stream processing, real-time systems.
-
-### Как выбрать подход?
-
-```
-                    Какая задача?
-                         │
-         ┌───────────────┼───────────────┐
-         │               │               │
-    Merge K         Kth smallest      Smallest
-    sorted?         в матрице?        range?
-         │               │               │
-         ↓               ↓               ↓
-    Модель 1:       Модель 2:       Модель 2 +
-    "Турнир"        "Фронт"         доп. логика
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-У тебя 1000 отсортированных логов с разных серверов. Нужно объединить их в один отсортированный по времени.
-
-- **Наивный подход:** сливать попарно = O(N × K) = медленно
-- **K-way Merge:** O(N log K) = в 100 раз быстрее для K=1000!
-
-**Где используется:**
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| **Базы данных** | External merge sort | Сортировка таблиц больше RAM |
-| **Big Data** | MapReduce merge phase | Hadoop, Spark |
-| **Поисковые системы** | Merge posting lists | Elasticsearch, Lucene |
-| **Логирование** | Объединение логов | Splunk, ELK stack |
-| **Streaming** | Ordered event processing | Kafka, Flink |
-| **Git** | Merge commits | Octopus merge strategy |
-
-**Статистика:**
-- Входит в "Grokking the Coding Interview" как Pattern #14
-- LeetCode: 20+ задач с этим паттерном
-- Критичен для System Design интервью (log aggregation, event sourcing)
-
----
-
-## Prerequisites (Что нужно знать)
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Heap / Priority Queue** | Основная структура паттерна | [[heaps-priority-queues]] |
-| **Merge Sort** | Базовое понимание merge | [[sorting-algorithms]] |
-| **Linked Lists** | Для Merge K Sorted Lists | [[linked-lists]] |
-| **Big O нотация** | Понимание O(N log K) vs O(NK) | [[big-o-complexity]] |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь, что у тебя 5 коробок с карточками. В каждой коробке карточки лежат по порядку (от маленьких чисел к большим).
-
-Тебе нужно собрать все карточки в одну большую стопку, тоже по порядку.
-
-Как это сделать быстро?
-
-1. Посмотри на верхнюю карточку в каждой коробке
-2. Возьми самую маленькую, положи в результат
-3. В той коробке, откуда взял, теперь видна следующая карточка
-4. Повтори!
-
-```
-Коробки:     [2,5,8]  [1,4]  [3,7]
-Верхние:        2       1      3
-                        ↑
-                    Минимум!
-
-Результат: [1]
-
-Коробки:     [2,5,8]  [4]    [3,7]
-Верхние:        2      4       3
-                ↑
-            Минимум!
-
-Результат: [1, 2]
-
-...и так далее!
-```
-
-### Формальное определение
-
-**K-way Merge** — алгоритмический паттерн для объединения K отсортированных последовательностей в одну отсортированную последовательность за время O(N log K), используя приоритетную очередь (Min-Heap) размера K.
-
-**Ключевые свойства:**
-- **K входных последовательностей:** массивы, списки, потоки
-- **Все последовательности отсортированы:** иначе паттерн не применим
-- **Min-Heap размера K:** хранит "фронт" — по элементу от каждого списка
-- **Инвариант:** минимальный элемент всегда на вершине heap
-
-**Варианты задач:**
-
-```
-1. Merge K Sorted Lists/Arrays
-   Вход: K отсортированных списков
-   Выход: один отсортированный список
-
-2. Kth Smallest Element
-   Вход: K отсортированных списков, число k
-   Выход: k-й наименьший элемент среди всех
-
-3. Smallest Range Covering K Lists
-   Вход: K отсортированных списков
-   Выход: минимальный диапазон [a, b], содержащий элемент из каждого списка
-
-4. Find K Pairs with Smallest Sums
-   Вход: два отсортированных массива, число k
-   Выход: k пар с наименьшими суммами
-```
-
----
-
-## Терминология
-
-| Термин | Определение | Пример |
-|--------|-------------|--------|
-| **K-way** | Количество входных последовательностей | K=5 означает 5 списков |
-| **Min-Heap** | Куча, где минимум на вершине | Для поиска наименьшего |
-| **Front element** | Текущий "головной" элемент списка | Первый необработанный |
-| **Exhausted list** | Список, все элементы которого обработаны | Больше не участвует |
-| **Heap entry** | Запись в куче (value, listIndex, elemIndex) | Для отслеживания источника |
-| **External sort** | Сортировка данных, не помещающихся в RAM | Использует K-way merge |
-| **Tournament tree** | Альтернатива heap для K-way merge | Быстрее на практике |
-
----
-
-## Как это работает?
-
-### Задача 1: Merge K Sorted Arrays
-
-```
-Вход: [[1,4,7], [2,5,8], [3,6,9]]
-Выход: [1,2,3,4,5,6,7,8,9]
-
-Алгоритм:
-
-1. Инициализация:
-   Создай Min-Heap
-   Добавь первый элемент каждого списка: {(1,0,0), (2,1,0), (3,2,0)}
-
-2. Основной цикл:
-   Пока heap не пуст:
-     - Извлеки минимум (value, listIdx, elemIdx)
-     - Добавь value в результат
-     - Если есть следующий элемент в списке listIdx:
-         Добавь его в heap
-
-Пошаговая симуляция:
-
-Шаг 0: Heap = {(1,0,0), (2,1,0), (3,2,0)}
-       Result = []
-
-Шаг 1: Extract (1,0,0) → Result = [1]
-       Add (4,0,1) → Heap = {(2,1,0), (3,2,0), (4,0,1)}
-
-Шаг 2: Extract (2,1,0) → Result = [1,2]
-       Add (5,1,1) → Heap = {(3,2,0), (4,0,1), (5,1,1)}
-
-Шаг 3: Extract (3,2,0) → Result = [1,2,3]
-       Add (6,2,1) → Heap = {(4,0,1), (5,1,1), (6,2,1)}
-
-...
-
-Шаг 9: Heap пуст, Result = [1,2,3,4,5,6,7,8,9]
-```
-
-### Задача 2: Merge K Sorted Linked Lists
-
-```
-Вход: list1: 1→4→5, list2: 1→3→4, list3: 2→6
-Выход: 1→1→2→3→4→4→5→6
-
-Алгоритм (отличия от массивов):
-
-1. Храним в heap: (value, nodeReference)
-   - НЕ индексы! Для linked list индексы бесполезны
-
-2. Следующий элемент = node.next
-   - Не нужен elementIndex
-
-Пошаговая симуляция:
-
-Шаг 0: Heap = {(1,node1), (1,node2), (2,node3)}
-       Result = dummy → ?
-
-Шаг 1: Extract (1,node1) → Result = dummy → 1
-       node1.next = 4 → Add (4,node1.next)
-       Heap = {(1,node2), (2,node3), (4,node1')}
-
-Шаг 2: Extract (1,node2) → Result = dummy → 1 → 1
-       node2.next = 3 → Add (3,node2.next)
-       Heap = {(2,node3), (3,node2'), (4,node1')}
-
-...
-```
-
-### Задача 3: Kth Smallest in Sorted Matrix
-
-```
-Вход: matrix = [[1,5,9],[10,11,13],[12,13,15]], k = 8
-Выход: 13 (8-й наименьший элемент)
-
-Интерпретация: каждая строка — отсортированный список!
-
-Матрица:
-    [1,  5,  9 ]
-    [10, 11, 13]
-    [12, 13, 15]
-
-Строка 0: [1, 5, 9]
-Строка 1: [10, 11, 13]
-Строка 2: [12, 13, 15]
-
-Алгоритм: K-way merge, но извлекаем только k элементов
-
-Шаг 0: Heap = {(1,0,0), (10,1,0), (12,2,0)}
-Шаг 1: Extract (1,0,0), count=1 → Add (5,0,1)
-Шаг 2: Extract (5,0,1), count=2 → Add (9,0,2)
-Шаг 3: Extract (9,0,2), count=3 → строка 0 исчерпана
-Шаг 4: Extract (10,1,0), count=4 → Add (11,1,1)
-Шаг 5: Extract (11,1,1), count=5 → Add (13,1,2)
-Шаг 6: Extract (12,2,0), count=6 → Add (13,2,1)
-Шаг 7: Extract (13,1,2), count=7 → строка 1 исчерпана
-Шаг 8: Extract (13,2,1), count=8 → ОТВЕТ: 13
-```
-
-### Задача 4: Smallest Range Covering Elements from K Lists
-
-```
-Вход: lists = [[4,10,15,24,26], [0,9,12,20], [5,18,22,30]]
-Найти: минимальный диапазон [a,b], содержащий элемент из каждого списка
-Выход: [20,24] (содержит 24, 20, 22)
-
-Идея:
-1. Heap хранит "фронт" — текущий элемент от каждого списка
-2. Отслеживай также МАКСИМУМ среди элементов в heap
-3. Диапазон = [heap.min, currentMax]
-4. Сужай диапазон, продвигая минимальный элемент
-
-Алгоритм:
-
-Шаг 0: Heap = {(0,1), (4,0), (5,2)}, max = 5
-       Range = [0, 5], size = 5
-
-Шаг 1: Extract (0,1), продвигаем список 1
-       Add (9,1), max = max(5, 9) = 9
-       Heap = {(4,0), (5,2), (9,1)}
-       Range = [4, 9], size = 5
-
-Шаг 2: Extract (4,0), продвигаем список 0
-       Add (10,0), max = 10
-       Heap = {(5,2), (9,1), (10,0)}
-       Range = [5, 10], size = 5
-
-... (продолжаем до нахождения минимального range)
-```
-
----
-
-## Сложность операций
-
-| Операция | Время | Память | Примечание |
-|----------|-------|--------|------------|
-| Инициализация heap | O(K) | O(K) | K элементов изначально |
-| Extract min | O(log K) | - | Heapify down |
-| Insert | O(log K) | - | Heapify up |
-| **Merge K списков** | O(N log K) | O(K) | N = сумма всех элементов |
-| Kth smallest | O(K + k log K) | O(K) | Извлекаем k раз |
-
-**Сравнение подходов:**
-
-| Подход | Время | Память | Когда использовать |
-|--------|-------|--------|-------------------|
-| Попарное слияние | O(NK) | O(N) | K маленькое |
-| Divide & Conquer | O(N log K) | O(log K) stack | Рекурсия допустима |
-| **K-way Merge (heap)** | O(N log K) | O(K) | Стандартный выбор |
-| Tournament tree | O(N log K) | O(K) | Оптимизация |
-
----
-
-## Реализация
-
-### Kotlin
-
-```kotlin
-// ═══════════════════════════════════════════════════════════════════════════
-// MERGE K SORTED ARRAYS
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Объединяет K отсортированных массивов в один.
- *
- * ИДЕЯ: Min-Heap хранит (value, listIndex, elementIndex).
- *       Извлекаем минимум, добавляем следующий из того же списка.
- *
- * Время: O(N log K), где N = сумма длин всех массивов
- * Память: O(K) для heap
- */
-fun mergeKSortedArrays(lists: List<IntArray>): IntArray {
-    if (lists.isEmpty()) return intArrayOf()
-
-    // Heap хранит: (value, listIndex, elementIndex)
-    val heap = PriorityQueue<Triple<Int, Int, Int>>(
-        compareBy { it.first }
-    )
-
-    // Инициализация: добавляем первый элемент каждого непустого списка
-    lists.forEachIndexed { listIndex, array ->
-        if (array.isNotEmpty()) {
-            heap.add(Triple(array[0], listIndex, 0))
-        }
-    }
-
-    val result = mutableListOf<Int>()
-
+private fun advance(rows: List<IntArray>, heap: PriorityQueue<Entry>, entry: Entry) {
+    val next = entry.position + 1
+    if (next < rows[entry.source].size)
+        heap.add(Entry(rows[entry.source][next].toLong(), entry.source, next))
+}
+
+fun mergeKSortedArrays(rows: List<IntArray>): IntArray {
+    validateRows(rows)
+    val heap = frontier(rows)
+    val result = ArrayList<Int>()
     while (heap.isNotEmpty()) {
-        val (value, listIndex, elemIndex) = heap.poll()
-        result.add(value)
-
-        // Если есть следующий элемент в этом списке — добавляем
-        if (elemIndex + 1 < lists[listIndex].size) {
-            heap.add(Triple(
-                lists[listIndex][elemIndex + 1],
-                listIndex,
-                elemIndex + 1
-            ))
-        }
+        val entry = heap.remove()
+        result.add(entry.key.toInt())
+        advance(rows, heap, entry)
     }
-
     return result.toIntArray()
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// MERGE K SORTED LINKED LISTS
-// ═══════════════════════════════════════════════════════════════════════════
+class ListNode(var `val`: Int, var next: ListNode? = null)
 
-class ListNode(var `val`: Int) {
-    var next: ListNode? = null
-}
-
-/**
- * Объединяет K отсортированных связных списков.
- *
- * ИДЕЯ: Heap хранит (value, node). Следующий = node.next.
- *
- * Время: O(N log K)
- * Память: O(K)
- */
-fun mergeKLists(lists: Array<ListNode?>): ListNode? {
-    if (lists.isEmpty()) return null
-
-    // Heap: сравниваем по значению узла
-    val heap = PriorityQueue<ListNode>(compareBy { it.`val` })
-
-    // Добавляем головы всех непустых списков
-    lists.forEach { head ->
-        head?.let { heap.add(it) }
-    }
-
+// Trusted entry: exclusively owned, sorted, finite, acyclic, disjoint chains.
+fun mergeKLists(heads: Array<ListNode?>): ListNode? {
+    val entries = ArrayList<Entry>()
+    for ((i, node) in heads.withIndex()) if (node != null)
+        entries.add(Entry(node.`val`.toLong(), i, 0, node))
+    val heap = PriorityQueue(entries)
     val dummy = ListNode(0)
-    var current = dummy
-
+    var tail = dummy
     while (heap.isNotEmpty()) {
-        val node = heap.poll()
-        current.next = node
-        current = node
-
-        // Добавляем следующий узел из того же списка
-        node.next?.let { heap.add(it) }
+        val entry = heap.remove()
+        val node = requireNotNull(entry.node)
+        val following = node.next
+        tail.next = node
+        tail = node
+        node.next = null
+        if (following != null)
+            heap.add(Entry(following.`val`.toLong(), entry.source, 0, following))
     }
-
     return dummy.next
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// KTH SMALLEST IN SORTED MATRIX
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Находит k-й наименьший элемент в матрице, где строки и столбцы отсортированы.
- *
- * ИДЕЯ: Каждая строка — отсортированный список. K-way merge, извлекаем k раз.
- *
- * Время: O(min(K,N) + K log(min(K,N)))
- * Память: O(min(K,N))
- */
-fun kthSmallest(matrix: Array<IntArray>, k: Int): Int {
-    val n = matrix.size
-
-    // Heap: (value, row, col)
-    val heap = PriorityQueue<Triple<Int, Int, Int>>(
-        compareBy { it.first }
-    )
-
-    // Добавляем первый элемент каждой строки (или первые k строк)
-    for (row in 0 until minOf(n, k)) {
-        heap.add(Triple(matrix[row][0], row, 0))
+fun mergeKListsChecked(heads: Array<ListNode?>): ListNode? {
+    val tails = Collections.newSetFromMap(IdentityHashMap<ListNode, Boolean>())
+    for (head in heads) {
+        var slow = head
+        var fast = head
+        while (true) {
+            val next = fast?.next ?: break
+            slow = slow?.next
+            fast = next.next
+            require(slow !== fast) { "cyclic chain" }
+        }
+        var node = head
+        var previous: Int? = null
+        var last: ListNode? = null
+        while (node != null) {
+            val value = node.`val`
+            require(previous == null || previous <= value) { "unsorted chain" }
+            previous = value
+            last = node
+            node = node.next
+        }
+        if (last != null) require(tails.add(last)) { "shared tail" }
     }
+    return mergeKLists(heads)
+}
 
-    var count = 0
+private fun validateRank(rows: List<IntArray>, k: Int) {
+    val total = rows.sumOf { it.size.toLong() }
+    require(k >= 1 && k.toLong() <= total) { "rank must be in 1..N" }
+}
+
+private fun rankFrom(rows: List<IntArray>, k: Int, limit: Int): Int {
+    val heap = frontier(rows, limit)
     var result = 0
-
-    while (count < k) {
-        val (value, row, col) = heap.poll()
-        result = value
-        count++
-
-        // Добавляем следующий элемент из той же строки
-        if (col + 1 < n) {
-            heap.add(Triple(matrix[row][col + 1], row, col + 1))
-        }
+    repeat(k) {
+        val entry = heap.remove()
+        result = entry.key.toInt()
+        advance(rows, heap, entry)
     }
-
     return result
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// SMALLEST RANGE COVERING K LISTS
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Находит минимальный диапазон, содержащий элемент из каждого списка.
- *
- * ИДЕЯ: Heap + отслеживание максимума. Диапазон = [heap.min, currentMax].
- *       Сужаем, продвигая минимальный элемент.
- *
- * Время: O(N log K)
- * Память: O(K)
- */
-fun smallestRange(lists: List<List<Int>>): IntArray {
-    // Heap: (value, listIndex, elementIndex)
-    val heap = PriorityQueue<Triple<Int, Int, Int>>(
-        compareBy { it.first }
-    )
-
-    var currentMax = Int.MIN_VALUE
-
-    // Инициализация
-    lists.forEachIndexed { listIndex, list ->
-        if (list.isNotEmpty()) {
-            heap.add(Triple(list[0], listIndex, 0))
-            currentMax = maxOf(currentMax, list[0])
-        }
-    }
-
-    var rangeStart = 0
-    var rangeEnd = Int.MAX_VALUE
-
-    while (heap.size == lists.size) {  // Все списки представлены
-        val (minValue, listIndex, elemIndex) = heap.poll()
-
-        // Обновляем лучший диапазон
-        if (currentMax - minValue < rangeEnd - rangeStart) {
-            rangeStart = minValue
-            rangeEnd = currentMax
-        }
-
-        // Продвигаем минимальный список
-        if (elemIndex + 1 < lists[listIndex].size) {
-            val nextValue = lists[listIndex][elemIndex + 1]
-            heap.add(Triple(nextValue, listIndex, elemIndex + 1))
-            currentMax = maxOf(currentMax, nextValue)
-        } else {
-            // Список исчерпан — выходим (не можем покрыть все списки)
-            break
-        }
-    }
-
-    return intArrayOf(rangeStart, rangeEnd)
+fun kthSmallestRows(rows: List<IntArray>, k: Int): Int {
+    validateRows(rows)
+    validateRank(rows, k)
+    return rankFrom(rows, k, rows.size)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// FIND K PAIRS WITH SMALLEST SUMS
-// ═══════════════════════════════════════════════════════════════════════════
+fun kthSmallest(matrix: Array<IntArray>, k: Int): Int {
+    val rows = matrix.asList()
+    validateRows(rows)
+    val width = rows.firstOrNull()?.size ?: 0
+    require(rows.all { it.size == width }) { "rectangular matrix required" }
+    for (i in 1 until rows.size) for (j in 0 until width)
+        require(rows[i-1][j] <= rows[i][j]) { "columns must be nondecreasing" }
+    validateRank(rows, k)
+    return rankFrom(rows, k, minOf(rows.size, k))
+}
 
-/**
- * Находит k пар (nums1[i], nums2[j]) с наименьшими суммами.
- *
- * ИДЕЯ: Виртуальная матрица сумм. Каждая "строка" = nums1[i] + все nums2[j].
- *       K-way merge этих виртуальных строк.
- *
- * Время: O(K log K)
- * Память: O(K)
- */
-fun kSmallestPairs(nums1: IntArray, nums2: IntArray, k: Int): List<List<Int>> {
-    if (nums1.isEmpty() || nums2.isEmpty()) return emptyList()
-
-    // Heap: (sum, i, j)
-    val heap = PriorityQueue<Triple<Int, Int, Int>>(
-        compareBy { it.first }
-    )
-
-    // Начинаем с первого элемента nums1 в паре с каждым из nums2
-    // (оптимизация: только первые min(k, nums1.size) элементов)
-    for (i in 0 until minOf(k, nums1.size)) {
-        heap.add(Triple(nums1[i] + nums2[0], i, 0))
+fun smallestRangeOrNull(rows: List<List<Int>>): IntArray? {
+    for (row in rows) for (j in 1 until row.size) require(row[j-1] <= row[j])
+    if (rows.isEmpty() || rows.any { it.isEmpty() }) return null
+    val entries = rows.mapIndexed { i, row -> Entry(row[0].toLong(), i, 0) }
+    val heap = PriorityQueue(entries)
+    var high = entries.maxOf { it.key }
+    var best: IntArray? = null
+    var bestWidth = Long.MAX_VALUE
+    while (heap.isNotEmpty()) {
+        val entry = heap.remove()
+        val width = high - entry.key
+        if (width < bestWidth || (width == bestWidth && entry.key < requireNotNull(best)[0])) {
+            bestWidth = width
+            best = intArrayOf(entry.key.toInt(), high.toInt())
+        }
+        val next = entry.position + 1
+        if (next == rows[entry.source].size) break
+        val value = rows[entry.source][next].toLong()
+        high = maxOf(high, value)
+        heap.add(Entry(value, entry.source, next))
     }
+    return best
+}
 
-    val result = mutableListOf<List<Int>>()
+fun smallestRange(rows: List<List<Int>>): IntArray =
+    requireNotNull(smallestRangeOrNull(rows)) { "one nonempty row per source required" }
 
+fun kSmallestPairs(a: IntArray, b: IntArray, k: Int): List<List<Int>> {
+    validateRows(listOf(a, b))
+    require(k >= 0)
+    if (a.isEmpty() || b.isEmpty() || k == 0) return emptyList()
+    val entries = (0 until minOf(k, a.size)).map { Entry(a[it].toLong()+b[0], it, 0) }
+    val heap = PriorityQueue(entries)
+    val result = ArrayList<List<Int>>()
     while (result.size < k && heap.isNotEmpty()) {
-        val (_, i, j) = heap.poll()
-        result.add(listOf(nums1[i], nums2[j]))
-
-        // Добавляем следующую пару из той же "строки"
-        if (j + 1 < nums2.size) {
-            heap.add(Triple(nums1[i] + nums2[j + 1], i, j + 1))
-        }
+        val entry = heap.remove()
+        result.add(listOf(a[entry.source], b[entry.position]))
+        val next = entry.position + 1
+        if (next < b.size)
+            heap.add(Entry(a[entry.source].toLong()+b[next], entry.source, next))
     }
-
     return result
+}
+
+fun main() {
+    check(mergeKSortedArrays(listOf(intArrayOf(1,4,7),intArrayOf(2,5,8),intArrayOf(3,6,9))).contentEquals((1..9).toList().toIntArray()))
+    val node = mergeKListsChecked(arrayOf(ListNode(1,ListNode(4)),ListNode(2)))!!
+    check(listOf(node.`val`,node.next!!.`val`,node.next!!.next!!.`val`) == listOf(1,2,4))
+    check(kthSmallest(arrayOf(intArrayOf(1,5,9),intArrayOf(10,11,13),intArrayOf(12,13,15)),8) == 13)
+    check(kthSmallestRows(listOf(intArrayOf(1,100),intArrayOf(),intArrayOf(0,2)),1) == 0)
+    check(smallestRange(listOf(listOf(4,10,15,24,26),listOf(0,9,12,20),listOf(5,18,22,30))).contentEquals(intArrayOf(20,24)))
+    check(smallestRangeOrNull(listOf(emptyList(),listOf(1))) == null)
+    check(kSmallestPairs(intArrayOf(1,7,11),intArrayOf(2,4,6),3) == listOf(listOf(1,2),listOf(1,4),listOf(1,6)))
+    check(kSmallestPairs(intArrayOf(Int.MIN_VALUE,0),intArrayOf(Int.MIN_VALUE,0),1) == listOf(listOf(Int.MIN_VALUE,Int.MIN_VALUE)))
+    println("8 Kotlin k-way main assertions passed")
 }
 ```
 
-### Python
+[Princeton’s actual Multiway.java](https://algs4.cs.princeton.edu/24pq/Multiway.java.html) shows source-indexed priority-queue refill for ordered text inputs. Cormen and coauthors’ [book and errata route](https://www.cs.dartmouth.edu/~thc/) supplies the heap/merge background, while Knuth’s [author catalogue](https://www-cs-faculty.stanford.edu/~knuth/taocp.html) identifies *Sorting and Searching*, volume three, second edition (1998). These reading routes complement the executable examples; a catalogue is not evidence that an entire book was inspected.
 
-```python
-import heapq
-from typing import List, Optional
+Run `python3 check_k_way_merge.py` from the examples directory for 28 named model suites, seven Python fragments, the complete native program and its separate contract checks. The suite compares merging and rank selection with full sorting, covering intervals with an independent Cartesian-product oracle, and pair enumeration with all index pairs. It checks actual node identities, rejected cycles/shared tails, native arithmetic extremes, lazy reads and real temporary-file resource cleanup. Compiler checks use the existing read-only local cache; the standalone commands above work with an installed Kotlin compiler.
 
-# ═══════════════════════════════════════════════════════════════════════════
-# MERGE K SORTED ARRAYS
-# ═══════════════════════════════════════════════════════════════════════════
+Original practice routes remain available: [merged linked lists](https://leetcode.com/problems/merge-k-sorted-lists/), [matrix rank](https://leetcode.com/problems/kth-smallest-element-in-a-sorted-matrix/), [smallest pair sums](https://leetcode.com/problems/find-k-pairs-with-smallest-sums/), [prime fractions](https://leetcode.com/problems/k-th-smallest-prime-fraction/), [covering range](https://leetcode.com/problems/smallest-range-covering-elements-from-k-lists/), [pair distance](https://leetcode.com/problems/find-k-th-smallest-pair-distance/) and [gas-station spacing](https://leetcode.com/problems/minimize-max-distance-to-gas-station/). They are navigation links, without unverified current difficulty or problem-body claims. Fractions require choosing a monotone enumeration and exact comparison; pair-distance and spacing tasks often lead to value-domain feasibility counting rather than direct frontier merging.
 
-def merge_k_sorted_arrays(lists: List[List[int]]) -> List[int]:
-    """
-    Объединяет K отсортированных списков.
-
-    Время: O(N log K)
-    Память: O(K)
-    """
-    heap = []  # (value, list_index, element_index)
-
-    # Инициализация
-    for list_idx, lst in enumerate(lists):
-        if lst:
-            heapq.heappush(heap, (lst[0], list_idx, 0))
-
-    result = []
-
-    while heap:
-        value, list_idx, elem_idx = heapq.heappop(heap)
-        result.append(value)
-
-        # Добавляем следующий элемент из того же списка
-        if elem_idx + 1 < len(lists[list_idx]):
-            heapq.heappush(heap, (
-                lists[list_idx][elem_idx + 1],
-                list_idx,
-                elem_idx + 1
-            ))
-
-    return result
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# MERGE K SORTED LINKED LISTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-class ListNode:
-    def __init__(self, val=0, next=None):
-        self.val = val
-        self.next = next
-
-    def __lt__(self, other):
-        return self.val < other.val  # Для сравнения в heap
-
-
-def merge_k_lists(lists: List[Optional[ListNode]]) -> Optional[ListNode]:
-    """
-    Объединяет K отсортированных связных списков.
-
-    Время: O(N log K)
-    Память: O(K)
-    """
-    heap = []
-
-    # Добавляем головы непустых списков
-    for i, head in enumerate(lists):
-        if head:
-            heapq.heappush(heap, (head.val, i, head))
-
-    dummy = ListNode(0)
-    current = dummy
-
-    while heap:
-        val, idx, node = heapq.heappop(heap)
-        current.next = node
-        current = node
-
-        if node.next:
-            heapq.heappush(heap, (node.next.val, idx, node.next))
-
-    return dummy.next
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# KTH SMALLEST IN SORTED MATRIX
-# ═══════════════════════════════════════════════════════════════════════════
-
-def kth_smallest(matrix: List[List[int]], k: int) -> int:
-    """
-    Находит k-й наименьший элемент в отсортированной матрице.
-
-    Время: O(min(K,N) + K log(min(K,N)))
-    Память: O(min(K,N))
-    """
-    n = len(matrix)
-    heap = []  # (value, row, col)
-
-    # Добавляем первый элемент каждой строки
-    for row in range(min(n, k)):
-        heapq.heappush(heap, (matrix[row][0], row, 0))
-
-    result = 0
-    for _ in range(k):
-        result, row, col = heapq.heappop(heap)
-
-        if col + 1 < n:
-            heapq.heappush(heap, (matrix[row][col + 1], row, col + 1))
-
-    return result
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SMALLEST RANGE COVERING K LISTS
-# ═══════════════════════════════════════════════════════════════════════════
-
-def smallest_range(lists: List[List[int]]) -> List[int]:
-    """
-    Находит минимальный диапазон, покрывающий элемент из каждого списка.
-
-    Время: O(N log K)
-    Память: O(K)
-    """
-    heap = []  # (value, list_index, element_index)
-    current_max = float('-inf')
-
-    # Инициализация
-    for list_idx, lst in enumerate(lists):
-        if lst:
-            heapq.heappush(heap, (lst[0], list_idx, 0))
-            current_max = max(current_max, lst[0])
-
-    range_start, range_end = 0, float('inf')
-
-    while len(heap) == len(lists):
-        min_value, list_idx, elem_idx = heapq.heappop(heap)
-
-        # Обновляем лучший диапазон
-        if current_max - min_value < range_end - range_start:
-            range_start = min_value
-            range_end = current_max
-
-        # Продвигаем минимальный список
-        if elem_idx + 1 < len(lists[list_idx]):
-            next_value = lists[list_idx][elem_idx + 1]
-            heapq.heappush(heap, (next_value, list_idx, elem_idx + 1))
-            current_max = max(current_max, next_value)
-        else:
-            break  # Список исчерпан
-
-    return [range_start, range_end]
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FIND K PAIRS WITH SMALLEST SUMS
-# ═══════════════════════════════════════════════════════════════════════════
-
-def k_smallest_pairs(nums1: List[int], nums2: List[int], k: int) -> List[List[int]]:
-    """
-    Находит k пар с наименьшими суммами.
-
-    Время: O(K log K)
-    Память: O(K)
-    """
-    if not nums1 or not nums2:
-        return []
-
-    heap = []  # (sum, i, j)
-
-    # Начинаем с первых элементов nums1
-    for i in range(min(k, len(nums1))):
-        heapq.heappush(heap, (nums1[i] + nums2[0], i, 0))
-
-    result = []
-
-    while len(result) < k and heap:
-        _, i, j = heapq.heappop(heap)
-        result.append([nums1[i], nums2[j]])
-
-        if j + 1 < len(nums2):
-            heapq.heappush(heap, (nums1[i] + nums2[j + 1], i, j + 1))
-
-    return result
-```
-
----
-
-## Когда применять K-way Merge?
-
-### Сигналы для распознавания
-
-```
-Используй K-way Merge, если:
-
-✅ "Объединить K отсортированных..." (списки, массивы, потоки)
-✅ "Найти k-й наименьший среди нескольких источников"
-✅ "Минимальный диапазон, покрывающий все списки"
-✅ "K пар с наименьшими суммами из двух массивов"
-✅ "External sort" (данные не помещаются в память)
-✅ "Merge phase" в MapReduce
-
-НЕ используй K-way Merge, если:
-
-❌ Данные НЕ отсортированы (сначала отсортируй или используй другой подход)
-❌ Только 2 списка (достаточно простого two-pointer merge)
-❌ Нужен случайный доступ (heap не поддерживает)
-```
-
-### Шаблон решения
-
-```
-1. СОЗДАЙ Min-Heap с custom comparator (по значению)
-
-2. ИНИЦИАЛИЗИРУЙ:
-   Для каждого списка i:
-     Если list[i] не пуст:
-       heap.add((list[i][0], i, 0))  // (value, listIndex, elemIndex)
-
-3. ОСНОВНОЙ ЦИКЛ:
-   Пока heap не пуст (и не достигли нужного k):
-     (value, listIdx, elemIdx) = heap.poll()
-     Обработай value (добавь в результат)
-
-     Если elemIdx + 1 < list[listIdx].size:
-       heap.add((list[listIdx][elemIdx + 1], listIdx, elemIdx + 1))
-
-4. ВЕРНИ результат
-```
-
----
-
-## Частые ошибки и как их избежать
-
-### Ошибка 1: Хранить только значение в heap
-
-```kotlin
-// НЕПРАВИЛЬНО:
-heap.add(value)  // Откуда взять следующий элемент?!
-
-// ПРАВИЛЬНО:
-heap.add(Triple(value, listIndex, elementIndex))
-```
-
-### Ошибка 2: Не проверять пустые списки
-
-```kotlin
-// НЕПРАВИЛЬНО:
-lists.forEachIndexed { i, list ->
-    heap.add(Triple(list[0], i, 0))  // IndexOutOfBounds!
-}
-
-// ПРАВИЛЬНО:
-lists.forEachIndexed { i, list ->
-    if (list.isNotEmpty()) {
-        heap.add(Triple(list[0], i, 0))
-    }
-}
-```
-
-### Ошибка 3: Использовать индексы для linked lists
-
-```kotlin
-// НЕПРАВИЛЬНО:
-// Хранить (value, listIndex, elementIndex) для linked list
-// Доступ list[elementIndex] = O(n)!
-
-// ПРАВИЛЬНО:
-// Хранить (value, nodeReference)
-// Следующий = node.next, O(1)
-```
-
-### Ошибка 4: Попарное слияние вместо K-way
-
-```kotlin
-// НЕПРАВИЛЬНО (O(NK)):
-var result = lists[0]
-for (i in 1 until lists.size) {
-    result = mergeTwoLists(result, lists[i])
-}
-
-// ПРАВИЛЬНО (O(N log K)):
-// Использовать heap как показано выше
-```
-
----
-
-## Связанные паттерны
-
-| Паттерн | Связь | Когда использовать вместо K-way |
-|---------|-------|--------------------------------|
-| [[top-k-elements-pattern]] | Оба используют heap | Когда нужны TOP k, а не merge |
-| [[two-heaps-pattern]] | Оба используют heap | Медиана потока |
-| [[sorting-algorithms]] | K-way — часть merge sort | Базовая сортировка |
-| [[binary-search-pattern]] | Альтернатива для kth smallest | Когда нужен только ответ |
-
----
-
-## Практические задачи
-
-### Уровень: Средний
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 23 | [Merge k Sorted Lists](https://leetcode.com/problems/merge-k-sorted-lists/) | Базовый K-way merge |
-| 378 | [Kth Smallest Element in Sorted Matrix](https://leetcode.com/problems/kth-smallest-element-in-a-sorted-matrix/) | Матрица как K списков |
-| 373 | [Find K Pairs with Smallest Sums](https://leetcode.com/problems/find-k-pairs-with-smallest-sums/) | Виртуальная матрица сумм |
-| 786 | [K-th Smallest Prime Fraction](https://leetcode.com/problems/k-th-smallest-prime-fraction/) | Виртуальная матрица дробей |
-
-### Уровень: Сложный
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 632 | [Smallest Range Covering Elements from K Lists](https://leetcode.com/problems/smallest-range-covering-elements-from-k-lists/) | Heap + tracking max |
-| 719 | [Find K-th Smallest Pair Distance](https://leetcode.com/problems/find-k-th-smallest-pair-distance/) | Binary search + counting |
-| 774 | [Minimize Max Distance to Gas Station](https://leetcode.com/problems/minimize-max-distance-to-gas-station/) | Binary search |
-
----
-
-## Мифы и реальность
-
-### Миф 1: "Попарное слияние так же эффективно"
-
-**Реальность:**
-- Попарное: O(NK) — каждый элемент проходит через все K слияний
-- K-way с heap: O(N log K) — каждый элемент участвует в log K операциях
-
-Для K=1000 и N=1000000: 1 миллиард vs 20 миллионов операций!
-
-### Миф 2: "Tournament tree лучше heap"
-
-**Реальность:**
-- Tournament tree быстрее на практике (меньше cache misses)
-- Но heap проще в реализации
-- Для интервью heap достаточен
-
-### Миф 3: "K-way merge только для массивов"
-
-**Реальность:**
-Паттерн работает для любых отсортированных последовательностей:
-- Массивы
-- Связные списки
-- Файлы на диске (external sort)
-- Потоки данных (streaming)
-
-### Миф 4: "Heap размера N нужен для merge"
-
-**Реальность:**
-Heap размера **K** достаточен!
-- В heap всегда максимум K элементов (по одному от каждого списка)
-- Это ключевое преимущество для external sorting
-
----
-
-## Ключевые выводы
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                      K-WAY MERGE PATTERN                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  КОГДА:                                                         │
-│  • K отсортированных списков → один отсортированный             │
-│  • Kth smallest среди K источников                              │
-│  • External sorting (данные > RAM)                              │
-│                                                                 │
-│  КАК:                                                           │
-│  • Min-Heap размера K                                           │
-│  • Храни (value, listIndex, elementIndex)                       │
-│  • Извлекай min, добавляй next из того же списка                │
-│                                                                 │
-│  СЛОЖНОСТЬ:                                                     │
-│  • Время: O(N log K)                                            │
-│  • Память: O(K)                                                 │
-│                                                                 │
-│  КЛЮЧЕВАЯ ОПТИМИЗАЦИЯ:                                          │
-│  • Heap позволяет найти min за O(log K), а не O(K)              │
-│  • Для K=1000: в 150 раз быстрее наивного подхода!              │
-│                                                                 │
-│  ПРОВЕРКА ПОНИМАНИЯ:                                            │
-│  • Почему heap размера K, а не N?                               │
-│  • Как изменится код для linked lists vs arrays?                │
-│  • Как применить к sorted matrix?                               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Связь с другими темами
-
-### [[heaps-priority-queues]]
-Min-Heap — центральная структура данных паттерна K-way Merge. Heap поддерживает K элементов (по одному из каждого списка) и позволяет извлекать минимальный за O(log K) вместо O(K) при линейном поиске. Без понимания операций insert, extractMin и свойства heap order невозможно реализовать K-way Merge эффективно. Heaps & Priority Queues объясняют, почему heap гарантирует O(log K) на операцию и как sift-up/sift-down поддерживают инвариант.
-
-### [[top-k-elements-pattern]]
-Top K Elements и K-way Merge — "зеркальные" паттерны: оба используют heap размера K, но для разных целей. Top K ищет K экстремальных элементов в одном неупорядоченном наборе, а K-way Merge объединяет K упорядоченных наборов. Понимание одного паттерна ускоряет освоение другого, так как механика работы с heap идентична. На интервью важно различать, когда применять каждый из них.
-
-### [[two-heaps-pattern]]
-Two Heaps и K-way Merge объединяет общая идея — использование heap для эффективной работы с упорядоченными данными. Two Heaps разделяет один поток на две половины для поддержания медианы, тогда как K-way Merge объединяет K потоков в один. Оба паттерна демонстрируют мощь heap как инструмента для streaming-задач, где данные поступают порционно.
-
-### [[sorting-algorithms]]
-K-way Merge — прямое обобщение фазы merge из Merge Sort: вместо слияния двух отсортированных массивов сливаются K. Понимание двухпутевого слияния (merge двух sorted arrays за O(n+m)) является основой для K-way Merge. Паттерн также критичен для external sorting — алгоритма сортировки данных, не помещающихся в оперативную память, где диск делится на K отсортированных частей, которые затем сливаются.
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему для K-way Merge используется Min-Heap размера K, а не последовательное слияние пар?
-> Min-Heap: O(N log K) — каждый из N элементов проходит через heap высоты log K. Последовательное слияние пар: первое слияние N/K + N/K = 2N/K, второе 2N/K + N/K = 3N/K... Итого O(N*K). Heap на порядок эффективнее когда K велико.
-
-> [!question]- Задача: Kth Smallest Element in Sorted Matrix. Почему Binary Search лучше Heap?
-> Heap: O(K log K) — может быть O(n^2 log n) для большого K. Binary Search по значению: O(n * log(max-min)). Для каждого mid подсчитываем сколько элементов <= mid за O(n) (staircase traversal). Если count >= K, ответ <= mid. Эффективнее для больших K.
-
-> [!question]- Как K-way Merge масштабируется в external sorting, когда данные не помещаются в память?
-> Данные разбиваются на chunks, каждый сортируется в RAM. K-way merge chunks: heap размера K (по одному элементу из каждого chunk). Читаем следующий элемент из chunk когда предыдущий извлечён. RAM = K буферов. Оптимальный K = RAM / buffer_size. MapReduce использует этот принцип.
-
-## Ключевые карточки
-
-Как работает K-way Merge с Min-Heap?
-?
-1) Кладём первый элемент каждого из K списков в Min-Heap (с индексом списка). 2) Извлекаем минимум. 3) Если в этом списке есть следующий — добавляем. 4) Повторяем пока heap не пуст. O(N log K) время, O(K) память.
-
-Как решить Merge K Sorted Lists?
-?
-Min-Heap хранит головы K списков. Извлекаем минимум, добавляем next этого node. Повторяем. O(N log K). Альтернатива: Divide & Conquer — попарное слияние, log K раундов по O(N). Тоже O(N log K), но без heap.
-
-Что такое Smallest Range Covering K Lists?
-?
-Найти наименьший диапазон [a,b] содержащий хотя бы один элемент из каждого списка. K-way Merge + Sliding Window: heap для минимума, отслеживаем максимум. Range = max - heap.top. Двигаем указатель списка с минимумом. O(N log K).
-
-Чем K-way Merge отличается от обычного Merge Sort?
-?
-Merge Sort: 2-way merge, O(N log N). K-way Merge: K > 2 отсортированных источников, O(N log K). K-way эффективнее когда данные уже разбиты на K отсортированных частей. External sorting: K-way merge chunks с диска.
-
-Какие задачи решает K-way Merge?
-?
-1) Merge K Sorted Lists. 2) Kth Smallest in M Sorted Arrays. 3) Smallest Range Covering K Lists. 4) External Sorting. 5) Find K Pairs with Smallest Sums. Общий паттерн: несколько отсортированных источников + нужен глобальный порядок.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[patterns/two-heaps-pattern]] | Two Heaps для медианы |
-| Углубиться | [[algorithms/sorting-algorithms]] | External sorting подробно |
-| Смежная тема | [[data-structures/heaps-priority-queues]] | Heap операции |
-| Обзор | [[patterns/patterns-overview]] | Вернуться к карте паттернов |
-
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- Cormen, Leiserson, Rivest & Stein (2009). *Introduction to Algorithms (CLRS).* — глава 6 (Heapsort) и глава 2 (Merge procedure): формальная основа для heap operations и merge; задачи к главе 6 включают K-way merge как обобщение
-- Knuth (1998). *The Art of Computer Programming, Vol. 3: Sorting and Searching.* — детальный анализ external sorting и multiway merging; исторический контекст и оптимальные стратегии слияния K потоков
-
-### Практические руководства
-
-- Sedgewick & Wayne (2011). *Algorithms.* — реализация priority queue на Java; раздел Multiway Merge с практическими примерами и визуализациями работы heap при слиянии
+Before continuing, explain why an empty merge source is harmless but an empty covering source is fatal, which matrix property permits row pruning, and why equal pair values do not imply duplicate coordinates. Derive the difference between balanced and accumulator merge schedules, then describe what information a silent asynchronous source must provide before a known value is safe to emit. Continue to [[two-heaps-pattern]] for a rank boundary that changes as one stream grows, and use [[patterns-overview]] to compare the different heap contracts.

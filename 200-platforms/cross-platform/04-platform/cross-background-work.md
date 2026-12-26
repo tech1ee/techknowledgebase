@@ -20,8 +20,8 @@ related:
   - "[[android-background-work]]"
   - "[[ios-background-execution]]"
   - "[[concurrency-fundamentals]]"
+modified: 2026-12-26
 ---
-
 # Cross-Platform: Background Work — BackgroundTasks vs WorkManager
 
 ## TL;DR

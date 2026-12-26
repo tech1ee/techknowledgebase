@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: advanced
 teaches:
   - executive-communication
   - pm-negotiation
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 12
 difficulty: 7
 ---
-
 # Stakeholder Negotiation: влияние без authority
 
 > **TL;DR:** Stakeholder negotiation = understand their language + align interests + provide options + build trust. Executives care about ROI/risk, PMs about user value/timelines, clients about outcomes/budget. Ключевая идея: адаптируй message под stakeholder, не заставляй их адаптироваться к тебе. Применяется в: scope negotiation, resource requests, technical decision advocacy, priority discussions.

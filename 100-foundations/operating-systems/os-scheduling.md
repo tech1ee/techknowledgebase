@@ -1,7 +1,7 @@
 ---
-title: "Планирование процессов: как ОС распределяет CPU"
+title: "CPU scheduling: eligibility, fairness and latency"
 created: 2025-12-02
-modified: 2025-12-02
+modified: 2026-10-30
 type: deep-dive
 status: published
 area: operating-systems
@@ -20,1269 +20,191 @@ related:
   - "[[jvm-executors-futures]]"
 prerequisites:
   - "[[os-processes-threads]]"
-reading_time: 40
 difficulty: 6
 ---
 
-# Планирование процессов: как ОС распределяет CPU
+# CPU scheduling: eligibility, fairness and latency
 
-Планировщик (scheduler) — компонент ядра, решающий какой процесс получит CPU в следующий момент. На одном CPU может выполняться только один процесс, поэтому планировщик создаёт иллюзию параллельного выполнения, быстро переключаясь между процессами. Выбор алгоритма планирования определяет характеристики системы: throughput, latency, fairness.
+A request can be waiting in an application queue, waiting for a runnable thread to receive CPU time, or blocked on a resource that CPU time cannot supply. A host can have idle processors while a particular workload is throttled. A high-priority task can depend on a lower-priority lock owner. These distinctions explain why changing a thread count or priority often fails to fix a latency problem.
 
----
+Read [[os-processes-threads]] for execution and lifecycle, then [[os-memory-management]] for the memory effects of placement and switching. This chapter introduces scheduling metrics with an executable single-CPU model, develops dependencies and policy choices, and then connects current Linux behavior to application design. The model's time units and native observations remain distinct throughout.
 
-## Теоретические основы
+## Start with the schedulable work
 
-> **Планирование (scheduling)** — задача распределения ограниченного ресурса (CPU) между конкурирующими потребителями (процессами/потоками) с оптимизацией заданных метрик.
+A scheduler chooses which eligible execution context runs on a CPU. Here, **CPU** means a logical execution resource; a physical core can expose multiple hardware threads that share some resources. Several logical CPUs can execute work concurrently, but their throughput need not be identical or add up without interference. The [OSTEP multiprocessor chapter](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched-multi.pdf) develops the additional placement and coordination problems.
 
-### Формальная модель
+A thread is **running** when executing, **runnable** when it could execute but has not been selected, and **blocked** when progress requires an event such as I/O completion or lock availability. Actual kernel state encodings are more detailed. Giving a blocked thread more nominal priority does not supply the missing data or release somebody else's lock.
 
-Задача планирования:
-- **Дано**: N процессов с burst times {b₁, ..., bₙ}, приоритетами, deadlines
-- **Найти**: последовательность выполнения, оптимизирующую метрику (throughput, turnaround, waiting time)
-- **Ограничение**: в каждый момент на одном CPU выполняется ≤ 1 процесс
+**Preemption** lets the system take execution away under the applicable rules. Blocking and exit also lead to a new scheduling decision. Entering a system call does not necessarily switch threads, and a timer interrupt does not require selecting a different thread every time. Kernel critical sections, interrupts and preemption configuration constrain when a decision can take effect. Linux's [tickless-kernel documentation](https://docs.kernel.org/timers/no_hz.html) is one reason not to assume a universal one-millisecond tick and ten-millisecond quantum.
 
-### Метрики эффективности
+A **context switch** changes the execution context. Direct bookkeeping and indirect cache, translation or placement effects can matter, but their cost is workload and platform dependent. A single task can receive consecutive scheduling intervals without switching to another task. Counting modeled quantum boundaries is consequently not the same as counting real context switches.
 
-| Метрика | Формула | Что оптимизирует |
-|---------|---------|-----------------|
-| **Throughput** | Число процессов / время | Системная производительность |
-| **Turnaround time** | Completion - Arrival | Время от подачи до завершения |
-| **Waiting time** | Turnaround - Burst | Время ожидания в очереди |
-| **Response time** | First run - Arrival | Интерактивность |
-| **Fairness** | Равномерность распределения CPU | Отсутствие starvation |
+## Define the metric and its endpoints
 
-### Классификация алгоритмов
+[OSTEP's scheduling introduction](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched.pdf) begins with explicit workload assumptions. A simple model has one CPU, known CPU bursts, stated arrival times and no I/O or switching overhead. Under those assumptions, the following quantities are useful:
 
-| Тип | Примеры | Использование |
-|-----|---------|---------------|
-| **Non-preemptive** | FCFS, SJF | Batch-системы |
-| **Preemptive** | Round Robin, MLFQ, CFS | Интерактивные ОС |
-| **Real-time** | EDF, Rate Monotonic | Embedded, RT-системы |
+| Metric | Definition in this CPU-only model | Boundary to preserve in a real application |
+|---|---|---|
+| Turnaround | Completion minus arrival | Specify whether arrival means accepted request, queued job or runnable task |
+| First-dispatch response | First CPU execution minus arrival | This is not automatically HTTP first-byte or user-visible response time |
+| Ready waiting | Turnaround minus total CPU burst | Subtracting CPU alone also includes blocked time when the model has I/O |
+| Throughput | Completions per stated observation interval | Include the workload, load and interval; do not infer capacity from one latency |
+| Fairness | Service relative to the selected entitlement | Equal CPU time applies only under appropriate equal-weight assumptions |
 
-**Completely Fair Scheduler (CFS)** — стандартный планировщик Linux (2007, Ingo Molnar), основан на red-black tree. Каждый процесс получает «виртуальное время» (vruntime); CFS выбирает процесс с наименьшим vruntime.
+For a task that spends two units executing, five blocked on I/O and two waiting ready, turnaround is nine units. Subtracting CPU gives seven, but ready-queue waiting is only two. This counterexample matters when interpreting a slow request: a scheduler metric cannot be substituted for the entire application critical path. [[network-latency-optimization]] develops the corresponding endpoint and overlap reasoning.
 
-> **См. также**: [[os-processes-threads]] — процессы и потоки, [[os-synchronization]] — синхронизация, [[concurrency-vs-parallelism]] — конкурентность и параллелизм
+## Compare policies on one consistent workload
 
----
+The [complete scheduling model](examples/scheduling_models.py) implements FCFS, non-preemptive SJF and Round Robin. All examples here use jobs A, B and C arriving at zero, with CPU bursts 24, 3 and 3 units. Switching overhead is zero, so each schedule completes at 30. It is a declared model, not a Linux scheduler simulator.
 
-## TL;DR
+**First Come, First Served**, or FCFS, runs ready jobs in arrival order until their bursts finish. A runs 0–24, B 24–27 and C 27–30. Their waits are 0, 24 and 27, averaging 17. A long first job delays short jobs even though the CPU remains fully busy: the convoy problem is about responsiveness and dependencies, not necessarily idle hardware.
 
-> **Что:** Планировщик — "диспетчер аэропорта", решающий какой самолёт (процесс) взлетит следующим с единственной взлётной полосы (CPU).
->
-> **Главные алгоритмы:**
-> - **FIFO** — кто первый пришёл, тот и работает (простой, но convoy effect)
-> - **Round Robin** — каждому по 10ms, потом следующий (fair, но overhead)
-> - **SJF** — короткие задачи первыми (оптимальный avg wait, но starvation длинных)
-> - **CFS (Linux)** — "справедливый" scheduler на основе vruntime в red-black tree
->
-> **Context switch:** 1-3µs прямых затрат + 10-30µs косвенных (TLB/cache miss).
->
-> **Ключевое:** Слишком много потоков на 4 ядрах = overhead на переключение > полезная работа.
+**Shortest Job First**, or SJF, chooses the shortest available burst. For this all-ready, known-burst example, B runs 0–3, C 3–6 and A 6–30. Mean waiting falls to three. That is not a proof that non-preemptive SJF minimizes every metric for arbitrary arrivals. The model also verifies that a short job arriving after a long job starts cannot preempt it. Shortest Remaining Time is a different, preemptive policy; estimating future bursts is another problem again.
 
----
+For two ready bursts `x <= y`, running the shorter first contributes `2x + y` to the sum of their completion times, while the reverse order contributes `x + 2y`. The exchange saves `y - x`; a shared start time adds the same amount to both cases. With all jobs ready, known independent bursts and zero overhead, this explains the shortest-first advantage for mean waiting. New arrivals and preemption change the optimization problem.
 
-## Часть 1: Интуиция без кода
+**Round Robin**, or RR, lets a task run for at most a selected quantum before requeueing unfinished work. With quantum four, A runs 0–4, B 4–7, C 7–10, then A uses the remaining intervals through 30. B and C finish before the long job, but their first dispatches occur at four and seven—not both at four. A lone remaining job can receive consecutive slices. A valid timeline must allocate only the CPU work each job requires: giving B four units when its burst is three would be an error. The checked timelines conserve the total 30 units.
 
-### 🛫 Аналогия 1: Диспетчер аэропорта
+![Proportional timelines for FCFS, SJF and Round Robin under one declared workload](figures/scheduling-model-comparison.png)
 
-**Планировщик — это диспетчер аэропорта** с одной взлётной полосой (CPU):
+The [SVG version](figures/scheduling-model-comparison.svg) preserves the proportional timeline for closer inspection. Bar positions come directly from the checked model's segments. The figure is a comparison of assumptions, not an operating-system trace. Its [generator](examples/plot_scheduling_models.py) uses Matplotlib; the optional [requirements file](examples/plot_scheduling_models.requirements.txt) records the checked version.
 
-- **Самолёты (процессы)** ждут в очереди на взлёт
-- **Взлётная полоса (CPU)** — только один самолёт может взлетать в момент времени
-- **Диспетчер (scheduler)** решает кто взлетит следующим
+```python
+import sys
+sys.path.insert(0, "100-foundations/operating-systems/examples")
+from scheduling_models import Job, simulate
 
+jobs = [Job("A", 0, 24), Job("B", 0, 3), Job("C", 0, 3)]
+assert simulate(jobs, "FCFS")["mean_waiting"] == 17
+assert simulate(jobs, "SJF")["mean_waiting"] == 3
+rr = simulate(jobs, "RR", quantum=4)
+assert rr["metrics"]["C"]["response"] == 7
+assert rr["finish"] == 30
 ```
-Очередь на взлёт:          Взлётная полоса:
-┌─────────────────┐        ┌─────────────────────────┐
-│ ✈️ Boeing 747   │        │                         │
-│ ✈️ Airbus A320  │   →    │    ✈️ ← Сейчас взлетает │
-│ ✈️ Cessna       │        │                         │
-│ ✈️ Boeing 777   │        └─────────────────────────┘
-└─────────────────┘
-```
-
-**Разные стратегии диспетчера:**
-- **FIFO:** Кто первый подъехал к полосе — тот и взлетает. Простой, но мелкая Cessna ждёт за огромным Boeing.
-- **SJF:** Сначала маленькие самолёты (быстро освободят полосу). Эффективно, но Boeing может ждать вечно.
-- **Priority:** VIP-рейсы первыми. Быстро для VIP, но обычные рейсы голодают.
-- **Round Robin:** Каждый самолёт получает 5 минут на полосе, потом уступает. Справедливо, но странно для авиации!
-
-### 🍽️ Аналогия 2: Официант в ресторане
-
-Представь **одного официанта** (CPU) на **10 столиков** (процессы):
-
-**FIFO-официант:** Обслуживает столик пока полностью не закончит (принял заказ, принёс еду, десерт, счёт). Другие столики ждут.
-```
-Столик 1: "Я хочу полный ужин из 5 блюд" → 2 часа
-Столик 2-10: Ждут... ждут... голодают...
-
-❌ Convoy Effect: Все застряли за одним долгим заказом
-```
-
-**Round Robin официант:** Каждому столику по 2 минуты внимания, потом — следующий.
-```
-Столик 1: принимает заказ (2 мин) → переключение
-Столик 2: принимает заказ (2 мин) → переключение
-...
-Столик 1: относит напитки (2 мин) → переключение
-
-✅ Все получают внимание, но много "ходьбы" (context switch)
-```
-
-**Умный (CFS) официант:** Смотрит кто дольше всех ждал и идёт к нему.
-```
-vruntime = сколько внимания уже получил столик
-Официант идёт к столику с минимальным vruntime
-✅ Справедливо + эффективно
-```
-
-### 🎤 Аналогия 3: Караоке и quantum
-
-**Time quantum** — это как ограничение на караоке: 3 минуты, потом микрофон у следующего.
-
-```
-Quantum слишком МАЛЕНЬКИЙ (10ms):
-┌──┐┌──┐┌──┐┌──┐┌──┐┌──┐┌──┐┌──┐
-│A ││B ││A ││B ││A ││B ││A ││B │
-└──┘└──┘└──┘└──┘└──┘└──┘└──┘└──┘
-  ^ context switch каждые 10ms
-  Слишком много переключений! Overhead 10-30%
-
-Quantum слишком БОЛЬШОЙ (500ms):
-┌─────────────────────────┐┌─────────────────────────┐
-│           A             ││           B             │
-└─────────────────────────┘└─────────────────────────┘
-  Process B ждёт 500ms → плохой response time
-
-Quantum оптимальный (10-100ms):
-┌──────────────┐┌──────────────┐┌──────────────┐
-│      A       ││      B       ││      A       │
-└──────────────┘└──────────────┘└──────────────┘
-  Баланс между overhead и responsiveness
-```
-
-**Правило большого пальца:**
-- Interactive systems (UI): quantum = 10-20ms (быстрый отклик)
-- Batch systems (серверы): quantum = 100-200ms (меньше overhead)
-- Linux CFS: динамический quantum, зависит от нагрузки
-
-### ⚖️ Аналогия 4: SJF как экспресс-касса в супермаркете
-
-**SJF (Shortest Job First)** — как экспресс-касса "до 10 товаров":
-
-```
-Обычная касса (FIFO):
-┌─────────────────────────────────────────────────┐
-│ 🛒(100)  🛒(50)  🛒(3)  🛒(2)  🛒(5)             │
-└─────────────────────────────────────────────────┘
-3 товара ждут за 150 товарами = долго!
-
-Экспресс-касса (SJF):
-┌─────────────────────────────────────────────────┐
-│ 🛒(2)  🛒(3)  🛒(5)  🛒(50)  🛒(100)             │
-└─────────────────────────────────────────────────┘
-Мелкие покупки первыми = минимум общего ожидания
-
-Average waiting time:
-FIFO: (0 + 100 + 150 + 153 + 155) / 5 = 111.6
-SJF:  (0 + 2 + 5 + 10 + 60) / 5 = 15.4  ← В 7 раз лучше!
-```
-
-**Проблема SJF:** Как узнать "размер корзины" процесса заранее? В реальных ОС используют предсказание на основе истории.
-
-### 🌳 Аналогия 5: CFS как красно-чёрное дерево справедливости
-
-**Linux CFS (Completely Fair Scheduler)** хранит процессы в красно-чёрном дереве, отсортированном по `vruntime` (виртуальное время выполнения):
-
-```
-          vruntime = сколько CPU времени процесс УЖЕ получил
-
-                    ┌───────────────┐
-                    │   vruntime=50  │
-                    │   Process C    │
-                    └───────┬───────┘
-                   ╱                 ╲
-          ┌───────────┐         ┌───────────┐
-          │ vruntime=20│         │ vruntime=80│
-          │ Process A  │         │ Process D  │
-          └───────────┘         └───────────┘
-              ↑
-         LEFTMOST
-         (минимум vruntime)
-         = следующий на выполнение!
-
-CFS всегда выбирает самый "обделённый" процесс
-(leftmost node = минимальный vruntime)
-```
-
-**Почему это справедливо:**
-- Новый процесс: vruntime = минимум из всех → сразу получит CPU
-- Процесс работал долго: vruntime растёт → уступает другим
-- I/O-bound процесс: мало использует CPU → низкий vruntime → приоритет
-
-### 🔢 Численная интуиция
-
-| Метрика | Значение | Что это значит |
-|---------|----------|----------------|
-| Context switch (прямой) | 1-3 µs | Сохранить/восстановить регистры |
-| Context switch (косвенный) | 10-30 µs | TLB miss, cache miss после switch |
-| Типичный quantum | 10-100 ms | 1000-10000x дольше context switch |
-| Linux CFS minimum granularity | 0.75 ms | Минимальный timeslice |
-| Linux CFS latency target | 6 ms | Каждый процесс получит CPU за это время |
-
-**Пример: overhead от context switch**
-```
-4 ядра, 100 потоков, quantum = 10ms, switch = 30µs
-
-Переключений в секунду = 100 threads × (1000ms / 10ms) = 10,000 switches
-Overhead = 10,000 × 30µs = 300ms = 30% времени!
-
-Решение: уменьшить потоки до ~4-8 на ядро
-4 ядра × 8 = 32 потока
-Переключений = 32 × 100 = 3,200 switches
-Overhead = 3,200 × 30µs = 96ms ≈ 10%
-```
-
----
-
-## Часть 2: Почему это сложно
-
-### ❌ Ошибка 1: "Больше потоков = быстрее"
-
-**СИМПТОМ:** 4-ядерный сервер с 1000 потоками работает медленнее, чем с 16.
-
-**ПОЧЕМУ ВОЗНИКАЕТ:** Интуиция "параллельность = скорость" без учёта overhead.
-
-**РЕАЛЬНОСТЬ:**
-```
-4 ядра, N потоков:
-
-N = 4:   Каждый поток на своём ядре, 0 context switches
-         ✅ Идеально для CPU-bound
-
-N = 8:   2 потока на ядро, минимальные switches
-         ✅ Хорошо для смешанной нагрузки
-
-N = 100: 25 потоков на ядро
-         Context switch каждые quantum / 25 ≈ каждые 4ms
-         Много TLB/cache misses
-         ⚠️ Overhead растёт
-
-N = 1000: 250 потоков на ядро
-          Память: 1000 × 2MB stack = 2GB только на стеки!
-          Context switch overhead: 30-50%
-          ❌ Система захлебнулась
-```
-
-**РЕШЕНИЕ:**
-```
-Правило: #threads = #cores × (1 + I/O_ratio)
-
-CPU-bound: threads = cores (4 потока на 4 ядрах)
-I/O-bound: threads = cores × 2-4 (8-16 потоков на 4 ядрах)
-Mixed:     threads = cores × 1.5-2
-
-Лучше: thread pool фиксированного размера
-```
-
----
-
-### ❌ Ошибка 2: Игнорирование типа нагрузки (CPU-bound vs I/O-bound)
-
-**СИМПТОМ:** "Один алгоритм планирования для всех задач"
-
-**ПОЧЕМУ ВОЗНИКАЕТ:** Непонимание разницы между CPU-bound и I/O-bound.
-
-**ПРИМЕР:**
-```java
-// CPU-bound: компрессия видео
-// Использует CPU на 100%, редко делает I/O
-void compressVideo() {
-    for (frame in video) {
-        // Тяжёлые вычисления
-        compress(frame);
-    }
-}
-
-// I/O-bound: веб-сервер
-// 99% времени ждёт сеть, 1% — обработка
-void handleRequest() {
-    data = waitForNetwork();  // 99% времени здесь
-    response = process(data);  // 1% CPU
-    sendResponse(response);
-}
-```
-
-**ТАБЛИЦА ВЫБОРА:**
-
-| Тип задачи | Характеристики | Оптимальный scheduler | Настройки |
-|------------|----------------|----------------------|-----------|
-| CPU-bound | 100% CPU, редко I/O | FIFO или большой quantum | nice +19 (низкий приоритет) |
-| I/O-bound | Много I/O wait | Preemptive, малый quantum | nice -20 (высокий приоритет) |
-| Interactive | Ждёт ввод пользователя | CFS с низким latency | По умолчанию |
-| Real-time | Жёсткие дедлайны | SCHED_FIFO или SCHED_RR | Real-time priority |
-
----
-
-### ❌ Ошибка 3: Priority inversion (инверсия приоритетов)
-
-**СИМПТОМ:** Высокоприоритетная задача ждёт низкоприоритетную.
-
-**ПОЧЕМУ ВОЗНИКАЕТ:** Низкоприоритетный процесс держит lock, который нужен высокоприоритетному.
-
-**КЛАССИЧЕСКИЙ ПРИМЕР (Mars Pathfinder, 1997):**
-```
-Приоритеты: High (метеоданные) > Medium (коммуникация) > Low (сбор данных)
-
-1. Low захватывает mutex для данных
-2. High просыпается, хочет данные → ждёт mutex
-3. Medium запускается (выше Low, ниже High)
-4. Medium работает бесконечно, блокируя Low
-5. High никогда не получит mutex → DEADLOCK!
-
-Timeline:
-Low:    [====LOCK====|---blocked by Medium---]
-Medium: [------------|============работает============]
-High:   [            |ЖДЁТ lock...ЖДЁТ...навсегда    ]
-                     ^ priority inversion!
-```
-
-**РЕШЕНИЕ — Priority Inheritance:**
-```
-Когда High ждёт lock, который держит Low:
-→ Временно повысить приоритет Low до уровня High
-→ Low быстро завершит, отдаст lock
-→ Вернуть Low исходный приоритет
-
-Low:    [====LOCK(priority boost)====][done]
-High:   [                            ][РАБОТАЕТ]
-```
-
----
-
-### ❌ Ошибка 4: Непонимание starvation (голодание)
-
-**СИМПТОМ:** Некоторые процессы никогда не получают CPU.
-
-**ПОЧЕМУ ВОЗНИКАЕТ:** Алгоритмы с фиксированными приоритетами.
-
-**ПРИМЕР:**
-```
-Priority scheduler (без aging):
-
-High priority:   ████████████████████████████████████
-Medium priority: |waiting...|waiting...|waiting...|
-Low priority:    |never runs|never runs|never runs| ← STARVATION!
-
-Постоянный поток high-priority задач → low никогда не запустится
-```
-
-**РЕШЕНИЯ:**
-
-1. **Aging (старение):** Чем дольше ждёт процесс, тем выше его приоритет
-```
-Initial priority = 10
-After 1 sec waiting: priority = 11
-After 2 sec waiting: priority = 12
-...
-Eventually: priority > high-priority → получит CPU
-```
-
-2. **CFS (Linux):** Автоматически справедлив — процесс с минимальным vruntime всегда получит шанс
-
-3. **Multilevel Feedback Queue:** Процессы перемещаются между очередями на основе поведения
-
----
-
-### ❌ Ошибка 5: Неправильный quantum для real-time задач
-
-**СИМПТОМ:** Real-time задача пропускает дедлайны.
-
-**ПОЧЕМУ ВОЗНИКАЕТ:** Использование обычного scheduler для задач с жёсткими временными требованиями.
-
-**ПРИМЕР:**
-```
-Задача: обработать аудио каждые 10ms (иначе заикание)
-
-Round Robin с quantum = 100ms:
-┌───────────────────────────────────────────────────────────────┐
-│                      Process A                                 │
-└───────────────────────────────────────────────────────────────┘
-                                            ^ Audio задача
-                                              пропустила 9 дедлайнов!
-```
-
-**РЕШЕНИЕ — Linux Real-Time Scheduler:**
-```bash
-# SCHED_FIFO: run until voluntarily yield
-chrt -f 99 ./audio_processor
-
-# SCHED_RR: round-robin среди real-time задач
-chrt -r 50 ./video_decoder
-
-# SCHED_DEADLINE: для задач с явными дедлайнами
-# runtime=5ms, deadline=10ms, period=10ms
-chrt -d --sched-runtime 5000000 --sched-deadline 10000000 --sched-period 10000000 ./task
-```
 
----
+A smaller quantum can improve opportunities for first service while increasing dispatch frequency and possible overhead. A larger quantum approaches non-preemptive behavior for the same finite bursts. Neither choice supplies one universal response bound once arrivals, blocking, priorities and real execution costs change. The model specifies its tie rule: arrivals at a slice's end enter the ready queue before the preempted task is requeued.
 
-### ❌ Ошибка 6: Convoy Effect в I/O-bound системах
+### Feedback policies need accounting rules
 
-**СИМПТОМ:** Все I/O-bound процессы ждут за одним CPU-bound.
+A **multilevel feedback queue**, or MLFQ, adapts service based on observed behavior across priority queues. The [OSTEP MLFQ chapter](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched-mlfq.pdf) explains why a naive “yield early and keep high priority” rule can be gamed. Accounting for cumulative CPU allotment at a level matters; a task should not erase its consumed budget merely by yielding just before a slice ends.
 
-**ПОЧЕМУ ВОЗНИКАЕТ:** FIFO scheduling без preemption.
+Periodic priority boosts can limit starvation under a specified model, but they do not solve arbitrary lock cycles, unbounded admission or every real-time requirement. Strict-priority scheduling can starve lower-priority runnable work if higher-priority demand remains sufficient. Fair sharing, short-job preference and deadline behavior are different goals; define the goal before selecting a policy.
 
-**ПРИМЕР:**
-```
-FIFO scheduler:
-
-CPU-bound (компиляция):  [████████████████████████████████████████]
-I/O-bound (web server):  |waiting...|waiting...|waiting...|waiting|
-I/O-bound (database):    |waiting...|waiting...|waiting...|waiting|
-I/O-bound (logging):     |waiting...|waiting...|waiting...|waiting|
-
-CPU-bound блокирует всех!
-Даже когда I/O-bound нужны всего 1ms CPU.
-```
-
-**РЕШЕНИЕ:**
-1. Preemptive scheduler (Round Robin, CFS)
-2. Повысить приоритет I/O-bound задач (они быстро отдают CPU)
-3. Разделить на разные CPU (affinity)
-
----
-
-## Часть 3: Ментальные модели
-
-### 🧠 Модель 1: "Таблица выбора алгоритма"
-
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                     ВЫБОР АЛГОРИТМА ПЛАНИРОВАНИЯ                        │
-├──────────────┬──────────────┬──────────────┬──────────────┬─────────────┤
-│ Критерий     │ FIFO         │ Round Robin  │ SJF          │ CFS/MLFQ    │
-├──────────────┼──────────────┼──────────────┼──────────────┼─────────────┤
-│ Throughput   │ Высокий      │ Средний      │ Высокий      │ Высокий     │
-│ Response     │ Плохой       │ Хороший      │ Лучший*      │ Хороший     │
-│ Fairness     │ Нет          │ Да           │ Нет          │ Да          │
-│ Starvation   │ Да           │ Нет          │ Да           │ Нет         │
-│ Overhead     │ Минимум      │ Средний      │ Высокий**    │ Средний     │
-│ Сложность    │ Простой      │ Простой      │ Сложный      │ Сложный     │
-├──────────────┼──────────────┼──────────────┼──────────────┼─────────────┤
-│ Использовать │ Batch        │ Time-sharing │ Теория       │ Современные │
-│ для          │ системы      │ Interactive  │ (редко)      │ ОС (Linux)  │
-└──────────────┴──────────────┴──────────────┴──────────────┴─────────────┘
-
-* SJF оптимален для avg wait time, но нужно знать burst time заранее
-** Нужно предсказывать burst time
-```
-
-### 🧠 Модель 2: "Диаграмма состояний процесса"
-
-```
-                         ┌──────────────────┐
-                         │      NEW         │
-                         │  (создан)        │
-                         └────────┬─────────┘
-                                  │ admit
-                                  ↓
-    ┌─────────────────────────────────────────────────────────┐
-    │                         READY                            │
-    │  (готов к выполнению, ждёт своей очереди на CPU)        │
-    │                                                          │
-    │  ┌────────────────────────────────────────────────────┐ │
-    │  │ Ready Queue (очередь к scheduler)                   │ │
-    │  │ [P1] → [P2] → [P3] → [P4] → ...                     │ │
-    │  └────────────────────────────────────────────────────┘ │
-    └───────────────────────────┬─────────────────────────────┘
-                                │
-              scheduler ────────┤ dispatch
-              выбрал            │
-                                ↓
-                    ┌───────────────────────┐
-                    │       RUNNING         │
-                    │  (выполняется на CPU) │
-                    └───────────────────────┘
-                     ↑         │          │
-                     │         │          │
-         I/O done    │    I/O  │    exit/ │ preempt/
-                     │ request │ terminate│ yield
-                     │         ↓          │
-    ┌────────────────┴──┐              │
-    │     BLOCKED       │              │
-    │  (ждёт I/O)       │              │
-    └───────────────────┘              │
-                                       ↓
-                           ┌───────────────────┐
-                           │   TERMINATED      │
-                           │  (завершён)       │
-                           └───────────────────┘
-```
-
-### 🧠 Модель 3: "Gantt chart для визуализации"
-
-```
-Процессы: P1(24ms), P2(3ms), P3(3ms)
-Arrival time: все в момент 0
-
-FIFO (порядок: P1, P2, P3):
-┌────────────────────────────────────────────┬───────┬───────┐
-│                    P1 (24ms)               │P2(3ms)│P3(3ms)│
-└────────────────────────────────────────────┴───────┴───────┘
-0                                            24     27     30
-
-Wait time: P1=0, P2=24, P3=27
-Average wait = (0 + 24 + 27) / 3 = 17ms
-
-SJF (порядок: P2, P3, P1):
-┌───────┬───────┬────────────────────────────────────────────┐
-│P2(3ms)│P3(3ms)│                    P1 (24ms)               │
-└───────┴───────┴────────────────────────────────────────────┘
-0      3      6                                              30
-
-Wait time: P2=0, P3=3, P1=6
-Average wait = (0 + 3 + 6) / 3 = 3ms  ← В 5.7x лучше!
-```
-
-### 🧠 Модель 4: "CFS как весы справедливости"
-
-```
-CFS балансирует CPU время между процессами
-
-Идеальный мир (бесконечно делимый CPU):
-┌─────────────────────────────────────────────────────────────┐
-│ P1 ████████████████████████████████████                     │ 33%
-│ P2 ████████████████████████████████████                     │ 33%
-│ P3 ████████████████████████████████████                     │ 33%
-└─────────────────────────────────────────────────────────────┘
-Все работают "одновременно", каждый получает 1/3 CPU
-
-Реальный мир (CFS аппроксимация):
-┌─────────────────────────────────────────────────────────────┐
-│ P1 ████      ████      ████      ████      ████            │
-│ P2     ████      ████      ████      ████      ████        │
-│ P3         ████      ████      ████      ████      ████    │
-└─────────────────────────────────────────────────────────────┘
-Быстрое переключение создаёт иллюзию параллельности
-
-vruntime отслеживает "долг" каждого процесса:
-- P1 получил больше → vruntime выше → ждёт
-- P2 получил меньше → vruntime ниже → следующий на CPU
-```
-
-### 🧠 Модель 5: "Multilevel Feedback Queue"
-
-```
-MLFQ: Процессы перемещаются между очередями на основе поведения
-
-        Высокий приоритет
-        (short quantum)
-Queue 0: [Interactive] ←──── Новые процессы начинают здесь
-             │
-             │ Использовал весь quantum?
-             ↓ ДА
-Queue 1: [Medium jobs]
-             │
-             │ Использовал весь quantum?
-             ↓ ДА
-Queue 2: [CPU-bound]
-        Низкий приоритет
-        (long quantum)
-
-Правила:
-1. Новый процесс → Queue 0 (высший приоритет)
-2. Использовал весь quantum → понижение
-3. Отдал CPU добровольно (I/O) → остаётся/повышается
-4. Периодический boost: все → Queue 0 (против starvation)
-
-Результат:
-- Interactive (I/O-bound): остаются в Queue 0, быстрый response
-- CPU-bound: опускаются в Queue 2, большой quantum (эффективно)
-- Автоматическая адаптация без явных приоритетов!
-```
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| [[os-processes-threads]] | Что такое процесс/поток, состояния (Ready, Running, Blocked) | Предыдущий материал раздела |
-| [[os-overview]] | Базовые концепции ОС, context switch, kernel mode | Предыдущий материал раздела |
-| Time-sharing системы | Понимание как несколько программ "делят" один CPU | [OSTEP: Scheduling Introduction](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched.pdf) |
-| Основы структур данных | Red-black tree для понимания CFS | Любой курс по алгоритмам |
-
-**Время на подготовку:** ~2-3 дня если знаете предыдущие темы
-
----
-
-## Терминология для новичков
-
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **Scheduler** | Компонент ядра, выбирающий кто работает следующим | Диспетчер аэропорта: решает какой самолёт взлетит со взлётной полосы |
-| **Context Switch** | Переключение CPU с одного процесса на другой | Переключение внимания между разговорами на вечеринке — надо "вспомнить" контекст |
-| **Preemption** | Принудительное прерывание процесса | Учитель отбирает мяч у одного ученика и даёт другому |
-| **Quantum / Time Slice** | Максимальное время работы до preemption (обычно 10-100ms) | Ограниченное время на караоке: 3 минуты и микрофон у другого |
-| **Throughput** | Количество завершённых задач в единицу времени | Пропускная способность: сколько посетителей обслужил ресторан за вечер |
-| **Turnaround Time** | Время от запуска до завершения | Время в ресторане: от входа до выхода (включая ожидание) |
-| **Response Time** | Время до первого ответа | Как быстро официант подошёл после того, как вы сели |
-| **CPU Burst** | Период непрерывных вычислений | Рывок бегуна между остановками |
-| **I/O Burst** | Период ожидания I/O (диск, сеть) | Остановка бегуна — ждёт сигнала светофора |
-| **Ready Queue** | Очередь процессов, готовых к работе | Зал ожидания аэропорта — все готовы лететь, ждут своей полосы |
-| **Convoy Effect** | Короткие задачи застряли за длинной | Пробка за фурой на узкой дороге |
-| **Starvation** | Задача никогда не получает CPU | Посетитель, которого всё время обслуживают последним |
-| **vruntime (CFS)** | Виртуальное время выполнения в Linux CFS | "Сколько внимания" процесс уже получил — CFS даёт CPU тем, кто получил меньше |
-
----
-
-## Зачем нужен планировщик
-
-### Проблема: один CPU, много процессов
-
-```
-Физический CPU: 1 ядро (для простоты)
-Процессы: Web server, Database, Logging, Monitoring...
-
-Без планировщика:
-  Process A запускается → работает вечно → остальные ждут
-
-С планировщиком:
-  10ms: Process A
-  10ms: Process B
-  10ms: Process C
-  10ms: Process A
-  ...
-
-Пользователь видит: все процессы работают "одновременно"
-```
-
-### Типы процессов
-
-Разные процессы имеют разные паттерны использования CPU:
-
-**CPU-bound:** Много вычислений, мало I/O. Примеры: компиляция, рендеринг, машинное обучение. Хотят максимум CPU time.
-
-**I/O-bound:** Много ожидания I/O, мало вычислений. Примеры: web-сервер (ждёт сеть), database (ждёт диск), GUI (ждёт ввод). Хотят быстрый response time.
-
-```
-CPU-bound процесс:
-┌────────────────────────────────────────┐
-│████████████████████████████████████████│ CPU burst
-└────────────────────────────────────────┘
-
-I/O-bound процесс:
-┌──┐    ┌──┐    ┌──┐    ┌──┐    ┌──┐
-│██│    │██│    │██│    │██│    │██│     CPU bursts
-└──┘    └──┘    └──┘    └──┘    └──┘
-    ^^^^    ^^^^    ^^^^    ^^^^        I/O wait
-```
-
-Хороший планировщик балансирует между CPU-bound и I/O-bound процессами.
-
----
-
-## Context Switch: что происходит при переключении
-
-Когда планировщик решает переключить CPU на другой процесс:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    CONTEXT SWITCH                                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  1. Interrupt/Syscall → CPU переходит в kernel mode             │
-│                                                                 │
-│  2. Сохранить контекст Process A:                               │
-│     - Все регистры CPU (RAX, RBX, RCX, ...)                    │
-│     - Program Counter (где остановились)                        │
-│     - Stack Pointer                                             │
-│     - Флаги процессора                                          │
-│     → Сохраняется в PCB (Process Control Block)                 │
-│                                                                 │
-│  3. Scheduler выбирает следующий процесс (Process B)            │
-│                                                                 │
-│  4. Загрузить контекст Process B:                               │
-│     - Восстановить регистры из PCB                              │
-│     - Переключить Page Table (CR3 на x86)                       │
-│     - Возможно: TLB flush (дорого!)                             │
-│                                                                 │
-│  5. Return to user mode → Process B продолжает                  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-
-Время: 1-3 µs (прямые затраты)
-      + 10-30 µs (косвенные: TLB miss, cache miss)
-```
-
-### Косвенные затраты
-
-Прямые затраты (сохранение/восстановление регистров) — микросекунды. Но косвенные затраты могут быть больше:
-
-**TLB flush:** При смене процесса TLB (кэш трансляции адресов) становится невалидным. Первые обращения к памяти — TLB miss, каждый стоит сотни циклов.
-
-**Cache pollution:** Процесс A заполнил L1/L2/L3 cache своими данными. После switch процесс B видит чужие данные — cache miss.
-
-**Branch predictor pollution:** CPU предсказывает ветвления на основе истории. После switch история от другого процесса — неверные предсказания.
-
----
-
-## Когда происходит переключение
-
-### Preemptive vs Non-preemptive
-
-**Non-preemptive (cooperative):** Процесс сам решает отдать CPU. Добровольно вызывает `yield()` или делает syscall. Проблема: зависший процесс блокирует всю систему.
-
-**Preemptive:** ОС может прервать процесс в любой момент. Используется во всех современных ОС.
-
-### Точки переключения
-
-```
-1. Процесс завершился (exit)
-   → Выбрать следующий из ready queue
-
-2. Процесс заблокировался (I/O, sleep, lock)
-   → Переместить в blocked queue, выбрать другой
+## A priority cannot bypass a dependency
 
-3. Timer interrupt (preemption)
-   → Quantum истёк, процесс принудительно прерывается
+Suppose Low already holds a mutex and needs one CPU unit to release it. High becomes ready, wants that mutex and blocks. Medium is runnable at a priority between them and has three CPU units of work. Under strict priorities without inheritance, Medium runs first, then Low releases the mutex, then High runs. High waits four units despite having the highest nominal priority.
 
-4. Высокоприоритетный процесс стал ready
-   → Текущий preempted, высокоприоритетный запускается
+With **priority inheritance**, the blocked High temporarily lends the necessary scheduling priority to the owner Low. Low can complete its critical section before Medium, release the mutex, and let High proceed. The [POSIX mutex protocol](https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_mutexattr_getprotocol.html) distinguishes no inheritance, inheritance and priority-protection protocols. Setting a thread's priority is not the same as selecting and supporting an appropriate mutex protocol.
 
-5. Syscall
-   → Процесс в kernel mode, может быть переключение
-```
-
-### Timer Interrupt
+The [Linux rt-mutex documentation](https://docs.kernel.org/locking/rt-mutex.html) explains implementation details such as propagation through dependency chains. Inheritance addresses interference from unrelated priorities; it does not remove the critical section's execution time, break a deadlock automatically or establish a complete deadline guarantee.
 
-Аппаратный таймер генерирует прерывания (обычно 100-1000 раз в секунду):
+```python
+import sys
+sys.path.insert(0, "100-foundations/operating-systems/examples")
+from scheduling_models import inversion
 
+plain = inversion()
+inherited = inversion(inherit=True)
+assert plain["high_wait"] == 4
+assert inherited["high_wait"] == 1
+assert plain["finish"] == inherited["finish"] == 5
 ```
-Timer interrupt каждые 1ms (1000 Hz):
-
-Process A работает
-...
-[1ms] Timer interrupt → scheduler → Process A продолжает (quantum не истёк)
-...
-[1ms] Timer interrupt → scheduler → Process A продолжает
-...
-[1ms] Timer interrupt → scheduler → Quantum 10ms истёк! → Process B
-```
-
----
-
-## Алгоритмы планирования
 
-### FIFO (First In, First Out)
+This model uses one lock, finite Medium work, one CPU and strict priorities. High is blocked while Low owns the lock; it is not a runnable task being ignored by the scheduler. With finite interference, the example completes and is **not deadlock**. With an unending competing workload, the delay can become unbounded under the stated policy. [[os-synchronization]] develops ownership, wait cycles and other coordination failures.
 
-Простейший алгоритм: кто первый пришёл, тот первый выполняется до конца.
+## Current Linux fair scheduling: beyond a CFS-only account
 
-```
-Ready Queue: [A(10ms), B(2ms), C(3ms)]
-
-Выполнение:
-|----A(10ms)----|--B(2ms)--|--C(3ms)--|
-
-Turnaround times:
-  A: 10ms
-  B: 10 + 2 = 12ms
-  C: 10 + 2 + 3 = 15ms
-  Average: 12.3ms
-```
-
-**Проблема — Convoy Effect:** Длинный CPU-bound процесс блокирует короткие I/O-bound процессы. Все ждут, пока "грузовик" (convoy) проедет.
+The [CFS design documentation](https://docs.kernel.org/scheduler/sched-design-CFS.html) remains useful for weighted service and virtual runtime. A conceptual service update scales execution by a reference weight divided by the task's weight. The weight is not the numeric `nice` value: dividing by `nice` would be undefined at zero and nonsensical for negative values. Higher entitlement lets a task consume more actual CPU for the corresponding virtual-service increase.
 
-### SJF (Shortest Job First)
+The same documentation points readers toward [EEVDF, Earliest Eligible Virtual Deadline First](https://docs.kernel.org/scheduler/sched-eevdf.html). Linux began its transition in the 6.6 series. In the documented fair-scheduling model, lag describes service owed or already received. Eligible candidates have nonnegative lag; selection favors the earliest virtual deadline among the eligible tasks. A negative-lag task has consumed beyond its current share under that accounting.
 
-Выполнять сначала процессы с наименьшим CPU burst.
-
+```mermaid
+flowchart LR
+    A["Runnable fair-class tasks"] --> B["Account weighted service<br/>update lag and virtual time"]
+    B --> C["Identify eligible tasks<br/>lag is nonnegative"]
+    C --> D["Choose earliest virtual deadline<br/>among eligible candidates"]
+    D --> E["Execute and update state<br/>run, block or wake"]
 ```
-Ready Queue: [A(10ms), B(2ms), C(3ms)]
-
-Выполнение (SJF):
-|--B(2ms)--|--C(3ms)--|----A(10ms)----|
-
-Turnaround times:
-  B: 2ms
-  C: 2 + 3 = 5ms
-  A: 2 + 3 + 10 = 15ms
-  Average: 7.3ms (было 12.3ms!)
-```
-
-**Проблема:** Как узнать длину следующего CPU burst? В реальности — невозможно. Можно предсказывать на основе истории (exponential averaging).
 
-**Starvation:** Если постоянно приходят короткие процессы, длинные никогда не выполнятся.
+A **virtual deadline is not an application's wall-clock deadline**. Shorter service requests can improve responsiveness within the fair policy, but they do not turn ordinary fair tasks into hard real-time work. Sleep/wakeup accounting also needs to prevent a task from gaming its service history. The current EEVDF documentation discusses deferred dequeue and lag handling; details depend on kernel implementation and version.
 
-### Round Robin (RR)
+Do not translate historical CFS tuning values into promises that every runnable task executes once within exactly 20 ms. Kernel version, weights, hierarchy, competing classes, affinity, budgets and task behavior matter. The implementation's data structures help explain a policy, but a red-black tree alone cannot establish an application's latency or fairness guarantee.
 
-Каждый процесс получает фиксированный quantum (time slice), затем preemption.
+### Nice, eligibility and authority
 
-```
-Ready Queue: [A, B, C], Quantum = 4ms
+On Linux, nice values conventionally range from −20 to 19, with lower values increasing relative priority within the applicable fair policy. A background task with low entitlement can still use otherwise idle CPU. Nice is not a CPU bandwidth reservation and is not the same number space as Linux real-time priorities.
 
-|--A(4)--|--B(4)--|--C(4)--|--A(4)--|--B(2)--|--C(3)--|--A(2)--|
-
-A(10ms): 4 + (ждёт 8) + 4 + (ждёт 5) + 2 = выполнен за ~23ms
-Но response time отличный — каждый процесс отвечает за 4ms!
-```
+[The `nice` interface](https://man7.org/linux/man-pages/man2/nice.2.html) documents permissions and `RLIMIT_NICE` considerations. “Only root can ever raise priority” omits capabilities and resource-limit rules. Its successful return can also be −1, so code must follow the documented `errno` convention when distinguishing that value from failure. This chapter queries its own attributes but changes no priority.
 
-**Trade-off выбора quantum:**
-- Малый quantum (1ms): Отличный response time, но много context switches (overhead)
-- Большой quantum (100ms): Мало overhead, но плохой response time
-- Типичное значение: 10-100ms
+## Real-time policies require a workload argument
 
-### Priority Scheduling
+Linux **SCHED_FIFO** is a fixed-priority real-time policy. A selected task can continue until it blocks, yields or is displaced under the applicable scheduling rules. It is not the same as the introductory FCFS queue over all jobs. **SCHED_RR** adds rotation among runnable real-time tasks of the same priority. [The Linux scheduling reference](https://man7.org/linux/man-pages/man7/sched.7.html) describes classes, priority ranges and interactions. Neither name means every system task receives a turn under one global ten-millisecond cycle.
 
-Каждому процессу присваивается приоритет. Выполняются высокоприоритетные сначала.
+**SCHED_DEADLINE** uses runtime, relative deadline and period parameters, with EDF selection and Constant Bandwidth Server mechanisms described in [the kernel documentation](https://docs.kernel.org/scheduler/sched-deadline.html). The usual parameter relationship is `runtime <= deadline <= period`; admission can reject a request that does not fit the available scheduling resources. A runtime budget of five units per period ten represents a nominal utilization of one half. Admission and actual behavior additionally depend on the implementation, available capacity, affinity and the rest of the workload. Setting parameters is not proof that the full application meets its deadline through locks, I/O, interrupts and downstream systems.
 
-```
-Priorities: A(low), B(high), C(medium)
+[Real-time group scheduling](https://docs.kernel.org/scheduler/sched-rt-group.html) documents bandwidth controls and configuration conditions. [PREEMPT_RT theory](https://docs.kernel.org/core-api/real-time/theory.html) explains how increased kernel preemptibility, threaded interrupt handling and priority-inheritance mechanisms can reduce scheduling latency. It does not claim that ordinary application code, devices and every execution path become bounded automatically.
 
-Порядок: B → C → A
+A real-time design therefore needs a stated execution/arrival model, critical-section bounds, resource availability, admission and overload behavior. Raising a process to maximum FIFO priority or pinning it to a core is not a substitute for that argument. The examples here do not install an RT policy or change the shared machine's scheduling configuration.
 
-Проблема — Starvation:
-  Высокоприоритетные процессы постоянно приходят
-  → Низкоприоритетные никогда не выполняются
-```
+### Extensible scheduling is a separate capability
 
-**Решение — Aging:** Со временем приоритет ожидающего процесса увеличивается. Если процесс ждёт долго, он станет высокоприоритетным.
+[Linux `sched_ext`](https://docs.kernel.org/scheduler/sched-ext.html) lets BPF programs define scheduling behavior through a kernel framework. This is more precise than calling every custom scheduler “a user-space plugin on top of CFS.” Which tasks it handles depends on the loaded scheduler's mode; the documented partial-switch mode leaves ordinary fair tasks with the fair-class scheduler while handling SCHED_EXT tasks separately.
 
-### Multi-Level Feedback Queue (MLFQ)
+Framework fallback and safety mechanisms are important, but they do not establish a custom policy's application performance or production suitability. Kernel configuration, supported interfaces, privileges and actual deployment must be checked. Unverified claims about a named company's scheduler, container density or percentage overhead are not useful evidence for choosing the policy of a different workload.
 
-Комбинация подходов. Несколько очередей с разными приоритетами:
+## Capacity, affinity and CPU budgets
 
-```
-Queue 0 (высший приоритет): Round Robin, quantum = 8ms
-Queue 1 (средний):         Round Robin, quantum = 16ms
-Queue 2 (низший):          FIFO
-
-Правила:
-1. Новый процесс → Queue 0
-2. Использовал весь quantum → понижение в следующую очередь
-3. Освободил CPU до quantum (I/O) → остаётся в текущей очереди
-4. Периодически все процессы поднимаются в Queue 0 (anti-starvation)
-
-Эффект:
-- I/O-bound процессы остаются в Queue 0 (высокий приоритет, быстрый response)
-- CPU-bound процессы спускаются в Queue 2 (низкий приоритет, длинный quantum)
-```
+A runnable task can use only permitted CPUs. [Linux's affinity interface](https://man7.org/linux/man-pages/man2/sched_setaffinity.2.html) describes the applicable mask and restrictions. Placement affects cache reuse and memory locality, but migration does not universally flush every cache. Pinning can improve one locality pattern while worsening load balance or making a workload wait for an overloaded allowed CPU despite idle processors elsewhere.
 
----
+CPU quota is another axis. In the relevant [cgroup v2 CPU-controller interface](https://docs.kernel.org/admin-guide/cgroup-v2.html), `cpu.max` describes a maximum runtime budget over a period. A setting of `50000 100000` expresses one half of a CPU's average bandwidth under that control—not an affinity to half a physical core. The workload can consume its budget in bursts and then be throttled. Controller applicability depends on scheduling class and supported BPF bandwidth callbacks; it should not be assumed to govern every policy identically.
 
-## Linux CFS (Completely Fair Scheduler)
+`cpu.weight` concerns relative entitlement under contention in the applicable hierarchy. Weights 100 and 200 do not reserve a guaranteed one-third and two-thirds of the entire machine. Those proportions require the corresponding sibling contention and policy assumptions. Ancestor limits and other eligible work can change effective service.
 
-Linux с 2007 года использует CFS — планировщик на основе "справедливости".
+The current controller documentation also distinguishes usage fields from throttling counters. Some bandwidth statistics in `cpu.stat` describe the cgroup's own limit rather than all throttling inherited from ancestors; the documented local/descendant scopes matter. Inspect the hierarchy before concluding that zero in one field rules out a CPU-budget problem. A count of visible logical CPUs is not a complete capacity allocation.
 
-### Идея: виртуальное время
+## Runtime queues add another scheduling layer
 
-CFS отслеживает "виртуальное время выполнения" (vruntime) каждого процесса. Планировщик всегда выбирает процесс с наименьшим vruntime.
+An executor chooses which application task is assigned to a worker; the OS then decides when that worker can run. A task can wait in the executor while no kernel scheduler trace identifies it as a separate runnable thread. Unbounded application queues can also accumulate memory and stale work even when worker count is fixed.
 
+```mermaid
+flowchart LR
+    A["Application queue<br/>waiting for a worker"] --> B["OS worker state"]
+    B -->|"runnable"| C["Placement and policy<br/>affinity, entitlement and budget"]
+    C --> D["Execute work<br/>completion or another wait"]
+    B -->|"blocked"| E["Wait for a resource event<br/>I/O, coordination or downstream work"]
+    E -->|"event allows progress"| B
+    D -->|"blocks"| E
 ```
-vruntime = физическое время × (базовый приоритет / nice)
-
-Процесс с nice=-20 (высокий приоритет):
-  1 секунда физического времени = меньше vruntime
-  → Может работать дольше до переключения
-
-Процесс с nice=19 (низкий приоритет):
-  1 секунда физического времени = больше vruntime
-  → Быстрее накапливает vruntime, чаще прерывается
-```
 
-### Red-Black Tree
+For CPU-bound work, a pool size near effective CPU capacity can be a starting hypothesis. An often-used waiting/compute estimate,`N * (1 + W/C)`, assumes a suitable workload and resource model; it does not account automatically for quotas, downstream limits, unequal CPUs or unbounded waiting populations. Measure actual utilization, ready waiting, queue depth and downstream capacity, then bound admission.
 
-CFS хранит процессы в красно-чёрном дереве, отсортированном по vruntime:
+[Java virtual threads](https://openjdk.org/jeps/444) change the cost and mapping of many waiting tasks, while [JEP 491](https://openjdk.org/jeps/491) changes earlier synchronization-related pinning behavior. [Go's `GOMAXPROCS` documentation](https://pkg.go.dev/runtime#GOMAXPROCS) distinguishes simultaneous Go execution from blocked OS threads and describes default CPU/container considerations. Neither runtime removes CPU limits or database connection limits. [[jvm-executors-futures]] and [[kotlin-coroutines]] develop these application/runtime layers.
 
-```
-              (P3: vruntime=50)
-              /               \
-    (P1: vruntime=30)    (P5: vruntime=70)
-    /            \                    \
-(P2: 20)      (P4: 40)             (P6: 90)
-
-Выбор следующего процесса: O(1) — самый левый узел (P2)
-Вставка/удаление: O(log n)
-```
+## Observe clocks and policy without changing them
 
-### Targeted Latency
+The [native observation source](examples/scheduling_observation.c) and [runner](examples/check_scheduling_observation.py) query the current thread's POSIX scheduling attributes and clock resolutions. They request a short sleep, then perform a small synthetic computation with cooperative CPU/wall stop checks. [POSIX scheduling queries](https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_getschedparam.html),[clock interfaces](https://pubs.opengroup.org/onlinepubs/9799919799/functions/clock_gettime.html) and [nanosleep](https://pubs.opengroup.org/onlinepubs/9799919799/functions/nanosleep.html) define the interfaces used.
 
-CFS гарантирует, что каждый процесс получит CPU хотя бы раз за "targeted latency" (обычно 20ms).
+On the final checked Apple Clang 21.0.0/macOS 26.6.2 ARM64 run, the current thread reports named policy `SCHED_OTHER`, numeric policy 1 and priority 31. These are this platform's values, not a Linux policy/priority mapping. The 20 ms requested sleep takes about 25.073 ms wall time while the observed thread CPU delta is about 8.125 microseconds. The computation reports about 5.356 ms wall and 5.001 ms CPU time. These are observations from one run, not fixed ratios or scheduler benchmarks.
 
-```
-10 процессов, targeted latency = 20ms:
-  Каждый процесс получает ~2ms минимум
-
-100 процессов, targeted latency = 20ms:
-  Каждый процесс получает ~0.2ms минимум
-  (но есть min_granularity ~1ms, чтобы context switch не съел всё время)
-```
+Requested sleep duration does not promise exact wake-to-execution time. CPU time and elapsed time also have different meanings and resolutions. The sample's cooperative 100 ms wall stop check runs only when the program executes; it is not a hard real-time deadline. The native assertions verify query/sleep success, execution and nonnegative deltas rather than enforcing a machine-dependent timing ratio.
 
-### Nice Values
+Run the commands and Python fences from the vault root:
 
 ```bash
-# Запустить с низким приоритетом (больше nice = ниже приоритет)
-nice -n 19 ./cpu_intensive_task
-
-# Изменить приоритет работающего процесса
-renice -n 10 -p <pid>
-
-# Диапазон nice: -20 (высший приоритет) до 19 (низший)
-# Только root может устанавливать отрицательные значения
+python3 -m unittest discover -s 100-foundations/operating-systems/examples -p test_scheduling_models.py -v
+python3 100-foundations/operating-systems/examples/check_scheduling_observation.py
 ```
 
----
+The model suite passes **35 standard-library tests**, including arrivals, ties, non-preemption, RR boundary ordering, burst conservation, metrics and the bounded inversion example. The optimized C program passes **seven native observation assertions**. It reads only its own attributes; it does not test Linux EEVDF, RT admission, mutex inheritance, CPU quota, fairness or application deadlines. The temporary executable is removed, and no nice, priority, affinity, cgroup or shared-service setting changes.
 
-## Real-Time Scheduling
+## Turn a latency symptom into a question
 
-Для задач с жёсткими требованиями к latency (аудио, видео, промышленное управление):
+For a slow request, follow the work through the application queue, worker state, dependency ownership and effective CPU controls. Establish whether it lacks a worker, is runnable without CPU time, or is blocked on a resource; then check lock-owner progress, ancestor throttling and downstream service delay. Host CPU percentage alone cannot separate these causes.
 
-### SCHED_FIFO
+[Linux scheduler statistics](https://docs.kernel.org/scheduler/sched-stats.html) distinguish execution and waiting observations under their documented formats and configuration. [Pressure Stall Information](https://docs.kernel.org/accounting/psi.html) adds time stalled on CPU or other resources. Preserve the task/cgroup/host scope, units and sampling interval; do not parse a fixed column number from an unrelated tool version and call it application latency.
 
-Real-time FIFO. Процесс работает пока не заблокируется или не уступит добровольно. Preemption только от процесса с более высоким RT-приоритетом.
+For a large thread population, first separate runnable, blocked and runtime-queued work. Thousands of blocked tasks do not imply thousands of context switches every millisecond. For an apparently idle host with a slow container, inspect allowed CPUs and effective quotas. For periodic deadline misses, include blocking, release jitter, execution time and interference before selecting RT parameters. For lock-related priority inversion, inspect dependency ownership rather than increasing every thread's priority together.
 
-### SCHED_RR
+To check understanding, predict the first dispatch and completion of C in the RR fixture, and explain why they are different metrics. Add a late short job to the non-preemptive SJF model and explain why it cannot interrupt a current burst. Then compare the bounded inversion schedules and identify why High is not runnable while waiting for Low's lock. Finally, explain why a half-CPU quota and a two-CPU affinity mask describe different constraints.
 
-Real-time Round Robin. Как SCHED_FIFO, но с quantum для процессов одного приоритета.
-
-```bash
-# Запустить с real-time приоритетом
-chrt -f 50 ./realtime_task   # SCHED_FIFO, priority 50
-chrt -r 50 ./realtime_task   # SCHED_RR, priority 50
-
-# Проверить policy процесса
-chrt -p <pid>
-```
-
-### Приоритеты
-
-```
-Real-time приоритеты (1-99): Всегда выше обычных процессов
-Обычные процессы (nice -20 до 19): SCHED_OTHER/SCHED_NORMAL
-
-RT процесс с приоритетом 1 > любой обычный процесс
-RT процесс с приоритетом 99 > RT с приоритетом 1
-```
-
-**Опасность:** Real-time процесс может заблокировать систему. Один busy-loop в SCHED_FIFO — и система не отвечает.
-
----
-
-## Многопроцессорное планирование
-
-### SMP (Symmetric Multiprocessing)
-
-Несколько CPU, общая память. Планировщик должен решать:
-- На каком CPU запустить процесс?
-- Как балансировать нагрузку?
-- Учитывать ли cache affinity?
-
-### Cache Affinity
-
-Если процесс работал на CPU0, его данные в кэше CPU0. Перенос на CPU1 = cache miss.
-
-```
-Process A работает на CPU0:
-  - L1/L2 cache CPU0 заполнен данными A
-  - Следующий запуск на CPU0 → cache hit → быстро
-  - Перенос на CPU1 → cache miss → медленно
-
-Решение: "мягкая" привязка (soft affinity)
-  - Планировщик предпочитает тот же CPU
-  - Но переносит при дисбалансе
-```
-
-### NUMA (Non-Uniform Memory Access)
-
-В больших системах память "ближе" к некоторым CPU:
-
-```
-┌─────────────────┐    ┌─────────────────┐
-│     Node 0      │    │     Node 1      │
-│  ┌───┐  ┌───┐  │    │  ┌───┐  ┌───┐  │
-│  │CPU│  │CPU│  │    │  │CPU│  │CPU│  │
-│  └───┘  └───┘  │    │  └───┘  └───┘  │
-│       │        │    │       │        │
-│   ┌───────┐    │    │   ┌───────┐    │
-│   │ RAM   │    │────│   │ RAM   │    │
-│   │ Local │    │slow│   │ Local │    │
-│   └───────┘    │    │   └───────┘    │
-└─────────────────┘    └─────────────────┘
-
-CPU на Node 0 → RAM Node 0: быстро (~100 cycles)
-CPU на Node 0 → RAM Node 1: медленно (~200 cycles)
-```
-
-Планировщик учитывает NUMA: держит процесс на CPU рядом с его памятью.
-
-```bash
-# Привязать процесс к CPU
-taskset -c 0,1 ./process    # Только CPU 0 и 1
-
-# Привязать к NUMA node
-numactl --cpunodebind=0 --membind=0 ./process
-```
-
----
-
-## Границы применимости алгоритмов планирования
-
-### Когда какой алгоритм НЕ подходит
-
-**FIFO/FCFS:**
-- ❌ Интерактивные системы — длинная задача блокирует все
-- ❌ Real-time — нет гарантий времени отклика
-- ✅ Batch processing с похожими задачами
-
-**Round Robin:**
-- ❌ Много CPU-bound задач — высокий overhead от context switches
-- ❌ Time quantum слишком маленький — больше switching чем работы
-- ✅ Интерактивные системы, time-sharing
-
-**Priority Scheduling:**
-- ❌ Без aging — starvation низкоприоритетных задач
-- ❌ Priority inversion без mitigation
-- ✅ Системы с чётким разделением важности задач
-
-**CFS (Linux):**
-- ❌ Hard real-time — не гарантирует deadlines
-- ❌ Очень короткие задачи — overhead красно-чёрного дерева
-- ✅ General-purpose workloads, серверы
-
----
-
-## Влияние на приложения
-
-### Thread Pools
-
-Создание потока дорого. Thread pool переиспользует потоки:
-
-```java
-// Плохо: создавать поток на каждый запрос
-new Thread(() -> handleRequest(request)).start();
-
-// Хорошо: thread pool
-ExecutorService executor = Executors.newFixedThreadPool(100);
-executor.submit(() -> handleRequest(request));
-```
-
-**Размер pool:** Зависит от характера нагрузки.
-- CPU-bound: ~количество ядер
-- I/O-bound: больше (потоки ждут I/O, CPU простаивает)
-
-### Async I/O и Event Loop
-
-Вместо потока на каждое соединение — один поток обрабатывает много соединений:
-
-```
-Thread-per-request (традиционный):
-  10,000 соединений = 10,000 потоков = много context switches
-
-Event loop (Node.js, Netty):
-  10,000 соединений = 1-few потоков = минимум context switches
-```
-
-Подробнее — в [[jvm-executors-futures]] и [[kotlin-coroutines]].
-
----
-
-## Практические команды
-
-```bash
-# Посмотреть scheduling policy и приоритет
-ps -o pid,ni,pri,policy,comm
-
-# Статистика планировщика
-cat /proc/schedstat
-
-# Информация о процессе
-cat /proc/<pid>/sched
-
-# CPU affinity
-taskset -p <pid>              # Показать маску
-taskset -pc 0,1 <pid>         # Установить
-
-# Изменить nice
-nice -n 10 ./command          # Запустить с nice=10
-renice -n 5 -p <pid>          # Изменить для работающего
-
-# Мониторинг context switches
-vmstat 1 | awk '{print $12}'  # Колонка cs
-pidstat -w 1                   # По процессам
-```
-
----
-
-## Кто использует и реальные примеры
-
-### Linux CFS в продакшене
-
-| Компания | Scheduler | Особенности |
-|----------|-----------|-------------|
-| **Meta (2025)** | SCX-LAVD (поверх CFS) | Деплоят на production серверах. Автоматически определяет latency-sensitive задачи и повышает им приоритет. Снижение variance latency |
-| **AWS Lambda** | CFS с cgroups | 2,500+ контейнеров по 128MB на ноде. CFS group scheduling = 5-20% CPU на context switching в dense packed сценариях |
-| **Android** | CFS + приоритеты | Foreground app получает больше CPU, background apps — меньше. Плавный UI |
-| **Steam Deck** | SCX-LAVD | Игры получают приоритет, фоновые загрузки — нет |
-
-### Эволюция Linux Scheduler
-
-| Год | Scheduler | Изменение |
-|-----|-----------|-----------|
-| До 2007 | O(1) Scheduler | Сложные эвристики, проблемы с fairness |
-| 2007 | **CFS** (Linux 2.6.23) | Red-black tree, vruntime, "completely fair" |
-| 2023 | **EEVDF** (Linux 6.6) | Earliest Eligible Virtual Deadline First — лучше для latency-sensitive задач |
-| 2025 | SCX (Extensible Scheduler) | Pluggable schedulers из userspace — можно подключить свой! |
-
-### Настройка для разных workloads
-
-| Workload | Проблема | Решение |
-|----------|----------|---------|
-| **Веб-сервер (I/O-bound)** | Нужен быстрый response time | Default CFS хорошо справляется. Nice-значения для фоновых задач |
-| **ML Training (CPU-bound)** | Нужен максимум throughput | `taskset` для привязки к ядрам, избегать context switches |
-| **Realtime Audio/Video** | Нужны deadline гарантии | SCHED_FIFO или SCHED_RR, PREEMPT_RT патч |
-| **Контейнеры (mixed)** | Fair distribution между контейнерами | cgroups cpu.shares, cpu.cfs_quota |
-
-### Практические числа
-
-| Метрика | Значение | Источник |
-|---------|----------|----------|
-| CFS targeted latency | ~20ms (default) | Linux kernel docs |
-| CFS min_granularity | ~1ms | Минимальный timeslice |
-| Context switch (прямой) | 1-3µs | Benchmarks |
-| Context switch (полный, с cache miss) | 10-30µs | Production measurements |
-| CFS overhead при 100 процессах | <1% CPU | Типичный сервер |
-| CFS overhead при 2500+ контейнеров | 5-20% CPU | AWS Lambda research |
-
-### Thread Pool sizing — правила
-
-| Тип нагрузки | Рекомендация | Почему |
-|--------------|--------------|--------|
-| **CPU-bound** | `threads = num_cores` | Больше потоков = только overhead на switch |
-| **I/O-bound** | `threads = num_cores * (1 + wait_time/compute_time)` | Потоки ждут I/O, нужно больше |
-| **Mixed** | Отдельные pools для CPU и I/O | Изоляция workloads |
-
-**Пример:**
-- 4 ядра, CPU-bound задачи → 4 потока
-- 4 ядра, задачи 80% ждут I/O → 4 * (1 + 4) = 20 потоков
-
----
-
-## Связь с другими темами
-
-**[[os-overview]]** — Обзор ОС объясняет механизм context switch, который планировщик инициирует при каждом переключении задачи: сохранение регистров текущего потока, загрузка регистров следующего, переключение стека. Без понимания разделения kernel/user mode невозможно осознать, почему timer interrupt — основа preemptive scheduling: hardware таймер генерирует прерывание, CPU переходит в kernel mode, и планировщик получает возможность решить, какой поток запускать следующим. Концепция системных вызовов также связана с планированием: любой блокирующий syscall (read, wait) переводит поток в состояние Blocked, и планировщик выбирает другой Ready-поток.
-
-**[[os-processes-threads]]** — Процессы и потоки — это именно те сущности, которые планировщик распределяет по CPU. Состояния процесса (New, Ready, Running, Blocked, Terminated) формируют основу работы scheduling: планировщик берёт потоки из Ready-очереди и переводит их в Running, а при блокирующей операции или истечении кванта — обратно в Ready или Blocked. В Linux планировщик CFS работает с task_struct, которая представляет как процессы, так и потоки (через clone()), и использует vruntime для отслеживания «справедливости» распределения CPU. Понимание разницы между user-level и kernel-level threads критично: 1:1 модель означает, что ОС видит и планирует каждый поток, тогда как в M:N модели пользовательский runtime выполняет собственное планирование поверх нескольких OS threads.
-
-**[[os-synchronization]]** — Синхронизация и планирование взаимодействуют через проблему priority inversion: когда высокоприоритетный поток ожидает mutex, захваченный низкоприоритетным потоком, а среднеприоритетный поток занимает CPU — высокоприоритетный блокируется на неопределённое время. Решения (priority inheritance, priority ceiling) требуют координации между планировщиком и механизмом блокировок: планировщик временно повышает приоритет владельца mutex до уровня ожидающего потока. Spinlocks также связаны с scheduling: если поток, держащий spinlock, вытесняется планировщиком, все ожидающие потоки тратят свои кванты на бесполезное вращение. Выбор между mutex (блокирующий, вызывает перепланирование) и spinlock (не блокирующий, потребляет CPU) зависит от ожидаемого времени ожидания относительно стоимости context switch.
-
-**[[jvm-executors-futures]]** — JVM Executor framework реализует планирование задач в userspace поверх OS scheduling: ThreadPoolExecutor управляет пулом OS threads и распределяет Runnable/Callable задачи между ними. Это двухуровневое планирование: ОС планирует потоки пула, а Executor планирует задачи на потоки, причём каждый уровень имеет собственные политики — CFS на уровне ОС и work queue на уровне Executor. ForkJoinPool использует work-stealing алгоритм — когда поток завершает свои задачи, он «крадёт» задачи из очередей других потоков, что минимизирует idle time и балансирует нагрузку. Понимание OS scheduling помогает настраивать пулы: core pool size должен соответствовать количеству CPU cores для CPU-bound задач и быть больше для IO-bound (формула N_threads = N_cores × (1 + W/C), где W/C — отношение wait time к compute time).
-
-**Связанные концепции:**
-- [[os-memory-management]] — TLB flush при context switch между процессами
-- [[jvm-concurrency-overview]] — Thread.yield(), thread priorities в JVM
-- [[kotlin-coroutines]] — Dispatchers распределяют корутины по потокам, но сам scheduling корутин — в userspace
-
----
-
-## Рекомендуемые источники
-
-### Официальная документация
-- [CFS Scheduler — Linux Kernel docs](https://docs.kernel.org/scheduler/sched-design-CFS.html) — официальная документация
-- [Red Hat: Tuning Scheduling Policy](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/monitoring_and_managing_system_status_and_performance/tuning-scheduling-policy) — практическое руководство
-
-### Учебники
-
-- Tanenbaum A., Bos H. (2014). *"Modern Operating Systems, 4th Edition."* — глава 2.4 (Scheduling) покрывает все классические алгоритмы (FCFS, SJF, RR, Priority, MLFQ) с математическим анализом и сравнением; дополнительно глава 10 (Case Study: UNIX/Linux) разбирает CFS.
-- Silberschatz A., Galvin P., Gagne G. (2018). *"Operating System Concepts, 10th Edition."* — глава 5 (CPU Scheduling) и глава 6 (Synchronization Tools) — формальные определения scheduling criteria (turnaround time, waiting time, response time) с решёнными задачами; идеален для подготовки к экзаменам.
-- Arpaci-Dusseau R., Arpaci-Dusseau A. (2018). *"Operating Systems: Three Easy Pieces."* — главы 7-10 (Scheduling) — от наивного FIFO до MLFQ с интерактивными симуляторами; бесплатно и с отличными аналогиями.
-- Bryant R., O'Hallaron D. (2015). *"Computer Systems: A Programmer's Perspective, 3rd Edition."* — глава 8 (Exceptional Control Flow) объясняет, как signals и interrupts связаны с preemptive scheduling; глава 12 (Concurrent Programming) — влияние scheduling на многопоточный код.
-- Love R. (2010). *"Linux Kernel Development, 3rd Edition."* — глава 4 (Process Scheduling) — детальное описание O(1) scheduler и CFS с анализом исходного кода ядра Linux; объясняет real-time scheduling классы (SCHED_FIFO, SCHED_RR).
-
-### Книги и курсы
-- [OSTEP: Scheduling chapters](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched.pdf) — бесплатная книга, главы 7-10
-- [CS 341 Illinois: Scheduling](https://cs341.cs.illinois.edu/coursebook/Scheduling) — университетский курс
-
-### Статьи и туториалы
-- [Opensource.com: CFS in Linux](https://opensource.com/article/19/2/fair-scheduling-linux) — отличное объяснение CFS
-- [CodeLucky: CPU Scheduling Algorithms](https://codelucky.com/cpu-scheduling-algorithms/) — сравнение алгоритмов
-- [LWN: EEVDF scheduler](https://lwn.net/Articles/925371/) — новый scheduler в Linux 6.6
-
-### Новости и исследования
-- [Runable: SCX-LAVD at Meta](https://runable.blog/posts/scx-lavd-how-steam-deck-s-linux-scheduler-is-reshaping-data-) — как Meta использует Steam Deck scheduler
-- [arXiv: Latency-Aware Group Scheduling](https://arxiv.org/html/2508.15703v1) — исследование о context switching в serverless
-
----
-
-*Обновлено: 2026-01-09 — добавлены педагогические секции (5 аналогий: диспетчер аэропорта, официант в ресторане, караоке/quantum, экспресс-касса SJF, CFS red-black tree; 6 типичных ошибок: больше потоков≠быстрее, CPU/IO-bound различия, priority inversion, starvation, real-time quantum, convoy effect; 5 ментальных моделей: таблица алгоритмов, состояния процесса, Gantt chart, CFS весы, MLFQ)*
-
----
-
-## Проверь себя
-
-> [!question]- Веб-сервер обрабатывает 10,000 запросов/сек, каждый запрос на 80% ждёт ответа от базы данных. Сколько потоков оптимально для thread pool на 8-ядерном сервере и почему?
-> По формуле: N = N_cores × (1 + W/C) = 8 × (1 + 0.8/0.2) = 8 × 5 = 40 потоков. Объяснение: каждый поток 80% времени заблокирован на I/O (ожидание БД), значит соотношение wait/compute = 4. При 40 потоках в каждый момент ~8 потоков активно используют CPU (остальные 32 ждут I/O), что полностью загружает 8 ядер. Меньше 40 — CPU простаивает; больше 40 — context switch overhead растёт без пользы. Для чисто CPU-bound задач ответ был бы 8 потоков.
-
-> [!question]- Почему Linux заменил CFS на EEVDF (Linux 6.6), хотя CFS считался "completely fair"? Какую проблему EEVDF решает лучше?
-> CFS "справедлив" в долгосрочной перспективе, но не гарантирует latency конкретного запроса: процесс с большим nice может ждать долго, пока набежит достаточный vruntime для запуска. EEVDF (Earliest Eligible Virtual Deadline First) добавляет понятие virtual deadline — каждый процесс получает deadline пропорционально весу, и планировщик выбирает процесс с ближайшим deadline среди eligible. Это улучшает worst-case latency для interactive/latency-sensitive задач, сохраняя fairness. CFS мог давать latency spikes до targeted_latency (20ms) × количество процессов.
-
-> [!question]- Priority inversion на Mars Pathfinder (1997) заставлял rover перезагружаться. Опиши проблему и почему priority inheritance её решает.
-> На Mars Pathfinder: высокоприоритетная задача (bus management) ждала mutex, захваченный низкоприоритетной задачей (метеорология). Среднеприоритетная задача (communications) вытесняла низкоприоритетную, не давая ей отпустить mutex. Высокоприоритетная задача блокировалась → watchdog timer срабатывал → перезагрузка. **Priority Inheritance** решает: когда высокоприоритетный поток T1 ждёт mutex, держатель T3 временно получает приоритет T1. Теперь T2 не может вытеснить T3, T3 быстро завершает критическую секцию, отпускает mutex, T1 продолжает. Приоритет T3 возвращается к исходному.
-
-> [!question]- AWS Lambda запускает 2500+ контейнеров на одной ноде. Почему CFS теряет 5-20% CPU при такой плотности и какие есть решения?
-> При 2500+ задачах CFS тратит значительное время на: (1) O(log N) вставки/удаления в red-black tree — при N=2500 это log₂(2500)≈11 уровней; (2) context switches — при targeted_latency 20ms и 2500 процессах, каждый получает ~8µs (20ms/2500), что сопоставимо со стоимостью switch; (3) TLB flushes при переключении между контейнерами (разные memory spaces). Решения: (1) увеличить sched_min_granularity чтобы снизить частоту переключений; (2) cpu.cfs_quota для ограничения "шумных" контейнеров; (3) CPU pinning (cpuset) для изоляции; (4) SCX-LAVD (extensible scheduler) для custom scheduling policies.
-
----
-
-## Ключевые карточки
-
-В чём разница между preemptive и cooperative scheduling?
-?
-**Preemptive:** ОС прерывает процесс принудительно (по timer interrupt). Процесс не контролирует когда будет прерван. Используется во всех современных ОС. **Cooperative:** Процесс сам отдаёт CPU (yield). Если не отдаёт — другие ждут. Остался в embedded (FreeRTOS) и частично в green threads (goroutines, корутины).
-
-Что такое convoy effect и при каком алгоритме возникает?
-?
-Convoy effect — ситуация при FIFO scheduling, когда короткие I/O-bound процессы выстраиваются за длинным CPU-bound процессом. CPU-bound процесс занимает CPU, I/O-bound процессы ждут (хотя быстро бы освободили CPU). Результат: низкий CPU utilization, высокое average wait time. Решение: preemptive scheduling (Round Robin, CFS).
-
-Как CFS обеспечивает "справедливость" и какая структура данных используется?
-?
-CFS отслеживает virtual runtime (vruntime) каждого процесса — сколько "справедливого" CPU-времени он получил. Процессы хранятся в **red-black tree**, отсортированном по vruntime. Планировщик выбирает процесс с минимальным vruntime — O(1). Вставка/удаление — O(log N). Nice value влияет на скорость роста vruntime: nice -20 → vruntime растёт медленнее → больше CPU; nice 19 → быстрее → меньше CPU.
-
-Формула оптимального размера thread pool для I/O-bound задач?
-?
-N_threads = N_cores × (1 + W/C), где W = время ожидания I/O, C = время вычислений. Пример: 4 ядра, задачи 80% I/O → 4 × (1 + 4) = 20 потоков. Для CPU-bound: N_threads = N_cores (больше = только overhead). Для mixed workloads: отдельные pools для CPU и I/O задач.
-
-Что такое NUMA и почему scheduling должен его учитывать?
-?
-NUMA (Non-Uniform Memory Access) — архитектура, где память физически "ближе" к определённым CPU. Доступ к локальной RAM: ~100 cycles, к удалённой: ~200 cycles (2x медленнее). Планировщик учитывает: держит процесс на CPU рядом с его памятью (NUMA affinity). `numactl --cpunodebind=0 --membind=0 ./process` — привязка к node 0.
-
-Чем SCHED_FIFO отличается от SCHED_RR в Linux?
-?
-Оба — real-time scheduling policies (приоритет выше любого обычного процесса). **SCHED_FIFO:** процесс работает пока не заблокируется, не завершится или не будет вытеснен процессом с более высоким RT-приоритетом. Нет quantum. **SCHED_RR:** как FIFO, но с time quantum для процессов одного приоритета — Round Robin между равными. Оба опасны: busy-loop в SCHED_FIFO заблокирует систему.
-
-Что такое cache affinity и зачем нужен soft affinity?
-?
-Cache affinity — принцип, что процесс лучше запускать на том же CPU, где работал ранее, потому что его данные в L1/L2 кэше этого CPU. Перенос на другой CPU → cache miss → медленный старт. **Soft affinity:** планировщик предпочитает тот же CPU, но переносит при дисбалансе нагрузки. **Hard affinity:** `taskset -c 0,1 ./process` — жёсткая привязка к CPU 0 и 1.
-
-Какие метрики scheduling важны и какие конфликтуют?
-?
-**Throughput:** количество завершённых задач в единицу времени. **Turnaround time:** от поступления задачи до завершения. **Response time:** от поступления до первого ответа (критично для interactive). **Fairness:** равномерное распределение CPU. **Конфликт:** оптимизация throughput (длинные quantum, batch processing) ухудшает response time; оптимизация response time (короткие quantum, частые switches) снижает throughput из-за context switch overhead.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[os-synchronization]] | Синхронизация тесно связана: priority inversion, spinlock vs mutex зависят от scheduling |
-| Следующий шаг | [[os-processes-threads]] | Потоки и процессы — сущности, которые планировщик распределяет по CPU |
-| Углубиться | [[jvm-executors-futures]] | ThreadPoolExecutor реализует scheduling задач в userspace поверх OS scheduling |
-| Углубиться | [[kotlin-coroutines]] | Dispatchers распределяют корутины по потокам — userspace scheduling |
-| Смежная тема | [[os-memory-management]] | TLB flush при context switch, NUMA и memory locality |
-| Смежная тема | [[android-threading]] | Main thread + Workers: OS scheduler определяет плавность UI |
-| Обзор | [[os-overview]] | Вернуться к карте раздела Operating Systems |
-
----
-
-*Последнее обновление: 2026-02-14*
-*Проверено: 2026-02-14*
+Continue to [[os-synchronization]] for ownership and dependency protocols,[[os-memory-management]] for locality and pressure, and [[os-virtualization]] for resource-control boundaries. Remzi H. and Andrea C. Arpaci-Dusseau's OSTEP chapters cited here supply the classical scheduling roots. Current kernel and runtime documentation supply implementation-specific behavior; the executable models make the assumptions visible instead of presenting a universal tuning recipe.

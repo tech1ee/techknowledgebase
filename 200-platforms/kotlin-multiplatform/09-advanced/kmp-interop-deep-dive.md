@@ -28,8 +28,8 @@ cs-foundations:
 status: published
 reading_time: 34
 difficulty: 8
+type: concept
 ---
-
 # KMP Interop Deep Dive
 
 > **TL;DR:** Три механизма interop: Objective-C bridge (stable, Kotlin→ObjC→Swift), Swift Export (experimental, прямой Swift), cinterop (C/ObjC библиотеки). SKIE добавляет async/await и Flow→AsyncSequence пока Swift Export не ready. Suspend функции → completionHandler/async. @Throws для исключений. Generics ограничены в ObjC (T→T?). @ObjCName для Swift-friendly имён.

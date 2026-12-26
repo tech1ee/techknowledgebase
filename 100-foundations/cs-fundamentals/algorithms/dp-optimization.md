@@ -1,7 +1,7 @@
 ---
-title: "Оптимизации динамического программирования"
+title: "DP Optimization Techniques"
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-31
 type: deep-dive
 status: published
 tags:
@@ -17,1339 +17,273 @@ prerequisites:
   - "[[binary-search-pattern]]"
   - "[[segment-tree]]"
 
-reading_time: 62
+reading_time: 55
 difficulty: 9
 ---
 
 # DP Optimization Techniques
 
-> Третья ступень темы: [[dynamic-programming]] (теория и метод) → [[dp-patterns]] (каталог паттернов) → **этот файл** (снижение асимптотики уже написанной рекурренты). Если DP-решение ещё не сформулировано, начинать нужно не отсюда.
+A faster recurrence must answer the same problem as the slower one. If an optimization skips a predecessor, there must be a reason that predecessor cannot improve the result. A line envelope supplies a dominance argument; monotone split points supply search bounds; a subset transform shares repeated aggregations; matrix powers compose repeated transitions. Similar-looking formulas do not automatically provide those guarantees.
 
-## Теоретические основы
+This is the third step after [[dynamic-programming]] and [[dp-patterns]]. It retains an unrestricted reference beside each partition optimization and checks accelerated results against small complete searches. [[computational-geometry]] supplies the orientation and exact-arithmetic background for envelopes, while [[segment-tree]] and [[divide-and-conquer]] explain the underlying search organizations. [[number-theory]] explains modular arithmetic without treating a modulus as a repair for overflow.
 
-> **Оптимизации DP** — набор техник, снижающих асимптотику динамического программирования путём эксплуатации специальных свойств функции перехода: монотонности оптимальной точки разбиения, линейности по параметру или битовой структуры подмножеств.
+The complete [Python implementation](../examples/dp_optimization_models.py) and [Kotlin implementation](../examples/DPOptimizations.kt) cover monotone hulls, coordinate-compressed Li Chao trees, divide-and-conquer partitioning, Knuth's adjacent-merge specialization, subset/superset transforms and their additive inverses, matrix powers, linear recurrences, and fixed-length walk counts. Python also includes a causal affine-DP wrapper and generic forward subset aggregation. Run [check_dp_optimization.py](../examples/check_dp_optimization.py) to execute the references and all displayed programs. Python examples assume the companion directory is on `PYTHONPATH`; Kotlin examples import the compiled companion.
 
-### Классификация оптимизаций
+## Line envelopes: algebra first, eligibility second
 
-| Техника | Год | Авторы | Условие применимости | Сложность |
-|---------|-----|--------|---------------------|-----------|
-| **Knuth Optimization** | 1971 | Кнут (Knuth) | Quadrangle inequality для cost(i,j) | O(n^3) -> O(n^2) |
-| **D&C Optimization** | 1980 | Яо (Yao) | Монотонность opt(i,j) | O(n*m*n) -> O(n*m*log n) |
-| **Convex Hull Trick** | ~1995 | CP-community | dp[i] = min(dp[j] + b[j]*a[i]) | O(n^2) -> O(n log n) |
-| **Li Chao Tree** | ~2000s | Li Chao | Произвольные запросы к CHT | O(n log C) |
-| **SOS DP** | — | — | Сумма по подмножествам bitmask | O(3^n) -> O(n*2^n) |
-| **Matrix Exponentiation** | — | — | Линейная рекуррентность | O(k^3 * n) -> O(k^3 * log n) |
+Consider
 
-### Историческая справка
+$$
+D_i=\min_{j<i}\{D_j+b_j a_i\},\qquad D_0=0.
+$$
 
-> **Knuth (1971):** в статье "Optimum Binary Search Trees" доказал, что для задачи оптимального BST оптимальная точка разбиения монотонна: opt[i][j-1] <= opt[i][j] <= opt[i+1][j]. Это свойство (quadrangle inequality) было обобщено Яо (1980) на широкий класс DP-задач с интервальной структурой.
+Each completed predecessor $j$ defines the line $y=b_jx+D_j$. Evaluating the recurrence is a minimum-line query at $x=a_i$. Insert the line for state zero, query for state one, then insert the newly completed state one. Continuing this sequence preserves $j<i$. Sorting all lines before solving is generally impossible because their intercepts contain answers not yet computed. Even if every intercept were known, inserting ineligible future states could change the problem.
 
-### Связи
+The Python `affine_dp` pre-registers the query coordinates for a Li Chao tree, but inserts each line only after its state is solved. Knowing future query positions does not grant permission to use future answers. For `a = [0, 1]` and `b = [5, -100]`, the second state's answer is five. Inserting its own line prematurely could manufacture a lower answer from an invalid predecessor.
 
-- [[dynamic-programming]] — базовые паттерны DP, на которые накладываются оптимизации
-- [[segment-tree]] — структура данных для некоторых оптимизаций (Li Chao Tree)
-- [[binary-search-pattern]] — бинарный поиск в Convex Hull Trick
+An envelope can be understood through three hypothetical tariffs: $A(x)=50+10x$, $B(x)=100+5x$, and $C(x)=200+2x$ for nonnegative distance. The best tariff changes at ten and $100/3$, not thirty. Although A and C intersect at $18.75$, B is cheaper there, so that intersection is not an active envelope breakpoint. Pairwise intersections and useful envelope transitions are different objects.
 
----
-
-## TL;DR
-
-Оптимизации DP: **Convex Hull Trick** — O(n²) → O(n log n) для dp[i] = min(dp[j] + b[j]×a[i]). **D&C Optimization** — когда opt(i,j) монотонен. **SOS DP** — сумма по подмножествам за O(n×2^n). **Matrix Exponentiation** — линейные рекуррентности за O(k³ log n). Ключ: распознать паттерн и применить правильную технику.
-
----
-
-## Часть 1: Интуиция без кода
-
-### Аналогия 1: Convex Hull Trick как выбор тарифа такси
-
-```
-    ВЫБОР ТАРИФА ТАКСИ
-
-    Разные компании предлагают тарифы:
-
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  ТАКСИ А: 50₽ + 10₽/км     (дешёвая посадка)           │
-    │  ТАКСИ Б: 100₽ + 5₽/км     (дешёвый километраж)        │
-    │  ТАКСИ В: 200₽ + 2₽/км     (для дальних поездок)       │
-    │                                                         │
-    │  ┌────────────────────────────────────────────────┐    │
-    │  │Цена ↑                                          │    │
-    │  │     │      ╱ Такси А                           │    │
-    │  │     │    ╱                                     │    │
-    │  │     │  ╱   ─────── Такси Б                     │    │
-    │  │     │╱   ─────                                 │    │
-    │  │     ╱──                ═══════ Такси В         │    │
-    │  │   ╱──═══                                       │    │
-    │  │ ╱═                                             │    │
-    │  └─┬────────────────────────────────────→ Расстояние   │
-    │    0   5   10   20   30   40   50   60   км      │    │
-    │                                                         │
-    │  НИЖНЯЯ ОГИБАЮЩАЯ показывает ЛУЧШИЙ тариф!             │
-    │                                                         │
-    │  0-10 км:  Такси А лучше                               │
-    │  10-30 км: Такси Б лучше                               │
-    │  30+ км:   Такси В лучше                               │
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
-
-    CHT строит эту нижнюю огибающую автоматически!
-    Добавляем тарифы, спрашиваем "какой лучше для X км?" → O(1)
+```mermaid
+flowchart LR
+    A[Completed state j] --> B[Eligible line: slope b_j, intercept D_j]
+    B --> C[Query at a_i using only j less than i]
+    C --> D[Compute D_i]
+    D --> E[Insert state i for later queries]
 ```
 
-**Связь с DP:**
-- Каждое состояние j → "тариф" с наклоном b[j] и начальной ценой dp[j]
-- Для состояния i нужно выбрать лучший "тариф" при "расстоянии" a[i]
+![Lower line envelope and counted candidates for partition and merge optimizations](../figures/dpo-envelope-candidates.png)
 
-### Аналогия 2: D&C Optimization как сужение поиска
+The left panel plots the declared tariffs and their lower envelope. The other panels count actual candidates for weights `1..n`: four nonempty squared-sum groups and adjacent binary merging, each compared with unrestricted search. Their vertical axes are logarithmic candidate counts, not elapsed time. The [plot source](../examples/plot_dp_optimizations.py) exports these analytic and counted quantities.
 
-```
-    ПОИСК ИДЕАЛЬНОЙ ТОЧКИ РАЗРЕЗА
+### A checked monotone hull
 
-    Представьте: нужно разрезать пиццу на части.
-    Каждый разрез имеет свою "стоимость".
+The supplied minimum hull accepts nonincreasing slopes and nondecreasing query coordinates. Equal slopes are resolved first: retain the smaller intercept, because the other parallel line is never better. After removing equal slopes, let three candidates have $m_1>m_2>m_3$. Their consecutive intersection coordinates are
 
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  Пицца:  ════════════════════════════════════════       │
-    │          0    10    20    30    40    50    60   см     │
-    │                                                         │
-    │  Для разных длин пиццы — разные оптимальные разрезы:    │
-    │                                                         │
-    │  Длина 20см → лучший разрез в позиции 8                 │
-    │  Длина 30см → лучший разрез в позиции 12                │
-    │  Длина 40см → лучший разрез в позиции 18                │
-    │  Длина 50см → лучший разрез в позиции 22                │
-    │                                                         │
-    │  Замечаем: точка разреза МОНОТОННО РАСТЁТ!              │
-    │  opt(20) ≤ opt(30) ≤ opt(40) ≤ opt(50)                  │
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
+$$
+x_{12}=\frac{b_2-b_1}{m_1-m_2},\qquad
+x_{23}=\frac{b_3-b_2}{m_2-m_3}.
+$$
 
-    D&C OPTIMIZATION:
-    1. Найти opt для СРЕДНЕЙ длины (например, 35см) → скажем, 15
-    2. Для меньших длин: искать opt только в [0, 15]
-    3. Для больших длин: искать opt только в [15, 60]
+The middle line is unnecessary when $x_{12}\ge x_{23}$, because its competitors meet before it can own an interval of the lower envelope. Both denominators are positive; cross multiplication therefore compares their ordering directly with exact Python integers or Kotlin `BigInteger` products. Equality at a breakpoint is covered by the same rule, so a redundant line can be removed without choosing a floating-point epsilon.
 
-    Вместо n проверок для каждой длины → log(n) в среднем!
+At an increasing query coordinate, remove the front line while the next line is at least as good. Its smaller slope means it will remain at least as good at every later coordinate. Each line enters once and can leave each end only once, so the total hull work over $L$ insertions and $Q$ queries is $O(L+Q)$. This is not a worst-case constant bound for every individual call. The class rejects an increasing input slope or a decreasing query coordinate instead of silently returning an invalid answer; an empty hull returns no value.
+
+If query order is arbitrary, a destructive front-pop hull cannot rewind. A non-destructive envelope can support binary search, or a Li Chao tree can handle arbitrary query order. The [authored envelope and Li Chao explanation](https://cp-algorithms.com/geometry/convex_hull_trick.html) develops this single-intersection structure.
+
+A useful concrete recurrence is $D_i=\min_{j<i}(D_j+(x_i-x_j)^2+c)$. Expanding the square gives the query term $x_i^2+c$ plus lines with slope $-2x_j$ and intercept $D_j+x_j^2$. Nondecreasing positions therefore give nonincreasing slopes and increasing queries. Duplicate positions are valid parallel-line cases, and a negative penalty is still well-defined because predecessor indices make the state graph acyclic.
+
+```python
+from dp_optimization_models import MonotoneHull, affine_dp, quadratic_dp
+
+hull = MonotoneHull()
+for slope, intercept in [(10, 50), (5, 100), (2, 200)]:
+    hull.add(slope, intercept)
+assert [hull.query(x) for x in (0, 10, 20, 40)] == [50, 150, 200, 280]
+assert affine_dp([0, 1], [5, -100]) == (0, 5)
+assert quadratic_dp([0, 1, 3], 2) == (0, 3, 9)
 ```
 
-### Аналогия 3: SOS DP как сбор рецептов
+### Li Chao on registered coordinates
 
-```
-    КУЛИНАРНАЯ КНИГА КОМБИНАЦИЙ
+A Li Chao node keeps the better line at its interval's midpoint. Two distinct lines cross at most once, so the losing line can improve on at most one side. Compare at the left endpoint and midpoint, keep the midpoint winner, and recurse with the loser into the potentially useful half. A query takes the minimum among stored lines on its root-to-leaf path.
 
-    Есть 3 ингредиента: Сыр (С), Томат (Т), Базилик (Б)
-
-    Для каждой комбинации храним "очки вкуса":
-    ┌─────────────────────────────────────────────┐
-    │  {}         → 0 очков  (ничего)             │
-    │  {С}        → 5 очков                       │
-    │  {Т}        → 3 очка                        │
-    │  {Б}        → 2 очка                        │
-    │  {С,Т}      → 8 очков                       │
-    │  {С,Б}      → 7 очков                       │
-    │  {Т,Б}      → 5 очков                       │
-    │  {С,Т,Б}    → 10 очков                      │
-    └─────────────────────────────────────────────┘
-
-    ЗАДАЧА: Для каждого набора посчитать СУММУ очков
-            всех его подмножеств.
-
-    F[{С,Т,Б}] = 0 + 5 + 3 + 2 + 8 + 7 + 5 + 10 = 40
-
-    НАИВНО: Для каждого набора перебираем подмножества → O(3^n)
-
-    SOS DP: Добавляем ингредиенты ПО ОДНОМУ:
-
-    Шаг 1 (добавляем Сыр):
-      F[{С}] += F[{}]         → учли {С} и {}
-      F[{С,Т}] += F[{Т}]      → учли {С,Т} и {Т}
-      и т.д.
-
-    Шаг 2 (добавляем Томат):
-      F[{Т}] += F[{}]         → учли {Т} и {} (уже было)
-      F[{С,Т}] += F[{С}]      → учли все подмножества {С,Т}
-      и т.д.
-
-    Шаг 3 (добавляем Базилик):
-      ...
-
-    Каждый бит обрабатывается раз → O(n × 2^n)
-```
-
-### Аналогия 4: Matrix Exponentiation как ускорение машины времени
-
-```
-    МАШИНА ВРЕМЕНИ ДЛЯ КРОЛИКОВ ФИБОНАЧЧИ
-
-    Правило: Каждый месяц количество кроликов = сумма двух предыдущих
-    F(n) = F(n-1) + F(n-2)
-
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  НАИВНО: Считаем по одному месяцу                       │
-    │                                                         │
-    │  Месяц 0: 0 кроликов                                    │
-    │  Месяц 1: 1 кролик                                      │
-    │  Месяц 2: 1 кролик                                      │
-    │  ...                                                    │
-    │  Месяц 1000000000: ??? (слишком долго!)                 │
-    │                                                         │
-    │  МАТРИЧНАЯ МАГИЯ:                                       │
-    │                                                         │
-    │  [F(n)  ]   [1 1]^(n-1)   [F(1)]                        │
-    │  [F(n-1)] = [1 0]       × [F(0)]                        │
-    │                                                         │
-    │  Один "шаг" матрицы = один месяц                        │
-    │  M² = два месяца                                        │
-    │  M⁴ = четыре месяца                                     │
-    │  M^(2^k) = 2^k месяцев                                  │
-    │                                                         │
-    │  M^1000000000 = M^(2^29) × M^(2^28) × ... (30 умножений)│
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
-
-    Вместо миллиарда шагов → 30 матричных умножений!
-```
-
-### Аналогия 5: Knuth Optimization как сужающийся коридор
-
-```
-    ПОИСК ОПТИМАЛЬНОЙ ТОЧКИ В КОРИДОРЕ
-
-    Задача: разбить отрезок на части с минимальной стоимостью
-
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  Для dp[i][j] (отрезок от i до j):                      │
-    │  Ищем оптимальную точку разбиения k                     │
-    │                                                         │
-    │  СВОЙСТВО КВАДРАТНОГО НЕРАВЕНСТВА:                      │
-    │                                                         │
-    │    opt[i][j-1] ≤ opt[i][j] ≤ opt[i+1][j]               │
-    │                                                         │
-    │  Визуализация:                                          │
-    │                                                         │
-    │         j-1      j       j+1                            │
-    │    i   [═══════════════════]  opt ∈ [2, 5]             │
-    │    i+1  [════════════════]    opt ∈ [3, 6]             │
-    │    i+2   [══════════════]     opt ∈ [4, 7]             │
-    │                                                         │
-    │  Коридор допустимых opt СУЖАЕТСЯ!                       │
-    │                                                         │
-    │  Вместо O(n) вариантов для каждой пары (i,j)           │
-    │  → суммарно O(n²) по всем парам!                        │
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
-```
-
-### Числовой пример: Convex Hull Trick
-
-```
-    ЗАДАЧА: dp[i] = min_{j<i} { dp[j] + j² × i }
-
-    Состояния и их "прямые":
-    j=0: dp[0]=0,  slope=0²=0   → y = 0×x + 0
-    j=1: dp[1]=5,  slope=1²=1   → y = 1×x + 5
-    j=2: dp[2]=8,  slope=2²=4   → y = 4×x + 8
-    j=3: dp[3]=10, slope=3²=9   → y = 9×x + 10
-
-    Для i=5 (x=5):
-    j=0: 0×5 + 0  = 0
-    j=1: 1×5 + 5  = 10
-    j=2: 4×5 + 8  = 28
-    j=3: 9×5 + 10 = 55
-
-    Минимум = 0 (при j=0)
-
-    ╔═══════════════════════════════════════════════╗
-    ║  Но CHT не перебирает все j!                  ║
-    ║  Он хранит только "победителей" на огибающей  ║
-    ║  и находит ответ за O(log n) или O(1)         ║
-    ╚═══════════════════════════════════════════════╝
-```
-
-### Когда какую оптимизацию применять
-
-```
-    ┌────────────────────────────────────────────────────────────┐
-    │                  РАСПОЗНАВАНИЕ ПАТТЕРНА                    │
-    ├────────────────────────────────────────────────────────────┤
-    │                                                            │
-    │  dp[i] = min(dp[j] + b[j] × a[i] + c)?                    │
-    │     → CHT (если b[j] монотонно)                           │
-    │     → Li Chao Tree (если b[j] не монотонно)               │
-    │                                                            │
-    │  dp[i][j] = min_{k} { dp[i-1][k] + cost(k,j) }             │
-    │  и opt монотонен?                                          │
-    │     → D&C Optimization                                     │
-    │                                                            │
-    │  dp[i][j] = min_{k} { dp[i][k] + dp[k][j] + cost(i,j) }   │
-    │  и выполняется quadrangle inequality?                      │
-    │     → Knuth Optimization                                   │
-    │                                                            │
-    │  F[mask] = Σ A[submask]?                                   │
-    │     → SOS DP                                               │
-    │                                                            │
-    │  f(n) = линейная комбинация f(n-1), f(n-2), ...?          │
-    │     → Matrix Exponentiation                                │
-    │                                                            │
-    └────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Часть 2: Почему это сложно
-
-### Типичные ошибки студентов
-
-#### Ошибка 1: CHT с неправильным порядком прямых
+This implementation sorts and deduplicates a fixed, nonempty list of integer query coordinates. Its depth is $O(\log q)$ for $q$ distinct registered coordinates, independent of the numerical span between them. Insertions and queries may arrive in arbitrary order; a query at an unregistered coordinate is rejected. Empty-tree queries return no value. Child pointers avoid overflowing a fixed-width heap index as a numerical-domain tree grows. Coordinate comparison and line evaluation still have integer bit costs.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: slopes НЕ монотонны
-val lines = listOf(
-    slope=5,  // ← неправильный порядок!
-    slope=3,
-    slope=7,
-    slope=1
-)
+import dpostudy.*
+import java.math.BigInteger
 
-// ПРОБЛЕМА: Монотонный CHT требует:
-// - Убывающих slopes для минимума
-// - Возрастающих slopes для максимума
-
-// ✅ РЕШЕНИЯ:
-// 1. Отсортировать прямые перед добавлением
-// 2. Использовать Li Chao Tree (не требует монотонности)
-// 3. Использовать set с бинарным поиском
+fun main() {
+    fun b(n: Long) = BigInteger.valueOf(n)
+    val tree = LiChao(listOf(b(-2), b(0), b(3)))
+    tree.add(b(2), b(3))
+    tree.add(b(-1), b(4))
+    check(tree.query(b(3)) == b(1))
+    check(tree.query(b(-2)) == b(-1))
+    check(quadraticDP(listOf(b(0), b(1), b(3)), b(2)) == listOf(b(0), b(3), b(9)))
+}
 ```
 
-**СИМПТОМ:** Получаете WA на некоторых тестах или неправильный ответ.
+## Divide-and-conquer partitioning: narrow candidates across a row
 
-**РЕШЕНИЕ:** Проверьте, что slopes добавляются в правильном порядке, или используйте Li Chao Tree.
+Let $D_g(r)$ be the minimum cost of splitting the prefix `[0, r)` into exactly $g$ nonempty contiguous groups. For an interval cost $C(l,r)$,
 
-#### Ошибка 2: D&C с неправильными границами
+$$
+D_g(r)=\min_{g-1\le k<r}\{D_{g-1}(k)+C(k,r)\}.
+$$
+
+The base is $D_0(0)=0$; other zero-group prefixes are unreachable. Unreachable predecessors remain absent values, so even a negative interval cost cannot accidentally make an impossible state feasible. The implementations skip absent predecessors and keep a consistent **leftmost** minimizer on ties. More groups than elements is impossible, and the empty prefix with zero groups has cost zero.
+
+Suppose the leftmost optimal split in a fixed row never decreases as $r$ increases. Solve the middle output by scanning its legal candidate range. The left half then needs no split greater than that middle optimum, and the right half needs no smaller split. This reduces repeated search across outputs; it does not mean each middle scan has logarithmically many candidates.
+
+```mermaid
+flowchart TD
+    A[Compute row midpoint: scan legal split candidates] --> B[Left outputs: upper split bound is midpoint optimum]
+    A --> C[Right outputs: lower split bound is midpoint optimum]
+    B --> D[Recurse with narrowed ranges]
+    C --> E[Recurse with narrowed ranges]
+```
+
+At a recursion depth, candidate intervals partition the search range apart from shared boundary points. Their total scan work is linear in the row width, up to the number of active subproblems. Over logarithmically many depths this gives $O(n\log n)$ cost evaluations per row and $O(gn\log n)$ across $g$ groups, assuming constant-time interval costs. Prefix sums can supply those costs without rescanning each group.
+
+For the concrete squared-sum cost, require nonnegative values. With $a\le b\le c\le d$, write the sums of `[a,b)`, `[b,c)`, and `[c,d)` as $x,y,z$. Then
+
+$$
+C(a,c)+C(b,d)-C(a,d)-C(b,c)=-2xz\le0.
+$$
+
+This Monge, or quadrangle, inequality is a sufficient condition for ordered row minimizers: adding a previous-row value to each candidate does not change the cross-difference. To see why the tie convention matters, suppose outputs $r_1<r_2$ choose crossing splits $k_1>k_2$, and define $F(k,r)=D_{g-1}(k)+C(k,r)$. Since $k_2$ is a smaller legal candidate at $r_1$, choosing the leftmost optimum $k_1$ requires $F(k_1,r_1)<F(k_2,r_1)$; optimality at $r_2$ also gives $F(k_2,r_2)\le F(k_1,r_2)$. Adding these contradicts the Monge inequality $F(k_2,r_1)+F(k_1,r_2)\le F(k_2,r_2)+F(k_1,r_1)$, so such crossing splits cannot occur. The condition is sufficient rather than necessary; monotone splits can arise for other reasons. The [divide-and-conquer derivation](https://cp-algorithms.com/dynamic_programming/divide-and-conquer-dp.html) explains the search organization.
+
+The generic `partition(..., monotone=True)` requires the caller to prove that monotonicity. It does not certify arbitrary cost callbacks from sampled answers. A test includes a five-element interval-cost table where unrestricted search returns seven but unjustified pruning returns thirteen. `partition_squared` provides a checked nonnegative-input family with the proof above. Both versions reconstruct group boundaries; summing the declared piece costs then checks that the answer refers to actual nonempty pieces.
+
+```python
+from dp_optimization_models import partition_squared
+
+values = [1, 2, 3]
+fast = partition_squared(values, 2)
+reference = partition_squared(values, 2, fast=False)
+assert fast.cost == reference.cost == 18
+assert fast.cuts == (0, 2, 3)
+assert partition_squared([], 0).cuts == (0,)
+assert partition_squared([1], 2) is None
+```
+
+## Knuth's bounds: two neighboring intervals, two hypotheses
+
+Adjacent binary merging is a concrete interval problem. Merging two adjacent piles costs their combined weight; continue until one pile remains. For nonnegative weights and half-open intervals,
+
+$$
+D(i,j)=\min_{i<k<j}\{D(i,k)+D(k,j)+C(i,j)\},
+\qquad C(i,j)=\sum_{t=i}^{j-1}w_t.
+$$
+
+A singleton needs no merge and has cost zero. The implementation treats an empty sequence the same way. Its split table uses the same half-open convention throughout, with singleton boundary entries initialized before longer intervals.
+
+Knuth's optimization uses the bounds $\mathrm{opt}(i,j-1)\le\mathrm{opt}(i,j)\le\mathrm{opt}(i+1,j)$. A standard sufficient theorem requires both the quadrangle inequality and monotonicity of interval cost under containment: $C(b,c)\le C(a,d)$ for $a\le b\le c\le d$. These cost conditions are not themselves the split-point inequality. For nonnegative interval sums, the quadrangle inequality holds with equality and containment monotonicity follows immediately.
+
+```mermaid
+flowchart LR
+    A[Shorter interval: opt i,j-1] --> C[Legal split search for interval i,j]
+    B[Shorter interval: opt i+1,j] --> C
+    C --> D[Intersect bounds with i less than k less than j]
+    D --> E[Record leftmost optimum and a merge-plan split]
+```
+
+The source sample chooses the rightmost minimizer; our functions choose the leftmost. Reflecting an interval reverses its split indices and converts one convention to the other while preserving both cost hypotheses, so either convention gives the corresponding bounds when it is used consistently.
+
+Search only the neighboring-optimum corridor, clipped to legal interior splits. Corridor widths telescope along diagonals: the total is $O(n^2)$ candidate evaluations across the table, even though unrestricted interval search is cubic. A particular interval can still scan a wide range; constant time per cell is not the guarantee. The companion reconstructs a postorder binary merge plan and checks its total cost separately.
+
+Negative pile weights are rejected because they invalidate the supplied containment proof. Conversely, for nonnegative data, `abs(interval_sum)` equals the interval sum and therefore satisfies these conditions; classifying it as universally incompatible would be wrong. Squared sums require their own assumptions. General matrix-chain multiplication has a split-dependent multiplication term and does not automatically fit this interval-only cost. Merging a fixed number greater than two at each step introduces additional constraints; a “Knuth-like” label is not a proof for it.
+
+Knuth's [1971 publication record](https://api.crossref.org/works/10.1007/BF00264289) identifies *Optimum Binary Search Trees*; Yao's [1980 record](https://api.crossref.org/works/10.1145/800141.804691) identifies *Efficient Dynamic Programming Using Quadrangle Inequalities*. Those records verify attribution and chronology, not full-paper reading. The [authored Knuth discussion](https://cp-algorithms.com/dynamic_programming/knuth-optimization.html) states the sufficient conditions used here. An optimal-search-tree implementation also needs a precise successful/unsuccessful search-frequency model; it is not simply this pile-merging function renamed.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: границы оптимума выходят за пределы
-fun compute(i: Int, l: Int, r: Int, optL: Int, optR: Int) {
-    val mid = (l + r) / 2
+import dpostudy.*
+import java.math.BigInteger
 
-    // Ошибка: k может быть больше mid-1!
-    for (k in optL..optR) {  // ← должно быть min(optR, mid-1)
-        // ...
-    }
-}
-
-// ✅ ПРАВИЛЬНО:
-for (k in optL..minOf(optR, mid - 1)) {
-    // k не может быть ≥ mid, так как разбиваем [0..mid] на [0..k] и [k+1..mid]
+fun main() {
+    val values = listOf(1L, 2L, 3L).map { BigInteger.valueOf(it) }
+    check(partitionSquared(values, 2)?.cost == BigInteger.valueOf(18))
+    val fast = adjacentMerge(values)
+    val reference = adjacentMerge(values, fast = false)
+    check(fast.cost == reference.cost && fast.cost == BigInteger.valueOf(9))
+    check(fast.splits.size == 2)
 }
 ```
 
-**СИМПТОМ:** Index out of bounds или неправильный ответ.
+## Subset transforms: factor the aggregation by bits
 
-**РЕШЕНИЕ:** Помните, что opt(i, j) — это точка разбиения МЕЖДУ i и j, поэтому opt < j.
+For every mask, the subset zeta transform computes $F(S)=\sum_{T\subseteq S}A(T)$. Enumerating every `(S,T)` pair takes $3^n$ total pairs: each bit is absent from S, present only in S, or present in both. It is the all-mask computation that has this bound; one fixed mask has $2^{|S|}$ subsets. The [submask-count derivation](https://cp-algorithms.com/algebra/all-submasks.html) explains this distinction.
 
-#### Ошибка 3: SOS DP в неправильном направлении
+Process one bit at a time. After processing a set of bit positions, an entry aggregates exactly the masks obtainable by clearing any of those positions while preserving all unprocessed positions. For a set destination bit, combine the entry with its partner whose bit is clear. The two collections are disjoint, so no subset is counted twice. Repeating this for all bits performs $n2^{n-1}$ additions when $n>0$, using $2^n$ cells.
+
+```mermaid
+flowchart LR
+    A[Before bit b: processed-bit subsets already aggregated] --> B[Destination has bit b set]
+    A --> C[Partner has bit b clear]
+    B --> D[Disjoint groups: retain b or clear b]
+    C --> D
+    D --> E[Combine once, then move to the next bit]
+```
+
+For superset sums, update destinations with the bit clear from partners with it set. Reversing numerical mask iteration alone does not turn subsets into supersets. During a single bit stage, the partner side is not updated, so ascending or descending mask order can work with the correct destination/source rule. The bit loop remains the stage boundary.
+
+Additive Möbius inversion replaces each stage's addition by subtraction. It works over integers and over residues modulo any positive modulus, because its inverse stages use subtraction rather than division. Under modulus one every value is zero, and inversion recovers those normalized residues. The [SOS tutorial](https://usaco.guide/adv/dp-sos?lang=cpp) supplies the processed-bit interpretation.
+
+Forward aggregation is not restricted to addition: associative commutative operations such as minimum, maximum, or XOR can combine the same disjoint groups. An inverse needs additional algebraic structure. Maximum loses information: arrays `[2, 1]` and `[2, 2]` produce the same subset maxima. Subtraction cannot recover which original array was supplied. The Python `subset_fold` exposes forward aggregation, while `zeta(..., inverse=True)` specifically implements additive inversion.
+
+```python
+from dp_optimization_models import zeta, subset_fold
+
+values = [1, 2, 3, 4]
+assert zeta(values) == (1, 3, 4, 10)
+assert zeta(values, supersets=True) == (10, 6, 7, 4)
+assert zeta(zeta(values), inverse=True) == tuple(values)
+assert zeta(zeta(values, modulus=6), inverse=True, modulus=6) == tuple(values)
+assert subset_fold([2, 1], max) == subset_fold([2, 2], max)
+```
+
+Array length must be a nonzero power of two; length one represents a zero-bit universe. An empty vector does not. Deriving the bit count from the validated length avoids a mismatched `n` argument or an overflowing `1 shl n` calculation. Allocation and integer-size costs remain real even when the transform's operation count is optimal for this representation.
+
+## Matrix powers: compose a stationary transition
+
+A fixed linear transition $v_{t+1}=Mv_t$ gives $v_{t+s}=M^s v_t$. Associativity permits repeated squaring; commutativity is unnecessary. For a $k$-term recurrence with coefficients $c_1,\ldots,c_k$, use the state `[f(t), f(t-1), ..., f(t-k+1)]`. The companion matrix's first row is the coefficients and its remaining rows shift older values down.
+
+The implementation accepts initial values `[f(0), ..., f(k-1)]`. If the requested index is smaller than $k$, return its initial value. Otherwise raise the companion matrix to `index - k + 1` and apply it to the reversed initial vector. This handles Fibonacci and higher-order recurrences without an incorrect one-size-fits-all `M^(n-1)` base. An affine constant can be represented by adding a coordinate fixed at one. If the coefficients vary with time, each step can use a different matrix, so one stationary power is justified only after an additional structure, such as a known repeating block of transitions, has been proved.
+
+The exponent is nonnegative. At exponent zero, return the identity, normalized under the chosen modulus. A negative exponent would require an inverse and a different contract. Python uses exact integers and Kotlin uses `BigInteger`; reducing a product **after fixed-width overflow** cannot restore it. Neither can a `multiplyMod` helper that performs the same overflowing multiplication internally. The [official BigInteger API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/math/BigInteger.html) documents the exact numeric operations used.
+
+```mermaid
+flowchart LR
+    A[Exponent 13: binary 1101] --> B[Powers needed: M, M⁴, M⁸]
+    B --> C[Three squarings build M², M⁴, M⁸]
+    C --> D[Three accumulator products select the set bits]
+    D --> E[M¹³ with six matrix multiplications in this implementation]
+```
+
+For a positive exponent $e$, the supplied loop performs `floor(log2(e))` squarings and `popcount(e)` accumulator products, avoiding an unused final square. At $10^9$, those counts are twenty-nine and thirteen: forty-two matrix multiplications, not exactly thirty. Exponent zero performs none. The [binary-exponentiation derivation](https://cp-algorithms.com/algebra/binary-exp.html) explains the logarithmic composition count. Dense multiplication costs $O(k^3)$ scalar operations, so the power costs $O(k^3\log e)$; direct scalar recurrence evaluation costs $O(ke)$, and a transition matrix–vector step costs $O(k^2)$.
+
+Exact Fibonacci output at index $e$ has $\Theta(e)$ bits, so logarithmically many matrix products do not imply logarithmic bit work or a small output. Modular answers keep value sizes bounded by the modulus. Signed coefficients are allowed, and every modular entry is normalized to a residue from zero through modulus minus one. A prime-field assumption is unnecessary.
+
+```python
+from dp_optimization_models import matrix_power, linear_recurrence, count_walks
+
+power = matrix_power([[1]], 10**9)
+assert (power.squarings, power.accumulator_products) == (29, 13)
+assert matrix_power([[3]], 0, modulus=1).matrix == ((0,),)
+assert linear_recurrence([1, 1], [0, 1], 100) == 354224848179261915075
+assert linear_recurrence([2, -1], [0, 1], 100, modulus=6) == 4
+assert count_walks([[0, 2], [1, 0]], 2) == ((2, 0), (0, 2))
+```
+
+An adjacency entry records directed edge multiplicity. Its $e$th power counts **walks of exactly $e$ edges**, including repeated vertices and edges, not only simple paths. At length zero the identity counts one empty walk from each vertex to itself. Parallel edges contribute distinct choices, and loops are permitted. For a walk from $u$ to $v$ with $t+1$ edges, choosing its penultimate vertex $w$ partitions the possibilities into disjoint classes, and each class has $(A^t)_{uw}A_{wv}$ choices because an earlier walk can be followed by any of the corresponding final edges. The [fixed-length walk derivation](https://cp-algorithms.com/graph/fixed_length_paths.html) proves the multiplication rule by concatenating choices. Other semirings can express exact-length minimum-cost walks, but that min-plus variant is not implemented here.
 
 ```kotlin
-// ❌ НЕПРАВИЛЬНО: хотели superset sum, получили subset sum
-// Или наоборот
+import dpostudy.*
+import java.math.BigInteger
 
-// SUBSET SUM: F[mask] = Σ A[submask] где submask ⊆ mask
-for (i in 0 until n) {
-    for (mask in 0 until size) {
-        if ((mask and (1 shl i)) != 0) {
-            dp[mask] += dp[mask xor (1 shl i)]  // Добавляем подмаску
-        }
-    }
-}
-
-// SUPERSET SUM: F[mask] = Σ A[supermask] где mask ⊆ supermask
-for (i in 0 until n) {
-    for (mask in size-1 downTo 0) {  // ← обратный порядок!
-        if ((mask and (1 shl i)) == 0) {  // ← бит НЕ установлен
-            dp[mask] += dp[mask or (1 shl i)]  // Добавляем супермаску
-        }
-    }
+fun main() {
+    fun b(n: Long) = BigInteger.valueOf(n)
+    val values = listOf(b(1), b(2), b(3), b(4))
+    check(zeta(zeta(values), inverse = true) == values)
+    val p = matrixPower(listOf(listOf(b(1))), b(1_000_000_000))
+    check(p.squarings == 29 && p.accumulatorProducts == 13)
+    check(linearRecurrence(listOf(b(1), b(1)), listOf(b(0), b(1)), b(100)) == BigInteger("354224848179261915075"))
+    check(countWalks(listOf(listOf(b(0), b(2)), listOf(b(1), b(0))), b(2))[0][0] == b(2))
 }
 ```
 
-**СИМПТОМ:** Получаете сумму не тех подмножеств.
-
-**РЕШЕНИЕ:** Чётко определите, что нужно: subset sum (⊆) или superset sum (⊇).
-
-#### Ошибка 4: Matrix Exponentiation с переполнением
-
-```kotlin
-// ❌ НЕПРАВИЛЬНО: переполнение при умножении
-fun multiply(a: Array<LongArray>, b: Array<LongArray>) {
-    for (i in 0 until k) {
-        for (j in 0 until k) {
-            for (l in 0 until k) {
-                result[i][j] += a[i][l] * b[l][j]  // ← переполнение!
-            }
-        }
-    }
-}
-
-// ✅ ПРАВИЛЬНО: модуль после каждого умножения
-for (l in 0 until k) {
-    result[i][j] = (result[i][j] + a[i][l] * b[l][j] % mod) % mod
-}
-
-// ИЛИ: использовать multiplyMod для больших чисел
-fun multiplyMod(a: Long, b: Long, mod: Long): Long {
-    return ((a % mod) * (b % mod)) % mod
-}
-```
-
-**СИМПТОМ:** Отрицательные числа, неправильный ответ, краш.
-
-**РЕШЕНИЕ:** Всегда применяйте модуль после каждого умножения.
-
-#### Ошибка 5: Неправильное распознавание паттерна
-
-```
-    ТИПИЧНЫЕ ОШИБКИ РАСПОЗНАВАНИЯ:
-
-    ❌ "Вижу min — это CHT!"
-       Нет! CHT только для dp[j] + b[j]×a[i]
-       Нужна структура "наклон × координата"
-
-    ❌ "Вижу разбиение на подотрезки — это Knuth!"
-       Нет! Knuth требует quadrangle inequality
-       Проверьте: cost(a,c) + cost(b,d) ≤ cost(a,d) + cost(b,c)
-
-    ❌ "Вижу битовые маски — это SOS!"
-       Нет! SOS только для СУММЫ по подмножествам
-       Для других операций (min, max, xor) — другие техники
-
-    ❌ "Это линейная рекуррентность — матрицы!"
-       Да, но только если переменных мало (k небольшое)
-       O(k³ log n) плохо для больших k
-```
-
-**СИМПТОМ:** TLE или WA после применения "оптимизации".
-
-**РЕШЕНИЕ:** Тщательно проверяйте условия применимости каждой техники.
-
-#### Ошибка 6: Knuth без проверки quadrangle inequality
-
-```
-    QUADRANGLE INEQUALITY (условие Кнута):
-
-    cost(a, c) + cost(b, d) ≤ cost(a, d) + cost(b, c)
-    для всех a ≤ b ≤ c ≤ d
-
-    ПРИМЕРЫ ГДЕ РАБОТАЕТ:
-    ✓ cost(i, j) = (sum[j] - sum[i])²  (сумма квадратов)
-    ✓ cost(i, j) = freq[i..j] × (j - i)  (Optimal BST)
-
-    ПРИМЕРЫ ГДЕ НЕ РАБОТАЕТ:
-    ✗ cost(i, j) = max(a[i..j])  (максимум на отрезке)
-    ✗ cost(i, j) = |sum[j] - sum[i]|  (абсолютное значение)
-```
-
-**СИМПТОМ:** WA на определённых тестах.
-
-**РЕШЕНИЕ:** Математически докажите quadrangle inequality перед применением Knuth.
-
----
-
-## Часть 3: Ментальные модели
-
-### Модель 1: CHT как выбор лучшей стратегии
-
-```
-    ВЫБОР ТАРИФНОГО ПЛАНА
-
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  Каждое состояние j = тарифный план                    │
-    │  - Фиксированная часть: dp[j] (абонентская плата)      │
-    │  - Переменная часть: b[j] × a[i] (плата за использование)│
-    │                                                         │
-    │  Запрос a[i] = "сколько использовал"                   │
-    │  Ответ = лучший тариф для данного использования        │
-    │                                                         │
-    │  CHT строит "карту победителей":                        │
-    │  - При малом использовании → тариф А лучше             │
-    │  - При среднем → тариф Б                               │
-    │  - При большом → тариф В                               │
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Любой DP с формой dp[j] + b[j]×a[i]. Ключ — распознать "наклон × координата".
-
-### Модель 2: D&C как бинарный поиск для оптимума
-
-```
-    ПОИСК МЕДИАНЫ ОПТИМУМА
-
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  Знаем: opt(i, j) монотонно растёт с j                 │
-    │                                                         │
-    │  Вместо поиска opt для каждого j отдельно:             │
-    │                                                         │
-    │  1. Найти opt для СРЕДНЕГО j = mid                     │
-    │  2. Левая половина: opt ≤ opt(mid)                     │
-    │  3. Правая половина: opt ≥ opt(mid)                    │
-    │  4. Рекурсия!                                           │
-    │                                                         │
-    │  Суммарная работа:                                      │
-    │  - Уровень 0: просмотрели [0, n] для mid              │
-    │  - Уровень 1: два вызова, но суммарный диапазон = n    │
-    │  - ...                                                  │
-    │  - log(n) уровней, каждый = O(n) работы                │
-    │  - Итого: O(n log n)                                    │
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** DP с монотонностью оптимальной точки разбиения.
-
-### Модель 3: SOS как последовательное включение переключателей
-
-```
-    ПАНЕЛЬ ПЕРЕКЛЮЧАТЕЛЕЙ
-
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  n переключателей: [1] [2] [3] ... [n]                 │
-    │                                                         │
-    │  Состояние mask = какие переключатели включены         │
-    │                                                         │
-    │  SOS DP по битам:                                       │
-    │                                                         │
-    │  Бит 0: dp[mask] += dp[mask с выкл. битом 0]           │
-    │         "Добавили вклад состояний, где бит 0 выключен" │
-    │                                                         │
-    │  Бит 1: dp[mask] += dp[mask с выкл. битом 1]           │
-    │         "Добавили вклад состояний, где бит 1 выключен" │
-    │                                                         │
-    │  После всех битов:                                      │
-    │  dp[mask] = сумма по ВСЕМ подмножествам mask           │
-    │                                                         │
-    │  Каждый бит обрабатывается ОДИН раз → O(n × 2^n)       │
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Сумма (или другая ассоциативная операция) по подмножествам битовой маски.
-
-### Модель 4: Matrix Exponentiation как телепортация во времени
-
-```
-    ВРЕМЕННОЙ ПРЫЖОК
-
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  Обычное DP: шаг за шагом                               │
-    │                                                         │
-    │  F(0) → F(1) → F(2) → ... → F(n)                       │
-    │         M       M           M      (n умножений)        │
-    │                                                         │
-    │  Matrix Exponentiation: прыжки степенями двойки         │
-    │                                                         │
-    │  F(0) → F(1) → F(2) → F(4) → F(8) → ... → F(n)         │
-    │         M       M²      M⁴      M⁸       (log n прыжков)│
-    │                                                         │
-    │  Как вычислить M⁸?                                      │
-    │  M⁸ = (M⁴)² = ((M²)²)²                                  │
-    │                                                         │
-    │  Три возведения в квадрат вместо семи умножений!       │
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Линейные рекуррентности с большим n и малым числом состояний k.
-
-### Модель 5: Общая модель "Структура в DP"
-
-```
-    СТРУКТУРА ДАННЫХ ВНУТРИ DP
-
-    ┌─────────────────────────────────────────────────────────┐
-    │                                                         │
-    │  Идея: вместо перебора всех предыдущих состояний       │
-    │        храним их в СПЕЦИАЛЬНОЙ СТРУКТУРЕ               │
-    │                                                         │
-    │  ┌──────────────┬─────────────────────────────────┐    │
-    │  │  Операция    │  Структура                      │    │
-    │  ├──────────────┼─────────────────────────────────┤    │
-    │  │  min(a×x+b)  │  Convex Hull / Li Chao Tree     │    │
-    │  │  sum(mask)   │  SOS Array                      │    │
-    │  │  range min   │  Segment Tree / Sparse Table    │    │
-    │  │  prefix sum  │  BIT / Prefix Array             │    │
-    │  └──────────────┴─────────────────────────────────┘    │
-    │                                                         │
-    │  Ключ: распознать КАКУЮ операцию нужно ускорить        │
-    │        и выбрать ПРАВИЛЬНУЮ структуру данных           │
-    │                                                         │
-    └─────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Любой DP с "медленным" переходом. Ищите повторяющуюся операцию.
-
-### Сравнение ментальных моделей
-
-| Модель | Техника | Ключевая интуиция |
-|--------|---------|-------------------|
-| Выбор тарифа | CHT | Прямые, нижняя огибающая |
-| Бинарный поиск | D&C | Монотонность сужает диапазон |
-| Переключатели | SOS | Биты добавляем последовательно |
-| Телепортация | Matrix | Прыжки степенями двойки |
-| Структура в DP | Все | Операция → подходящая структура |
-
----
-
-## Зачем это нужно?
-
-### Проблема: DP слишком медленное
-
-Динамическое программирование -- один из самых мощных алгоритмических инструментов. Но у него есть фундаментальная проблема: для вычисления каждого состояния часто нужно перебрать все предыдущие состояния. Если состояний n, то для каждого мы перебираем O(n) предыдущих, получая O(n^2). Для задач разбиения на k частей -- O(kn^2) или даже O(n^3).
-
-При n = 10^5 (типичный constraint в олимпиадных задачах) O(n^2) = 10^10 операций -- это timeout. Нужно O(n log n) или O(n).
-
-Аналогия: представьте, что вы ищете лучшего поставщика для каждого из n магазинов. Наивный подход -- для каждого магазина обзвонить ВСЕХ поставщиков. Но если вы знаете, что поставщики "специализируются" по регионам (поставщик А лучше для западных магазинов, Б -- для восточных), вы можете заранее построить "карту лучших поставщиков" и для каждого магазина сразу найти ответ.
-
-Оптимизации DP работают по тому же принципу: они обнаруживают СТРУКТУРУ в переходах DP и используют её для ускорения.
-
-**Проблема формально:**
-
-```
-dp[i] = min(dp[j] + cost(j, i)) для j < i
-
-Наивно: O(n^2) — проверяем все j для каждого i
-После оптимизации: O(n log n) или даже O(n)
-
-Для n = 10^5: 10^10 → 10^6 операций
-```
-
----
-
-### Две ключевые идеи: Knuth и Convex Hull Trick
-
-Все оптимизации DP сводятся к одной фундаментальной идее: **не перебирать все предыдущие состояния, а использовать структуру задачи, чтобы сразу найти оптимальное**.
-
-**Оптимизация Кнута** основана на наблюдении, что оптимальная точка разбиения МОНОТОННА: если для отрезка длины 20 лучшая точка разреза -- позиция 8, то для отрезка длины 21 она будет >= 8. Это позволяет сузить диапазон поиска. Кнут доказал это свойство для задачи Optimal Binary Search Tree в 1971 году, но условие применимо ко многим задачам разбиения на подотрезки.
-
-Почему монотонность работает? Представьте разрезание верёвки на части минимальной стоимости. Если верёвка стала длиннее, оптимальная точка первого разреза сдвинется вправо (или останется на месте), но не сдвинется влево. Это интуитивно: дополнительная длина "тянет" оптимум правее. Формальное условие для этого -- quadrangle inequality на функции стоимости: cost(a,c) + cost(b,d) <= cost(a,d) + cost(b,c) для a <= b <= c <= d.
-
-**Convex Hull Trick** основан на геометрической интерпретации. Если переход DP можно записать как dp[i] = min(dp[j] + b[j] * a[i]), то каждое состояние j определяет ЛИНЕЙНУЮ ФУНКЦИЮ y = b[j] * x + dp[j]. Для каждого i мы ищем минимум этих функций в точке x = a[i]. Минимум линейных функций -- это нижняя выпуклая оболочка (convex hull), и для неё можно эффективно поддерживать структуру данных.
-
-Почему это работает? Вспомните тарифы такси (аналогия из раздела выше). Каждый тариф -- прямая. Нижняя огибающая показывает лучший тариф для каждого расстояния. Если добавлять тарифы с монотонно убывающим наклоном и запрашивать расстояния в порядке возрастания, оболочку можно поддерживать за амортизированный O(1) на операцию.
-
-**Обзор оптимизаций:**
-
-| Техника | Условие | Сложность |
-|---------|---------|-----------|
-| Convex Hull Trick | dp[j] + b[j]×a[i] | O(n) или O(n log n) |
-| D&C Optimization | opt(i,j) ≤ opt(i,j+1) | O(n log n) |
-| Knuth Optimization | opt(i,j-1) ≤ opt(i,j) ≤ opt(i+1,j) | O(n²) → O(n²) с меньшей константой |
-| SOS DP | Сумма по подмножествам | O(n×2^n) |
-| Matrix Exponentiation | Линейная рекуррентность | O(k³ log n) |
-
----
-
-## Convex Hull Trick (CHT)
-
-### Когда применять
-
-```
-Рекуррентность вида:
-dp[i] = min_{j<i} { dp[j] + b[j] × a[i] }
-
-где b[j] — "наклон", a[i] — "x-координата"
-
-Интерпретация:
-- Каждое j задаёт прямую y = b[j]×x + dp[j]
-- Для каждого i ищем минимум в точке x = a[i]
-- Минимум достигается на нижней огибающей (convex hull)
-```
-
-### Визуализация
-
-```
-y = b[0]×x + dp[0]  ─────────╲
-y = b[1]×x + dp[1]  ────────╲ ╲
-y = b[2]×x + dp[2]  ──────╲  ╲ ╲
-                           ╲  ╲ ╲
-                            ╲──╲─╲───→ x
-                              нижняя огибающая
-
-Каждая прямая "побеждает" на каком-то интервале x.
-```
-
-### Реализация (монотонные наклоны)
-
-```kotlin
-/**
- * CONVEX HULL TRICK — оптимизация DP вида dp[i] = min(dp[j] + b[j] × a[i])
- *
- * Интерпретация:
- * - Каждое j задаёт прямую: y = b[j] × x + dp[j]
- *   где slope = b[j], intercept = dp[j]
- * - Для x = a[i] ищем прямую с минимальным y
- * - Минимум достигается на нижней выпуклой оболочке
- */
-class ConvexHullTrickMin {
-    // Храним прямые как (slope, intercept) = (m, b) для y = mx + b
-    private val lines = ArrayDeque<Pair<Long, Long>>()
-
-    /**
-     * ПРОВЕРКА: нужна ли средняя прямая l2?
-     *
-     * l2 не нужна, если она НИКОГДА не побеждает:
-     * - Пересечение l1 и l3 левее пересечения l1 и l2
-     * - Значит l3 "обгоняет" l2 до того, как l2 станет лучше l1
-     *
-     * Математика (без деления, чтобы избежать float):
-     * x(l1,l2) ≥ x(l1,l3)
-     * (b1-b2)/(m2-m1) ≥ (b1-b3)/(m3-m1)
-     * Перемножаем крест-накрест (учитывая знаки)
-     */
-    private fun bad(l1: Pair<Long, Long>, l2: Pair<Long, Long>, l3: Pair<Long, Long>): Boolean {
-        return (l3.second - l1.second) * (l1.first - l2.first) <=
-               (l2.second - l1.second) * (l1.first - l3.first)
-    }
-
-    /**
-     * ДОБАВЛЕНИЕ ПРЯМОЙ y = slope × x + intercept
-     *
-     * Требование: slopes добавляются в УБЫВАЮЩЕМ порядке
-     * (типично когда b[j] убывает с ростом j)
-     */
-    fun addLine(slope: Long, intercept: Long) {
-        val line = slope to intercept
-
-        // Удаляем с конца прямые, которые стали бесполезными
-        // после добавления новой прямой
-        while (lines.size >= 2 && bad(lines[lines.size - 2], lines.last(), line)) {
-            lines.removeLast()
-        }
-
-        lines.addLast(line)
-    }
-
-    /**
-     * ЗАПРОС МИНИМУМА в точке x
-     *
-     * Требование: x возрастают (offline монотонные запросы)
-     * Это позволяет амортизированно O(1) на запрос
-     */
-    fun query(x: Long): Long {
-        // Удаляем с начала прямые, которые уже не оптимальны
-        // Если первая прямая хуже второй при текущем x,
-        // она будет хуже и при всех бОльших x
-        while (lines.size >= 2 && eval(lines[0], x) >= eval(lines[1], x)) {
-            lines.removeFirst()
-        }
-
-        return eval(lines.first(), x)
-    }
-
-    private fun eval(line: Pair<Long, Long>, x: Long): Long {
-        return line.first * x + line.second
-    }
-}
-```
-
-### Реализация (произвольный порядок) — Li Chao Tree
-
-```kotlin
-class LiChaoTree(private val lo: Long, private val hi: Long) {
-    data class Line(val m: Long, val b: Long) {
-        fun eval(x: Long) = m * x + b
-    }
-
-    private val tree = mutableMapOf<Int, Line>()
-
-    /**
-     * ДОБАВЛЕНИЕ ПРЯМОЙ в Li Chao Tree
-     *
-     * В отличие от монотонного CHT, здесь:
-     * - Прямые можно добавлять в ЛЮБОМ порядке
-     * - Запросы тоже в любом порядке
-     * - Сложность O(log(range)) на операцию
-     */
-    fun addLine(m: Long, b: Long) {
-        addLine(Line(m, b), 1, lo, hi)
-    }
-
-    private fun addLine(newLine: Line, node: Int, l: Long, r: Long) {
-        if (l > r) return
-
-        val mid = l + (r - l) / 2
-        val curLine = tree[node]
-
-        // Если узел пустой — просто записываем прямую
-        if (curLine == null) {
-            tree[node] = newLine
-            return
-        }
-
-        val leftBetter = newLine.eval(l) < curLine.eval(l)
-        val midBetter = newLine.eval(mid) < curLine.eval(mid)
-
-        if (midBetter) {
-            tree[node] = newLine
-        }
-
-        val winnerLine = if (midBetter) curLine else newLine
-
-        if (l == r) return
-
-        /**
-         * РЕКУРСИВНОЕ ОБНОВЛЕНИЕ
-         *
-         * Если знак "лучше" меняется между l и mid:
-         * - Прямые пересекаются в левой половине
-         * - Надо обновить левое поддерево
-         *
-         * Если знак одинаковый:
-         * - Пересечение в правой половине (или нет вообще)
-         * - Обновляем правое поддерево
-         */
-        if (leftBetter != midBetter) {
-            addLine(winnerLine, 2 * node, l, mid)
-        } else {
-            addLine(winnerLine, 2 * node + 1, mid + 1, r)
-        }
-    }
-
-    /**
-     * ЗАПРОС МИНИМУМА в точке x
-     *
-     * Идём по дереву от корня, собирая минимум
-     * Каждый узел на пути может дать лучший ответ
-     */
-    fun query(x: Long): Long {
-        return query(x, 1, lo, hi)
-    }
-
-    private fun query(x: Long, node: Int, l: Long, r: Long): Long {
-        if (l > r || node !in tree) return Long.MAX_VALUE
-
-        val mid = l + (r - l) / 2
-        val cur = tree[node]?.eval(x) ?: Long.MAX_VALUE
-
-        return if (x <= mid) {
-            minOf(cur, query(x, 2 * node, l, mid))
-        } else {
-            minOf(cur, query(x, 2 * node + 1, mid + 1, r))
-        }
-    }
-}
-```
-
-**Сложность:**
-- Монотонный CHT: O(n) amortized
-- Li Chao Tree: O(log(range)) per operation
-
----
-
-## Divide & Conquer Optimization
-
-### Когда применять
-
-```
-dp[i][j] = min_{k≤j} { dp[i-1][k] + cost(k+1, j) }
-
-Условие: opt(i, j) ≤ opt(i, j+1)
-(оптимальная точка разбиения монотонна)
-
-Достаточное условие (quadrangle inequality):
-cost(a,c) + cost(b,d) ≤ cost(a,d) + cost(b,c) для a < b < c < d
-```
-
-### Реализация
-
-```kotlin
-class DivideConquerDP(
-    private val n: Int,
-    private val k: Int,
-    private val cost: (Int, Int) -> Long  // cost(l, r)
-) {
-    private val INF = Long.MAX_VALUE / 2
-    private val dp = Array(k + 1) { LongArray(n + 1) { INF } }
-
-    fun solve(): Long {
-        // База: разбить 0 элементов на 0 групп стоит 0
-        dp[0][0] = 0
-
-        for (i in 1..k) {
-            compute(i, 1, n, 0, n - 1)
-        }
-
-        return dp[k][n]
-    }
-
-    /**
-     * DIVIDE & CONQUER OPTIMIZATION
-     *
-     * Вычисляем dp[i][l..r], зная что оптимальная точка разбиения
-     * opt лежит в диапазоне [optL, optR]
-     *
-     * Идея:
-     * 1. Находим opt для mid = (l+r)/2
-     * 2. Для левой части [l, mid-1]: opt ∈ [optL, opt]
-     * 3. Для правой части [mid+1, r]: opt ∈ [opt, optR]
-     *
-     * Почему это работает?
-     * Условие монотонности: opt(i, j) ≤ opt(i, j+1)
-     * Если opt для mid = k, то для j < mid оптимум ≤ k,
-     * а для j > mid оптимум ≥ k
-     */
-    private fun compute(i: Int, l: Int, r: Int, optL: Int, optR: Int) {
-        if (l > r) return
-
-        val mid = (l + r) / 2
-        var opt = optL
-
-        // Находим оптимальное k для dp[i][mid]
-        // перебираем k от optL до min(optR, mid-1)
-        for (k in optL..minOf(optR, mid - 1)) {
-            val candidate = dp[i - 1][k] + cost(k + 1, mid)
-            if (candidate < dp[i][mid]) {
-                dp[i][mid] = candidate
-                opt = k
-            }
-        }
-
-        // Рекурсивно обрабатываем левую и правую части
-        // с сужением диапазона поиска оптимума
-        compute(i, l, mid - 1, optL, opt)
-        compute(i, mid + 1, r, opt, optR)
-    }
-}
-```
-
-**Сложность:** O(k × n log n)
-
----
-
-## SOS DP (Sum over Subsets)
-
-### Когда применять
-
-```
-Дан массив A[mask] для всех масок 0..2^n-1
-Найти F[mask] = Σ A[submask] для всех submask ⊆ mask
-
-Наивно: O(3^n) — перебор всех пар (mask, submask)
-SOS DP: O(n × 2^n)
-```
-
-### Визуализация
-
-```
-n = 3, mask = 101 (binary)
-
-Подмаски: 000, 001, 100, 101
-F[101] = A[000] + A[001] + A[100] + A[101]
-
-Идея: добавляем по одному биту
-dp[mask][i] = сумма по submask, которые отличаются от mask
-              только в первых i битах
-```
-
-### Реализация
-
-```kotlin
-/**
- * SUM OVER SUBSETS (SOS) DP
- *
- * Вычисляем F[mask] = Σ A[submask] для всех submask ⊆ mask
- *
- * Наивно: O(3^n) — перебираем все пары (mask, submask)
- * SOS DP: O(n × 2^n) — добавляем по одному биту
- */
-fun sosDP(a: IntArray, n: Int): LongArray {
-    val size = 1 shl n
-    val dp = LongArray(size) { a[it].toLong() }
-
-    /**
-     * КЛЮЧЕВАЯ ИДЕЯ: добавляем биты последовательно
-     *
-     * dp[mask] после итерации i = сумма по submask,
-     * которые отличаются от mask только в первых i битах
-     *
-     * ПРИМЕР: n=3, mask=101
-     * После i=0: dp[101] содержит A[101] + A[100] (бит 0 может быть 0 или 1)
-     * После i=1: без изменений (бит 1 уже 0)
-     * После i=2: dp[101] содержит всю сумму по подмаскам
-     */
-    for (i in 0 until n) {
-        for (mask in 0 until size) {
-            /**
-             * Если i-й бит установлен:
-             * dp[mask] += dp[mask с выключенным i-м битом]
-             *
-             * mask XOR (1 << i) выключает i-й бит
-             *
-             * Это добавляет все подмаски, у которых i-й бит = 0
-             */
-            if ((mask and (1 shl i)) != 0) {
-                dp[mask] += dp[mask xor (1 shl i)]
-            }
-        }
-    }
-
-    return dp
-}
-
-// Использование
-val a = intArrayOf(1, 2, 3, 4, 5, 6, 7, 8)  // для n=3
-val f = sosDP(a, 3)
-// f[mask] = сумма a[submask] для всех submask ⊆ mask
-```
-
-### Обратное SOS DP (Mobius Transform)
-
-```kotlin
-fun inverseSosDP(f: LongArray, n: Int): LongArray {
-    val size = 1 shl n
-    val a = f.copyOf()
-
-    for (i in 0 until n) {
-        for (mask in 0 until size) {
-            if ((mask and (1 shl i)) != 0) {
-                a[mask] -= a[mask xor (1 shl i)]
-            }
-        }
-    }
-
-    return a
-}
-```
-
-**Сложность:** O(n × 2^n)
-
----
-
-## Matrix Exponentiation
-
-### Когда применять
-
-```
-Линейная рекуррентность:
-f(n) = c₁×f(n-1) + c₂×f(n-2) + ... + cₖ×f(n-k)
-
-Примеры:
-- Fibonacci: f(n) = f(n-1) + f(n-2)
-- Tribonacci: f(n) = f(n-1) + f(n-2) + f(n-3)
-- Количество путей в графе длины n
-```
-
-### Матричная форма
-
-```
-[f(n)  ]   [c₁ c₂ ... cₖ]   [f(n-1)]
-[f(n-1)] = [1  0  ... 0 ] × [f(n-2)]
-[...]      [0  1  ... 0 ]   [...]
-[f(n-k+1)] [0  0  ... 0 ]   [f(n-k)]
-
-Или: F(n) = M × F(n-1) = M^(n-1) × F(1)
-```
-
-### Реализация
-
-```kotlin
-/**
- * MATRIX EXPONENTIATION
- *
- * Вычисляем M^n за O(k³ × log n)
- *
- * Применение:
- * - Линейные рекуррентности: f(n) = c₁f(n-1) + c₂f(n-2) + ...
- * - Количество путей в графе
- * - Системы линейных рекуррентностей
- */
-class MatrixExponentiation(private val k: Int, private val mod: Long) {
-    /**
-     * УМНОЖЕНИЕ МАТРИЦ k×k
-     *
-     * result[i][j] = Σ a[i][l] × b[l][j]
-     * Сложность: O(k³)
-     */
-    fun multiply(a: Array<LongArray>, b: Array<LongArray>): Array<LongArray> {
-        val result = Array(k) { LongArray(k) }
-
-        for (i in 0 until k) {
-            for (j in 0 until k) {
-                for (l in 0 until k) {
-                    result[i][j] = (result[i][j] + a[i][l] * b[l][j]) % mod
-                }
-            }
-        }
-
-        return result
-    }
-
-    /**
-     * БЫСТРОЕ ВОЗВЕДЕНИЕ В СТЕПЕНЬ
-     *
-     * M^n = M^(n/2) × M^(n/2) для чётного n
-     * M^n = M × M^(n-1) для нечётного n
-     *
-     * Бинарное представление n → log(n) умножений
-     */
-    fun power(matrix: Array<LongArray>, n: Long): Array<LongArray> {
-        // Единичная матрица E: E×M = M×E = M
-        var result = Array(k) { i -> LongArray(k) { j -> if (i == j) 1L else 0L } }
-        var base = matrix.map { it.copyOf() }.toTypedArray()
-        var exp = n
-
-        while (exp > 0) {
-            if (exp and 1L == 1L) {
-                result = multiply(result, base)
-            }
-            base = multiply(base, base)
-            exp = exp shr 1
-        }
-
-        return result
-    }
-}
-
-// Пример: Fibonacci
-fun fibonacci(n: Long, mod: Long = 1_000_000_007): Long {
-    if (n <= 1) return n
-
-    val matExp = MatrixExponentiation(2, mod)
-
-    // [F(n), F(n-1)] = [[1,1],[1,0]]^(n-1) × [F(1), F(0)]
-    val matrix = arrayOf(
-        longArrayOf(1, 1),
-        longArrayOf(1, 0)
-    )
-
-    val result = matExp.power(matrix, n - 1)
-
-    // result[0][0] * F(1) + result[0][1] * F(0) = result[0][0] * 1 + result[0][1] * 0
-    return result[0][0]
-}
-```
-
-### Пример: количество путей длины n в графе
-
-```kotlin
-/**
- * КОЛИЧЕСТВО ПУТЕЙ ДЛИНЫ n В ГРАФЕ
- *
- * Факт: если M — матрица смежности,
- * то M^n[i][j] = количество путей длины n из i в j
- *
- * Почему? Индукция:
- * - M^1[i][j] = количество рёбер из i в j
- * - M^(n+1)[i][j] = Σ M^n[i][k] × M[k][j]
- *                 = сумма по k: (путей длины n в k) × (рёбер k→j)
- */
-fun countPaths(adj: Array<IntArray>, n: Long, mod: Long): Array<LongArray> {
-    val k = adj.size
-    val matExp = MatrixExponentiation(k, mod)
-
-    // adj[i][j] = количество рёбер из i в j (0 или 1 для простого графа)
-    val matrix = Array(k) { i -> LongArray(k) { j -> adj[i][j].toLong() } }
-
-    // M^n[i][j] = количество различных путей длины ровно n из i в j
-    return matExp.power(matrix, n)
-}
-```
-
-**Сложность:** O(k³ log n)
-
----
-
-## Knuth Optimization
-
-### Когда применять
-
-```
-dp[i][j] = min_{i<k<j} { dp[i][k] + dp[k][j] } + cost(i, j)
-
-Условие: opt(i, j-1) ≤ opt(i, j) ≤ opt(i+1, j)
-
-Примеры:
-- Optimal BST
-- Matrix Chain Multiplication с особой cost функцией
-```
-
-### Реализация
-
-```kotlin
-/**
- * KNUTH OPTIMIZATION
- *
- * Для DP вида:
- * dp[i][j] = min_{i<k<j} { dp[i][k] + dp[k][j] } + cost(i, j)
- *
- * Условие: квадратное неравенство (quadrangle inequality)
- * cost(a,c) + cost(b,d) ≤ cost(a,d) + cost(b,c) для a ≤ b ≤ c ≤ d
- *
- * Это гарантирует: opt(i, j-1) ≤ opt(i, j) ≤ opt(i+1, j)
- * Следовательно: достаточно перебирать k в узком диапазоне
- *
- * Сложность: O(n²) вместо O(n³)
- */
-fun knuthOptimization(cost: Array<LongArray>): Long {
-    val n = cost.size
-    val dp = Array(n) { LongArray(n) { 0 } }
-    val opt = Array(n) { IntArray(n) { 0 } }
-
-    // База: для отрезка длины 1 оптимальное разбиение — он сам
-    for (i in 0 until n) {
-        opt[i][i] = i
-    }
-
-    /**
-     * ЗАПОЛНЕНИЕ ПО ДИАГОНАЛЯМ
-     *
-     * Важно: сначала короткие отрезки, потом длинные
-     * Это нужно, чтобы opt[i][j-1] и opt[i+1][j] были уже вычислены
-     */
-    for (len in 2..n) {
-        for (i in 0..n - len) {
-            val j = i + len - 1
-            dp[i][j] = Long.MAX_VALUE
-
-            /**
-             * КЛЮЧ ОПТИМИЗАЦИИ:
-             * k перебираем ТОЛЬКО от opt[i][j-1] до opt[i+1][j]
-             *
-             * Вместо O(n) вариантов — амортизированно O(1)
-             * Суммарно по всем (i,j): O(n²)
-             */
-            for (k in opt[i][j - 1]..minOf(opt.getOrNull(i + 1)?.get(j) ?: j, j - 1)) {
-                val candidate = dp[i][k] + dp[k + 1][j] + cost[i][j]
-                if (candidate < dp[i][j]) {
-                    dp[i][j] = candidate
-                    opt[i][j] = k
-                }
-            }
-        }
-    }
-
-    return dp[0][n - 1]
-}
-```
-
-**Сложность:** O(n²) вместо O(n³)
-
----
-
-## Сравнение техник
-
-| Техника | Исходная | Оптимизированная | Условие |
-|---------|----------|------------------|---------|
-| CHT | O(n²) | O(n) / O(n log n) | dp + slope × x |
-| D&C | O(kn²) | O(kn log n) | Монотонность opt |
-| SOS | O(3^n) | O(n × 2^n) | Сумма по подмножествам |
-| Matrix | O(n) per query | O(k³ log n) | Линейная рекуррентность |
-| Knuth | O(n³) | O(n²) | Квадратное неравенство |
-
----
-
-## Практика
-
-### LeetCode задачи
-
-| # | Название | Сложность | Техника |
-|---|----------|-----------|---------|
-| 1259 | Handshakes That Don't Cross | Hard | Catalan / DP |
-| 1000 | Minimum Cost to Merge Stones | Hard | Knuth-like |
-| 1477 | Find Two Non-overlapping Subarrays | Medium | DP opt |
-
-### Codeforces
-
-| ID | Название | Техника |
-|----|----------|---------|
-| 868F | Yet Another Minimization | D&C Optimization |
-| 319C | Kalila and Dimna | CHT |
-| 1208F | Bits And Pieces | SOS DP |
-
----
-
-## Связь с другими темами
-
-**[[dynamic-programming]]** -- Базовое DP (memoization, tabulation, optimal substructure, overlapping subproblems) -- абсолютный prerequisite. Оптимизации DP не меняют саму идею DP, они ускоряют ПЕРЕХОД между состояниями. Без глубокого понимания базового DP оптимизации будут казаться магией.
-
-**[[segment-tree]]** -- Segment Tree часто используется КАК оптимизация DP: вместо перебора всех предыдущих состояний, мы храним их в Segment Tree и находим минимум/максимум за O(log n). Это "универсальная" оптимизация, которая работает для многих видов DP.
-
-**[[divide-and-conquer]]** -- D&C Optimization DP напрямую использует принцип Divide and Conquer: найти opt для середины, рекурсивно решить левую и правую половины с сужённым диапазоном поиска. Понимание мастер-теоремы помогает оценить сложность.
-
-**convex-hull** -- Convex Hull Trick использует геометрическую идею выпуклой оболочки. Понимание, что нижняя огибающая линейных функций -- это нижняя часть convex hull в пространстве "наклон-отсечение", связывает алгебраическую оптимизацию с геометрической интуицией.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- Knuth D.E. (1971). *Optimum Binary Search Trees*. Acta Informatica. — оригинальная статья, доказавшая монотонность оптимальной точки разбиения для задачи Optimal BST; условие quadrangle inequality обобщено Яо (1980)
-- Yao F.F. (1980). *Efficient Dynamic Programming Using Quadrangle Inequalities*. — обобщение оптимизации Кнута на широкий класс DP-задач с интервальной структурой
-- Cormen T. et al. (2009). *Introduction to Algorithms (CLRS), Chapter 15*. — глава о динамическом программировании; Optimal BST (section 15.5) — классический пример оптимизации Кнута
-
-### Практические руководства
-
-- [CP-Algorithms](https://cp-algorithms.com/) — разделы Convex Hull Trick, D&C DP optimization, Li Chao Tree; наиболее полное онлайн-руководство с реализациями
-- Halim S. (2013). *Competitive Programming 3.* — главы 3 и 9: продвинутые DP-техники с акцентом на распознавание паттернов
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему Convex Hull Trick оптимизирует DP с переходами dp[i] = min(dp[j] + b[j]*a[i])?
-> Переход эквивалентен запросу минимума набора линейных функций y = b[j]*x + dp[j] в точке x = a[i]. CHT поддерживает lower convex hull этих линий. Если a[i] монотонны, запрос O(1) (pointer movement). Иначе O(log n) binary search. Вместо O(n^2) получаем O(n log n) или O(n).
-
-> [!question]- Когда Divide and Conquer оптимизация DP применима?
-> Когда opt(i) <= opt(i+1) -- оптимальная точка перехода монотонна. dp[i][j] = min(dp[i-1][k] + cost(k+1,j)). D&C: решаем для среднего j, рекурсивно для половин с суженным диапазоном k. O(n * m * log n) вместо O(n * m * n).
-
-> [!question]- Что такое Knuth optimization и когда она работает?
-> Для dp[i][j] = min(dp[i][k] + dp[k][j] + cost(i,j)), если cost удовлетворяет quadrangle inequality и opt[i][j-1] <= opt[i][j] <= opt[i+1][j], то можно ограничить диапазон поиска. O(n^2) вместо O(n^3). Применяется к optimal BST, matrix chain.
-
----
-
-## Ключевые карточки
-
-Что такое Convex Hull Trick (CHT)?
-?
-Оптимизация DP: поддерживает набор линейных функций y = kx + b, отвечает на запрос min/max в точке x. Lower/upper convex hull линий. Добавление O(1) amortized, запрос O(1) (monotone) или O(log n). Снижает O(n^2) DP до O(n) или O(n log n).
-
-Что такое Li Chao Tree?
-?
-Дерево отрезков для CHT: хранит линейные функции, поддерживает add line O(log C) и query O(log C), где C -- диапазон x. Проще CHT в реализации, работает для произвольных запросов (не требует монотонности). Популярен в CP.
-
-Что такое D&C DP optimization?
-?
-Divide and Conquer оптимизация для DP с монотонным opt: dp[i][j] = min(dp[i-1][k] + cost(k+1,j)). Если opt(j) монотонно, решаем рекурсивно: средний j, сужаем диапазон k для половин. O(n*m*log n) вместо O(n*m*n).
-
-Что такое Knuth optimization?
-?
-Для interval DP вида dp[i][j] = min(dp[i][k] + dp[k][j] + cost(i,j)) с quadrangle inequality. opt[i][j-1] <= opt[i][j] <= opt[i+1][j]. Позволяет перебирать k в ограниченном диапазоне. O(n^2) вместо O(n^3).
-
-Что такое SOS DP (Sum over Subsets)?
-?
-DP по подмножествам: для каждой маски m вычислить сумму f(s) по всем подмножествам s. Наивно O(3^n), SOS DP за O(n * 2^n) через итерацию по битам. Применение: maximum AND/OR pair, counting divisors в bitmask.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[competitive/competitive-programming-overview]] | Обзор competitive programming |
-| Углубиться | [[algorithms/dynamic-programming]] | Основы DP |
-| Смежная тема | [[algorithms/computational-geometry]] | CHT для геометрических задач |
-| Обзор | [[cs-fundamentals-overview]] | Вернуться к карте раздела |
-
-*Обновлено: 2026-02-10 -- Добавлена глубокая теория: почему DP нуждается в оптимизациях (проблема O(n^2)), две ключевые идеи (монотонность Кнута и геометрическая интерпретация CHT), интуиция за quadrangle inequality, связь CHT с геометрией выпуклой оболочки*
+## Compare guarantees and verify the original objective
+
+| Technique | Required structure | Executed improvement | Important boundary |
+|---|---|---|---|
+| Monotone hull | Ordered slopes and ordered query coordinates | Amortized constant hull operations | Equal slopes and causal eligibility explicit |
+| Compressed Li Chao | Lines cross at most once; registered query coordinates | $O(\log q)$ operations | Arbitrary insertion/query order; unknown coordinate rejected |
+| Divide-and-conquer row | Proven monotone leftmost minimizers | $O(gn\log n)$ cost evaluations instead of $O(gn^2)$ | Exactly $g$ nonempty groups; cost-query work additional |
+| Knuth adjacent merging | Nonnegative interval sums satisfy both sufficient conditions | $O(n^2)$ instead of $O(n^3)$ candidates | Binary adjacent merge model; consistent half-open intervals |
+| Subset/superset zeta | Bitwise disjoint aggregation stages | $O(n2^n)$ instead of $O(3^n)$ all-mask work | Additive inverse needs a group; forward maxima lose information |
+| Dense matrix power | Repeated stationary associative composition | $O(k^3\log e)$ scalar work | Growing exact integers, exponent zero, modulus one, and walk semantics |
+
+The [test suite](../examples/test_dp_optimization_models.py) contains thirty-two named Python cases. Direct line minima validate hulls under ties and arbitrary Li Chao insertion orders. Complete predecessor scans validate affine and squared recurrences, all cut combinations validate group costs, and all adjacent merge orders validate the Knuth specialization. Independent mask enumeration checks transforms and inversion; repeated matrix products and explicit edge-sequence enumeration check powers and walk counts. A deliberately invalid Monge example demonstrates the result of unjustified pruning rather than pretending the generic optimizer proves its own precondition. Thirty-one Kotlin conditions and three complete native mains check the same contracts separately.
+
+Optimization should preserve more than a numeric sample. Reconstructed partition boundaries and merge plans verify that the answer still refers to legal objects. Candidate counters compare actual search work without inventing elapsed time or speedup factors. After a recurrence passes these references, choose a technique whose proof matches its structure; use [[cs-fundamentals-overview]] to continue through the remaining algorithm families.

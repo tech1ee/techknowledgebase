@@ -1,9 +1,11 @@
 ---
-title: "Async модели: от callbacks до coroutines"
+title: "Async models: starting work, awaiting results and owning lifetimes"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: overview
-reading_time: 23
+area: cs-foundations
+confidence: high
+reading_time: 35
 difficulty: 5
 status: published
 tags:
@@ -14,766 +16,235 @@ related:
   - "[[processes-threads-fundamentals]]"
   - "[[synchronization-primitives]]"
   - "[[kotlin-coroutines]]"
+prerequisites:
+  - "[[concurrency-vs-parallelism]]"
+  - "[[processes-threads-fundamentals]]"
+  - "[[synchronization-primitives]]"
 ---
 
-# Async модели: от callbacks до coroutines
+# Async models: starting work, awaiting results and owning lifetimes
 
-> **TL;DR:** Async программирование решает проблему ожидания без блокировки. Эволюция: callbacks (callback hell) → promises (chaining) → async/await (sync-like syntax). Event loop — ядро JS/Python: один поток с очередями задач. Coroutines — кооперативная многозадачность без overhead threads. Kotlin coroutines используют CPS-трансформацию и state machines, structured concurrency управляет lifecycle. Для KMP критично: coroutines — основа всего async кода.
+An asynchronous interface lets a caller express work whose result may become available later. The caller can receive a callback, hold a promise, suspend a coroutine or consume a stream. Each interface still needs answers to the same questions: when does work start, what owns it, where does its continuation execute, how are failure and cancellation observed, and what happens when production outruns consumption?
 
----
+Imagine a request that fetches an account, loads its permissions and prepares a response. Loading permissions may depend on the account identity, so that dependency must remain ordered. Two independent lookups can overlap, but both still belong to the request's lifetime. If the client leaves, a local waiter can stop before an already-sent remote mutation stops. Neither indentation nor an `await` keyword decides those boundaries by itself.
 
-## Теоретические основы
+[[concurrency-vs-parallelism]] distinguishes overlapping logical work from simultaneous execution, while [[processes-threads-fundamentals]] explains carriers and context. [[os-io-devices]] covers readiness, completion and the operations below the language interface. This chapter connects those foundations to callbacks, promises, event loops, coroutine lowering, structured lifetimes, channels and streams.
 
-> **Конкурентность** (concurrency) — композиция независимо выполняемых вычислений. **Параллелизм** (parallelism) — одновременное выполнение вычислений на нескольких процессорах. Конкурентность — свойство структуры программы; параллелизм — свойство выполнения (Rob Pike, 2012).
+The [Node lab](examples/async_contracts.cjs) runs on Node 25.4.0. The [Kotlin lab](examples/AsyncContracts.kt), through its [runner](examples/check_async_kotlin.py), uses Kotlin 2.4.21, kotlinx.coroutines 1.11.0 and Java 17, including actual JVM bytecode inspection. Current Node documentation retrieved for this review identifies Node 26.13.0; examples are reported under the installed runtime actually executed.
 
-### Таксономия моделей конкурентности
+## Separate the operation, its handle and its observer
 
-| Модель | Год | Авторы | Механизм | Примеры |
-|--------|-----|--------|----------|---------|
-| **Потоки (Threads)** | 1965+ | Dijkstra, Hoare | Вытесняющее планирование ОС | POSIX pthreads, Java threads |
-| **Callbacks / Event Loop** | 1995+ | Netscape, Node.js | Очередь событий, run-to-completion | JavaScript, libuv |
-| **Корутины (Coroutines)** | 1958 | Conway | Кооперативная приостановка (suspend/resume) | Kotlin, Python, C++20 |
-| **Акторы (Actor Model)** | 1973 | Hewitt, Bishop, Steiger | Асинхронные сообщения в mailbox | Erlang, Akka |
-| **CSP** | 1978 | Hoare | Синхронные каналы | Go goroutines, Kotlin channels |
-| **Futures / Promises** | 1976 | Friedman, Wise | Объект-заполнитель для будущего значения | Java CompletableFuture, JS Promise |
+An operation might be a socket read, a timer, a computation or a database request. A result handle represents eventual completion. An observer consumes that completion. These can have different lifetimes: a timer can remain scheduled after a result race has already rejected, or a remote server can commit after the caller stopped waiting for its reply.
 
-### Формальное различие concurrency vs parallelism
+A callback is simply a callable supplied to another component. Its contract must specify whether it runs inline or later, once or repeatedly, on which execution context, and with what failure convention. The word callback alone promises none of these. The Node lab first invokes one synchronously, proving why code must not assume the caller has already returned before every callback executes.
 
-```
-Concurrency (структура):         Parallelism (исполнение):
-  Task A ──┐                       Task A ═══════════
-           ├──> interleaving        Task B ═══════════
-  Task B ──┘                       (физически одновременно)
-  (логически независимы,
-   могут чередоваться на 1 CPU)
-```
+A promise or future represents eventual state, but the names vary across APIs. Some separate a writable completion source from a read-only result handle; others expose constructors and continuation methods on related objects. JavaScript Promise, Python Future and Kotlin Deferred therefore cannot be substituted merely because they all represent something available later.
 
-Конкурентная программа *может* выполняться параллельно, но не обязана. Event loop в JavaScript — конкурентен (обрабатывает тысячи соединений), но не параллелен (один поток). Go goroutines — и конкурентны, и параллельны (GOMAXPROCS потоков ОС).
+| Interface | What evaluating the expression does | How completion is observed |
+|---|---|---|
+| JavaScript `new Promise(executor)` | Calls its executor synchronously; the executor decides what work to initiate. | Reactions, chaining and `await`. |
+| JavaScript async function call | Starts executing its body until suspension or completion and returns a Promise. | `await` or a returned/chained Promise. |
+| Python async function call | Creates a coroutine object; the body does not run merely from that call. | Await it or arrange task execution. |
+| Kotlin direct suspend function call | Executes as part of the current coroutine and waits for its result. | Ordinary expression return within suspending code. |
+| Kotlin `async` | Creates an owned Deferred with a configured start policy. | `await`, cancellation and parent scope completion. |
+| Kotlin `flow { ... }` | Describes a cold producer; collection starts its execution. | A terminal collection operation. |
 
-### Связи
+These rules come from the [ECMAScript Promise specification](https://tc39.es/ecma262/multipage/control-abstraction-objects.html#sec-promise-objects), [Python 3.14 task documentation](https://docs.python.org/3.14/library/asyncio-task.html) and [Kotlin suspending-function specification](https://kotlinlang.org/spec/asynchronous-programming-with-coroutines.html). Python 3.14 also exposes `eager_start` on task creation: scheduling a Task is a separate action with its own start policy. Kotlin lazy Deferred likewise waits for an explicit start or an operation such as `await` that starts it.
 
-- [[processes-threads-fundamentals]] — вытесняющая модель, на которой строятся остальные
-- [[synchronization-primitives]] — примитивы для безопасного доступа к разделяемому состоянию
-- [[kotlin-coroutines]] — практическая реализация stackless asymmetric coroutines
+## Promise composition makes dependencies explicit
 
----
+A JavaScript Promise can be pending, fulfilled or rejected. Resolving it with another pending promise makes it adopt that eventual outcome; resolution does not necessarily mean immediate fulfillment. Subsequent attempts to settle the same promise do not overwrite its accepted resolution. The lab checks pending adoption and a later ignored rejection explicitly.
 
-## Prerequisites
+The executor passed to `new Promise` runs synchronously. Reactions registered through `then` execute through promise jobs after the current synchronous execution reaches the appropriate host scheduling boundary. Returning a value fulfills the derived promise with that value; throwing rejects it; returning another promise makes the chain depend on that result. Omitting the return loses that dependency even when the nested work still runs.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Threads** | Понять разницу с coroutines | [[processes-threads-fundamentals]] |
-| **Context Switch** | Понять overhead blocking | [[processes-threads-fundamentals]] |
-| **First-class functions** | Callbacks — функции как аргументы | Базовое программирование |
+The modern specification includes `Promise.withResolvers()` for obtaining a promise with its resolution functions and `Promise.try()` for invoking a callback while converting its synchronous throw into rejection. Both run in the Node lab. Neither creates a worker or decides resource cancellation. The callback's CPU work still executes according to its invocation contract.
 
----
+Async/await lets a function describe the same result dependencies with familiar sequencing and exception handling. An async function begins executing before its first suspension, and even awaiting an already available value resumes through a later continuation. A `try` block observes an awaited rejection; an unrelated promise created and discarded inside the block does not become part of that dependency automatically.
 
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Callback** | Функция, вызываемая после завершения | Звонок обратно |
-| **Promise** | Объект-обещание будущего результата | Квитанция в очереди |
-| **Future** | То же что Promise (другое название) | Талон на выдачу |
-| **Async/Await** | Синтаксис для работы с promises | Ожидание без блокировки |
-| **Event Loop** | Цикл обработки событий | Диспетчер задач |
-| **Coroutine** | Функция с точками приостановки | Pausable function |
-| **Suspending** | Приостановка без блокировки | Отложить, не бросить |
-
----
-
-## ПОЧЕМУ появилось async программирование
-
-### Проблема: ожидание убивает производительность
-
-Представь однопоточную программу. Ты делаешь HTTP-запрос. Что происходит?
-
-```
-Запрос отправлен ──────────────────────────────> Ответ получен
-                  [       500ms ожидания      ]
-                  CPU простаивает. Thread заблокирован.
-                  Ничего не происходит.
-```
-
-В браузере это означает: пользователь нажал кнопку — интерфейс замёрз на полсекунды. Анимации остановились. Скролл не работает.
-
-### Решение 1: много threads
-
-Можно создать thread для каждой операции. Thread 1 ждёт HTTP, Thread 2 обрабатывает UI. Но threads дорогие:
-- ~1MB памяти на stack
-- Контекстные переключения в kernel
-- Синхронизация через mutex/locks
-- Тысячи threads = проблемы
-
-JavaScript вообще не имеет threads в классическом смысле. Один main thread для всего.
-
-### Решение 2: не блокировать, а уведомлять
-
-Вместо ожидания: "вызови эту функцию, когда будет ответ". Это и есть async модель.
-
-```
-Отправь запрос → (callback) когда ответ → обработай
-    ↓
- Thread свободен
-    ↓
- Делай другую работу
-```
-
----
-
-## История async моделей
-
-### 1976: рождение Promise
-
-Daniel Friedman и David Wise ввели термин "promise" для обозначения значения, которое будет доступно в будущем. Годом позже Henry Baker и Carl Hewitt предложили "future".
-
-Идея: вместо блокировки получить "талон" (promise/future), по которому позже можно забрать результат.
-
-### 1988: Barbara Liskov и promise pipelining
-
-Liskov и Shrira развили концепцию: можно передавать promise дальше, не дожидаясь результата. Цепочка операций выстраивается заранее.
-
-### 2009: Node.js и callback revolution
-
-Node.js принёс async I/O в мейнстрим. Весь I/O — callbacks. Файловая система, HTTP, базы данных — всё async.
+The following complete `.mjs` example uses controlled gates instead of timing guesses. `Promise.all` rejects after one input fails, while another input remains pending and subsequently finishes. Retaining and awaiting that sibling makes the demonstration's cleanup explicit.
 
 ```javascript
-fs.readFile('data.txt', function(err, data) {
-    if (err) throw err;
-    console.log(data);
+import assert from 'node:assert/strict';
+
+const gate = Promise.withResolvers();
+let finished = false;
+const sibling = gate.promise.then(() => {
+    finished = true;
+    return 42;
 });
-console.log('Это выполнится РАНЬШЕ!');
+const failure = new Error('owned failure');
+await assert.rejects(
+    Promise.all([Promise.reject(failure), sibling]),
+    error => error === failure
+);
+assert.equal(finished, false);
+gate.resolve();
+assert.equal(await sibling, 42);
+assert.equal(finished, true);
+console.log('rejection observed; sibling separately joined');
 ```
 
-### 2015-2017: ES6 Promises и async/await
+`Promise.all` gives a result-combination policy, not automatic sibling cancellation. `Promise.allSettled` records each outcome in input order. `Promise.race` adopts a first settlement without terminating its other inputs. A race against a timeout can bound how long a caller waits while the underlying work keeps changing state. The lab forces this situation and joins the losing operation afterward.
 
-JavaScript стандартизировал Promises (ES6) и async/await (ES2017). Код стал читаемым.
+## Event-loop rules belong to a particular host
 
----
+JavaScript language evaluation, host I/O and event-loop scheduling are different layers. A browser window runs script through an agent and an event loop, while workers can supply other agents. Node can combine an event loop with operating-system I/O and worker-pool activity, and exposes [worker threads](https://nodejs.org/api/worker_threads.html) for CPU-intensive JavaScript. “JavaScript has no threads” is therefore too broad.
 
-## Эволюция: от Callbacks к Async/Await
+Within one executing JavaScript job, other ordinary jobs on that agent do not interrupt the current synchronous code. A long computation can still monopolize that execution context. Wrapping it in an async function does not make it run elsewhere; a suspension boundary must actually be reached, and yielding only through more microtasks can delay tasks or rendering. Parallel work requires an appropriate execution mechanism and a sharing protocol.
 
-### Callbacks: начало
+The [HTML event-loop specification](https://html.spec.whatwg.org/multipage/webappapis.html#event-loops) defines task sources, one or more task queues, microtask checkpoints and rendering opportunities. A microtask checkpoint drains queued microtasks, including ones newly queued during the checkpoint. This can postpone other work when microtasks keep producing more microtasks. A rendering opportunity is not a promise that a frame is painted after every callback.
 
-Callback — функция, передаваемая как аргумент и вызываемая позже.
-
-```javascript
-function fetchUser(id, callback) {
-    setTimeout(() => {
-        callback({ id: id, name: 'Arman' });
-    }, 1000);
-}
-
-fetchUser(1, function(user) {
-    console.log(user.name);  // Через 1 секунду: 'Arman'
-});
+```mermaid
+sequenceDiagram
+    participant C as Current script
+    participant M as Promise or microtask queue
+    participant T as Later host task
+    C->>C: Run synchronous prefix
+    C->>M: Queue reaction
+    C->>T: Arrange timer or I/O callback
+    C->>C: Finish current script
+    M->>M: Run reaction at checkpoint
+    Note over M,T: Host selects later work
+    T->>T: Run later eligible task
 ```
 
-Проблема в том, что callbacks вложенные:
+This picture explains one simple script scenario, not a universal scheduler for browsers, Node and Python. Node has documented poll, check, timer and other phases, plus its `process.nextTick` queue. Its [event-loop guide](https://nodejs.org/en/learn/asynchronous-work/event-loop-timers-and-nexttick) describes the libuv 1.45/Node 20 change to timer processing after poll, including an initial compatibility pass. A memorized phase diagram without its runtime version can predict the wrong order.
 
-```javascript
-fetchUser(1, function(user) {
-    fetchOrders(user.id, function(orders) {
-        fetchProducts(orders[0].productId, function(product) {
-            fetchReviews(product.id, function(reviews) {
-                // ... и так далее
-            });
-        });
-    });
-});
-```
+The [process documentation](https://nodejs.org/api/process.html#when-to-use-queuemicrotask-vs-processnexttick) also distinguishes CommonJS and ES module evaluation. In the lab's top-level CommonJS child, nextTick precedes promise/queueMicrotask callbacks; in the ES module child, those microtasks precede nextTick because module evaluation is already taking place in microtask processing. Inside a controlled filesystem I/O callback, a newly scheduled immediate runs before its newly scheduled zero-delay timer. The lab does not turn that contextual result into a universal top-level immediate-versus-timer ordering rule.
 
-### Callback Hell (Pyramid of Doom)
+Node's [filesystem APIs](https://nodejs.org/api/fs.html) include asynchronous and synchronous variants. Asynchronous completion can involve work outside the event-loop thread; “all I/O is a nonblocking system call” is inaccurate. A zero-delay timer also establishes an eligibility threshold, not an exact execution time, as the [timer documentation](https://nodejs.org/api/timers.html) explains.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    CALLBACK HELL                                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   fetchUser(id, (user) => {                                     │
-│       fetchOrders(user, (orders) => {                           │
-│           fetchProducts(orders, (products) => {                 │
-│               fetchReviews(products, (reviews) => {             │
-│                   // Добро пожаловать в ад!                     │
-│               });                                               │
-│           });                                                   │
-│       });                                                       │
-│   });                                                           │
-│                                                                 │
-│   Пирамида растёт вправо. Код нечитаем.                         │
-│   Обработка ошибок в каждом callback.                           │
-│   Отладка — кошмар.                                             │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+## Suspension preserves an unfinished computation
 
-### Promises: выход из ада
+A coroutine can suspend and later resume with the state needed to continue. Stackful designs retain execution state using a stack-like representation; stackless transformations encode resumable state in generated objects and call conventions. Memory cost depends on saved locals, runtime representation, stack policy, queues and retained object graphs. A fixed table declaring every Kotlin coroutine smaller or faster than every other runtime is not a usable cost model.
 
-Promise — объект, представляющий результат async операции. Три состояния:
-- **pending** — операция выполняется
-- **fulfilled** — успешно завершена
-- **rejected** — завершена с ошибкой
+Stackless does not mean that suspension is permitted only at the top-level function. Kotlin suspend functions can call other suspend functions, and that nested chain can suspend. Ordinary non-suspend functions cannot arbitrarily suspend a caller's coroutine merely because it would be convenient. This restriction makes the suspension-capable call path explicit while still allowing deeply nested suspending code.
 
-```javascript
-function fetchUser(id) {
-    return new Promise((resolve, reject) => {
-        setTimeout(() => {
-            resolve({ id: id, name: 'Arman' });
-        }, 1000);
-    });
-}
+Control transfer is another classification axis. Symmetric coroutine designs can transfer control between peers; asymmetric designs use a resume/yield relationship with a resumer. The [Lua authors' first-edition explanation](https://www.lua.org/pil/9.1.html) introduces this distinction and distinguishes it from preserving the call stack. Treat it as a conceptual source, not a claim about every current Lua implementation detail. Kotlin also exposes suspend function values and a public Continuation API, so calling its machinery simply “not first-class” hides useful distinctions between a callable, a continuation and a running Job.
 
-fetchUser(1)
-    .then(user => fetchOrders(user.id))
-    .then(orders => fetchProducts(orders[0].productId))
-    .then(product => fetchReviews(product.id))
-    .then(reviews => console.log(reviews))
-    .catch(error => console.error('Ошибка:', error));
-```
+The [Kotlin specification's implementation section](https://kotlinlang.org/spec/asynchronous-programming-with-coroutines.html#implementation-details) describes continuation-passing transformation: a suspend function receives an additional Continuation parameter and can return a result or the suspension marker. Generated state machines retain values required after resumption. The public Continuation interface is not itself a promise that every implementation has visible fields named `label` or `result`.
 
-Код стал плоским. Ошибки ловятся в одном месте.
+The lab compiles `retainedValue(seed, gate)`, which computes a local integer, awaits a gate and uses the local afterward. `javap` shows an Object-returning method with a Continuation parameter, a suspension-marker branch, and a generated continuation containing a state label and retained integer field. The runtime result is 42 for seed 20. This is actual evidence for one compiler/backend lowering, rather than hand-written pseudocode presented as the exact output of every suspend function.
 
-### Async/Await: синхронный вид
+The compiler supplies language machinery; kotlinx.coroutines adds builders, Jobs, dispatchers, cancellable operations and stream/channel APIs. An immediately returning suspend function need not suspend, launch a task, allocate a dedicated thread or create an independent lifetime. Calling a suspend function and storing or discarding its result still waits for the call to finish.
 
-Async/await — синтаксический сахар поверх Promises. Код выглядит синхронно, но работает асинхронно.
+## Starting independent work and owning its completion
 
-```javascript
-async function getReviews(userId) {
-    try {
-        const user = await fetchUser(userId);
-        const orders = await fetchOrders(user.id);
-        const product = await fetchProducts(orders[0].productId);
-        const reviews = await fetchReviews(product.id);
-        return reviews;
-    } catch (error) {
-        console.error('Ошибка:', error);
-    }
-}
-```
+The direct call `val account = loadAccount()` preserves a dependency in the current coroutine. A later `loadPermissions(account.id)` cannot start before the account identity is known. When two operations are independent, start both before awaiting their results. Awaiting two already-started Deferred values in source order does not erase their earlier overlap.
 
-Читается как синхронный код. Отладка проще. try/catch работает как обычно.
-
----
-
-## КАК работает Event Loop
-
-### Зачем Event Loop
-
-JavaScript однопоточный. Один Call Stack. Одна операция в момент времени.
-
-Но async операции (HTTP, таймеры, DOM events) не блокируют. Как?
-
-Event Loop координирует выполнение: что делать сейчас, что отложить, когда вернуться к отложенному.
-
-### Компоненты Event Loop
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    EVENT LOOP (JavaScript)                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ┌──────────────┐                                              │
-│   │  Call Stack  │  ← Выполняемый код                           │
-│   └──────────────┘                                              │
-│          ↑                                                      │
-│   ┌──────┴───────────────────────────────────────────┐          │
-│   │                   EVENT LOOP                      │          │
-│   │                                                   │          │
-│   │   1. Взять из Call Stack                         │          │
-│   │   2. Проверить Microtask Queue                   │          │
-│   │   3. Проверить Task Queue                        │          │
-│   │   4. Повторить                                   │          │
-│   └──────────────────────────────────────────────────┘          │
-│          ↓                    ↓                                 │
-│   ┌──────────────┐    ┌──────────────┐                          │
-│   │ Microtask Q  │    │   Task Q     │                          │
-│   │              │    │              │                          │
-│   │ • Promise    │    │ • setTimeout │                          │
-│   │ • async body │    │ • setInterval│                          │
-│   │ • queueMicro │    │ • I/O events │                          │
-│   └──────────────┘    └──────────────┘                          │
-│                                                                 │
-│   ВАЖНО: Microtasks выполняются ВСЕ                             │
-│          перед следующей Task!                                  │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Порядок выполнения
-
-1. Call Stack выполняется до пустоты
-2. Все microtasks выполняются (Promise.then, async continuations)
-3. Одна task из Task Queue
-4. Снова все microtasks
-5. Повторить
-
-```javascript
-console.log('1');                    // Sync
-
-setTimeout(() => console.log('2'), 0);  // Task Queue
-
-Promise.resolve().then(() => console.log('3')); // Microtask
-
-console.log('4');                    // Sync
-
-// Вывод: 1, 4, 3, 2
-// Sync сначала, потом Microtask, потом Task
-```
-
-### Node.js: расширенный Event Loop
-
-Node.js добавляет фазы:
-1. **Timers** — setTimeout, setInterval
-2. **Pending callbacks** — отложенные I/O callbacks
-3. **Idle, prepare** — внутреннее использование
-4. **Poll** — получение новых I/O событий
-5. **Check** — setImmediate callbacks
-6. **Close** — close callbacks (socket.on('close'))
-
-`process.nextTick()` выполняется между фазами, с наивысшим приоритетом.
-
----
-
-## Coroutines: лёгкая конкурентность
-
-### Формальное определение
-
-> **Корутина** (coroutine) — обобщение подпрограммы (subroutine), допускающее множественные точки входа и выхода. В отличие от подпрограммы, которая имеет один вход (call) и один выход (return), корутина может приостановить выполнение (yield/suspend) и возобновить его позже, сохраняя локальное состояние между приостановками.
-
-Термин ввёл Мелвин Конвей (Melvin Conway) в 1958 году, первое опубликованное описание — в статье *"Design of a Separable Transition-Diagram Compiler"* (Communications of the ACM, 1963). Конвей использовал корутины для организации компилятора COBOL: лексический анализатор и синтаксический анализатор работали как корутины, передающие управление друг другу — лексер выдавал токен парсеру, парсер обрабатывал его и возвращал управление лексеру за следующим токеном.
-
-В 1980 году Кристофер Марлин (Christopher D. Marlin) сформулировал два фундаментальных свойства корутины:
-1. **Сохранение состояния** — значения локальных переменных сохраняются между последовательными вызовами
-2. **Приостановка и продолжение** — выполнение приостанавливается при выходе и продолжается с того же места при следующем входе
-
-```
-Subroutine:   call ─────────────────────────────> return
-              (1 вход, 1 выход, run-to-completion)
-
-Coroutine:    call ──> suspend ──> resume ──> suspend ──> ... ──> return
-              (1 вход, N повторных входов, кооперативная)
-
-Thread:       start ──> [ОС планирует вытесняюще] ──> join
-              (1 вход, вытесняющая, дорогая)
-```
-
-### Таксономия корутин
-
-Корутины классифицируются по трём ортогональным измерениям:
-
-| Измерение | Вариант A | Вариант B | Kotlin |
-|-----------|-----------|-----------|--------|
-| **Передача управления** | **Symmetric**: любая корутина может передать управление любой другой | **Asymmetric**: корутина возвращает управление только вызвавшему (как return) | Asymmetric |
-| **Стек** | **Stackful**: собственный стек, приостановка на любой глубине вызовов | **Stackless**: разделяемый стек, приостановка только на верхнем уровне | Stackless |
-| **Доступность** | **First-class**: корутина — значение, которое можно сохранить и передать | **Constrained**: управляется компилятором, пользователь работает через API | Constrained |
-
-**Symmetric vs Asymmetric.** В symmetric-корутинах (оригинальный дизайн Conway) корутина A может передать управление корутине B, а B — корутине C, создавая произвольный граф переходов. В asymmetric-корутинах (Kotlin, JavaScript generators) корутина всегда возвращает управление вызывающему — более структурировано и проще для анализа.
-
-**Stackful vs Stackless.** Stackful-корутины (Lua 5.0, Go goroutines, Fibers в Windows) имеют собственный стек вызовов, позволяя приостановиться из вложенной функции на любой глубине. Stackless-корутины (Kotlin, C++20, JavaScript async/await) делят стек с вызывающим и могут приостановиться только в явных точках (`suspend`). Stackless дешевле по памяти, stackful — гибче.
-
-**First-class vs Constrained.** First-class корутины (Scheme `call/cc`) можно захватить как значение и вызвать из произвольного места. Constrained корутины (Kotlin `suspend`) управляются компилятором — пользователь не работает с `Continuation` напрямую. Constrained подход безопаснее и позволяет компилятору оптимизировать код.
-
-### Сравнение реализаций конкурентности
-
-| Концепция | Память | Scheduling | Приостановка | Пример |
-|-----------|--------|-----------|--------------|--------|
-| **OS Thread** | ~1 MB (стек) | Вытесняющий (ядро ОС) | В любой точке | Java Thread, POSIX pthread |
-| **Green Thread** | ~KB | Вытесняющий (runtime) | В любой точке | Erlang process, Java pre-1.2 |
-| **Fiber** | ~KB | Кооперативный (runtime) | Явный yield | Ruby Fiber, Windows Fiber |
-| **Goroutine** | ~2-8 KB | Кооп. + вытесн. (runtime) | Function calls | Go |
-| **Virtual Thread** | ~1-10 KB | Вытесняющий (JVM) | Blocking calls | Java 21+ (Project Loom) |
-| **Kotlin Coroutine** | ~100-200 B | Кооперативный (компилятор) | suspend calls | Kotlin/JVM, Kotlin/Native |
-
-Kotlin coroutines — самый легковесный вариант: stackless и управляемый компилятором. Компилятор трансформирует `suspend`-функции в state machine на этапе компиляции, а библиотека `kotlinx.coroutines` добавляет dispatching, structured concurrency и channels в runtime.
-
-### Cooperative vs Preemptive
-
-| Аспект | Coroutines | Threads |
-|--------|------------|---------|
-| Scheduling | Кооперативный | Вытесняющий |
-| Кто решает | Сама coroutine | ОС (scheduler) |
-| Переключение | yield/suspend | Timer interrupt |
-| Race conditions | Редко | Часто |
-| Overhead | Микросекунды | Миллисекунды |
-
-Threads вытесняются принудительно — ОС прерывает в любой момент. Coroutines отдают управление сами — в известных точках (yield, await). Это фундаментальная разница: кооперативная модель проще для рассуждений о корректности (нет гонок между suspension points), но требует дисциплины (блокирующий вызов в корутине заблокирует весь поток).
-
----
-
-## Kotlin Coroutines под капотом
-
-### Suspending Functions
-
-`suspend` — ключевое слово, меняющее природу функции. Suspend function может приостановиться без блокировки thread.
+This complete example uses a shared gate to show that both child operations start before either result is awaited. It can run with the same Kotlin/coroutine dependencies as the lab. `UNDISPATCHED` makes the controlled initial execution explicit; it is a controlled scheduling choice here, not a default performance prescription.
 
 ```kotlin
-suspend fun fetchUser(id: String): User {
-    delay(1000)  // suspend, не block!
-    return User(id, "Arman")
-}
-```
+import kotlinx.coroutines.*
 
-### CPS Transformation
-
-Компилятор Kotlin преобразует suspend функции в Continuation-Passing Style:
-
-```kotlin
-// Как пишем
-suspend fun getUser(): User?
-
-// Как компилируется (упрощённо)
-fun getUser(continuation: Continuation<User?>): Any?
-```
-
-Return type `Any?` потому что функция может вернуть:
-- Результат типа `User?` — если выполнилась
-- `COROUTINE_SUSPENDED` — если приостановлена
-
-### State Machine
-
-Каждая suspend функция становится state machine с labels:
-
-```kotlin
-// Исходный код
-suspend fun fetchData(): Data {
-    val user = fetchUser()      // suspend point 1
-    val orders = fetchOrders(user.id)  // suspend point 2
-    return process(user, orders)
-}
-
-// Упрощённо компилируется в:
-fun fetchData(cont: Continuation<Data>): Any? {
-    when (cont.label) {
-        0 -> {
-            cont.label = 1
-            val result = fetchUser(cont)
-            if (result == COROUTINE_SUSPENDED) return COROUTINE_SUSPENDED
-            // продолжить
+fun main() = runBlocking {
+    withTimeout(5_000) {
+        val gate = CompletableDeferred<Unit>()
+        val started = mutableListOf<String>()
+        val sum = coroutineScope {
+            val left = async(start = CoroutineStart.UNDISPATCHED) {
+                started += "left"
+                gate.await()
+                20
+            }
+            val right = async(start = CoroutineStart.UNDISPATCHED) {
+                started += "right"
+                gate.await()
+                22
+            }
+            check(started == listOf("left", "right"))
+            gate.complete(Unit)
+            left.await() + right.await()
         }
-        1 -> {
-            cont.label = 2
-            val user = cont.result as User
-            val result = fetchOrders(user.id, cont)
-            if (result == COROUTINE_SUSPENDED) return COROUTINE_SUSPENDED
-            // продолжить
-        }
-        2 -> {
-            val orders = cont.result as List<Order>
-            return process(user, orders)
-        }
+        check(sum == 42)
+        println(sum)
     }
 }
 ```
 
-### Continuation Object
+[Kotlin composition guidance](https://kotlinlang.org/docs/composing-suspending-functions.html) and [coroutineScope](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/coroutine-scope.html) define how the scope waits for its children and combines their outcomes. Under ordinary coroutineScope policy, a failing child fails that scoped computation, cancels sibling work and causes the function to rethrow after cleanup. A caller can catch that scoped failure and recover; failure propagation is more precise than “every exception inevitably kills every ancestor.”
 
-Continuation хранит:
-- **label** — текущее состояние
-- **Local variables** — сохранённые локальные переменные
-- **Caller continuation** — для возврата вверх по стеку
+[supervisorScope](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/supervisor-scope.html) lets child failures be handled independently. The lab awaits one failing async child, observes that a gated sibling remains active, then joins that sibling. A supervisor still has an owner and waits for its children. Its own block failing or its caller being cancelled changes the outcome, and an unhandled launch failure still needs an exception policy.
 
-Когда coroutine приостанавливается, continuation сохраняется. Когда возобновляется — восстанавливается из continuation.
-
-### Structured Concurrency
-
-Kotlin enforces structured concurrency — coroutines образуют иерархию:
-
-```kotlin
-coroutineScope {
-    val user = async { fetchUser() }     // child 1
-    val orders = async { fetchOrders() } // child 2
-
-    processData(user.await(), orders.await())
-}
-// Scope завершается только когда ВСЕ children завершены
+```mermaid
+flowchart LR
+    R[Request owner] --> S[Scoped computation]
+    S --> A[Child lookup A]
+    S --> B[Child lookup B]
+    A --> J[Join owned completion and cleanup]
+    B --> J
+    J --> E[Scope completes or throws]
+    F[Ordinary child failure] --> C[Cancel siblings and fail scope]
+    C --> J
 ```
 
-Правила:
-- Parent ждёт всех children
-- Отмена parent → отмена всех children
-- Ошибка в child → отмена siblings, propagation к parent
-- CoroutineScope управляет lifecycle
+Structured concurrency works when tasks are attached to an appropriate owner. Detached/global scopes, replaced parent Jobs and foreign callback lifetimes can escape that structure. A scope also cannot force arbitrary native blocking code to cooperate. [[kotlin-coroutines]] expands dispatchers and lifecycle ownership; [[synchronization-primitives]] explains why scope structure does not remove shared-state races.
 
----
+## Cancellation is a protocol across boundaries
 
-## Модели передачи сообщений
+Cancelling a task usually requests a change in its local control flow. Whether an operation stops depends on what is waiting, what supports cancellation, and what cleanup remains. A coroutine waiting in a cancellable operation can throw cancellation and unwind `finally`; a CPU loop needs suitable cooperative checks. Offloading blocking work can free the caller's carrier without making that foreign operation forcibly interruptible.
 
-### CSP: Communicating Sequential Processes
+JavaScript [AbortController](https://nodejs.org/api/globals.html#class-abortcontroller) supplies a signal for APIs that honor it. The Node lab aborts a signal-aware promisified timer and observes AbortError, then resolves an unrelated plain promise successfully despite the signal already being aborted. A Promise does not inherit a cancellation relationship merely because an AbortController exists nearby.
 
-CSP (Tony Hoare, 1978) — процессы общаются через каналы. Go использует этот подход.
+A Kotlin [suspendCancellableCoroutine bridge](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/suspend-cancellable-coroutine.html) adapts a single-shot callback into suspension with a cancellation hook. Register/unregister must tolerate the documented concurrent cancellation behavior. A bridge also needs an exactly-once completion policy, normal-completion cleanup and resource handling if cancellation wins after a callback supplied a closeable value. Removing a listener is not proof that a remote operation was rolled back. Multi-shot callbacks need a stream bridge and an explicit buffer/overflow policy.
 
-```
-┌──────────┐    channel    ┌──────────┐
-│ Process1 │ ────────────> │ Process2 │
-└──────────┘   (blocking)  └──────────┘
-              send/receive
-```
+Cancellation and timeouts therefore need operation-specific contracts: stop waiting, request abort, wait for owned cleanup, and determine whether an external effect is already committed or unknown. [[os-io-devices]] demonstrates that cancelling an awaiter of already-running thread work does not terminate its worker. [[synchronization-primitives]] separates lock/permit release from restoring the protected application invariant.
 
-Особенности:
-- Синхронный: sender блокируется пока receiver не получит
-- Анонимные процессы
-- Каналы как первоклассные объекты
-- "Share memory by communicating"
+## Channels, actors and streams express different protocols
 
-```go
-// Go channels
-ch := make(chan int)
-go func() { ch <- 42 }()  // send
-value := <-ch              // receive (blocks until ready)
-```
+CSP-style communication coordinates sequential participants through communication events. Classic rendezvous requires sender and receiver to meet; a buffered implementation changes where waiting occurs. [Go channel types](https://go.dev/ref/spec#Channel_types) specify capacity and blocking behavior, while Kotlin channels supply coroutine-oriented send/receive and close/cancel operations. Neither message syntax nor a buffer removes deadlock, overload or mutable-payload ownership concerns.
 
-### Actor Model
+Actors combine an identity, behavior and message-based interaction. Runtime details determine mailbox policy, scheduling, message ordering, supervision and location. [Erlang's concurrent programming guide](https://www.erlang.org/doc/system/conc_prog.html) describes processes and message passing, including selective receive; it does not justify assigning every actor system one unbounded mailbox policy or exactly-once remote delivery. An actor can process sequentially yet retain stale assumptions across asynchronous interactions, and shared mutable objects can still undermine isolation where the language permits them.
 
-Actor Model (Carl Hewitt, 1973) — акторы с mailboxes. Erlang, Akka используют этот подход.
+A stream describes multiple values over time. Pull iteration, coroutine suspension and explicit subscriber demand provide different ways to coordinate production and consumption. The [Reactive Streams specification](https://raw.githubusercontent.com/reactive-streams/reactive-streams-jvm/master/README.md) defines asynchronous stream interaction with nonblocking backpressure through its subscription protocol. A general Flow interface or an arbitrary callback source should not be presumed to implement that exact protocol.
 
-```
-┌──────────┐    message    ┌──────────┐
-│  Actor1  │ ────────────> │ Mailbox  │ → Actor2
-└──────────┘  (async)      └──────────┘
-              non-blocking
+The Kotlin [Flow guide](https://kotlinlang.org/docs/coroutines-flow.html) describes cold flow builders and sequential collection. The lab collects a `flow { ... }` twice and observes two producer executions. Without an intervening buffer, an `emit` does not finish until the downstream collector action finishes. A slow consumer therefore delays the producer through that call chain.
+
+The [buffer operator](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/buffer.html) introduces producer/consumer concurrency using a channel. With the default suspending overflow policy and capacity one, the lab pauses the collector on its first item, observes a second item buffered, and confirms the third emission cannot finish until consumption resumes. The finite pipeline then drains all three items in order.
+
+```mermaid
+flowchart LR
+    P[Producer] --> A[Item 1 held by paused collector]
+    P --> B[Item 2 occupies capacity-one buffer]
+    P --> W[Item 3 emission waits for space]
+    A -->|collector resumes| D[Collector takes item 2]
+    D --> F[Space becomes available for item 3]
 ```
 
-Особенности:
-- Асинхронный: sender не блокируется
-- Именованные акторы с identity
-- Mailbox буферизует сообщения
-- Location transparency (можно распределять)
-
-### CSP vs Actor
-
-| Аспект | CSP | Actor Model |
-|--------|-----|-------------|
-| Передача | Синхронная | Асинхронная |
-| Буфер | Нет (или явный) | Mailbox (неограниченный) |
-| Identity | Анонимные | Именованные |
-| Языки | Go, Clojure | Erlang, Akka |
-
----
-
-## Reactive Streams vs Async/Await
-
-### Когда что использовать
-
-**Async/Await:**
-- Одноразовые операции (HTTP запрос)
-- Простая последовательность операций
-- Когда нужен императивный стиль
-
-**Reactive (RxJS, Kotlin Flow):**
-- Потоки событий (UI events, WebSocket)
-- Множественные значения во времени
-- Сложные трансформации (debounce, throttle, combine)
-
-### Kotlin Flow
-
-Flow — это cold reactive stream, интегрированный с coroutines:
-
-```kotlin
-// Suspend function — одно значение
-suspend fun fetchUser(): User
-
-// Flow — поток значений
-fun observePrices(): Flow<Price> = flow {
-    while (true) {
-        emit(getPrice())
-        delay(1000)
-    }
-}
-
-// Сбор Flow
-observePrices()
-    .filter { it.value > 100 }
-    .map { it.currency }
-    .collect { println(it) }
-```
-
-Flow vs RxJava:
-- Flow — часть coroutines, нативный Kotlin
-- Backpressure через suspension
-- Structured concurrency
-- Меньше операторов, но покрывает 90% случаев
+This is a diagram of the controlled pipeline state, not a claim that three independent producers exist. Capacity one bounds the queued channel element, not all bytes retained by the source, the collector's current item, or already-running external requests. Dropping/conflating overflow strategies and other operators have different delivery policies. Buffering a firehose does not make an uncooperative upstream producer honor demand.
 
----
-
-## Подводные камни
+Flow also has hot implementations. The lab pauses a StateFlow collector after its initial zero, publishes one and two, then resumes collection and observes zero followed by two. Intermediate state can be skipped. [[synchronization-primitives]] explains StateFlow's equality/conflation and retryable update semantics. Use a state holder for current state, and define a separate event/durability protocol when every transition must be processed.
 
-### 1. Забытый await
+## Historical roots and a route into deeper study
 
-```kotlin
-// ПЛОХО: запускает, но не ждёт результат
-suspend fun bad() {
-    fetchUser()  // возвращает сразу!
-}
+Several ideas coexist in one modern application: callback APIs can underlie a suspending bridge, tasks can own promises, and a stream can connect actors through bounded channels. Their history is more useful as a record of different problems than as a ladder on which each newer syntax replaces every earlier mechanism.
 
-// ХОРОШО
-suspend fun good() {
-    val user = fetchUser()  // ждёт результат
-}
-```
+Melvin Conway's [1963 compiler paper](https://www.melconway.com/Home/pdf/compiler.pdf) develops separable programs and coroutine transfer using compiler-related examples. Its coroutine sections are a useful root for understanding retained execution state. Kotlin's modern state-machine implementation belongs to a later language/runtime design and should not be attributed directly to every detail of that historical mechanism.
 
-### 2. Блокирующий вызов в async контексте
+Henry Baker and Carl Hewitt's [The Incremental Garbage Collection of Processes, 1977](https://www.plover.com/misc/hbaker-archive/Futures.html) discusses future-based argument evaluation and the lifetime of work that becomes irrelevant. Liskov and Shrira's *Promises: Linguistic Support for Efficient Asynchronous Procedure Calls in Distributed Systems* is identified through its [1988 bibliographic record](https://api.crossref.org/works/10.1145/53990.54016). That metadata establishes the publication, not a full reading of its protocol. These historical meanings should not be conflated with today's JavaScript settlement rules.
 
-```kotlin
-// ПЛОХО: блокирует dispatcher thread
-launch {
-    Thread.sleep(1000)  // НИКОГДА так!
-}
+For Kotlin design history, the [2021 publication record](https://api.crossref.org/works/10.1145/3486607.3486751) identifies *Kotlin Coroutines: Design and Implementation* by Roman Elizarov, Mikhail Belyaev, Marat Akhin and Ilmir Usmanov. That bibliographic check is separate from the current specification and actual compiler inspection used above; the complete paper was not read here.
 
-// ХОРОШО: suspend, не block
-launch {
-    delay(1000)  // отпускает thread
-}
-```
+For communication models, compare Hoare's [Communicating Sequential Processes, 1978](https://www.cs.cmu.edu/~crary/819-f09/Hoare78.pdf) with Hewitt, Bishop and Steiger's [1973 actor paper](https://www.ijcai.org/Proceedings/73/Papers/027B.pdf). Selected introductory communication/actor sections were checked here. For task ownership, Nathaniel J. Smith's [2018 structured-concurrency essay](https://vorpus.org/blog/notes-on-structured-concurrency-or-go-statement-considered-harmful/) motivates scoped lifetimes; use current language documentation for the exact exception and cancellation rules you implement.
 
-### 3. Последовательное ожидание независимых операций
+## Practice and verification
 
-```kotlin
-// ПЛОХО: 2 секунды (последовательно)
-suspend fun bad(): Pair<User, Orders> {
-    val user = fetchUser()      // 1 сек
-    val orders = fetchOrders()  // 1 сек
-    return user to orders
-}
+The Node lab passes **24 conditions** covering callback/executor timing, promise adoption and chaining, await resumption, continuing siblings and race losers, cooperative abort, allSettled, modern Promise helpers, module-sensitive scheduling and owned filesystem callbacks. The Kotlin lab passes **22 conditions**, covering direct/nested suspension, callable/lazy start, previously started children, scoped completion, supervision, cold collection, bounded buffering and hot-state conflation. JVM inspection separately confirms one generated continuation shape. Both complete chapter examples compile or execute independently as overlapping checks. The [verification record](../../../900-system/_audits/async-models-checks-2026-10-30.json) retains exact versions, hashes and source scope.
 
-// ХОРОШО: 1 секунда (параллельно)
-suspend fun good(): Pair<User, Orders> = coroutineScope {
-    val user = async { fetchUser() }
-    val orders = async { fetchOrders() }
-    user.await() to orders.await()
-}
-```
+All started example work is retained and joined or cancelled, owned temporary files and compiler outputs are removed, and existing dependency jars remain unchanged. The fixtures use gates to establish the ordering being discussed; they do not claim throughput, all-schedule coverage, browser execution or a cross-platform ABI proof. Python, Go and Erlang behavior is source-checked separately from the executed Node/JVM examples.
 
-### 4. Потеря контекста ошибок
+To practice in increasing depth, first predict the Node executor/reaction trace before running it. Then change a returned nested promise into a discarded one and explain which dependency disappeared. Finally, trace the Kotlin buffered producer while the collector is paused: identify the active item, queued item and suspended emission separately before changing capacity or overflow policy.
 
-```javascript
-// ПЛОХО: глотает ошибку
-async function bad() {
-    fetchUser();  // без await — ошибка потеряна
-}
+> [!question]- Does calling a Kotlin suspend function without storing its result launch detached work?
+> No. The direct call remains part of the current coroutine and waits for the result, even if the result is discarded. A builder or another explicit API creates an independent task lifetime.
 
-// ХОРОШО
-async function good() {
-    try {
-        await fetchUser();
-    } catch (e) {
-        console.error(e);
-    }
-}
-```
+> [!question]- Why does rejecting Promise.all leave another input running?
+> The combinator observes input outcomes. It has no general mechanism to cancel arbitrary work behind those inputs. Use an operation-specific cancellation signal and retain ownership of cleanup.
 
-### Мифы и заблуждения
+> [!question]- Why can sequential await expressions still observe overlapping work?
+> The operations may already have started. Dependencies are established when work is created and composed; the textual order of later result observation is only one part of that graph.
 
-**Миф:** Async делает код быстрее.
-**Реальность:** Async делает код отзывчивее, не быстрее. CPU-bound работа не ускорится.
+> [!question]- Does buffer(1) limit a whole request pipeline to one item of memory?
+> It bounds that channel's queued element capacity under the selected overflow policy. The producer, active consumer item and external operations can retain additional state.
 
-**Миф:** Coroutines = threads.
-**Реальность:** Coroutines работают поверх threads, но не являются threads. Тысячи coroutines могут работать на одном thread.
-
-**Миф:** Async/await решает все проблемы callbacks.
-**Реальность:** Async/await не решает cancellation нативно. Это частая жалоба разработчиков.
-
----
-
-## Куда дальше
-
-**Для синхронизации:**
-→ [[synchronization-primitives]] — mutex, channels, atomic
-
-**Для понимания threads:**
-→ [[processes-threads-fundamentals]] — context switch, thread pools
-
-**Практика Kotlin:**
-→ [[kotlin-coroutines]] — детальное руководство
-
----
-
-## Связь с другими темами
-
-### [[processes-threads-fundamentals]]
-Async модели возникли как ответ на ограничения потоковой модели — дорогие context switches, высокое потребление памяти на stack, сложность синхронизации. Глубокое понимание того, как работают threads и процессы на уровне ОС, позволяет оценить, почему coroutines с их кооперативным scheduling настолько эффективнее. Знание thread pools и scheduling помогает понять, на чём в итоге выполняются coroutines.
-
-### [[synchronization-primitives]]
-Async модели не устраняют потребность в синхронизации — они меняют её форму. Вместо mutex и семафоров coroutines используют channels (CSP) и actors для безопасного обмена данными. Понимание классических примитивов синхронизации даёт фундамент для осознания того, почему structured concurrency в Kotlin и actor model в Swift предотвращают race conditions без явных lock'ов.
-
-### [[kotlin-coroutines]]
-Kotlin coroutines — это практическая реализация async моделей, описанных в этом файле. Знание CPS-трансформации, state machines и continuation на теоретическом уровне позволяет глубже понять, как Kotlin компилятор реализует suspend-функции. Это связывает абстрактные концепции (cooperative multitasking, structured concurrency) с конкретным инструментом, используемым ежедневно в KMP-разработке.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- Conway M.E. (1963). *Design of a Separable Transition-Diagram Compiler*. Communications of the ACM, 6(7), pp. 396–408. — первое опубликованное описание корутин; Конвей ввёл термин "coroutine" в 1958 г.
-- Hoare C.A.R. (1978). *Communicating Sequential Processes*. — оригинальная работа по CSP, заложившая основы channel-based конкурентности (Go, Kotlin channels)
-- Hewitt C., Bishop P., Steiger R. (1973). *A Universal Modular Actor Formalism for Artificial Intelligence*. — оригинальная paper по Actor Model, реализованной в Erlang и Akka
-- Marlin C. (1980). *Coroutines: A Programming Methodology, a Language Design and an Implementation*. — одна из первых систематизаций coroutines как парадигмы программирования; формулировка двух фундаментальных свойств корутины
-- Knuth D.E. (1997). *The Art of Computer Programming, Vol. 1*. — Section 1.4.2: формальное описание корутин как обобщения подпрограмм
-- Smith N.J. (2018). *Notes on structured concurrency, or: Go statement considered harmful*. — манифест structured concurrency; аналогия с Dijkstra "Go To Statement Considered Harmful" (1968)
-- Elizarov R. et al. (2021). *Kotlin coroutines: design and implementation*. ACM SIGPLAN Onward! — формальное описание дизайна и реализации корутин Kotlin
-
-### Практические руководства
-
-- [ui.dev: Async JavaScript Evolution](https://ui.dev/async-javascript-from-callbacks-to-promises-to-async-await) — история JS async
-- [Kotlin Docs: Coroutines](https://kotlinlang.org/docs/coroutines-basics.html) — официальная документация
-- [kt.academy: Coroutines Under the Hood](https://kt.academy/article/cc-under-the-hood) — внутреннее устройство
-
----
-
-## Проверь себя
-
-> [!question]- Почему callbacks приводят к "callback hell" и как Promises/async-await решают эту проблему?
-> Callbacks создают вложенную структуру: каждая следующая операция — вложенный callback внутри предыдущего. При 5+ операциях код сдвигается вправо (пирамида), становится нечитаемым, обработка ошибок дублируется на каждом уровне. Promises решают через chaining (.then().then()) — плоская цепочка вместо вложенности. Async/await идёт дальше: код выглядит как синхронный (последовательный), но выполняется асинхронно. Kotlin suspend-функции — аналог async/await.
-
-> [!question]- Как Kotlin coroutines реализованы "под капотом" — что делает компилятор с suspend-функциями?
-> Компилятор применяет CPS-трансформацию (Continuation Passing Style): каждая suspend-функция получает дополнительный параметр Continuation. Тело функции превращается в state machine: каждая точка suspension — это состояние (label). При вызове suspend-функции state machine сохраняет текущее состояние и возвращает COROUTINE_SUSPENDED. При возобновлении — восстанавливает состояние и переходит к следующему label. Нет блокировки потока.
-
-> [!question]- Почему structured concurrency лучше чем запуск "голых" coroutines, и как это связано с lifecycle Android-компонентов?
-> Structured concurrency через CoroutineScope гарантирует: (1) Дочерние корутины не переживут родительский scope. (2) При отмене scope все дочерние корутины автоматически отменяются. (3) Исключение в дочерней корутине пробрасывается в родительскую. Для Android: viewModelScope привязан к lifecycle ViewModel — при clearing ViewModel все корутины отменяются. Без structured concurrency: утечки памяти, crashes при обращении к уничтоженному Activity.
-
----
-
-## Ключевые карточки
-
-Какова эволюция async-моделей программирования?
-?
-Callbacks (callback hell, error handling на каждом уровне) -> Promises/Futures (chaining через .then(), единая обработка ошибок) -> async/await (код выглядит синхронным, suspend/resume) -> Structured Concurrency (lifecycle management, отмена, иерархия). Kotlin coroutines реализуют async/await + structured concurrency.
-
----
-
-Что такое event loop и как он работает?
-?
-Event loop — бесконечный цикл на одном потоке: 1) Проверить очередь задач (task queue), 2) Взять задачу и выполнить до конца (run-to-completion), 3) Проверить microtask queue, 4) Повторить. Используется в Node.js, браузерах, Python asyncio. Блокирующая операция в event loop замораживает весь UI/сервер — поэтому I/O делегируется OS через неблокирующие вызовы.
-
----
-
-Что такое CPS-трансформация в Kotlin coroutines?
-?
-CPS (Continuation Passing Style) — компилятор добавляет к suspend-функции параметр Continuation (callback для результата). Тело функции превращается в state machine с label'ами для каждой точки suspension. При suspend — сохраняет состояние в Continuation, возвращает COROUTINE_SUSPENDED. При resume — восстанавливает состояние и продолжает с нужного label.
-
----
-
-Чем Dispatchers.Main, Default и IO отличаются?
-?
-Dispatchers.Main — главный поток (UI), для обновления интерфейса. Dispatchers.Default — пул из N потоков (N = число ядер), для CPU-intensive задач. Dispatchers.IO — расширенный пул (до 64 потоков), для блокирующих I/O операций. Dispatchers.Unconfined — выполняется в текущем потоке до первого suspension, затем в потоке, который возобновил.
-
----
-
-Что такое structured concurrency и какие гарантии даёт?
-?
-Structured concurrency — подход, где корутины организованы в иерархию через CoroutineScope. Гарантии: (1) Родитель не завершится, пока не завершатся все дети. (2) Отмена родителя отменяет всех детей. (3) Исключение ребёнка пробрасывается родителю. (4) Нет "orphan" корутин. В Kotlin: coroutineScope {}, viewModelScope, lifecycleScope.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[kotlin-coroutines]] | Глубокое погружение в Kotlin coroutines на практике |
-| Углубиться | [[synchronization-primitives]] | Понять низкоуровневые механизмы синхронизации |
-| Смежная тема | [[processes-threads-fundamentals]] | Вернуться к основам потоков, на которых строятся async-модели |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Continue with [[kotlin-coroutines]] for platform-specific implementation and lifecycle practice. Use [[synchronization-primitives]] for invariants and cancellation cleanup, [[processes-threads-fundamentals]] for carrier/context ownership, and [[cs-foundations-overview]] for the next type-system and interop prerequisites.

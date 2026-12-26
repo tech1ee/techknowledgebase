@@ -19,8 +19,8 @@ related:
   - "[[kotlin-functional]]"
   - "[[kotlin-flow]]"
   - "[[arrays-strings]]"
+type: concept
 ---
-
 # Kotlin Collections: List, Set, Map
 
 > **TL;DR:** Read-only (`List`) vs Mutable (`MutableList`) — API разделение, не true immutability. Sequences для больших данных: `list.asSequence().map{}.filter{}.toList()` — lazy, без промежуточных аллокаций, 10x меньше памяти на миллион элементов. Операторы: map (трансформация), filter (фильтрация), groupBy (группировка), fold (свёртка). `chunked`, `windowed`, `zip` для сложных преобразований.

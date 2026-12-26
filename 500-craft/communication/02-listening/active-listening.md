@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: beginner
 teaches:
   - active-listening
   - paraphrasing
@@ -21,7 +20,6 @@ related:
 reading_time: 13
 difficulty: 4
 ---
-
 # Active Listening: как слышать то, что на самом деле говорят
 
 > **TL;DR:** Active listening — техника полной концентрации на говорящем, включающая вербальные и невербальные сигналы понимания. Ключевая идея: слушание — не пассивный процесс, а активный навык, который можно тренировать. Применяется в: 1-on-1 с reports, code review discussions, requirements gathering.

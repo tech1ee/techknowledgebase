@@ -24,8 +24,8 @@ cs-foundations:
 status: published
 reading_time: 47
 difficulty: 5
+type: concept
 ---
-
 # KMP Architecture Patterns
 
 > **TL;DR:** В KMP работают все популярные паттерны: MVVM, MVI, Clean Architecture. MVVM — самый популярный с shared ViewModel через `lifecycle-viewmodel-compose` или moko-mvvm. MVI (MVIKotlin, Orbit) — для complex state management с unidirectional data flow. Clean Architecture: domain (use cases) полностью shared, data (repositories) частично shared, presentation (ViewModels) shared. Feature-oriented модульность для больших команд. Netflix, McDonald's, Forbes используют эти паттерны в production.

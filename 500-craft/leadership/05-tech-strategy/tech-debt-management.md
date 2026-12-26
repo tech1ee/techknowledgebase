@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: intermediate
 target-role: [em, tech-lead, cto]
 teaches:
   - что такое tech debt
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 10
 difficulty: 6
 ---
-
 # Управление техническим долгом
 
 > **TL;DR:** Tech debt — не всегда плохо. Это trade-off: скорость сейчас vs скорость потом. Как финансовый долг — вопрос в управлении, не в избегании. 25-40% velocity теряется на обслуживание неуправляемого долга. Главное: visibility (измеряй), prioritization (не всё fix), communication (бизнес должен понимать).

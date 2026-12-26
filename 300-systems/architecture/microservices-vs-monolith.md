@@ -1,11 +1,11 @@
 ---
-title: "Микросервисы vs Монолит: когда что выбирать"
+title: "Monoliths and Microservices: Boundaries, Ownership, and Change"
 created: 2025-11-24
-modified: 2025-12-28
+modified: 2026-10-29
+technical_review: 2026-10-29
 type: concept
 status: published
-confidence: high
-sources_verified: true
+lang: en
 tags:
   - topic/architecture
   - architecture/patterns
@@ -14,614 +14,203 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[technical-debt]]"
-  - "[[network-cloud-modern]]"
-  - "[[network-realtime-protocols]]"
-  - "[[api-design]]"
+  - "technical-debt.md"
+  - "../networking/03-infrastructure/network-cloud-modern.md"
+  - "../networking/02-protocols/network-realtime-protocols.md"
+  - "api-design.md"
 prerequisites:
-  - "[[dependency-injection-fundamentals]]"
-  - "[[caching-strategies]]"
-  - "[[jvm-memory-model]]"
-reading_time: 20
+  - "api-design.md"
+  - "../databases/databases-transactions-acid.md"
+  - "architecture-resilience-patterns.md"
 difficulty: 5
 ---
 
-# Микросервисы vs Монолит: когда что выбирать
+# Monoliths and Microservices: Boundaries, Ownership, and Change
 
-> Индустрия прошла полный цикл: от «микросервисы по умолчанию» к «монолит первым, дробить по боли». Показательный кейс — Amazon Prime Video, который [сократил затраты на 90%](https://www.primevideotech.com/video-streaming/scaling-up-the-prime-video-audio-video-monitoring-service-and-reducing-costs-by-90), собрав распределённый пайплайн обратно в один процесс (март 2023).
+An order flow needs inventory, payment, fulfillment, and notifications. You can put their implementation in one deployable application or distribute parts across independently operated services. Neither arrangement determines whether the business rules are correct, whether teams can change code safely, or whether an order survives an ambiguous payment response. Those properties come from boundaries and protocols that must be designed explicitly.
 
----
+The architectural choice is therefore a question about change and responsibility. Which capabilities need different release schedules, resource envelopes, failure policies, security privileges, or owners? Which invariants require coordinated state changes? What extra work will a remote boundary introduce? Answer those questions before counting containers or choosing a service mesh.
 
-## Теоретические основы
+Read [Api Design](api-design.md) for operation contracts and [Databases Transactions Acid](../databases/databases-transactions-acid.md) for local invariants. [Architecture Resilience Patterns](architecture-resilience-patterns.md) explains what changes when an operation can time out independently of the effect it triggered. This chapter compares deployment structures, develops modularity within one application, and follows an extraction through compatibility and recovery.
 
-### Формальные определения
+## Separate the axes that architecture labels often hide
 
-> **Монолит** — deployment unit, в котором все компоненты системы компилируются и развёртываются как единый артефакт (один процесс, одна кодовая база).
+A **monolithic application** has a substantially coordinated deployment unit for its application capabilities. That unit can run many replicas, use workers or several process roles, call external services, and depend on more than one datastore. A single repository is not the definition: one repository can contain many services, and one deployed application can depend on libraries maintained elsewhere.
 
-> **Микросервисы** — архитектурный стиль, при котором система состоит из набора независимо развёртываемых сервисов, каждый из которых реализует одну бизнес-возможность (business capability) и общается с другими через сетевые протоколы.
+A **microservice architecture** aims for independently deployable services organized around capabilities and explicit contracts. Lewis and Fowler's [2014 description](https://martinfowler.com/articles/microservices.html) discusses those characteristics rather than a universal service-size limit. Deployment independence is a property to verify: the existence of separate deployment commands does not prove that one service can change safely while its consumers remain on older versions.
 
-### Историческая атрибуция
+A **modular monolith** uses deliberate internal boundaries while retaining a coordinated application deployment. It is a form of monolith, not an entirely different physical category. A module can own a capability and hide its implementation without a network hop. Conversely, several networked processes can share tightly coupled data and release requirements. Physical separation and semantic modularity are different axes.
 
-| Концепция | Автор | Год | Вклад |
-|-----------|-------|-----|-------|
-| **Modular programming** | Parnas, D.L. | 1972 | "On the Criteria to be Used in Decomposing Systems into Modules" — information hiding |
-| **SOA** | Gartner | 1996 | Service-Oriented Architecture — предшественник микросервисов |
-| **Microservices term** | James Lewis & Fred George | 2011 | Впервые использован на workshop |
-| **Microservices article** | Lewis & Fowler | 2014 | Каноническое определение: "independently deployable services organized around business capabilities" |
-| **Conway's Law** | Conway, M. | 1968 | "Organizations design systems that mirror their communication structures" (*How Do Committees Invent?*, Datamation) |
-
-### Conway's Law и архитектура
-
-> **Conway's Law (1968):** "Any organization that designs a system will produce a design whose structure is a copy of the organization's communication structure."
-
-**Следствие (Inverse Conway Maneuver):** чтобы получить нужную архитектуру (микросервисы), нужно сначала реорганизовать команды. Монолит с 3 разработчиками — правильно. Микросервисы с 3 разработчиками — антипаттерн.
-
-### Формальные trade-offs
-
-| Свойство | Монолит | Микросервисы |
-|----------|---------|--------------|
-| **Coupling** | In-process (method call, ~ns) | Network (HTTP/gRPC, ~ms) |
-| **Consistency** | ACID (одна БД) | Eventual (saga, compensating tx) |
-| **Deployment** | Atomic (всё или ничего) | Independent (per service) |
-| **Debugging** | Stack trace | Distributed tracing |
-| **Сложность** | Code complexity | Operational complexity |
-| **Team scaling** | Merge conflicts при >15 devs | Independent team ownership |
-
-> **Закон Мартина Фаулера:** "Don't even consider microservices unless you have a system that's too complex to manage as a monolith." (MonolithFirst pattern)
-
----
-
-## Зачем это нужно
-
-### Проблема: Cargo Cult Architecture
-
-Каждый разработчик слышал истории успеха Netflix и Uber. Эти истории вдохновляют — но опускают важную деталь: **Netflix перешёл на микросервисы при миллионах пользователей и сотнях инженеров**.
-
-### Актуальность в 2024-2025
-
-**Индустрия переосмысливает микросервисы:**
-
-| Сдвиг | Что за ним стоит |
+| Axis | Question to answer before choosing a topology |
 |---|---|
-| «Монолит первым» стал мейнстримной рекомендацией | [Fowler, MonolithFirst](https://martinfowler.com/bliki/MonolithFirst.html) — границы сервисов нельзя угадать до того, как система поработала |
-| Появился признанный средний слой — модульный монолит | [Spring Modulith](https://docs.spring.io/spring-modulith/) вышел в GA (2023): модульные границы, проверяемые тестами, без сетевых вызовов |
-| Публичные откаты к монолиту перестали быть табу | [Prime Video](https://www.primevideotech.com/video-streaming/scaling-up-the-prime-video-audio-video-monitoring-service-and-reducing-costs-by-90) (2023), [Istio: микросервисы control plane → монолит istiod](https://istio.io/latest/blog/2020/istiod/) (2020) |
+| Capability and model | Which rules and vocabulary belong together, and where do they differ? |
+| Data ownership | Who may change each authoritative record, and which invariants span records? |
+| Change and release | Which components can evolve while other versions continue to run? |
+| Runtime and resources | Which parts need distinct scaling, isolation, privileges, or execution environments? |
+| Organization | Who understands, builds, operates, and responds to incidents for each boundary? |
 
-> ⚠️ Ходовые цифры вида «61% внедрили / 29% вернулись / 60% жалеют» гуляют по блогам без прослеживаемого первоисточника. Здесь они не приводятся: решение об архитектуре принимается по механике и своим ограничениям, а не по чужому проценту.
+These axes can support different decisions. A search indexer may need a separate worker and resource budget before it needs an independently owned public service. A regulated payment adapter may deserve a security boundary even for a small team. Several large teams may work effectively on a modular application if ownership and release practices support them. There is no architectural theorem that switches the answer at ten or fifty developers.
 
-### Ключевой кейс: Amazon Prime Video (2023)
+## Begin with the business invariant and the likely change
 
-В марте 2023 команда Amazon Prime Video опубликовала статью о миграции **обратно к монолиту**:
+Consider “reserve stock and create an order.” If those records live in one database and the application deliberately coordinates one transaction, both changes can commit or roll back together. Putting the coordinating code in two modules does not remove that database capability. If the operation also charges an external payment provider, the database transaction does not roll back that external charge, even when all your own application code runs in one process.
 
-```
-Было: Микросервисы + Step Functions + S3
-Стало: Монолит на одном EC2 инстансе
+Moving stock and orders to separate authorities changes the implementation of the invariant. Each service can still use local ACID transactions; the system may need reservations, an outbox, idempotency receipts, compensation, or another explicitly designed coordination protocol. “Microservices use eventual consistency” does not explain which reads can lag, which states are provisional, or what happens after an uncertain response. [Distributed Transactions 2Pc Saga](distributed-transactions-2pc-saga.md) provides executable recovery examples rather than treating a saga as automatic rollback.
 
-Результат:
-- Снижение затрат: 90%
-- Упрощение инфраструктуры: значительное
-- Масштабируемость: сохранена
-```
+Choose a boundary around a coherent responsibility and an explicit information model. A [bounded context](https://martinfowler.com/bliki/BoundedContext.html) delimits where a domain model and vocabulary apply. It is not automatically one process, one team, or exactly one microservice. One context may contain several modules or services; a boundary chosen for organization or deployment still needs a sensible translation between models.
 
-**Почему это важно:** Это не стартап, это Amazon — компания, которая популяризировала микросервисы. Их вывод: **микросервисы — не универсальное решение**.
+Parnas's 1972 paper on decomposition asks which partitioning criteria improve comprehensibility and changeability. Its [publisher-deposited abstract and bibliographic record](https://api.crossref.org/works/10.1145/361598.361623) are a useful historical starting point. A practical application is to hide a volatile decision behind a capability interface rather than expose tables or framework objects to every caller. Dividing a system into generic “HTTP,” “business,” and “database” network services can instead make one ordinary business change cross every service.
 
-### Когда выбор критичен
+## What staying together buys, and what it does not
 
-| Сценарий | Правильный выбор | Почему |
-|----------|------------------|--------|
-| Стартап, 5 разработчиков | Монолит | Скорость важнее масштаба |
-| Команда <10, product-market fit не найден | Монолит | Пивоты требуют гибкости |
-| Разные части с разной нагрузкой 10x+ | Микросервисы | Реальная экономия |
-| 50+ разработчиков, частые конфликты | Микросервисы | Организационная необходимость |
-| Непонятно что выбрать | **Modular Monolith** | Лучшее из двух миров |
+An internal call can avoid network transport, serialization, authentication handshakes, remote admission, and independent timeout states. It can make refactoring and coordinated transactions easier. These are useful advantages without inventing a universal nanosecond-versus-millisecond multiplier. The real comparison includes useful work, contention, data access, and workload placement on both sides.
 
----
+A coordinated deployment can simplify packaging and release coordination. It does not make the release atomic for all users: old and new replicas can overlap during rollout, background jobs can remain active, and schema migrations have their own lifecycle. A local stack trace can help debug one execution path, but asynchronous tasks, replicas, databases, and external providers still require correlated evidence. A monolith does not eliminate operational work or the need for recovery procedures.
 
-## Терминология
+Shared code can also create accidental coupling. A feature change that touches unrelated modules, an unbounded import graph, and a shared mutable object model can make an application hard to change. The remedy may be better internal ownership, an interface, a query projection, or a targeted worker boundary. Creating a network service before clarifying that responsibility can preserve the coupling while making refactoring more expensive.
 
-| Термин | Значение |
-|--------|----------|
-| **Монолит** | Единое приложение, весь код в одном деплое |
-| **Микросервис** | Независимый сервис с отдельным деплоем |
-| **Distributed system** | Система из нескольких компонентов по сети |
-| **Service mesh** | Инфраструктура для общения микросервисов |
-| **Bounded context** | Границы микросервиса в DDD |
-| **Modular monolith** | Монолит с чёткими границами модулей |
-| **Eventual consistency** | Согласованность данных со временем |
+Runtime risks need similar precision. A process failure can affect capabilities in that process, but replicas and appropriate deployment/failure domains can improve availability. A bad query or memory-heavy task can contend with other work; bulkheads, bounded executors, separate worker roles, or process separation may be warranted. Determine which resource is shared and what isolation the chosen mechanism actually supplies.
 
----
+## What separating services buys, and what it costs
 
-## История вопроса: почему это вообще дискуссия
+A service boundary can allow a capability to scale or release independently and can restrict privileges or resource use. These benefits require compatible contracts, suitable ownership, and runtime isolation. A separately deployed service that every request must call synchronously can remain a common availability dependency. A shared database bottleneck can survive a move to many application containers.
 
-В 2009 году Netflix столкнулся с проблемой. Их монолитное приложение не справлялось с ростом. Время деплоя измерялось часами, каждый релиз — это лотерея "сломается или нет", а масштабирование требовало покупки всё более мощных серверов.
+Remote calls add partial failures. The caller can time out while the callee commits; a retry can duplicate an effect; a dependency can be slow rather than wholly unavailable. Several individually reasonable retry policies can multiply traffic. Specify deadlines, retry ownership, admission limits, cancellation semantics, and reconciliation. [Architecture Rate Limiting](architecture-rate-limiting.md), [Architecture Resilience Patterns](architecture-resilience-patterns.md), and [Auth Api Service Patterns](../security/auth-api-service-patterns.md) connect these choices to operating and identity boundaries.
 
-Они приняли радикальное решение: разбить монолит на сотни независимых сервисов. Миграция заняла годы. Но результат впечатляет: сегодня у Netflix более 1000 микросервисов, а инженеры деплоят код тысячи раз в день.
+Separate data ownership introduces costs as well as autonomy. A local join can become an API composition or derived read model. A changing address or permission can need propagation and revocation rules. A cross-service dashboard may require a dedicated analytical projection rather than synchronous calls to every owner. These are product semantics and dataflow problems, not merely a transport-library choice.
 
-И вот тут начинается проблема.
+Technology diversity can be justified by a real workload or boundary. It also expands patching, dependency, expertise, build, and incident burdens. A service mesh can provide selected traffic/security capabilities, but does not decide business authorization, make writes idempotent, or version an event schema. Use a shared platform where it reduces repeated work; do not infer that every distributed application requires every possible platform component.
 
-1️⃣ Каждый стартап прочитал эту историю и решил: "Мы тоже так хотим!"
+Costs should be measured at an equivalent outcome and reliability target. Include replica minima, idle capacity, network traffic, data copies, observability, recovery, operator time, and release lead time. A single aggregate cost percentage from another workload does not establish your break-even point. [Cloud Databases Complete](../databases/cloud-databases-complete.md) and [Ai Cost Optimization](../../400-ai-ml/05-production/ai-cost-optimization.md) develop explicit units and operating-scenario comparisons.
 
-2️⃣ Забыв важную деталь: Netflix перешёл на микросервисы когда у них уже были миллионы пользователей, сотни инженеров и реальные проблемы масштабирования.
+## Make a modular monolith's rules executable
 
-3️⃣ А большинство стартапов пытается решить микросервисами проблемы, которых у них ещё нет. И создают новые — которых без микросервисов не было бы.
+A useful module publishes capability operations and stable value contracts. Its repositories, storage layout, and incidental framework types remain internal. A caller that invokes `Inventory.reserve(...)` depends on a business operation; a caller that edits inventory tables or imports an internal repository depends on the implementation. Renaming a package to `api` is not enough if that API leaks a mutable repository handle.
 
----
-
-## Реальные кейсы: кто выиграл, кто проиграл
-
-### Netflix, Uber, Amazon — микросервисы сработали
-
-**Почему у них получилось:**
-- Тысячи инженеров в разных командах
-- Разные части системы масштабируются по-разному (у Uber платёжный сервис нагружен иначе, чем карты)
-- Могут позволить себе инфраструктурные команды
-- Проблемы монолита были реальными, а не гипотетическими
-
-**Uber** перешёл на микросервисы из-за конкретных проблем:
-- Частые конфликты в коде между командами
-- Невозможность масштабировать отдельные функции
-- Проблемы с надёжностью — падение одного модуля роняло всё
-
-### Shopify — монолит победил
-
-Shopify — один из крупнейших e-commerce платформ в мире. И они сознательно остаются на монолите.
-
-*Почему?* Потому что их монолит хорошо структурирован. Они инвестировали в модульность внутри монолита, а не в разделение на сервисы.
-
-Результат: простота деплоя, единая кодовая база, меньше накладных расходов на инфраструктуру.
-
-### Friendster — как технический долг убил компанию
-
-Помните Friendster? Это была первая крупная социальная сеть — до MySpace и Facebook.
-
-История их провала поучительна. Они росли слишком быстро, копили технический долг, и в какой-то момент страницы стали грузиться по 20-40 секунд. Пользователи массово ушли на MySpace.
-
-*Важный момент:* проблема Friendster была не в выборе "монолит vs микросервисы". Проблема была в том, что они игнорировали архитектурные проблемы, пока не стало слишком поздно.
-
-### Почему возвращаются обратно
-
-Откаты с микросервисов на монолит — регулярное явление, и причины у них однотипные.
-
-Типичные причины:
-- "Мы недооценили сложность distributed systems"
-- "У нас не было инфраструктурной команды"
-- "Latency между сервисами убила производительность"
-- "Дебаг распределённой системы — это ад"
-
----
-
-## Честное сравнение
-
-### Визуально: как это выглядит
-
-```
-МОНОЛИТ                              МИКРОСЕРВИСЫ
-=========                            ==============
-
-┌─────────────────────┐              ┌───────┐ ┌───────┐ ┌───────┐
-│                     │              │ Users │ │Orders │ │Payment│
-│   Один большой      │              │Service│ │Service│ │Service│
-│   процесс           │              └───┬───┘ └───┬───┘ └───┬───┘
-│                     │                  │         │         │
-│  ┌─────┐ ┌─────┐   │              ┌───┴─────────┴─────────┴───┐
-│  │Users│ │Orders│   │              │       API Gateway         │
-│  └─────┘ └─────┘   │              └─────────────┬─────────────┘
-│  ┌─────┐ ┌─────┐   │                            │
-│  │Pay  │ │Auth │   │              ┌─────────────┴─────────────┐
-│  └─────┘ └─────┘   │              │                           │
-│                     │              ▼                           ▼
-└─────────┬───────────┘         ┌───────────┐            ┌───────────┐
-          │                     │  Users DB │            │ Orders DB │
-          ▼                     └───────────┘            └───────────┘
-    ┌───────────┐
-    │  Одна БД  │               + Service Discovery, Load Balancer,
-    └───────────┘                 Message Queue, Distributed Tracing...
+```mermaid
+flowchart LR
+    subgraph Application[Coordinated application deployment]
+        O[Orders capability] --> I[Inventory public API]
+        O --> E[Published order contract]
+        E --> N[Notification handler]
+    end
+    I --> D[Inventory-owned state]
+    O --> S[Order-owned state]
+    N --> R[Delivery state and retries]
 ```
 
-### Монолит
+Ownership can be enforced through import/dependency checks, repository interfaces, build visibility, database privileges, and review. Separate schemas alone do not stop an application credential with broad grants from writing every table. Choose the degree of enforcement that matches the risks and the language/runtime. Architecture rules are not automatically security isolation.
 
-**Плюсы (и почему они реально важны):**
+[Spring Modulith verification](https://docs.spring.io/spring-modulith/reference/verification.html) checks rules such as module dependency cycles, access through exposed APIs, and optionally allowed dependencies. Its [fundamentals](https://docs.spring.io/spring-modulith/reference/fundamentals.html) explain how modules and interfaces are identified. [ArchUnit](https://www.archunit.org/userguide/html/000_Index.html) supplies Java architecture-testing mechanisms. These tools make selected rules testable; they do not prove that the chosen business boundary is correct or that a future service extraction will be inexpensive.
 
-```
-✅ Просто начать
-   git clone → npm install → npm start
-   Через 5 минут работает
+The [Python boundary exercise](examples/module_boundary_lab.py) applies a declared policy to leaf-module source strings under `app`: cross-module imports must use exposed interfaces, dependencies must be allowed, and the declared module graph must be acyclic. It resolves the relative-import cases used in the exercise and flags dynamic imports for review. It is deliberately a conservative import check, not a complete resolver, semantic verifier, or sandbox.
 
-✅ Один деплой
-   CI/CD: один pipeline, одна кнопка, один артефакт
-   Не нужно думать о версионировании между сервисами
+```python
+from sys import path
+path.insert(0, "300-systems/architecture/examples")
+from module_boundary_lab import inspect
 
-✅ Дебаг — стектрейс показывает ВСЁ
-   Ошибка в User → Order → Payment? Один лог, одна цепочка
-
-✅ Транзакции работают
-   BEGIN → UPDATE users → UPDATE orders → COMMIT
-   Атомарно, надёжно, понятно
-
-✅ Не нужна DevOps-команда
-   Один сервер, один процесс, справится один человек
+public = {"orders": {"app.orders.api"}, "inventory": {"app.inventory.api"}}
+allowed = {"orders": {"inventory"}, "inventory": set()}
+good = {"app.orders.checkout": "from app.inventory.api import reserve"}
+bad = {"app.orders.checkout": "from app.inventory._tables import update_stock"}
+assert inspect(good, public, allowed)[0] == []
+assert any(kind == "private_import" for _, _, kind in inspect(bad, public, allowed)[0])
 ```
 
-**Минусы:**
+The [18 tests](examples/test_module_boundary_lab.py) cover exposed and internal imports, relative paths, package exports, wildcard/dynamic imports, undeclared owners, unapproved dependencies, syntax failures, cycles, and repeated edges. This verifies the stated import contract. It cannot discover a business invariant, see every runtime capability leak, or enforce datastore ownership by itself. An intentionally different dependency policy can be valid; document and test that policy instead of treating this exercise's rules as universal laws.
 
-```
-❌ Масштабируется ЦЕЛИКОМ
-   Нужно больше Orders? Подними весь монолит ×3
-   Платишь за Users и Auth, которые не нагружены
+## Events change the dependency shape, not the need for a contract
 
-❌ Merge conflicts каждый день
-   10 разработчиков → все в одном репозитории → война
+A direct call asks another component to perform an operation under the caller's current workflow. An event announces a fact or change under a delivery contract. Events can let producers avoid waiting for some consumers and support independent projections. They also create dependencies on event meaning, schema, ordering, identity, and retention. A renamed event field can break consumers as effectively as a renamed HTTP field.
 
-❌ Билд 15 минут
-   Изменил одну строчку? Жди пересборки всего
+Inside one application, distinguish an ordinary synchronous listener, an after-commit handler, a durable publication registry, and an external broker. Throwing an exception from one listener does not necessarily undo an earlier external effect. A background handler can be lost after process exit if no durable intent was recorded. An event bus object alone does not provide replay or recovery.
 
-❌ Падает всё или ничего
-   Баг в Payment уронил весь сайт
-```
+[Spring Modulith's event documentation](https://docs.spring.io/spring-modulith/reference/events.html) describes its publication registry and transactional listener integration, including recording publication information with the business transaction under the configured mechanism. That is a specific facility with configuration and recovery APIs, not a property of every in-memory event. [Event Driven Architecture](event-driven-architecture.md) provides tested inbox/outbox and replay examples; reuse those mechanisms when their scope fits rather than replacing a method call with an untracked callback.
 
-**Когда выбирать:**
-- Стартап на ранней стадии (0-15 разработчиков)
-- Непонятно, какие части будут нагружены
-- Важна скорость разработки, не масштаб
-- Нет выделенной DevOps/Platform команды
+Shared libraries need the same reasoning. A small stable value type or deliberately shared kernel can be sensible. A widely used library that owns changing business decisions can force many releases together. Sharing a library is not automatically a distributed monolith, and asynchronous messaging is not automatically independent evolution. Inspect the changes that actually require coordination.
 
-### Микросервисы
+## Test deployment independence as a compatibility matrix
 
-**Плюсы (и почему они переоценены для большинства):**
+Ask whether provider version N can serve old and new consumers, and whether old/new application instances can coexist with the migration's intermediate schema. An [OpenAPI document](https://spec.openapis.org/oas/v3.2.0.html) can describe an HTTP contract, but shape validation alone does not prove semantic compatibility. Changes to units, defaults, ordering, error handling, authorization, or idempotency can break a consumer without changing an obvious field type.
 
-```
-✅ Независимое масштабирование
-   Orders нагружен? Подними только Orders ×5
-   Платишь только за то, что нужно
+A database expansion can have the same hidden compatibility problem. Adding a column often permits explicit-column old readers and writers to continue, but can break code that unpacks `SELECT *` positionally. Adding a default also encodes a data assumption: assigning `USD` to legacy amounts is safe only if that premise was independently established. A migration tool cannot infer the historical currency of an unlabeled number.
 
-✅ Команды работают автономно
-   Team A деплоит Users, Team B деплоит Orders
-   Нет merge conflicts между командами
+The [SQLite compatibility fixture](examples/deployment_compatibility_contract.py) executes this overlap. It starts with old order statements, adds a currency column under a declared USD-only legacy premise, and shows that explicit old statements and a new writer still execute. However, the old reader omits the newly introduced EUR currency: syntactic compatibility does not make a USD-only consumer safe for those rows. A rollout must restrict the new domain values or supply an appropriate adapter before old consumers can encounter them. A positional old reader fails on the extra column. Renaming the amount column before the old reader retires then breaks that reader, while the new explicit-column reader works.
 
-✅ Разные технологии
-   Users на Python, Orders на Go, ML на Rust
-   (Но на практике — это кошмар поддержки)
+Its **ten runtime checks** also exercise rollback of deliberately coordinated module writes in one transaction and store reopening. They do not constitute a real rolling deployment, an ORM compatibility test, a guarantee of online DDL, or rollback of external payments. The lesson is the matrix: a coordinated deployment artifact and an independently deployable service both need a safe transition across versions.
 
-✅ Fault isolation
-   Payment упал? Users и Orders работают
-   (Если правильно настроил circuit breakers)
+Use expand/backfill/validate/contract steps appropriate to the actual database and client behavior. Keep old fields or adapters while old readers remain; make new writes compatible with the transition; verify existing data; remove the old contract only after evidence shows its users have retired. [Database Design Optimization](../databases/database-design-optimization.md) develops restartable backfills and migration constraints. Coordinating every release can be a legitimate temporary safety measure, but it should not be confused with achieved deployment independence.
+
+## Extract one capability through an explicit ownership transition
+
+Martin Fowler's [Monolith First](https://martinfowler.com/bliki/MonolithFirst.html) argues for learning boundaries before paying for remote ones and also discusses the difficulty of separating an already coupled application. Treat it as a reasoned strategy, not a physical law that forbids all service-first designs. A known external integration, privilege boundary, or specialized worker can justify early separation when its contract is understood.
+
+A [strangler-style migration](https://martinfowler.com/bliki/StranglerFigApplication.html) introduces new behavior around the existing system and transfers selected responsibility incrementally. Start with one measured pain and a candidate capability whose interface is coherent. Define its authoritative data, clients, freshness/invariants, identity, overload behavior, and operating owner. Implement adapters and migration/reconciliation before changing the authoritative route.
+
+```mermaid
+flowchart LR
+    A[Observe a concrete change or runtime constraint] --> B[Define capability and data ownership]
+    B --> C[Create and test an internal contract]
+    C --> D[Implement compatible remote path and recovery]
+    D --> E[Transfer write authority and route selected traffic]
+    E --> F[Measure outcome and retire the old path deliberately]
 ```
 
-**Минусы (и почему они недооценены):**
-
-```
-❌ Distributed systems — это СЛОЖНО
-   "Сеть надёжна" — первое заблуждение из списка
-   Timeout, retry, circuit breaker — это не "потом добавим"
-
-❌ Latency убивает
-   Монолит: function call = ~1 наносекунда
-   Микросервисы: HTTP call = ~1-10 миллисекунд
-   Разница: 1,000,000x медленнее
-
-❌ Дебаг — это ад
-   Запрос: Gateway → Auth → Users → Orders → Payment → Notification
-   Где ошибка? В каком из 6 логов? Какой request ID?
-
-❌ Инфраструктура как отдельный продукт
-   Service Discovery, API Gateway, Load Balancer
-   Message Queue, Distributed Tracing, Centralized Logging
-   Это 6+ новых систем, каждая требует экспертизы
-
-❌ Транзакции... ну, удачи
-   "Списать деньги И создать заказ" — это теперь Saga Pattern
-   Eventual consistency вместо ACID
-```
-
-**Когда выбирать:**
-- 50+ разработчиков в нескольких командах
-- РЕАЛЬНЫЕ (не гипотетические!) проблемы масштабирования
-- Есть 2-3 человека только на инфраструктуру
-- Разные части системы масштабируются ×10 по-разному
-
----
-
-## Третий путь: модульный монолит
-
-В 2024-2025 **Modular Monolith** — рекомендуемая стартовая архитектура. Это компромисс: код организован как микросервисы (чёткие границы, отдельные модули), но деплоится как монолит (один артефакт).
-
-```
-Модульный монолит:
-┌─────────────────────────────────────┐
-│            Один деплой              │
-│  ┌─────────┐ ┌─────────┐ ┌─────────┐│
-│  │ Users   │ │ Orders  │ │Payments ││
-│  │ Module  │ │ Module  │ │ Module  ││
-│  │ ──────  │ │ ──────  │ │ ──────  ││
-│  │ Public  │ │ Public  │ │ Public  ││
-│  │   API   │ │   API   │ │   API   ││
-│  └────┬────┘ └────┬────┘ └────┬────┘│
-│       └──────────┼──────────┘      │
-│            Internal Events          │
-│                  │                  │
-│           ┌──────┴──────┐          │
-│           │  Shared DB  │          │
-│           │ (schema     │          │
-│           │  per module)│          │
-│           └─────────────┘          │
-└─────────────────────────────────────┘
-```
-
-### Преимущества
-
-| Аспект | Монолит | Modular Monolith | Микросервисы |
-|--------|---------|------------------|--------------|
-| Сложность деплоя | ✅ Низкая | ✅ Низкая | ❌ Высокая |
-| Границы модулей | ❌ Нет | ✅ Чёткие | ✅ Чёткие |
-| Изоляция команд | ❌ Нет | ⚠️ Частичная | ✅ Полная |
-| Путь к микросервисам | ❌ Сложно | ✅ Подготовлен | — |
-| Инфраструктура | ✅ Минимальная | ✅ Минимальная | ❌ Сложная |
+Avoid a period in which two uncontrolled writers each believe they own the same record. A data copy, queue subscription, or gateway switch alone does not solve that authority problem. Shadow reads can compare results, but replaying real writes into both paths can duplicate effects. A rollback after the new service accepts writes needs a way to preserve those writes; simply pointing clients back can lose them. [Cloud Databases Complete](../databases/cloud-databases-complete.md) connects these concerns to migration barriers and cutover evidence.
 
-### Фреймворки и инструменты (2024-2025)
+Keep the new service's first version compatible and its operational scope bounded. Measure change lead time, coordinated-release frequency, origin work, cost, tail latency, error propagation, and recovery. A successful migration may extract one workload while the rest remains a modular application. If the measured benefit fails to justify the new burden, consolidation can be a valid outcome rather than a failure of architectural ambition.
 
-**Java/Kotlin:**
-- **Spring Modulith** — официальная поддержка от Spring (рекомендуется)
-- **ArchUnit** — проверка архитектурных правил в тестах
-- **jMolecules** — аннотации для DDD концепций
+## Recognize a distributed monolith through its coupling
 
-**Другие языки:**
-- **Light-hybrid-4j** — Java, lightweight framework
-- **Modular monolith** паттерны есть в NestJS (Node.js), Django (Python)
+A distributed monolith is a useful diagnosis when network-separated components still behave like a tightly coordinated change/runtime unit while paying remote-boundary costs. Signs include mandatory synchronized upgrades, cross-owner table writes, cyclic request dependencies, and a single business change that repeatedly requires every team. These are observations to investigate, not a checklist in which one shared resource proves the whole diagnosis.
 
-```kotlin
-// Spring Modulith — пример структуры
-app/
-├── orders/           // @ApplicationModule
-│   ├── OrderService
-│   ├── OrderRepository
-│   └── api/         // публичный API модуля
-├── payments/         // @ApplicationModule
-│   ├── PaymentService
-│   └── api/
-└── shared/          // общие компоненты
-```
+A shared physical database can host separately owned schemas and restricted credentials, yet remain an operational dependency. Separate physical databases can still be tightly coupled by cross-service contracts and coordinated releases. A synchronous call can be appropriate; a long mandatory chain can make a nominally isolated capability depend on all earlier services. Understand the failure and change graph before prescribing “database per service” or “make every call asynchronous.”
 
-### Кто использует
+Consolidate components when they always change together and do not obtain enough separate runtime or ownership value. Separate a capability when its constraints justify the boundary and a team can operate it. Clarify the model when responsibilities are confused. These actions address different causes; changing process count without changing the dependency or authority contract may fix none of them.
 
-| Компания | Примечание |
-|----------|------------|
-| **Shopify** | Крупнейший e-commerce, сознательно остаётся на монолите |
-| **Gusto** | Payroll платформа, modular monolith с путём к микросервисам |
-| **Appsmith** | Open-source low-code, modular структура |
-| **PlayTech** | Gaming платформа |
+## Organization and engineering cases: preserve the scope of the evidence
 
-### Правила модульного монолита
+Conway's [1968 paper](https://www.melconway.com/Home/Committees_Paper.html) connects design structures with the communication structures of the organization. This is a useful lens on ownership and coordination. It does not imply that a small team must never operate services or that reorganizing teams automatically creates good interfaces. Work on communication, incentives, ownership, and architecture together rather than infer a mandatory reorganization from a slogan.
 
-```
-1. Модули общаются только через Public API
-   ❌ OrderService вызывает PaymentRepository напрямую
-   ✅ OrderService вызывает PaymentService.processPayment()
+Shopify's [2019 account of modularizing its monolith](https://shopify.engineering/deconstructing-monolith-designing-software-maximizes-developer-productivity) discusses developer productivity and internal boundaries in a large Rails codebase. It is evidence that internal modularity matters at substantial organizational scale. It is not a current inventory of every Shopify system or proof that every product should remain one deployment forever.
 
-2. Каждый модуль владеет своими данными
-   ❌ Один модуль читает таблицы другого
-   ✅ Separate schemas + API для доступа
+Istio's [2020 introduction of istiod](https://istio.io/latest/blog/2020/istiod/) describes consolidating control-plane components into a single binary. The article relates that decision to rollout, scaling, and orchestration costs. The scope is Istio's control plane; it is not a claim that every application managed by a service mesh should be consolidated.
 
-3. Events для loose coupling
-   ❌ OrderService напрямую уведомляет NotificationService
-   ✅ OrderService публикует OrderCreatedEvent
+The often-cited 2023 Prime Video story concerns a stream-monitoring tool, not a claim that the whole streaming platform became one instance. The old article URL now redirects to general entertainment material. Werner Vogels's contemporaneous [engineering commentary](https://www.allthingsdistributed.com/2023/05/monoliths-are-not-dinosaurs.html) discusses that narrow case and the broader need to revisit architecture. Use the scoped lesson about co-location and evolution; an unavailable original benchmark should not become a universal ninety-percent cost-saving promise.
 
-4. Архитектурные тесты обязательны
-   ✅ ArchUnit проверяет границы модулей в CI
-```
+These accounts replace unsupported company counts and causal stories. Neither Netflix-sized service counts nor another company's consolidation tells you your own contract, workload, or staffing needs. A useful decision record states the observed constraint, alternatives, expected benefit, new failure/ownership obligations, evidence threshold, and conditions for revisiting the choice. [Technical Debt](technical-debt.md) and [Systems Thinking](../../500-craft/thinking/04-thinking-tools/systems-thinking.md) help connect that record to long-term maintenance and feedback.
 
----
+## Run the examples and continue
 
-## Практическое руководство: как выбирать
+From the vault root, run `python3 -m unittest discover -s 300-systems/architecture/examples -p 'test_module_boundary_lab.py'` for the import-policy exercise. Run `python3 300-systems/architecture/examples/deployment_compatibility_contract.py` for actual private SQLite old/new schema checks. Neither program provisions services, contacts an account, or measures network performance.
 
-### Чеклист "Нужны ли нам микросервисы?"
+For deeper study, read Lewis and Fowler's microservices article alongside the scoped engineering cases. Sam Newman's [*Building Microservices*, second edition](https://samnewman.io/books/building_microservices_2nd_edition/) develops service design and operations beyond deployment diagrams. Use current framework and protocol documentation for implementation details. Continue with [Dependency Injection Fundamentals](dependency-injection-fundamentals.md) for composing implementations behind interfaces, [Docker For Developers](../devops/docker-for-developers.md) for packaging, and [Architecture Distributed Systems](architecture-distributed-systems.md) for the consequences of a remote boundary.
 
-```
-☐ У нас больше 50 разработчиков?
-☐ Команды часто блокируют друг друга в коде?
-☐ Разные части системы имеют разную нагрузку?
-☐ Мы можем выделить инфраструктурную команду (2-3 человека)?
-☐ У нас уже есть проблемы масштабирования, а не "могут появиться"?
-☐ У нас есть опыт с distributed systems?
-```
+<details>
+<summary>Does one deployment make a checkout atomic?</summary>
 
-**Если да на 4+ пункта** — микросервисы могут иметь смысл.
-**Если да на 0-2** — оставайтесь на монолите, инвестируйте в его качество.
+Only operations inside a deliberately chosen transactional boundary have that atomicity. An external charge, asynchronous job, or separate datastore can remain independent, and old/new application versions can overlap during rollout.
 
-### Эволюционный подход
+</details>
 
-1️⃣ **Старт:** Монолит. Всегда. Не спорьте.
+<details>
+<summary>Are events sufficient to decouple two teams?</summary>
 
-2️⃣ **Рост:** Модульный монолит. Чёткие границы, но один деплой.
+Teams still depend on event meaning, schema, delivery, ordering, replay and ownership. Events can remove waiting from one workflow without removing those change and operating dependencies.
 
-3️⃣ **Масштаб:** Выделяйте сервисы по мере необходимости. Сначала то, что реально нужно масштабировать отдельно.
+</details>
 
-*Это называется "Evolutionary Architecture" — архитектура эволюционирует вместе с потребностями, а не предвосхищает их.*
+<details>
+<summary>When is an additional service justified?</summary>
 
----
+Identify the capability's concrete release, security, resource or ownership constraint, then show that a tested remote contract and operating model improve it enough to justify their added burden. Team size alone cannot establish that result.
 
-## Типичные ошибки
+</details>
 
-### "Мы стартап, но сразу на микросервисах"
+<details>
+<summary>Does a passing boundary checker prove a modular design?</summary>
 
-Почему плохо: Вы тратите 70% времени на инфраструктуру вместо продукта. А потом пивотитесь — и переписываете все сервисы.
+It verifies its declared syntactic rules. It does not establish domain coherence, datastore permissions, runtime object encapsulation, or the safety of a future extraction. Combine it with explicit ownership and behavior/recovery tests.
 
-### "У Netflix/Uber микросервисы, значит и нам надо"
-
-Почему плохо: Карго-культ. У них были конкретные проблемы, которые они решали. У вас — скорее всего другие.
-
-### "Мы заранее разобьём, чтобы потом было легче"
-
-Почему плохо: Вы не знаете, где будут реальные границы. Границы определяются практикой, а не теорией. Преждевременное разделение создаёт больше проблем, чем решает.
-
-### "Микросервисы = современно, монолит = legacy"
-
-Почему плохо: Это маркетинговый миф. Хорошо написанный монолит лучше плохо написанных микросервисов. Архитектура — это инструмент, а не статус.
-
----
-
-## Distributed Monolith: худший из миров
-
-**Distributed Monolith** — антипаттерн, когда вы получили все минусы микросервисов без их плюсов.
-
-### Признаки Distributed Monolith
-
-```
-❌ Сервисы нельзя деплоить независимо
-   → Изменение в Service A требует редеплоя Service B и C
-
-❌ Общая база данных
-   → Все сервисы ходят в одну БД, нет изоляции
-
-❌ Синхронные зависимости везде
-   → A вызывает B, B вызывает C, C вызывает A (circular deps)
-
-❌ Shared libraries с бизнес-логикой
-   → Изменение shared lib → редеплой всего
-
-❌ Координированные релизы
-   → "Мы релизим по пятницам все вместе"
-```
-
-### Как это происходит
-
-```
-Шаг 1: "Давайте разобьём монолит на сервисы!"
-Шаг 2: Разбиваем по техническим слоям (API, Business, Data)
-Шаг 3: Сервисы сильно связаны, общая БД
-Шаг 4: Distributed Monolith готов 🎉
-
-Правильно: разбивать по bounded contexts (DDD)
-```
-
-### Решения
-
-| Проблема | Решение |
-|----------|---------|
-| Общая БД | Database-per-service + API для доступа к данным |
-| Синхронные вызовы | Event-driven architecture, async messaging |
-| Circular deps | Анализ boundaries, выделение shared kernel |
-| Shared libs | Только utility libs, бизнес-логика в сервисах |
-
----
-
-## Actionable: что делать прямо сейчас
-
-**Если вы стартап:**
-- Пишите монолит
-- Инвестируйте в модульность и тесты
-- Не слушайте тех, кто говорит "потом переписывать дороже"
-
-**Если у вас растущий монолит:**
-- Выделите модули с чёткими границами
-- Используйте внутренние API между модулями
-- Документируйте зависимости
-- Это подготовит вас к разделению когда оно понадобится
-
-**Если у вас проблемы масштабирования:**
-- Определите, какая часть системы реально bottleneck
-- Выделите именно её в отдельный сервис
-- Не трогайте то, что работает
-
----
-
-## Связи
-
-- Причины проблем архитектуры: [[technical-debt]]
-- Инфраструктура для микросервисов: [[docker-for-developers]]
-- Как думать о сложных системах: [[systems-thinking]]
-- Ментальные модели для принятия решений: [[mental-models]]
-
----
-
-## Источники
-
-### Теоретические основы
-- Parnas, D.L. (1972). "On the Criteria to be Used in Decomposing Systems into Modules" — CACM; information hiding
-- Conway, M. (1968). "How Do Committees Invent?" — Datamation; Conway's Law
-- Lewis, J. & Fowler, M. (2014). "Microservices" — martinfowler.com; каноническое определение
-
-### Практические руководства
-
-| # | Источник | Тип | Вклад |
-|---|----------|-----|-------|
-| 1 | [Amazon Prime Video: Scaling up the audio/video monitoring service (2023)](https://www.primevideotech.com/video-streaming/scaling-up-the-prime-video-audio-video-monitoring-service-and-reducing-costs-by-90) | Кейс | 90% cost reduction при возврате к монолиту |
-| 2 | [Istio: Introducing istiod (2020)](https://istio.io/latest/blog/2020/istiod/) | Кейс | Консолидация микросервисов control plane в один бинарь |
-| 3 | [Sam Newman. *Building Microservices*, 2nd ed. (2021)](https://samnewman.io/books/building_microservices_2nd_edition/) | Книга | Каноническая работа по декомпозиции и её цене |
-| 4 | [Spring Modulith Documentation](https://docs.spring.io/spring-modulith/) | Документация | Modular monolith patterns |
-| 5 | [Martin Fowler: MicroservicePremium](https://martinfowler.com/bliki/MicroservicePremium.html) | Эксперт | Цена входа в микросервисы |
-| 6 | [Martin Fowler: Monolith First](https://martinfowler.com/bliki/MonolithFirst.html) | Эксперт | Evolutionary architecture |
-| 7 | [Google SRE Book: Distributed Systems Tracing (Dapper)](https://research.google/pubs/pub36356/) | Исследование | Почему отладка распределённой системы требует отдельной инфраструктуры |
-| 8 | [InfoQ: Modular Monolith Architecture](https://www.infoq.com/articles/modular-monolith-architecture/) | Статья | Modular patterns |
-| 9 | [Atlassian: Microservices vs Monolithic](https://www.atlassian.com/microservices/microservices-architecture/microservices-vs-monolith) | Руководство | Comparison guide |
-| 10 | [DEV.to: From Monolith to Microservices Case Studies](https://dev.to/joswellahwasike/from-monolith-to-microservices-real-world-case-studies-and-lessons-learned-5gf) | Кейсы | Real-world experiences |
-
----
-
-**Последняя верификация**: 2025-12-28
-**Уровень достоверности**: high
-
----
-
-*Проверено: 2026-01-09*
-
----
-
-## Проверь себя
-
-> [!question]- Amazon Prime Video сэкономил 90% затрат, вернувшись к монолиту. Означает ли это, что микросервисы были ошибкой? Какой архитектурный принцип здесь нарушили?
-> Нет, микросервисы не были ошибкой изначально — ошибкой было применение микросервисов к задаче, которая не требовала независимого масштабирования частей. Video monitoring — это pipeline (последовательная обработка), а не набор независимых доменов. Нарушен принцип: разбивать по bounded contexts (бизнес-доменам), а не по техническим слоям. Step Functions + S3 между шагами создавали latency и стоимость при отсутствии реальной выгоды от разделения. Вывод: архитектура должна соответствовать характеру задачи, а не тренду.
-
-> [!question]- Ваш монолит (15 разработчиков) начинает "болеть": билд 12 минут, merge conflicts ежедневно, Payment модуль требует ×5 масштабирования. Что делать: сразу микросервисы или модульный монолит?
-> Модульный монолит: 1) Выделить Payment, Orders, Users в модули с чёткими публичными API (Spring Modulith / ArchUnit). 2) Разделить schema per module — каждый модуль владеет своими таблицами. 3) Добавить internal events для loose coupling. 4) Только после этого выделить Payment в отдельный сервис, если масштабирование ×5 реально наблюдается. Ключевая ошибка: разбивать "на будущее" — границы модулей определяются практикой. Merge conflicts решаются модульностью, не сервисами.
-
-> [!question]- Как отличить настоящие микросервисы от Distributed Monolith? Назовите 3 ключевых признака антипаттерна и способы их устранения.
-> **Distributed Monolith признаки:** 1) Координированные релизы — "деплоим все вместе по пятницам" (fix: независимые контракты через API versioning). 2) Общая БД — сервисы читают чужие таблицы напрямую (fix: database-per-service + API для данных). 3) Circular dependencies — A→B→C→A (fix: event-driven decoupling, выделение shared kernel). Дополнительно: shared libraries с бизнес-логикой = скрытый coupling. Правило: если нельзя деплоить сервис независимо — это не микросервис.
-
-> [!question]- Компании регулярно возвращаются с микросервисов на монолит. Какие три главные причины и как их можно было предотвратить?
-> 1) **Недооценка distributed systems** — timeout, retry, circuit breaker, eventual consistency — это не "потом добавим", а фундамент. Предотвращение: инвестировать в инфраструктурную команду ДО миграции. 2) **Latency:** function call ~1ns vs HTTP call ~1-10ms (×1M разница). Предотвращение: идентифицировать hot paths и оставить их внутри одного сервиса. 3) **Debugging hell:** запрос через 6 сервисов, где ошибка? Предотвращение: distributed tracing (Jaeger/Zipkin) и centralized logging с самого начала, а не после проблем.
-
----
-
-## Ключевые карточки
-
-В чём суть антипаттерна Distributed Monolith?
-?
-Все минусы микросервисов (сетевые вызовы, сложность) без плюсов (независимый деплой). Признаки: общая БД, синхронные circular deps, координированные релизы, shared libs с бизнес-логикой.
-
-Чеклист: когда микросервисы оправданы? (4+ из 6)
-?
-1) >50 разработчиков. 2) Команды блокируют друг друга. 3) Разная нагрузка на части ×10+. 4) Есть инфраструктурная команда (2-3 человека). 5) РЕАЛЬНЫЕ проблемы масштабирования. 6) Опыт с distributed systems. Менее 4 — оставайтесь на монолите.
-
-Что такое Evolutionary Architecture?
-?
-Архитектура эволюционирует вместе с потребностями: Монолит → Модульный монолит → Выделение сервисов по необходимости. Не предвосхищать проблемы, а решать реальные. "Start with monolith, split when it hurts."
-
-Какой overhead дают микросервисы по сравнению с монолитом?
-?
-Latency: function call ~1ns vs HTTP ~1-10ms (×1M). Debugging: один запрос идёт через N сервисов — без distributed tracing локализация ошибки кратно дороже. Инфраструктура: Service Discovery + API Gateway + Load Balancer + Message Queue + Tracing + Logging = 6+ систем, которые надо содержать.
-
-4 правила модульного монолита?
-?
-1) Модули общаются только через Public API. 2) Каждый модуль владеет своими данными (separate schemas). 3) Events для loose coupling (не прямые вызовы). 4) Архитектурные тесты (ArchUnit) в CI проверяют границы.
-
-Модульный монолит vs монолит vs микросервисы — сложность деплоя?
-?
-Монолит: низкая (1 артефакт). Modular Monolith: низкая (1 артефакт, модули внутри). Микросервисы: высокая (N артефактов, service discovery, API gateway). Modular Monolith даёт границы модулей при простоте деплоя.
-
-Почему Shopify остаётся на монолите при миллиардах транзакций?
-?
-Инвестировали в модульность внутри монолита, а не в разделение на сервисы. Результат: простота деплоя, единая кодовая база, меньше инфраструктурных затрат. Хорошо структурированный монолит лучше плохих микросервисов.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[event-driven-architecture]] | Event-driven — ключевой паттерн для decoupling в микросервисах |
-| Углубиться | [[architecture-distributed-systems]] | CAP, consistency, Saga — теория под микросервисами |
-| Практика | [[api-design]] | Контракты между сервисами: REST, GraphQL, gRPC |
-| Инфраструктура | [[docker-for-developers]] | Контейнеризация — основа деплоя микросервисов |
-| Смежная тема | [[technical-debt]] | Технический долг — частая причина "боли" монолита |
-| Мышление | [[systems-thinking]] | Системное мышление для архитектурных решений |
-| Обзор | [[architecture-overview]] | Карта всех архитектурных тем |
+</details>

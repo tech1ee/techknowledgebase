@@ -24,8 +24,8 @@ cs-foundations:
 status: published
 reading_time: 38
 difficulty: 5
+type: concept
 ---
-
 # KMP Dependency Injection Patterns
 
 > **TL;DR:** Koin — самый популярный DI для KMP (runtime, простой DSL, быстрая сборка). kotlin-inject — compile-time альтернатива (Dagger-like API, безопасность на этапе компиляции). Manual DI — подходит для маленьких проектов. Koin 4.0+ поддерживает все KMP targets и Compose Multiplatform. Используйте expect/actual для platform-specific dependencies (Context, UIDevice). Koin Annotations (KSP) — современный подход без reflection.

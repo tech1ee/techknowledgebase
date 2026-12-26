@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: intermediate
 teaches:
   - disc-model
   - style-identification
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 15
 difficulty: 5
 ---
-
 # Communication Styles: понимай других, адаптируй себя
 
 > **TL;DR:** DISC делит людей на 4 стиля по двум осям: task/people и fast/slow pace. D (Dominance) хочет результаты, I (Influence) — признание, S (Steadiness) — стабильность, C (Conscientiousness) — точность. Ключевая идея: адаптируй свой стиль к собеседнику — говори на его языке. Применяется в: 1-on-1, stakeholder management, team collaboration, code review.

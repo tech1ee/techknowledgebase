@@ -1,7 +1,9 @@
 ---
-title: "Основы ООП: четыре столпа объектно-ориентированного программирования"
+title: "Object-Oriented Programming: Objects, Contracts, and Boundaries"
+aliases:
+  - "Основы ООП: четыре столпа объектно-ориентированного программирования"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-01
 type: concept
 tags:
   - topic/programming
@@ -13,353 +15,234 @@ related:
   - "[[coupling-cohesion]]"
   - "[[kotlin-oop]]"
   - "[[design-patterns-overview]]"
+  - "[[type-systems-fundamentals]]"
+  - "[[functional-programming]]"
 ---
 
-# Основы ООП: четыре столпа объектно-ориентированного программирования
+# Object-Oriented Programming: Objects, Contracts, and Boundaries
 
-В 1967 году норвежцы Оле-Йохан Даль и Кристен Нюгорд создали Simula — первый язык с классами и наследованием — для моделирования очередей в почтовом отделении. Через 57 лет ООП объявляют мёртвым примерно раз в квартал. При этом 8 из 10 самых популярных языков (TIOBE 2025) остаются объектно-ориентированными. Kotlin идёт дальше: классы `final` по умолчанию, `sealed class` вместо открытых иерархий, `by` вместо наследования. Это не классическое ООП из учебника 2005 года — это ООП, которое учло ошибки предшественников.
+Object-oriented programming (OOP) is a way to organize a program around values that expose behavior through defined interfaces. It is not a single recipe for modeling the world, and it does not require every value to be a class. The useful question is narrower: **which decisions and state belong together, and what should other parts of the program be allowed to rely on?**
 
----
+Kotlin makes several choices visible in the syntax: classes are closed to inheritance unless marked `open`; interfaces can describe behavior without owning mutable fields; `sealed` hierarchies let the compiler check a known set of cases; and `by` can delegate an interface to another object. These features help express design choices. They do not make a design sound automatically. A `final` class can still have a poor API, and an interface can still expose too much.
 
-## Пререквизиты
+This chapter introduces four teaching lenses—**encapsulation, inheritance, polymorphism, and abstraction**—then connects them to Kotlin's type system and to practical design decisions. The phrase “four pillars” is a popular teaching framework, not a universally agreed formal definition of OOP. Different languages and traditions emphasize different ideas.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| Базовый синтаксис Kotlin | val/var, функции, null-safety | [[kotlin-basics]] |
-| Что такое тип данных | Понимание зачем нужны классы | [[type-systems-theory]] |
+## Prerequisites
 
----
+| Topic | Why it helps | Review |
+|---|---|---|
+| Kotlin values, functions, nullability, and classes | The examples use `val`, `private`, interfaces, and sealed types. | [[kotlin-basics]] |
+| Types and subtyping | Helps explain what a function may accept and what an implementation promises. | [[type-systems-fundamentals]] |
 
-## Теоретические основы
+## A working mental model
 
-> **Объектно-ориентированное программирование (ООП)** — парадигма, основанная на концепции «объектов», инкапсулирующих данные (состояние) и поведение (методы), взаимодействующих через обмен сообщениями. Формализована через **абстрактные типы данных** (Liskov & Zilles, 1974) и **подтиповой полиморфизм** (Cardelli & Wegner, 1985).
+An object can combine **state** (facts it currently holds) with **operations** that read or change that state. A caller interacts through an API. In a class-based language, that API may be a set of public properties and methods; other OOP traditions describe interactions as messages. These descriptions overlap, but they are not interchangeable: an ordinary Kotlin method call is not necessarily an asynchronous message sent to an independent actor.
 
-### Формальные определения четырёх столпов
+The deeper connection is to **abstraction** and **information hiding**. A module or object should make its promises clear while keeping changeable implementation decisions behind a boundary. David Parnas's classic work on modular decomposition is useful background, but an object is only one possible boundary. A function, module, process, database transaction, or service API can also hide a design decision.
 
-| Столп | Формальное определение | CS-основа |
-|-------|----------------------|-----------|
-| **Инкапсуляция** | Объединение данных и операций в одну единицу с контролем доступа (information hiding) | ADT — Abstract Data Type (Liskov & Zilles, 1974) |
-| **Наследование** | Механизм определения нового типа как расширения существующего (is-a relationship) | Подтиповое отношение S <: T (Cardelli, 1984) |
-| **Полиморфизм** | Единый интерфейс для сущностей различных типов | Subtype polymorphism (Cardelli & Wegner, 1985) |
-| **Абстракция** | Выделение существенных характеристик объекта, отличающих его от всех других | Моделирование: domain → type hierarchy |
+### The four lenses
 
-### Две школы ООП
+| Lens | Question to ask | Kotlin mechanisms that may help |
+|---|---|---|
+| **Encapsulation** | Which state must remain valid, and who may change it? | Visibility, private setters, constructors, immutable values |
+| **Inheritance** | Is the subtype contractually substitutable for its base type? | `open`, `abstract`, `sealed`, interfaces |
+| **Polymorphism** | Can one caller use several implementations through a stable contract? | Interfaces, subtyping, generics, overloads |
+| **Abstraction** | What details can a caller safely ignore? | Interfaces, functions, modules, sealed domain types |
 
-| Аспект | Simula-школа (1967) | Smalltalk-школа (1972) |
-|--------|--------------------|-----------------------|
-| Основатели | Даль, Нюгорд (Норвегия) | Алан Кей (Xerox PARC) |
-| Ключевая идея | Классы как моделирование реальных сущностей | Объекты как акторы, обменивающиеся сообщениями |
-| Наследование | Центральный механизм | Вторичен; главное — messages |
-| Наследники | C++, Java, C#, Kotlin | Objective-C, Ruby, Erlang (actor model) |
-| Цитата | «Классы моделируют объекты реального мира» | Кей: «OOP для меня — это сообщения, а не объекты» |
+These lenses overlap. An interface is an abstraction; a class can encapsulate state; subtyping enables one kind of polymorphism. Treat the table as a set of design questions, not four independent language features.
 
-### Формальная таксономия полиморфизма (Cardelli & Wegner, 1985)
-
-```
-Полиморфизм
-├── Универсальный (Universal)
-│   ├── Параметрический    — generics: List<T>
-│   └── Inclusion (подтиповой) — override / interface
-└── Ad-hoc
-    ├── Overloading        — перегрузка fun sort(List<Int>) / fun sort(List<String>)
-    └── Coercion           — неявное приведение типов (Int → Long)
+```mermaid
+flowchart LR
+    A[Domain rule and invariant] --> B[Encapsulated state]
+    B --> C[Small public contract]
+    C --> D[Several implementations]
+    D --> E[Callers depend on behavior]
+    E -->|Change implementation behind contract| D
+    E -->|Change promised behavior| C
 ```
 
-### Принципы Парнаса (1972) как основа инкапсуляции
+The boundary matters because implementation changes and contract changes have different costs. Replacing an in-memory cache with a remote cache can be local if callers depend on a suitable cache contract. Changing what “cache miss” means may affect every caller, even if the implementation is hidden.
 
-Дэвид Парнас в работе "On the Criteria To Be Used in Decomposing Systems into Modules" определил **information hiding**: каждый модуль скрывает «design decision», которое может измениться. ООП-инкапсуляция — прямая реализация этого принципа.
+## 1. Encapsulation: protect decisions and invariants
 
-> **См. также**: [[solid-principles]] — принципы проектирования, [[composition-vs-inheritance]] — когда наследование вредит, [[type-systems-fundamentals]] — типы как основа ООП
+Encapsulation groups related data and operations and controls access to them. Its purpose is not to make every field private. It is to prevent callers from depending on details they do not need and, where the type owns an invariant, to route changes through operations that preserve that invariant.
 
----
-
-
-
-```
-1967  Simula        — Даль, Нюгорд. Классы, наследование, виртуальные методы
-        │
-1972  Smalltalk     — Алан Кей. "Всё — объект". Сообщения вместо вызовов
-        │
-1979  C++           — Бьёрн Страуструп. ООП + производительность С
-        │
-1995  Java          — Гослинг. "Write once, run anywhere". ООП как мейнстрим
-        │
-2004  Scala         — Одерский. ООП + ФП на JVM
-        │
-2011  Kotlin        — JetBrains. "Лучше Java": final by default,
-                       data class, sealed class, delegation by
-```
-
-> [!info] Что имел в виду Алан Кей
-> Кей, автор термина "object-oriented programming", позже уточнил: «Мне жаль, что я придумал термин "объекты". Главная идея была в **сообщениях**». Smalltalk строился на идее объектов, общающихся через сообщения, а не на наследовании иерархий. Kotlin ближе к этой идее через интерфейсы и delegation, чем Java с её глубокими деревьями наследования.
-
----
-
-## Четыре столпа: обзор
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                      ООП: 4 столпа                          │
-├────────────────┬───────────────┬──────────────┬──────────────┤
-│ Инкапсуляция   │ Наследование  │ Полиморфизм  │ Абстракция   │
-│                │               │              │              │
-│ Скрыть         │ Переиспольз.  │ Один         │ Выделить     │
-│ внутренности   │ через         │ интерфейс,   │ суть,        │
-│                │ иерархию      │ много         │ скрыть       │
-│                │               │ реализаций   │ детали       │
-├────────────────┼───────────────┼──────────────┼──────────────┤
-│ Kotlin:        │ Kotlin:       │ Kotlin:      │ Kotlin:      │
-│ private set,   │ final by      │ interface,   │ interface,   │
-│ internal,      │ default,      │ extension    │ abstract,    │
-│ backing props  │ open/sealed   │ fun, generics│ sealed class │
-└────────────────┴───────────────┴──────────────┴──────────────┘
-```
-
----
-
-## 1. Инкапсуляция (Encapsulation)
-
-### Суть
-
-Инкапсуляция — объединение данных и поведения в одном месте с контролем доступа. Цель — защитить инварианты объекта: внешний код не может привести объект в невалидное состояние.
-
-**Аналогия:** банкомат. Вы видите экран, кнопки, слот для карты (публичный интерфейс). Но механизм проверки PIN, хранилище купюр, связь с банком скрыты внутри корпуса. Вы не можете напрямую залезть в хранилище — только через интерфейс.
-
-### Kotlin: модификаторы видимости
+Consider a balance stored in minor currency units. If callers can set it directly, they can bypass the rules for deposits and withdrawals. A small API makes the allowed operations explicit:
 
 ```kotlin
-// 4 модификатора видимости Kotlin vs 3 в Java
-class BankAccount(
-    val id: String,                    // public (по умолчанию) — читать можно
-    private var balance: Long = 0      // private — доступ только внутри класса
-) {
-    // internal — виден внутри модуля (лучше чем Java package-private!)
-    internal val isVip: Boolean
-        get() = balance >= 1_000_000
+class Account(initialMinorUnits: Long = 0) {
+    var balanceMinorUnits: Long = initialMinorUnits
+        private set
 
-    // protected — виден в подклассах
-    // (в Kotlin protected НЕ виден из того же пакета, в отличие от Java!)
-
-    fun deposit(amount: Long) {
-        require(amount > 0) { "Сумма должна быть положительной" }
-        balance += amount       // Изменение через контролируемый метод
+    init {
+        require(initialMinorUnits >= 0) { "An opening balance cannot be negative" }
     }
 
-    fun withdraw(amount: Long): Boolean {
-        if (amount > balance) return false
-        balance -= amount
+    fun deposit(amountMinorUnits: Long) {
+        require(amountMinorUnits > 0) { "Deposit must be positive" }
+        // Kotlin/JVM: fail instead of silently wrapping when a Long overflows.
+        balanceMinorUnits = Math.addExact(balanceMinorUnits, amountMinorUnits)
+    }
+
+    fun withdraw(amountMinorUnits: Long): Boolean {
+        require(amountMinorUnits > 0) { "Withdrawal must be positive" }
+        if (amountMinorUnits > balanceMinorUnits) return false
+        balanceMinorUnits -= amountMinorUnits
         return true
     }
-
-    // Снаружи balance можно прочитать, но не изменить
-    fun getBalance(): Long = balance
 }
 ```
 
-> [!info] Kotlin-нюанс: `internal`
-> В Java `package-private` (доступ по умолчанию) работает на уровне пакета — любой класс в том же пакете видит поля. В Kotlin `internal` работает на уровне **модуля** (Gradle/Maven module). Это гораздо полезнее: модуль — это единица компиляции и деплоя, а пакет — лишь способ организации файлов.
+The property is readable by callers but writable only through the class. `Math.addExact` is a JVM library call that makes overflow an explicit failure rather than silently wrapping a `Long`; common Kotlin multiplatform code needs a platform-neutral checked-add implementation. This is still a teaching example: real financial systems need currency identity, rounding rules, authorization, persistence, concurrency control, audit trails, and jurisdiction-specific policy. Encapsulation helps enforce local rules; it does not supply the rest of a payment system.
 
-### Kotlin: `private set` и backing properties
+Kotlin's visibility modifiers provide different boundaries:
+
+| Modifier | Approximate scope in Kotlin |
+|---|---|
+| `public` | Visible wherever the declaration is accessible; this is the default. |
+| `private` | Inside the declaring class or file, depending on the declaration. |
+| `protected` | In the declaring class and its subclasses; not merely because code shares a package. |
+| `internal` | Within the same Kotlin module. This is not the same as Java package-private access. |
+
+“Internal” is a source-level module boundary, not a security mechanism. JVM bytecode and Java interoperability may expose implementation details differently from Kotlin source access. Do not put secrets behind visibility modifiers; use a real security boundary.
+
+### Read-only is not the same as deeply immutable
+
+A `val` prevents reassignment of the reference. It does not make the referenced object immutable. Likewise, Kotlin's `List<T>` interface does not expose mutating operations through that reference, but another reference may still mutate the underlying collection. If an object must protect its own collection, keep the mutable instance private and decide whether to return a snapshot, a read-only view, or a purpose-built query API.
 
 ```kotlin
-// Паттерн 1: private set — свойство читается снаружи, меняется внутри
-class Counter {
-    var count: Int = 0
-        private set                    // getter — public, setter — private
+class TaskBoard {
+    private val mutableTasks = mutableListOf<String>()
 
-    fun increment() {
-        count++                        // Изменение только через метод
-    }
-}
-
-val counter = Counter()
-println(counter.count)     // OK: чтение
-// counter.count = 42      // Ошибка компиляции: setter private
-
-// Паттерн 2: backing property — экспонируем immutable версию
-class TaskManager {
-    // Приватный мутабельный список
-    private val _tasks = mutableListOf<String>()
-
-    // Публичный иммутабельный вид (List, не MutableList)
     val tasks: List<String>
-        get() = _tasks.toList()    // Возвращаем копию!
+        get() = mutableTasks.toList() // A snapshot; changes do not affect the board.
 
-    fun addTask(task: String) {
-        _tasks.add(task)
+    fun add(task: String) {
+        require(task.isNotBlank())
+        mutableTasks.add(task)
     }
 }
-
-val manager = TaskManager()
-manager.addTask("Написать тесты")
-val list = manager.tasks       // List<String> — нельзя добавить/удалить
-// list.add("Хак")             // Ошибка компиляции
 ```
 
-### Kotlin: `data class` как инструмент инкапсуляции
+The snapshot costs time and memory proportional to the number of tasks. For a large collection, a read-only view or operations such as `findTask(id)` may be more appropriate. Choose the boundary based on the ownership and performance contract, not a blanket rule to copy every collection.
+
+Kotlin `data class` is useful for values whose primary purpose is to carry data. The compiler generates component functions, equality, hashing, string representation, and `copy()` from primary-constructor properties. `copy()` is **shallow**: nested mutable objects remain shared. `val` properties are usually a good default for value objects, but they do not guarantee deep immutability.
 
 ```kotlin
-// data class — все поля val = immutable по умолчанию
-data class User(
-    val id: Long,
-    val name: String,
-    val email: String
-)
+data class User(val id: Long, val displayName: String)
 
-val user = User(1, "Алексей", "alex@mail.ru")
-// user.name = "Борис"         // Ошибка: val нельзя изменить
-
-// Изменение через copy() — создаётся новый объект
-val updated = user.copy(name = "Борис")
-println(user.name)             // "Алексей" — оригинал не изменился
-println(updated.name)          // "Борис"
+fun dataClassCopyExample() {
+    val original = User(7, "Mina")
+    val renamed = original.copy(displayName = "Mina A.")
+    check(original.displayName == "Mina")
+    check(renamed.displayName == "Mina A.")
+}
 ```
 
-> [!warning] Ловушка: `data class` с `var`
-> `data class User(var name: String)` компилируется, но нарушает принцип инкапсуляции — любой код может менять `name` напрямую. Всегда используйте `val` в `data class`. Если нужна модификация — через `copy()`.
+### When accessors do not buy encapsulation
 
-### Подводные камни инкапсуляции
+A public getter and setter for every field may merely repackage the same mutable state. If a setter permits an invalid transition, the object has not protected its invariant. On the other hand, accessors are not inherently bad: a derived property, validated setter, or compatibility-preserving API can be useful. Ask what rule the boundary enforces.
 
-| Ошибка | Почему плохо | Как в Kotlin |
-|--------|-------------|--------------|
-| Геттеры/сеттеры на всё | Это не инкапсуляция, а бюрократия | Используйте `val` и `private set` |
-| Утечка мутабельной коллекции | Внешний код меняет внутреннее состояние | Backing property + `toList()` |
-| `var` в data class | Позволяет менять состояние без контроля | Всегда `val` + `copy()` |
-| Один гигантский public API | Слишком много знаний о внутренностях | `internal` для модульных API |
+## 2. Inheritance: reuse a contract, not just code
 
----
+Inheritance creates a subtype relationship: a value of the subtype can be used where the base type is expected, subject to the base type's contract. It may also reuse implementation, but code reuse alone is weak justification. A subclass inherits the assumptions and obligations of its parent, sometimes including ones the child cannot honor.
 
-## 2. Наследование (Inheritance)
-
-### Суть
-
-Наследование — механизм повторного использования кода через иерархию "родитель-потомок". Подкласс получает все свойства и методы родителя и может добавлять свои или переопределять существующие.
-
-**Аналогия:** должностные инструкции. Базовая инструкция «Сотрудник» описывает общие правила (приходить вовремя, носить бейдж). Инструкция «Разработчик» наследует общие правила и добавляет специфичные (код-ревью, on-call). Инструкция «Тимлид» наследует от «Разработчика» и добавляет ещё (1-on-1, ретроспективы).
-
-### Kotlin: `final` по умолчанию — и это хорошо
+Kotlin classes and member functions are `final` by default. Marking a declaration `open` permits further inheritance or overriding. An `abstract` class cannot be instantiated and may require subclasses to implement abstract members. A `sealed` class or interface constrains its direct subtypes, which is useful when the set of cases is intentionally closed. Kotlin requires direct subclasses to stay in the same package; multiplatform projects add source-set rules. These are different tools: `open` permits extension, `abstract` requires completion, and `sealed` describes a restricted hierarchy.
 
 ```kotlin
-// В Java все классы open по умолчанию → Fragile Base Class Problem
-// В Kotlin все классы final по умолчанию → осознанный выбор наследования
-
-class PaymentService   // final! Нельзя наследовать
-// class ExtendedPayment : PaymentService()  // Ошибка компиляции
-
-// Чтобы разрешить наследование — явно пометьте open
 open class BaseRepository {
-    open fun save(entity: Any) {     // open — можно переопределить
-        println("Saving $entity")
-    }
+    open fun save(record: String): String = "saved: $record"
 
-    fun validate(entity: Any) {      // final (без open) — нельзя переопределить
-        require(entity.toString().isNotBlank())
+    fun validate(record: String) {
+        require(record.isNotBlank())
     }
 }
 
 class UserRepository : BaseRepository() {
-    override fun save(entity: Any) {
-        println("Saving user to users table")
-        super.save(entity)
+    override fun save(record: String): String = "user ${super.save(record)}"
+}
+
+abstract class Shape {
+    abstract fun area(): Double
+}
+
+class Rectangle(private val width: Double, private val height: Double) : Shape() {
+    init {
+        require(width >= 0 && height >= 0)
     }
 
-    // override fun validate(entity: Any) — ОШИБКА: validate не open
+    override fun area(): Double = width * height
 }
 ```
 
-> [!info] Kotlin-нюанс: почему `final` по умолчанию — правильно
-> Джошуа Блох в "Effective Java" (Item 19): *"Design and document for inheritance, or else prohibit it"*. Неконтролируемое наследование ведёт к Fragile Base Class Problem — изменение родителя ломает потомков непредсказуемым образом. Kotlin делает этот совет правилом по умолчанию. Хотите наследование — напишите `open` и примите ответственность.
+An override should preserve the promises that callers rely on. This is the practical side of the Liskov Substitution Principle: if a function accepts a `Shape`, replacing one valid subtype with another should not break the function's stated expectations. Merely having the right method signatures is not enough. Liskov and Wing's paper develops a behavioral account of subtyping; this chapter uses the principle as a design test, not as a formal proof. For more detail, continue to [[solid-principles]].
 
-### `abstract`, `open`, `sealed` — три уровня контроля
+### A counterexample: a stack is not a list
+
+A stack promises last-in, first-out operations. If it subclasses a list and exposes indexed insertion or arbitrary removal, callers can use inherited operations that violate the stack abstraction. This is a contract mismatch, even when inheritance makes `push` easy to implement.
 
 ```kotlin
-// abstract — нельзя создать экземпляр, нужно наследовать
-abstract class Shape {
-    abstract val area: Double          // Контракт: потомки обязаны реализовать
-    abstract fun draw(): String
+open class EditableSequence<E> {
+    protected val elements = mutableListOf<E>()
 
-    // Конкретный метод — доступен всем потомкам
-    fun describe(): String = "Фигура с площадью ${"%.2f".format(area)}"
+    fun addAt(index: Int, value: E) {
+        elements.add(index, value)
+    }
 }
 
-class Circle(val radius: Double) : Shape() {
-    override val area: Double
-        get() = Math.PI * radius * radius
-
-    override fun draw(): String = "Рисую круг с радиусом $radius"
+class InheritedStack<E> : EditableSequence<E>() {
+    fun push(value: E) = elements.add(value)
+    fun pop(): E = elements.removeAt(elements.lastIndex)
 }
 
-class Rectangle(val width: Double, val height: Double) : Shape() {
-    override val area: Double
-        get() = width * height
-
-    override fun draw(): String = "Рисую прямоугольник ${width}x${height}"
+fun inheritedStackCounterexample(): List<Int> {
+    val stack = InheritedStack<Int>()
+    stack.push(1)
+    stack.push(2)
+    stack.addAt(1, 3) // A caller can bypass the stack's push/pop API.
+    return listOf(stack.pop(), stack.pop(), stack.pop())
 }
 ```
+
+`EditableSequence` itself can legitimately promise indexed insertion. The problem is exposing that broader API on a type that callers intend to use only through a stack's LIFO operations. This is an abstraction leak; it is not, by itself, proof that `InheritedStack` violates the sequence's contract. Composition keeps the two contracts distinct and exposes only the stack operations the caller needs:
 
 ```kotlin
-// sealed — закрытая иерархия: все потомки известны на этапе компиляции
-sealed class PaymentMethod {
-    data class Card(val number: String, val expiry: String) : PaymentMethod()
-    data class BankTransfer(val iban: String) : PaymentMethod()
-    data class Cash(val currency: String) : PaymentMethod()
-    data object Crypto : PaymentMethod()
-}
+class Stack<E> {
+    private val elements = mutableListOf<E>()
 
-// Компилятор ГАРАНТИРУЕТ обработку всех вариантов
-fun processPayment(method: PaymentMethod): String = when (method) {
-    is PaymentMethod.Card -> "Оплата картой *${method.number.takeLast(4)}"
-    is PaymentMethod.BankTransfer -> "Перевод на ${method.iban}"
-    is PaymentMethod.Cash -> "Наличные (${method.currency})"
-    PaymentMethod.Crypto -> "Криптовалюта"
-    // else НЕ НУЖЕН — компилятор знает все варианты!
-    // Добавили новый подтип → ошибка компиляции здесь
-}
-```
+    val size: Int get() = elements.size
 
-> [!info] Kotlin-нюанс: `sealed class` — алгебраический тип данных
-> В теории типов `sealed class` — это **sum type** (тип-сумма): `PaymentMethod = Card | BankTransfer | Cash | Crypto`. Каждый подтип — это **product type** (тип-произведение): `Card = number × expiry`. Это фундаментальная концепция из функциональных языков (Haskell, Rust), встроенная в Kotlin.
+    fun push(value: E) {
+        elements.add(value)
+    }
 
-### Когда наследование — плохой выбор
+    fun pop(): E {
+        check(elements.isNotEmpty()) { "Cannot pop an empty stack" }
+        return elements.removeAt(elements.lastIndex)
+    }
 
-```
-Вопрос: "Класс B — это разновидность класса A?"
-│
-├── ДА (is-a) → Наследование может быть оправдано
-│   Пример: Circle IS-A Shape
-│
-└── НЕТ (has-a, uses-a) → Композиция
-    Пример: Car HAS-A Engine (не Car IS-AN Engine)
-
-Дополнительная проверка:
-├── Нужно ли B подставлять вместо A? (LSP)
-├── Есть ли другие потомки A?
-└── Будет ли A меняться? (Fragile Base Class)
-```
-
-```kotlin
-// ПЛОХО: наследование для переиспользования кода
-open class ArrayList<E> : AbstractList<E>()
-
-class Stack<E> : ArrayList<E>() {  // Stack IS-A ArrayList? Нет!
-    fun push(e: E) = add(e)
-    fun pop(): E = removeAt(size - 1)
-    // Проблема: stack.add(0, element) добавляет не на вершину!
-}
-
-// ХОРОШО: композиция через delegation
-class Stack<E>(
-    private val storage: MutableList<E> = mutableListOf()
-) {
-    fun push(e: E) { storage.add(e) }
-    fun pop(): E = storage.removeAt(storage.size - 1)
-    fun peek(): E = storage.last()
-    val size: Int get() = storage.size
-    // Никакого add(0, element) — интерфейс контролируемый
+    fun peek(): E {
+        check(elements.isNotEmpty()) { "Cannot peek at an empty stack" }
+        return elements.last()
+    }
 }
 ```
 
-### Kotlin: delegation `by` — альтернатива наследованию
+The two designs expose different capabilities. Inheritance leaks the indexed-sequence operation into the stack API; composition keeps storage behind the narrower stack contract.
+
+```mermaid
+flowchart LR
+    CallerA[Caller] -->|push / pop| Inherited[InheritedStack]
+    Inherited -->|inherits indexed mutation| Sequence[EditableSequence]
+    CallerB[Caller] -->|push / pop only| Composed[Stack]
+    Composed -->|owns privately| Storage[MutableList]
+```
+
+Inheritance can be appropriate when the subtype genuinely satisfies the base contract and the base type was designed for extension. If the relationship is “has a” or “uses a,” composition is usually the clearer starting point. It is not a law that composition always wins; it is a way to keep the exposed contract as small as the use case permits. See [[composition-vs-inheritance]].
+
+### Delegation with `by`
+
+Kotlin interface delegation lets a class implement an interface by forwarding unmodified operations to a supplied object. The class can override selected methods. This is useful for decorators and adapters, but the delegated object remains part of the class's behavior and lifecycle; delegation does not erase coupling.
 
 ```kotlin
 interface Logger {
@@ -368,636 +251,248 @@ interface Logger {
 }
 
 class ConsoleLogger : Logger {
-    override fun log(message: String) = println("[LOG] $message")
-    override fun error(message: String) = System.err.println("[ERR] $message")
+    override fun log(message: String) = println("LOG: $message")
+    override fun error(message: String) = System.err.println("ERROR: $message")
 }
 
-// Delegation: класс реализует Logger, делегируя все вызовы объекту logger
-class TimestampLogger(
-    private val logger: Logger
-) : Logger by logger {
-    // Переопределяем только то, что нужно
-    override fun log(message: String) {
-        logger.log("[${System.currentTimeMillis()}] $message")
-    }
-    // error() автоматически делегируется в logger
+class PrefixLogger(
+    private val delegate: Logger,
+    private val prefix: String
+) : Logger by delegate {
+    override fun log(message: String) = delegate.log("$prefix $message")
 }
-
-// Использование — TimestampLogger ведёт себя как Logger
-val log: Logger = TimestampLogger(ConsoleLogger())
-log.log("Запуск")    // [LOG] [1708300000000] Запуск
-log.error("Сбой")    // [ERR] Сбой
 ```
 
-> [!info] Kotlin-нюанс: `by` компилируется в прямые вызовы
-> Delegation `by` — это compile-time генерация кода, не рефлексия. Компилятор генерирует методы-обёртки, которые после JIT-оптимизации работают с нулевым overhead. Это встроенный GoF Delegation Pattern на уровне языка.
+The compiler generates forwarding implementations for the delegated members; there is no reflective method lookup required by the language feature. Do not infer “zero runtime cost” from that fact. Allocation, dispatch, inlining, and performance depend on the target platform, compiler, and call site. Measure if performance matters.
 
----
+## 3. Polymorphism: one caller, different behavior
 
-## 3. Полиморфизм (Polymorphism)
-
-### Суть
-
-Полиморфизм — способность единого интерфейса работать с разными типами. Код вызывает `shape.draw()` и не знает, круг это или прямоугольник — каждый рисует себя сам.
-
-**Аналогия:** розетка. Одна розетка (интерфейс) — много устройств (реализаций). Чайник, телефон, ноутбук — все подключаются одинаково, но делают разное.
-
-### Три вида полиморфизма в Kotlin
-
-```
-Полиморфизм
-├── 1. Подтиповый (Subtype)
-│      Классический: interface → реализации
-│      Kotlin: interface, abstract class, sealed class
-│
-├── 2. Ad-hoc
-│      Разное поведение для разных типов
-│      Kotlin: extension functions, operator overloading
-│
-└── 3. Параметрический (Parametric)
-       Код работает с любым типом
-       Kotlin: generics, reified type parameters
-```
-
-### Подтиповый полиморфизм
+Polymorphism means that code can work with values through a common operation while the behavior or accepted type varies. The most visible form in everyday OOP is **subtype polymorphism**: a variable declared as an interface can refer to different implementations, and an overridden method is selected for the runtime object.
 
 ```kotlin
-// Интерфейс определяет контракт — "что", а не "как"
-interface Notification {
-    val recipient: String
-    fun send(): Boolean
-    fun preview(): String
+interface MessageChannel {
+    fun deliver(message: String): String
 }
 
-class EmailNotification(
-    override val recipient: String,
-    private val subject: String,
-    private val body: String
-) : Notification {
-    override fun send(): Boolean {
-        println("Отправляем email на $recipient: $subject")
-        return true  // В реальности — SMTP-вызов
-    }
-
-    override fun preview() = "Email → $recipient: $subject"
+class EmailChannel : MessageChannel {
+    override fun deliver(message: String) = "email: $message"
 }
 
-class SmsNotification(
-    override val recipient: String,
-    private val message: String
-) : Notification {
-    override fun send(): Boolean {
-        println("Отправляем SMS на $recipient: ${message.take(70)}")
-        return true
-    }
-
-    override fun preview() = "SMS → $recipient: ${message.take(30)}..."
+class ConsoleChannel : MessageChannel {
+    override fun deliver(message: String) = "console: $message"
 }
 
-class PushNotification(
-    override val recipient: String,
-    private val title: String,
-    private val payload: Map<String, String>
-) : Notification {
-    override fun send(): Boolean {
-        println("Push для $recipient: $title")
-        return true
-    }
-
-    override fun preview() = "Push → $recipient: $title"
-}
-
-// Код работает с ЛЮБОЙ реализацией Notification
-class NotificationService {
-    fun broadcast(notifications: List<Notification>) {
-        notifications.forEach { notification ->
-            val result = notification.send()   // Полиморфный вызов
-            if (!result) {
-                println("Не удалось: ${notification.preview()}")
-            }
-        }
-    }
-}
-
-// Добавление нового типа (Telegram) НЕ требует изменения NotificationService
-class TelegramNotification(
-    override val recipient: String,
-    private val chatId: Long,
-    private val text: String
-) : Notification {
-    override fun send(): Boolean {
-        println("Telegram #$chatId: $text")
-        return true
-    }
-
-    override fun preview() = "Telegram → $recipient"
-}
-```
-
-### Ad-hoc полиморфизм: extension functions
-
-```kotlin
-// Extension functions — добавляем поведение без наследования
-// Разное поведение для разных типов (ad-hoc полиморфизм)
-
-fun String.toSlug(): String =
-    this.lowercase()
-        .replace(Regex("[^a-zа-яё0-9\\s-]"), "")
-        .replace(Regex("\\s+"), "-")
-        .trim('-')
-
-fun Int.isEven(): Boolean = this % 2 == 0
-
-fun <T> List<T>.secondOrNull(): T? = if (size >= 2) this[1] else null
-
-// Использование — выглядит как встроенные методы
-println("Hello World!".toSlug())        // "hello-world"
-println(42.isEven())                     // true
-println(listOf("a", "b").secondOrNull()) // "b"
-```
-
-### Ad-hoc полиморфизм: operator overloading
-
-```kotlin
-// Перегрузка операторов — идиоматичный Kotlin
-data class Money(val amount: Long, val currency: String) {
-
-    // operator + : Money + Money
-    operator fun plus(other: Money): Money {
-        require(currency == other.currency) {
-            "Нельзя складывать $currency и ${other.currency}"
-        }
-        return Money(amount + other.amount, currency)
-    }
-
-    // operator * : Money * Int
-    operator fun times(multiplier: Int): Money =
-        Money(amount * multiplier, currency)
-
-    // operator > : Money > Money
-    operator fun compareTo(other: Money): Int {
-        require(currency == other.currency)
-        return amount.compareTo(other.amount)
-    }
-
-    override fun toString(): String = "$amount $currency"
-}
-
-val price = Money(1000, "RUB")
-val tax = Money(200, "RUB")
-val total = price + tax                  // Money(1200, "RUB")
-val doubled = price * 2                  // Money(2000, "RUB")
-println(total > price)                   // true
-```
-
-### Параметрический полиморфизм: generics
-
-```kotlin
-// Один класс/функция работает с ЛЮБЫМ типом
-class Repository<T : Any>(
-    private val items: MutableList<T> = mutableListOf()
-) {
-    fun add(item: T) { items.add(item) }
-    fun getAll(): List<T> = items.toList()
-    fun find(predicate: (T) -> Boolean): T? = items.find(predicate)
-}
-
-// Один класс — разные типы
-val userRepo = Repository<User>()
-val orderRepo = Repository<Order>()
-userRepo.add(User(1, "Алексей", "alex@mail.ru"))
-orderRepo.add(Order(1, "Заказ #1"))
-```
-
-```kotlin
-// Kotlin reified — доступ к типу в runtime (невозможно в Java!)
-inline fun <reified T> parseJson(json: String): T {
-    // T доступен в runtime благодаря reified
-    return Gson().fromJson(json, T::class.java)
-}
-
-// Использование — тип выводится автоматически
-val user: User = parseJson("""{"name": "Алексей"}""")
-val order: Order = parseJson("""{"id": 1}""")
-// В Java пришлось бы передавать Class<T> аргументом
-```
-
-> [!info] Kotlin-нюанс: `reified` type parameters
-> В JVM из-за type erasure generic-типы недоступны в runtime. Kotlin обходит это через `inline fun` + `reified`: функция инлайнится в место вызова, и компилятор подставляет конкретный тип. Это невозможно в Java без передачи `Class<T>`.
-
----
-
-## 4. Абстракция (Abstraction)
-
-### Суть
-
-Абстракция — выделение существенных характеристик и сокрытие несущественных деталей. Вы определяете ЧТО делать, а не КАК.
-
-**Аналогия:** карта города. Карта показывает улицы, парки, метро (существенное для навигации). Но не показывает каждое дерево, каждую трещину на асфальте, цвет каждого дома. Карта — абстракция города.
-
-### Интерфейсы Kotlin: абстракция с default-реализациями
-
-```kotlin
-// Интерфейс — чистая абстракция: ЧТО делать
-interface Cache<K, V> {
-    fun get(key: K): V?
-    fun put(key: K, value: V)
-    fun remove(key: K): Boolean
-    fun clear()
-
-    // Default implementation — поведение по умолчанию
-    fun getOrPut(key: K, defaultValue: () -> V): V {
-        val existing = get(key)
-        if (existing != null) return existing
-        val value = defaultValue()
-        put(key, value)
-        return value
-    }
-
-    // Свойства в интерфейсах (без backing field)
-    val size: Int
-    val isEmpty: Boolean get() = size == 0
-}
-
-// Реализация 1: In-memory cache
-class InMemoryCache<K, V> : Cache<K, V> {
-    private val store = mutableMapOf<K, V>()
-
-    override fun get(key: K): V? = store[key]
-    override fun put(key: K, value: V) { store[key] = value }
-    override fun remove(key: K): Boolean = store.remove(key) != null
-    override fun clear() = store.clear()
-    override val size: Int get() = store.size
-}
-
-// Реализация 2: LRU cache с ограничением размера
-class LruCache<K, V>(private val maxSize: Int) : Cache<K, V> {
-    private val store = LinkedHashMap<K, V>(maxSize, 0.75f, true)
-
-    override fun get(key: K): V? = store[key]
-    override fun put(key: K, value: V) {
-        store[key] = value
-        if (store.size > maxSize) {
-            store.remove(store.keys.first())
-        }
-    }
-    override fun remove(key: K): Boolean = store.remove(key) != null
-    override fun clear() = store.clear()
-    override val size: Int get() = store.size
-}
-
-// Код-потребитель работает с абстракцией Cache, не с реализацией
-class UserService(private val cache: Cache<Long, User>) {
-    fun getUser(id: Long): User = cache.getOrPut(id) {
-        // Дорогой запрос к БД
-        fetchFromDatabase(id)
-    }
-}
-```
-
-### `abstract class` vs `interface` — когда что
-
-```
-Нужно ли хранить состояние (поля)?
-├── ДА → abstract class
-│   Пример: abstract class ViewModel { val state: MutableStateFlow }
-│
-└── НЕТ → interface
-    ├── Нужна множественная реализация? → interface
-    │   Пример: class Button : Clickable, Focusable, Drawable
-    │
-    └── Единственная иерархия? → и то, и то подходит
-        Предпочтение: interface (гибче)
-```
-
-```kotlin
-// abstract class — когда нужно состояние и частичная реализация
-abstract class ViewModel {
-    // Состояние — причина выбрать abstract class вместо interface
-    private val _isLoading = MutableStateFlow(false)
-    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
-
-    // Template Method: подклассы реализуют только loadData()
-    suspend fun refresh() {
-        _isLoading.value = true
-        try {
-            loadData()
-        } finally {
-            _isLoading.value = false
-        }
-    }
-
-    protected abstract suspend fun loadData()
-}
-
-class UserViewModel(private val api: UserApi) : ViewModel() {
-    override suspend fun loadData() {
-        val users = api.getUsers()
-        // обработка данных
-    }
-}
-```
-
-### `sealed class` как абстракция конечных состояний
-
-```kotlin
-// sealed class — абстракция с ИЗВЕСТНЫМ набором вариантов
-sealed class UiState<out T> {
-    data object Loading : UiState<Nothing>()
-    data class Success<T>(val data: T) : UiState<T>()
-    data class Error(val message: String, val cause: Throwable? = null) : UiState<Nothing>()
-    data object Empty : UiState<Nothing>()
-}
-
-// sealed interface — позволяет реализовывать несколько sealed-иерархий
-sealed interface DatabaseOperation {
-    data class Insert(val table: String, val data: Map<String, Any>) : DatabaseOperation
-    data class Update(val table: String, val id: Long, val data: Map<String, Any>) : DatabaseOperation
-    data class Delete(val table: String, val id: Long) : DatabaseOperation
-    data class Query(val sql: String, val params: List<Any> = emptyList()) : DatabaseOperation
-}
-
-fun execute(op: DatabaseOperation): Any = when (op) {
-    is DatabaseOperation.Insert -> "INSERT INTO ${op.table} ..."
-    is DatabaseOperation.Update -> "UPDATE ${op.table} SET ... WHERE id = ${op.id}"
-    is DatabaseOperation.Delete -> "DELETE FROM ${op.table} WHERE id = ${op.id}"
-    is DatabaseOperation.Query  -> "EXECUTE: ${op.sql}"
-}
-```
-
-> [!info] Kotlin-нюанс: `sealed interface` (Kotlin 1.5+)
-> В отличие от `sealed class`, `sealed interface` позволяет подтипу реализовывать **несколько** sealed-интерфейсов. Это расширяет возможности моделирования: `data class NetworkError(val code: Int) : UiState, Loggable, Retryable`.
-
----
-
-## Kotlin vs Java: сравнение OOP-подходов
-
-| Аспект | Java | Kotlin | Почему Kotlin лучше |
-|--------|------|--------|---------------------|
-| Классы по умолчанию | `open` (можно наследовать) | `final` (нельзя) | Защита от Fragile Base Class |
-| Статические методы | `static` | `companion object` | Companion — настоящий объект, может реализовывать интерфейсы |
-| Data-классы | Lombok / Records (Java 16+) | `data class` | equals, hashCode, copy, destructuring — из коробки |
-| Закрытые иерархии | Sealed classes (Java 17+) | `sealed class` (Kotlin 1.0+) | Раньше, проще синтаксис, `sealed interface` |
-| Delegation | Ручная реализация | `by` keyword | Встроено в язык, zero-overhead |
-| Inline classes | Project Valhalla (будущее) | `value class` | Уже доступно, type-safe обёртки |
-| Null-safety | `@Nullable` / `Optional` | `?` в системе типов | Compile-time проверки |
-| Properties | Getter/setter boilerplate | Встроенные `val`/`var` | Custom getter/setter, `private set` |
-| Singleton | Double-checked locking | `object` keyword | Thread-safe, лаконичный |
-| Visibility | `public`, `protected`, `package-private`, `private` | `public`, `protected`, `internal`, `private` | `internal` (модуль) полезнее `package-private` |
-
----
-
-## Мифы и заблуждения
-
-### Миф 1: "ООП мертво"
-
-**Реальность:** ООП не умерло — эволюционировало. Критика направлена на **злоупотребления** ООП (глубокие иерархии, God Classes, наследование ради наследования), а не на саму парадигму. Современные языки (Kotlin, Rust, Swift) берут лучшее из ООП и ФП.
-
-| Критика | Ответ |
-|---------|-------|
-| "Наследование создаёт хрупкие связи" | Согласны! Поэтому Kotlin — `final` по default, `by` вместо extends |
-| "Mutable state — зло" | Согласны! Поэтому `val`, `data class`, `copy()` |
-| "OOP слишком verbose" | Было в Java. `data class User(val name: String)` — одна строка |
-
-### Миф 2: "Наследование — всегда плохо"
-
-**Реальность:** Наследование плохо, когда используется для **переиспользования кода** (механическая экономия). Наследование хорошо для **моделирования отношений is-a** с правильным контрактом. `sealed class` — контролируемое наследование, где потомки известны на compile-time.
-
-### Миф 3: "Функциональное программирование заменяет ООП"
-
-**Реальность:** ООП и ФП — не конкуренты, а инструменты для разных задач. Kotlin идиоматично сочетает оба подхода:
-
-```kotlin
-// ООП: sealed class для моделирования домена
-sealed class Expr {
-    data class Num(val value: Double) : Expr()
-    data class Sum(val left: Expr, val right: Expr) : Expr()
-    data class Mul(val left: Expr, val right: Expr) : Expr()
-}
-
-// ФП: рекурсия + pattern matching для обработки
-fun eval(expr: Expr): Double = when (expr) {
-    is Expr.Num -> expr.value
-    is Expr.Sum -> eval(expr.left) + eval(expr.right)
-    is Expr.Mul -> eval(expr.left) * eval(expr.right)
-}
-
-// Результат: type-safe + компактный + расширяемый
-val expression = Expr.Sum(Expr.Num(3.0), Expr.Mul(Expr.Num(2.0), Expr.Num(5.0)))
-println(eval(expression))  // 13.0
-```
-
-### Миф 4: "Инкапсуляция — это просто геттеры и сеттеры"
-
-**Реальность:** Геттеры/сеттеры на каждое поле — это иллюзия инкапсуляции. Настоящая инкапсуляция — это **контроль инвариантов**: объект сам решает, как его данные изменяются и какие состояния допустимы.
-
-```kotlin
-// ПЛОХО: геттер + сеттер = публичное поле с дополнительными шагами
-class Account {
-    var balance: Long = 0  // Любой код может сделать balance = -1000
-}
-
-// ХОРОШО: контролируемый доступ через поведение
-class Account(initialBalance: Long) {
-    var balance: Long = initialBalance
-        private set
-
-    fun deposit(amount: Long) {
-        require(amount > 0) { "Сумма должна быть положительной" }
-        balance += amount
-    }
-
-    fun withdraw(amount: Long): Boolean {
-        if (amount > balance) return false
-        balance -= amount
-        return true
-    }
-}
-```
-
----
-
-## Паттерны ООП в production
-
-### Google — Sealed class для UI State в Jetpack Compose
-
-```kotlin
-// Стандартный паттерн в Android-разработке (Jetpack Compose / MVI)
-sealed class ScreenState<out T> {
-    data object Loading : ScreenState<Nothing>()
-    data class Content<T>(val data: T) : ScreenState<T>()
-    data class Error(val message: String) : ScreenState<Nothing>()
-}
-
-// В Compose — exhaustive when гарантирует обработку всех состояний
-@Composable
-fun UserScreen(state: ScreenState<List<User>>) {
-    when (state) {
-        ScreenState.Loading -> CircularProgressIndicator()
-        is ScreenState.Content -> UserList(state.data)
-        is ScreenState.Error -> ErrorMessage(state.message)
-    }
-}
-```
-
-### Square / Cash App — Value class для type-safety
-
-```kotlin
-// Перепутать userId и orderId — классическая ошибка
-// fun getOrder(userId: Long, orderId: Long)  ← легко перепутать
-
-@JvmInline
-value class UserId(val value: Long)
-
-@JvmInline
-value class OrderId(val value: Long)
-
-// Теперь перепутать невозможно — ошибка компиляции
-fun getOrder(userId: UserId, orderId: OrderId): Order { /* ... */ }
-
-val userId = UserId(42)
-val orderId = OrderId(100)
-getOrder(userId, orderId)          // OK
-// getOrder(orderId, userId)       // Ошибка компиляции!
-// В runtime: обычные Long — zero overhead
-```
-
-### JetBrains — Delegation вместо наследования в IntelliJ
-
-```kotlin
-// Декоратор через delegation — добавление логирования
-interface HttpClient {
-    suspend fun get(url: String): Response
-    suspend fun post(url: String, body: String): Response
-}
-
-class OkHttpClient : HttpClient {
-    override suspend fun get(url: String): Response = TODO()
-    override suspend fun post(url: String, body: String): Response = TODO()
-}
-
-class LoggingHttpClient(
-    private val delegate: HttpClient
-) : HttpClient by delegate {
-    override suspend fun get(url: String): Response {
-        println("→ GET $url")
-        val response = delegate.get(url)
-        println("← ${response.code}")
-        return response
-    }
-    // post() автоматически делегируется — не нужно переопределять
-}
-
-// Стек декораторов — composition в действии
-val client: HttpClient = LoggingHttpClient(
-    RetryingHttpClient(
-        CachingHttpClient(
-            OkHttpClient()
-        )
-    )
+fun notify(channel: MessageChannel, message: String): String =
+    channel.deliver(message)
+
+val outputs = listOf(
+    notify(EmailChannel(), "Build finished"),
+    notify(ConsoleChannel(), "Build finished")
 )
 ```
 
----
+The function `notify` depends on the operation promised by `MessageChannel`, not on either concrete implementation. This does **not** mean every new implementation can be added without any other changes: configuration, dependency wiring, exhaustive `when` branches, tests, and operational concerns may also need updates. An interface creates a seam; the whole system still has to connect it.
 
-## CS-фундамент
+Other useful type-theory categories include **parametric polymorphism** (one implementation works for a family of types) and **ad-hoc polymorphism** (different implementations are selected for distinct types, often through overloads or type-class-like mechanisms). Kotlin supports generics and overloads. Extension functions deserve a separate note: they look like members at the call site, but their dispatch is resolved from the declared receiver type; they do not override a member virtually.
 
-| CS-концепция | Как проявляется в Kotlin ООП |
-|--------------|------------------------------|
-| **Algebraic Data Types** | `sealed class` = sum type (A \| B \| C). `data class` = product type (A x B x C) |
-| **Liskov Substitution** | `final` by default предотвращает нарушение LSP. Наследование — осознанный выбор |
-| **Composition over Inheritance** | `by` delegation — GoF паттерн на уровне языка |
-| **Type Safety** | `value class` — type-safe обёртки без runtime overhead |
-| **Information Hiding** | `internal` (модульный), `private set`, backing properties |
-| **Parametric Polymorphism** | Generics + `reified` type parameters (недоступно в Java) |
-| **Prototype Pattern** | `data class copy()` — копирование с изменениями |
+```kotlin
+fun String.label(): String = "text: $this"
 
----
+open class Parent
+class Child : Parent()
 
-## Проверь себя
+fun Parent.kind(): String = "parent extension"
+fun Child.kind(): String = "child extension"
 
-> [!question]- Почему в Kotlin классы `final` по умолчанию, и как это связано с принципами ООП?
-> Kotlin следует рекомендации Блоха (Effective Java, Item 19): *"Design for inheritance or prohibit it"*. `final` by default решает Fragile Base Class Problem — изменение базового класса не ломает потомков, потому что потомков просто нет (если не разрешено явно через `open`). Это поддерживает принцип инкапсуляции: класс контролирует, кто и как может расширять его поведение. Хотите наследование — пишите `open` и принимайте ответственность за стабильность API.
+val value: Parent = Child()
+val extensionResult = value.kind() // "parent extension": static receiver type
+```
 
-> [!question]- Когда `sealed class` лучше `enum class`, а когда наоборот?
-> `enum class` — когда все варианты singleton и имеют одинаковую структуру: `enum class Color(val rgb: Int) { RED(0xFF0000), GREEN(0x00FF00) }`. `sealed class` — когда варианты имеют **разную структуру данных**: `sealed class Result { data class Success(val data: String), data class Error(val code: Int, val message: String) }`. Правило: одинаковые поля → enum, разные поля → sealed.
+Operator overloading is a form of overload selection: an operator such as `+` maps to a conventionally named function such as `plus`. Use it when the operation has familiar, unsurprising semantics. A money example must at least check currency compatibility, but production money types also need explicit rounding, currency metadata, overflow handling, and domain rules. Operator syntax cannot make an invalid arithmetic model safe.
 
-> [!question]- Чем `delegation by` принципиально отличается от наследования и почему это лучше для композиции?
-> Наследование создаёт жёсткую связь (tight coupling): изменение родителя ломает потомков. Delegation `by` — это composition: класс делегирует реализацию интерфейса другому объекту. Преимущества: (1) делегат можно заменить в runtime; (2) можно делегировать несколько интерфейсов разным объектам; (3) переопределяешь только нужные методы; (4) нет Fragile Base Class Problem. Компилятор генерирует прямые вызовы — zero runtime overhead.
+```kotlin
+data class Money(val minorUnits: Long, val currency: String) {
+    operator fun plus(other: Money): Money {
+        require(currency == other.currency) { "Currencies must match" }
+        return Money(Math.addExact(minorUnits, other.minorUnits), currency)
+    }
+}
 
-> [!question]- Назовите три вида полиморфизма в Kotlin и приведите пример каждого.
-> 1) **Подтиповый**: интерфейс `Notification`, реализации `EmailNotification`, `SmsNotification` — вызов `notification.send()` работает с любой реализацией. 2) **Ad-hoc**: extension function `fun String.toSlug()` и operator overloading `operator fun Money.plus(other: Money)` — разное поведение для разных типов. 3) **Параметрический**: `class Repository<T>` — один класс работает с любым типом `T`, сохраняя type-safety.
+val subtotal = Money(1_000, "USD")
+val shipping = Money(250, "USD")
+val total = subtotal + shipping
+```
 
-> [!question]- Почему "геттеры и сеттеры на каждое поле" — это НЕ инкапсуляция?
-> Настоящая инкапсуляция — это контроль инвариантов объекта. Если `balance` имеет публичный сеттер, любой код может установить отрицательный баланс. Инкапсуляция — это `private set` + метод `withdraw()`, который проверяет достаточность средств. Getter + setter = публичное поле с синтаксическим сахаром. Инкапсуляция = поведение, защищающее инварианты.
+Generics provide parametric polymorphism while preserving type relationships:
 
----
+```kotlin
+class Repository<T : Any> {
+    private val items = mutableListOf<T>()
 
-## Ключевые карточки
+    fun add(item: T) {
+        items.add(item)
+    }
 
-Что такое инкапсуляция и чем она отличается от простого сокрытия полей?
-?
-Инкапсуляция — объединение данных и поведения с контролем доступа для защиты инвариантов. Сокрытие полей (private + getter/setter) — лишь механизм. Настоящая инкапсуляция: объект сам решает, какие состояния допустимы. Kotlin: `private set`, backing properties, `data class` с `val`, `copy()`.
+    fun find(predicate: (T) -> Boolean): T? = items.find(predicate)
+    fun snapshot(): List<T> = items.toList()
+}
+```
 
-Почему Kotlin классы `final` по умолчанию?
-?
-Следуя "Effective Java" Item 19: "Design for inheritance or prohibit it". `final` by default решает Fragile Base Class Problem: изменение базового класса не ломает потомков. Для наследования нужно явно указать `open` — это осознанный выбор, а не случайность.
+The bound `T : Any` excludes nullable values here, simplifying the example's contract. Kotlin generics on the JVM generally use type erasure. `inline` functions may declare `reified` type parameters for certain runtime checks and class-literal operations, but that does not restore arbitrary nested generic arguments: at runtime, a check generally cannot distinguish `List<String>` from `List<Int>`. Reification has constraints and can increase generated code through inlining. Use a type token or explicit serializer when a library needs richer runtime type information. See [[type-systems-fundamentals]].
 
-Чем `sealed class` отличается от `abstract class` и `enum class`?
-?
-`abstract class` — открытая иерархия: потомки могут быть где угодно. `enum class` — фиксированные singleton-экземпляры с одинаковой структурой. `sealed class` — закрытая иерархия: все потомки известны compile-time, каждый может иметь разную структуру. Компилятор проверяет exhaustiveness в `when`.
+## 4. Abstraction: show the contract callers need
 
-Что такое delegation `by` и зачем он нужен?
-?
-`class A(b: B) : Interface by b` — A реализует Interface, делегируя вызовы объекту b. Compile-time генерация, zero overhead. Заменяет наследование композицией: нет Fragile Base Class, можно делегировать несколько интерфейсов разным объектам, переопределять только нужные методы.
+An abstraction leaves out details that a caller does not need for its task. A map, for example, keeps streets and landmarks relevant to navigation while omitting many physical details. In software, an interface can hide an implementation, but abstraction is broader: a well-named function can hide an algorithm, and a module can hide a file format.
 
-Что такое ad-hoc полиморфизм в Kotlin?
-?
-Разное поведение для разных типов без общего базового класса. Kotlin: extension functions (`fun String.toSlug()`) и operator overloading (`operator fun Money.plus()`). В отличие от подтипового полиморфизма, не требует наследования или интерфейсов.
+An interface describes a contract. Kotlin interfaces can provide method bodies and computed properties, but they cannot hold per-instance backing fields. An abstract class can hold state and share implementation, but a class has only one direct superclass. Choose based on the contract and state relationship rather than a blanket “interface first” slogan.
 
-Что такое `reified` type parameter и почему он невозможен в Java?
-?
-`inline fun <reified T> parse(json: String): T` — тип T доступен в runtime. Работает через inline: функция встраивается в место вызова, компилятор подставляет конкретный тип. В Java generic-типы стираются (type erasure), поэтому T недоступен в runtime без передачи `Class<T>`.
+```kotlin
+interface Cache<K, V : Any> {
+    fun get(key: K): V?
+    fun put(key: K, value: V)
+    fun contains(key: K): Boolean
 
-Чем `internal` в Kotlin лучше `package-private` в Java?
-?
-`internal` работает на уровне модуля (Gradle/Maven), а `package-private` — на уровне пакета. Модуль — единица компиляции и деплоя; пакет — лишь способ организации файлов. Любой код в том же пакете видит `package-private` поля, что слабее ограничения модуля.
+    fun getOrPut(key: K, create: () -> V): V {
+        if (contains(key)) return requireNotNull(get(key))
+        return create().also { put(key, it) }
+    }
+}
 
----
+class MemoryCache<K, V : Any> : Cache<K, V> {
+    private val entries = mutableMapOf<K, V>()
 
-## Куда дальше
+    override fun get(key: K): V? = entries[key]
+    override fun put(key: K, value: V) { entries[key] = value }
+    override fun contains(key: K): Boolean = entries.containsKey(key)
+}
+```
 
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Углубление | [[solid-principles]] | Пять принципов проектирования — как строить ООП правильно |
-| Углубление | [[composition-vs-inheritance]] | Когда наследование, когда композиция — детальный разбор |
-| Связь | [[kotlin-oop]] | Полный справочник Kotlin OOP: data class, sealed class, delegation |
-| Связь | [[design-patterns-overview]] | Паттерны GoF в Kotlin — как ООП-принципы реализуются на практике |
-| Связь | [[functional-programming]] | ФП + ООП: как Kotlin сочетает обе парадигмы |
-| Навигация | [[programming-overview]] | Вернуться к карте раздела Programming |
+Why include `contains` when `get` already returns nullable? Because this contract permits a `V` to be non-null here, but a cache design that allows nullable values would need a result type that distinguishes “missing” from “present with null.” The interface must make that semantic distinction explicit. Abstraction does not remove edge cases; it makes the contract a place to resolve them. This small example also omits concurrency: two callers can both observe a miss and run `create()` before either stores a value. A production cache contract must state whether it is thread-safe, whether loading is coalesced, and which consistency guarantees callers receive.
 
----
+A `sealed` hierarchy is useful when a domain has a deliberately closed set of alternatives. The compiler can check an exhaustive `when` over the known cases in the relevant compilation context. That makes adding a new state safer when consumers are recompiled, but it also means a closed hierarchy is the wrong fit for an extension point meant to accept implementations from elsewhere.
 
-## Источники
+```kotlin
+sealed interface LoadState<out T> {
+    data object Loading : LoadState<Nothing>
+    data class Success<T>(val value: T) : LoadState<T>
+    data class Failure(val message: String) : LoadState<Nothing>
+}
 
-### Теоретические основы
-- **Dahl O.-J., Nygaard K. (1966). SIMULA — an ALGOL-Based Simulation Language. CACM.** — первый язык с классами и наследованием
-- **Kay A. (1993). The Early History of Smalltalk. ACM SIGPLAN.** — авторское определение ООП: «messaging, local retention and protection and hiding of state-process, and extreme late-binding»
-- **Liskov B., Zilles S. (1974). Programming with Abstract Data Types. ACM SIGPLAN.** — формализация ADT как основы инкапсуляции
-- **Cardelli L., Wegner P. (1985). On Understanding Types, Data Abstraction, and Polymorphism. Computing Surveys.** — каноническая таксономия типов полиморфизма
-- **Parnas D. (1972). On the Criteria To Be Used in Decomposing Systems into Modules. CACM.** — information hiding как основа инкапсуляции
+fun <T> describe(state: LoadState<T>): String = when (state) {
+    LoadState.Loading -> "loading"
+    is LoadState.Success -> "loaded"
+    is LoadState.Failure -> "failed: ${state.message}"
+}
+```
 
-### Практические руководства
-- Jemerov D., Isakova S. (2017). *Kotlin in Action*. Manning. — Главы 2, 4: классы, интерфейсы, data classes, object declarations. Лучшее объяснение ООП-модели Kotlin.
-- Moskala M. (2021). *Effective Kotlin*. Kt. Academy. — Items о предпочтении composition over inheritance, правильном использовании data class и sealed class.
-- Bloch J. (2018). *Effective Java*, 3rd ed. Addison-Wesley. — Item 17-19: design for inheritance, prefer interfaces, minimize mutability. Принципы, которым Kotlin следует на уровне языка.
-- Martin R.C. (2008). *Clean Code*. Prentice Hall. — Глава 6: Objects and Data Structures, принципы инкапсуляции.
-- [Kotlin Documentation: Classes and Objects](https://kotlinlang.org/docs/classes.html) — официальная документация по классам, наследованию, интерфейсам, sealed classes.
-- [Kotlin Documentation: Sealed Classes](https://kotlinlang.org/docs/sealed-classes.html) — exhaustive when, sealed interface, ограничения наследования.
-- [ByteByteGo: Fundamental Pillars of OOP](https://blog.bytebytego.com/p/ep142-the-fundamental-pillars-of) — визуальный обзор четырёх столпов с modern perspective.
-- [In Defense of OOP (2024)](https://thinkingsideways.net/software/design/defense-of-oop.html) — сбалансированный взгляд на критику и защиту ООП.
-- [The New Stack: Why Developers Hate OOP](https://thenewstack.io/why-are-so-many-developers-hating-on-object-oriented-programming/) — обзор основных критических аргументов.
+Sealed types are related to algebraic data types. A sum type represents one of several alternatives (`Loading | Success<T> | Failure`); a product type combines fields (`Success<T>` contains a `T`). Kotlin's `data class` and `sealed` features make many such models convenient. This is a useful connection to functional languages, not evidence that OOP and functional programming are mutually exclusive. Kotlin combines objects, functions, immutable values, and pattern-like exhaustive branching. Continue with [[functional-programming]].
 
----
+## Kotlin and Java: compare specific choices
 
-*Проверено: 2026-02-19 | Источники: Kotlin docs, Effective Kotlin, Effective Java, Clean Code*
+The languages overlap but are not identical. Compare the features relevant to a design, and keep the target platform and interoperability boundary in view.
+
+| Concern | Kotlin | Java (modern language) | Design note |
+|---|---|---|---|
+| Inheritance | Classes and members are final unless opened. | Classes and members are generally overridable unless final or otherwise restricted. | Both can express deliberate extension; defaults differ. |
+| Data carriers | `data class` generates component/equality/copy operations from constructor properties. | Records provide a distinct record model; ordinary classes can also be used. | Kotlin `copy()` is shallow; do not compare generated features without semantics. |
+| Closed alternatives | `sealed class` and `sealed interface`. | Sealed classes/interfaces are available in modern Java. | Exhaustiveness rules differ by construct and language version. |
+| Delegation | Interface delegation has `by` syntax. | Forwarding is commonly written explicitly or generated by tools. | Runtime behavior should be measured rather than labeled zero-cost. |
+| Nullability | Nullable types are explicit in Kotlin source. | Java's type system does not universally enforce nullability; annotations and APIs help. | Platform types at Java boundaries still need care. |
+| Visibility | Includes `internal`, scoped to a Kotlin module at source level. | Includes package access and module-system rules. | These boundaries do not replace runtime security controls. |
+
+Neither language is categorically “better.” A team's libraries, runtime, build, interoperability needs, and maintenance skills matter. Kotlin/JVM ultimately interoperates with Java bytecode, so API design at the boundary deserves attention.
+
+## Common overstatements
+
+### “OOP is dead” or “OOP solves architecture”
+
+Neither slogan helps decide where a rule belongs. OOP can make behavior and state easier to locate, but it can also produce deep inheritance trees, objects with too many responsibilities, mutable shared state, or layers that add indirection without clarifying a contract. Functional, procedural, data-oriented, and object-oriented techniques can coexist in one system. Choose the representation that makes a change and its invariants easiest to understand.
+
+### “Inheritance is always bad” or “an `is-a` label proves it fits”
+
+Inheritance is useful when substitutability is real and the base contract is intentionally designed for extension. A sentence like “a square is a rectangle” does not by itself prove that a mutable `Rectangle` API is a safe base for a `Square`: callers may expect width and height to vary independently. Check the operations and promises, not just the nouns. Conversely, a small sealed hierarchy or framework extension point may be a good fit.
+
+### “Functional programming replaces OOP”
+
+Functions and objects solve different organizational problems and often work together. A sealed expression tree can model a domain, while a pure recursive function evaluates it. This separates the data alternatives from one operation over them; adding a new expression case requires updating exhaustive consumers. An interface-based visitor may make the opposite trade-off. Neither layout is universally best.
+
+### “Getters and setters are encapsulation”
+
+They are syntax and access points, not a guarantee of a useful invariant. A setter that accepts any value can still expose all the state. Conversely, a public read-only property may be a perfectly good contract when its value is stable and harmless to expose.
+
+## A practical design review
+
+Before adding a class, interface, or hierarchy, walk through these questions:
+
+1. **What rule does this type own?** If it has no state or invariant, a function or data value may be simpler.
+2. **What must callers be able to do?** Publish that contract and hide incidental representation.
+3. **Can the proposed subtype honor every promise of the base?** Test behavior at boundary cases, not only signatures.
+4. **Are the alternatives open or closed?** Use an extension contract for external implementations; use a sealed set when exhaustive handling is valuable.
+5. **Does sharing code imply sharing a reason to change?** Similar syntax alone does not establish a stable abstraction.
+6. **What changes when a new case appears?** Trace construction, dispatch, tests, configuration, persistence, and user-visible behavior.
+7. **Is the complexity buying clarity?** An interface or design pattern that only relocates code may increase the number of concepts readers must track.
+
+These questions connect to [[coupling-cohesion]], [[solid-principles]], and [[design-patterns-overview]]. For code reuse decisions, see [[composition-vs-inheritance]].
+
+## Exercises
+
+1. **Encapsulation:** A `User` stores an email address with a public setter. What invariants might be required? Which belong in the value type, which belong in an account workflow, and which require external verification?
+2. **Substitution:** A `Square` subclasses a mutable `Rectangle`. Find an operation that might violate caller expectations. Propose a value-oriented or interface-oriented alternative.
+3. **Closed vs open:** Model a payment-processing outcome. Which parts are a fixed set of domain outcomes, and which parts should third-party processors be able to implement?
+4. **Abstraction:** Design a cache interface for values that may themselves be `null`. How will it distinguish a cache miss from a stored null value?
+5. **Polymorphism:** Replace `if (channel == "email") ... else if ...` with a contract. What registration or dependency-wiring changes remain when a new channel is added?
+6. **Trade-off:** Compare an interface with two implementations to a single function with a parameter. Which makes the variation and its lifecycle easier to see?
+
+## Key ideas
+
+| Concept | Remember |
+|---|---|
+| Encapsulation | Protect meaningful invariants and avoid exposing representation by accident. |
+| Inheritance | A subtype inherits a behavioral obligation, not merely a convenient implementation. |
+| Polymorphism | A stable caller contract can support multiple behaviors; it does not wire the whole application automatically. |
+| Abstraction | Omit details that callers do not need, while making edge-case semantics explicit. |
+| Kotlin `final` | Inheritance requires an explicit choice, but finality alone does not make an API well designed. |
+| `sealed` | Use for intentionally closed alternatives and exhaustive handling, not open plugin ecosystems. |
+| `by` | Compiler-generated interface forwarding improves expression; do not assume a universal performance result. |
+| `data class` | Generated value operations follow primary-constructor properties; `copy()` is shallow. |
+| Generics and `reified` | Generics preserve compile-time relationships; `reified` enables limited runtime operations, not arbitrary recovery of erased nested types. |
+
+## Where to go next
+
+| Goal | Continue with | Why |
+|---|---|---|
+| Turn principles into design guidance | [[solid-principles]] | Discusses responsibilities and dependencies. |
+| Choose between a hierarchy and a composed object | [[composition-vs-inheritance]] | Develops the contract and change-path trade-offs. |
+| Study Kotlin's object model | [[kotlin-oop]] | Covers language constructs in more detail. |
+| See reusable design solutions | [[design-patterns-overview]] | Connects patterns to forces and consequences. |
+| Compare object and functional styles | [[functional-programming]] | Shows how functions and data models complement each other. |
+| Return to the foundations map | [[programming-overview]] | Reorients the programming sequence. |
+
+## References and further reading
+
+### Primary language documentation
+
+- [Kotlin: Classes](https://kotlinlang.org/docs/classes.html)
+- [Kotlin: Inheritance](https://kotlinlang.org/docs/inheritance.html)
+- [Kotlin: Visibility modifiers](https://kotlinlang.org/docs/visibility-modifiers.html)
+- [Kotlin: Interfaces](https://kotlinlang.org/docs/interfaces.html)
+- [Kotlin: Sealed classes and interfaces](https://kotlinlang.org/docs/sealed-classes.html)
+- [Kotlin: Data classes](https://kotlinlang.org/docs/data-classes.html)
+- [Kotlin: Extensions](https://kotlinlang.org/docs/extensions.html) — includes the static-resolution behavior of extension functions.
+- [Kotlin: Generics](https://kotlinlang.org/docs/generics.html) — variance, erasure, and reified type parameters.
+- [Kotlin: Inline and value classes](https://kotlinlang.org/docs/inline-classes.html) — representation and boxing caveats.
+- [Java Language Specification, Java SE 25, Chapter 8](https://docs.oracle.com/javase/specs/jls/se25/html/jls-8.html) — classes, members, inheritance, and overriding.
+
+### Foundational work
+
+- Barbara Liskov and Stephen Zilles, “Programming with Abstract Data Types” (1974). Useful background on data abstractions and their use, not an official definition of a four-pillar OOP canon.
+- Luca Cardelli and Peter Wegner, “On Understanding Types, Data Abstraction, and Polymorphism” (1985). A broad account of type and polymorphism concepts; its taxonomy is not a Kotlin feature list.
+- David L. Parnas, “On the Criteria To Be Used in Decomposing Systems into Modules” (1972). A classic account of modular decomposition and information hiding. The local retrieval route was inaccessible during this review, so claims here are kept at the conceptual level rather than presented as a verified quotation.
+- Barbara Liskov and Jeannette Wing, “A Behavioral Notion of Subtyping” (1994), *ACM Transactions on Programming Languages and Systems*, 16(6), 1811–1841. [DOI](https://doi.org/10.1145/197320.197383). The bibliographic identity was verified through Crossref; the paper itself was unavailable through the local routes tried, and no quotation is reproduced here.
+- Alan Kay, “The Early History of Smalltalk” (1993). A first-person historical perspective on Smalltalk and object-oriented ideas. The publisher route was inaccessible during this review; no quotation from the paper is reproduced here.
+
+### Books
+
+- Joshua Bloch, *Effective Java*, 3rd edition (2018), especially the guidance on designing or prohibiting inheritance and preferring interfaces for defining types. Treat the advice as a design heuristic, not a proof that every class should be closed.
+- Dmitry Jemerov and Svetlana Isakova, *Kotlin in Action* (2017), for Kotlin classes, interfaces, and data classes.
+- Marcin Moskala, *Effective Kotlin* (2021), for idiomatic API and type design.

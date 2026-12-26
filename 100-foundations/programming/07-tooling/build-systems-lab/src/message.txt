@@ -1,0 +1,1 @@
+A source value flows into one declared output.

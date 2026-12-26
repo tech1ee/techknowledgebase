@@ -19,8 +19,8 @@ related:
   - "[[android-networking]]"
   - "[[ios-networking]]"
   - "[[network-http-evolution]]"
+modified: 2026-12-26
 ---
-
 # Cross-Platform Networking: URLSession vs Retrofit
 
 ## TL;DR

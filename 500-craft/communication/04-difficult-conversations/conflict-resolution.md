@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: advanced
 teaches:
   - Thomas-Kilmann 5 modes
   - Interest-based resolution
@@ -26,7 +25,6 @@ prerequisites:
 reading_time: 17
 difficulty: 7
 ---
-
 # Conflict Resolution для IT-специалистов
 
 > **TL;DR:** Конфликт — не зло, а источник лучших решений. 5 стилей (Thomas-Kilmann): Competing, Collaborating, Compromising, Avoiding, Accommodating — каждый уместен в своей ситуации. Ключ: фокус на интересах, не позициях + "disagree and commit" после принятия решения.

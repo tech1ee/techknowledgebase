@@ -1,7 +1,9 @@
 ---
-title: "Strategy: взаимозаменяемые алгоритмы"
+title: "Strategy: Choosing Interchangeable Behavior"
+aliases:
+  - "Strategy: взаимозаменяемые алгоритмы"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: concept
 tags:
   - topic/programming
@@ -10,803 +12,240 @@ tags:
   - pattern/behavioral
 related:
   - "[[design-patterns-overview]]"
+  - "[[state-pattern]]"
   - "[[observer-pattern]]"
   - "[[kotlin-functional]]"
   - "[[dry-kiss-yagni]]"
 ---
 
-# Strategy: взаимозаменяемые алгоритмы
+# Strategy: Choosing Interchangeable Behavior
 
-В GoF-каталоге Strategy --- это интерфейс + набор конкретных классов + контекст. В Kotlin **функциональный тип `(Input) -> Output`** и есть Strategy. Три класса превращаются в три лямбды, интерфейс --- в `typealias`, а контекст --- в функцию с параметром-функцией. Функции высшего порядка не убили Strategy: они **сделали его настолько естественным**, что он перестал выглядеть как паттерн.
+A report exporter may render the same summary as a short line for a status panel or as a longer sentence for an email. The exporter should know how to pass a summary to a formatter; it need not contain every formatting rule. Strategy makes a behavior choice explicit and lets a caller supply one implementation behind a stable contract.
 
----
+In the classic pattern, a context uses a Strategy interface and interchangeable concrete strategies. Kotlin can express that contract with an interface, a `fun interface`, or a function type. A lambda is often the smallest useful strategy, but it is not automatically a new nominal type: a Kotlin `typealias` only gives another name to an existing type. Use the representation that makes the contract, configuration, lifetime, and debugging needs clear.
 
-## Теоретические основы
+Strategy is not a requirement to replace every `when` with a class. A small closed choice may be simpler as an enum and one exhaustive expression. The pattern becomes useful when callers need to select or supply substantial behavior independently of the context. See [[design-patterns-overview]] for the pattern-selection vocabulary, and [[state-pattern]] for behavior selected by an object’s domain state rather than by a caller’s algorithm choice.
 
-> **Strategy** — поведенческий паттерн, определяющий семейство алгоритмов, инкапсулирующий каждый из них и делающий их взаимозаменяемыми. Strategy позволяет алгоритму изменяться независимо от клиентов, которые его используют (GoF, 1994).
+## Prerequisites and vocabulary
 
-### Формальная структура
+This chapter assumes familiarity with functions, interfaces, and lambdas. A **strategy** is a replaceable policy or algorithm. The **context** is code that uses the strategy while handling the rest of a task. The **client** or composition root chooses which strategy to provide. A **contract** is the behavior and type that implementations promise to the context.
 
-```
-Context → Strategy (interface)
-              ├── ConcreteStrategyA
-              ├── ConcreteStrategyB
-              └── ConcreteStrategyC
-```
+The design separates two questions:
 
-Формально: Strategy = **параметризация поведения**. Context делегирует алгоритм объекту Strategy вместо реализации напрямую.
+1. What work does the context own regardless of the selected policy?
+2. Which part of the work may vary, and what input/output contract should it follow?
 
-### Strategy и функции высшего порядка
+If a candidate strategy reaches back into the context to change unrelated state, depends on hidden globals, or requires many type checks, the seam may be in the wrong place.
 
-Strategy — объектно-ориентированная реализация **функции высшего порядка** (higher-order function):
-- GoF (1994): `interface Strategy { fun execute(input: Input): Output }`
-- Функциональный подход: `(Input) -> Output` — функциональный тип как Strategy
+## The conditional that keeps growing
 
-Norvig (1996): «Strategy is just a function» — в языках с first-class functions паттерн сводится к передаче функции как параметра.
-
-### Связь с принципами
-
-| Принцип | Как Strategy его реализует |
-|---------|------------------------|
-| **OCP** | Новый алгоритм = новая Strategy, Context не меняется |
-| **SRP** | Каждая Strategy — одна ответственность |
-| **DIP** | Context зависит от абстракции Strategy, не от конкретных алгоритмов |
-
-> **См. также**: [[design-patterns-overview]] — каталог паттернов, [[state-pattern]] — «близнец» Strategy (одинаковая UML, разная семантика), [[observer-pattern]] — другой поведенческий паттерн
-
----
-
-
-
-Представь, что ты --- навигатор. Пользователь просит маршрут, а ты всегда строишь по кратчайшему расстоянию. Но один хочет избежать платных дорог, другой --- ехать быстрее, третий --- пешком. Ты вынужден разветвлять логику:
+Suppose one function mixes report rendering and mode selection:
 
 ```kotlin
-// ПЛОХО: алгоритм захардкожен
-class Navigator {
-    fun buildRoute(origin: Point, destination: Point, mode: String): Route {
-        return when (mode) {
-            "fastest"  -> buildFastestRoute(origin, destination)
-            "shortest" -> buildShortestRoute(origin, destination)
-            "cheapest" -> buildCheapestRoute(origin, destination)
-            "walking"  -> buildWalkingRoute(origin, destination)
-            "cycling"  -> buildCyclingRoute(origin, destination)
-            else -> throw IllegalArgumentException("Unknown mode: $mode")
-        }
-    }
-
-    // 5 приватных методов по 50-100 строк каждый
-    // Добавление нового режима = изменение Navigator
-    // Тестирование: нужно создавать Navigator для тестирования одного алгоритма
-    private fun buildFastestRoute(o: Point, d: Point): Route { /* ... */ }
-    private fun buildShortestRoute(o: Point, d: Point): Route { /* ... */ }
-    private fun buildCheapestRoute(o: Point, d: Point): Route { /* ... */ }
-    private fun buildWalkingRoute(o: Point, d: Point): Route { /* ... */ }
-    private fun buildCyclingRoute(o: Point, d: Point): Route { /* ... */ }
+fun render(summary: Summary, style: String): String = when (style) {
+    "compact" -> "${summary.title} [${summary.completed}/${summary.total}]"
+    "sentence" -> "${summary.title}: ${summary.completed} of ${summary.total} items are complete."
+    else -> error("Unknown style: $style")
 }
 ```
 
-**Три проблемы:**
-1. **Нарушение Open/Closed** --- новый режим = изменение существующего кода
-2. **God class** --- Navigator знает все алгоритмы маршрутизации
-3. **Невозможность подмены** --- алгоритм выбирается строкой, не типом
+The string selector can be misspelled, and every new style edits the same function. More importantly, the context now owns every formatter’s details. This may be acceptable for two trivial branches in one private function. It becomes harder to change when formats have substantial logic, separate configuration, separate owners, or independent tests.
 
----
-
-## Классический Strategy: Java-style
-
-```
-+---------------------------------------------------------+
-|                      STRATEGY                           |
-+---------------------------------------------------------+
-|   Context                      Strategy (interface)     |
-|   +-- strategy: Strategy       +-- execute(data): R     |
-|   +-- doWork() {                      |                 |
-|         strategy.execute(data) +------+------+          |
-|       }                   ConcreteA    ConcreteB        |
-|                           execute()    execute()        |
-+---------------------------------------------------------+
-```
-
-| Компонент | Роль | Без него |
-|-----------|------|----------|
-| **Strategy** | Интерфейс алгоритма | Нет взаимозаменяемости |
-| **ConcreteStrategy** | Реализация одного алгоритма | Нечего подставлять |
-| **Context** | Владеет стратегией, делегирует | Клиент привязан к конкретной стратегии |
-
-### Java-style реализация в Kotlin (verbose)
+A typed closed choice can already improve the string contract:
 
 ```kotlin
-// Интерфейс стратегии
-interface RoutingStrategy {
-    fun buildRoute(origin: Point, destination: Point): Route
-}
-
-// Конкретные стратегии --- каждая в своём классе
-class FastestRouteStrategy : RoutingStrategy {
-    override fun buildRoute(origin: Point, destination: Point): Route {
-        // Алгоритм Дейкстры с весами = время
-        return Route(/* ... */)
-    }
-}
-
-class ShortestRouteStrategy : RoutingStrategy {
-    override fun buildRoute(origin: Point, destination: Point): Route {
-        // Алгоритм Дейкстры с весами = расстояние
-        return Route(/* ... */)
-    }
-}
-
-class CheapestRouteStrategy : RoutingStrategy {
-    override fun buildRoute(origin: Point, destination: Point): Route {
-        // Исключаем платные дороги
-        return Route(/* ... */)
-    }
-}
-
-// Context --- владеет стратегией
-class Navigator(private val strategy: RoutingStrategy) {
-    fun navigate(origin: Point, destination: Point): Route {
-        return strategy.buildRoute(origin, destination)
-    }
-}
-
-// Использование
-val navigator = Navigator(FastestRouteStrategy())
-val route = navigator.navigate(pointA, pointB)
+enum class SummaryStyle { COMPACT, SENTENCE }
 ```
 
-**Итого:** 1 интерфейс + 3 класса + 1 Context = **5 файлов** для трёх алгоритмов.
+If this list is stable and all formatting stays tiny, an enum plus `when` may be the clearest design. Strategy is not automatically superior. The following implementation moves the varying behavior behind an explicit function contract.
 
----
-
-## Kotlin заменяет Strategy функциональным типом
-
-### Функциональный тип --- это и есть Strategy
+## A function type can be the strategy
 
 ```kotlin
-// Вместо interface --- функциональный тип
-typealias RoutingStrategy = (origin: Point, destination: Point) -> Route
-
-// Вместо классов --- лямбды или функции
-val fastestRoute: RoutingStrategy = { origin, destination ->
-    // Алгоритм Дейкстры с весами = время
-    Route(/* ... */)
-}
-
-val shortestRoute: RoutingStrategy = { origin, destination ->
-    // Алгоритм Дейкстры с весами = расстояние
-    Route(/* ... */)
-}
-
-val cheapestRoute: RoutingStrategy = { origin, destination ->
-    // Исключаем платные дороги
-    Route(/* ... */)
-}
-
-// Context --- функция с параметром-функцией
-class Navigator(private val strategy: RoutingStrategy) {
-    fun navigate(origin: Point, destination: Point): Route {
-        return strategy(origin, destination)
-    }
-}
-
-// Использование --- идентично
-val navigator = Navigator(fastestRoute)
-val route = navigator.navigate(pointA, pointB)
-
-// Или inline:
-val navigator2 = Navigator { origin, destination ->
-    // Custom one-off алгоритм
-    Route(/* ... */)
-}
-```
-
-> [!info] Kotlin-нюанс
-> `typealias RoutingStrategy = (Point, Point) -> Route` --- это не просто сахар. Это **полноценный тип** в системе типов Kotlin. Компилятор проверяет сигнатуру, IDE подсказывает параметры, и лямбда передаётся как first-class citizen.
-
-### Сравнение: Java-style vs Kotlin-style
-
-```
-+-----------------------------------------------------------------+
-|         Java-style Strategy    |   Kotlin functional Strategy   |
-+-----------------------------------------------------------------+
-|  interface RoutingStrategy {   |   typealias RoutingStrategy =  |
-|    fun buildRoute(             |     (Point, Point) -> Route    |
-|      o: Point, d: Point       |                                |
-|    ): Route                    |   val fastest: RoutingStrategy |
-|  }                             |     = { o, d -> Route(...) }   |
-|                                |                                |
-|  class FastestRoute :          |   val shortest: RoutingStrategy|
-|    RoutingStrategy { ... }     |     = { o, d -> Route(...) }   |
-|  class ShortestRoute :        |                                |
-|    RoutingStrategy { ... }     |   val cheapest: RoutingStrategy|
-|  class CheapestRoute :        |     = { o, d -> Route(...) }   |
-|    RoutingStrategy { ... }     |                                |
-|                                |                                |
-|  1 interface + 3 classes       |   1 typealias + 3 lambdas     |
-|  ~60 строк                    |   ~15 строк                    |
-+-----------------------------------------------------------------+
-```
-
-### Function references вместо лямбд
-
-```kotlin
-// Если алгоритмы уже существуют как функции:
-object RouteAlgorithms {
-    fun fastest(origin: Point, destination: Point): Route { /* ... */ }
-    fun shortest(origin: Point, destination: Point): Route { /* ... */ }
-    fun cheapest(origin: Point, destination: Point): Route { /* ... */ }
-}
-
-// Function reference --- ссылка на функцию
-val navigator = Navigator(RouteAlgorithms::fastest)
-```
-
----
-
-## Реальный пример: система ценообразования
-
-### Задача: разные стратегии расчёта цены
-
-```kotlin
-// Модель
-data class Order(
-    val items: List<OrderItem>,
-    val customerId: String,
-    val promoCode: String? = null
+data class Summary(
+    val title: String,
+    val completed: Int,
+    val total: Int
 )
 
-data class OrderItem(
-    val productId: String,
-    val name: String,
-    val price: Double,
-    val quantity: Int
-)
+typealias SummaryFormatter = (Summary) -> String
 
-data class PricingResult(
-    val subtotal: Double,
-    val discount: Double,
-    val total: Double,
-    val appliedStrategy: String
-)
+fun detailedFormat(summary: Summary): String =
+    "${summary.title}: ${summary.completed} of ${summary.total} items are complete."
 
-// Strategy как typealias
-typealias PricingStrategy = (Order) -> PricingResult
-
-// Стратегии --- лямбды
-val standardPricing: PricingStrategy = { order ->
-    val subtotal = order.items.sumOf { it.price * it.quantity }
-    PricingResult(subtotal, 0.0, subtotal, "standard")
+val compactFormat: SummaryFormatter = { summary ->
+    "${summary.title} [${summary.completed}/${summary.total}]"
 }
 
-val premiumPricing: PricingStrategy = { order ->
-    val subtotal = order.items.sumOf { it.price * it.quantity }
-    val discount = subtotal * 0.10  // 10% скидка
-    PricingResult(subtotal, discount, subtotal - discount, "premium")
+class SummaryExporter(private val formatter: SummaryFormatter) {
+    fun render(summary: Summary): String = formatter(summary)
 }
-
-val wholesalePricing: PricingStrategy = { order ->
-    val subtotal = order.items.sumOf { it.price * it.quantity }
-    val discount = when {
-        subtotal > 10_000 -> subtotal * 0.25
-        subtotal > 5_000  -> subtotal * 0.15
-        subtotal > 1_000  -> subtotal * 0.10
-        else              -> 0.0
-    }
-    PricingResult(subtotal, discount, subtotal - discount, "wholesale")
-}
-
-// Context
-class PriceCalculator(private val strategy: PricingStrategy) {
-    fun calculate(order: Order): PricingResult = strategy(order)
-
-    // Можно менять стратегию в runtime
-    fun withStrategy(newStrategy: PricingStrategy) = PriceCalculator(newStrategy)
-}
-
-// Использование
-val calculator = PriceCalculator(standardPricing)
-val result = calculator.calculate(order)
-
-// Смена стратегии в runtime --- бизнес-правило
-val customerStrategy = when (customerType) {
-    CustomerType.REGULAR  -> standardPricing
-    CustomerType.PREMIUM  -> premiumPricing
-    CustomerType.WHOLESALE -> wholesalePricing
-}
-val finalPrice = PriceCalculator(customerStrategy).calculate(order)
 ```
 
-### Композиция стратегий
+The context depends on the formatter’s input/output shape, not its concrete implementation. The caller can pass a named function, lambda, or function value:
 
 ```kotlin
-// Стратегии можно комбинировать!
-fun combinedPricing(vararg strategies: PricingStrategy): PricingStrategy = { order ->
-    val subtotal = order.items.sumOf { it.price * it.quantity }
-    var totalDiscount = 0.0
-
-    for (strategy in strategies) {
-        val result = strategy(order)
-        totalDiscount += result.discount
-    }
-
-    PricingResult(subtotal, totalDiscount, subtotal - totalDiscount, "combined")
-}
-
-// Black Friday: premium скидка + дополнительная 5%
-val blackFridayExtra: PricingStrategy = { order ->
-    val subtotal = order.items.sumOf { it.price * it.quantity }
-    PricingResult(subtotal, subtotal * 0.05, subtotal * 0.95, "black-friday")
-}
-
-val blackFridayPremium = combinedPricing(premiumPricing, blackFridayExtra)
-val promo = PriceCalculator(blackFridayPremium).calculate(order)
+val summary = Summary("Build", completed = 7, total = 10)
+val sentence = SummaryExporter(::detailedFormat).render(summary)
+val compact = SummaryExporter(compactFormat).render(summary)
 ```
 
----
+`typealias SummaryFormatter = (Summary) -> String` improves readability, but Kotlin documents a type alias as an alternate name for the same underlying type; it does not create a distinct nominal type. If the API needs a separately named contract that callers can implement, discover in tools, or evolve with additional methods, use an interface or `fun interface` instead.
 
-## Kotlin Collections --- Strategy "из коробки"
-
-Стандартная библиотека Kotlin --- это Strategy pattern повсюду. Каждый раз, когда ты передаёшь лямбду в `sortedBy`, `filter`, `groupBy`, `fold` --- ты используешь Strategy:
+A strategy may capture configuration in a closure:
 
 ```kotlin
-data class Product(
-    val name: String,
-    val price: Double,
-    val rating: Double,
-    val salesCount: Int
-)
-
-val products: List<Product> = loadProducts()
-
-// sortedBy --- стратегия сортировки
-val byPrice = products.sortedBy { it.price }
-val byRating = products.sortedByDescending { it.rating }
-val bySales = products.sortedByDescending { it.salesCount }
-
-// filter --- стратегия фильтрации
-val cheap = products.filter { it.price < 100.0 }
-val popular = products.filter { it.salesCount > 1000 }
-val topRated = products.filter { it.rating >= 4.5 }
-
-// groupBy --- стратегия группировки
-val byPriceRange = products.groupBy { product ->
-    when {
-        product.price < 50   -> "budget"
-        product.price < 200  -> "mid-range"
-        else                 -> "premium"
-    }
+fun prefixedFormat(prefix: String): SummaryFormatter = { summary ->
+    "$prefix: ${summary.title} [${summary.completed}/${summary.total}]"
 }
-
-// Comparator<T> --- это буквально Strategy interface из GoF
-val customComparator = compareBy<Product> { it.rating }
-    .thenByDescending { it.salesCount }
-    .thenBy { it.price }
-
-val sorted = products.sortedWith(customComparator)
 ```
 
-> [!info] Kotlin-нюанс
-> `Comparator<T>` --- это единственный оставшийся "классический" Strategy interface в stdlib. Но даже он используется через лямбды: `compareBy { it.price }` создаёт `Comparator` из лямбды. GoF Strategy превратился в одну строку.
+The captured value is part of that function value’s behavior. If the strategy also owns mutable state, resources, or a lifecycle, an object or explicit service may communicate that ownership more clearly than an anonymous closure.
 
----
+```mermaid
+flowchart LR
+    Client[Composition root or caller] -->|selects and supplies| Strategy[Formatter contract]
+    Strategy --> Compact[Compact implementation]
+    Strategy --> Detailed[Detailed implementation]
+    Exporter[SummaryExporter context] -->|invokes supplied strategy| Strategy
+    Client --> Exporter
+```
 
-## Когда Strategy-интерфейс ВСЁ-ТАКИ нужен
+The context handles the stable job—receiving a `Summary` and returning rendered output—while the caller selects the formatting policy. This diagram does not imply the client must construct every strategy directly; a factory or configuration layer may make that choice. It shows that the choice is outside the context’s algorithm.
 
-Функциональный тип не покрывает все сценарии. Интерфейс оправдан когда:
+## The nominal interface form
 
-### 1. Стратегия имеет состояние
+An interface is useful when a strategy has meaningful identity, multiple operations, named configuration, or a public extension contract. Kotlin’s `fun interface` allows a single-abstract-method interface to be implemented with a lambda while retaining the named interface type:
 
 ```kotlin
-// Стратегия с состоянием --- лямбда не подходит
-interface RetryStrategy {
-    fun shouldRetry(attempt: Int, error: Throwable): Boolean
-    fun delayMillis(attempt: Int): Long
-    fun reset()
+fun interface SummaryPolicy {
+    fun format(summary: Summary): String
 }
 
-class ExponentialBackoff(
-    private val maxAttempts: Int = 3,
-    private val baseDelay: Long = 1000
-) : RetryStrategy {
-    private var totalRetries = 0
-
-    override fun shouldRetry(attempt: Int, error: Throwable): Boolean {
-        return attempt < maxAttempts && error !is FatalException
-    }
-
-    override fun delayMillis(attempt: Int): Long {
-        return baseDelay * (1L shl attempt)  // 1s, 2s, 4s, 8s...
-    }
-
-    override fun reset() {
-        totalRetries = 0
-    }
+class Dashboard(private val policy: SummaryPolicy) {
+    fun display(summary: Summary): String = policy.format(summary)
 }
 
-class LinearBackoff(private val delay: Long = 2000) : RetryStrategy {
-    override fun shouldRetry(attempt: Int, error: Throwable) = attempt < 5
-    override fun delayMillis(attempt: Int) = delay * attempt
-    override fun reset() {}
-}
+val dashboard = Dashboard(SummaryPolicy { summary ->
+    "${summary.title} — ${summary.completed}/${summary.total}"
+})
 ```
 
-**Почему не лямбда:** стратегия состоит из трёх связанных методов + имеет mutable state. Один функциональный тип не выразит эту связность.
+Choose an interface because its contract benefits from a name or future behavior—not because Strategy always requires three classes. Conversely, passing an unlabelled `(Summary) -> String` through several unrelated layers can obscure what the function is expected to mean. Domain-specific names make behavior easier to read.
 
-### 2. Стратегия группирует несколько функций
+## Compile-checked example and tests
+
+The module [[StrategyExamples.kt]] contains the declarations and this executable check. It verifies two implementations, a configured closure, and an independent fake. The test demonstrates substitution at the boundary; it does not claim that a larger system follows OCP automatically.
 
 ```kotlin
-// Стратегия сериализации --- несколько связанных операций
-interface SerializationStrategy<T> {
-    fun serialize(value: T): ByteArray
-    fun deserialize(bytes: ByteArray): T
-    val contentType: String
-}
+fun main() {
+    val summary = Summary("Build", completed = 7, total = 10)
+    check(SummaryExporter(::detailedFormat).render(summary) ==
+        "Build: 7 of 10 items are complete.")
+    check(SummaryExporter(compactFormat).render(summary) == "Build [7/10]")
 
-class JsonStrategy<T>(private val clazz: Class<T>) : SerializationStrategy<T> {
-    private val mapper = ObjectMapper()
+    val configured = SummaryExporter(prefixedFormat("Daily"))
+    check(configured.render(summary) == "Daily: Build [7/10]")
 
-    override fun serialize(value: T): ByteArray = mapper.writeValueAsBytes(value)
-    override fun deserialize(bytes: ByteArray): T = mapper.readValue(bytes, clazz)
-    override val contentType = "application/json"
-}
+    val testPolicy: SummaryFormatter = { "fake output" }
+    check(SummaryExporter(testPolicy).render(summary) == "fake output")
 
-class ProtobufStrategy<T : Message>(
-    private val parser: Parser<T>
-) : SerializationStrategy<T> {
-    override fun serialize(value: T): ByteArray = value.toByteArray()
-    override fun deserialize(bytes: ByteArray): T = parser.parseFrom(bytes)
-    override val contentType = "application/protobuf"
+    val policy = SummaryPolicy { item -> "${item.title}: ${item.total - item.completed} remaining" }
+    check(Dashboard(policy).display(summary) == "Build: 3 remaining")
+    println("Strategy contract checks passed")
 }
 ```
 
-### 3. DI-контейнер инжектирует стратегию
+The visible differences are small because formatting is a small algorithm. For a more substantial strategy—such as a configurable retry policy, ranking rule, or file encoder—keep its configuration and failure semantics near the implementation and define what the context does when it fails. A replaceable callback is not a substitute for specifying timeout, resource ownership, cancellation, validation, or data compatibility.
 
-```kotlin
-// Hilt/Dagger --- нужен интерфейс для binding
-interface AnalyticsStrategy {
-    fun trackEvent(name: String, params: Map<String, Any>)
-}
+## Choosing the selection boundary
 
-class FirebaseAnalytics @Inject constructor() : AnalyticsStrategy {
-    override fun trackEvent(name: String, params: Map<String, Any>) {
-        Firebase.analytics.logEvent(name) {
-            params.forEach { (k, v) -> param(k, v.toString()) }
-        }
-    }
-}
+| Situation | Clear starting point | Why |
+|---|---|---|
+| One tiny, stable branch | `when` expression | The complete choice is visible in one place. |
+| Closed set of same-shaped options | Enum or sealed value plus `when` | The compiler can help check the listed alternatives. |
+| Caller supplies one behavior | Function type or `fun interface` | The context can use a policy without knowing its implementation. |
+| Strategy has configuration, multiple operations, or identity | Class implementing an interface | The object gives the policy a named contract and place to keep state. |
+| Choice is application configuration | Composition root or factory | Callers do not have to select an implementation at every use site. |
+| Choice changes because a domain object transitioned | State machine / State model | The behavior follows current state and allowed events, not an algorithm request. |
+| The behavior must be observed by many subscribers | Observer or stream | Strategy chooses behavior; it does not define notification delivery. |
 
-class MixpanelAnalytics @Inject constructor() : AnalyticsStrategy {
-    override fun trackEvent(name: String, params: Map<String, Any>) {
-        mixpanel.track(name, JSONObject(params))
-    }
-}
-
-// Module --- Hilt нужен интерфейс для binding
-@Module
-@InstallIn(SingletonComponent::class)
-abstract class AnalyticsModule {
-    @Binds
-    abstract fun bindAnalytics(impl: FirebaseAnalytics): AnalyticsStrategy
-}
+```mermaid
+flowchart TD
+    Variation{Why does behavior vary?}
+    Variation -->|Caller or configuration chooses policy| Strategy[Strategy contract]
+    Variation -->|Domain events change current mode| State[State machine or State model]
+    Variation -->|Few stable local alternatives| When[Enum or sealed value plus when]
 ```
 
-### Дерево решений: интерфейс или функциональный тип?
-
-```
-Стратегия --- это ОДИН метод без состояния?
-+-- ДА --> typealias + lambda
-|         typealias Pricing = (Order) -> Price
-|
-+-- НЕТ, несколько связанных методов?
-|   +-- ДА --> interface
-|             interface Serializer<T> { serialize(); deserialize() }
-|
-+-- НЕТ, есть mutable state?
-|   +-- ДА --> interface или class
-|
-+-- Нужна инжекция через DI?
-    +-- ДА --> interface (Hilt/Dagger/Koin binding)
-```
-
----
-
-## Real-world Strategy
-
-### OkHttp `Interceptor` --- Strategy для HTTP
-
-```kotlin
-// OkHttp Interceptor --- это Strategy interface
-// Каждый Interceptor --- стратегия обработки запроса/ответа
-
-class AuthInterceptor(private val tokenProvider: () -> String) : Interceptor {
-    override fun intercept(chain: Interceptor.Chain): Response {
-        val request = chain.request().newBuilder()
-            .addHeader("Authorization", "Bearer ${tokenProvider()}")
-            .build()
-        return chain.proceed(request)
-    }
-}
-
-class LoggingInterceptor : Interceptor {
-    override fun intercept(chain: Interceptor.Chain): Response {
-        val request = chain.request()
-        println("--> ${request.method} ${request.url}")
-
-        val response = chain.proceed(request)
-        println("<-- ${response.code} (${response.body?.contentLength()} bytes)")
-
-        return response
-    }
-}
-
-class CacheInterceptor(private val maxAge: Int = 60) : Interceptor {
-    override fun intercept(chain: Interceptor.Chain): Response {
-        val response = chain.proceed(chain.request())
-        return response.newBuilder()
-            .header("Cache-Control", "max-age=$maxAge")
-            .build()
-    }
-}
-
-// Context: OkHttpClient комбинирует стратегии
-val client = OkHttpClient.Builder()
-    .addInterceptor(AuthInterceptor { getToken() })
-    .addInterceptor(LoggingInterceptor())
-    .addNetworkInterceptor(CacheInterceptor(300))
-    .build()
-```
-
-### Ktor Plugins --- Strategy через лямбды
-
-```kotlin
-// Ktor plugin --- Strategy, настроенная через DSL
-install(ContentNegotiation) {
-    json(Json {
-        prettyPrint = true
-        ignoreUnknownKeys = true
-    })
-}
-
-// Стратегия авторизации
-install(Authentication) {
-    jwt("auth-jwt") {
-        verifier(JwtConfig.verifier)
-        validate { credential ->
-            if (credential.payload.audience.contains("my-audience"))
-                JWTPrincipal(credential.payload)
-            else null
-        }
-    }
-}
-```
-
-### Стратегия валидации
-
-```kotlin
-// Простой пример: валидация через function type
-typealias Validator<T> = (T) -> ValidationResult
-
-sealed class ValidationResult {
-    data object Valid : ValidationResult()
-    data class Invalid(val errors: List<String>) : ValidationResult()
-}
-
-// Валидаторы --- лямбды
-val emailValidator: Validator<String> = { email ->
-    when {
-        email.isBlank() -> ValidationResult.Invalid(listOf("Email is required"))
-        !email.contains("@") -> ValidationResult.Invalid(listOf("Invalid email format"))
-        else -> ValidationResult.Valid
-    }
-}
-
-val passwordValidator: Validator<String> = { password ->
-    val errors = mutableListOf<String>()
-    if (password.length < 8) errors += "Password must be at least 8 characters"
-    if (!password.any { it.isUpperCase() }) errors += "Must contain uppercase letter"
-    if (!password.any { it.isDigit() }) errors += "Must contain digit"
-
-    if (errors.isEmpty()) ValidationResult.Valid
-    else ValidationResult.Invalid(errors)
-}
-
-// Композиция валидаторов
-fun <T> compose(vararg validators: Validator<T>): Validator<T> = { value ->
-    val allErrors = validators.flatMap { validator ->
-        when (val result = validator(value)) {
-            is ValidationResult.Valid -> emptyList()
-            is ValidationResult.Invalid -> result.errors
-        }
-    }
-    if (allErrors.isEmpty()) ValidationResult.Valid
-    else ValidationResult.Invalid(allErrors)
-}
-```
-
----
-
-## Anti-patterns
-
-### 1. Strategy для единственного алгоритма
-
-```kotlin
-// ПЛОХО: один ConcreteStrategy --- зачем абстракция?
-interface SortStrategy {
-    fun <T : Comparable<T>> sort(list: List<T>): List<T>
-}
-
-class QuickSortStrategy : SortStrategy {
-    override fun <T : Comparable<T>> sort(list: List<T>) = list.sorted()
-}
-
-class Sorter(private val strategy: SortStrategy) {
-    fun <T : Comparable<T>> sort(list: List<T>) = strategy.sort(list)
-}
-
-// ХОРОШО: просто функция
-fun <T : Comparable<T>> sort(list: List<T>): List<T> = list.sorted()
-```
-
-### 2. Over-abstraction: Strategy + Factory + DI
-
-```kotlin
-// ПЛОХО: три уровня абстракции для простой задачи
-interface StringFormatter { fun format(s: String): String }
-class UpperCaseFormatter : StringFormatter { /* ... */ }
-class LowerCaseFormatter : StringFormatter { /* ... */ }
-class FormatterFactory { fun create(type: String): StringFormatter { /* ... */ } }
-
-// ХОРОШО: просто передай лямбду
-fun processText(text: String, format: (String) -> String = { it }): String {
-    return format(text)
-}
-
-processText("hello", String::uppercase)
-processText("HELLO", String::lowercase)
-```
-
-### 3. Стратегия, которая никогда не меняется
-
-```kotlin
-// ПЛОХО: Strategy для статического поведения
-class TaxCalculator(private val strategy: TaxStrategy) {
-    fun calculate(amount: Double) = strategy.calculate(amount)
-}
-// Если налоговая ставка всегда 20% --- Strategy не нужна
-
-// ХОРОШО: если ставка зависит от страны --- Strategy оправдана
-typealias TaxStrategy = (amount: Double) -> Double
-
-val usTax: TaxStrategy = { it * 0.0725 }     // 7.25%
-val ukVat: TaxStrategy = { it * 0.20 }       // 20%
-val germanVat: TaxStrategy = { it * 0.19 }   // 19%
-```
-
----
-
-## Подводные камни
-
-### Pitfall 1: Lambda capture и утечки
-
-```kotlin
-// Осторожно с захватом контекста
-class Activity {
-    private val heavy = HeavyResource()
-
-    fun createStrategy(): PricingStrategy {
-        // Лямбда захватывает this (Activity) --- heavy не соберётся GC
-        return { order -> heavy.calculate(order) }
-    }
-}
-
-// Решение: передавай только нужные данные
-fun createStrategy(calculator: Calculator): PricingStrategy {
-    return { order -> calculator.calculate(order) }
-}
-```
-
-### Pitfall 2: Потеря читаемости при сложных лямбдах
-
-```kotlin
-// ПЛОХО: лямбда на 30 строк --- нечитаемо
-val strategy: PricingStrategy = { order ->
-    val subtotal = order.items.sumOf { it.price * it.quantity }
-    val memberDiscount = if (order.isMember) 0.1 else 0.0
-    val volumeDiscount = when {
-        order.items.size > 50 -> 0.15
-        order.items.size > 20 -> 0.10
-        order.items.size > 10 -> 0.05
-        else -> 0.0
-    }
-    // ... ещё 20 строк
-    PricingResult(/* ... */)
-}
-
-// ХОРОШО: выноси сложную логику в именованную функцию
-fun wholesalePricing(order: Order): PricingResult {
-    val subtotal = order.items.sumOf { it.price * it.quantity }
-    val memberDiscount = calculateMemberDiscount(order)
-    val volumeDiscount = calculateVolumeDiscount(order)
-    // ...
-    return PricingResult(/* ... */)
-}
-
-// Используй function reference
-val calculator = PriceCalculator(::wholesalePricing)
-```
-
----
-
-## Проверь себя
-
-> [!question]- Почему в Kotlin функциональный тип `(Input) -> Output` заменяет Strategy interface?
-> Потому что функция в Kotlin --- first-class citizen. Функциональный тип `(Input) -> Output` определяет контракт (входные и выходные данные), лямбда --- конкретную реализацию, а передача функции как параметра --- подмену алгоритма в runtime. Это те же три роли (Strategy, ConcreteStrategy, Context), но без boilerplate интерфейсов и классов.
-
-> [!question]- Когда лямбда НЕ подходит для Strategy и нужен интерфейс?
-> Три случая: (1) стратегия группирует несколько связанных методов (serialize + deserialize); (2) стратегия имеет mutable state (retry counter, backoff state); (3) DI-контейнер (Hilt/Dagger) требует интерфейс для binding. Правило: если стратегия --- один stateless метод, используй лямбду; иначе --- интерфейс.
-
-> [!question]- Как `Comparator<T>` в Kotlin stdlib реализует Strategy pattern?
-> `Comparator<T>` --- классический Strategy interface с одним методом `compare(a: T, b: T): Int`. Конкретные стратегии создаются через `compareBy { it.price }`, `compareByDescending { it.rating }`. Context --- функции `sortedWith(comparator)`, `sortedBy {}`. Но благодаря SAM-conversion и `compareBy {}`, интерфейс используется как лямбда.
-
-> [!question]- Что такое `typealias` для функционального типа и когда его использовать?
-> `typealias PricingStrategy = (Order) -> PricingResult` --- даёт имя функциональному типу. Это не новый тип (нет type safety), а псевдоним для читаемости. Используй когда функциональный тип передаётся в нескольких местах и сигнатура длинная. Не используй для тривиальных типов вроде `(Int) -> Boolean`.
-
----
-
-## Ключевые карточки
-
-Чем функциональная Strategy в Kotlin отличается от классической GoF Strategy?
-?
-GoF: interface + N классов + Context. Kotlin: `typealias` + N лямбд/function references + функция с параметром-функцией. Те же три роли (абстракция, реализация, контекст), но без boilerplate. 1 interface + 3 класса (~60 строк) = 1 typealias + 3 лямбды (~15 строк).
-
-Что такое typealias для Strategy и чем он НЕ является?
-?
-`typealias PricingStrategy = (Order) -> PricingResult` --- псевдоним для функционального типа. Улучшает читаемость. НЕ является новым типом: `PricingStrategy` и `(Order) -> PricingResult` --- одно и то же для компилятора. Нет type safety между разными typealias с одинаковой сигнатурой.
-
-Как stdlib Kotlin использует Strategy "из коробки"?
-?
-`sortedBy {}` --- стратегия сортировки. `filter {}` --- стратегия фильтрации. `groupBy {}` --- стратегия группировки. `fold {}` --- стратегия агрегации. Каждый раз, когда передаёшь лямбду в collection-функцию, используешь Strategy. `Comparator<T>` --- единственный оставшийся "классический" Strategy interface.
-
-Когда Strategy-interface нужен вместо лямбды?
-?
-1) Стратегия группирует несколько связанных методов (serialize + deserialize). 2) Стратегия имеет mutable state (retry counter). 3) DI-контейнер (Hilt/Dagger) требует интерфейс. Правило: один stateless метод = лямбда, всё остальное = interface.
-
-Как композировать функциональные стратегии?
-?
-Стратегии-функции можно комбинировать как обычные функции: `fun combine(vararg strategies: PricingStrategy): PricingStrategy = { order -> strategies.fold(initialResult) { acc, s -> s(order) } }`. Это невозможно с классическими GoF стратегиями без дополнительного кода.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Фундамент | [[design-patterns-overview]] | Обзор всех GoF паттернов |
-| Связанный паттерн | [[observer-pattern]] | Observer --- реакция на события, Strategy --- выбор алгоритма |
-| Kotlin-возможности | [[kotlin-functional]] | HOF, lambdas, function types --- основа для functional Strategy |
-| Принципы | [[dry-kiss-yagni]] | Не создавай Strategy для одного алгоритма (YAGNI) |
-| Android | [[android-architecture-patterns]] | Strategy в выборе архитектурных подходов |
-| Обзор | [[design-patterns-overview]] | Вернуться к карте раздела Design Patterns |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Gamma E. et al. (1994). Design Patterns. Addison-Wesley.** — оригинальный Strategy: Context + abstract Strategy + ConcreteStrategy
-- **Norvig P. (1996). Design Patterns in Dynamic Languages.** — Strategy = first-class function, паттерн «исчезает» в функциональных языках
-
-### Практические руководства
-- Gamma E. et al. (1994). *Design Patterns: Elements of Reusable Object-Oriented Software* --- оригинальное описание Strategy pattern в GoF каталоге
-- Moskala M. (2022). *Effective Kotlin*, Item 46: "Use function types instead of interfaces for functional contracts" --- предпочтение функциональных типов в Kotlin
-- Nystrom R. (2014). *Game Programming Patterns*, Chapter "Strategy" --- отличное объяснение Strategy с примерами из геймдева
-- [A Functional Programming Alternative to the Strategy Pattern (Expedia)](https://medium.com/expedia-group-tech/a-functional-programming-alternative-to-the-strategy-pattern-73268b68868a) --- замена Strategy функциональным подходом
-- [Function Types and the Strategy Pattern (VerboseMode)](https://verbosemode.dev/p/function-types-and-the-strategy-pattern) --- Strategy через function types в Kotlin
-- [Strategy Pattern in Kotlin (asvid.github.io)](https://asvid.github.io/kotlin-strategy-pattern) --- сравнение классического и функционального подходов
-- [Kotlin Documentation: Higher-order functions and lambdas](https://kotlinlang.org/docs/lambdas.html) --- официальная документация по HOF
-- [Interfaces as Method Parameters and Higher Order Functions (Baeldung)](https://www.baeldung.com/kotlin/interfaces-higher-order-functions) --- когда interface, когда лямбда
-
----
-
-*Проверено: 2026-02-19*
+The selection boundary should be as narrow as the real variation. If a strategy is selected based on a user’s access policy, do not let an untrusted caller choose an arbitrary implementation without authorization. Strategy defines a software substitution seam, not an access-control rule.
+
+## Strategy, State, callbacks, and delegation
+
+Strategy and State can have similar interfaces, but the responsibility differs. A caller or composition root chooses a Strategy for a task. State-dependent behavior follows the context’s current state and its transition policy. Some applications combine them—for example, a workflow state may select a validation policy—but keeping the two decisions named can make tests and change boundaries easier to see.
+
+A callback may also accept a function, but a single callback is not automatically the Strategy pattern. Look for the stable context contract, interchangeable implementations, and an intentional choice among them. Likewise, Kotlin’s `by` interface delegation forwards members to an object; it is a language feature for implementing/delegating an interface, not a policy-selection framework by itself. See [[observer-pattern]] when the goal is to subscribe to changes rather than supply an algorithm.
+
+## Common mistakes and counterexamples
+
+- **Replacing a two-branch `when` by a package of classes.** If the choice is local, stable, and trivial, Strategy can add indirection without isolating meaningful change.
+- **Claiming a function `typealias` creates a new domain type.** It does not. Use a wrapper or nominal interface when the distinction must be enforced by the type system.
+- **Putting every branch in an injected strategy without a clear contract.** The abstraction is useful only if callers can name what varies and implementations honor the same expectations.
+- **Assuming Strategy automatically guarantees Open/Closed or Single Responsibility.** A context can still contain a growing selector or a strategy can absorb unrelated concerns. The design is judged by actual change boundaries.
+- **Letting implementations secretly reach global services.** That hides dependencies again. Pass required collaborators explicitly to the strategy or its owner.
+- **Using Strategy as authorization.** Selecting a policy object does not establish that the caller is allowed to use it.
+- **Confusing strategy selection with dependency lifetime.** The caller may reuse a strategy, create one per operation, or obtain one from a container; its state and resources determine the appropriate lifetime.
+- **Calling any lambda a Strategy.** A lambda is a representation. The pattern describes a replaceable behavior contract and how the context/client uses it.
+
+## Exercises
+
+1. Add a `CsvFormatter` and a formatter that omits incomplete items. Which belongs in a new strategy, and which is better represented as input data or a filter?
+2. Add localization to `detailedFormat`. Where should locale configuration live, and how will tests pass two different locales without global mutation?
+3. Replace `SummaryFormatter` with a `fun interface`. What contract clarity do you gain, and what ceremony do you add?
+4. Keep the two formats in a `when` and compare the diff needed for a third format. At what point would you move the variation behind a strategy contract?
+5. A policy makes a network call and can time out. Specify cancellation, failure, and retry behavior before injecting it.
+6. A caller chooses a renderer from an HTTP request parameter. How would you map a safe user-facing enum to an allowed strategy rather than constructing arbitrary implementations?
+
+## Review questions
+
+1. What part of the context remains stable, and what behavior varies?
+2. Who selects the behavior: caller, configuration, state transition, or runtime environment?
+3. Is the function type sufficiently descriptive, or does the domain need a nominal interface?
+4. Does a Kotlin `typealias` create a new runtime/type-system distinction?
+5. Can tests substitute an implementation without mutating a global?
+6. Which failures, side effects, resources, and lifecycle rules belong to the strategy contract?
+7. Would a direct function or simple `when` be easier to understand?
+
+## Key ideas
+
+- Strategy encapsulates interchangeable behavior behind a contract used by a context.
+- Kotlin function types and lambdas often express a small Strategy directly; a `typealias` is a name for an existing type, not a new nominal type.
+- Interfaces or stateful strategy classes remain useful when behavior has identity, configuration, multiple operations, or a public extension boundary.
+- Choose the smallest seam that isolates real change. A simple exhaustive `when` can be better than a hierarchy of classes.
+- Strategy selection is caller/configuration-owned; State behavior follows current state and transition rules.
+- The pattern does not automatically guarantee OCP, testability, authorization, thread safety, or a correct lifecycle.
+
+## Further reading in this vault
+
+- [[design-patterns-overview]] — choose a pattern by the changing contract and alternatives.
+- [[state-pattern]] — behavior determined by current domain state.
+- [[observer-pattern]] — subscriptions and event delivery, a different responsibility.
+- [[kotlin-functional]] — function types, lambdas and higher-order functions.
+- [[dry-kiss-yagni]] — avoid abstractions that do not isolate meaningful change.
+
+## References
+
+### Official Kotlin documentation
+
+- Kotlin documentation: [Higher-order functions and lambdas](https://kotlinlang.org/docs/lambdas.html) describes first-class functions, function values and higher-order functions; [function types](https://kotlinlang.org/docs/lambdas.html#function-types) documents the function-type notation used by the examples.
+- Kotlin documentation: [Functions](https://kotlinlang.org/docs/functions.html) covers function parameters and invocation.
+- Kotlin documentation: [Type aliases](https://kotlinlang.org/docs/type-aliases.html) explicitly states that an alias does not create a new type.
+- Kotlin documentation: [Interfaces](https://kotlinlang.org/docs/interfaces.html) describes interface contracts and members; [functional (SAM) interfaces](https://kotlinlang.org/docs/fun-interfaces.html) describes the Kotlin `fun interface` form and lambda conversion.
+- Kotlin documentation: [Delegation](https://kotlinlang.org/docs/delegation.html) explains interface delegation via `by`, a related language feature rather than the Strategy selection rule.
+
+### Further reading
+
+- Gamma, Helm, Johnson, and Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), for the classic Strategy participants and intent; the book text was not retrieved for this review.
+- Norvig, “Design Patterns in Dynamic Languages” (1996), for a language-oriented discussion of pattern representations; the paper text was not retrieved here and no quotation or empirical claim is attributed to it.
+
+*Technical and editorial review: 2026-11-06.*

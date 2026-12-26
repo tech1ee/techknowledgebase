@@ -1,9 +1,11 @@
 ---
-title: "Процессы и потоки: фундамент конкурентности"
+title: "Processes, threads and logical tasks: isolation, carriers and request context"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 20
+area: cs-foundations
+confidence: high
+reading_time: 32
 difficulty: 5
 status: published
 tags:
@@ -15,666 +17,172 @@ related:
   - "[[synchronization-primitives]]"
   - "[[async-models-overview]]"
 prerequisites:
-  - "[[os-overview]]"
+  - "[[os-processes-threads]]"
   - "[[memory-model-fundamentals]]"
+  - "[[concurrency-vs-parallelism]]"
 ---
 
-# Процессы и потоки: фундамент конкурентности
+# Processes, threads and logical tasks: isolation, carriers and request context
 
-> **TL;DR:** Процесс — экземпляр программы с изолированной памятью. Поток — единица исполнения внутри процесса, потоки делят память. Context switch — переключение CPU между задачами. Kernel threads управляются ОС, user/green threads — runtime'ом (дешевле, но ограничения). Для KMP критично: Kotlin coroutines — это "зелёные потоки" поверх thread pools, отсюда их эффективность.
+A process groups an address space and operating-system resources. A thread supplies an execution path inside that environment. A runtime can add logical activities such as coroutines, goroutines or virtual threads, whose lifetime and saved state need not match one underlying operating-system thread.
 
----
+That distinction becomes practical when a request waits, resumes elsewhere, borrows a pooled worker or shares data with another process. A thread-local value follows a particular thread unless an appropriate context mechanism propagates it. A process has an isolation boundary but can deliberately share a memory region or external resource. Task cancellation and worker termination also have different contracts.
 
-## Теоретические основы
+[[os-processes-threads]] explains the OS mechanisms, process creation, scheduling and resource sharing in detail. This chapter concentrates on the language/runtime layer and connects it to [[memory-model-fundamentals]] and [[concurrency-vs-parallelism]]. The [Kotlin contracts](examples/RuntimeThreadsContracts.kt) use owned executors to test carrier context, thread-local retention and a single-worker queue; the [runner](examples/check_runtime_threads.py) also demonstrates private JSON state versus an explicitly shared memory block.
 
-### Формальные определения
+## Keep resource ownership separate from execution state
 
-> **Процесс (Process)** — экземпляр выполняемой программы, обладающий собственным изолированным адресным пространством, файловыми дескрипторами и ресурсами ОС. Формально: пара `(program, state)`, где `state = (registers, memory, open files, ...)`.
+Threads in a process normally share its address space and many resource handles while maintaining their own execution state. A call's local reference can belong to one thread's frame while its referenced object is shared. A pointer to another thread's automatic storage can also be usable when lifetime and synchronization requirements hold; “stack means inaccessible to every other thread” is too broad.
 
-> **Поток (Thread)** — наименьшая единица исполнения внутри процесса, имеющая собственный стек и регистры, но разделяющая адресное пространство с другими потоками того же процесса.
+A process boundary gives a different default for private memory, but not a complete description of all effects. Processes can exchange serialized messages, inherit handles, map shared memory or modify the same database and files. A bug or failure can still affect a shared external dependency. Security and failure isolation require examining the actual capabilities and resource protocols, not counting PIDs.
 
-### Историческая атрибуция
+The process's virtual address space is also not one universal upward heap and downward stack picture. Managed runtimes, allocators, mappings and platform ABIs can arrange storage differently. Thread stacks, logical continuation objects and native buffers have their own lifetimes. See [[os-memory-management]] and [[garbage-collection-explained]] before assigning every source variable to a permanent physical region.
 
-| Концепция | Автор/Система | Год | Вклад |
-|-----------|--------------|-----|-------|
-| **Process concept** | Multics (MIT/GE/Bell Labs) | 1965 | Первая формализация "процесса" как единицы ОС |
-| **Fork** | Thompson, K. (Unix) | 1971 | `fork()` — создание процесса копированием (clone) |
-| **Lightweight Process** | Thoth OS | 1979 | Идея потоков (threads) как "легковесных процессов" |
-| **Pthreads** | IEEE POSIX 1003.1c | 1995 | Стандартизация thread API для Unix |
-| **NPTL** | Drepper, U. & Molnar, I. | 2003 | Native POSIX Thread Library — 1:1 mapping в Linux |
-| **Green threads** | Java 1.0 (Sun) | 1995 | User-space threads, M:N scheduling |
-| **Virtual Threads** | Java 21 (Project Loom) | 2023 | Современные green threads для JVM |
+| Unit | State and ownership to examine | What schedules its progress |
+|---|---|---|
+| OS process | Private mappings plus explicitly shared/inherited resources | OS mechanisms schedule its execution threads. |
+| Platform thread | Call/execution state and thread-local mappings within the process | Usually the OS scheduler under the runtime's platform mapping. |
+| Kotlin coroutine | Continuation, job and coroutine context under its owner | Dispatcher and runtime rules, possibly using caller or pool threads. |
+| Java virtual thread | Java thread identity with runtime-managed execution and stack state | JVM scheduling onto carrier platform threads. |
+| Go goroutine | Runtime-managed execution state in a shared process | Go runtime scheduling over underlying threads. |
 
-### Модели многопоточности: формальная классификация
+This table separates contracts rather than declaring one global mapping for every runtime and platform. An actor or async task may be implemented using several of these layers at once.
 
-| Модель | Mapping | Scheduling | Примеры |
-|--------|---------|-----------|---------|
-| **1:1** | 1 user thread = 1 kernel thread | Ядро ОС | Linux pthreads, Java (NPTL) |
-| **M:1** | M user threads → 1 kernel thread | User-space runtime | Ранний Java green threads |
-| **M:N** | M user threads → N kernel threads | Гибридный | Go goroutines, Kotlin coroutines, Java 21 VT |
+## Logical state can move while a carrier thread remains reusable
 
-### Context Switch: формальная модель
+The [current Java Thread API](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/Thread.html) distinguishes platform and virtual threads. A platform-thread implementation commonly associates its execution with an OS thread for that thread's lifetime. Logical tasks dispatched through a pool can instead use a worker for one segment, suspend or finish, and leave it available for another segment or task.
 
-**Context switch** — сохранение состояния текущей задачи и восстановление состояния следующей:
+Kotlin suspending functions can be lowered into continuation/state-machine machinery that preserves the state needed after a suspension. This does not eliminate native call stacks while code is running. It also does not imply that every suspending call actually suspends, every continuation resumes on another thread, or each coroutine owns an independent OS thread.
 
-| Компонент switch | Thread → Thread | Process → Process |
-|-----------------|-----------------|-------------------|
-| **Регистры CPU** | Сохранить/восстановить | Сохранить/восстановить |
-| **Stack pointer** | Переключить | Переключить |
-| **TLB (page table)** | Нет (общее addr space) | **Flush** (дорого!) |
-| **CPU cache** | Частично invalidate | Часто полный invalidate |
-| **Стоимость** | ~1-10 мкс | ~10-100 мкс |
+The controlled fixture creates two single-thread executors, A and B. An outer coroutine context executes on A, enters another context on B and then returns. The recorded thread identities are distinct, so this example proves an actual carrier switch. A queued helper on B cannot run until the current segment suspends; a deferred gate makes that handoff explicit rather than assuming that `yield()` must always suspend.
 
-> **Следствие:** thread switch в 10-100x дешевле process switch, потому что потоки разделяют адресное пространство (не нужен TLB flush). Coroutine switch ещё дешевле (~100 нс), так как происходит в user-space без системного вызова.
-
----
-
-## Prerequisites
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Memory Model** | Понять shared memory | [[memory-model-fundamentals]] |
-| **OS Fundamentals** | Базовое понимание работы ОС | [[os-overview]] |
-
----
-
-## Терминология
-
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Process** | Экземпляр программы с изолированной памятью | Отдельная квартира |
-| **Thread** | Единица исполнения внутри процесса | Жилец в квартире |
-| **Context Switch** | Переключение CPU между задачами | Смена работника у станка |
-| **Scheduler** | Компонент ОС, распределяющий CPU | Менеджер смен |
-| **Preemption** | Принудительное прерывание программы | Звонок будильника |
-| **Thread Pool** | Набор готовых потоков для работы | Команда дежурных |
-| **IPC** | Inter-Process Communication | Письма между квартирами |
-| **PCB** | Process Control Block — структура данных для хранения состояния процесса | Личное дело сотрудника |
-| **TCB** | Thread Control Block — структура данных для хранения состояния потока | Запись о текущей задаче сотрудника |
-
----
-
-## ПОЧЕМУ нужны процессы и потоки
-
-### Одна программа — один CPU: мир до многозадачности
-
-В 1940-х и 1950-х годах компьютеры работали в самом простом режиме: одна программа загружается в память, выполняется от начала до конца, потом следующая. Программисты записывались в очередь и ждали часами, чтобы запустить свою программу на машине стоимостью в миллионы долларов.
-
-Проблема была очевидна: CPU — самый дорогой компонент системы — простаивал большую часть времени. Пользователь печатает на клавиатуре — CPU ждёт. Данные читаются с перфокарты или магнитной ленты — CPU ждёт. По оценкам того времени, утилизация процессора составляла 10-30%.
-
-Представь это так: ты нанял самого дорогого повара в городе, но он может готовить только одно блюдо за раз. Пока жарится стейк (5 минут ожидания) — повар стоит и смотрит на него. Ты платишь за каждую минуту, включая простой. Это расточительство.
-
-### 1960-е: рождение многозадачности
-
-Решение: пока одна программа ждёт I/O, запустить другую. Эта идея материализовалась в нескольких системах:
-
-**1961 — CTSS (Compatible Time-Sharing System)** в MIT: одна из первых систем, разделяющих процессор между несколькими пользователями. Каждый пользователь за своим терминалом думал, что компьютер работает только для него.
-
-**1964 — Multics** (MIT, Bell Labs, GE): амбициозный проект многозадачной ОС. Слишком сложный для своего времени, но заложил фундаментальные идеи: виртуальная память, иерархическая файловая система, кольца защиты.
-
-**1969 — Unix:** Кен Томпсон и Деннис Ритчи, разочарованные в Multics, создали Unix — простую и элегантную ОС с preemptive multitasking. ОС **сама** решает когда переключить программу — программа не может "захватить" CPU навсегда.
-
-> **Ключевая идея:** Многозадачность родилась не из желания "делать несколько вещей одновременно", а из экономики: CPU слишком дорог, чтобы простаивать. Процессы — это механизм, позволяющий утилизировать CPU во время ожидания I/O.
-
-### От процессов к потокам: почему процессов оказалось недостаточно
-
-Процессы решили проблему утилизации CPU, но создали новую. Каждый процесс — это изолированная сущность с собственной памятью. Если одна программа хочет делать несколько вещей одновременно (например, текстовый редактор: одновременно принимать ввод, проверять орфографию и сохранять автоматически), она должна создать несколько процессов.
-
-Но создание процесса — дорогая операция: нужно выделить новое адресное пространство, скопировать данные, настроить таблицы страниц. А общение между процессами (IPC) через pipes, sockets или shared memory — медленно и неудобно.
-
-**Потоки** появились как "облегчённые процессы": несколько потоков исполнения внутри одного процесса, разделяющих общую память. Это дёшево (нет копирования адресного пространства) и удобно (общая память — быстрый обмен данными). Но, как мы увидим, общая память — это и проклятие.
-
----
-
-## ЧТО такое процесс на уровне ОС
-
-### Анатомия процесса
-
-Процесс — это не просто "запущенная программа". Это целый набор ресурсов, которые операционная система выделяет и отслеживает. Tanenbaum в "Modern Operating Systems" определяет процесс как **контейнер** для группы связанных ресурсов.
-
-Каждый процесс включает:
-
-**1. Text segment (код программы).** Скомпилированные машинные инструкции. Обычно read-only: код не меняется во время выполнения. Несколько процессов одной программы могут разделять этот сегмент для экономии памяти.
-
-**2. Data segment (статические данные).** Глобальные и статические переменные. Разделён на initialized data (переменные с начальными значениями) и BSS (Block Started by Symbol) — переменные без начальных значений, инициализированные нулями.
-
-**3. Heap (динамическая память).** Область для динамически выделяемой памяти (malloc/new). Растёт "вверх" — от низких адресов к высоким. Управляется программой: если забыл освободить — memory leak.
-
-**4. Stack (стек вызовов).** Локальные переменные, аргументы функций, адреса возврата. Растёт "вниз" — от высоких адресов к низким. Каждый вызов функции создаёт stack frame, возврат — уничтожает его.
-
-**5. Ресурсы ОС.** Открытые файлы (file descriptors), сетевые сокеты, привязки к устройствам, environment variables, текущая рабочая директория.
-
-**6. Контекст выполнения.** Регистры процессора, program counter (адрес текущей инструкции), stack pointer, status register.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    АНАТОМИЯ ПРОЦЕССА                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   High addresses                                                │
-│   ┌─────────────────┐                                           │
-│   │     Stack        │ ← Локальные переменные, call frames      │
-│   │       ↓          │   Растёт вниз                            │
-│   │                  │                                          │
-│   │   (свободно)     │                                          │
-│   │                  │                                          │
-│   │       ↑          │                                          │
-│   │     Heap         │ ← Динамическая память (new/malloc)       │
-│   ├─────────────────┤   Растёт вверх                            │
-│   │   Data (BSS)     │ ← Неинициализированные глобальные       │
-│   ├─────────────────┤                                           │
-│   │   Data (init)    │ ← Инициализированные глобальные         │
-│   ├─────────────────┤                                           │
-│   │   Text (code)    │ ← Машинные инструкции (read-only)       │
-│   └─────────────────┘                                           │
-│   Low addresses                                                 │
-│                                                                 │
-│   + PID, file descriptors, signal handlers, регистры...        │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+sequenceDiagram
+    participant S as Owning coroutine
+    participant A as Owned carrier A
+    participant B as Owned carrier B
+    S->>A: Enter context with request value
+    A->>B: Enter nested context and inherit logical value
+    B->>B: Queue helper, then suspend awaiting it
+    B->>B: Run helper and resume task
+    B-->>A: Return to outer logical context
+    A-->>S: Complete context and restore carrier values
+    Note over A,B: Logical context differs from carrier state
 ```
 
-Каждый процесс имеет уникальный Process ID (PID). ОС ведёт таблицу процессов, где для каждого хранится **Process Control Block (PCB)** — структура данных с полным состоянием процесса: регистры, состояние (running/waiting/ready), PID, указатели на память, открытые файлы, статистику использования CPU.
+The carriers belong to the fixture and terminate after their work. The example does not infer the number of threads used by all dispatchers or promise that ordinary application coroutines always migrate. It demonstrates why logical identity should not be reconstructed from whichever worker happens to be executing a segment.
 
-### Изоляция процессов: ПОЧЕМУ она критически важна
+## Plain thread-local storage belongs to the thread
 
-Процесс A не может читать или писать в память процесса B. Это обеспечивается механизмом **виртуальной памяти**: каждый процесс видит своё собственное адресное пространство, а ОС + MMU (Memory Management Unit) транслирует виртуальные адреса в физические.
+The [ThreadLocal API](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/ThreadLocal.html) associates values with threads. On a reused worker, completing one logical operation does not automatically erase a value left in that worker's thread-local map. A later operation on the same worker can observe it unless the lifecycle protocol removes or replaces it.
 
-Изоляция даёт три ключевых свойства:
+The fixture sets a fabricated `raw-A` value on carrier A, completes that context block, and reads it from a later block on A. Carrier B still sees its own initial value. Explicit removal on A clears its retained value. This is a deliberately controlled carrier experiment, not a recommendation to infer a migrating coroutine's request context from an unbound thread local.
 
-**Безопасность.** Вредоносная программа не может прочитать пароли из памяти браузера. Каждый процесс живёт в своём "аквариуме" и не видит соседей. Без изоляции любая программа могла бы читать данные любой другой — именно так работали ранние ОС (MS-DOS), и это было источником бесконечных проблем.
-
-**Надёжность.** Crash одного процесса не роняет другие. Если текстовый редактор упал из-за бага, браузер продолжает работать. Без изоляции один баг мог повредить память другой программы, вызвав каскадный сбой.
-
-**Независимость.** Каждый процесс может использовать свои версии библиотек. Процесс A использует версию 2.0 библиотеки, процесс B — версию 3.0. Никакого конфликта.
-
-Аналогия: квартиры в многоквартирном доме. Каждая квартира — отдельное пространство с замком на двери. Жильцы не могут зайти в чужие квартиры (изоляция). Если в одной квартире прорвало трубу — другие не пострадают (надёжность). Каждый обставляет квартиру по-своему (независимость).
-
-Chrome использует отдельный процесс для каждой вкладки именно поэтому. Вкладка зависла? Другие работают. Вкладка пытается эксплуатировать уязвимость? Она изолирована от остальных.
-
-### Inter-Process Communication (IPC): как процессы общаются
-
-Изоляция — это хорошо, но иногда процессам нужно обмениваться данными. Для этого существует IPC — набор механизмов для общения между изолированными процессами.
-
-**Pipes (каналы).** Однонаправленный поток байтов между двумя процессами. В Unix это `|` в командной строке: `cat file.txt | grep "error"` — pipe передаёт вывод cat на вход grep. Простой, но ограниченный: только между "родственными" процессами, однонаправленный.
-
-**Sockets.** Двунаправленная связь, работает и между процессами на одной машине, и по сети. Более гибкий, но с бо́льшим overhead. Используется повсеместно: веб-серверы, базы данных, микросервисы.
-
-**Shared Memory.** Область памяти, видимая нескольким процессам. Самый быстрый IPC (нет копирования данных), но требует синхронизации (semaphores). Используется для высокопроизводительных приложений.
-
-**Message Queues.** Структурированные сообщения с типами. Похоже на электронную почту: отправитель кладёт сообщение в очередь, получатель забирает когда готов. Используется в системах с разной скоростью работы компонентов.
-
-> **Ключевая идея:** IPC — это "плата" за изоляцию. Процессы безопасны, но общение между ними дорого. Потоки решают эту проблему — ценой потери изоляции.
-
----
-
-## ЧТО такое поток и ЧЕМ он отличается от процесса
-
-### Что делят потоки
-
-Потоки внутри одного процесса **разделяют**:
-- Код (text segment) — все потоки выполняют один и тот же код
-- Данные (globals) — глобальные переменные видны всем потокам
-- Heap — динамически выделенная память общая
-- Открытые файлы — file descriptors доступны всем потокам
-- Signal handlers — обработчики сигналов общие
-
-У каждого потока **своё**:
-- Stack — свой стек вызовов (обычно 1-8 MB)
-- Program Counter — свой указатель на текущую инструкцию
-- Регистры — свой набор регистров процессора
-- Thread ID — уникальный идентификатор
-- Thread Local Storage (TLS) — приватные данные потока
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ПРОЦЕСС vs ПОТОК                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   ПРОЦЕСС A           ПРОЦЕСС B                                │
-│   ┌─────────────┐     ┌─────────────┐                          │
-│   │ Code        │     │ Code        │                          │
-│   │ Data        │     │ Data        │                          │
-│   │ Heap        │     │ Heap        │  ← Изолированная память  │
-│   │ Stack       │     │ Stack       │                          │
-│   └─────────────┘     └─────────────┘                          │
-│                                                                 │
-│   ПРОЦЕСС C (с потоками)                                       │
-│   ┌─────────────────────────────────┐                          │
-│   │ Code  (shared)                  │                          │
-│   │ Data  (shared)                  │                          │
-│   │ Heap  (shared)                  │                          │
-│   ├─────────┬─────────┬─────────────┤                          │
-│   │ Stack 1 │ Stack 2 │ Stack 3     │  ← Отдельные стеки      │
-│   │ Thread1 │ Thread2 │ Thread3     │                          │
-│   └─────────┴─────────┴─────────────┘                          │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### ПОЧЕМУ потоки легче процессов
-
-Создание процесса — тяжёлая операция. ОС должна: выделить новое адресное пространство, настроить таблицы страниц виртуальной памяти, скопировать или подготовить data и text сегменты, создать PCB. Это занимает **миллисекунды** и десятки килобайт метаданных.
-
-Создание потока — лёгкая операция. Нужно лишь: выделить стек (обычно 1 MB), создать TCB (Thread Control Block) с регистрами и program counter. Это занимает **микросекунды** — в 100-1000 раз быстрее.
-
-Переключение между потоками одного процесса тоже дешевле — не нужно менять адресное пространство (TLB flush), не нужно инвалидировать кэш страниц.
-
-Silberschatz в "Operating System Concepts" приводит конкретные цифры: на типичной Linux-системе создание процесса занимает ~3000 микросекунд, создание потока — ~30 микросекунд. Разница в 100 раз.
-
-### Shared memory: ПОЧЕМУ это одновременно преимущество и проблема
-
-Общая память — это самая быстрая форма коммуникации. Один поток записал значение в переменную — другой мгновенно его видит (с оговорками о memory ordering). Нет сериализации, десериализации, копирования данных. Просто запись и чтение по адресу.
-
-Но именно эта скорость создаёт фундаментальную проблему: **race condition** (состояние гонки). Когда два потока одновременно читают и пишут одну переменную, результат непредсказуем.
-
-Следующий пример демонстрирует классический race condition: два потока пытаются инкрементировать один и тот же счётчик, но из-за неатомарности операции один инкремент "теряется".
+For a request context that must remain available across relevant coroutine resumptions, Kotlin's [asContextElement API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/as-context-element.html) wraps the thread local in a coroutine context element. The full fixture uses this pattern:
 
 ```kotlin
-// Два потока инкрементируют один счётчик
-var counter = 0
-
-// Thread 1                    // Thread 2
-val temp = counter             val temp = counter    // Оба читают 0
-counter = temp + 1             counter = temp + 1    // Оба пишут 1
-
-// Ожидаемо: counter = 2
-// Реально: counter = 1 (один инкремент потерян!)
-```
-
-Почему это происходит? Потому что `counter++` — это не одна атомарная операция, а три: чтение, сложение, запись. Между этими тремя шагами другой поток может "вклиниться". Это как два кассира, одновременно проверяющие баланс одного счёта: оба видят 1000 рублей, оба снимают 800, и на счёте оказывается -600 вместо 200.
-
-Потоки требуют синхронизации: mutex, semaphore, atomic operations. Подробнее — в [[synchronization-primitives]].
-
----
-
-## КАК работает Context Switch
-
-### ЗАЧЕМ переключаться
-
-CPU (одно ядро) выполняет один поток в один момент времени. Чтобы создать иллюзию одновременности — multitasking — ОС переключает потоки быстро: десятки-сотни раз в секунду. Для пользователя это выглядит как "всё работает одновременно", хотя CPU просто очень быстро скачет между задачами.
-
-### ЧТО конкретно происходит при переключении
-
-Context switch — одна из самых детальных операций в ядре ОС. Tanenbaum описывает её как последовательность шагов, каждый из которых критически важен.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    CONTEXT SWITCH                               │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   Thread A работает                                             │
-│       ↓                                                         │
-│   Причина: timer interrupt / I/O / yield / priority             │
-│       ↓                                                         │
-│   1. Сохранить регистры Thread A в его TCB                      │
-│   2. Сохранить program counter Thread A                         │
-│   3. Сохранить stack pointer Thread A                           │
-│   4. Обновить статус Thread A: Running → Ready/Waiting          │
-│       ↓                                                         │
-│   Scheduler выбирает следующий поток (scheduling algorithm)     │
-│       ↓                                                         │
-│   5. Загрузить регистры Thread B из его TCB                     │
-│   6. Загрузить program counter Thread B                         │
-│   7. Загрузить stack pointer Thread B                           │
-│   8. Обновить статус Thread B: Ready → Running                  │
-│       ↓                                                         │
-│   Thread B продолжает с того места, где остановился             │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-При переключении между **потоками одного процесса** адресное пространство остаётся тем же — это дешевле. При переключении между **потоками разных процессов** нужно сменить адресное пространство (TLB flush), что значительно дороже.
-
-### Стоимость context switch: ПОЧЕМУ это не бесплатно
-
-Context switch кажется простым — сохрани регистры, загрузи другие. Но реальная стоимость намного выше видимой:
-
-**Прямая стоимость (direct cost):** 1000-10000 CPU циклов на сохранение и восстановление регистров. На 3 GHz процессоре это 0.3-3.3 микросекунды. Кажется мало, но при 1000 переключениях в секунду это уже 3.3 миллисекунды чистого overhead.
-
-**Cache miss (косвенная стоимость).** Это главный убийца производительности. L1/L2 кэш процессора заполнен данными предыдущего потока. Новый поток начинает работать — и каждое обращение к памяти промахивается мимо кэша (cache miss), требуя обращения к более медленной памяти. "Прогрев" кэша после переключения может стоить десятки тысяч циклов.
-
-**TLB flush.** Translation Lookaside Buffer — кэш таблицы страниц виртуальной памяти. При переключении между процессами (не потоками!) TLB инвалидируется, и все трансляции адресов нужно выполнять заново.
-
-**Pipeline flush.** Современные процессоры используют конвейер (pipeline) — несколько инструкций выполняются одновременно на разных стадиях. Context switch очищает конвейер, теряя уже начатую работу.
-
-Аналогия: представь переводчика-синхрониста, который переводит с одного языка на другой. Переключение на новую тему — это context switch. Ему нужно: забыть контекст предыдущей темы, загрузить в голову словарь новой темы, вспомнить где остановился. Даже отличный переводчик теряет несколько секунд на каждом переключении. Если темы меняются каждые 10 секунд — половина времени уйдёт на "переключение".
-
-### КОГДА происходит переключение
-
-ОС переключает потоки по четырём причинам:
-
-- **Time slice expired** — таймер прерывает поток. Обычно time slice = 1-10 мс.
-- **Blocking I/O** — поток вызвал read/write и ждёт диск/сеть. Нет смысла тратить CPU на ожидание.
-- **Higher priority ready** — проснулась более важная задача (interrupt, real-time task).
-- **Voluntary yield** — поток сам отдаёт управление (Thread.yield(), suspend в корутинах).
-
----
-
-## Kernel Threads vs User (Green) Threads
-
-### Kernel (Native) Threads: ОС видит и управляет
-
-Kernel threads — это потоки, которыми управляет ядро операционной системы. Scheduler ОС знает о каждом kernel thread и распределяет их по ядрам процессора.
-
-**Как это работает:** Каждый kernel thread имеет свой TCB (Thread Control Block) в ядре ОС. Scheduler выбирает, какой thread запустить на каком ядре, основываясь на приоритетах, fairness и других политиках. Переключение между kernel threads — это полноценный context switch через ядро ОС.
-
-**Достоинства:**
-- Настоящий параллелизм на multicore — ОС распределяет потоки по ядрам
-- Если один поток блокируется на I/O — другие продолжают работать
-- Преемптивность (preemption) — ОС может прервать "зависший" поток
-
-**Недостатки:**
-- Создание дорого (~30-100 мкс, ~1 MB стека)
-- Context switch дорого (kernel mode transition)
-- Количество ограничено (тысячи, не миллионы)
-- Syscall overhead при каждой операции с потоками
-
-### User / Green Threads: runtime управляет, ОС не знает
-
-Green threads (user-level threads) управляются runtime'ом приложения в user space. ОС не знает о них — для ОС вся программа это один (или несколько) kernel thread(s).
-
-Аналогия: представь менеджера отдела (runtime) и директора компании (ОС). Директор распределяет задачи между отделами (kernel threads). Внутри каждого отдела менеджер сам решает, кто что делает (green threads). Директор видит только "отдел работает", не вникая в детали.
-
-**Достоинства:**
-- Очень лёгкие — можно создать тысячи и миллионы
-- Быстрое переключение — нет kernel mode transition
-- Полный контроль runtime над scheduling
-
-**Критическая проблема:** Если green thread делает **blocking syscall** (чтение файла, сетевой запрос) — заблокируется весь kernel thread, а вместе с ним **все** green threads, привязанные к нему. Это как если менеджер отдела ушёл на обед, и весь отдел остановился — директор думает, что отдел работает, но все сидят без дела.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    KERNEL vs GREEN THREADS                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│   KERNEL THREADS (1:1 model):                                   │
-│   ┌─────────┬─────────┬─────────┐                               │
-│   │ Thread1 │ Thread2 │ Thread3 │    OS видит все               │
-│   └────┬────┴────┬────┴────┬────┘                               │
-│        │         │         │                                    │
-│        ▼         ▼         ▼                                    │
-│   ┌─────────────────────────────┐                               │
-│   │      OS Scheduler           │                               │
-│   └─────────────────────────────┘                               │
-│                                                                 │
-│   GREEN THREADS (N:1 model):                                    │
-│   ┌─────────────────────────────────────┐                       │
-│   │ Green1 Green2 Green3 Green4 Green5  │  Runtime scheduler    │
-│   └─────────────────┬───────────────────┘                       │
-│                     │                                           │
-│                     ▼                                           │
-│              ┌─────────────┐                                    │
-│              │ 1 Kernel Th │     OS видит только это            │
-│              └─────────────┘                                    │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Mapping Models: три способа связать миры
-
-**Many-to-One (N:1).** Все user threads привязаны к одному kernel thread. Просто, но нет параллелизма: один kernel thread = одно ядро. Если один user thread блокируется — все ждут. Исторически использовался в ранних Java (Green Threads в Java 1.1) и ранних POSIX реализациях.
-
-**One-to-One (1:1).** Каждый user thread привязан к kernel thread. Linux pthreads, Windows threads, Java с версии 1.3 используют этот подход. Настоящий параллелизм, но тяжело: количество ограничено возможностями ОС.
-
-**Many-to-Many (M:N).** M user threads распределяются по N kernel threads. Go goroutines работают именно так: тысячи горутин распределяются по GOMAXPROCS kernel threads (обычно = число ядер). Это сочетает лёгкость green threads с параллелизмом kernel threads.
-
-| Модель | Параллелизм | Blocking I/O | Количество | Кто использует |
-|--------|-------------|-------------|------------|----------------|
-| **N:1** | Нет | Блокирует всех | Миллионы | Ранняя Java |
-| **1:1** | Да | Блокирует одного | Тысячи | Linux, Windows, JVM |
-| **M:N** | Да | Зависит от реализации | Миллионы | Go, Kotlin coroutines |
-
-Мы разобрали виды потоков. Но как решить проблему их частого создания и уничтожения?
-
----
-
-## Green threads, корутины, virtual threads: эволюция идеи
-
-### Историческая перспектива
-
-Идея "лёгких потоков" не нова — она эволюционировала десятилетия:
-
-**1963 — Coroutines (Мелвин Конвей).** Первое упоминание кооперативной многозадачности: функция может "приостановиться" и передать управление другой. Конвей использовал термин "coroutine" — routine, которая кооперируется с другими.
-
-**1995 — Green Threads (Java 1.0).** Sun Microsystems реализовали M:1 user threads в первых версиях Java. Работали на платформах без поддержки POSIX threads. Были убраны в Java 1.3 в пользу native threads (1:1).
-
-**1986/1998 — Erlang Processes.** Erlang реализовал сверхлёгкие "процессы" (фактически green threads с изоляцией). Миллион Erlang processes на одной машине — норма. Каждый процесс занимает ~300 байт стартовой памяти.
-
-**2009 — Go Goroutines.** Go предложил goroutines — M:N green threads с runtime scheduler. Goroutine стартует с 2 KB стека (растёт динамически). Go runtime обрабатывает blocking syscalls, автоматически создавая новые OS threads при необходимости, решая проблему blocking I/O.
-
-**2017 — Kotlin Coroutines.** Kotlin подошёл иначе: корутины не являются green threads в традиционном смысле. Они реализованы через CPS (Continuation-Passing Style) трансформацию на уровне компилятора. Suspend-функция трансформируется в state machine, и каждый "suspend" — это сохранение состояния и возврат из функции, а не переключение контекста.
-
-**2023 — Java Virtual Threads (Project Loom).** Java вернулась к идее лёгких потоков через 20+ лет. Virtual threads — это M:N threads, интегрированные в JVM. Ключевое отличие от ранних green threads: JVM обрабатывает blocking I/O автоматически, перемещая virtual thread с carrier thread при блокировке.
-
-> **Ключевая идея:** Индустрия прошла полный круг: green threads → native threads → снова green threads (но лучше). Ключевое улучшение — обработка blocking I/O: Go runtime и Java Loom автоматически предотвращают блокировку.
-
-### ПОЧЕМУ корутины и virtual threads победили
-
-Корневая причина — **C10K problem** (1999): как обрабатывать 10 000+ одновременных соединений. С 1:1 моделью (один поток на соединение) это значит 10 000 OS threads, каждый с 1 MB стека = 10 GB только на стеки. Плюс overhead на context switch между 10 000 потоками.
-
-Современные серверы должны обрабатывать **C10M** (10 миллионов соединений). С kernel threads это физически невозможно. С корутинами или virtual threads — реально: 10 миллионов корутин по ~1 KB = 10 GB, и переключение в user space без syscalls.
-
----
-
-## Thread Pools
-
-### Проблема частого создания потоков
-
-Создание потока занимает время (десятки микросекунд) и память (мегабайты стека). Если веб-сервер создаёт новый поток на каждый запрос и обрабатывает 10 000 запросов в секунду — он тратит огромные ресурсы только на инфраструктуру.
-
-Аналогия: ресторан, который нанимает нового повара на каждый заказ и увольняет после его выполнения. Найм + обучение + увольнение = потеря денег и времени. Лучше держать команду поваров и давать им заказы.
-
-### Решение: пул готовых потоков
-
-Thread pool — набор заранее созданных потоков. Задачи добавляются в очередь (work queue), свободный поток берёт следующую задачу. Когда задача завершена — поток возвращается в пул, а не уничтожается.
-
-Ниже — иллюстрация использования thread pool в Java и Kotlin. В обоих случаях потоки создаются заранее и переиспользуются.
-
-```kotlin
-// Java ExecutorService — явный thread pool
-val pool = Executors.newFixedThreadPool(4)  // 4 потока, готовых к работе
-pool.submit { doWork() }                    // Задача идёт в очередь
-
-// Kotlin coroutines — пул потоков скрыт за dispatcher
-launch(Dispatchers.Default) {
-    doWork()  // Выполняется на одном из потоков пула Default
+withContext(a + local.asContextElement("request-context")) {
+    verify(Thread.currentThread().name == "owned-carrier-A", "outer context executes on requested carrier A")
+    verify(local.get() == "request-context", "context element installs request value on A")
+    withContext(b) {
+        verify(Thread.currentThread().name == "owned-carrier-B", "nested context executes on distinct carrier B")
+        verify(local.get() == "request-context", "inherited context element installs value across carrier switch")
+    }
 }
 ```
 
-В обоих случаях потоки не создаются и не уничтожаются с каждой задачей. Пул амортизирует стоимость создания потоков: заплатили один раз при старте, потом переиспользуем.
+This excerpt omits the additional controlled-suspension and restoration checks; the linked program includes them and the declarations. Both carriers receive the intended logical value, the outer continuation regains it, and each carrier's earlier value is restored after the context ends. All retained test values are removed or restored before the owned executors close.
 
-### Размер пула: наука выбора
+The API explicitly does not track arbitrary direct mutations of the thread-local value as changes to the logical context. Install the required value through the context mechanism rather than assuming `local.set()` inside a coroutine changes every future restoration. Also distinguish selecting a reference from cloning or isolating its object: sharing a mutable payload through a context value still requires an appropriate access protocol.
 
-Оптимальный размер пула зависит от типа задач:
+## Context mechanisms differ across platform and language
 
-- **CPU-bound работа:** ~количество ядер. Больше потоков создаст context switch overhead без увеличения throughput.
-- **I/O-bound работа:** больше (потоки ждут I/O). Формула Брайана Гётца из "Java Concurrency in Practice": `threads = cores * (1 + wait_time / compute_time)`. Если wait = 9x compute, то threads = cores * 10.
-- **Слишком много:** overhead на переключения и синхронизацию.
-- **Слишком мало:** недоиспользование CPU, задачи стоят в очереди.
+Kotlin/Native's [ThreadLocal annotation](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.native.concurrent/-thread-local/) is a Native-specific API, not the JVM `ThreadLocal` class or its coroutine adapter. Its current documentation also warns that the annotation may change in a future release. Do not copy one platform's mechanism into another merely because the names resemble each other.
 
----
+Current [Native memory management](https://kotlinlang.org/docs/native-memory-manager.html) uses a shared heap and tracing collection; the old mandatory-freezing model is not a general rule for current programs. The actual platform API, ownership path and synchronization still matter. [[memory-safety-ownership]] and [[reference-counting-arc]] connect those obligations to foreign objects and callbacks.
 
-## Kotlin Coroutines как эволюция Green Threads
+On Java, [JEP 506](https://openjdk.org/jeps/506) finalizes scoped values in JDK 25 for sharing data through bounded dynamic scopes and the supported structured relationships. It is relevant to some immutable context uses, while explicitly not replacing every mutable ThreadLocal use or deprecating ThreadLocal. Choose from the actual data and lifetime contract rather than treating a newer API as a universal textual substitution.
 
-### Что такое coroutine на самом деле
+The executable context fixture uses Java 17 with Kotlin coroutines. The Java 25 scoped-value and Native annotation behavior here is source-checked, not an execution claim for that fixture.
 
-Coroutine — это suspendable computation: вычисление, которое может приостановиться и возобновиться без блокировки потока. В отличие от "классических" green threads, Kotlin coroutines реализованы не через отдельные стеки, а через **state machine transformation** на уровне компилятора.
+## Runtime-managed threads change mapping and costs
 
-Когда компилятор Kotlin встречает `suspend fun`, он трансформирует её в конечный автомат (state machine). Каждый `suspend` point — это переход в новое состояние. При suspend'е состояние сохраняется в объект Continuation, поток освобождается. При возобновлении — состояние восстанавливается, и выполнение продолжается с следующего состояния.
+The familiar 1:1, N:1 and M:N descriptions are models of how logical execution units relate to underlying threads. An N:1 arrangement can lose progress when its only carrier blocks. An M:N implementation can schedule other units on available carriers, but its ability to unmount, compensate for blocking or migrate work depends on the runtime and operation.
 
-Следующий пример показывает suspend-функцию, которая освобождает поток на время ожидания сетевого ответа.
+[JEP 444](https://openjdk.org/jeps/444), delivered in JDK 21, introduces Java virtual threads as a standard thread abstraction with runtime scheduling. It recommends using them for appropriate per-task concurrency rather than pooling virtual threads to make them artificially scarce. Scarce databases, remote services and other resources still need their own limits; creating inexpensive logical threads does not create unlimited downstream capacity.
 
-```kotlin
-suspend fun fetchData(): Data {
-    val response = httpClient.get(url)  // suspend: поток освобождается
-    return response.parse()              // resume: поток (возможно другой) продолжает
-}
+Pinning behavior also has a release boundary. [JEP 491](https://openjdk.org/jeps/491), delivered in JDK 24, removes the principal monitor-related pinning problem by allowing virtual threads blocked in synchronized constructs to release carriers. That does not justify “virtual threads never pin.” The [JDK 27 guide](https://docs.oracle.com/en/java/javase/27/core/virtual-threads.html) describes remaining cases and diagnostic events, including native or VM frames on the stack.
+
+Kotlin coroutines, Java virtual threads and Go goroutines are therefore related scheduling ideas with different APIs, saved state and runtime contracts. The [Go runtime API](https://pkg.go.dev/runtime) also distinguishes CPU execution capacity through `GOMAXPROCS` from the total number of OS threads the runtime may use. Neither a coroutine count nor one scheduler setting directly reports all kernel-thread resources.
+
+Fixed “one megabyte per thread versus a few hundred bytes per coroutine” tables conceal stack reservation, committed memory, continuation contents, runtime metadata and platform configuration. Measure the relevant distribution and distinguish reserved address space from resident or live memory. Runtime-managed units still allocate state and can retain large object graphs.
+
+## A reused worker amortizes creation and retains state
+
+A thread pool normally queues tasks and assigns them to reusable workers. Workers may be created lazily or adjusted by policy, so a pool constructor does not imply that every possible thread has already been created. Queue discipline, admission, lifetime, rejection and shutdown are part of its behavior.
+
+Reusing workers avoids repeatedly performing some creation and teardown work, but retains worker state as the thread-local experiment demonstrates. A pool can also hide an unbounded queue while appearing to have a small worker count. The complete resource budget includes active workers, waiting tasks, captured objects, external operations and shutdown ownership.
+
+A rough blocking-worker model can be derived from CPU utilization. If each worker computes for time `C` and waits for time `W`, its modeled compute fraction is `C/(C+W)`. To occupy `P` CPUs at target fraction `U`, the simplified count is `P*U*(1+W/C)`. For four CPUs, target 0.8 and `W/C = 9`, it gives 32 workers:
+
+```python
+from fractions import Fraction
+
+cpus = 4
+utilization = Fraction(4, 5)
+wait_to_compute = 9
+modeled_workers = cpus * utilization * (1 + wait_to_compute)
+assert modeled_workers == 32
 ```
 
-Критически важно: в точке `httpClient.get(url)` происходит suspend — текущий поток возвращается в пул, и его может использовать другая корутина. Когда ответ сервера приходит, scheduler находит свободный поток (не обязательно тот же) и продолжает выполнение.
+This is a model for declared blocking-worker assumptions, not an optimum for every service or a coroutine-count formula. Dependencies, queueing, wakeups, memory, heterogeneous cores, remote limits and changing workloads can invalidate the simple balance. The resource-lifetime experiment in [[concurrency-vs-parallelism]] explains why a separate semaphore or lease may still be necessary.
 
-### Как это работает внутри
+Brian Goetz and his coauthors' [Java Concurrency in Practice site](https://jcip.net/) provides a deeper textbook route through safe publication, executors and task structure. Read it alongside current runtime documentation for virtual threads and newer context APIs; a historical platform-thread tuning rule is not automatically a current universal recommendation.
 
-```
-Coroutine → suspend → Dispatcher возвращает thread в pool
-                     ...другие coroutines работают на этом thread...
-Coroutine → resume → Dispatcher назначает thread из pool
-```
+## Blocking on your own queued dependency can stop progress
 
-Один поток может исполнять тысячи coroutines (по очереди). Это возможно потому, что при suspend'е coroutine "уходит" с потока, не занимая его.
+Python's [executor documentation](https://docs.python.org/3.14/library/concurrent.futures.html) describes dependency deadlocks in bounded pools. If a single worker runs task A, A queues B on the same pool and waits for B, B has no worker on which to make progress. Adding asynchronous names around that blocking wait does not supply capacity.
 
-### Dispatchers: три стратегии
+The Kotlin fixture demonstrates the capacity condition without actually deadlocking. A occupies the only owned worker and queues B, then waits for an external controller rather than B. The controller verifies that B has not run, releases A, and observes both tasks completing. All waits have owned failure guards, and the executor terminates.
 
-- **Dispatchers.Default:** CPU-bound, #cores потоков. Для вычислений.
-- **Dispatchers.IO:** I/O-bound, расширяемый пул (64+). Для ожидания.
-- **Dispatchers.Main:** UI поток (Android). Для обновления интерфейса.
-
-### Преимущества coroutines над threads
-
-| Аспект | Threads | Coroutines |
-|--------|---------|------------|
-| Память | Тяжёлые (~1 MB stack) | Лёгкие (~сотни байт — KB) |
-| Ожидание I/O | Блокируют поток | Suspend без блокировки |
-| Масштаб | Сотни — тысячи max | Тысячи — миллионы |
-| Scheduling | OS scheduling | Structured concurrency |
-| Отмена | Сложная (interrupt) | Кооперативная (CancellationException) |
-| Lifecycle | Ручное управление | Привязан к CoroutineScope |
-
----
-
-## Подводные камни
-
-### Race Conditions
-
-Общая память + несколько потоков = race conditions. Это фундаментальная проблема модели shared memory. Решения:
-- Mutex / synchronized — взаимное исключение
-- Atomic operations — неделимые операции
-- Channels (share by communicating) — обмен через каналы вместо общей памяти
-- Immutable data — неизменяемые данные не требуют синхронизации
-
-### Deadlocks
-
-Два потока ждут друг друга, каждый держит ресурс, нужный другому. Оба заблокированы навсегда. Это как два человека в узком коридоре: каждый ждёт, что другой уступит, и никто не двигается.
-
-Следующий пример показывает классический deadlock: Thread 1 захватывает lock A и ждёт lock B, а Thread 2 захватывает lock B и ждёт lock A.
-
-```kotlin
-// Thread 1: lock A, then lock B
-// Thread 2: lock B, then lock A
-// → Deadlock! Каждый держит то, что нужно другому
+```mermaid
+flowchart LR
+    subgraph Cycle[Counterfactual: outer waits for inner]
+        A[Only worker occupied by outer] -->|Wait for inner| B[Inner queued for occupied worker]
+        B -->|Needs worker to run| A
+    end
+    subgraph Controlled[Actual fixture: external release]
+        C[Controller releases outer] --> D[Worker becomes free]
+        D --> E[Queued inner can run]
+    end
 ```
 
-Решение: всегда захватывать locks в одном и том же порядке. Подробнее — в [[synchronization-primitives]].
+The snapshot demonstrates resource occupancy, not a measured delay or universal pool implementation. Suspended cooperative tasks can release execution capacity, while a blocking call occupies its thread according to the API. Fixing a dependency may require changing composition, releasing the resource or selecting an appropriate executor; simply increasing every pool can move the problem or overload another resource.
 
-### Context Switch Overhead
+Deadlock, starvation, data races and higher-level lost updates are distinct failure modes. An uncaught managed exception, a structured-task failure and a native memory fault also have different propagation rules. A process or thread boundary is one part of the failure design, not a promise of recovery from every operation that runs within it.
 
-Много потоков не значит много работы. Если у вас 1000 потоков на 4-ядерном CPU — 996 потоков в любой момент ждут, и каждое переключение между ними стоит CPU cycles. Правило: для CPU-bound задач оптимально потоков примерно столько, сколько ядер.
+## Process-private objects and explicit shared bytes are different contracts
 
-### Green Threads и Blocking: критическая ловушка
+The [subprocess API](https://docs.python.org/3.14/library/subprocess.html) lets the Python runner create an owned child and exchange a small JSON value. The child increments its decoded counter to 42 while the parent's original Python dictionary remains at 41. The child's PID differs from the parent's, and the structured result is returned explicitly.
 
-Blocking вызов в корутине блокирует поток dispatcher'а, лишая другие корутины возможности выполняться на этом потоке.
+This demonstrates a private object and a serialization boundary. It does not prove that every OS process creation physically copies all pages, or that a child cannot affect files and services it is authorized to access. [[os-processes-threads]] explains creation mechanisms, copy-on-write and inherited/shared resources in more detail.
 
-Следующий пример показывает ошибку — использование `Thread.sleep()` вместо `delay()` внутри корутины. Thread.sleep() блокирует поток ОС, а delay() только приостанавливает корутину.
+The runner then uses [Python SharedMemory](https://docs.python.org/3.14/library/multiprocessing.shared_memory.html) to create a uniquely named four-byte payload. The child is explicitly given that name, attaches, reads 41 and writes 42 in a declared little-endian unsigned format. The parent reads only after the child exits, observes 42, closes its handle and unlinks the owned name. Reattachment after unlink is refused.
 
-```kotlin
-// ПЛОХО: blocking call в coroutine — блокирует dispatcher thread!
-launch {
-    Thread.sleep(1000)  // Поток ОС заблокирован на 1 секунду
-}
+Shared memory is therefore an explicit capability that changes the sharing relationship; it is not a contradiction of private process mappings. The example has one active writer and sequenced observations, so it is not a concurrent atomic-update protocol or proof that arbitrary interprocess races are safe.
 
-// ХОРОШО: suspend function — поток освобождается
-launch {
-    delay(1000)  // Suspend: поток возвращается в пул на 1 секунду
-}
+Cleanup ownership matters as much as attachment. Python 3.13 added the `track` parameter; the independently spawned child uses `track=False` because the parent owns the tracked block and its unlink lifecycle. The child closes only its own handle. This follows the documented resource-tracker distinction rather than letting an unrelated child tracker remove a name prematurely.
+
+## Run the owned experiments and connect the next layer
+
+From this chapter's directory, on the existing local Kotlin compiler/dependency cache and Python 3.14 environment:
+
+```bash
+python3 examples/check_runtime_threads.py
 ```
 
-Разница критична: `Thread.sleep(1000)` на `Dispatchers.Default` с 4 ядрами блокирует 25% вычислительных ресурсов на секунду. `delay(1000)` не блокирует ничего — поток свободен для других корутин.
+The runner invokes Kotlin 2.4.21 and coroutines 1.11.0 directly for JVM target 17, verifies unchanged cached public jars and removes its temporary output. It checks twenty Kotlin context/carrier/pool conditions and eight Python process-sharing conditions. All three owned executors terminate; process workers exit and the unique shared-memory object is closed and unlinked. It does not alter a global dispatcher, Gradle daemon, affinity, kernel setting or shared VM.
 
----
+The [chapter record](../../../900-system/_audits/runtime-process-threads-checks-2026-10-30.json) separates these observations from source-checked Java 21/24/25+ features, Native annotations, Go scheduling and performance assumptions. Before continuing, explain why a thread-local value can leak between requests on one worker, why one logical context can appear on two carriers, why a queued child can starve in a one-worker pool, and why explicit shared memory needs lifecycle ownership.
 
-## Связь с другими темами
-
-**[[concurrency-vs-parallelism]]** — процессы и потоки являются "кирпичиками", из которых строятся concurrent и parallel системы. Понимание потоков необходимо для осознания разницы: concurrency — это структура (как организовать потоки), parallelism — это выполнение (сколько потоков работают одновременно). Текущая статья — prerequisite.
-
-**[[synchronization-primitives]]** — общая память потоков порождает необходимость в синхронизации. Mutex, semaphore, atomic operations — инструменты для безопасного доступа к shared state. Читай после текущей статьи.
-
-**[[async-models-overview]]** — корутины, описанные здесь, это один из async моделей. В этой статье описаны и другие: callbacks, promises, reactive streams. Даёт более широкий контекст.
-
-**[[memory-model-fundamentals]]** — чтобы понять, почему shared memory потоков создаёт проблемы, нужно разобраться в memory ordering: когда запись одного потока становится видимой другому. Это prerequisite.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Corbató, F.J. & Vyssotsky, V.A. (1965). "Introduction and Overview of the Multics System" — AFIPS; формализация процесса
-- IEEE POSIX 1003.1c (1995). Pthreads — стандарт thread API
-- Drepper, U. (2003). "Native POSIX Thread Library" — NPTL, 1:1 threading в Linux
-
-### Практические руководства
-- Tanenbaum, A. (2014). *Modern Operating Systems* — главы 2-3: процессы и потоки
-- Silberschatz, A. et al. (2018). *Operating System Concepts* — альтернативный подход
-- Goetz, B. et al. (2006). *Java Concurrency in Practice* — concurrent programming на JVM
-- Bryant, R. & O'Hallaron, D. (2015). *CSAPP* — context switch на уровне CPU
-- Love, R. (2010). *Linux Kernel Development* — реализация в ядре Linux
-
----
-
-## Проверь себя
-
-> [!question]- Почему Kotlin coroutines называют "легковесными потоками" и чем они фундаментально отличаются от OS-потоков?
-> OS-поток создаётся ядром ОС, имеет свой стек (~1-8 MB), требует context switch через ядро (~1-10 мкс) с переключением TLB и кэшей. Coroutine — объект в user-space (~несколько KB), переключение через suspend/resume без участия ядра (~100 нс). Можно создать миллион coroutines, но не миллион потоков. "Легковесность" — в отсутствии OS overhead: нет системного вызова, нет переключения контекста ядра.
-
-> [!question]- На Android один процесс, но много потоков. Почему Android не использует многопроцессную архитектуру для компонентов приложения?
-> Потоки внутри одного процесса разделяют виртуальное адресное пространство — обмен данными мгновенный (общая heap-память). Межпроцессное взаимодействие (IPC) требует копирования данных через ядро (Binder), что на порядки медленнее. Приложение активно обменивается данными между UI, networking, DB — разделение на процессы создало бы огромный overhead. Однако Service может работать в отдельном процессе (android:process) для изоляции критичных компонентов.
-
-> [!question]- Два потока одновременно записывают в одну переменную без синхронизации. Какие проблемы могут возникнуть и почему?
-> Race condition: результат зависит от порядка исполнения потоков. Без синхронизации: (1) Lost update — одно значение перезатрёт другое. (2) Torn read/write — на некоторых архитектурах 64-bit запись неатомарна, и читатель увидит "половину" значения. (3) Visibility — из-за кэшей CPU один поток может не увидеть записи другого. Решения: mutex, atomic операции, volatile.
-
----
-
-## Ключевые карточки
-
-Чем процесс отличается от потока?
-?
-Процесс — изолированная единица исполнения с собственным адресным пространством, файловыми дескрипторами, PID. Поток (thread) — единица исполнения внутри процесса, разделяющая адресное пространство с другими потоками. У потока свой стек и регистры, но общая heap, code segment, данные. Создание потока ~10x быстрее процесса.
-
----
-
-Что такое context switch и почему он дорогой?
-?
-Context switch — переключение CPU с одного потока/процесса на другой. Шаги: сохранить регистры текущего потока, восстановить регистры нового, обновить page tables (для процессов). Стоимость: ~1-10 мкс + невидимые потери: промахи TLB, инвалидация кэшей L1/L2. Для процессов дороже чем для потоков из-за смены адресного пространства.
-
----
-
-Какие модели потоков существуют (M:N mapping)?
-?
-1:1 (kernel threads) — каждый user thread = один kernel thread (Linux, Windows). M:1 (green threads) — много user threads на один kernel thread (ранний Java, Erlang BEAM). M:N (hybrid) — M user threads на N kernel threads (Go goroutines, Java Virtual Threads). Kotlin coroutines — M:N через dispatcher'ы.
-
----
-
-Что такое thread safety и какие уровни существуют?
-?
-Thread safety — корректная работа кода при одновременном доступе из нескольких потоков. Уровни: (1) Immutable — данные только для чтения, безопасны всегда. (2) Thread-safe — корректная работа через внутреннюю синхронизацию. (3) Conditionally safe — безопасно при внешней синхронизации вызывающим кодом. (4) Not thread-safe — требует полной внешней синхронизации.
-
----
-
-Почему 1MB стек потока ограничивает их количество?
-?
-Каждый OS-поток получает стек (~1 MB по умолчанию в Linux). 1000 потоков = 1 GB только стековой памяти, плюс overhead ядра на каждый поток. На 32-bit системах адресное пространство 4 GB — максимум ~4000 потоков. Coroutines используют ~несколько KB объектов на heap, поэтому можно создать миллион.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[concurrency-vs-parallelism]] | Понять разницу между конкурентностью и параллелизмом |
-| Углубиться | [[synchronization-primitives]] | Изучить mutex, semaphore и механизмы координации |
-| Смежная тема | [[os-processes-threads]] | Как ОС управляет процессами на уровне ядра |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Continue with [[synchronization-primitives]] for access and ordering invariants and [[async-models-overview]] for continuation, event-loop and task composition. Return to [[os-processes-threads]] when the question concerns kernel state, process creation or failure domains rather than a language-level task abstraction.

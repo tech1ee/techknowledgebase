@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="690" viewBox="0 0 1280 690">
+  <defs>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="690" fill="#FAF9F6"/>
+  <text x="36" y="42" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#0F172A">Multi-Region Active-Active &amp; Cell-Based Blast-Radius Isolation</text>
+  <text x="36" y="66" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" fill="#475569">Containing bad deploys to 1% of tenants via independent cells while isolating data plane traffic from control plane failures.</text>
+  <rect x="36" y="88" width="1208" height="492" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <rect x="280" y="108" width="720" height="74" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+  <text x="294" y="132" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1E3A8A">Global Edge Routing (Anycast / GeoDNS + Stateless Thin Cell Router)</text>
+  <text x="294" y="152" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Steers each user to nearest healthy region &amp; home cell; caches signed tenant-&gt;cell map locally (zero control-plane dependency).</text>
+  <rect x="58" y="216" width="564" height="236" rx="10" fill="#F8FAFC" stroke="#047857" stroke-width="1.8"/>
+  <text x="76" y="242" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#064E3B">Region A — us-east-1 (Active)</text>
+  <rect x="76" y="258" width="256" height="174" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+  <text x="90" y="282" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#064E3B">Cell A1 (Tenants 0001-10K)</text>
+  <text x="90" y="302" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Independent compute pool</text>
+  <text x="90" y="319" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Dedicated Redis + DB shard</text>
+  <text x="90" y="336" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Canary deploy wave 1</text>
+  <text x="90" y="353" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Max blast radius = 1 cell</text>
+  <rect x="350" y="258" width="254" height="174" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+  <text x="364" y="282" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#064E3B">Cell A2 (Tenants 10K-20K)</text>
+  <text x="364" y="302" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Independent compute pool</text>
+  <text x="364" y="319" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Dedicated Redis + DB shard</text>
+  <text x="364" y="336" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Zero shared DB locks w/ A1</text>
+  <text x="364" y="353" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Isolated failure domain</text>
+  <rect x="658" y="216" width="564" height="236" rx="10" fill="#F8FAFC" stroke="#6D28D9" stroke-width="1.8"/>
+  <text x="676" y="242" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#4C1D95">Region B — eu-central-1 (Active + Standby)</text>
+  <rect x="676" y="258" width="256" height="174" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+  <text x="690" y="282" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#4C1D95">Cell B1 (EU Home Tenants)</text>
+  <text x="690" y="302" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">GDPR data residency pinned</text>
+  <text x="690" y="319" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Local low-latency writes</text>
+  <text x="690" y="336" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Async replica in EU-West</text>
+  <text x="690" y="353" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">RPO ~1-10s on evacuation</text>
+  <rect x="950" y="258" width="254" height="174" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+  <text x="964" y="282" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#78350F">Warm Standby for Region A</text>
+  <text x="964" y="302" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Receives continuous WAL/CDC</text>
+  <text x="964" y="319" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Pre-provisioned capacity</text>
+  <text x="964" y="336" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Fence Region A BEFORE</text>
+  <text x="964" y="353" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">promoting to prevent split-brain</text>
+  <line x1="490.0" y1="182.0" x2="340.0" y2="214.0" stroke="#047857" stroke-width="2" marker-end="url(#arr-green)"/>
+  <line x1="790.0" y1="182.0" x2="940.0" y2="214.0" stroke="#6D28D9" stroke-width="2" marker-end="url(#arr-purple)"/>
+  <line x1="622.0" y1="336.0" x2="656.0" y2="336.0" stroke="#B45309" stroke-width="2" stroke-dasharray="6,4" marker-end="url(#arr-amber)"/>
+  <rect x="58" y="470" width="1164" height="92" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+  <text x="72" y="494" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">Global Consensus Tier (RPO = 0) &amp; Continuous Verification</text>
+  <text x="72" y="514" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Global invariants (auth, billing ledger, tenant-&gt;cell directory) use multi-region consensus SQL (Spanner / Aurora DSQL / CockroachDB).</text>
+  <text x="72" y="531" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Control Plane (deploys, schema migrations, IAM changes) rolls out wave-by-wave across cells — NEVER globally at once. Test failover quarterly!</text>
+  <rect x="36" y="598" width="1208" height="76" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.4"/>
+  <text x="52" y="622" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">How to Read This Diagram</text>
+  <text x="52" y="643" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• RPO (Recovery Point Objective) = max tolerable data loss; RTO (Recovery Time Objective) = max tolerable recovery duration.</text>
+  <text x="52" y="662" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• Always drain ingress and fence the failing region BEFORE promoting a standby primary to avoid split-brain write divergence.</text>
+</svg>

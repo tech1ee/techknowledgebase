@@ -1,7 +1,7 @@
 ---
 title: "Глоссарий: алфавитный указатель концепций"
 created: 2026-02-14
-modified: 2026-07-26
+modified: 2026-12-26
 type: view
 tags:
   - type/view
@@ -10,7 +10,11 @@ tags:
 
 # Глоссарий: алфавитный указатель концепций
 
-> 128 ключевых концепций от A до Z. Каждая ссылается на файл с лучшим объяснением.
+> 128 core systems/platform concepts below + dedicated English AI Engineering Glossary covering 70+ terms from ChatGPT/Codex/Claude Code down to Transformer math and GPU inference: **[AI Engineering Glossary](../../400-ai-ml/ai-glossary.md)**.
+
+### AI & Machine Learning Quick Index (English)
+
+See the full definitions, real-tool examples, and deep-dive links in **[AI Engineering Glossary](../../400-ai-ml/ai-glossary.md)** (covers Agent, Attention, BM25, BPE, Compaction, Constrained Decoding, Context Engineering, Context Rot, Cosine Similarity, Cross-Encoder, Cross-Entropy, Decode, Disaggregated Prefill/Decode, DPO, Embedding, Eval, FlashAttention, GQA, GRPO, Harness, HBM, HNSW, Hook, Hybrid Search, Idempotency, KV Cache, LLM, Logit, LoRA/QLoRA, LSP, MCP, MLA, MoE, PagedAttention, `pass@k`/`pass^k`, Prefill, Prompt Caching, Prompt Injection, Quantization, RadixAttention, RAG, Reasoning Model, RLHF, RLVR, Roofline, RoPE, RRF, Sandbox, SFT, Skill, Softmax, Speculative Decoding, SSE, Subagent, Temperature, Token, Transformer, Vector Database, Workflow, Worktree Isolation).
 
 ---
 

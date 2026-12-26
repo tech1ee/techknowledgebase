@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 status: published
-difficulty: advanced
 target-role: [director, vpe, cto]
 teaches:
   - stages of growth
@@ -25,7 +24,6 @@ prerequisites:
 reading_time: 7
 difficulty: 7
 ---
-
 # Масштабирование инженерной организации
 
 > **TL;DR:** Scaling ≠ hiring more. Это изменение структур, процессов, культуры. Conway's Law: архитектура отражает org structure. Key stages: 10 → 30 → 100 → 300 engineers. Каждый требует разных подходов. Span of control: 5-8 reports на менеджера.

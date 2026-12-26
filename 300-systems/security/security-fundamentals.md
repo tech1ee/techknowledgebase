@@ -1,1588 +1,323 @@
 ---
-title: "Security Fundamentals: Основы информационной безопасности"
+title: "Security Fundamentals: A Practical Mental Model"
+created: 2025-12-22
+modified: 2026-11-07
 type: concept
 status: published
+area: security
+lang: en
 tags:
   - topic/security
   - type/concept
   - level/beginner
 related:
-  - "[[security-cryptography-fundamentals]]"
-  - "[[threat-modeling]]"
-  - "[[network-security-fundamentals]]"
-  - "[[auth-authorization-models]]"
-reading_time: 34
-difficulty: 5
+  - "security-overview.md"
+  - "security-cryptography-fundamentals.md"
+  - "threat-modeling.md"
+  - "../networking/04-operations/network-security-fundamentals.md"
+  - "auth-authorization-models.md"
+reading_time: 16
+difficulty: 4
 ---
 
-# Security Fundamentals: Основы информационной безопасности
+# Security Fundamentals: A Practical Mental Model
 
----
+Security becomes easier to reason about when we stop treating it as a collection of scary attack names. Start with a system, the things people need from it, and the ways those things might fail. Then connect a threat to a weakness, decide which consequences matter, select controls, and test whether those controls work at the actual boundary.
 
-cs-foundations: [CIA Triad, Defense in Depth, Principle of Least Privilege, Risk Management, AAA Framework]
----
+This chapter builds that mental model. It is a foundation, not a complete threat-modeling method or a compliance guide. Use [Security Overview](security-overview.md) for the map of the whole security section, and [Threat Modeling](threat-modeling.md) when you are ready to apply STRIDE to a specific design.
 
-## Теоретические основы
+## Start with a concrete question
 
-> **Угроза (threat)** -- потенциальное событие или действие, способное нанести ущерб информационному активу через эксплуатацию уязвимости (ISO 27000:2018).
+Imagine an invoice service. Alice signs in and asks to read invoice `481`. The request can be authenticated successfully and still be unsafe: invoice `481` might belong to another customer. To assess the feature, ask:
 
-### Таксономия угроз: STRIDE
+1. Which asset or outcome matters? Here, it is the confidentiality and integrity of customer invoices.
+2. Who can act on it? A customer, support operator, billing worker, or compromised service may reach the operation through different routes.
+3. What must be true before the operation succeeds? The caller must have a valid identity and permission for this invoice in this tenant and context.
+4. What if an assumption fails? The service should deny the read, emit a useful security event without logging secrets, and leave the requester's own data unaffected.
 
-Методология **STRIDE** разработана в Microsoft (Loren Kohnfelder, Praerit Garg, 1999) для систематической классификации угроз. Каждая категория нарушает конкретное свойство безопасности:
+This line of thought is more useful than starting from “we need a WAF” or “we need encryption.” Those controls may help, but neither decides whether Alice can read someone else's invoice.
 
-| Категория | Нарушаемое свойство | Пример |
-|-----------|---------------------|--------|
-| **S**poofing | Authenticity | Подмена identity |
-| **T**ampering | Integrity | Модификация данных |
-| **R**epudiation | Non-repudiation | Отрицание действий |
-| **I**nformation Disclosure | Confidentiality | Утечка данных |
-| **D**enial of Service | Availability | Отказ сервиса |
-| **E**levation of Privilege | Authorization | Эскалация прав |
+## The vocabulary: connect the parts of a risk
 
-Подробный разбор STRIDE как методологии моделирования -- см. [[threat-modeling]].
+| Term | Meaning | Invoice example |
+|---|---|---|
+| **Asset** | Something whose loss or misuse matters. | Invoice contents, customer identity, or service availability. |
+| **Threat source** | A person, process, event, or circumstance that could cause harm. | A malicious customer, stolen account, software defect, operator error, or outage. |
+| **Threat event** | A specific way harm could occur. | A signed-in customer changes an invoice ID and receives another tenant's data. |
+| **Vulnerability** | A weakness or condition that makes the event possible or more damaging. | The handler checks that the user is signed in but never checks invoice ownership. |
+| **Impact** | The consequence if the event occurs. | Privacy breach, financial harm, contractual obligations, or loss of trust. |
+| **Control** | A measure intended to prevent, detect, limit, or recover from harm. | A server-side object authorization check, restricted data access, and an alert for suspicious reads. |
+| **Risk** | A context-dependent judgment about the possibility and consequences of harm. | How likely this path is to be abused and how serious a successful disclosure would be. |
 
-### Поверхность атаки (Attack Surface)
+A threat is not the same thing as a vulnerability, and neither alone tells you the risk. A risk statement needs a plausible event and its consequences. A control is a design or operational response; its existence does not prove that it is correctly configured or effective.
 
-Формализована Manadhata & Wing (2011) в работе *"An Attack Surface Metric"* (IEEE TSE). Поверхность атаки -- совокупность точек, через которые злоумышленник может взаимодействовать с системой. Минимизация attack surface -- один из ключевых принципов [[security-overview|Saltzer & Schroeder (1975)]].
+The risk-management process in NIST SP 800-30 is a useful reference for analyzing threats and impacts. In real organizations, risk decisions also depend on business context, uncertainty, obligations, and who has authority to accept residual risk.
 
-### Принцип Керкгоффса (1883)
+## Security properties: CIA is a lens, not the whole system
 
-> **Принцип Керкгоффса:** безопасность криптосистемы должна зависеть только от секретности ключа, а не от секретности алгоритма.
+The **confidentiality, integrity, and availability (CIA)** model asks three helpful questions about information and services:
 
-Сформулирован Огюстом Керкгоффсом в статье *"La cryptographie militaire"* (Journal des sciences militaires, 1883). Позже переформулирован Клодом Шенноном как **максима Шеннона**: "противник знает систему" (*Communication Theory of Secrecy Systems*, 1949). Этот принцип -- основа всей современной [[security-cryptography-fundamentals|криптографии]] и антитезис подхода "security through obscurity".
+| Property | Question | Example failure |
+|---|---|---|
+| **Confidentiality** | Can information be seen only by parties with appropriate authority? | Alice receives another tenant's invoice. |
+| **Integrity** | Can information be changed only in authorized, understandable ways? | A request silently changes the invoice's destination account. |
+| **Availability** | Can an authorized user obtain a service when it is needed? | A faulty queue or denial-of-service event prevents payment processing. |
 
----
+The model is a compact vocabulary, not a complete definition of security and not proof that a system is protected. Authenticity, accountability, privacy, safety, resilience, and recovery may also matter. The right properties and priorities depend on the system. A public brochure and a prescription record do not have the same confidentiality needs; an emergency service may have availability requirements that outweigh a small performance gain.
 
-## Зачем это нужно
+Security choices can trade properties against one another. Replicas may improve service continuity while adding data copies and access paths to protect. A new approval step may reduce unauthorized changes while making a legitimate recovery slower. Identify the consequence and test the whole operational process; do not claim a universal “best” balance.
 
-В 2024 году глобальные затраты от киберпреступлений достигли $9.2 триллиона. 75% организаций столкнулись с атаками ransomware. APT-активность против США выросла на 136% только в Q1 2025. Это не абстрактные угрозы — это реальность, в которой работает каждый разработчик.
+## STRIDE: prompts for exploring threats
 
-**Проблема:** Большинство разработчиков воспринимают безопасность как "что-то, что делает отдел security". Они пишут код, не понимая базовых принципов защиты информации. Результат — уязвимости, которые обнаруживаются через месяцы или годы, когда ущерб уже нанесён.
+**STRIDE** is a threat-classification mnemonic associated with Microsoft's threat-modeling practice. It helps a team ask a consistent set of questions. The categories are not a complete risk rating and their mappings to security properties are prompts, not a one-to-one proof:
 
-**Решение:** Этот материал даёт фундамент — те концепции, на которых строится вся информационная безопасность. Без понимания CIA Triad, Defense in Depth и Principle of Least Privilege невозможно принимать правильные архитектурные решения.
+| Category | Ask | Invoice-service example |
+|---|---|---|
+| **Spoofing** | Could an actor pretend to be another user, service, or component? | A stolen session is used as Alice. |
+| **Tampering** | Could data, code, or a request be changed without authorization? | The client changes invoice `481` to `482`. |
+| **Repudiation** | Could a material action occur without adequate evidence to investigate it? | A refund is issued, but the system cannot establish which authorized workflow initiated it. |
+| **Information disclosure** | Could information reach a party that should not see it? | The API returns another tenant's invoice. |
+| **Denial of service** | Could a resource be exhausted or a service be made unusable? | Expensive invoice exports can be triggered without bounded access or work. |
+| **Elevation of privilege** | Could a principal gain authority beyond its intended scope? | A support role can change billing settings because a broad admin permission is reused. |
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ПОЧЕМУ ЭТО ВАЖНО                              │
-├─────────────────────────────────────────────────────────────────┤
-│  $9.2T    — глобальные затраты от киберпреступлений (2024)       │
-│  75%      — организаций столкнулись с ransomware (2023)          │
-│  331      — zero-day уязвимостей обнаружено в darknet (2024)     │
-│  95%      — утечек данных связаны с человеческим фактором        │
-│  56%      — ransomware атак использовали PowerShell (2024)       │
-│  58%      — ransomware атак направлены на США                    │
-└─────────────────────────────────────────────────────────────────┘
-```
+A STRIDE session becomes useful when the team draws a real data-flow diagram, marks trust boundaries, and records concrete threat scenarios. Listing six categories without examining the system is a vocabulary exercise, not a completed threat model. See [Threat Modeling](threat-modeling.md) for a repeatable process and worked examples.
 
----
+### Attack surface and trust boundaries
 
-## Prerequisites
+The **attack surface** is the set of interfaces, inputs, identities, dependencies, and operational paths through which a system can be affected. It includes more than open network ports: import files, webhooks, administrative consoles, build runners, support tools, package updates, scheduled jobs, and recovery procedures may all matter.
 
-| Тема | Зачем нужна | Где изучить |
-|------|-------------|-------------|
-| Базовое понимание сетей | Многие атаки происходят на сетевом уровне | Любой курс по networking basics |
-| Основы криптографии | Шифрование — ключевой инструмент защиты | [[security-cryptography-fundamentals]] |
-| HTTP/HTTPS | Большинство приложений работают через веб | [[security-https-tls]] |
+A **trust boundary** is where assumptions change—for example, when bytes from a browser become a server request, when a service calls a database, or when a build system receives a release credential. Marking the boundary tells reviewers where identity, input, authority, and error handling must be reconsidered. “Internal network” is not itself proof of trust.
 
----
+The idea of reducing unnecessary surface is sound, but “minimize attack surface” does not mean remove every feature or hide all details. Remove unused exposure, limit the authority available at each interface, and ensure the remaining paths are understood and monitored.
 
-## Терминология
+## Design principles that lead to testable decisions
 
-| Термин | Что это | Аналогия |
-|--------|---------|----------|
-| **Threat** | Потенциальная опасность, которая может эксплуатировать уязвимость | Грабитель, который может попытаться взломать дом |
-| **Vulnerability** | Слабость в системе, которую можно эксплуатировать | Незапертая дверь или слабый замок |
-| **Risk** | Вероятность × Ущерб от реализации угрозы | Шанс, что грабитель войдёт × стоимость украденного |
-| **Asset** | То, что мы защищаем (данные, системы, репутация) | Ценности в доме |
-| **Control** | Механизм защиты от угроз | Замок, сигнализация, собака |
-| **Attack Vector** | Путь, которым атакующий достигает цели | Дверь, окно, крыша — способы проникновения |
-| **Attack Surface** | Совокупность всех точек, через которые можно атаковать | Все двери, окна и другие входы в дом |
-| **Exploit** | Код или техника, использующая уязвимость | Отмычка для конкретного типа замка |
+Jerome Saltzer and Michael Schroeder's 1975 paper describes security-design principles that remain useful as review questions. They are not a checklist that can certify a product:
 
----
+- **Least privilege:** what is the smallest authority needed for this task, identity, data set, and time window?
+- **Complete mediation:** is every sensitive operation checked, including alternate APIs, background workers, exports, and retries?
+- **Fail-safe defaults:** when identity or policy cannot be established, does the protected action default to denial? A separately designed recovery path may be needed for availability.
+- **Economy of mechanism:** can the security-critical path be kept small enough to inspect and test?
+- **Open design:** does protection depend on controlled secrets and sound implementation rather than a hidden algorithm?
+- **Separation of privilege:** should a high-impact action require more than one independently controlled authority?
+- **Least common mechanism:** can shared state or shared mechanisms create cross-user leakage or accidental authority?
+- **Psychological acceptability:** is the secure workflow understandable enough that people can follow it without unsafe workarounds?
 
-## CS-фундамент: История информационной безопасности
+The related open-design intuition is especially important in cryptography: a system should not rely on keeping its algorithm secret in place of protecting keys and validating the implementation. This does not require publishing credentials or revealing every operational detail. Learn the concrete cryptographic mechanisms in [Security Cryptography Fundamentals](security-cryptography-fundamentals.md).
 
-### 1883: Принципы Керкгоффса
+## Defense in depth: independent opportunities to prevent and limit harm
 
-История информационной безопасности начинается не с компьютеров. В 1883 году Огюст Керкгоффс, лингвист и профессор, опубликовал статью в Journal of Military Science, где сформулировал принцип, на котором строится вся современная криптография:
+**Defense in depth** combines controls at different points so that one missed defect does not automatically become a major incident. For Alice's invoice request, layers might include strong account recovery, server-side object authorization, database access scoped to the service, output minimization, rate limits for expensive operations, and an alert for unusual cross-tenant access.
 
-> "Система должна оставаться безопасной, даже если всё, кроме ключа, известно противнику"
-
-**Почему это важно:** Этот принцип противоположен "security through obscurity" (безопасность через сокрытие). Нельзя полагаться на то, что атакующий не знает, как работает система. Единственный секрет — ключ.
-
-### 1940-е: Enigma и рождение криптоанализа
-
-Во время Второй мировой войны немецкая машина Enigma шифровала военные коммуникации. Успешный взлом в Блетчли-Парк (Алан Тьюринг и команда) показал: даже сложные системы шифрования уязвимы, если есть достаточно ресурсов и понимание паттернов.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    УРОКИ ENIGMA                                  │
-├─────────────────────────────────────────────────────────────────┤
-│  1. Complexity ≠ Security                                        │
-│     Сложная система может быть уязвимой                          │
-│                                                                  │
-│  2. Patterns Are Dangerous                                       │
-│     Повторяющиеся паттерны (приветствия, подписи) помогли взлому │
-│                                                                  │
-│  3. Human Factor                                                 │
-│     Операторы допускали ошибки, упрощавшие взлом                 │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A[Identify asset and context] --> B[Describe threat event]
+    B --> C[Find assumptions and weaknesses]
+    C --> D[Choose preventive controls]
+    D --> E[Test allowed and denied paths]
+    E --> F[Detect and limit failures]
+    F --> G[Recover and revise the design]
+    G --> A
 ```
 
-### 1952: Создание NSA
+Layers are not automatically independent. If the application and the monitoring system trust the same compromised credential, two controls may fail together. A web firewall can help filter some traffic but cannot replace correct authorization in application code. Backups help only if access is controlled and restoration has been tested. Monitoring helps only if signals are useful, reviewed, and connected to a response owner.
 
-Создание Агентства национальной безопасности США (NSA) ознаменовало первые формальные усилия по защите цифровой информации на государственном уровне.
+### Classify controls by the job they do
 
-### 1960-е: Физическая безопасность
+Controls can be grouped by function and by type. These groupings help explain a design; the names do not guarantee effectiveness.
 
-В эту эпоху безопасность фокусировалась на физических мерах: ограничение доступа к компьютерам, пароли, противопожарная защита. Компьютеры были дорогими и редкими — достаточно было не пускать посторонних в комнату.
+| Function | Purpose | Examples |
+|---|---|---|
+| **Preventive** | Reduce the chance that an unwanted event succeeds. | Object-level authorization, patching, restrictive network rules. |
+| **Detective** | Reveal an event or an important change. | Audit events, alerts, integrity monitoring. |
+| **Corrective / recovery** | Limit consequences and restore a known-good state. | Credential revocation, incident containment, verified backups. |
+| **Deterrent** | Discourage a behavior or make consequences clear. | Visible policy, access notification, enforcement process. |
+| **Compensating** | Reduce risk when the preferred control is unavailable. | Isolating a legacy service and narrowing its callers while a replacement is planned. |
 
-### 1969: ARPANET и начало сетевой эры
+A single mechanism may have more than one role. A firewall rule may prevent some paths and provide a log signal; a log alone does not block the request. Organizational controls include ownership, training, and change processes; technical controls include code, identity policy, and configuration; physical controls protect facilities and devices. Good designs make the owner, scope, failure behavior, and evidence of each important control explicit.
 
-Создание ARPANET — предшественника интернета — изменило всё. Теперь компьютеры могли общаться, а значит — атакующий мог быть где угодно.
+## Least privilege: scope authority, do not just name a role
 
-### 1971: Creeper и Reaper — первый вирус и антивирус
+Least privilege is often implemented too coarsely. Giving a user the role `customer` does not answer which tenant, record, action, or time period the user's authority covers. Similarly, a build pipeline that can deploy to every environment has more power than one that can publish only its own service to a reviewed target.
 
-Боб Томас создал программу Creeper, которая перемещалась по сети ARPANET с сообщением "I'M THE CREEPER: CATCH ME IF YOU CAN". Рэй Томлинсон написал Reaper для её удаления — первый пример антивирусного ПО.
-
-### 1983: Термин "Cybersecurity"
-
-Уильям Гибсон ввёл термин "cyberspace" в романе "Neuromancer". Три года спустя США приняли Computer Fraud and Abuse Act — первый закон против компьютерных преступлений.
-
-### 1986: The 414s — первые знаменитые хакеры
-
-Группа подростков из Милуоки взломала более 60 военных и корпоративных компьютеров. Это показало: угроза исходит не только от государств, но и от любопытных энтузиастов.
-
-### 1990-е: Интернет и SSL
-
-Расширение интернета принесло новые угрозы. В 1995 году появился SSL (Secure Sockets Layer) — первый протокол для защищённой передачи данных в вебе.
-
-### 2000-е: Промышленность кибербезопасности
-
-Создание Department of Homeland Security и National Cyber Security Division в США. Появление индустрии антивирусов, файрволов, IDS/IPS как отдельного рынка.
-
-### 2010: Stuxnet — кибероружие
-
-Stuxnet стал первым примером вредоносного ПО, используемого для физического разрушения (иранские центрифуги). Кибератаки вышли за пределы кражи данных в реальный мир.
-
-### 2013: Сноуден и массовая слежка
-
-Утечки Эдварда Сноудена показали масштаб государственной слежки. Это изменило отношение к приватности и подтолкнуло развитие end-to-end шифрования.
-
-### 2020-е: AI, Zero Trust, Supply Chain
-
-Современная эра: AI-driven атаки, Zero Trust Architecture, атаки на цепочку поставок (SolarWinds, Log4j). Безопасность стала непрерывным процессом, а не набором инструментов.
-
----
-
-## CIA Triad: Три столпа информационной безопасности
-
-CIA Triad — Confidentiality, Integrity, Availability — фундаментальная модель информационной безопасности. Она встроена практически в каждый современный фреймворк: от ISO 27001 до GDPR.
-
-```
-                         ┌─────────────────┐
-                         │                 │
-                         │ CONFIDENTIALITY │
-                         │                 │
-                         └────────┬────────┘
-                                  │
-                    "Только авторизованные
-                     имеют доступ к данным"
-                                  │
-              ┌───────────────────┴───────────────────┐
-              │                                       │
-              │            CIA TRIAD                  │
-              │                                       │
-              └───────────────────┬───────────────────┘
-                     /                       \
-                    /                         \
-    ┌──────────────┐                           ┌──────────────┐
-    │              │                           │              │
-    │  INTEGRITY   │                           │ AVAILABILITY │
-    │              │                           │              │
-    └──────────────┘                           └──────────────┘
-           │                                          │
-    "Данные точны                              "Данные доступны
-     и не изменены                              когда нужны"
-     без разрешения"
-```
-
-### Confidentiality (Конфиденциальность)
-
-**Что это:** Гарантия, что информация доступна только авторизованным лицам.
-
-**Почему важно:** Утечка конфиденциальных данных — одна из самых дорогих проблем. Средняя стоимость утечки в 2024 году — $4.45 миллиона.
-
-**Угрозы конфиденциальности:**
-- Перехват данных при передаче (man-in-the-middle)
-- Несанкционированный доступ к базам данных
-- Социальная инженерия и фишинг
-- Кража учётных данных
-- Инсайдерские угрозы
-
-**Механизмы защиты:**
-
-| Механизм | Описание | Пример |
-|----------|----------|--------|
-| **Encryption** | Шифрование данных at rest и in transit | AES-256, TLS 1.3 |
-| **Access Control** | Ограничение доступа по принципу need-to-know | RBAC, ABAC |
-| **Authentication** | Проверка личности пользователя | MFA, биометрия |
-| **Data Classification** | Маркировка данных по уровню секретности | Public, Internal, Confidential, Secret |
+A useful pattern is to check both a capability and the relationship between principal and resource. The following **teaching model** deliberately uses a small policy; a real system may also support delegated access, support workflows, ownership transfer, or emergency access. Those rules must be stated and tested rather than added as invisible exceptions.
 
 ```python
-# Пример: Шифрование данных для конфиденциальности
-from cryptography.fernet import Fernet
+from dataclasses import dataclass
 
-class SecureDataStore:
-    def __init__(self):
-        # В реальности ключ хранится в HSM или Key Management Service
-        self.key = Fernet.generate_key()
-        self.cipher = Fernet(self.key)
+@dataclass(frozen=True)
+class Principal:
+    subject_id: str
+    tenant_id: str
+    capabilities: frozenset[str]
 
-    def store_sensitive_data(self, data: str) -> bytes:
-        """
-        Шифруем данные перед сохранением.
-        Даже если БД скомпрометирована, данные защищены.
-        """
-        return self.cipher.encrypt(data.encode())
+@dataclass(frozen=True)
+class Invoice:
+    invoice_id: str
+    owner_id: str
+    tenant_id: str
 
-    def retrieve_sensitive_data(self, encrypted: bytes) -> str:
-        """
-        Расшифровываем только для авторизованных операций.
-        """
-        return self.cipher.decrypt(encrypted).decode()
+def may_read_invoice(caller: Principal, invoice: Invoice) -> bool:
+    return (
+        "invoice:read" in caller.capabilities
+        and caller.tenant_id == invoice.tenant_id
+        and caller.subject_id == invoice.owner_id
+    )
+
+alice = Principal("alice", "north", frozenset({"invoice:read"}))
+alice_invoice = Invoice("481", "alice", "north")
+other_tenant_invoice = Invoice("482", "bob", "south")
+
+def capability_only(caller: Principal, invoice: Invoice) -> bool:
+    # Counterexample: this ignores which tenant and owner the record belongs to.
+    return "invoice:read" in caller.capabilities
+
+assert may_read_invoice(alice, alice_invoice)
+assert not may_read_invoice(alice, other_tenant_invoice)
+assert capability_only(alice, other_tenant_invoice)  # unsafe policy
+print("Own invoice allowed; cross-tenant invoice denied; capability-only check is unsafe.")
 ```
 
-### Integrity (Целостность)
+Expected output:
 
-**Что это:** Гарантия, что данные точны, полны и не были изменены без авторизации.
-
-**Почему важно:** Если атакующий может изменить данные незаметно, он может:
-- Изменить банковские переводы
-- Подменить медицинские записи
-- Модифицировать код в production
-
-**Угрозы целостности:**
-- Несанкционированная модификация данных
-- Man-in-the-middle атаки с изменением данных
-- Ошибки в ПО, приводящие к повреждению данных
-- Malware, изменяющее файлы
-
-**Механизмы защиты:**
-
-| Механизм | Описание | Пример |
-|----------|----------|--------|
-| **Checksums** | Контрольные суммы для обнаружения изменений | MD5, SHA-256 |
-| **Digital Signatures** | Криптографическое подтверждение авторства | RSA, ECDSA |
-| **Version Control** | Отслеживание изменений | Git, audit logs |
-| **Input Validation** | Проверка входных данных | Sanitization, type checking |
-
-```kotlin
-// Пример: Проверка целостности данных
-import java.security.MessageDigest
-
-class DataIntegrityChecker {
-
-    /**
-     * Вычисляем хеш данных при сохранении.
-     * При чтении сравниваем — если хеши не совпадают, данные изменены.
-     */
-    fun computeHash(data: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val hashBytes = digest.digest(data)
-        return hashBytes.joinToString("") { "%02x".format(it) }
-    }
-
-    fun verifyIntegrity(data: ByteArray, expectedHash: String): Boolean {
-        val actualHash = computeHash(data)
-
-        // Используем constant-time comparison для защиты от timing attacks
-        return MessageDigest.isEqual(
-            actualHash.toByteArray(),
-            expectedHash.toByteArray()
-        )
-    }
-}
+```text
+Own invoice allowed; cross-tenant invoice denied; capability-only check is unsafe.
 ```
 
-### Availability (Доступность)
-
-**Что это:** Гарантия, что системы и данные доступны авторизованным пользователям когда нужно.
-
-**Почему важно:** Недоступная система может стоить миллионы. Например, простой Amazon на 1 час в Prime Day обошёлся бы в ~$100 миллионов потерянных продаж.
-
-**Угрозы доступности:**
-- DDoS атаки
-- Ransomware (шифрует данные, делая их недоступными)
-- Аппаратные сбои
-- Природные катастрофы
-- Ошибки конфигурации
-
-**Механизмы защиты:**
-
-| Механизм | Описание | Пример |
-|----------|----------|--------|
-| **Redundancy** | Дублирование компонентов | Multi-AZ, RAID |
-| **Load Balancing** | Распределение нагрузки | AWS ALB, nginx |
-| **DDoS Protection** | Защита от атак на отказ | CloudFlare, AWS Shield |
-| **Backup & Recovery** | Резервное копирование | 3-2-1 rule |
-| **Disaster Recovery** | План восстановления | Hot/warm/cold standby |
-
-```yaml
-# Пример: Kubernetes deployment для высокой доступности
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: critical-service
-spec:
-  # Минимум 3 реплики для отказоустойчивости
-  replicas: 3
-
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      # Во время деплоя минимум 2 пода работают
-      maxUnavailable: 1
-      maxSurge: 1
-
-  template:
-    spec:
-      # Распределяем поды по разным нодам
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app: critical-service
-              topologyKey: kubernetes.io/hostname
-
-      containers:
-        - name: app
-          resources:
-            requests:
-              memory: "256Mi"
-              cpu: "250m"
-            limits:
-              memory: "512Mi"
-              cpu: "500m"
-
-          # Health checks для автоматического восстановления
-          livenessProbe:
-            httpGet:
-              path: /health
-              port: 8080
-            initialDelaySeconds: 30
-            periodSeconds: 10
-
-          readinessProbe:
-            httpGet:
-              path: /ready
-              port: 8080
-            initialDelaySeconds: 5
-            periodSeconds: 5
-```
-
-### Баланс между C, I и A
-
-Важно понимать: усиление одного аспекта может ослабить другие.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    TRADE-OFFS В CIA TRIAD                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  MFA усиливает Confidentiality                                   │
-│  НО: Если пользователь потеряет 2FA-устройство → Availability ↓  │
-│                                                                  │
-│  Шифрование защищает Confidentiality                             │
-│  НО: Если ключи потеряны → Availability = 0                      │
-│                                                                  │
-│  Строгий Access Control повышает Confidentiality и Integrity     │
-│  НО: Слишком строгий → пользователи не могут работать            │
-│                                                                  │
-│  Репликация данных улучшает Availability                         │
-│  НО: Больше копий → больше точек утечки (Confidentiality ↓)      │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Расширение CIA: Authenticity и Non-repudiation
-
-Современные фреймворки добавляют ещё два принципа:
-
-**Authenticity (Подлинность):** Уверенность, что данные, транзакция или коммуникация исходят от заявленного источника.
-
-**Non-repudiation (Неотказуемость):** Невозможность отрицать совершённое действие. Например, цифровая подпись доказывает, что именно этот человек подписал документ.
-
----
-
-## AAA Framework: Authentication, Authorization, Accounting
-
-AAA — фреймворк для контроля и отслеживания доступа в компьютерных сетях.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                       AAA FRAMEWORK                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌──────────────────┐                                           │
-│   │  AUTHENTICATION  │ → "КТО ты?"                               │
-│   │   (Аутентификация)│   Проверка личности                      │
-│   └────────┬─────────┘                                           │
-│            │                                                     │
-│            ▼                                                     │
-│   ┌──────────────────┐                                           │
-│   │  AUTHORIZATION   │ → "ЧТО тебе разрешено?"                   │
-│   │   (Авторизация)  │   Проверка прав доступа                   │
-│   └────────┬─────────┘                                           │
-│            │                                                     │
-│            ▼                                                     │
-│   ┌──────────────────┐                                           │
-│   │   ACCOUNTING     │ → "ЧТО ты делал?"                         │
-│   │   (Учёт)         │   Логирование действий                    │
-│   └──────────────────┘                                           │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Authentication (Аутентификация)
-
-**Что это:** Процесс проверки личности пользователя или устройства.
-
-**Факторы аутентификации:**
-
-| Фактор | Что это | Примеры |
-|--------|---------|---------|
-| **Something you know** | То, что знаешь | Пароль, PIN, секретный вопрос |
-| **Something you have** | То, что имеешь | Телефон, токен, смарт-карта |
-| **Something you are** | То, чем являешься | Отпечаток пальца, лицо, голос |
-| **Somewhere you are** | Где находишься | Геолокация, IP-адрес |
-| **Something you do** | Как действуешь | Паттерн набора, подпись |
-
-**MFA (Multi-Factor Authentication):** Комбинация двух и более факторов. Если один скомпрометирован, остальные защищают.
-
-### Authorization (Авторизация)
-
-**Что это:** Определение, какие ресурсы и действия разрешены аутентифицированному пользователю.
-
-**Модели авторизации:**
-
-| Модель | Описание | Когда использовать |
-|--------|----------|-------------------|
-| **RBAC** | Role-Based Access Control — права по ролям | Организации с чёткой иерархией |
-| **ABAC** | Attribute-Based Access Control — права по атрибутам | Сложные динамические правила |
-| **ACL** | Access Control Lists — списки доступа | Файловые системы, сети |
-| **PBAC** | Policy-Based Access Control — по политикам | Микросервисы, API |
-
-```python
-# Пример: RBAC реализация
-from enum import Enum
-from typing import Set
-
-class Permission(Enum):
-    READ = "read"
-    WRITE = "write"
-    DELETE = "delete"
-    ADMIN = "admin"
-
-class Role:
-    def __init__(self, name: str, permissions: Set[Permission]):
-        self.name = name
-        self.permissions = permissions
-
-# Определяем роли с их разрешениями
-ROLES = {
-    "viewer": Role("viewer", {Permission.READ}),
-    "editor": Role("editor", {Permission.READ, Permission.WRITE}),
-    "admin": Role("admin", {Permission.READ, Permission.WRITE, Permission.DELETE, Permission.ADMIN}),
-}
-
-class User:
-    def __init__(self, username: str, roles: Set[str]):
-        self.username = username
-        self.roles = roles
-
-    def has_permission(self, permission: Permission) -> bool:
-        """
-        Проверяем, есть ли у пользователя нужное разрешение
-        через любую из его ролей.
-        """
-        for role_name in self.roles:
-            role = ROLES.get(role_name)
-            if role and permission in role.permissions:
-                return True
-        return False
-
-# Использование
-user = User("john", {"editor"})
-print(user.has_permission(Permission.READ))   # True
-print(user.has_permission(Permission.DELETE)) # False
-```
-
-### Accounting (Учёт)
-
-**Что это:** Отслеживание и запись действий пользователей для аудита, анализа и расследований.
-
-**Что логировать:**
-- Время входа/выхода
-- IP-адреса и геолокация
-- Доступ к ресурсам
-- Изменения данных
-- Неудачные попытки входа
-- Административные действия
-
-### Протоколы AAA
-
-| Протокол | Описание | Использование |
-|----------|----------|---------------|
-| **RADIUS** | Remote Authentication Dial-In User Service | VPN, Wi-Fi, ISP |
-| **TACACS+** | Cisco-протокол, шифрует всю сессию | Сетевое оборудование |
-| **Diameter** | Эволюция RADIUS для мобильных сетей | 3G/4G/5G |
-
----
-
-## Defense in Depth: Многослойная защита
-
-Defense in Depth (DiD) — стратегия, предполагающая множество независимых уровней защиты. Если один уровень преодолён, остальные продолжают защищать.
-
-### Почему это работает
-
-Cyber Security Breaches Survey 2024 показал: 59% средних и 69% крупных компаний в UK столкнулись с кибератаками за год. 31% бизнесов атакуют еженедельно.
-
-Ни один инструмент не даёт 100% защиты. Но комбинация инструментов на разных уровнях делает атаку экспоненциально сложнее.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    DEFENSE IN DEPTH                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌───────────────────────────────────────────────────────────┐ │
-│   │                    POLICIES & PROCEDURES                   │ │
-│   │            (Политики, тренинги, awareness)                 │ │
-│   │  ┌───────────────────────────────────────────────────────┐│ │
-│   │  │                  PHYSICAL SECURITY                    ││ │
-│   │  │         (Замки, камеры, контроль доступа)             ││ │
-│   │  │  ┌───────────────────────────────────────────────────┐││ │
-│   │  │  │              PERIMETER SECURITY                   │││ │
-│   │  │  │          (Firewall, IDS/IPS, DMZ)                 │││ │
-│   │  │  │  ┌───────────────────────────────────────────────┐│││ │
-│   │  │  │  │            NETWORK SECURITY                   ││││ │
-│   │  │  │  │     (Segmentation, VLAN, VPN)                 ││││ │
-│   │  │  │  │  ┌───────────────────────────────────────────┐││││ │
-│   │  │  │  │  │          HOST SECURITY                    │││││ │
-│   │  │  │  │  │   (Antivirus, EDR, hardening)             │││││ │
-│   │  │  │  │  │  ┌───────────────────────────────────────┐│││││ │
-│   │  │  │  │  │  │      APPLICATION SECURITY             ││││││ │
-│   │  │  │  │  │  │  (Input validation, SAST/DAST)        ││││││ │
-│   │  │  │  │  │  │  ┌───────────────────────────────────┐│││││││
-│   │  │  │  │  │  │  │        DATA SECURITY              ││││││││
-│   │  │  │  │  │  │  │   (Encryption, DLP, backup)       ││││││││
-│   │  │  │  │  │  │  │         ┌──────────┐              ││││││││
-│   │  │  │  │  │  │  │         │  ASSETS  │              ││││││││
-│   │  │  │  │  │  │  │         └──────────┘              ││││││││
-│   │  │  │  │  │  │  └───────────────────────────────────┘│││││││
-│   │  │  │  │  │  └───────────────────────────────────────┘││││││
-│   │  │  │  │  └───────────────────────────────────────────┘│││││
-│   │  │  │  └───────────────────────────────────────────────┘││││
-│   │  │  └───────────────────────────────────────────────────┘│││
-│   │  └───────────────────────────────────────────────────────┘││
-│   └───────────────────────────────────────────────────────────┘│
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Уровни защиты
-
-#### 1. Physical Security (Физическая безопасность)
-
-Защита аппаратного обеспечения и инфраструктуры от физического доступа.
-
-- Контроль доступа в здания и серверные
-- Видеонаблюдение
-- Биометрические замки
-- Защита от стихийных бедствий
-
-#### 2. Network Security (Сетевая безопасность)
-
-- **Firewalls:** Контроль входящего и исходящего трафика
-- **IDS/IPS:** Обнаружение и предотвращение вторжений
-- **Network Segmentation:** Изоляция критичных систем
-- **VPN:** Защищённые соединения
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    NETWORK SEGMENTATION                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   INTERNET                                                       │
-│       │                                                          │
-│       ▼                                                          │
-│   ┌───────┐                                                      │
-│   │  WAF  │  ← Web Application Firewall                          │
-│   └───┬───┘                                                      │
-│       │                                                          │
-│       ▼                                                          │
-│   ╔═══════════════════════════════════════════════════════════╗  │
-│   ║                         DMZ                               ║  │
-│   ║   ┌──────────┐    ┌──────────┐    ┌──────────┐            ║  │
-│   ║   │ Web      │    │ API      │    │ Load     │            ║  │
-│   ║   │ Servers  │    │ Gateway  │    │ Balancer │            ║  │
-│   ║   └──────────┘    └──────────┘    └──────────┘            ║  │
-│   ╚═════════════════════════╤═════════════════════════════════╝  │
-│                             │                                    │
-│                         Firewall                                 │
-│                             │                                    │
-│   ╔═════════════════════════╧═════════════════════════════════╗  │
-│   ║                   INTERNAL NETWORK                        ║  │
-│   ║   ┌──────────────┐          ┌──────────────┐              ║  │
-│   ║   │ App Servers  │          │  Databases   │              ║  │
-│   ║   │ (VLAN 100)   │          │  (VLAN 200)  │              ║  │
-│   ║   └──────────────┘          └──────────────┘              ║  │
-│   ╚═══════════════════════════════════════════════════════════╝  │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-#### 3. Endpoint Security (Защита конечных точек)
-
-- **Antivirus/Anti-malware:** Базовая защита от вредоносного ПО
-- **EDR (Endpoint Detection and Response):** Продвинутый мониторинг и реагирование
-- **XDR (Extended Detection and Response):** EDR + сетевая телеметрия + облако
-- **Hardening:** Отключение ненужных сервисов, минимальные привилегии
-
-#### 4. Application Security (Безопасность приложений)
-
-- **Secure coding practices:** OWASP guidelines
-- **Input validation:** Защита от injection
-- **MFA:** Многофакторная аутентификация
-- **Vulnerability scanning:** Регулярное сканирование
-
-#### 5. Data Security (Защита данных)
-
-- **Encryption:** At rest и in transit
-- **DLP (Data Loss Prevention):** Предотвращение утечек
-- **Backup:** Регулярное резервное копирование
-- **Access controls:** Минимальные привилегии
-
-#### 6. Human Layer (Человеческий фактор)
-
-По некоторым оценкам, 95% утечек данных связаны с человеческим фактором.
-
-- **Security awareness training:** Обучение сотрудников
-- **Simulated phishing:** Тестирование на фишинг
-- **Clear policies:** Понятные политики безопасности
-
-### Best Practices для Defense in Depth
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│               BEST PRACTICES FOR DiD                             │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  1. ASSUME BREACH                                                │
-│     Проектируй так, будто периметр уже преодолён                 │
-│                                                                  │
-│  2. LEAST PRIVILEGE                                              │
-│     Минимальные права для каждого пользователя и процесса        │
-│                                                                  │
-│  3. SEPARATION OF DUTIES                                         │
-│     Критичные операции требуют нескольких человек                │
-│                                                                  │
-│  4. CONTINUOUS MONITORING                                        │
-│     SIEM, логирование, алерты 24/7                               │
-│                                                                  │
-│  5. REGULAR TESTING                                              │
-│     Pentest, red team, vulnerability scans                       │
-│                                                                  │
-│  6. INCIDENT RESPONSE PLAN                                       │
-│     Готовый план на случай инцидента                             │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Principle of Least Privilege (PoLP)
-
-**Определение NIST:** "Принцип безопасности, согласно которому система должна ограничивать привилегии доступа пользователей (или процессов, действующих от имени пользователей) до минимума, необходимого для выполнения назначенных задач."
-
-### Почему это критично
-
-**Реальный пример (2024):** Утечка данных Snowflake затронула ~165 корпоративных клиентов, включая AT&T, Ticketmaster и Santander Bank. Хакеры украли учётные данные, которые имели более высокий уровень доступа, чем необходимо. Результат: доступ к банковским данным 30+ миллионов человек и 28 миллионам номеров кредитных карт.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    SNOWFLAKE BREACH (2024)                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ❌ КАК БЫЛО:                                                    │
-│     Service account с admin-правами на все данные                │
-│     Credentials украдены через phishing                          │
-│     → Полный доступ ко всем данным клиентов                      │
-│                                                                  │
-│  ✅ КАК ДОЛЖНО БЫТЬ:                                             │
-│     Отдельные accounts с минимальными правами                    │
-│     Каждый видит только свои данные                              │
-│     → Компрометация одного account не даёт доступ к другим       │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Реализация Least Privilege
-
-#### 1. Role-Based Access Control (RBAC)
-
-```sql
--- PostgreSQL: Создание ролей с минимальными привилегиями
-
--- Роль только для чтения данных
-CREATE ROLE readonly_user;
-GRANT CONNECT ON DATABASE production TO readonly_user;
-GRANT USAGE ON SCHEMA public TO readonly_user;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO readonly_user;
-
--- Роль для приложения — только CRUD на своих таблицах
-CREATE ROLE app_user;
-GRANT CONNECT ON DATABASE production TO app_user;
-GRANT USAGE ON SCHEMA public TO app_user;
-GRANT SELECT, INSERT, UPDATE, DELETE ON users, orders, products TO app_user;
--- НЕ даём: DROP, ALTER, TRUNCATE, доступ к другим таблицам
-
--- Роль для analytics — только чтение агрегированных данных
-CREATE ROLE analytics_user;
-GRANT CONNECT ON DATABASE production TO analytics_user;
-GRANT USAGE ON SCHEMA analytics TO analytics_user;
-GRANT SELECT ON ALL TABLES IN SCHEMA analytics TO analytics_user;
--- НЕ даём доступ к schema public с PII
-```
-
-#### 2. Just-in-Time Access (JIT)
-
-Вместо постоянных привилегий — временный доступ по запросу.
-
-```python
-# Концептуальный пример JIT Access
-from datetime import datetime, timedelta
-from typing import Optional
-
-class JITAccessManager:
-    def __init__(self):
-        self.elevated_access: dict[str, datetime] = {}
-
-    def request_elevated_access(
-        self,
-        user_id: str,
-        reason: str,
-        duration_minutes: int = 60
-    ) -> bool:
-        """
-        Пользователь запрашивает временные повышенные права.
-        В реальной системе: требуется approve от manager.
-        """
-        # Логируем запрос для аудита
-        print(f"[AUDIT] User {user_id} requested elevated access: {reason}")
-
-        # Устанавливаем время истечения
-        expiry = datetime.utcnow() + timedelta(minutes=duration_minutes)
-        self.elevated_access[user_id] = expiry
-
-        return True
-
-    def has_elevated_access(self, user_id: str) -> bool:
-        """
-        Проверяем, есть ли у пользователя активные повышенные права.
-        """
-        expiry = self.elevated_access.get(user_id)
-        if not expiry:
-            return False
-
-        if datetime.utcnow() > expiry:
-            # Время истекло — отзываем доступ
-            del self.elevated_access[user_id]
-            print(f"[AUDIT] Elevated access for {user_id} expired")
-            return False
-
-        return True
-```
-
-#### 3. Network Segmentation
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 MICRO-SEGMENTATION EXAMPLE                       │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌─────────────┐         ┌─────────────┐                        │
-│   │ Web Tier    │ ──443──▶│ App Tier    │                        │
-│   │ (VLAN 10)   │         │ (VLAN 20)   │                        │
-│   └─────────────┘         └──────┬──────┘                        │
-│         │                        │                               │
-│         │                        │ 5432 (только SELECT)          │
-│         │                        ▼                               │
-│         │                 ┌─────────────┐                        │
-│         │                 │ DB Tier     │                        │
-│         │                 │ (VLAN 30)   │                        │
-│         │                 └─────────────┘                        │
-│         │                                                        │
-│         ╳ (заблокировано — Web не может напрямую к DB)           │
-│                                                                  │
-│   Правило: Каждый tier общается только с соседним                │
-│   Компрометация Web tier не даёт доступ к DB                     │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-#### 4. Privileged Access Management (PAM)
-
-Для административных учётных записей:
-- Хранение credentials в защищённом vault
-- Checkout/checkin процедуры
-- Session recording
-- Automatic credential rotation
-
-### Compliance требования
-
-Principle of Least Privilege требуется в:
-- **HIPAA** — для защиты медицинских данных
-- **PCI DSS** — для защиты платёжных данных
-- **SOX** — для финансового контроля
-- **GDPR** — для защиты персональных данных
-- **FISMA** — для федеральных систем США
-
----
-
-## Security Controls: Типы контролей
-
-Security controls — механизмы защиты от угроз. Они классифицируются по функции и по природе.
-
-### Классификация по функции
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                SECURITY CONTROLS BY FUNCTION                     │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌─────────────┐   ┌─────────────┐   ┌─────────────┐           │
-│   │ PREVENTIVE  │   │  DETECTIVE  │   │ CORRECTIVE  │           │
-│   └──────┬──────┘   └──────┬──────┘   └──────┬──────┘           │
-│          │                 │                 │                   │
-│     ДО атаки          ВО ВРЕМЯ          ПОСЛЕ атаки              │
-│          │                 │                 │                   │
-│   • Firewalls        • IDS/IPS        • Antivirus                │
-│   • Encryption       • SIEM           • Backup restore           │
-│   • Access control   • Audit logs     • Incident response        │
-│   • MFA              • Monitoring     • Patching                 │
-│   • Training         • Alerting       • Forensics                │
-│                                                                  │
-│   ┌─────────────┐   ┌─────────────┐                              │
-│   │  DETERRENT  │   │COMPENSATING │                              │
-│   └──────┬──────┘   └──────┬──────┘                              │
-│          │                 │                                     │
-│     Отпугивает        Альтернатива                               │
-│          │           (когда основной                             │
-│   • Warning signs     контроль невозможен)                       │
-│   • Cameras           • Legacy system                            │
-│   • Legal notices      + extra firewall                          │
-│                       • Manual review                            │
-│                        + automation                              │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-#### Preventive Controls (Превентивные)
-
-**Цель:** Предотвратить инцидент до его возникновения.
-
-| Контроль | Описание | Пример |
-|----------|----------|--------|
-| Access Control | Ограничение доступа | RBAC, ABAC |
-| Encryption | Шифрование данных | AES-256, TLS |
-| Firewall | Блокировка нежелательного трафика | AWS Security Groups |
-| Authentication | Проверка личности | MFA, SSO |
-| Security Training | Обучение персонала | Phishing awareness |
-
-#### Detective Controls (Детективные)
-
-**Цель:** Обнаружить инцидент во время или после его возникновения.
-
-| Контроль | Описание | Пример |
-|----------|----------|--------|
-| IDS/IPS | Обнаружение вторжений | Snort, Suricata |
-| SIEM | Агрегация и анализ логов | Splunk, ELK |
-| Audit Logs | Запись действий | CloudTrail, Audit logs |
-| Monitoring | Непрерывный мониторинг | Prometheus, Datadog |
-| Vulnerability Scanning | Поиск уязвимостей | Nessus, Qualys |
-
-#### Corrective Controls (Корректирующие)
-
-**Цель:** Исправить последствия инцидента.
-
-| Контроль | Описание | Пример |
-|----------|----------|--------|
-| Antivirus | Удаление malware | CrowdStrike, Defender |
-| Backup & Recovery | Восстановление данных | 3-2-1 backup strategy |
-| Patching | Исправление уязвимостей | Automated patching |
-| Incident Response | Реагирование на инциденты | IR playbooks |
-
-#### Compensating Controls (Компенсирующие)
-
-**Цель:** Обеспечить защиту, когда основной контроль невозможен.
-
-Пример: Legacy система не поддерживает современное шифрование → добавляем firewall, изолируем в отдельный сегмент сети, усиливаем мониторинг.
-
-### Классификация по природе
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                 SECURITY CONTROLS BY NATURE                      │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ADMINISTRATIVE (Organizational)                                │
-│   ├── Policies and procedures                                    │
-│   ├── Security awareness training                                │
-│   ├── Background checks                                          │
-│   ├── Acceptable use policies                                    │
-│   └── Incident response procedures                               │
-│                                                                  │
-│   TECHNICAL (Logical)                                            │
-│   ├── Firewalls, IDS/IPS                                         │
-│   ├── Encryption                                                 │
-│   ├── Access control systems                                     │
-│   ├── Antivirus/Anti-malware                                     │
-│   └── Authentication mechanisms                                  │
-│                                                                  │
-│   PHYSICAL                                                       │
-│   ├── Locks and access cards                                     │
-│   ├── CCTV cameras                                               │
-│   ├── Security guards                                            │
-│   ├── Biometric scanners                                         │
-│   └── Fire suppression systems                                   │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Complete Controls
-
-Best practice: использовать комбинацию preventive + detective + corrective на каждом уровне защиты.
-
-```
-Пример для защиты базы данных:
-
-PREVENTIVE:
-  • Network segmentation (DB в отдельном VLAN)
-  • Access control (только app servers)
-  • Encryption at rest (TDE)
-
-DETECTIVE:
-  • Query logging (все SQL-запросы)
-  • Anomaly detection (необычные паттерны)
-  • Failed login alerts
-
-CORRECTIVE:
-  • Automated backup (point-in-time recovery)
-  • Incident response runbook
-  • Forensic data collection
-```
-
----
-
-## Risk Management: Управление рисками
-
-### Формула риска
-
-```
-RISK = LIKELIHOOD × IMPACT
-
-Где:
-- Likelihood = вероятность реализации угрозы
-- Impact = ущерб при реализации угрозы
-```
-
-### Risk Assessment Matrix
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    RISK ASSESSMENT MATRIX                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   IMPACT                                                         │
-│     ▲                                                            │
-│     │                                                            │
-│  5  │ ┌────────┬────────┬────────┬────────┬────────┐             │
-│     │ │ MEDIUM │  HIGH  │  HIGH  │CRITICAL│CRITICAL│             │
-│     │ │   5    │   10   │   15   │   20   │   25   │             │
-│  4  │ ├────────┼────────┼────────┼────────┼────────┤             │
-│     │ │  LOW   │ MEDIUM │  HIGH  │  HIGH  │CRITICAL│             │
-│     │ │   4    │   8    │   12   │   16   │   20   │             │
-│  3  │ ├────────┼────────┼────────┼────────┼────────┤             │
-│     │ │  LOW   │  LOW   │ MEDIUM │  HIGH  │  HIGH  │             │
-│     │ │   3    │   6    │   9    │   12   │   15   │             │
-│  2  │ ├────────┼────────┼────────┼────────┼────────┤             │
-│     │ │  LOW   │  LOW   │  LOW   │ MEDIUM │ MEDIUM │             │
-│     │ │   2    │   4    │   6    │   8    │   10   │             │
-│  1  │ ├────────┼────────┼────────┼────────┼────────┤             │
-│     │ │  LOW   │  LOW   │  LOW   │  LOW   │ MEDIUM │             │
-│     │ │   1    │   2    │   3    │   4    │   5    │             │
-│     │ └────────┴────────┴────────┴────────┴────────┘             │
-│     └───────────────────────────────────────────────────▶        │
-│           1        2        3        4        5    LIKELIHOOD    │
-│         Rare   Unlikely Possible  Likely  Almost                 │
-│                                           Certain                │
-│                                                                  │
-│   Score = Likelihood × Impact                                    │
-│   1-4 = LOW | 5-9 = MEDIUM | 10-16 = HIGH | 17-25 = CRITICAL     │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Risk Treatment Strategies
-
-После оценки риска есть четыре стратегии:
-
-| Стратегия | Описание | Когда использовать |
-|-----------|----------|-------------------|
-| **Mitigate** | Снизить вероятность или ущерб | Риск высокий, но управляемый |
-| **Transfer** | Передать риск третьей стороне | Страхование, outsourcing |
-| **Accept** | Принять риск без действий | Риск низкий, стоимость митигации выше |
-| **Avoid** | Избежать риска полностью | Отказаться от рискованной деятельности |
-
-```
-Пример анализа рисков для веб-приложения:
-
-┌────────────────────┬─────────────┬────────┬───────┬──────────────┐
-│ Угроза             │ Likelihood  │ Impact │ Score │ Strategy     │
-├────────────────────┼─────────────┼────────┼───────┼──────────────┤
-│ SQL Injection      │     4       │   5    │  20   │ MITIGATE     │
-│                    │             │        │       │ (Input valid.│
-│                    │             │        │       │ + WAF)       │
-├────────────────────┼─────────────┼────────┼───────┼──────────────┤
-│ DDoS Attack        │     3       │   4    │  12   │ TRANSFER     │
-│                    │             │        │       │ (CloudFlare) │
-├────────────────────┼─────────────┼────────┼───────┼──────────────┤
-│ Insider Threat     │     2       │   5    │  10   │ MITIGATE     │
-│                    │             │        │       │ (PoLP + Audit)│
-├────────────────────┼─────────────┼────────┼───────┼──────────────┤
-│ Zero-day Exploit   │     2       │   4    │   8   │ ACCEPT       │
-│ (unpatched)        │             │        │       │ (Monitor)    │
-├────────────────────┼─────────────┼────────┼───────┼──────────────┤
-│ Office Break-in    │     1       │   3    │   3   │ ACCEPT       │
-│ (cloud-based)      │             │        │       │              │
-└────────────────────┴─────────────┴────────┴───────┴──────────────┘
-```
-
-### Ограничения Risk Matrix
-
-Risk matrix — полезный инструмент, но имеет ограничения:
-
-1. **Субъективность:** Разные эксперты оценивают одинаковые риски по-разному
-2. **Статичность:** Показывает snapshot, а риски меняются
-3. **Упрощение:** Сложные риски не всегда укладываются в простую матрицу
-
----
-
-## Threat Landscape: Ландшафт угроз
-
-### Типы атакующих
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ТИПЫ АТАКУЮЩИХ                                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   SCRIPT KIDDIES                                                 │
-│   ├── Навыки: Низкие (используют готовые инструменты)            │
-│   ├── Мотивация: Развлечение, статус                             │
-│   └── Цели: Любые уязвимые системы                               │
-│                                                                  │
-│   HACKTIVISTS                                                    │
-│   ├── Навыки: Средние                                            │
-│   ├── Мотивация: Политическая, социальная                        │
-│   └── Цели: Организации, противоречащие их идеям                 │
-│                                                                  │
-│   CYBERCRIMINALS                                                 │
-│   ├── Навыки: Средние-Высокие                                    │
-│   ├── Мотивация: Финансовая выгода                               │
-│   └── Цели: Любые, где можно заработать (ransomware, fraud)      │
-│                                                                  │
-│   INSIDERS                                                       │
-│   ├── Навыки: Зависит от роли                                    │
-│   ├── Мотивация: Обида, финансы, шпионаж                         │
-│   └── Цели: Собственная организация (уже имеют доступ!)          │
-│                                                                  │
-│   NATION-STATE (APT)                                             │
-│   ├── Навыки: Высочайшие (неограниченные ресурсы)                │
-│   ├── Мотивация: Шпионаж, саботаж, геополитика                   │
-│   └── Цели: Критическая инфраструктура, правительства, корпорации│
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### APT Activity 2024-2025
-
-По данным Trellix Advanced Research Center:
-- Глобальные APT-детекции выросли на 45% с Q4 2024 по Q1 2025
-- APT-детекции против США в Q1 2025 были в 2.4 раза выше, чем в Q4 2024
-- 47% атак приписываются Китаю, 35% — России
-- Телекоммуникационный сектор — главная цель
-
-### Cyber Kill Chain (Lockheed Martin)
-
-Модель из 7 этапов, описывающая жизненный цикл кибератаки:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    CYBER KILL CHAIN                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   1. RECONNAISSANCE                                              │
-│      Сбор информации о цели                                      │
-│      → LinkedIn, DNS records, social media                       │
-│      ◆ Защита: Минимизировать публичную информацию               │
-│      │                                                           │
-│      ▼                                                           │
-│   2. WEAPONIZATION                                               │
-│      Подготовка вредоносной нагрузки                             │
-│      → Создание malware, эксплойтов                              │
-│      ◆ Защита: Threat intelligence                               │
-│      │                                                           │
-│      ▼                                                           │
-│   3. DELIVERY                                                    │
-│      Доставка payload жертве                                     │
-│      → Phishing email, infected USB, exploit                     │
-│      ◆ Защита: Email filtering, web proxy, training              │
-│      │                                                           │
-│      ▼                                                           │
-│   4. EXPLOITATION                                                │
-│      Активация уязвимости                                        │
-│      → Buffer overflow, RCE, macro execution                     │
-│      ◆ Защита: Patching, hardening, sandboxing                   │
-│      │                                                           │
-│      ▼                                                           │
-│   5. INSTALLATION                                                │
-│      Установка persistence                                       │
-│      → Backdoor, rootkit, scheduled task                         │
-│      ◆ Защита: EDR, application whitelisting                     │
-│      │                                                           │
-│      ▼                                                           │
-│   6. COMMAND & CONTROL (C2)                                      │
-│      Связь с сервером атакующего                                 │
-│      → HTTP/S, DNS tunneling, Tor                                │
-│      ◆ Защита: Network monitoring, DNS inspection                │
-│      │                                                           │
-│      ▼                                                           │
-│   7. ACTIONS ON OBJECTIVES                                       │
-│      Достижение целей атаки                                      │
-│      → Data exfiltration, ransomware, destruction                │
-│      ◆ Защита: DLP, backup, segmentation                         │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### MITRE ATT&CK
-
-MITRE ATT&CK — матрица из 500+ задокументированных техник реальных атакующих. Более детальна, чем Kill Chain.
-
-**Структура:**
-- **Tactics** (колонки): "ЧТО" хочет достичь атакующий (Initial Access, Execution, Persistence...)
-- **Techniques** (строки): "КАК" это достигается (Phishing, PowerShell, Registry Run Keys...)
-- **Procedures**: Конкретные примеры использования техник APT-группами
-
-**Использование:**
-- Threat Hunting: поиск индикаторов конкретных техник
-- Red Team: планирование упражнений
-- Detection: построение правил для SIEM
-- Gap Analysis: проверка покрытия защиты
-
----
-
-## Compliance Frameworks: Стандарты соответствия
-
-### NIST Cybersecurity Framework 2.0 (2024)
-
-В 2024 году NIST выпустил CSF 2.0 с новой шестой функцией "Govern".
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    NIST CSF 2.0 FUNCTIONS                        │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌──────────────────────────────────────────────────────────┐   │
-│   │                       GOVERN (NEW)                       │   │
-│   │      Governance, risk management, strategy               │   │
-│   └──────────────────────────────────────────────────────────┘   │
-│                             │                                    │
-│         ┌───────────────────┼───────────────────┐                │
-│         │                   │                   │                │
-│         ▼                   ▼                   ▼                │
-│   ┌──────────┐       ┌──────────┐       ┌──────────┐             │
-│   │ IDENTIFY │       │ PROTECT  │       │  DETECT  │             │
-│   │          │       │          │       │          │             │
-│   │ Assets,  │       │ Access,  │       │ Anomalies│             │
-│   │ Risks,   │       │ Training,│       │ Events,  │             │
-│   │ Governance│      │ Security │       │ Monitoring│            │
-│   └──────────┘       └──────────┘       └────┬─────┘             │
-│                                              │                   │
-│                      ┌───────────────────────┘                   │
-│                      │                                           │
-│                      ▼                                           │
-│               ┌──────────┐       ┌──────────┐                    │
-│               │ RESPOND  │ ───▶  │ RECOVER  │                    │
-│               │          │       │          │                    │
-│               │ Planning,│       │ Planning,│                    │
-│               │ Analysis,│       │ Comms,   │                    │
-│               │ Mitigation│      │ Improvements│                 │
-│               └──────────┘       └──────────┘                    │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Статистика:** 50% организаций США используют NIST CSF.
-
-### ISO 27001:2022
-
-Международный стандарт для Information Security Management System (ISMS).
-
-**Особенности:**
-- Сертификация (в отличие от NIST CSF)
-- Акцент на risk-based management
-- 93 контроля в Annex A
-- Фокус на cloud security, data leakage, threat detection
-
-**Сравнение с NIST:**
-- Организация с ISO 27001 покрывает ~83% требований NIST CSF
-- Организация с NIST CSF покрывает ~61% ISO 27001
-
-### SOC 2
-
-Стандарт для сервисных организаций, разработанный AICPA.
-
-**5 Trust Services Criteria:**
-
-| Критерий | Обязательный | Описание |
-|----------|--------------|----------|
-| **Security** | Да | Защита от несанкционированного доступа |
-| **Availability** | Нет | Доступность систем |
-| **Processing Integrity** | Нет | Корректность обработки данных |
-| **Confidentiality** | Нет | Защита конфиденциальных данных |
-| **Privacy** | Нет | Защита персональных данных |
-
-**Типы отчётов:**
-- **Type 1:** Оценка на момент времени (design)
-- **Type 2:** Оценка за период 3-12 месяцев (operating effectiveness)
-
-### GDPR, HIPAA, PCI DSS
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                COMPLIANCE FRAMEWORKS COMPARISON                  │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│   ┌─────────────┬─────────────┬─────────────┬─────────────┐      │
-│   │             │    GDPR     │   HIPAA     │  PCI DSS    │      │
-│   ├─────────────┼─────────────┼─────────────┼─────────────┤      │
-│   │ Что защищает│ Personal    │ Protected   │ Payment     │      │
-│   │             │ data (EU)   │ Health Info │ Card Data   │      │
-│   ├─────────────┼─────────────┼─────────────┼─────────────┤      │
-│   │ Кто должен  │ Любая орг-я │ Healthcare  │ Компании,   │      │
-│   │ соблюдать   │ с данными   │ providers   │ принимающие │      │
-│   │             │ резидентов  │ (US)        │ карты       │      │
-│   │             │ EU          │             │             │      │
-│   ├─────────────┼─────────────┼─────────────┼─────────────┤      │
-│   │ Макс. штраф │ €20M или    │ $1.5M/year  │ $5K-$100K   │      │
-│   │             │ 4% revenue  │ per category│ per month   │      │
-│   ├─────────────┼─────────────┼─────────────┼─────────────┤      │
-│   │ Природа     │ Закон       │ Закон       │ Индустриал. │      │
-│   │             │             │             │ стандарт    │      │
-│   └─────────────┴─────────────┴─────────────┴─────────────┘      │
-│                                                                  │
-│   Общие требования всех:                                         │
-│   • Encryption                                                   │
-│   • Access controls                                              │
-│   • Breach notification                                          │
-│   • Regular audits                                               │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Мифы и заблуждения
-
-### Миф 1: "Мы слишком маленькие, нас не атакуют"
-
-**Реальность:** Киберпреступники часто предпочитают маленькие цели — у них слабее защита. 43% кибератак направлены на малый бизнес. Автоматизированные атаки не разбирают размер компании.
-
-### Миф 2: "Кибербезопасность — это задача IT"
-
-**Реальность:** 74% CISO считают человеческий фактор главным риском (Proofpoint 2024). Безопасность — это ответственность каждого сотрудника. От CEO до intern.
-
-### Миф 3: "Сильный пароль — это всё, что нужно"
-
-**Реальность:** Пароли могут быть скомпрометированы через:
-- Phishing
-- Data breaches (password reuse)
-- Brute force
-- Social engineering
-
-MFA снижает риск компрометации на 99.9% (Microsoft).
-
-### Миф 4: "Больше инструментов = лучше защита"
-
-**Реальность:** Избыток инструментов приводит к:
-- Alert fatigue (слишком много алертов)
-- Gaps в покрытии (инструменты не интегрированы)
-- Увеличению attack surface
-
-Важна интеграция и orchestration, а не количество.
-
-### Миф 5: "Нас ещё не атаковали — значит, мы защищены"
-
-**Реальность:** Среднее время обнаружения breach — 200+ дней. Вас могли атаковать, но вы ещё не знаете об этом.
-
-### Миф 6: "Compliance = Security"
-
-**Реальность:** Compliance — это минимальный базовый уровень. Организации, соответствующие всем стандартам, всё равно бывают взломаны. Compliance ≠ Security, но Security → Compliance.
-
-### Миф 7: "Антивирус защитит от всего"
-
-**Реальность:** Антивирус не защитит от:
-- Zero-day эксплойтов
-- Social engineering
-- Insider threats
-- Advanced Persistent Threats
-- Misconfiguration
-
-### Миф 8: "Кибербезопасность слишком дорогая"
-
-**Реальность:** Средняя стоимость data breach — $4.45M. Стоимость базовой безопасности — значительно меньше. Это инвестиция, а не расход.
-
----
-
-## Практические рекомендации
-
-### Для разработчиков
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│              SECURITY CHECKLIST ДЛЯ РАЗРАБОТЧИКОВ                │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  INPUT VALIDATION                                                │
-│  □ Валидируй все входные данные (never trust user input)         │
-│  □ Используй parameterized queries (защита от SQL injection)     │
-│  □ Encode output (защита от XSS)                                 │
-│                                                                  │
-│  AUTHENTICATION & AUTHORIZATION                                  │
-│  □ Реализуй MFA для критичных операций                           │
-│  □ Используй проверенные библиотеки (не пиши crypto сам)         │
-│  □ Проверяй авторизацию на каждом endpoint                       │
-│                                                                  │
-│  DATA PROTECTION                                                 │
-│  □ Шифруй sensitive data at rest и in transit                    │
-│  □ Не храни секреты в коде (используй vault/env vars)            │
-│  □ Минимизируй хранение PII                                      │
-│                                                                  │
-│  SECURE CODING                                                   │
-│  □ Обновляй зависимости (dependency scanning)                    │
-│  □ Используй SAST/DAST в CI/CD                                   │
-│  □ Следуй OWASP guidelines                                       │
-│                                                                  │
-│  LOGGING & MONITORING                                            │
-│  □ Логируй security-relevant события                             │
-│  □ Не логируй sensitive data (пароли, tokens)                    │
-│  □ Настрой алерты на аномалии                                    │
-│                                                                  │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### Для архитекторов
-
-1. **Design with security in mind** — Security не добавляется в конце
-2. **Assume breach** — Проектируй так, будто периметр уже пробит
-3. **Defense in depth** — Множество независимых слоёв защиты
-4. **Least privilege** — Минимальные права везде
-5. **Fail secure** — При ошибке система должна быть в безопасном состоянии
-6. **Zero Trust** — Не доверяй ничему по умолчанию
-
-### Для организаций
-
-1. **Security awareness training** — Регулярное обучение всех сотрудников
-2. **Incident response plan** — Готовый план на случай инцидента
-3. **Regular assessments** — Pentest, vulnerability scanning
-4. **Backup & recovery** — Тестируемые backup'ы
-5. **Vendor management** — Оценка безопасности третьих сторон
-
----
-
-## Куда дальше (Навигация)
-
-### Если здесь впервые
-
-Этот материал — фундамент. Без понимания CIA Triad, Defense in Depth и Least Privilege остальные материалы по безопасности будут непонятны.
-
-→ [[security-cryptography-fundamentals]] — Криптография: шифрование, хеширование, подписи
-→ [[security-https-tls]] — Как работает TLS и защищённая передача данных
-
-### Если понял и хочешь глубже
-
-→ [[threat-modeling]] — STRIDE методология анализа угроз
-→ [[authentication-authorization]] — Детали аутентификации и авторизации
-→ [[security-api-protection]] — Защита API
-
-### Для мобильных разработчиков
-
-→ [[mobile-security-owasp]] — OWASP Mobile Top 10
-→ [[mobile-security-masvs]] — MASVS стандарт
-→ [[mobile-app-protection]] — Root/jailbreak detection, attestation
-
-### Для DevOps/DevSecOps
-
-→ devsecops — SAST, DAST, security в CI/CD
-→ container-kubernetes-security — Безопасность контейнеров
-→ [[security-secrets-management]] — Управление секретами
-
-### Если произошёл инцидент
-
-→ [[security-incident-response]] — Реагирование на инциденты
-
----
-
-## Связанные материалы
-
-| Материал | Связь |
-|----------|-------|
-| [[security-overview]] | Навигационный хаб по всей безопасности |
-| [[security-cryptography-fundamentals]] | Детали криптографических механизмов |
-| [[security-https-tls]] | Практика защиты передачи данных |
-| [[authentication-authorization]] | Углублённый материал по AuthN/AuthZ |
-| [[threat-modeling]] | Методология анализа угроз (STRIDE) |
-| [[web-security-owasp]] | OWASP Top 10 для веб-приложений |
-| [[security-api-protection]] | Защита API endpoints |
-| [[security-incident-response]] | Реагирование на инциденты |
-| [[security-secrets-management]] | Управление секретами |
-
----
-
-## Источники
-
-### Теоретические основы
-
-- Kerckhoffs A. (1883). *"La cryptographie militaire."* Journal des sciences militaires. — принцип, что безопасность системы должна зависеть только от секретности ключа.
-- Shannon C. (1949). *"Communication Theory of Secrecy Systems."* Bell System Technical Journal. — математический фундамент криптографии, максима Шеннона.
-- Saltzer J., Schroeder M. (1975). *"The Protection of Information in Computer Systems."* Proceedings of the IEEE. — 8 принципов проектирования безопасных систем.
-- Kohnfelder L., Garg P. (1999). *"The Threats to Our Products."* Microsoft internal memo. — STRIDE как методология классификации угроз.
-- Manadhata P., Wing J. (2011). *"An Attack Surface Metric."* IEEE Transactions on Software Engineering. — формализация понятия attack surface.
-- Anderson R. (2020). *Security Engineering.* 3rd Edition. Wiley. — фундаментальный труд по инженерии безопасности.
-
-### Практические руководства
-
-- [CIA Triad - Fortinet](https://www.fortinet.com/resources/cyberglossary/cia-triad)
-- [CIA Triad in 2025 - IT Governance UK](https://www.itgovernance.co.uk/blog/what-is-the-cia-triad-and-why-is-it-important)
-- [Defense in Depth - Wiz](https://www.wiz.io/academy/defense-in-depth)
-- [Defense in Depth 2024 - Assured Digital Tech](https://assureddigitaltech.com/news/defence-in-depth/)
-- [Principle of Least Privilege - Keeper Security](https://www.keepersecurity.com/blog/2024/03/06/how-to-implement-the-principle-of-least-privilege/)
-- [Least Privilege - NIST](https://csrc.nist.gov/glossary/term/least_privilege)
-- [AAA Security - Fortinet](https://www.fortinet.com/resources/cyberglossary/aaa-security)
-- [Security Controls - DestCert](https://destcert.com/resources/types-security-controls/)
-- [NIST CSF 2.0 - NIST](https://www.nist.gov/cyberframework)
-- [ISO 27001 vs NIST - ISMS.online](https://www.isms.online/iso-27001/risk-management/nist-iso-frameworks/)
-- [SOC 2 Trust Services Criteria - Secureframe](https://secureframe.com/hub/soc-2/trust-services-criteria)
-- [Cyber Kill Chain - Lockheed Martin](https://www.lockheedmartin.com/en-us/capabilities/cyber/cyber-kill-chain.html)
-- [MITRE ATT&CK and Kill Chain - Abusix](https://abusix.com/blog/cybersecurity-frameworks-in-2024-explained-mitre-attck-cyber-kill-chain-diamond-and-nist/)
-- [ENISA Threat Landscape 2024](https://www.enisa.europa.eu/publications/enisa-threat-landscape-2024)
-- [Global Threat Landscape 2025 - Fortinet](https://www.fortinet.com/content/dam/fortinet/assets/threat-reports/threat-landscape-report-2025.pdf)
-- [Risk Assessment Matrix - AuditBoard](https://auditboard.com/blog/what-is-a-risk-assessment-matrix)
-- [Cybersecurity Myths - ISACA](https://www.isaca.org/resources/news-and-trends/industry-news/2025/debunking-cybersecurity-myths-in-2025)
-- [History of Cybersecurity - Maryville University](https://online.maryville.edu/blog/history-of-cybersecurity/)
-- [NIST Cybersecurity Program History](https://csrc.nist.gov/nist-cyber-history)
-- [GDPR vs HIPAA vs PCI DSS - Enov8](https://www.enov8.com/blog/hipaa-vs-gdpr-vs-pci/)
-
----
-
-## Связь с другими темами
-
-### [[security-cryptography-fundamentals]]
-
-Криптография — это основной инструмент реализации Confidentiality и Integrity из CIA Triad. Без понимания принципов шифрования (symmetric vs asymmetric), хеширования (SHA-256 для проверки целостности) и цифровых подписей (non-repudiation) невозможно проектировать безопасные системы. Security Fundamentals объясняет ЗАЧЕМ нужна криптография, а криптографический материал — КАК она работает. Принцип Керкгоффса, описанный здесь, является фундаментальным для всей криптографии.
-
-### [[threat-modeling]]
-
-Threat modeling — практическое применение концепций Risk Management и Threat Landscape, изложенных здесь. Если Security Fundamentals даёт общую формулу Risk = Likelihood x Impact и типы атакующих, то STRIDE-методология в threat modeling даёт конкретный пошаговый процесс анализа угроз для конкретного приложения. Знание CIA Triad, Defense in Depth и Cyber Kill Chain необходимо для эффективного моделирования угроз.
-
-### [[network-security-fundamentals]]
-
-Сетевая безопасность — это применение Defense in Depth и Least Privilege на сетевом уровне. Firewalls реализуют Network Segmentation, TLS обеспечивает Confidentiality in transit, IDS/IPS — Detective Controls. Понимание базовых концепций из этого материала (CIA Triad, типы контролей, AAA Framework) позволяет осмысленно проектировать сетевую архитектуру безопасности, а не просто копировать чеклисты.
-
-**Разделение труда между файлами:** здесь — дисциплина ИБ целиком (история, CIA, AAA, контроли, риски, compliance, мифы). Там — только сетевая проекция: модель Долева-Яо, DDoS, firewall/nftables, Zero Trust и микросегментация, mTLS, IDS/IPS, SSRF на сетевом уровне. Пересекающиеся принципы описаны один раз — в этом файле.
-
----
-
-*Обновлено: 2026-01-29*
-*Версия: 1.0*
-
----
-
-## Проверь себя
-
-> [!question]- Компания хранит медицинские записи пациентов. Архитектор предложил реплицировать базу данных в 5 регионов для максимальной доступности. Какой trade-off в CIA Triad возникает и как его смягчить?
-> Репликация в 5 регионов усиливает Availability, но ослабляет Confidentiality: каждая копия — это дополнительная точка потенциальной утечки. Для медицинских данных (HIPAA) это особенно критично. Смягчение: encryption at rest в каждом регионе, строгий RBAC с отдельными ключами на регион, network segmentation между регионами, audit logging на каждой реплике. Нужен баланс — возможно, 2-3 региона достаточно для SLA, и не стоит жертвовать конфиденциальностью ради избыточной доступности.
-
-> [!question]- Почему принцип Керкгоффса (1883) до сих пор актуален, а подход "security through obscurity" считается опасным?
-> Потому что сокрытие алгоритма — временная мера: рано или поздно противник узнает, как работает система (через reverse engineering, утечки, инсайдеров). Если безопасность зависит от секретности алгоритма, она рушится при его раскрытии. Принцип Керкгоффса гарантирует, что даже при полном знании механизма защиты система остаётся безопасной — единственный секрет это ключ, который легко заменить. Современные примеры: AES и TLS открыты для аудита всем, что только укрепляет доверие к ним.
-
-> [!question]- В вашей компании произошёл инцидент: злоумышленник через фишинг получил credentials разработчика и за 3 дня выгрузил данные из production-базы. Какие уровни Defense in Depth не сработали и какие контроли (preventive, detective, corrective) нужно добавить?
-> Не сработали: Human Layer (разработчик попался на фишинг — нет security awareness training), Network Security (нет сегментации между dev-окружением и production DB), Application Security (нет MFA на критичных системах), Data Security (нет DLP для обнаружения массовой выгрузки). Нужно добавить: Preventive — MFA, network segmentation, Least Privilege (разработчику не нужен прямой доступ к production); Detective — anomaly detection на паттерны массового SELECT, SIEM-алерты на доступ к production в нерабочее время; Corrective — incident response runbook, автоматический отзыв credentials при подозрительной активности.
-
-> [!question]- Как принцип Least Privilege из security связан с проектированием микросервисной архитектуры и сетевой сегментацией? Приведите конкретный пример нарушения этого принципа в DevOps-контексте.
-> В микросервисной архитектуре каждый сервис должен иметь доступ только к тем ресурсам, которые ему необходимы (аналог RBAC для сервисов). Сетевая сегментация (VLAN, Security Groups) — это реализация Least Privilege на уровне инфраструктуры. Типичное нарушение в DevOps: CI/CD pipeline с admin-правами на production-кластер Kubernetes, хотя ему нужны только права на deploy в конкретный namespace. Если credentials пайплайна скомпрометированы — злоумышленник получает полный контроль над кластером. Правильно: отдельный ServiceAccount с минимальными RBAC-правами для каждого пайплайна.
-
----
-
-## Ключевые карточки
-
-CIA Triad — что означают три буквы и зачем нужна эта модель?
-?
-Confidentiality (конфиденциальность), Integrity (целостность), Availability (доступность). Это фундаментальная модель информационной безопасности, определяющая три ключевых свойства, которые нужно защищать. Встроена в большинство фреймворков: ISO 27001, GDPR, NIST CSF.
-
-Чем Threat отличается от Vulnerability и от Risk?
-?
-Threat — потенциальная опасность (грабитель). Vulnerability — слабость в системе (незапертая дверь). Risk — вероятность реализации угрозы, умноженная на ущерб (Risk = Likelihood x Impact).
-
-Что такое Defense in Depth и почему один уровень защиты недостаточен?
-?
-Defense in Depth — стратегия многослойной защиты, где каждый уровень (физический, сетевой, хостовой, приложения, данных, человеческий) работает независимо. Ни один инструмент не даёт 100% защиты, но комбинация делает атаку экспоненциально сложнее.
-
-В чём разница между Authentication и Authorization?
-?
-Authentication — проверка личности ("кто ты?"), например через пароль или биометрию. Authorization — проверка прав ("что тебе разрешено?"), например через RBAC или ABAC. Authentication всегда предшествует Authorization.
-
-Какие три категории Security Controls выделяют по функции?
-?
-Preventive (предотвращают инцидент: firewalls, MFA, encryption), Detective (обнаруживают инцидент: IDS/IPS, SIEM, audit logs), Corrective (исправляют последствия: backup restore, patching, incident response). Дополнительно: Deterrent и Compensating.
-
-Что такое Principle of Least Privilege и почему он критичен?
-?
-Принцип минимальных привилегий: пользователь или процесс получает только те права, которые необходимы для выполнения задачи. Критичен потому что избыточные права при компрометации учётной записи дают атакующему доступ ко всему (пример: Snowflake breach 2024 — 165 клиентов пострадали).
-
-Что такое Cyber Kill Chain и сколько в ней этапов?
-?
-Модель Lockheed Martin из 7 этапов кибератаки: Reconnaissance, Weaponization, Delivery, Exploitation, Installation, Command & Control, Actions on Objectives. Позволяет выстроить защиту на каждом этапе и прервать атаку как можно раньше.
-
-Чем NIST CSF 2.0 отличается от предыдущей версии?
-?
-В 2024 году NIST добавил шестую функцию Govern (governance, risk management, strategy) к существующим пяти: Identify, Protect, Detect, Respond, Recover. Govern подчёркивает важность управления безопасностью на уровне руководства организации.
-
----
-
-## Куда дальше
-
-| Направление | Файл | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[security-cryptography-fundamentals]] | Криптография — главный инструмент реализации Confidentiality и Integrity из CIA Triad |
-| Следующий шаг | [[security-https-tls]] | Практика защиты данных in transit через TLS — прямое применение принципов из этого материала |
-| Углубиться | [[threat-modeling]] | Превращает Risk Management и Threat Landscape в конкретный процесс анализа угроз (STRIDE) |
-| Углубиться | [[auth-authorization-models]] | Детальные модели авторизации (RBAC, ABAC, ReBAC) — расширение AAA Framework |
-| Смежная тема | [[network-security-fundamentals]] | Defense in Depth и Least Privilege на сетевом уровне — firewalls, IDS/IPS, сегментация |
-| Смежная тема | [[web-security-owasp]] | OWASP Top 10 — конкретные уязвимости веб-приложений, которые эксплуатируют нарушения принципов из этого материала |
-| Обзор | [[security-overview]] | Навигационный хаб по всем материалам безопасности |
+This example shows why the decision belongs close to the protected operation and why a positive test alone is insufficient. Add negative tests: wrong tenant, wrong owner, missing capability, expired identity, and alternate access path. In a production service, derive principal attributes from trusted identity context, use the organization's actual policy model, and avoid relying on client-supplied tenant or owner fields.
+
+For infrastructure and administrators, consider distinct service identities, short-lived credentials, explicit approval for exceptional privilege, and rapid revocation. Do not implement privileged access as an in-memory dictionary in an application process: it cannot enforce independent approval, durable expiry, consistent revocation, or audit under concurrency and process failure. Explore policy models in [Auth Authorization Models](auth-authorization-models.md) and workload credentials in [Auth Api Service Patterns](auth-api-service-patterns.md).
+
+## AAA and authentication factors
+
+**AAA** is a common model for access services: **Authentication** establishes an identity, **Authorization** decides what that identity may do, and **Accounting** records relevant activity. The model is useful in network access and service operations, but the word “accounting” does not mean logging every user action or collecting as much personal data as possible.
+
+| Step | Question | Example |
+|---|---|---|
+| Authentication | Which principal is this, and what evidence supports that claim? | Validate a session or workload credential. |
+| Authorization | Is this action allowed on this resource now? | Check Alice's access to invoice `481`. |
+| Accounting / audit | What evidence is needed to understand a significant action? | Record actor, action, resource reference, decision, time source, and outcome under a retention policy. |
+
+For multi-factor authentication, keep the established factor classes distinct: **something the claimant knows**, **has**, or **is**. Two passwords are still one factor class. Location, network reputation, device posture, and behavior can be useful risk or context signals; they are not automatically additional independent authentication factors. Recovery matters too: a strong sign-in method with a weak recovery route may leave the account exposed. See the current [NIST SP 800-63B-4 digital identity guidance](https://csrc.nist.gov/pubs/sp/800/63/b/4/final), [Auth Passwordless Mfa](auth-passwordless-mfa.md), and [Auth Sessions Jwt Tokens](auth-sessions-jwt-tokens.md).
+
+Audit records are not magical non-repudiation. Attribution depends on identity lifecycle, shared-account controls, trusted time, integrity protections, access review, and an investigation process. Collect only what the purpose requires, protect the records, and define who can read them.
+
+## Risk assessment: make uncertainty and ownership visible
+
+A common shortcut is `risk = likelihood × impact`, followed by a 1–25 score. That can help structure a conversation, but the numbers are usually ordinal judgments—not precise probabilities. Multiplying them can create false precision, and a matrix cannot show every dependency, uncertainty, or control interaction.
+
+A practical assessment records the scenario and decision in plain language:
+
+| Scenario | Existing condition | Consequence | Response to evaluate |
+|---|---|---|---|
+| A customer can enumerate invoice IDs. | The endpoint checks sign-in but not object authorization. | Another customer's financial details may be exposed. | Enforce per-object policy, test denial cases, and alert on suspicious access. |
+| A release credential is stolen. | One long-lived credential can change production. | An attacker could publish malicious code. | Narrow scope, use short-lived identity, require reviewed release evidence, and practice revocation. |
+| A key is lost during recovery. | Backups exist but the key lifecycle is undocumented. | Data may be permanently unreadable. | Test key backup/recovery separately from data restore and define custodians. |
+
+For each scenario, estimate likelihood and impact using evidence available to the team, record uncertainty, identify the control owner, and decide whether to reduce, avoid, share/transfer part of, or accept the risk. Sharing a financial loss does not transfer every operational or legal responsibility. Acceptance should be explicit, authorized, time-bounded where appropriate, and revisited when conditions change.
+
+Do not rank an SQL injection as “20” and assume the decision is complete. A parameterized query, constrained database identity, and meaningful test evidence are specific controls; a numeric label is not. NIST SP 800-30 provides a fuller risk-assessment process. [Threat Modeling](threat-modeling.md) applies these questions to system components and data flows.
+
+## Threat actors and attack models
+
+Labels such as “criminal,” “insider,” “activist,” or “state-sponsored” may help describe motivation or resources, but they do not predict exactly what someone can do. A useful model states the actor's relevant access, capabilities, incentives, and constraints for this system. A curious user with a valid account can expose a cross-tenant bug even without being a sophisticated attacker; a well-funded adversary may target a supplier or build pipeline rather than the production login.
+
+The **Cyber Kill Chain** is one historically influential model of an intrusion campaign. Its stages can help a team look for opportunities to detect or interrupt an operation, but real activity can skip, repeat, or combine stages. **MITRE ATT&CK** catalogs observed adversary tactics and techniques for threat-informed defense. It is not a universal chronological script, a guarantee that every technique applies, or a substitute for testing the controls in your environment.
+
+Use these models to ask better questions: what evidence could reveal the behavior, what authority would the actor gain, and what action would contain it? Do not paste a generic matrix into a risk report and call the result an assessment.
+
+## Standards and compliance: related, but not interchangeable
+
+Different references answer different questions:
+
+- **NIST Cybersecurity Framework 2.0** organizes cybersecurity risk outcomes into Govern, Identify, Protect, Detect, Respond, and Recover. It does not prescribe a single way to achieve them and is not itself a product certification.
+- **NIST SP 800-53** is a catalog of security and privacy controls that organizations can select and tailor to context. A control catalog is not a claim that every control applies identically to every system.
+- **SOC 2** is an independent attestation/reporting engagement against selected Trust Services Criteria, not a product security certification. Scope, period, exceptions, and the report matter; consult the AICPA material and the actual report rather than treating the label as a security guarantee.
+- **Privacy laws and sector or payment requirements** such as GDPR, HIPAA, or PCI DSS have distinct scopes and obligations. Applicability depends on actual roles, data, activities, jurisdiction, and current rules; this chapter is not legal advice.
+
+A compliance artifact can provide useful evidence and accountability, but “compliant” is not equivalent to “secure in every respect.” Likewise, a security control is not automatically a legal requirement just because it appears in a framework. For software lifecycle practices, see the NIST SSDF material linked from [Security Overview](security-overview.md).
+
+## A short history of ideas, not a timeline of “firsts”
+
+Security practice predates networked computers. A few reference points explain why today's methods emphasize design and ongoing risk:
+
+- **1975 — Saltzer and Schroeder:** published a set of principles for protecting information in computer systems, including least privilege and complete mediation.
+- **2014 onward — NIST CSF:** provides an outcome-oriented approach for cybersecurity risk; version 2.0, published in 2024, added an explicit Govern function and broadened its audience.
+- **Threat modeling and operational frameworks:** methods such as STRIDE and ATT&CK give teams structured prompts and shared vocabulary, while remaining models rather than complete representations of every adversary or system.
+
+Historical stories about a single “first virus,” a universal security turning point, or one incident proving a sweeping rule are easy to oversimplify. Learn technical history through the original source and its context. For modern implementation details, follow the standards and maintained project documentation linked above.
+
+## Common misconceptions and better questions
+
+**“The CIA triad is the whole definition of security.”**  
+It is a useful lens for confidentiality, integrity, and availability. Ask whether authenticity, privacy, safety, accountability, recovery, or other outcomes matter too.
+
+**“Our company is too small to be targeted.”**  
+Automated scanning and credential abuse do not need to know a company's size. Ask which exposed systems, reused credentials, suppliers, or data are relevant to this service; do not rely on attacker stereotypes.
+
+**“A strong password solves account security.”**  
+Password reuse, recovery flows, phishing, stolen sessions, and authorization defects remain. Use suitable authenticators, protect recovery, and check permissions at the resource boundary.
+
+**“More security tools always mean more security.”**  
+Tools that are unowned, misconfigured, or ignored add cost and can obscure signals. Define the question, response owner, and way to verify a finding before adding another scanner or dashboard.
+
+**“A clean scan means the application is secure.”**  
+It means the scanner did not report a matching issue for its rules, input, identity, and observation window. It cannot establish business authorization, all runtime behavior, or absence of unknown defects.
+
+**“Compliance proves security.”**  
+An assessment provides evidence against a defined scope and criteria. It cannot promise that every implementation or future change is safe. Keep the distinction between the system's actual risk and the evidence required by a framework.
+
+## A review routine developers can use
+
+For every security-sensitive feature, record a short path from requirement to evidence:
+
+1. Identify the data or operation and explain what harm an unauthorized disclosure, change, or outage could cause.
+2. Draw callers, services, storage, third parties, and trust boundaries. Include background work and operational access.
+3. Specify the authorization rule in terms of principal, action, resource, and context. State what happens when identity or policy is unavailable.
+4. Use established cryptographic and authentication libraries; keep key and secret lifecycle separate from application code.
+5. Test both an allowed and a denied case, including another tenant's resource, an expired credential, and an alternate route.
+6. Confirm that logs support a response while avoiding passwords, session tokens, and unnecessary personal information.
+7. Plan how to revoke authority, contain a bad release, restore data, and verify recovery. Revisit the model after changes to identity, dependencies, permissions, or deployment.
+
+This routine is deliberately smaller than a penetration test or formal risk assessment. Increase rigor when the data, impact, exposure, or obligations call for it, and involve the people who own those decisions.
+
+## Connections
+
+- [Security Overview](security-overview.md) — the complete learning map and source-backed route through this vault.
+- [Threat Modeling](threat-modeling.md) — turn assets, boundaries, and STRIDE prompts into a recorded model.
+- [Security Cryptography Fundamentals](security-cryptography-fundamentals.md) and [Security Https Tls](security-https-tls.md) — understand cryptographic mechanisms and transport identity.
+- [Auth Authorization Models](auth-authorization-models.md) and [Authentication Authorization](authentication-authorization.md) — implement identity and resource-specific permission decisions.
+- [Network Security Fundamentals](../networking/04-operations/network-security-fundamentals.md) — examine segmentation, network policy, and network-level threat boundaries.
+- [Security Api Protection](security-api-protection.md) and [Security Secrets Management](security-secrets-management.md) — apply the principles to API requests and credentials.
+- [Web Security Owasp](web-security-owasp.md) and [Mobile Security Masvs](mobile-security-masvs.md) — study platform and application verification routes.
+- [Security Incident Response](security-incident-response.md) — connect detection, containment, recovery, and lessons to operational ownership.
+
+## Self-check
+
+**A request has a valid session cookie but reads an invoice owned by another tenant. Which concept failed?**  
+Authentication may have succeeded; authorization at the invoice resource did not. The resource boundary must check the principal's allowed relationship to that object.
+
+**Does defense in depth mean stacking many products?**  
+No. It means using appropriate controls at different failure points, with clear owners and evidence. Several controls that share the same credential or assumption may fail together.
+
+**Can you calculate an objective risk score by multiplying two five-point ratings?**  
+Not usually. The result is a prioritization aid based on ordinal judgments, not a measured probability. Record the scenario, assumptions, impact, uncertainty, owner, and decision.
+
+**Why is a client-generated owner ID not sufficient evidence for access?**  
+The client is outside the server's trust boundary. Derive identity from validated security context and enforce policy using authoritative resource data.
+
+**What is the difference between a framework and a control?**  
+A framework organizes desired outcomes or risk decisions. A control is a particular safeguard or practice selected to achieve an outcome in context. Neither proves implementation quality by itself.
+
+## Sources
+
+- [NIST SP 800-12 Rev. 1, *An Introduction to Information Security*](https://csrc.nist.gov/pubs/sp/800/12/r1/final) — security objectives and foundational vocabulary. The response and source cache are retained in the [Security Overview](security-overview.md) review bundle.
+- [NIST Cybersecurity Framework 2.0](https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.29.pdf) — functions and risk-management outcomes; the source copy and text extraction are retained in the [Security Overview](security-overview.md) review bundle.
+- [NIST SP 800-30 Rev. 1, *Guide for Conducting Risk Assessments*](https://csrc.nist.gov/pubs/sp/800/30/r1/final) — risk assessment context and process.
+- [NIST SP 800-63B-4, *Digital Identity Guidelines: Authentication and Authenticator Management*](https://csrc.nist.gov/pubs/sp/800/63/b/4/final) — current authentication and authenticator guidance.
+- [NIST SP 800-53 Rev. 5 Update 1](https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final) and [the full control catalog](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-53r5.pdf) — security and privacy controls, including access-control guidance.
+- [AICPA, System and Organization Controls (SOC) services](https://www.aicpa-cima.com/resources/landing/system-and-organization-controls-soc-suite-of-services) — official orientation to the SOC reporting suite and its scoped attestations.
+- [Saltzer and Schroeder, *The Protection of Information in Computer Systems*](https://web.mit.edu/Saltzer/www/publications/protection/) — original design principles; this page's response is cached in the [Security Overview](security-overview.md) review bundle.
+- [Microsoft, STRIDE threat categories](https://learn.microsoft.com/en-us/azure/security/develop/threat-modeling-tool-threats) — Microsoft's documentation of the category prompts.
+- [MITRE ATT&CK resources](https://attack.mitre.org/resources/) — official background and reference resources.
+- [Lockheed Martin, Cyber Kill Chain](https://www.lockheedmartin.com/en-us/capabilities/cyber/cyber-kill-chain.html) — the model's own overview; use it as one analytical lens, not a universal event sequence.

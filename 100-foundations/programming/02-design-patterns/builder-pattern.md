@@ -1,7 +1,9 @@
 ---
-title: "Builder: пошаговое создание сложных объектов"
+title: "Builder: Assemble a Valid Object in Steps"
+aliases:
+  - "Builder: пошаговое создание сложных объектов"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: concept
 tags:
   - topic/programming
@@ -13,895 +15,433 @@ related:
   - "[[factory-pattern]]"
   - "[[kotlin-advanced-features]]"
   - "[[dry-kiss-yagni]]"
+  - "[[adapter-pattern]]"
+  - "[[oop-fundamentals]]"
 ---
 
-# Builder: пошаговое создание сложных объектов
+# Builder: Assemble a Valid Object in Steps
 
-В Java Builder --- обязательный паттерн для объектов с 5+ параметрами (Effective Java, Item 2). В Kotlin **named parameters + default values** закрывают 80% случаев, превращая классический Builder в рудимент. Но оставшиеся 20% --- DSL-билдеры, type-safe builders для Ktor/Compose/Gradle --- делают этот паттерн **мощнее**, чем в любом другом JVM-языке. Builder в Kotlin не умер: он эволюционировал.
+Object creation is easy when every value is known at one call site and can be checked together. It becomes harder when a caller must select among optional pieces, append repeated values, follow a meaningful sequence, or describe a nested structure. A **Builder** gives that construction process a clear place to accumulate choices and produce a finished value.
 
----
+The pattern is a design option, not a parameter-count rule. In Kotlin, named arguments and default values often make a constructor clear enough. A builder earns its extra type and state when it makes a real construction constraint easier to express: for example, several headers may be added, mutually dependent options must be validated together, or a nested document is easier to describe as a DSL. A builder can also be a useful Java-facing API. The choice depends on the contract and its callers, not on a claim that one language feature replaces a fixed percentage of patterns.
 
-## Теоретические основы
+## Prerequisites and the original shape
 
-> **Builder** — порождающий паттерн проектирования, отделяющий конструирование сложного объекта от его представления. Формально: Builder инкапсулирует пошаговый процесс создания, позволяя одному и тому же процессу создавать различные представления (GoF, 1994).
+It helps to understand [[oop-fundamentals]] and [[factory-pattern]]. A factory answers a question such as “which implementation should I create?” A builder focuses on “which parts and choices make up this product, and when is it valid?” The patterns can be combined, but neither name dictates a particular number of classes.
 
-### Формальная структура (GoF, 1994)
+In the classic GoF description, a **Director** specifies the order of construction steps, a **Builder** describes those steps, a **Concrete Builder** accumulates a representation, and the **Product** is the result. Many practical fluent builders omit a separate Director: the caller performs the steps directly. Do not confuse the historical diagram with a mandatory implementation template.
 
+```mermaid
+flowchart LR
+    C[Caller or Director] -->|selects construction steps| B[Builder contract]
+    CB[Concrete builder] -. implements .-> B
+    CB -->|accumulates and validates| S[Private construction state]
+    CB -->|builds a representation| P[Product]
 ```
-Director → Builder (interface) → Product
-               ↑
-          ConcreteBuilder
+
+The useful boundary is between **incomplete construction state** and a **finished product**. The builder may be mutable; the product need not be. `build()` is a natural validation point when no valid product should escape until related values have been checked together. Some builders intentionally produce intermediate or mutable products instead, so state the actual guarantee rather than inferring it from the method name.
+
+```mermaid
+flowchart LR
+    Caller[Caller] -->|adds choices| Builder[Builder state]
+    Builder -->|build: validate and copy| Product[Finished product<br/>independent snapshot]
+    Builder -. later changes stay here .-> Builder
 ```
 
-Четыре участника:
-1. **Builder** — абстрактный интерфейс для создания частей продукта
-2. **ConcreteBuilder** — конкретная реализация, собирает и отслеживает представление
-3. **Director** — конструирует объект, используя Builder-интерфейс
-4. **Product** — результат конструирования
+## Start with the simplest construction that preserves the contract
 
-### Эволюция Builder в языках
-
-| Этап | Язык/Подход | Механизм |
-|------|------------|----------|
-| GoF (1994) | C++/Smalltalk | Director + abstract Builder |
-| Bloch (2001) | Java | Fluent Builder (без Director) |
-| Kotlin (2016) | Named params + defaults | Языковая конструкция заменяет паттерн |
-| Kotlin DSL | Type-safe builders | `@DslMarker` + лямбды с receiver |
-
-Kotlin — пример того, как языковые фичи (named parameters, default values) **поглощают** паттерны проектирования (ср. Norvig 1996: «16 of 23 GoF patterns are simplified or invisible in dynamic languages»).
-
-> **См. также**: [[design-patterns-overview]] — каталог паттернов, [[factory-pattern]] — другой порождающий паттерн, [[dry-kiss-yagni]] — KISS как аргумент против избыточных Builder-ов
-
----
-
-
-
-Представь, что ты заказываешь кастомный компьютер. У тебя 15 параметров: процессор, видеокарта, RAM, диск, корпус, блок питания, охлаждение... Передавать их все в одну строку --- путь к ошибке.
+For a fixed set of inputs, a constructor with descriptive parameter names is usually the least surprising choice. Kotlin named arguments make call sites readable, and default arguments handle genuinely optional values:
 
 ```kotlin
-// Java-style: "телескопические конструкторы"
-// Что здесь второй параметр? А пятый?
-val server = Server(
-    "prod-01",     // hostname? или datacenter?
-    8080,          // port? или maxConnections?
-    true,          // ssl? или logging?
-    4,             // threads? или retryCount?
-    30_000,        // timeout? или keepAlive?
-    null,          // что это вообще?
-    null,
-    "us-east-1"
-)
-```
+import java.net.URI
+import java.util.ArrayList
+import java.util.Collections
 
-**Три классические проблемы:**
-1. **Нечитаемость** --- порядок параметров легко перепутать
-2. **Хрупкость** --- добавление нового параметра ломает все вызовы
-3. **Null-засорение** --- необязательные параметры требуют `null` заглушек
-
----
-
-## Классический Builder: Bloch's Effective Java Item 2
-
-Решение Джошуа Блоха --- выделить процесс создания в отдельный объект:
-
-```
-+---------------------------------------------------------+
-|                     BUILDER (GoF)                       |
-+---------------------------------------------------------+
-|   Director                    Builder (interface)       |
-|   +-- builder: Builder        +-- buildPartA()          |
-|   +-- construct() {           +-- buildPartB()          |
-|         builder.buildPartA()  +-- getResult(): Product  |
-|         builder.buildPartB()          |                 |
-|       }                       ConcreteBuilder           |
-|                               +-- product: Product      |
-|                               +-- getResult()           |
-+---------------------------------------------------------+
-```
-
-### Java-стиль Builder (verbose)
-
-```kotlin
-// Так писали до Kotlin --- и до сих пор пишут в Java-библиотеках
-class ServerConfig private constructor(
-    val hostname: String,
-    val port: Int,
-    val ssl: Boolean,
-    val maxThreads: Int,
-    val timeout: Long,
-    val datacenter: String?
-) {
-    class Builder {
-        private var hostname: String = "localhost"
-        private var port: Int = 8080
-        private var ssl: Boolean = false
-        private var maxThreads: Int = 4
-        private var timeout: Long = 30_000
-        private var datacenter: String? = null
-
-        fun hostname(value: String) = apply { hostname = value }
-        fun port(value: Int) = apply { port = value }
-        fun ssl(value: Boolean) = apply { ssl = value }
-        fun maxThreads(value: Int) = apply { maxThreads = value }
-        fun timeout(value: Long) = apply { timeout = value }
-        fun datacenter(value: String?) = apply { datacenter = value }
-
-        fun build(): ServerConfig {
-            require(hostname.isNotBlank()) { "Hostname must not be blank" }
-            require(port in 1..65535) { "Port must be in range 1..65535" }
-            return ServerConfig(hostname, port, ssl, maxThreads, timeout, datacenter)
-        }
-    }
-}
-
-// Использование: читается хорошо, но сколько кода ради этого?
-val config = ServerConfig.Builder()
-    .hostname("prod-01")
-    .port(443)
-    .ssl(true)
-    .maxThreads(16)
-    .build()
-```
-
-**40+ строк boilerplate** для 6 параметров. Каждый новый параметр --- ещё 3-4 строки.
-
----
-
-## Kotlin заменяет Builder: три механизма
-
-### Механизм 1: Named parameters + default values (основной)
-
-```kotlin
-// Вся мощь Builder --- в одном объявлении класса
-data class ServerConfig(
-    val hostname: String = "localhost",
-    val port: Int = 8080,
-    val ssl: Boolean = false,
-    val maxThreads: Int = 4,
-    val timeout: Long = 30_000,
-    val datacenter: String? = null
+data class ServiceConfig(
+    val baseUri: URI,
+    val timeoutMillis: Long = 5_000,
+    val maxAttempts: Int = 3
 ) {
     init {
-        require(hostname.isNotBlank()) { "Hostname must not be blank" }
-        require(port in 1..65535) { "Port must be in range 1..65535" }
+        require(baseUri.scheme == "https" && baseUri.host != null)
+        require(timeoutMillis in 1..60_000)
+        require(maxAttempts in 1..10)
     }
 }
 
-// Использование: именованные параметры = самодокументирующийся код
-val config = ServerConfig(
-    hostname = "prod-01",
-    port = 443,
-    ssl = true,
-    maxThreads = 16
-    // datacenter и timeout --- defaults
+fun configExample(): ServiceConfig = ServiceConfig(
+    baseUri = URI.create("https://api.example.test"),
+    timeoutMillis = 2_000
 )
 ```
 
-> [!info] Kotlin-нюанс
-> Named parameters решают все три проблемы телескопического конструктора: параметры именованы (читаемость), порядок не важен (хрупкость), дефолты заменяют null (засорение). **6 строк вместо 40+.**
+Required information remains required; defaults do not make an invalid configuration valid. Validation lives beside the value whose invariant it protects. The constructor is a good fit when the caller knows all choices at once, there is no meaningful sequence, and a single function call keeps the valid state visible.
 
-### Механизм 2: `copy()` на data class (иммутабельная модификация)
+A long positional call is harder to review, especially when neighboring parameters share a type or one value is `null`. Named arguments address that reading problem. Adding a required parameter can still affect callers, and default values do not guarantee binary compatibility for published JVM APIs. Check source and binary compatibility needs separately before changing a public signature.
+
+`data class.copy()` is another useful tool when the desired operation is “make a value like this one, with these fields changed.” It is not a general construction protocol. Kotlin's generated `copy()` is shallow: reference-valued properties are passed to the new object as they are.
 
 ```kotlin
-// Базовая конфигурация
-val defaultConfig = ServerConfig(hostname = "default")
+data class Team(val name: String, val members: List<String>)
 
-// "Модификация" без мутации --- создаём новый объект
-val prodConfig = defaultConfig.copy(
-    hostname = "prod-01",
-    port = 443,
-    ssl = true
-)
+fun copyExample(): Pair<Team, Team> {
+    val input = mutableListOf("Ada")
+    val original = Team("Core", input)
+    val renamed = original.copy(name = "Platform")
+    input += "Grace"
+    check(renamed.members == listOf("Ada", "Grace"))
 
-val stagingConfig = defaultConfig.copy(
-    hostname = "staging-01",
-    maxThreads = 8
-)
-
-// defaultConfig не изменился!
-println(defaultConfig.hostname) // "default"
-println(prodConfig.hostname)    // "prod-01"
+    val snapshot = Team("Snapshot", input.toList())
+    input += "Lin"
+    check(snapshot.members == listOf("Ada", "Grace"))
+    return renamed to snapshot
+}
 ```
 
-**Когда это полезно:**
-- Конфигурация "по шаблону" с вариациями
-- Immutable updates в state management
-- Тесты: базовый объект + варианты
+`List` exposes read-only operations through this Kotlin reference; it does not promise that no other reference can mutate the underlying list. `toList()` makes a shallow snapshot of this list, which is sufficient here because its elements are immutable strings. If the elements themselves are mutable, copying the outer list does not copy them. Choose a copying or ownership policy that matches the object’s data, rather than calling every `val` or `data class` deeply immutable. See [[dry-kiss-yagni]] for the broader question of whether another abstraction is worth maintaining.
 
-### Механизм 3: `apply {}` scope function (инициализация мутабельного объекта)
+`apply {}` is useful for configuring a mutable object with several setters. It is a scope function, not a separate Builder object and not a validation boundary:
 
 ```kotlin
-// Когда объект не data class и у него нет конструктора со всеми параметрами
-class EmailMessage {
+data class Attachment(val fileName: String)
+
+class EmailDraft {
     var from: String = ""
     var to: String = ""
     var subject: String = ""
-    var body: String = ""
-    var isHtml: Boolean = false
-    val attachments: MutableList<Attachment> = mutableListOf()
+    val attachments = mutableListOf<Attachment>()
 
-    fun addAttachment(file: Attachment) {
-        attachments.add(file)
+    fun attach(item: Attachment) {
+        attachments += item
     }
 }
 
-// apply {} --- "билдер" одной строкой
-val email = EmailMessage().apply {
-    from = "noreply@example.com"
-    to = "user@example.com"
-    subject = "Confirmation"
-    body = "<h1>Hello!</h1>"
-    isHtml = true
-    addAttachment(Attachment("invoice.pdf"))
+fun scopeFunctionExample(): EmailDraft = EmailDraft().apply {
+    from = "noreply@example.test"
+    to = "reader@example.test"
+    subject = "Receipt"
+    attach(Attachment("receipt.pdf"))
 }
 ```
 
-> [!info] Kotlin-нюанс
-> `apply {}` --- это не замена Builder, а инициализатор. Разница: Builder валидирует при `build()`, `apply {}` --- нет. Для объектов с инвариантами лучше named parameters + `init {}`.
+The object exists before the block finishes, and callers can still mutate it afterwards. That can be entirely appropriate for an internal draft. If the finished value must satisfy invariants or must not share mutable construction state, use a constructor or builder that owns those guarantees.
 
----
+## A fluent builder for accumulated choices
 
-## Сравнение: Java Builder vs Kotlin подходы
-
-```
-+-----------------------------------------------------------------+
-|              Java Builder    |   Kotlin named params             |
-+-----------------------------------------------------------------+
-|  class Builder {             |   data class Config(              |
-|    var host = ""             |       val host: String = "",      |
-|    var port = 8080           |       val port: Int = 8080,       |
-|    fun host(v) = apply {..} |       val ssl: Boolean = false    |
-|    fun port(v) = apply {..} |   )                               |
-|    fun ssl(v) = apply {..}  |                                   |
-|    fun build() = Config(..) |   // Использование:               |
-|  }                           |   Config(host = "prod", ssl = true)|
-|                              |                                   |
-|  ~40 строк                  |   ~5 строк                        |
-+-----------------------------------------------------------------+
-```
-
----
-
-## Когда Builder ВСЁ-ТАКИ нужен в Kotlin
-
-Named parameters не покрывают все сценарии. Вот когда Builder оправдан:
-
-### 1. DSL Builders: `buildString`, `buildList`, `buildMap`
+A builder becomes more useful when one operation can be repeated, choices need joint validation, or a caller should not receive the mutable accumulator. This small request example supports repeated headers, checks the URL at `build()`, and copies the header list into the finished product:
 
 ```kotlin
-// Kotlin stdlib --- builder-функции для коллекций
-val html = buildString {
-    appendLine("<!DOCTYPE html>")
-    appendLine("<html>")
-    appendLine("  <body>")
-    appendLine("    <h1>Hello</h1>")
-    appendLine("  </body>")
-    appendLine("</html>")
-}
+data class RequestHeader(val name: String, val value: String)
 
-val config = buildMap<String, Any> {
-    put("host", "localhost")
-    put("port", 8080)
-    if (isProduction) {
-        put("ssl", true)
-        put("threads", 16)
-    }
-}
-
-val items = buildList {
-    add("base-item")
-    addAll(loadFromDatabase())
-    if (premiumUser) {
-        add("premium-item")
-    }
-}
-```
-
-**Ключевое отличие от named params:** логика внутри builder (условия, циклы, вызовы функций).
-
-### 2. Type-safe builders (Ktor, Compose, Gradle DSL)
-
-```kotlin
-// Ktor --- routing DSL
-fun Application.configureRouting() {
-    routing {
-        get("/") {
-            call.respondText("Hello World!")
-        }
-        route("/api") {
-            get("/users") {
-                call.respond(userService.findAll())
-            }
-            post("/users") {
-                val user = call.receive<CreateUserRequest>()
-                call.respond(HttpStatusCode.Created, userService.create(user))
-            }
-        }
-    }
-}
-
-// Jetpack Compose --- UI builder
-@Composable
-fun UserCard(user: User) {
-    Card(modifier = Modifier.padding(8.dp)) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = user.name,
-                style = MaterialTheme.typography.headlineSmall
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(text = user.email)
-        }
-    }
-}
-
-// Gradle Kotlin DSL
-plugins {
-    kotlin("jvm") version "2.0.0"
-    application
-}
-
-dependencies {
-    implementation("io.ktor:ktor-server-core:2.3.0")
-    testImplementation(kotlin("test"))
-}
-```
-
-### 3. Пошаговая конструкция с порядком шагов
-
-```kotlin
-// SQL Query builder --- порядок вызовов имеет значение
-class QueryBuilder {
-    private val parts = mutableListOf<String>()
-    private val params = mutableListOf<Any?>()
-
-    fun select(vararg columns: String) = apply {
-        parts += "SELECT ${columns.joinToString()}"
-    }
-
-    fun from(table: String) = apply {
-        parts += "FROM $table"
-    }
-
-    fun where(condition: String, vararg values: Any?) = apply {
-        parts += "WHERE $condition"
-        params.addAll(values)
-    }
-
-    fun orderBy(column: String, desc: Boolean = false) = apply {
-        val dir = if (desc) "DESC" else "ASC"
-        parts += "ORDER BY $column $dir"
-    }
-
-    fun limit(count: Int) = apply {
-        parts += "LIMIT $count"
-    }
-
-    fun build(): Query {
-        require(parts.any { it.startsWith("SELECT") }) { "SELECT is required" }
-        require(parts.any { it.startsWith("FROM") }) { "FROM is required" }
-        return Query(parts.joinToString(" "), params)
-    }
-}
-
-data class Query(val sql: String, val params: List<Any?>)
-
-// Использование: читается как SQL
-val query = QueryBuilder()
-    .select("id", "name", "email")
-    .from("users")
-    .where("status = ?", "active")
-    .orderBy("created_at", desc = true)
-    .limit(10)
-    .build()
-```
-
-### 4. Builder как fluent API для библиотечных пользователей
-
-```kotlin
-// OkHttp --- Java-библиотека с Builder, идиоматично используется из Kotlin
-val request = Request.Builder()
-    .url("https://api.example.com/users")
-    .addHeader("Authorization", "Bearer $token")
-    .post(jsonBody.toRequestBody("application/json".toMediaType()))
-    .build()
-
-// Retrofit --- Builder для конфигурации
-val retrofit = Retrofit.Builder()
-    .baseUrl("https://api.example.com/")
-    .addConverterFactory(GsonConverterFactory.create())
-    .client(okHttpClient)
-    .build()
-
-// Android Notification.Builder
-val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-    .setContentTitle("New message")
-    .setContentText("You have 5 new messages")
-    .setSmallIcon(R.drawable.ic_notification)
-    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-    .setAutoCancel(true)
-    .build()
-```
-
-> [!info] Kotlin-нюанс
-> Java-библиотеки (OkHttp, Retrofit, Android SDK) продолжают использовать Builder, потому что они должны быть совместимы с Java. В чистом Kotlin-коде предпочитайте named parameters.
-
----
-
-## Kotlin DSL deep dive
-
-### Receiver lambdas --- основа DSL
-
-```kotlin
-// Обычная лямбда
-fun buildString(action: (StringBuilder) -> Unit): String {
-    val sb = StringBuilder()
-    action(sb)                  // передаём sb как аргумент
-    return sb.toString()
-}
-
-// Receiver lambda --- sb становится this
-fun buildString(action: StringBuilder.() -> Unit): String {
-    val sb = StringBuilder()
-    sb.action()                 // sb --- receiver, доступен как this
-    return sb.toString()
-}
-
-// Разница для пользователя:
-// Обычная лямбда:
-buildString { sb -> sb.append("hello") }
-
-// Receiver lambda:
-buildString { append("hello") }  // this = StringBuilder, append() напрямую
-```
-
-### Создание собственного DSL Builder
-
-```kotlin
-// Шаг 1: модель данных
-data class HtmlPage(
-    val head: HtmlHead,
-    val body: HtmlBody
-)
-
-data class HtmlHead(val title: String)
-
-data class HtmlBody(val elements: List<HtmlElement>)
-
-sealed class HtmlElement {
-    data class Heading(val level: Int, val text: String) : HtmlElement()
-    data class Paragraph(val text: String) : HtmlElement()
-    data class Link(val href: String, val text: String) : HtmlElement()
-}
-
-// Шаг 2: Builder-классы с receiver-функциями
-class HtmlBodyBuilder {
-    private val elements = mutableListOf<HtmlElement>()
-
-    fun h1(text: String) { elements += HtmlElement.Heading(1, text) }
-    fun h2(text: String) { elements += HtmlElement.Heading(2, text) }
-    fun p(text: String) { elements += HtmlElement.Paragraph(text) }
-    fun a(href: String, text: String) { elements += HtmlElement.Link(href, text) }
-
-    fun build() = HtmlBody(elements)
-}
-
-class HtmlPageBuilder {
-    private var title: String = ""
-    private var bodyBuilder: (HtmlBodyBuilder.() -> Unit)? = null
-
-    fun head(title: String) { this.title = title }
-
-    fun body(block: HtmlBodyBuilder.() -> Unit) {
-        bodyBuilder = block
-    }
-
-    fun build(): HtmlPage {
-        val body = HtmlBodyBuilder().apply { bodyBuilder?.invoke(this) }.build()
-        return HtmlPage(HtmlHead(title), body)
-    }
-}
-
-// Шаг 3: top-level DSL функция
-fun html(block: HtmlPageBuilder.() -> Unit): HtmlPage {
-    return HtmlPageBuilder().apply(block).build()
-}
-
-// Использование --- читается почти как HTML!
-val page = html {
-    head("My Page")
-    body {
-        h1("Welcome")
-        p("This is a paragraph.")
-        a(href = "https://kotlinlang.org", text = "Kotlin")
-    }
-}
-```
-
-### `@DslMarker` --- контроль области видимости
-
-```kotlin
-// Проблема без @DslMarker:
-html {
-    body {
-        h1("Title")
-        // Опа! Вызываем head() из внешнего scope --- ошибка логики
-        head("Oops")  // Компилятор разрешает --- head() доступен через outer receiver
-    }
-}
-
-// Решение: @DslMarker запрещает неявный доступ к внешним receivers
-@DslMarker
-annotation class HtmlDsl
-
-@HtmlDsl
-class HtmlPageBuilder { /* ... */ }
-
-@HtmlDsl
-class HtmlBodyBuilder { /* ... */ }
-
-// Теперь:
-html {
-    body {
-        h1("Title")
-        // head("Oops")  // ОШИБКА КОМПИЛЯЦИИ!
-        // Если действительно нужно: this@html.head("...")
-    }
-}
-```
-
-> [!info] Kotlin-нюанс
-> `@DslMarker` --- killer feature для DSL. Без него вложенные builders имеют доступ ко всем внешним receivers, что приводит к коварным багам. Ktor, Compose и Gradle все используют `@DslMarker`.
-
-### Реальные DSL: Gradle Kotlin DSL (под капотом)
-
-```kotlin
-// Что мы пишем в build.gradle.kts:
-dependencies {
-    implementation("io.ktor:ktor-server-core:2.3.0")
-    testImplementation(kotlin("test"))
-}
-
-// Что стоит за этим:
-// dependencies {} --- receiver lambda: DependencyHandlerScope.() -> Unit
-// implementation() --- extension-функция на DependencyHandlerScope
-// Gradle использует @DslMarker (через @HasImplicitReceiver)
-// чтобы ограничить scope
-```
-
----
-
-## Anti-patterns
-
-### 1. Builder для 2-3 параметров
-
-```kotlin
-// ПЛОХО: Builder без причины
-class UserBuilder {
-    private var name: String = ""
-    private var email: String = ""
-
-    fun name(value: String) = apply { name = value }
-    fun email(value: String) = apply { email = value }
-    fun build() = User(name, email)
-}
-
-// ХОРОШО: просто конструктор
-data class User(val name: String, val email: String)
-val user = User(name = "Alice", email = "alice@mail.com")
-```
-
-### 2. Мутабельный Builder без `build()`
-
-```kotlin
-// ПЛОХО: Builder, который ЯВЛЯЕТСЯ результатом
-class Config {
-    var host: String = ""
-    var port: Int = 0
-    var ssl: Boolean = false
-    // Нет build() --- Config используется напрямую
-    // Клиент может мутировать объект в любой момент
-}
-
-// ХОРОШО: Builder создаёт immutable результат
-class ConfigBuilder {
-    var host: String = ""
-    var port: Int = 0
-    var ssl: Boolean = false
-
-    fun build(): Config = Config(host, port, ssl)  // Config --- immutable
-}
-
-data class Config(val host: String, val port: Int, val ssl: Boolean)
-```
-
-### 3. Builder + наследование
-
-```kotlin
-// ПЛОХО: наследование от Builder --- проблемы с return type
-open class BaseBuilder {
-    var name: String = ""
-    fun name(value: String) = apply { name = value }
-    // apply возвращает BaseBuilder, не ChildBuilder!
-}
-
-class ChildBuilder : BaseBuilder() {
-    var extra: String = ""
-    fun extra(value: String) = apply { extra = value }
-}
-
-// Проблема: chaining ломается
-// ChildBuilder().name("x").extra("y")  // ОШИБКА: name() возвращает BaseBuilder
-
-// Решение в Java: generics self-type (<T extends Builder<T>>)
-// Решение в Kotlin: не наследовать Builder. Используй composition или DSL.
-```
-
-### 4. Builder в Kotlin, когда хватит data class
-
-```kotlin
-// ПЛОХО: перенос Java-привычки в Kotlin
 class HttpRequest private constructor(
-    val url: String,
-    val method: String,
-    val headers: Map<String, String>,
-    val body: String?
+    val uri: URI,
+    headers: List<RequestHeader>
 ) {
-    class Builder {
-        // ...40 строк boilerplate...
-    }
-}
+    val headers: List<RequestHeader> =
+        Collections.unmodifiableList(ArrayList(headers))
 
-// ХОРОШО: Kotlin-way
-data class HttpRequest(
-    val url: String,
-    val method: String = "GET",
-    val headers: Map<String, String> = emptyMap(),
-    val body: String? = null
-) {
-    init {
-        require(url.isNotBlank()) { "URL must not be blank" }
-        require(method in listOf("GET", "POST", "PUT", "DELETE", "PATCH")) {
-            "Invalid HTTP method: $method"
+    class Builder(private val uri: URI) {
+        private val headers = mutableListOf<RequestHeader>()
+
+        fun addHeader(name: String, value: String) = apply {
+            require(name.isNotBlank())
+            headers += RequestHeader(name, value)
+        }
+
+        fun build(): HttpRequest {
+            require(uri.scheme == "https" && uri.host != null)
+            return HttpRequest(uri, headers)
         }
     }
 }
 
-val request = HttpRequest(
-    url = "https://api.example.com/users",
-    method = "POST",
-    headers = mapOf("Content-Type" to "application/json"),
-    body = """{"name": "Alice"}"""
-)
+fun requestBuilderExample(): HttpRequest {
+    val builder = HttpRequest.Builder(URI.create("https://api.example.test/users"))
+        .addHeader("Accept", "application/json")
+        .addHeader("X-Trace", "one")
+    val request = builder.build()
+    builder.addHeader("X-Trace", "two")
+    check(request.headers.size == 2)
+    return request
+}
 ```
 
----
+The copy makes later builder changes invisible to the already built request, and the unmodifiable wrapper prevents mutation through the returned Java collection API. Other builders may intentionally share references; inspect or test the ownership contract instead of assuming every `build()` creates a deep immutable value. The list elements contain immutable strings. This is a deliberately small ownership guarantee, not a claim about the lifecycle of a real HTTP client, request body, or network call. Production APIs must also define how duplicate headers, sensitive values, and request bodies behave.
 
-## Real-world: когда Builder оправдан
-
-### OkHttp `Request.Builder`
+The same idea helps when a builder gathers a query from controlled choices. SQL values must remain bound parameters; never concatenate untrusted text into a SQL fragment. Identifiers such as column names generally cannot be bound as values, so select them from an allowlist rather than interpolating caller-provided strings:
 
 ```kotlin
-// OkHttp --- Java-библиотека. Builder обязателен.
-val client = OkHttpClient()
+enum class UserField(val sql: String) {
+    ID("id"), EMAIL("email"), STATUS("status")
+}
 
-val request = Request.Builder()
-    .url("https://api.github.com/users/octocat")
-    .addHeader("Accept", "application/json")
-    .addHeader("Authorization", "Bearer $token")
-    .cacheControl(CacheControl.Builder().maxAge(10, TimeUnit.MINUTES).build())
-    .build()
+data class PreparedQuery(val sql: String, val parameters: List<Any?>)
 
-val response = client.newCall(request).execute()
-```
+class UserQueryBuilder {
+    private var fields: List<UserField>? = null
+    private var hasUsersTable = false
+    private var status: String? = null
+    private var rowLimit: Int? = null
 
-**Почему Builder оправдан здесь:**
-- Объект immutable после `build()`
-- Методы `addHeader()` --- аддитивные (нельзя выразить named params)
-- Java-совместимость
-
-### Android `NotificationCompat.Builder`
-
-```kotlin
-val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-    .setContentTitle("Download complete")
-    .setContentText("file.zip downloaded successfully")
-    .setSmallIcon(R.drawable.ic_download)
-    .setProgress(0, 0, false)           // Убираем progress bar
-    .setAutoCancel(true)
-    .addAction(                         // Вложенный builder
-        R.drawable.ic_open,
-        "Open",
-        openPendingIntent
-    )
-    .setStyle(                          // Разные стили --- полиморфизм
-        NotificationCompat.BigTextStyle()
-            .bigText("Full description of the download...")
-    )
-    .build()
-```
-
-### Ktor Routing DSL
-
-```kotlin
-// DSL builder --- не Bloch-style Builder, а receiver lambda
-fun Application.module() {
-    install(ContentNegotiation) {  // receiver: ContentNegotiationConfig.() -> Unit
-        json(Json {               // receiver: JsonBuilder.() -> Unit
-            prettyPrint = true
-            ignoreUnknownKeys = true
-        })
+    fun select(vararg columns: UserField) = apply {
+        require(columns.isNotEmpty())
+        fields = columns.toList()
     }
 
-    routing {                     // receiver: Routing.() -> Unit
-        route("/api/v1") {
-            authenticate("jwt") {
-                get("/profile") {
-                    val user = call.principal<JWTPrincipal>()
-                    call.respond(user?.payload?.subject ?: "Unknown")
-                }
+    fun fromUsers() = apply { hasUsersTable = true }
+    fun withStatus(value: String) = apply { status = value }
+    fun limit(value: Int) = apply {
+        require(value in 1..1_000)
+        rowLimit = value
+    }
+
+    fun build(): PreparedQuery {
+        check(hasUsersTable) { "Choose a source table" }
+        val projection = fields ?: error("Choose at least one column")
+        val parameters = mutableListOf<Any?>()
+        val sql = buildString {
+            append("SELECT ")
+            append(projection.joinToString(", ") { it.sql })
+            append(" FROM users")
+            status?.let {
+                append(" WHERE status = ?")
+                parameters += it
             }
+            rowLimit?.let { append(" LIMIT ").append(it) }
         }
+        return PreparedQuery(sql, Collections.unmodifiableList(ArrayList(parameters)))
+    }
+}
+
+fun queryBuilderExample(): PreparedQuery {
+    val query = UserQueryBuilder()
+        .select(UserField.ID, UserField.EMAIL)
+        .fromUsers()
+        .withStatus("' OR 1=1 --")
+        .limit(20)
+        .build()
+    check(query.sql == "SELECT id, email FROM users WHERE status = ? LIMIT 20")
+    check(query.parameters == listOf("' OR 1=1 --"))
+    return query
+}
+```
+
+The deliberately hostile-looking status is still data in the parameter list; it does not alter the SQL string. The column set and table name come from code-controlled choices, and the integer limit is range-checked before it is rendered. A production query layer must also account for the target database’s dialect, schema, permission model, null semantics, and execution API. A builder is not a substitute for parameter binding or an authorization check.
+
+`build()` here verifies the required table and selected projection at runtime. When a required step must be impossible to skip at compile time, staged builder interfaces can encode states such as `NeedsTable → NeedsFilter → Ready`. That improves call-site guarantees but adds types and can make optional paths awkward. Use it when the sequence is part of the public contract, not as a reflex.
+
+```mermaid
+flowchart TB
+    Needs[Need required construction steps?] -->|No: all values now| Constructor[Named constructor or factory]
+    Needs -->|Yes: accumulate repeated or conditional values| Fluent[Fluent builder with build validation]
+    Needs -->|Describe a nested tree| DSL[Receiver DSL with explicit scope]
+    Fluent -->|Order must be compile-time enforced| Staged[Staged builder interfaces]
+```
+
+## Builder-style standard-library functions
+
+Kotlin's `buildString`, `buildList`, and `buildMap` accept a receiver action in which callers append or insert values. They are convenient for conditional or repeated accumulation; each returns the corresponding value after the action finishes.
+
+```kotlin
+fun stdlibBuilderExample(
+    isProduction: Boolean,
+    title: String,
+    includePremium: Boolean,
+    premiumItems: List<String>
+): Triple<Map<String, String>, String, List<String>> {
+    val settings = buildMap<String, String> {
+        put("host", "localhost")
+        if (isProduction) put("tls", "required")
+    }
+
+    val summary = buildString {
+        append("Environment: ")
+        append(if (isProduction) "production" else "development")
+        append("; page title: ")
+        append(title)
+    }
+
+    val items = buildList {
+        add("base")
+        if (includePremium) addAll(premiumItems)
+    }
+    return Triple(settings, summary, items)
+}
+```
+
+These APIs are builder-style construction functions, but using one does not mean an application has implemented the GoF Builder object with a Director and Concrete Builder. The standard-library API also limits the lifetime of its mutable receiver to the builder action. Do not retain and mutate that receiver after construction; the documented behavior does not promise a supported lifetime outside the action.
+
+## Nested DSLs are a related construction style
+
+A type-safe DSL can make a nested object graph read like a small language. Receiver function types let functions inside a block operate on an explicit receiver, while `@DslMarker` helps prevent accidental implicit calls to an outer receiver that uses the same marker. A DSL still needs ordinary validation and safe output handling.
+
+```kotlin
+sealed interface PageNode {
+    data class Heading(val text: String) : PageNode
+    data class Paragraph(val text: String) : PageNode
+}
+
+data class Page(val title: String, val body: List<PageNode>)
+
+@DslMarker
+annotation class PageDsl
+
+@PageDsl
+class PageBuilder {
+    private var titleValue: String? = null
+    private val nodes = mutableListOf<PageNode>()
+
+    fun title(value: String) {
+        require(value.isNotBlank())
+        titleValue = value
+    }
+
+    fun body(block: BodyBuilder.() -> Unit) {
+        nodes += BodyBuilder().apply(block).finish()
+    }
+
+    fun build(): Page {
+        val title = titleValue ?: error("A page title is required")
+        return Page(title, Collections.unmodifiableList(ArrayList(nodes)))
+    }
+}
+
+@PageDsl
+class BodyBuilder {
+    private val nodes = mutableListOf<PageNode>()
+
+    fun heading(text: String) {
+        require(text.isNotBlank())
+        nodes += PageNode.Heading(text)
+    }
+
+    fun paragraph(text: String) {
+        nodes += PageNode.Paragraph(text)
+    }
+
+    fun finish(): List<PageNode> = Collections.unmodifiableList(ArrayList(nodes))
+}
+
+fun page(block: PageBuilder.() -> Unit): Page =
+    PageBuilder().apply(block).build()
+
+fun pageExample(): Page = page {
+    title("Request help")
+    body {
+        heading("Create a request")
+        paragraph("Choose a category and describe the issue.")
+        // title("Wrong receiver") is rejected as an implicit outer DSL call.
     }
 }
 ```
 
----
+The model above stores text; it does not render or sanitize HTML. If a renderer later inserts user-controlled text into markup, escaping belongs at that output boundary. Likewise, `@DslMarker` controls a class of implicit receiver resolution; it does not validate the page, sanitize values, or make the model immutable by magic. Kotlin's official type-safe-builder guide shows how receiver lambdas and DSL markers can be used in nested DSLs.
 
-## Дерево решений: нужен ли Builder?
+This style appears in configuration and UI APIs, but similar-looking syntax does not make all of them the same GoF pattern. Ktor's routing block describes nested routes and handlers. Gradle's Kotlin DSL configures a build model. AndroidX `NotificationCompat.Builder` is a builder-shaped library API. Jetpack Compose is a declarative UI toolkit whose composable functions describe UI; it should not be taught as though every `Card { ... }` call constructs a GoF Builder product. Name the API and explain its contract rather than inferring intent from curly braces.
 
-```
-Нужно создать объект со многими параметрами?
-|
-+-- Параметры известны на этапе компиляции?
-|   +-- ДА, все сразу --> Named parameters + default values
-|   +-- ДА, но нужна "модификация" --> data class + copy()
-|   +-- НЕТ, значения вычисляются --> Builder или apply {}
-|
-+-- Нужна логика внутри конструкции? (условия, циклы)
-|   +-- ДА --> DSL Builder (receiver lambda)
-|
-+-- Порядок шагов важен?
-|   +-- ДА --> Fluent Builder с method chaining
-|
-+-- Это Java-библиотека?
-|   +-- ДА --> Используй их Builder, не оборачивай
-|
-+-- 2-3 параметра?
-    +-- ДА --> Просто конструктор. Builder = overengineering
+```mermaid
+flowchart LR
+    Outer[Page receiver] -->|body block creates nested builder| Inner[Body receiver]
+    Inner -->|same DSL marker| Scope[Implicit outer calls restricted]
+    Outer -. explicit receiver label may name outer scope .-> Inner
 ```
 
----
+## Choosing among constructor, factory, builder, and DSL
 
-## Подводные камни
+| Situation | A fitting starting point | What to verify |
+|---|---|---|
+| All values are known at one call site; defaults are truly optional. | Constructor with named/default arguments. | Does construction validate all required invariants? |
+| The caller asks for a particular representation by name or input format. | Factory function or factory object. | Is the main decision which implementation/value to create? |
+| Several choices accumulate, repeated operations are natural, or joint validation belongs at the end. | Fluent Builder. | Is the mutable state private and the finished product well defined? |
+| The input is a nested tree with a small domain vocabulary. | Receiver-based type-safe DSL. | Are receiver scope, invalid states, and output escaping explicit? |
+| Required steps must be enforced before a value can be obtained. | Staged builder or another type-state API. | Does the compile-time constraint justify extra public types? |
+| A library already exposes a builder. | Use its documented API. | What does `build()` guarantee about copying, reuse, and thread safety? |
 
-### Pitfall 1: Default values в data class не видны из Java
+A fluent method chain is not automatically safer or clearer than named arguments. Likewise, a two-field object can deserve a builder if its API must enforce a real protocol, while a large configuration can remain a simple data class when all choices are independent and validated together. Avoid hard parameter-count cutoffs.
+
+## Boundaries and common mistakes
+
+A Kotlin constructor's default values are not automatically exposed as Java overloads. Java normally sees a callable constructor with all parameters; `@JvmOverloads` can generate overloads for trailing optional parameters. Use and inspect the generated Java-facing signatures, and consider API compatibility before publishing them. Named arguments themselves are a Kotlin call-site feature, so a Java API may still choose a builder even when Kotlin callers also use it.
 
 ```kotlin
-// Kotlin:
-data class Config(val host: String = "localhost", val port: Int = 8080)
-
-// Из Java: Config("localhost", 8080) --- defaults не работают!
-// Решение: @JvmOverloads
-data class Config @JvmOverloads constructor(
-    val host: String = "localhost",
-    val port: Int = 8080
+data class ClientConfig @JvmOverloads constructor(
+    val endpoint: String = "https://api.example.test",
+    val timeoutSeconds: Int = 5,
+    val retries: Int = 2
 )
 ```
 
-### Pitfall 2: `copy()` не deep copy
+The generated overloads can then be called from Java without manually declaring each constructor: 
 
-```kotlin
-data class Team(val name: String, val members: MutableList<String>)
+```java
+public final class BuilderJavaInterop {
+    private BuilderJavaInterop() {}
 
-val team1 = Team("Alpha", mutableListOf("Alice", "Bob"))
-val team2 = team1.copy(name = "Beta")
-
-team2.members.add("Charlie")
-println(team1.members) // [Alice, Bob, Charlie] --- МУТАЦИЯ ОРИГИНАЛА!
-
-// Решение: immutable collections
-data class Team(val name: String, val members: List<String>)
+    public static void main(String[] args) {
+        ClientConfig defaults = new ClientConfig();
+        ClientConfig endpointOnly = new ClientConfig("https://staging.example.test");
+        ClientConfig configured = new ClientConfig("https://prod.example.test", 8, 4);
+        if (!defaults.getEndpoint().equals("https://api.example.test")) throw new AssertionError();
+        if (endpointOnly.getTimeoutSeconds() != 5) throw new AssertionError();
+        if (configured.getRetries() != 4) throw new AssertionError();
+        System.out.println("Builder Java interop checks: 3");
+    }
+}
 ```
 
-### Pitfall 3: Builder thread-safety
+Do not assume `data class.copy()` deeply clones nested state. The earlier `Team` example intentionally shows a shared mutable list; copying it with `members.toList()` produces a shallow snapshot for strings. For nested mutable objects, define ownership or deep-copy semantics explicitly.
 
-```kotlin
-// Builder НЕ thread-safe по умолчанию
-// Не расшаривай Builder между потоками!
-val builder = ServerConfig.Builder()
+Do not label subclassing every builder an anti-pattern. Fluent inheritance can fail when a base method returns the base builder type, breaking a subclass's chain. Self-referential generic types or covariant overrides can address that, but add complexity. Prefer composition or a DSL when they make the API easier to understand; preserve inheritance when its contract is clear and tested.
 
-// Thread 1:
-builder.hostname("server-1")
+Builders with mutable internal state are usually not safe for concurrent mutation unless designed for it. Keep each builder local to one construction flow, or synchronize and document shared use. This is separate from whether the built product is thread-safe. A builder can also be reused; then document whether each `build()` returns an independent snapshot and how later builder mutations behave.
 
-// Thread 2:
-builder.hostname("server-2")  // Race condition!
+Finally, a builder that merely copies every constructor parameter into setters can be unnecessary ceremony. Use it when its accumulation, staged choices, validation boundary, or Java-facing API solves a concrete problem. YAGNI is a reason to defer an unneeded abstraction, not a reason to skip a known validation or ownership requirement.
 
-// Решение: один builder --- один поток
-```
+## Worked review questions
 
----
+1. A configuration has a required endpoint, an optional timeout, and two independent feature flags. Which construction form keeps its valid state clearest? What would change your answer?
+2. A request allows any number of headers and validates an absolute HTTPS URL before use. Which responsibilities belong in `addHeader`, and which belong in `build()`?
+3. A builder assembles `SELECT` and `WHERE` clauses. Which inputs can be represented by an enum or fixed code, and which values must remain bound parameters?
+4. Why does `copy()` not isolate a mutable list? What guarantees does `toList()` provide for `List<String>`, and what does it not promise for a list of mutable objects?
+5. What does `@JvmOverloads` change for Java callers? Does it provide Kotlin named arguments to Java?
+6. In a nested DSL, what does `@DslMarker` restrict? What validation, escaping, and ownership questions remain?
+7. Which part of a step-builder API genuinely needs compile-time ordering? Could runtime validation at `build()` express the same contract more simply?
+8. Is a routing or UI DSL necessarily a classic GoF Builder? Identify the values it describes and the API contract that consumes them.
 
-## Проверь себя
+## Key ideas
 
-> [!question]- Почему в Kotlin named parameters заменяют 80% случаев использования Builder?
-> Named parameters решают три ключевые проблемы: (1) именование --- каждый параметр подписан, порядок не важен; (2) дефолты --- необязательные параметры не требуют null-заглушек; (3) валидация --- `init {}` блок проверяет инварианты. При этом кода в 5-8 раз меньше, чем у Java Builder. Builder нужен только когда конструкция пошаговая, динамическая или содержит логику.
+- Builder separates incomplete construction state from the resulting product; the Director in the classic pattern is optional in many practical APIs.
+- Use constructors and defaults when callers know the choices at once. There is no universal parameter-count threshold.
+- `copy()` is shallow. Kotlin's read-only collection interfaces are not a deep-immutability guarantee.
+- A useful builder makes accumulation, sequencing, validation, ownership, or a public API clearer.
+- Bind SQL values and allowlist identifiers; a builder does not neutralize injection by itself.
+- A type-safe DSL is a related way to describe nested values. `@DslMarker` narrows implicit receiver access; it does not supply validation or output escaping.
+- Java-facing APIs do not inherit Kotlin named-argument syntax; overload generation is explicit.
 
-> [!question]- В чём разница между `apply {}` и Builder для инициализации объекта?
-> `apply {}` --- это scope function для инициализации мутабельного объекта. Builder --- отдельный объект, который накапливает параметры и создаёт immutable результат через `build()`. Критическое различие: Builder может валидировать при `build()` и гарантировать immutability результата. `apply {}` просто вызывает setters --- объект остаётся мутабельным и невалидированным.
+## Where to go next
 
-> [!question]- Что делает `@DslMarker` и зачем он нужен?
-> `@DslMarker` ограничивает область видимости implicit receivers во вложенных DSL-блоках. Без него внутренний блок имеет доступ ко всем внешним receivers, что позволяет случайно вызвать метод "не того" builder. С `@DslMarker` доступен только ближайший receiver; для доступа к внешнему нужен явный `this@outer`. Все крупные Kotlin DSL (Ktor, Compose, Gradle) используют `@DslMarker`.
+| Goal | Continue with | Connection |
+|---|---|---|
+| Choose which product to create | [[factory-pattern]] | Contrasts product selection with assembling a configured value. |
+| Compare pattern intents | [[design-patterns-overview]] | Places creational patterns beside structural and behavioral patterns. |
+| Review scope functions and receiver lambdas | [[kotlin-advanced-features]] | Grounds Kotlin DSL syntax in language features. |
+| Decide whether the abstraction is worth its cost | [[dry-kiss-yagni]] | Connects construction ceremony to change and maintenance needs. |
+| Translate one API contract to another | [[adapter-pattern]] | A contrasting boundary pattern; it translates an existing provider's contract. |
+| Review class and interface guarantees | [[oop-fundamentals]] | Grounds the product contract and builder API in types and behavior. |
 
-> [!question]- Когда `copy()` на data class опасен?
-> Когда data class содержит мутабельные свойства (MutableList, MutableMap, var). `copy()` делает shallow copy --- обе копии ссылаются на один и тот же мутабельный объект. Мутация через одну копию видна через другую. Решение: использовать только immutable типы (List, Map, val) в data class.
+## References and further reading
 
-> [!question]- Почему Java-библиотеки (OkHttp, Retrofit) продолжают использовать Builder, даже будучи вызванными из Kotlin?
-> Java-библиотеки должны поддерживать Java-пользователей, у которых нет named parameters и default values. Кроме того, Builder позволяет аддитивные операции (addHeader --- добавить ещё один, а не заменить), что невозможно выразить через конструктор. Builder также гарантирует immutability результата и инкапсулирует сложную логику валидации.
+### Primary language and platform documentation
 
----
+- Kotlin documentation: [default arguments and named arguments](https://kotlinlang.org/docs/functions.html#default-arguments), [data classes](https://kotlinlang.org/docs/data-classes.html), [receiver function types](https://kotlinlang.org/docs/lambdas.html#function-types-with-receiver), and [type-safe builders and `@DslMarker`](https://kotlinlang.org/docs/type-safe-builders.html).
+- Kotlin/JVM interoperability: [generating overloads for default parameters](https://kotlinlang.org/docs/java-to-kotlin-interop.html#overloads-generation).
+- Kotlin standard library API references for [`buildList`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/build-list.html), [`buildMap`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.collections/build-map.html), and [`buildString`](https://kotlinlang.org/api/core/kotlin-stdlib/kotlin.text/build-string.html).
+- [Gradle Kotlin DSL primer](https://docs.gradle.org/current/userguide/kotlin_dsl.html), [Ktor routing](https://ktor.io/docs/server-routing.html), [AndroidX `NotificationCompat.Builder`](https://developer.android.com/reference/androidx/core/app/NotificationCompat.Builder), and [Thinking in Compose](https://developer.android.com/develop/ui/compose/mental-model). These document different APIs and are not interchangeable examples of GoF intent.
+- For query construction, see OWASP's [SQL Injection Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html) and PostgreSQL's [PREPARE documentation](https://www.postgresql.org/docs/current/sql-prepare.html). The Kotlin example only assembles a parameterized query; it does not execute or authorize one.
 
-## Ключевые карточки
+### Books and historical context
 
-В чём главная альтернатива Builder в Kotlin?
-?
-Named parameters + default values. Вместо 40+ строк Builder-класса --- одно объявление `data class` с параметрами по умолчанию. Порядок параметров не важен, необязательные имеют дефолты, валидация --- в `init {}` блоке.
+- Gamma, Helm, Johnson, and Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994), Builder chapter. Bibliographic recommendation; the book text was not retrieved for this review.
+- Joshua Bloch, *Effective Java*, 3rd edition (2018), Item 2, for the Java fluent-builder recommendation. Bibliographic recommendation; the book text was not retrieved for this review.
 
-Какие три механизма Kotlin заменяют классический Builder?
-?
-1) Named params + default values --- основной механизм для большинства случаев. 2) `copy()` на data class --- иммутабельная модификация существующего объекта. 3) `apply {}` --- scope function для инициализации мутабельного объекта.
-
-Что такое receiver lambda и как она связана с DSL?
-?
-Receiver lambda --- функция с типом `T.() -> Unit`, где T доступен как `this` внутри лямбды. Это основа Kotlin DSL: `fun html(block: HTML.() -> Unit)` позволяет внутри блока вызывать методы HTML напрямую. Используется в Ktor routing, Compose UI, Gradle DSL.
-
-Когда Builder всё-таки нужен в Kotlin?
-?
-1) DSL builders с логикой внутри (условия, циклы). 2) Type-safe builders (Ktor, Compose, Gradle). 3) Пошаговая конструкция с порядком шагов. 4) Fluent API для библиотечных пользователей. 5) Java-совместимые библиотеки (OkHttp, Retrofit).
-
-Что такое @DslMarker и какую проблему решает?
-?
-Аннотация, ограничивающая implicit receivers во вложенных DSL-блоках. Без неё внутренний builder имеет доступ к методам всех внешних builders, что ведёт к коварным багам. С @DslMarker доступен только ближайший receiver; для внешнего нужен явный `this@outer`.
-
-Чем `copy()` отличается от Builder при модификации объекта?
-?
-`copy()` создаёт новый экземпляр data class с изменёнными полями. Это shallow copy --- мутабельные вложенные объекты расшариваются. Builder накапливает параметры и создаёт совершенно новый объект при `build()`. Для иммутабельных data class `copy()` проще; для объектов со сложной инициализацией --- Builder.
-
-Почему Builder + наследование --- антипаттерн?
-?
-Метод chaining возвращает тип базового Builder, не дочернего: `ChildBuilder().name("x")` возвращает `BaseBuilder`, и метод `.extra("y")` недоступен. В Java решают через generics self-type (`<T extends Builder<T>>`). В Kotlin лучше не наследовать Builder, а использовать composition или DSL.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Фундамент | [[design-patterns-overview]] | Обзор всех GoF паттернов и когда их применять |
-| Связанный паттерн | [[factory-pattern]] | Factory решает "какой объект создать", Builder --- "как его создать" |
-| Kotlin-возможности | [[kotlin-advanced-features]] | Receiver lambdas, extensions, delegates --- инструменты для DSL |
-| Принципы | [[dry-kiss-yagni]] | YAGNI помогает решить: нужен Builder или хватит конструктора |
-| Обзор | [[design-patterns-overview]] | Вернуться к карте раздела Design Patterns |
-
----
-
-## Источники
-
-### Теоретические основы
-- **Gamma E. et al. (1994). Design Patterns. Addison-Wesley.** — оригинальный Builder: Director + abstract Builder для пошагового конструирования
-- **Bloch J. (2001/2018). Effective Java, Item 2.** — Fluent Builder без Director, каноническая Java-формулировка
-- **Norvig P. (1996). Design Patterns in Dynamic Languages.** — Builder как пример паттерна, упрощаемого языковыми фичами
-
-### Практические руководства
-- Gamma E. et al. (1994). *Design Patterns: Elements of Reusable Object-Oriented Software* --- оригинальное описание Builder pattern в GoF каталоге
-- Bloch J. (2018). *Effective Java*, 3rd Edition, Item 2: "Consider a builder when faced with many constructor parameters" --- классическая формулировка Builder для Java
-- Moskala M. (2022). *Effective Kotlin*, Item 34: "Consider a primary constructor with named optional parameters" --- почему в Kotlin Builder обычно не нужен
-- [Kotlin Documentation: Type-safe builders](https://kotlinlang.org/docs/type-safe-builders.html) --- официальная документация по DSL builders
-- [Kotlin-ifying a Builder Pattern (Google Developers)](https://medium.com/google-developers/kotlin-ifying-a-builder-pattern-e5540c91bdbe) --- миграция Java Builder в идиоматичный Kotlin
-- [Kotlin Builder Pattern (asvid.github.io)](https://asvid.github.io/kotlin-builder-pattern) --- обзор альтернатив Builder в Kotlin
-- [Domain-Specific Languages in Kotlin (Xebia)](https://xebia.com/blog/domain-specific-languages-in-kotlin-the-type-safe-builder-pattern/) --- type-safe builder pattern для DSL
-- [Building Type-safe DSLs with Kotlin (carrion.dev)](https://carrion.dev/en/posts/building-type-safe-dsls/) --- от основ до продвинутых паттернов DSL
-
----
-
-*Проверено: 2026-02-19*
+*Technical review: 2026-11-06.*

@@ -40,6 +40,17 @@
 **/__pycache__/
 **/.idea/
 **/.vscode/
+**/.gradle/
+**/.kotlin/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.venv/
+**/venv/
+**/node_modules/
+**/build/
+**/target/
+900-system/_audits/
 
 # Step 4b: Deny PRIVATE / PROJECT / PERSONAL shapes anywhere.
 # Rationale: this repo is public and only holds general knowledge for learning.
@@ -76,11 +87,28 @@ Untitled *
 *~
 *.pyc
 *.pyo
+*.class
+*.jar
+*.dex
+*.apk
+*.aab
+*.o
+*.so
+*.dylib
+*.log
+*.sqlite
+*.db
 *.iml
 *.pem
 *.key
+*.p12
+*.keystore
+*.jks
 .env
 .env.*
 credentials.json
 secrets.json
+service-account*.json
+id_rsa*
+id_ed25519*
 Thumbs.db

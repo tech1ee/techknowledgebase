@@ -20,8 +20,8 @@ related:
   - "[[kotlin-collections]]"
   - "[[functional-programming]]"
   - "[[kotlin-coroutines]]"
+type: concept
 ---
-
 # Kotlin ФП: лямбды, scope functions, inline
 
 > **TL;DR:** Функции в Kotlin — first-class citizens. Scope functions: `let` для null-safety (возвращает результат), `apply` для конфигурации (возвращает объект). `inline` устраняет overhead лямбд (объект в heap → inline код). `reified` сохраняет generic тип в runtime. Trailing lambda `list.map { it * 2 }` делает DSL естественным. Arrow-kt для full FP: Either, IO, validated.

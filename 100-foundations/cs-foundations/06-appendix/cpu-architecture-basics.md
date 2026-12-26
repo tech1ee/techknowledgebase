@@ -1,9 +1,11 @@
 ---
-title: "CPU Architecture: что должен знать программист"
+title: "CPU architecture: instructions, pipelines, prediction and locality"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 19
+area: cs-foundations
+confidence: high
+reading_time: 32
 difficulty: 5
 status: published
 tags:
@@ -12,647 +14,181 @@ tags:
   - level/intermediate
 related:
   - "[[memory-model-fundamentals]]"
-  - "[[processes-threads-fundamentals]]"
+  - "[[compilation-pipeline]]"
+  - "[[os-scheduling]]"
 prerequisites:
   - "[[cs-foundations-overview]]"
 ---
 
-# CPU Architecture: что должен знать программист
+# CPU architecture: instructions, pipelines, prediction and locality
 
-> **TL;DR:** CPU выполняет инструкции через цикл Fetch → Decode → Execute. Регистры — сверхбыстрая память внутри CPU (1 cycle access). Cache hierarchy: L1 (1-3 cycles, 32-128 KB) → L2 (~10 cycles, 256 KB-1 MB) → L3 (~40 cycles, 4-64 MB) → RAM (~100+ cycles). Cache miss дорогой: ~100x медленнее cache hit. Для производительности: data locality, cache-friendly patterns, избегать branch misprediction.
+A CPU executes an instruction-set contract using a particular hardware implementation. The instruction set defines visible operations and state; the implementation determines how instructions move through pipelines, compete for resources, obtain data and overlap with other work. Understanding both levels helps explain why source-code size, instruction count, clock frequency and elapsed time can tell different stories.
 
----
+This chapter develops that distinction through registers, instruction execution, branch prediction and memory locality. Its [cache and predictor models](examples/cpu_models.py) have deliberately small, explicit rules. The [native runner](examples/check_cpu_layout.py) checks actual data layout and compiler vectorization on the installed host. Model results and compiler artifacts answer useful questions without pretending to measure an undocumented processor's cache misses or prediction accuracy.
 
-## Prerequisites
+Read [[memory-model-fundamentals]] alongside this chapter for object lifetime and address spaces. [[compilation-pipeline]] explains how source operations become target instructions, while [[os-scheduling]] explains which runnable work receives processor time. These layers interact without becoming the same abstraction.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Memory Model** | Понимание stack/heap | [[memory-model-fundamentals]] |
+## Separate ISA, microarchitecture and ABI
 
----
+An instruction set architecture, or ISA, specifies programmer-visible instructions, registers and associated behavior. Microarchitecture is the implementation: pipelines, execution units, physical registers, predictors, caches and related mechanisms. An ABI adds conventions used by independently compiled components, including calls and data representation.
 
-## Терминология
+Two processors implementing a compatible ISA can have different execution widths, cache arrangements, prediction behavior and power/performance characteristics. Two platforms using the same architecture family can also require different ABIs and operating-system interfaces. A CPU name alone does not determine whether a binary and its libraries will run correctly.
 
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **CPU** | Центральный процессор | Мозг компьютера |
-| **Register** | Сверхбыстрая память в CPU | Карманы рабочего |
-| **Cache** | Быстрая память между CPU и RAM | Ящик рабочего стола |
-| **Pipeline** | Конвейер выполнения инструкций | Конвейер на заводе |
-| **ALU** | Арифметико-логическое устройство | Калькулятор |
-| **Instruction** | Команда для CPU | Задача для работника |
-
----
-
-## Теоретические основы
-
-### Формальное определение
-
-> **CPU (Central Processing Unit)** — устройство, исполняющее инструкции программы через цикл Fetch → Decode → Execute. Формальная модель: конечный автомат с доступом к регистровому файлу и памяти.
-
-### Историческая атрибуция
-
-| Концепция | Автор | Год | Вклад |
-|-----------|-------|-----|-------|
-| **Von Neumann Architecture** | von Neumann, J. | 1945 | Stored-program computer: данные и инструкции в одной памяти |
-| **Pipelining** | IBM (Stretch) | 1961 | Конвейерное выполнение: несколько инструкций одновременно |
-| **Cache Memory** | Wilkes, M. | 1965 | "Slave memory" — быстрый буфер между CPU и RAM |
-| **RISC** | Patterson & Ditzel | 1980 | Reduced Instruction Set — простые инструкции, быстрый pipeline |
-| **CISC** | Intel (x86) | 1978 | Complex Instruction Set — мощные инструкции, сложный decode |
-| **Superscalar** | IBM RS/6000 | 1990 | Несколько инструкций за такт (ILP) |
-| **Out-of-Order** | Tomasulo, R. (IBM) | 1967 | Переупорядочивание инструкций для максимальной утилизации |
-| **Branch Prediction** | Smith, J.E. | 1981 | Предсказание условных переходов (95%+ accuracy) |
-
-### Memory Hierarchy: формальная модель
-
-```
-               Latency     Size        Cost/GB
-Registers      ~0.3 ns     ~1 KB       $$$$$$
-L1 Cache       ~1 ns       32-128 KB   $$$$$
-L2 Cache       ~4 ns       256KB-1MB   $$$$
-L3 Cache       ~10 ns      4-64 MB     $$$
-RAM            ~100 ns     8-64 GB     $$
-SSD            ~100 μs     256GB-4TB   $
-HDD            ~10 ms      1-20 TB     ¢
+```mermaid
+flowchart LR
+    A[Language and memory rules] --> B[Compiler and ABI conventions]
+    B --> C[ISA-visible instructions and registers]
+    C --> D[Microarchitecture: scheduling and execution]
+    D --> E[Caches, translation and memory system]
+    C --> F[Several compatible implementations can differ internally]
 ```
 
-> **Принцип локальности (Denning, 1968):**
-> - **Temporal locality:** если данные использованы, они скоро будут использованы снова
-> - **Spatial locality:** если данные по адресу `A` использованы, данные по адресу `A+1` скоро будут использованы
->
-> Cache exploits locality: 90%+ hit rate при правильной организации данных.
+The current [RISC-V RV32I specification](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html) provides a concrete ISA example: 32 architectural integer registers with XLEN 32, with `x0` fixed to zero, plus the program counter. This is a statement about that base ISA, not a universal register count for all CPUs. Architectural register names also do not enumerate every physical storage entry used by an out-of-order implementation.
 
-### Amdahl's Law для CPU
+RISC and CISC describe instruction-set design traditions, not a direct energy-efficiency or throughput ranking. Instruction encodings, extensions, decoding and internal execution can differ. In particular, “RISC means every instruction in the entire architecture always has one fixed length” overlooks instruction-set extensions and the distinction between a base ISA and a complete implementation.
 
-> При `N` ядрах и `s` — доле sequential кода: `Speedup = 1 / (s + (1-s)/N)`
+## Registers hold working state under a compiler's allocation decisions
 
-Практическое следствие: оптимизация однопоточной производительности (IPC, cache, branch prediction) часто важнее добавления ядер.
+An arithmetic instruction can consume values from registers rather than fetching each source operand from ordinary memory. The ISA distinguishes integer, floating-point, vector and control-related state in ways specific to the architecture. A source variable may be held in a register, spilled to memory, represented through another value or optimized away.
 
----
+The compiler's allocation decision depends on live ranges, calling conventions, register classes and other constraints. A hundred temporaries need not be live simultaneously. Conversely, a small source expression can require many loads or intermediate operations. [[native-compilation-llvm]] connects this to target lowering and register allocation.
 
-## Зачем это знать
+Calling registers “one-cycle memory” hides the difference between instruction latency, throughput, dependencies, execution ports and bypass paths. The useful question is which operations and dependencies limit the measured code on the target, rather than whether a named storage category has one universal access time.
 
-Большинство разработчиков воспринимают процессор как "чёрный ящик": подаёшь код — получаешь результат. Но эта абстракция ломается, когда ты сталкиваешься с performance-проблемами, которые невозможно объяснить на уровне алгоритмов. Два алгоритма с одинаковой O(n) сложностью, но один работает в 8 раз быстрее — почему? Сортировка массива перед обработкой ускоряет цикл в 5 раз — как? Ответы лежат на уровне CPU.
+## A pipeline improves overlap, not every instruction's latency
 
-Для мобильного разработчика это особенно актуально. Смартфоны работают на ARM-процессорах с ограниченным энергобюджетом. Неэффективный код не просто медленный — он разряжает батарею. Понимание pipeline, cache hierarchy и branch prediction позволяет писать код, который работает "с процессором", а не "против него".
+Fetch, decode, execute, memory access and completion form a useful teaching sequence. Real implementations can divide, combine, repeat or overlap such work in much richer ways. MIT's [pipelining unit](https://ocw.mit.edu/courses/6-004-computation-structures-spring-2017/pages/c15/) supplies a learning route through a five-stage teaching processor, data hazards and control hazards; it is not a claim that a current commercial CPU has exactly those stages.
 
-> **Ключевая идея:** CPU — не просто "быстрый калькулятор". Это сложная система с предсказанием, конвейером и многоуровневым кэшем. Код, который учитывает эти механизмы, может быть на порядок быстрее "наивного" кода с тем же алгоритмом.
+For an ideal five-stage model with one cycle per stage, no hazards and one new instruction admitted per cycle, five independent instructions complete in nine cycles: five to fill the first instruction's path and four more completions. Without overlap, the same five stage sequences take 25 cycles in that model. The finite batch therefore gains less than the limiting fivefold throughput improvement.
 
----
+| Property | Ideal five-stage example | Why it matters |
+|---|---|---|
+| Latency of one instruction | Five model cycles | Pipelining has not made its whole path one cycle. |
+| Steady completion interval | One model cycle | Different instructions overlap. |
+| Five-instruction batch | Nine model cycles | Fill and drain effects matter for finite work. |
+| A dependency or unavailable resource | Can delay progress | The ideal completion interval requires its assumptions. |
 
-## Историческая справка
+A data hazard arises when an operation needs a result that is not ready. A structural hazard concerns competing use of a resource; a control hazard concerns which instructions should execute next. Forwarding, scheduling, prediction and other mechanisms can reduce stalls, so a dependency does not automatically stop the whole processor for a fixed number of cycles.
 
-Первый коммерчески успешный микропроцессор — **Intel 4004** (1971) — выполнял одну инструкцию за 10.8 микросекунд (около 740 КГц). Он не имел ни кэша, ни pipeline — каждая инструкция выполнялась последовательно от начала до конца.
+For a simplified fixed-frequency compute interval, time can be modeled as instruction count multiplied by average cycles per instruction, divided by clock frequency. Real elapsed time also reflects the workload, stalls, changing frequencies, scheduling and waiting. Increasing frequency or counting fewer source instructions does not alone establish an application speedup.
 
-В 1985 году Intel выпустил **386**, первый x86-процессор с pipeline. А в 1989 году **Intel i486** ввёл встроенный кэш (8 KB L1) — до этого кэш был отдельной микросхемой на материнской плате. Идея pipeline пришла из промышленности: Генри Форд показал, что конвейерная сборка автомобилей в разы быстрее, чем если один рабочий собирает машину целиком.
+## Prediction follows patterns, not just outcome percentages
 
-Patterson и Hennessy в своей книге "Computer Organization and Design" (1-е издание 1994) формализовали подход к объяснению архитектуры процессоров для программистов. Они ввели концепцию RISC (Reduced Instruction Set Computer), противопоставив её CISC (Complex Instruction Set Computer, x86). ARM — классический пример RISC-архитектуры. Сегодня граница размылась: современные x86-процессоры внутри разбивают CISC-инструкции на RISC-подобные микрооперации.
+A branch predictor tries to keep useful work flowing before a branch outcome is resolved. A wrong prediction can require discarding speculative architectural results and continuing from the correct path. The cost depends on the processor and execution context. Speculative activity can still affect microarchitectural state, so “discarded” does not mean that no security-relevant trace can remain.
 
-Революционная статья Ульриха Дреппера "What Every Programmer Should Know About Memory" (2007) показала, что для современных программ bottleneck — не вычисления, а **доступ к памяти**. Процессор может выполнять миллиарды операций в секунду, но если данные не в кэше, он простаивает, ожидая ответа от RAM. Эта статья изменила мышление поколения программистов.
+A two-bit saturating counter is a small teaching predictor. States 0 and 1 predict not-taken; states 2 and 3 predict taken. A taken outcome increments toward 3, while not-taken decrements toward 0:
 
----
-
-## ПОЧЕМУ программисту знать CPU
-
-### Проблема: код медленный, и непонятно почему
-
-```kotlin
-// Вариант A: ~100ms
-for (i in 0 until rows) {
-    for (j in 0 until cols) {
-        sum += matrix[i][j]  // Row-major: cache-friendly
-    }
-}
-
-// Вариант B: ~800ms (8x медленнее!)
-for (j in 0 until cols) {
-    for (i in 0 until rows) {
-        sum += matrix[i][j]  // Column-major: cache-unfriendly
-    }
-}
+```mermaid
+flowchart LR
+    A[0: strongly not-taken] -->|Taken| B[1: weakly not-taken]
+    B -->|Taken| C[2: weakly taken]
+    C -->|Taken| D[3: strongly taken]
+    D -->|Not taken| C
+    C -->|Not taken| B
+    B -->|Not taken| A
+    A -->|Not taken| A
+    D -->|Taken| D
 ```
 
-Оба делают одно и то же, но разница в 8 раз. Понимание CPU объясняет почему.
+The “two errors are required to change the prediction” shorthand applies from a strong state under opposite outcomes. From weakly not-taken state 1, one taken outcome changes the state to 2 and flips the next prediction. That distinction is checked directly in the retained tests.
 
-### Что даёт понимание CPU
+Outcome frequency alone cannot determine accuracy. Starting this model in state 1 and alternating taken/not-taken makes every prediction wrong: it oscillates between states 1 and 2. A modern predictor with history can behave differently on the same sequence. Neither a 50/50 outcome count nor a sorted array's shape is a substitute for the actual predictor and generated instruction stream.
 
-- Объяснение "магических" оптимизаций
-- Понимание почему branches дорогие
-- Выбор правильных структур данных
-- Отладка performance проблем
+The sorted transition also has a precise counterexample. Run the Python excerpts from this chapter's `examples` directory:
 
----
+```python
+from cpu_models import TwoBitPredictor
 
-## ЧТО такое CPU
-
-### Основные компоненты
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    CPU ARCHITECTURE                         │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   ┌─────────────────────────────────────────────────────┐  │
-│   │                    CPU CORE                          │  │
-│   │  ┌───────────────┐    ┌───────────────┐            │  │
-│   │  │   REGISTERS   │    │  CONTROL UNIT │            │  │
-│   │  │ ───────────── │    │ ───────────── │            │  │
-│   │  │ PC, SP, R0-R15│    │ Fetch/Decode  │            │  │
-│   │  │ FLAGS, etc.   │    │ Control logic │            │  │
-│   │  └───────────────┘    └───────────────┘            │  │
-│   │                                                      │  │
-│   │  ┌───────────────┐    ┌───────────────┐            │  │
-│   │  │     ALU       │    │     FPU       │            │  │
-│   │  │ ───────────── │    │ ───────────── │            │  │
-│   │  │ +, -, *, /    │    │ Float ops     │            │  │
-│   │  │ AND, OR, XOR  │    │               │            │  │
-│   │  └───────────────┘    └───────────────┘            │  │
-│   │                                                      │  │
-│   │  ┌─────────────────────────────────────────┐       │  │
-│   │  │              L1 CACHE                    │       │  │
-│   │  │  I-Cache (instructions) + D-Cache (data) │       │  │
-│   │  └─────────────────────────────────────────┘       │  │
-│   └─────────────────────────────────────────────────────┘  │
-│                          │                                  │
-│                          ▼                                  │
-│   ┌─────────────────────────────────────────────────────┐  │
-│   │                    L2 CACHE                          │  │
-│   └─────────────────────────────────────────────────────┘  │
-│                          │                                  │
-│                          ▼                                  │
-│   ┌─────────────────────────────────────────────────────┐  │
-│   │              L3 CACHE (shared)                       │  │
-│   └─────────────────────────────────────────────────────┘  │
-│                          │                                  │
-│                          ▼                                  │
-│   ┌─────────────────────────────────────────────────────┐  │
-│   │                    RAM                               │  │
-│   └─────────────────────────────────────────────────────┘  │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+predictor = TwoBitPredictor(1)
+events = [predictor.step(outcome) for outcome in [False] * 8 + [True] * 8]
+assert sum(predicted != actual for predicted, actual, _ in events) == 2
 ```
 
----
+In this model, the long not-taken run reaches state 0, so the transition to taken costs two mistakes. “Sorted data always causes exactly one misprediction” is false. Sorting also has a cost and may change required ordering; a compiler can transform a source condition into vector or branchless operations. Treat rearrangement and branchless code as measured alternatives, not universal readability or performance improvements.
 
-## Регистры: самая быстрая память
+## Caches exploit spatial and temporal locality
 
-### Типы регистров
+Spatial locality means useful accesses tend to be near one another; temporal locality means recently used information is likely to be needed again. A cache stores blocks or lines and decides where a block can reside and which block to replace. Capacity, associativity, replacement, write policy, prefetching and the surrounding hierarchy all influence the result.
 
-| Регистр | Назначение |
-|---------|------------|
-| **Program Counter (PC)** | Адрес следующей инструкции |
-| **Stack Pointer (SP)** | Вершина стека |
-| **Instruction Register (IR)** | Текущая инструкция |
-| **General Purpose (R0-R15)** | Данные для вычислений |
-| **Flags/Status** | Результаты сравнений (zero, carry) |
+MIT's [cache and memory-hierarchy unit](https://ocw.mit.edu/courses/6-004-computation-structures-spring-2017/pages/c14/) provides a structured learning route. The retained model is simpler: read-only accesses, power-of-two set/line counts, exact LRU within each set and no translation, prefetching or coherence. For abstract byte address `a`, its block is `a // line_bytes` and its set is `block % number_of_sets`.
 
-### Регистры x86-64
+A hit refreshes the modeled block's recency. A miss inserts it and may evict another block in that set. Two alternating addresses can conflict even when other sets are empty; increasing associativity can change that trace. A working set larger than available capacity creates a different pressure. These mechanisms explain more than a universal table of L1/L2/L3 sizes and cycle counts.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                x86-64 GENERAL PURPOSE REGISTERS             │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   64-bit    32-bit    16-bit    8-bit                      │
-│   ───────   ───────   ───────   ───────                    │
-│   RAX       EAX       AX        AL        Accumulator      │
-│   RBX       EBX       BX        BL        Base             │
-│   RCX       ECX       CX        CL        Counter          │
-│   RDX       EDX       DX        DL        Data             │
-│   RSI       ESI       SI        SIL       Source Index     │
-│   RDI       EDI       DI        DIL       Dest Index       │
-│   RSP       ESP       SP        SPL       Stack Pointer    │
-│   RBP       EBP       BP        BPL       Base Pointer     │
-│   R8-R15    R8D-R15D  R8W-R15W  R8B-R15B  Additional       │
-│                                                             │
-│   Доступ: 1 cycle (< 1 ns)                                 │
-│   Количество: ограничено (~16 GPR)                         │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+The native host reports a 128-byte cache-line value through a read-only OS query. The teaching model below deliberately uses 16-byte lines so four-element groups fit on a small diagram. Neither that model nor one OS metadata value specifies the complete cache topology of all cores. Cache levels and sharing arrangements vary, so an L3 row should not be assumed for every processor.
+
+## Follow a layout through a declared cache
+
+Consider a packed row-major 4×4 array of four-byte elements. With an initially empty model containing two sets, one line per set and 16-byte lines, row-first traversal incurs four misses. Column-first traversal incurs sixteen because the repeated stride conflicts with the small available storage.
+
+![Visit order and hits or misses for two traversals under the declared cache model](figures/cache-traversal-model.png)
+
+The [standalone SVG](figures/cache-traversal-model.svg) and [figure generator](examples/plot_cache_trace.py) preserve the model and visit data. The numbers inside cells are visit order, not timing. The calculation is executable:
+
+```python
+from cpu_models import matrix_addresses, trace_cache
+
+row = trace_cache(matrix_addresses(4, 4, "row"))
+column = trace_cache(matrix_addresses(4, 4, "column"))
+assert (row["misses"], column["misses"]) == (4, 16)
+assert trace_cache(matrix_addresses(4, 4, "column"), sets=4)["misses"] == 4
 ```
 
-### Почему регистры быстрые
+The final line is the counterexample to “every column access always misses.” Once all four lines fit under the declared mapping, the cold traversal needs only four misses. Hardware prefetching, different cache geometry, tiled loops or another matrix size can change the tradeoff again. Also verify the language's actual layout: a nested managed collection is not automatically the same packed matrix as a C array.
 
-- Физически внутри CPU
-- Нет bus latency
-- Прямое подключение к ALU
-- Hardware address (не memory address)
+An array of structures keeps each entity's fields together. A structure of arrays separates fields into streams. In another retained model trace, reading one four-byte field from eight 16-byte records needs eight misses, while eight packed field values need two. If an operation needs all fields of one entity, or follows a different update pattern, the tradeoff changes. Choose the layout from the actual field-use pattern.
 
----
+Randal E. Bryant and David R. O'Hallaron's [cache-blocking web aside](https://csapp.cs.cmu.edu/3e/waside/waside-blocking.pdf) explains improving temporal locality by completing useful work on blocks. Its examples are teaching material, not current hardware measurements. Their [Computer Systems: A Programmer's Perspective site](https://csapp.cs.cmu.edu/3e/home.html) connects representation, processors, memory, linking and concurrency into a deeper textbook route.
 
-## Instruction Cycle: как CPU работает
+## Use average-cost formulas with compatible units
 
-### Fetch → Decode → Execute
+A cache-hit percentage is insufficient without the cost of misses and the conditional behavior of later levels. In an additive two-cache teaching model, let L1 lookup cost be `t1`, its miss probability `m1`, additional L2 lookup cost `t2`, conditional L2 miss probability `m2` and additional memory cost `tm`. Average cost is `t1 + m1 * (t2 + m2 * tm)`.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 INSTRUCTION CYCLE                           │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   1. FETCH                                                  │
-│      ┌─────────┐                                           │
-│      │ Memory  │──▶ Загрузить инструкцию по адресу в PC    │
-│      └─────────┘    PC++                                   │
-│           │                                                 │
-│           ▼                                                 │
-│   2. DECODE                                                 │
-│      ┌─────────┐                                           │
-│      │ Decoder │──▶ Определить операцию                    │
-│      └─────────┘    Определить операнды                    │
-│           │                                                 │
-│           ▼                                                 │
-│   3. EXECUTE                                                │
-│      ┌─────────┐                                           │
-│      │   ALU   │──▶ Выполнить операцию                     │
-│      └─────────┘    (сложение, сравнение, etc.)            │
-│           │                                                 │
-│           ▼                                                 │
-│   4. MEMORY (опционально)                                  │
-│      ┌─────────┐                                           │
-│      │ Memory  │──▶ Load/Store данных                      │
-│      └─────────┘                                           │
-│           │                                                 │
-│           ▼                                                 │
-│   5. WRITE BACK                                             │
-│      ┌─────────┐                                           │
-│      │Register │──▶ Записать результат                     │
-│      └─────────┘                                           │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+The word additional matters: mixing an end-to-end L2 latency with a formula that already counted L1 can double-count work. Likewise, an overall memory-miss rate is different from the conditional miss rate among requests that reached L2. Real overlap, queuing and memory-level parallelism make this serial model an approximation.
 
-### Pipeline: сборочный конвейер внутри процессора
+For hypothetical costs 1, 10 and 100, with miss rates 1/10 and 1/5, the model yields 4 in the same cost units. This is checked with exact rational arithmetic; it is not a measured four-cycle average on the native host.
 
-Аналогия с заводским конвейером — лучший способ понять pipeline. Представь фабрику по сборке смартфонов. Без конвейера: один рабочий берёт корпус, вставляет плату, ставит экран, закручивает винты, кладёт в коробку. Следующий смартфон начинается только после полной сборки предыдущего. Если каждый этап занимает 1 минуту, а этапов 5 — один смартфон за 5 минут.
+Gene M. Amdahl's [1967 bibliographic record](https://api.crossref.org/works/10.1145/1465482.1465560) identifies the root of another useful bound. For fixed work with parallelizable fraction `p`, ideal speedup on `N` workers is `1 / ((1-p) + p/N)` under the model's assumptions. With `p = 0.8` and four workers it is 2.5; even an arbitrarily large worker count approaches a limit of 5 when the remaining fraction stays serial. Communication, imbalance and memory bottlenecks can reduce actual gains.
 
-С конвейером: 5 рабочих, каждый делает один этап. Пока первый рабочий вставляет плату в корпус #2, второй ставит экран на корпус #1. Каждую минуту с конвейера сходит готовый смартфон (после начального "разогрева"). Вместо 1 смартфона за 5 минут — 1 смартфон каждую минуту. Ускорение в 5 раз, при тех же рабочих.
+## Coherence, consistency and synchronization answer different questions
 
-CPU pipeline работает по тому же принципу. Каждая инструкция разбивается на этапы (stages), и несколько инструкций обрабатываются одновременно — каждая на своём этапе. Современные процессоры имеют от 14 (ARM Cortex-A78) до 20+ стадий pipeline (Intel Core).
+Coherence concerns agreement about a memory location across participating caches. Memory consistency concerns permitted ordering observations across operations. A coherent system does not automatically provide sequential consistency for all code, and independent instructions can execute out of order while retirement preserves the required architectural contract.
 
-Но pipeline имеет уязвимость: если одна инструкция зависит от результата предыдущей, конвейер **останавливается** (stall). Это как если второй рабочий не может ставить экран, пока первый не вставит плату. Три типа проблем: **data hazard** (одна инструкция ждёт результат другой), **control hazard** (условный переход — CPU не знает, какую следующую инструкцию загружать) и **structural hazard** (два этапа хотят использовать один ресурс одновременно).
+The [RISC-V RVWMO specification](https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html) explicitly defines a weakly ordered memory model. The [Linux memory-barrier guide](https://docs.kernel.org/core-api/wrappers/memory-barriers.html) distinguishes compiler and CPU barriers and warns that its explanatory document is not the complete formal specification. Its kernel primitives should not be copied into application code as substitutes for the language's synchronization API.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    CPU PIPELINE                             │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Без pipeline: 5 инструкций = 25 cycles                   │
-│   ┌─────┬─────┬─────┬─────┬─────┐                          │
-│   │ I1  │ I2  │ I3  │ I4  │ I5  │                          │
-│   │FDEXW│FDEXW│FDEXW│FDEXW│FDEXW│                          │
-│   └─────┴─────┴─────┴─────┴─────┘                          │
-│   Cycles: 5 + 5 + 5 + 5 + 5 = 25                           │
-│                                                             │
-│   С pipeline: 5 инструкций = 9 cycles                      │
-│   Cycle:  1   2   3   4   5   6   7   8   9                │
-│   I1:     F   D   E   X   W                                │
-│   I2:         F   D   E   X   W                            │
-│   I3:             F   D   E   X   W                        │
-│   I4:                 F   D   E   X   W                    │
-│   I5:                     F   D   E   X   W                │
-│                                                             │
-│   F=Fetch, D=Decode, E=Execute, X=Memory, W=WriteBack      │
-│                                                             │
-│   Выигрыш: почти 3x быстрее!                               │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+For application reasoning, use the relevant language memory model and synchronization contracts. [[os-synchronization]] connects publication and happens-before relations to threads; [[memory-safety-ownership]] distinguishes ownership from synchronization. A CPU ordering rule does not make a racy C program defined, and a compiler barrier alone does not establish every inter-core ordering property.
 
-### Pipeline Hazards и Branch Prediction
+False sharing occurs when independent data updated by different workers shares a coherence granule and causes unnecessary ownership traffic under that access pattern. It does not require both workers to modify the same language variable. Padding, partitioning work or changing layout may help after measurement, but can increase memory use or harm locality elsewhere. Not every write to a shared line causes an identical invalidation cost.
 
-**Branch misprediction:** CPU предсказывает направление branch. Если ошибся — pipeline flush (~10-20 cycles penalty).
+An OS context switch also does not inherently erase every data cache. Different work can compete for cache capacity, and translation state or mitigation behavior has its own rules. Distinguish those effects from a universal cache-flush story; [[os-memory-management]] and [[os-scheduling]] develop the relevant OS boundaries.
 
-```kotlin
-// Непредсказуемый branch — дорого для процессора
-if (random() > 0.5) {  // 50/50 — CPU не может предсказать
-    doA()
-} else {
-    doB()
-}
+## SIMD is another kind of parallel work
 
-// Предсказуемый branch — почти бесплатный
-if (user.isAdmin) {  // Обычно false — CPU быстро учится
-    showAdminPanel()
+Single-instruction multiple-data operations process several lanes under an instruction model. They differ from assigning tasks to multiple threads or cores. The compiler can vectorize a loop when its legality and cost analysis support the transformation; [LLVM's vectorizer guide](https://llvm.org/docs/Vectorizers.html) explains dependencies, alias checks and cost decisions.
+
+The native lab compiles this actual function:
+
+```c
+void scale_nonoverlap(const float * restrict input, float * restrict output, size_t count) {
+    for (size_t i = 0; i < count; ++i) output[i] = input[i] * 2.0f + 1.0f;
 }
 ```
 
-Этот код иллюстрирует важную разницу: первый if непредсказуем (50/50), и процессор будет ошибаться примерно в половине случаев. Каждая ошибка — потеря 10-20 тактов на сброс pipeline. Второй if предсказуем (почти всегда false), и после нескольких итераций процессор научится всегда предсказывать false с точностью ~99%.
+The caller supplies separate arrays that satisfy the relevant non-overlap promise. The installed Apple Clang 21 run emits vectorization remarks and `<4 x float>` operations within this function's LLVM body. Small exactly representable inputs and disabled floating-point contraction make the result check straightforward. The runner checks all outputs as one aggregate array condition and preserves sentinels on both sides.
 
----
+This establishes actual compiler vectorization for the fixture. It does not measure native SIMD throughput, physical cache behavior or a speedup over scalar code. Passing overlapping storage while making an invalid `restrict` promise would change the correctness question; it is not a safe performance experiment. Other loops may require runtime alias checks or remain scalar.
 
-## Branch Prediction: КАК процессор "угадывает" будущее
+## Inspect evidence before choosing an optimization
 
-### Проблема: конвейер не знает, куда идти
+The native C lab also reports actual sizes, alignment and field offsets. Both matrix traversal functions produce 120 for the same elements, and the tested particle structure occupies 16 bytes on this ABI. Optimized native output does not prove that source-level loads occurred in their written order or that a timing difference exists: the compiler can transform or eliminate work.
 
-Когда pipeline встречает условный переход (if/else, цикл), возникает дилемма: какую следующую инструкцию загружать? Результат сравнения станет известен только через несколько тактов (когда инструкция сравнения дойдёт до стадии Execute). Но pipeline не может ждать — каждый такт он должен загружать новую инструкцию.
+Run the retained checks from this chapter's directory with Python 3 and, for native evidence, the tested macOS/Xcode command-line environment:
 
-Решение — **branch prediction** (предсказание переходов). CPU "угадывает", куда пойдёт ветвление, и начинает выполнять инструкции из предсказанной ветки **спекулятивно** (speculative execution). Если угадал — выигрыш: никакого простоя. Если ошибся — **pipeline flush**: все спекулятивно выполненные инструкции выбрасываются, и pipeline начинает заполняться заново.
-
-### Аналогия: навигатор в автомобиле
-
-Представь, что ты едешь по шоссе со скоростью 100 км/ч и приближаешься к развилке. Навигатор должен сказать "налево" или "направо", но связь с интернетом плохая, и ответ придёт через 5 секунд. Если ты остановишься и подождёшь — потеряешь 5 секунд. Если угадаешь правильно — ни секунды потери. Если ошибёшься — придётся развернуться (ещё дороже, чем просто подождать).
-
-Branch predictor — это "интуиция" навигатора, основанная на паттернах. "Обычно на этой развилке поворачивают направо" — static prediction. "Последние 10 раз ты поворачивал налево" — dynamic prediction. Современные процессоры имеют точность предсказания 95-99% для типичного кода.
-
-### Типы предсказателей
-
-**Static prediction** — простейший подход. Правило: переходы назад (циклы) предсказываются как "taken" (потому что цикл обычно повторяется), переходы вперёд — как "not taken". Этого достаточно для простых циклов.
-
-**Dynamic prediction (2-bit saturating counter)** — для каждого branch хранится 2-битный счётчик с четырьмя состояниями: Strongly Not Taken → Weakly Not Taken → Weakly Taken → Strongly Taken. Два ошибочных предсказания подряд нужны, чтобы "перевернуть" предсказание. Это защищает от единичных "отклонений" (например, выход из цикла после 1000 итераций ломает предсказание только один раз).
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│               BRANCH PREDICTION IMPACT                      │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Знаменитый пример со StackOverflow:                      │
-│                                                             │
-│   Обработка массива 0..255 (случайные числа):              │
-│                                                             │
-│   // БЕЗ сортировки: ~12 секунд                            │
-│   for (x in data) {                                        │
-│       if (x >= 128) sum += x   // Непредсказуемый branch   │
-│   }                                                         │
-│                                                             │
-│   // С сортировкой: ~4 секунды (3x быстрее!)               │
-│   data.sort()                                               │
-│   for (x in data) {                                        │
-│       if (x >= 128) sum += x   // Предсказуемый: NNN...YYY │
-│   }                                                         │
-│                                                             │
-│   После сортировки branch предсказуем:                     │
-│   [0,1,2,...,127,128,129,...,255]                           │
-│   NNNNN...NNNNNYYYYY...YYYYY                               │
-│   CPU ошибается только 1 раз (в точке перехода 127→128)    │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+```bash
+python3 -m unittest discover -s examples -p test_cpu_models.py -v
+python3 examples/check_cpu_layout.py
+python3 examples/plot_cache_trace.py
 ```
 
-Этот пример демонстрирует, как предсортировка данных может ускорить обработку в разы за счёт предсказуемости ветвлений. В несортированном массиве branch `x >= 128` принимает случайные значения — процессор ошибается в ~50% случаев. В отсортированном массиве branch сначала всегда false (значения 0-127), потом всегда true (128-255) — процессор ошибается ровно один раз.
+The [chapter record](../../../900-system/_audits/cpu-architecture-checks-2026-10-30.json) identifies the 27 named model cases, five aggregate native conditions, actual vector IR, read-only OS metadata and inspected figure. No timing, cache flush, affinity change, frequency tuning or shared VM operation is involved.
 
-> **Практический вывод:** Если ты обрабатываешь данные в hot loop с условием — рассмотри предварительную сортировку или разделение данных на две группы. Branchless-код (замена if на арифметику) — ещё лучше, но менее читаем.
-
-Мы разобрали, как pipeline и branch prediction влияют на скорость выполнения инструкций. Но даже идеальный pipeline бесполезен, если данные не готовы. Следующая тема — иерархия кэшей, которая определяет, как быстро CPU получает данные.
-
----
-
-## Cache Hierarchy: ПОЧЕМУ многоуровневый кэш
-
-### Проблема: processor-memory gap
-
-С 1980-х годов скорость процессоров росла примерно на 60% в год, а скорость памяти (DRAM) — только на 7% в год. К 2000-м разрыв стал огромным: процессор может выполнить сотню операций за то время, пока один запрос к RAM вернёт данные. Этот разрыв называется **processor-memory gap**, и именно для его решения была изобретена иерархия кэшей.
-
-Аналогия: представь программиста за столом. На столе (регистры) — карандаш и лист бумаги. Мгновенный доступ. В ящике стола (L1 cache) — несколько справочников. 2-3 секунды. На полке за спиной (L2 cache) — больше книг. 10 секунд. На стеллаже в другом конце комнаты (L3 cache) — целая библиотека. 40 секунд. В библиотеке через дорогу (RAM) — миллионы книг. 5 минут на дорогу туда и обратно.
-
-Очевидная стратегия: держи на столе то, что используешь чаще всего. Это и делает кэш — хранит недавно использованные и "соседние" данные ближе к процессору.
-
-### Конкретные числа латентности
-
-| Уровень | Размер (типичный) | Латентность | Аналогия |
-|---------|-------------------|-------------|----------|
-| **Регистры** | ~1 KB | < 1 ns (1 cycle) | Карман |
-| **L1 Cache** | 32-128 KB per core | ~1-2 ns (3-5 cycles) | Ящик стола |
-| **L2 Cache** | 256 KB - 1 MB per core | ~3-5 ns (10-15 cycles) | Полка за спиной |
-| **L3 Cache** | 4-64 MB shared | ~10-20 ns (30-50 cycles) | Стеллаж в комнате |
-| **RAM (DRAM)** | 8-64 GB | ~50-100 ns (100-300 cycles) | Библиотека через дорогу |
-| **SSD** | 256 GB - 4 TB | ~25-100 μs | Архив в другом городе |
-| **HDD** | 1-10 TB | ~5-10 ms | Архив на другом континенте |
-
-Обрати внимание на числа: разница между L1 и RAM — **примерно 100x**. Это означает, что один cache miss стоит столько же, сколько 100 арифметических операций. Вот почему data locality (расположение данных рядом) часто важнее алгоритмической сложности для массивов до нескольких тысяч элементов.
-
-### ПОЧЕМУ несколько уровней, а не один большой кэш?
-
-Потому что размер и скорость — противоположные свойства. Физически быстрая память (SRAM) дорогая и занимает много места на кристалле. Чтобы L1 был быстрым (1-3 цикла), он должен быть маленьким и расположенным максимально близко к ядру. L2 побольше, но чуть дальше. L3 ещё больше, но разделяется между ядрами и ещё медленнее.
-
-Аналогия: почему в магазине у кассы стоят маленькие полки с жвачкой и шоколадками (самые ходовые товары, мгновенный доступ), а не весь ассортимент? Потому что место у кассы ограничено. Чем больше ассортимент — тем дальше от кассы (склад), тем дольше до товара.
-
-### Уровни cache
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                   MEMORY HIERARCHY                          │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Скорость                           Размер                 │
-│   ▲                                  ▲                     │
-│   │  ┌─────────────┐                │                      │
-│   │  │  REGISTERS  │  1 cycle       │  ~1 KB               │
-│   │  └─────────────┘                │                      │
-│   │         ▼                       │                      │
-│   │  ┌─────────────┐                │                      │
-│   │  │  L1 CACHE   │  1-3 cycles    │  32-128 KB           │
-│   │  └─────────────┘                │                      │
-│   │         ▼                       │                      │
-│   │  ┌─────────────┐                │                      │
-│   │  │  L2 CACHE   │  ~10 cycles    │  256 KB - 1 MB       │
-│   │  └─────────────┘                │                      │
-│   │         ▼                       │                      │
-│   │  ┌─────────────┐                │                      │
-│   │  │  L3 CACHE   │  ~40 cycles    │  4-64 MB             │
-│   │  └─────────────┘                │                      │
-│   │         ▼                       │                      │
-│   │  ┌─────────────┐                │                      │
-│   │  │    RAM      │  ~100+ cycles  │  8-64 GB             │
-│   │  └─────────────┘                ▼                      │
-│   │                                                         │
-│   │  Разница L1 vs RAM: ~100x!                             │
-│   │                                                         │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Cache Hit vs Miss
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                CACHE HIT vs MISS                            │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   CACHE HIT (данные в cache):                              │
-│   CPU → L1 → ✓ Found! → Return data                        │
-│   Время: 1-3 cycles                                        │
-│                                                             │
-│   CACHE MISS (данные не в cache):                          │
-│   CPU → L1 → ✗ → L2 → ✗ → L3 → ✗ → RAM → Load to cache    │
-│   Время: 100+ cycles                                       │
-│                                                             │
-│   Разница: до 100x медленнее!                              │
-│                                                             │
-│   Locality of Reference:                                    │
-│   - Temporal: недавно использованное нужно снова           │
-│   - Spatial: соседние данные тоже нужны                    │
-│                                                             │
-│   Поэтому cache загружает целые cache lines (~64 bytes)    │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Практика: cache-friendly код
-
-### Row-major vs Column-major
-
-```kotlin
-val matrix = Array(1000) { IntArray(1000) }
-
-// ✅ Cache-friendly: sequential access
-for (i in 0 until 1000) {
-    for (j in 0 until 1000) {
-        sum += matrix[i][j]  // Соседние элементы в памяти
-    }
-}
-// matrix[0][0], [0][1], [0][2]... в одной cache line
-
-// ❌ Cache-unfriendly: random access pattern
-for (j in 0 until 1000) {
-    for (i in 0 until 1000) {
-        sum += matrix[i][j]  // Прыжки через 1000 элементов
-    }
-}
-// matrix[0][0], [1][0], [2][0]... в разных cache lines
-```
-
-### Struct of Arrays vs Array of Structs
-
-```kotlin
-// ❌ Array of Structs (AoS)
-data class Particle(val x: Float, val y: Float, val z: Float, val mass: Float)
-val particles = Array(10000) { Particle(0f, 0f, 0f, 1f) }
-
-// При обработке только x: загружаем y, z, mass тоже
-for (p in particles) {
-    sumX += p.x  // Cache загружает все 16 bytes
-}
-
-// ✅ Struct of Arrays (SoA)
-class ParticleSystem(val n: Int) {
-    val x = FloatArray(n)
-    val y = FloatArray(n)
-    val z = FloatArray(n)
-    val mass = FloatArray(n)
-}
-
-// При обработке только x: загружаем только x
-for (i in 0 until n) {
-    sumX += x[i]  // Cache эффективен
-}
-```
-
----
-
-## Подводные камни
-
-### Распространённые ошибки
-
-| Ошибка | Последствие | Решение |
-|--------|-------------|---------|
-| Случайный доступ к большому массиву | Cache misses | Sequential access |
-| Много branches в hot loop | Pipeline stalls | Branchless code, sorting |
-| False sharing (многопоточность) | Cache invalidation | Padding между данными потоков |
-
-### Мифы и заблуждения
-
-**Миф:** "Современные CPU настолько быстрые, что оптимизация не нужна"
-**Реальность:** Cache miss в 100x дороже cache hit. На больших данных это критично.
-
-**Миф:** "Компилятор всё оптимизирует"
-**Реальность:** Компилятор не может изменить алгоритм или layout данных. Программист должен думать о locality.
-
----
-
-## Распространённые заблуждения
-
-**Заблуждение:** "Современные CPU настолько быстрые, что оптимизация не нужна"
-**Реальность:** Вычислительная мощность CPU растёт, но bottleneck давно переместился с вычислений на доступ к памяти. Cache miss в 100x дороже cache hit. На больших данных (массивы от 10K+ элементов) разница между cache-friendly и cache-unfriendly кодом может составлять 10x. Это не теория — это измеримые числа на реальном hardware.
-
-**Заблуждение:** "Компилятор всё оптимизирует автоматически"
-**Реальность:** Компилятор отлично оптимизирует инструкции (register allocation, instruction scheduling, loop unrolling). Но он **не может изменить** алгоритм, layout данных или порядок обхода массива. Решение использовать Array of Structs или Struct of Arrays — ответственность программиста. Компилятор не знает, какие поля ты будешь обрабатывать чаще.
-
-**Заблуждение:** "Branch prediction — экзотика, о которой думают только авторы компиляторов"
-**Реальность:** Знаменитый вопрос на StackOverflow "Why is processing a sorted array faster than an unsorted array?" (2012) набрал 35 000+ голосов — потому что разница в 3-5x шокирует. Branch prediction влияет на каждый if в hot loop. Предсортировка данных, branchless code, устранение непредсказуемых branches — практические техники, доступные любому программисту.
-
----
-
-## Связь с другими темами
-
-**[[memory-model-fundamentals]]** — модель памяти (stack, heap, адресация) — фундамент для понимания кэширования. Cache работает на уровне адресов памяти, и знание того, как данные раскладываются в memory, помогает понять cache behavior.
-
-**[[processes-threads-fundamentals]]** — каждый поток использует CPU pipeline и конкурирует за кэш. Понимание CPU объясняет, почему context switch дорогой (сброс кэша) и почему false sharing (два потока модифицируют данные в одной cache line) убивает производительность.
-
-**[[os-overview]]** — ОС управляет CPU через scheduling (какой процесс выполняется) и virtual memory (трансляция адресов). Без понимания CPU невозможно понять, ПОЧЕМУ context switch дорогой и ПОЧЕМУ TLB miss влияет на производительность.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- von Neumann, J. (1945). "First Draft of a Report on the EDVAC" — stored-program architecture
-- Tomasulo, R. (1967). "An Efficient Algorithm for Exploiting Multiple Arithmetic Units" — IBM J. R&D; out-of-order execution
-- Denning, P. (1968). "The Working Set Model for Program Behavior" — CACM; принцип локальности
-- Smith, J.E. (1981). "A Study of Branch Prediction Strategies" — ISCA; branch prediction
-
-### Практические руководства
-- Patterson, D. & Hennessy, J. (2017). *Computer Organization and Design* — стандартный учебник
-- Drepper, U. (2007). *What Every Programmer Should Know About Memory* — cache-friendly programming
-- Bryant, R. & O'Hallaron, D. (2015). *CSAPP* — гл.4 (pipeline), гл.6 (memory hierarchy)
-- Hennessy, J. & Patterson, D. (2019). *Computer Architecture: A Quantitative Approach* — advanced
-
----
-
-## Проверь себя
-
-> [!question]- Почему обход двумерного массива по строкам (row-major) быстрее, чем по столбцам, и как это связано с кэш-иерархией?
-> Кэш загружает данные cache line'ами (обычно 64 байта). При row-major обходе элементы расположены последовательно в памяти — одна загрузка cache line даёт доступ к ~16 int значениям. При column-major обходе каждый следующий элемент отстоит на размер строки — каждое обращение = cache miss. Разница может достигать 10-100x для больших массивов. Это data locality — ключевой принцип кэш-эффективного программирования.
-
-> [!question]- Доступ к L1 кэшу занимает 1-3 цикла, а к RAM — 100+ циклов. Как эта разница влияет на проектирование структур данных?
-> Структуры данных, дружественные к кэшу, значительно быстрее. ArrayList (contiguous memory) быстрее LinkedList (scattered nodes) для итерации, потому что элементы ArrayList в одной cache line. HashMap с open addressing быстрее HashMap с chaining (меньше pointer chasing). Компактные объекты (примитивы, value classes) лучше объектов с указателями (меньше indirection = меньше cache misses). Это причина, почему IntArray быстрее Array<Int> на JVM.
-
-> [!question]- Что такое branch misprediction и почему отсортированный массив обрабатывается быстрее неотсортированного при if-проверке каждого элемента?
-> CPU использует branch predictor — предсказывает, какая ветка if/else выполнится, и начинает исполнять инструкции заранее (speculative execution). В отсортированном массиве паттерн предсказуем: сначала все false, потом все true — предсказатель быстро "учится". В неотсортированном — случайное чередование, предсказатель ошибается ~50% времени. Каждый misprediction = flush pipeline (~15-20 потерянных циклов). На массиве из миллионов элементов разница может быть 5-6x.
-
----
-
-## Ключевые карточки
-
-Каковы уровни cache hierarchy и их латентности?
-?
-L1: 1-3 цикла, 32-128 KB (per core). L2: ~10 циклов, 256 KB-1 MB (per core). L3: ~40 циклов, 4-64 MB (shared). RAM: ~100+ циклов, гигабайты. Каждый уровень ~3-10x медленнее предыдущего, но ~10-100x больше по объёму. Cache miss на L1 = обращение к L2, miss на всех уровнях = обращение к RAM.
-
----
-
-Что такое pipeline в CPU и как он ускоряет исполнение?
-?
-Pipeline — разделение исполнения инструкции на стадии (Fetch, Decode, Execute, Memory, Write-back), выполняемые параллельно для разных инструкций. Без pipeline: 5 циклов на инструкцию. С 5-stage pipeline: после заполнения — 1 инструкция за цикл (5x ускорение). Современные CPU: 14-20 стадий. Pipeline hazards (data, control, structural) снижают эффективность.
-
----
-
-Чем RISC отличается от CISC?
-?
-RISC (ARM): простые инструкции фиксированной длины, много регистров, load/store архитектура — только load/store обращаются к памяти. CISC (x86): сложные инструкции переменной длины, операции напрямую с памятью. Современные x86 CPU внутренне decode CISC в micro-ops (RISC-подобные) — граница размыта. ARM доминирует в мобильных (iOS, Android) из-за энергоэффективности.
-
----
-
-Что такое cache line и почему его размер важен?
-?
-Cache line — минимальная единица загрузки кэша (обычно 64 байта). При обращении к одному байту — загружаются 64 байта вокруг. Следствия: (1) Последовательный доступ к данным — бесплатные попадания в кэш. (2) False sharing: два потока модифицируют разные переменные в одной cache line — invalidation на каждую запись. (3) Alignment структур данных на cache line boundary улучшает производительность.
-
----
-
-Что такое out-of-order execution?
-?
-CPU переупорядочивает инструкции для максимального использования pipeline. Если инструкция A ждёт данных из RAM (100 циклов), CPU выполняет независимые инструкции B, C, D пока ждёт. Результаты "упорядочиваются" обратно (retirement). Это маскирует латентность памяти. Программист видит последовательное исполнение, но hardware параллелизирует.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[memory-model-fundamentals]] | Как программист работает с памятью (stack, heap, виртуальная память) |
-| Углубиться | [[os-overview]] | Как ОС управляет CPU, памятью и процессами |
-| Смежная тема | [[compilation-pipeline]] | Как компилятор генерирует инструкции для CPU |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Before optimizing application code, identify the measured bottleneck: CPU execution, dependencies, memory traffic, synchronization, allocation, I/O or work that should not have been done. [[performance-optimization]] connects that reasoning to service-level evidence. Continue with [[concurrency-vs-parallelism]] to distinguish task structure, overlapping progress and simultaneous execution, then follow the remaining runtime learning route in [[cs-foundations-overview]].

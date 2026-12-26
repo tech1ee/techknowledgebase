@@ -1,9 +1,9 @@
 ---
-title: "Memory Layout и Marshalling: как данные хранятся и передаются"
+title: "Memory Layout and Marshalling: Values, Objects and Wire Formats"
 created: 2026-01-04
-modified: 2026-02-13
+modified: 2026-10-30
 type: deep-dive
-reading_time: 20
+reading_time: 27
 difficulty: 7
 status: published
 tags:
@@ -14,656 +14,150 @@ related:
   - "[[memory-model-fundamentals]]"
   - "[[abi-calling-conventions]]"
   - "[[ffi-foreign-function-interface]]"
+  - "[[bridges-bindings-overview]]"
 prerequisites:
   - "[[memory-model-fundamentals]]"
   - "[[cpu-architecture-basics]]"
   - "[[ffi-foreign-function-interface]]"
 ---
 
-# Memory Layout и Marshalling: как данные хранятся и передаются
+# Memory Layout and Marshalling: Values, Objects and Wire Formats
 
-> **TL;DR:** Memory layout определяет расположение данных в памяти. Alignment — требование размещения на адресах, кратных размеру типа (int на адресах кратных 4). Padding — "пустые" байты для выравнивания. C struct сохраняет порядок полей, JVM может переупорядочивать. Marshalling — преобразование данных между представлениями (Kotlin String → C char*). Endianness: little-endian (x86, младший байт первым), big-endian (network, старший первым).
+A record with a one-byte version, a four-byte count and two-byte flags contains seven bytes of fields. It need not occupy seven bytes as a C object. A serialized version of the record can nevertheless be exactly seven bytes, with different field offsets from the native object. A managed wrapper for the same values may have another representation again.
 
----
+The distinction is between **values**, their **in-memory objects**, and their **external encoding**. Memory layout describes where object data resides, including alignment, field offsets and padding. Marshalling adapts a representation across a boundary; it may copy, encode, allocate or borrow. Serialization defines an external representation for storage or communication. These terms overlap in practice, but a native layout declaration does not automatically define a portable serialization format.
 
-## Prerequisites
+Read [[abi-calling-conventions]] for structure classification at calls and [[ffi-foreign-function-interface]] for pointer lifetimes and ownership. This chapter makes the layout assumptions measurable and develops a small binary protocol that can be checked across languages. [[bridges-bindings-overview]] then explains how generators and adapters expose such contracts.
 
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Memory Model** | Stack vs heap, указатели | [[memory-model-fundamentals]] |
-| **FFI** | Зачем передавать данные между языками | [[ffi-foreign-function-interface]] |
+## Measure size, alignment, offsets and stride separately
 
----
+An object's **alignment** constrains its address: `address % alignment == 0`. Its **size** describes its storage footprint. Alignment is not generally equal to size. A three-byte array of characters can have alignment one, while a larger structure containing an eight-byte-aligned member can occupy 24 bytes with alignment eight.
 
-## Терминология
+For ordinary C structures, non-bit-field members occur in declaration order, and implementations may insert padding between members and at the end. Member alignment and the target ABI determine the concrete offsets. The stable language rules are documented in the [WG14 C11 committee draft N1570](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf), particularly sections 6.2.6.1, 6.2.8 and 6.7.2.1. That document is a historical public draft, not a claim to reproduce the latest paid ISO edition. The examples deliberately compile as C17 and measure their target-specific layout.
 
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **Alignment** | Требование к адресу данных | Парковка: машины только в отведённых местах |
-| **Padding** | Пустые байты для выравнивания | Пустые места на парковке между машинами |
-| **Endianness** | Порядок байтов в числе | Порядок цифр в номере: 123 или 321 |
-| **Marshalling** | Преобразование данных между форматами | Перевод документа на другой язык |
-| **Blittable** | Тип с одинаковым layout везде | Универсальный штекер |
-
----
-
-## Теоретические основы
-
-### Формальное определение
-
-> **Memory Layout** — соглашение о расположении данных в памяти: порядок полей, alignment, padding, endianness.
-
-> **Marshalling** — процесс преобразования данных из in-memory представления одного языка/системы в представление другого. Обратный процесс — **unmarshalling** (или **demarshalling**).
-
-### Ключевые концепции
-
-**Alignment (выравнивание):**
-
-> Тип размером `N` байт должен располагаться по адресу, кратному `N`. Формально: `addr(x) mod alignment(type(x)) = 0`.
-
-Нарушение alignment может привести к: hardware exception (SPARC, ARM strict), performance penalty (2-10x slower на x86), или silent corruption.
-
-**Endianness:**
-
-| Порядок | Формула | Пример (0x12345678) | Платформы |
-|---------|---------|---------------------|-----------|
-| **Little-endian** | LSB first | `78 56 34 12` | x86, ARM (default), RISC-V |
-| **Big-endian** | MSB first | `12 34 56 78` | Network order (TCP/IP), SPARC, Java bytecode |
-
-> **Gulliver's Travels connection:** Термины "big-endian" и "little-endian" введены Danny Cohen (1980) в статье "On Holy Wars and a Plea for Peace", по аналогии со спором в "Путешествиях Гулливера" о том, с какого конца разбивать яйцо.
-
-### Blittable vs Non-blittable типы
-
-| Категория | Определение | Примеры | Marshalling |
-|-----------|-------------|---------|-------------|
-| **Blittable** | Одинаковый layout в managed и native | `Int`, `Long`, `Float`, `Double` | Нет (zero-copy) |
-| **Non-blittable** | Разный layout, требует преобразование | `String`, `Boolean`, `Array` | Copy + conversion |
-
----
-
-## Зачем это знать
-
-Понимание memory layout — одна из тех тем, которые отделяют "программиста, пишущего код" от "программиста, понимающего, что происходит внутри компьютера". Почему `sizeof(struct)` не равен сумме размеров полей? Почему переупорядочивание полей в структуре может сэкономить мегабайты памяти? Почему один и тот же бинарный файл, записанный на Intel-машине, читается как мусор на старом PowerPC?
-
-На практике ты столкнёшься с memory layout в трёх ситуациях. Первая — **FFI/interop**: когда Kotlin-код передаёт структуру в C-библиотеку, layout полей должен совпадать побайтно. Вторая — **оптимизация памяти**: на Android с ограниченной памятью object overhead в 12-16 байт на каждый объект JVM может превратить массив из миллиона Point(x, y) из ожидаемых 8 MB в 24 MB. Третья — **сетевые протоколы и файлы**: при записи бинарных данных на диск или отправке по сети ты обязан контролировать endianness и padding.
-
-> **Ключевая идея:** Данные в памяти раскладываются не так, как ты ожидаешь. Между полями структуры есть "дыры" (padding), порядок байтов в числе зависит от процессора (endianness), а JVM-объекты содержат скрытый overhead. Понимание этого — ключ к эффективному использованию памяти и корректному межъязыковому взаимодействию.
-
----
-
-## Историческая справка
-
-Проблема memory layout восходит к самым ранним компьютерам. В 1960-х годах IBM System/360 установила требование alignment для типов данных: halfword (2 байта) должен лежать по чётному адресу, fullword (4 байта) — по адресу, кратному 4. Это было не прихотью инженеров, а hardware ограничением: шина памяти работала с фиксированной шириной, и невыровненный доступ требовал двух циклов вместо одного.
-
-Проблема endianness получила своё название благодаря Дэнни Коэну (Danny Cohen), который в 1980 году написал шуточную статью "On Holy Wars and a Plea for Peace" — отсылку к "Путешествиям Гулливера" Джонатана Свифта. В книге лилипуты спорили, с какого конца разбивать яйцо — с тупого (big-end) или острого (little-end). Коэн проводил аналогию с компьютерными архитектурами, которые не могли договориться, с какого конца хранить многобайтовые числа: со старшего байта (big-endian: Motorola 68000, SPARC) или с младшего (little-endian: Intel x86). Эта статья закрепила термины "big-endian" и "little-endian" в компьютерной лексике.
-
-Marshalling как формализованная концепция появился в контексте RPC (Remote Procedure Call) в 1980-х. Sun Microsystems создала XDR (External Data Representation) — стандарт сериализации данных для передачи между машинами с разной архитектурой. Задача была та же, что и сегодня при FFI: как передать структуру данных из одного "мира" в другой, когда представления отличаются.
-
-Bryant и O'Hallaron в "Computer Systems: A Programmer's Perspective" (1-е издание 2003, 3-е издание 2015) дали, пожалуй, лучшее объяснение этих тем для практикующих программистов. Их подход — показать, как решения на уровне hardware влияют на код, который пишет программист, — стал стандартом для обучения systems programming.
-
----
-
-## КАК данные хранятся в памяти
-
-### Почему в памяти есть "дыры"
-
-Представь парковку, где каждое место рассчитано на один тип транспорта: мотоцикл (1 место), легковая (2 места), грузовик (4 места). Правило: каждый транспорт должен начинать с позиции, кратной его размеру. Мотоцикл может встать куда угодно. Легковая — только на чётную позицию. Грузовик — только на позицию, кратную 4.
-
-Если мотоцикл занял позицию 0, а за ним должна встать легковая — она не может встать на позицию 1 (нечётная). Она встаёт на позицию 2. Позиция 1 остаётся пустой. Это и есть **padding** — "дыра" в памяти, добавленная компилятором для соблюдения alignment.
-
-Зачем эти правила? Потому что hardware оптимизировано для выровненных (aligned) чтений. Шина памяти процессора читает данные "словами" — блоками фиксированного размера (обычно 4 или 8 байт). Если 4-байтовый int лежит по адресу, кратному 4, он читается за один цикл. Если int лежит по адресу 3 — он пересекает границу между двумя "словами", и процессору нужно два чтения и склеивание результата.
-
-## ПОЧЕМУ alignment важен
-
-### Как CPU читает память
-
-CPU не читает память побайтно — он читает "словами" (word), обычно 4 или 8 байт за раз:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    CPU MEMORY ACCESS                        │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Память (каждая ячейка = 1 байт):                         │
-│   ┌───┬───┬───┬───┬───┬───┬───┬───┬───┬───┬───┬───┐       │
-│   │ 0 │ 1 │ 2 │ 3 │ 4 │ 5 │ 6 │ 7 │ 8 │ 9 │ A │ B │       │
-│   └───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┘       │
-│                                                             │
-│   CPU читает 4-байтовыми словами:                          │
-│   Word 0: байты 0-3                                        │
-│   Word 1: байты 4-7                                        │
-│   Word 2: байты 8-11                                       │
-│                                                             │
-│   ALIGNED int (по адресу 4):                               │
-│   ┌───┬───┬───┬───┬───┬───┬───┬───┐                        │
-│   │   │   │   │   │ I │ N │ T │   │  ← Один memory access  │
-│   └───┴───┴───┴───┴───┴───┴───┴───┘                        │
-│                   └───────────────┘                         │
-│                      Word 1                                 │
-│                                                             │
-│   UNALIGNED int (по адресу 2):                             │
-│   ┌───┬───┬───┬───┬───┬───┬───┬───┐                        │
-│   │   │   │ I │ N │ T │   │   │   │  ← Два memory access!  │
-│   └───┴───┴───┴───┴───┴───┴───┴───┘                        │
-│           └───────┘───────┘                                 │
-│            Word 0   Word 1                                  │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Цена unaligned access
-
-| Платформа | Unaligned access |
-|-----------|------------------|
-| x86/x64 | Работает, но медленнее (2x cycles) |
-| ARM (старые) | Hardware exception |
-| ARM (новые) | Работает, но медленнее |
-| SPARC, MIPS | Hardware exception |
-
-**Вывод:** Компилятор добавляет padding для alignment, чтобы код был быстрым и портабельным.
-
----
-
-## ЧТО такое padding
-
-### Alignment правила
-
-Каждый тип имеет своё требование к alignment:
-
-| Тип | Размер | Alignment |
-|-----|--------|-----------|
-| `char` | 1 byte | 1 |
-| `short` | 2 bytes | 2 |
-| `int` | 4 bytes | 4 |
-| `long` (64-bit) | 8 bytes | 8 |
-| `double` | 8 bytes | 8 |
-| `pointer` (64-bit) | 8 bytes | 8 |
-
-**Правило:** Данные должны лежать по адресу, кратному их alignment.
-
-### Padding в C struct
+The [native fixture](examples/layout_native.c) uses this record:
 
 ```c
-struct Example {
-    char a;     // offset 0, size 1
-    int b;      // offset 4, size 4 (не 1!)
-    char c;     // offset 8, size 1
-};
-// Размер: 12 байт (не 6!)
-```
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│              STRUCT LAYOUT С PADDING                        │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   struct Example { char a; int b; char c; };               │
-│                                                             │
-│   Offset:  0   1   2   3   4   5   6   7   8   9  10  11   │
-│          ┌───┬───┬───┬───┬───┬───┬───┬───┬───┬───┬───┬───┐ │
-│          │ a │PAD│PAD│PAD│ b │ b │ b │ b │ c │PAD│PAD│PAD│ │
-│          └───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┴───┘ │
-│                                                             │
-│   Почему padding после 'a':                                │
-│   - int b требует alignment 4                              │
-│   - После 'a' следующий свободный адрес = 1               │
-│   - 1 не кратно 4 → добавляем 3 байта padding             │
-│   - b начинается с адреса 4                               │
-│                                                             │
-│   Почему padding после 'c' (tail padding):                 │
-│   - Struct alignment = max(alignment полей) = 4           │
-│   - Размер struct должен быть кратен 4                    │
-│   - 9 не кратно 4 → добавляем 3 байта                     │
-│   - Итоговый размер: 12                                    │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Оптимизация: порядок полей
-
-```c
-// ❌ Неоптимально: много padding (12 байт)
-struct Bad {
-    char a;    // 0
-    // 3 bytes padding
-    int b;     // 4-7
-    char c;    // 8
-    // 3 bytes padding
-};
-
-// ✅ Оптимально: минимум padding (8 байт)
-struct Good {
-    int b;     // 0-3
-    char a;    // 4
-    char c;    // 5
-    // 2 bytes padding
+struct LayoutPacket {
+    uint8_t version;
+    uint32_t count;
+    uint16_t flags;
 };
 ```
 
-**Правило:** Располагай поля от большего к меньшему размеру.
+This excerpt needs `<stdint.h>`; [the complete header](examples/layout_contract.h) supplies its declarations and contracts. On the tested Darwin ARM64 target, the structure's size is 12, alignment is four, and member offsets are zero, four and eight. Three bytes precede `count` so it meets its alignment. Two trailing bytes complete the 12-byte object, allowing the next array element to begin at another suitable address.
 
-### Packed structs
-
-```c
-// Отключение padding (GCC/Clang)
-struct __attribute__((packed)) Packed {
-    char a;
-    int b;
-    char c;
-};
-// Размер: 6 байт (но unaligned access!)
+```mermaid
+flowchart LR
+  subgraph N["Observed native C object: 12 bytes"]
+    A["0: version, 1 byte"] --> P["1-3: padding"] --> B["4-7: count"] --> C["8-9: flags"] --> T["10-11: tail padding"]
+  end
+  subgraph W["Explicit wire record: 7 bytes"]
+    X["0: version"] --> Y["1-4: count, big-endian"] --> Z["5-6: flags, big-endian"]
+  end
 ```
 
-**Когда использовать packed:**
-- Сетевые протоколы с фиксированным форматом
-- Чтение бинарных файлов
-- Экономия памяти критична
+C array elements are contiguous, so the distance between consecutive `LayoutPacket` objects is `sizeof(struct LayoutPacket)`, including its tail padding. A raw allocation for several elements must account for the whole stride, not merely the sum of field widths. The lab checks the observed pointer distance as well as `sizeof`, `_Alignof` and `offsetof`.
 
-**Риски:**
-- Unaligned access → slower или exception
-- Не портабельно
+Other languages can expose size and stride separately. For a Swift value with `UInt8`, `Double`, `UInt8` properties, this Swift 6.4 compilation reports size 17, stride 24 and alignment eight. `MemoryLayout<T>.size` does not represent the full array spacing; use stride when allocating consecutive values. For a class type, it also does not measure every heap allocation reachable through the reference. These are observations of the fixture and the API's meanings, not a promise that arbitrary Swift types have stable C layout. [Swift size](https://developer.apple.com/documentation/swift/memorylayout/size) and [stride](https://developer.apple.com/documentation/swift/memorylayout/stride) distinguish the quantities.
 
----
+## Reordering fields is a tradeoff at an interface
 
-## Endianness: ПОЧЕМУ существуют оба порядка байтов
+The layout `uint8_t, double, uint8_t` occupies 24 bytes in the C fixture. Grouping it as `double, uint8_t, uint8_t` reduces that to 16, with the same eight-byte alignment. This is a useful optimization when an application owns the representation. It can reduce the footprint of a large array without requiring packed accesses.
 
-### Историческая причина
+Reordering does not always save space. A `char` followed by a four-byte-aligned `int` often occupies eight bytes, and placing the `int` first can still leave three bytes of tail padding. “Sort fields by decreasing size” is therefore a heuristic, not a proof. Measure actual sizes, access patterns and cache effects before choosing a layout; [[cpu-architecture-basics]] gives the relevant cache model.
 
-Почему вообще возникли два порядка? Это не случайность и не каприз инженеров. Big-endian и little-endian — результат разных инженерных компромиссов.
+The public-interface consequence comes first: changing field offsets breaks clients that already compiled assumptions about them. Generated accessors built against a header are also consumers of those assumptions. Preserve a published layout, add a new version, or keep representation behind an opaque handle. A smaller structure is not automatically a compatible replacement.
 
-**Big-endian** (старший байт первым) — естественный порядок для человека. Число `0x12345678` хранится как `12 34 56 78` — так, как мы его пишем и читаем. Motorola выбрала этот порядок для своих процессоров 68000 (использовались в первых Macintosh), потому что он упрощал отладку: дамп памяти читался так же, как человек читает числа. Этот же порядок стал стандартом для сетевых протоколов (TCP/IP), потому что Internet разрабатывался на машинах с big-endian архитектурой.
+## Equal values need not have equal object bytes
 
-**Little-endian** (младший байт первым) — удобен для hardware. Intel выбрал его для x86, потому что он даёт преимущество при арифметике: сложение чисел начинается с младших разрядов (как мы складываем в столбик), и little-endian позволяет начинать чтение с первого байта, не зная заранее длину числа. Кроме того, при конвертации между типами разной длины (например, int → short) в little-endian не нужно менять начальный адрес — short-представление начинается с того же адреса, просто занимает меньше байтов.
+Padding bytes do not carry the record's semantic fields. In C, their values can become unspecified when objects or members are stored, so serializing the whole object can transmit irrelevant or stale bytes. Initializing fields is not a portable guarantee that every padding byte has a chosen canonical value.
 
-Аналогия: представь, что ты записываешь телефонный номер `+7-999-123-45-67`. Big-endian — записать слева направо, как обычно. Little-endian — записать справа налево: `76-54-321-999-7+`. Кажется безумием, но если ты машина, которая обрабатывает цифры с конца — это удобнее.
+The native demonstration makes the distinction explicit: it creates two records with equal field values, then writes different bytes only into known padding positions through character access. The fields still compare equal, while `memcmp` of their whole object representations differs. This is a controlled target-specific demonstration, not a reliance on accidentally uninitialized padding.
 
-Сегодня спор практически решён: x86 и ARM (в стандартном режиме) используют little-endian, и это де-факто стандарт для потребительского hardware. Big-endian остался в сетевых протоколах (network byte order) и в некоторых специализированных процессорах. ARM поддерживает оба порядка (bi-endian), но по умолчанию работает в little-endian.
+Consequently, hashing a native structure's raw bytes is not generally a value hash, and `memcmp` is not a generic structure-equality operator. Even scalar representations require care: IEEE binary floating-point has positive and negative zero, which compare numerically equal while having different encodings. If a format needs canonical bytes, specify normalization and semantic rules as part of that format. The [C draft's object-representation rules](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf) explain the padding problem; Python's [standard `struct` formats](https://docs.python.org/3/library/struct.html) specify the floating-point encodings used by the runnable example below.
 
-### Два мира
+## Packed layout does not remove access obligations
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    ENDIANNESS                               │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Число: 0x12345678                                         │
-│                                                             │
-│   LITTLE-ENDIAN (x86, ARM default):                        │
-│   Младший байт первым                                       │
-│   ┌──────┬──────┬──────┬──────┐                            │
-│   │  78  │  56  │  34  │  12  │  ← Читаем справа налево    │
-│   └──────┴──────┴──────┴──────┘                            │
-│   Addr:  0      1      2      3                            │
-│                                                             │
-│   BIG-ENDIAN (Network byte order, старые SPARC):           │
-│   Старший байт первым                                       │
-│   ┌──────┬──────┬──────┬──────┐                            │
-│   │  12  │  34  │  56  │  78  │  ← Читаем как пишем       │
-│   └──────┴──────┴──────┴──────┘                            │
-│   Addr:  0      1      2      3                            │
-│                                                             │
-│   Аналогия:                                                 │
-│   - Little-endian: дата как 31.12.2025 (день первым)       │
-│   - Big-endian: дата как 2025.12.31 (год первым)           │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
+A compiler-specific packed record can suppress ordinary padding. In the Clang fixture, the packed version of `LayoutPacket` has size seven and alignment one, placing the four-byte count at offset one. Matching an external format's offsets does not make a pointer to that member satisfy ordinary `uint32_t` alignment requirements.
 
-### Когда endianness важен
+Code that casts arbitrary input bytes to a `uint32_t *` also assumes sufficient storage, alignment and valid object access. Hardware support for some unaligned loads does not make every such C access valid. The exact consequences and performance depend on the instruction, memory region and target; a universal “two times slower” rule is unjustified.
 
-| Сценарий | Важен? | Почему |
-|----------|--------|--------|
-| Локальные переменные | Нет | CPU сам знает свой endianness |
-| Сетевые протоколы | Да | Network byte order = big-endian |
-| Бинарные файлы | Да | Файл может быть создан на другой архитектуре |
-| FFI между языками | Обычно нет | Если на одной машине, endianness одинаковый |
+For an existing packed native object, the lab copies the member's bytes with `memcpy` into an aligned local before interpreting the value. A compiler may lower that copy efficiently while preserving the language-level contract. For an external big-endian record, copying to a native integer still leaves byte-order conversion to perform. The [Clang attribute reference](https://clang.llvm.org/docs/AttributeReference.html) lists supported packed spellings but supplies no description at that entry. [GCC's attribute guide](https://gcc.gnu.org/onlinedocs/gcc/Common-Attributes.html#Common-Type-Attributes) explains its packing extension; the Clang fixture measures the behavior of the compiler actually used. Meanwhile, [Rust's unaligned-access documentation](https://doc.rust-lang.org/std/ptr/fn.read_unaligned.html) illustrates another language's stricter distinction between raw access and forming a misaligned reference.
 
-### Конвертация
+Packed layout is useful when a real interface specifies it. It is a poor default for every in-memory data structure: the representation can constrain access and does not settle byte order, integer interpretation, validation or ownership. An explicit encoder often provides a clearer contract for bytes crossing a file or network boundary.
 
-```c
-#include <arpa/inet.h>
+## Byte order is a property of the chosen encoding
 
-uint32_t host_value = 0x12345678;
+For the 32-bit value `0x12345678`, little-endian byte order is `78 56 34 12`, while big-endian order is `12 34 56 78`. The labels describe the relative significance of bytes in a multibyte quantity. They do not reverse the characters in a text string, and they do not require every field or bit sequence in every protocol to follow one global rule.
 
-// Host to Network (big-endian)
-uint32_t network_value = htonl(host_value);
+Many Internet protocol integer fields use network byte order, but “network” is not a universal serialization format. A format may choose little-endian fields, variable-length integers or a mixture defined by its schema. File formats can also carry an explicit byte-order marker. Decode according to the actual specification rather than the host CPU's usual mode.
 
-// Network to Host
-uint32_t back_to_host = ntohl(network_value);
+Danny Cohen's [*On Holy Wars and a Plea for Peace*, IEN 137](https://www.rfc-editor.org/ien/ien137.txt), dated April 1, 1980, connects the endian terminology to Jonathan Swift's *Gulliver's Travels* and discusses communication conventions. It supplies the historical explanation; the working rule is to state the encoding precisely. Multibyte UTF-8 sequences have their own defined structure and should not be byte-swapped as native integers. [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629.html) defines UTF-8.
+
+## Build a protocol rather than dumping a structure
+
+Our teaching format is exactly seven bytes: version one in byte zero, an unsigned 32-bit big-endian count in bytes one through four, and unsigned 16-bit big-endian flags in bytes five and six. Its semantic contract further limits count to 0–1000 and defines only flag bits zero and one. Fitting in a machine integer is necessary but not sufficient to be a valid record.
+
+Python's format `!BIH` expresses the widths and big-endian byte order without native alignment padding. `@` mode instead requests native size/alignment behavior for that format, while `=` uses native byte order with standard sizes and no alignment padding. Neither should be selected accidentally for a portable protocol. Even native `struct` mode does not automatically model every C compiler's tail padding. [Python's byte-order and alignment rules](https://docs.python.org/3/library/struct.html) define the modes.
+
+The [Python codec](examples/layout_codec.py) constructs a validated `Packet` from the decoded fields. It refuses truncated and trailing input, unsupported versions, excessive count and reserved flags. Its constructor also rejects booleans as integer fields despite Python's `bool` being an `int` subtype. That is a deliberate schema decision. A decoded immutable value does not retain a borrowed view of a mutable input buffer.
+
+```mermaid
+flowchart TD
+  B["Untrusted input buffer"] --> L{"Exactly seven bytes?"}
+  L -->|No| E["Reject without publishing a record"]
+  L -->|Yes| D["Decode explicit widths and byte order"]
+  D --> V{"Version, count and flags valid?"}
+  V -->|No| E
+  V -->|Yes| P["Construct semantic Packet"]
+  P --> C["Caller can use validated values"]
 ```
 
----
+The [C codec](examples/layout_contract.c) follows the same field encoding and domain rules. It first checks lengths and pointers, decodes into a local candidate, validates the candidate, and only then writes the caller's output record. Rejection leaves the destination unchanged, which the fixture verifies byte for byte. Callers must still provide valid, correctly aligned native objects and valid nonoverlapping input/output storage. A supplied length is a claim about an allocation, not proof of its existence.
 
-## JVM Memory Layout
+For count 42 and flags three, the golden wire bytes are `01 00 00 00 2a 00 03`. The host-native object still has 12 bytes and different offsets. Cross-language tests compare the seven encoded bytes and the decoded semantic fields, never assume that `ctypes.Structure` bytes equal this wire format, and never transmit padding.
 
-### Отличия от C
+Here is a complete Python example. Run it from this chapter's `examples` directory, where `layout_codec.py` is available:
 
-JVM управляет layout объектов сама:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 JVM OBJECT LAYOUT                           │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   Kotlin: data class Point(val x: Int, val y: Int)         │
-│                                                             │
-│   ┌─────────────────────────────────────────┐              │
-│   │         OBJECT HEADER (12 bytes)        │              │
-│   │ ┌─────────────────────────────────────┐ │              │
-│   │ │ Mark Word (8 bytes)                 │ │              │
-│   │ │ - Hash code, GC info, lock state    │ │              │
-│   │ ├─────────────────────────────────────┤ │              │
-│   │ │ Class Pointer (4 bytes, compressed) │ │              │
-│   │ │ - Pointer to Point.class            │ │              │
-│   │ └─────────────────────────────────────┘ │              │
-│   ├─────────────────────────────────────────┤              │
-│   │         INSTANCE DATA (8 bytes)         │              │
-│   │ ┌─────────────────────────────────────┐ │              │
-│   │ │ x: Int (4 bytes)                    │ │              │
-│   │ ├─────────────────────────────────────┤ │              │
-│   │ │ y: Int (4 bytes)                    │ │              │
-│   │ └─────────────────────────────────────┘ │              │
-│   ├─────────────────────────────────────────┤              │
-│   │         PADDING (4 bytes)               │              │
-│   │ (до кратности 8)                        │              │
-│   └─────────────────────────────────────────┘              │
-│                                                             │
-│   Total: 24 bytes (а не 8 как в C struct!)                 │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+```python
+import struct
+from layout_codec import Packet, encode, decode
+packet = Packet(count=42, flags=3)
+wire = encode(packet)
+assert wire == bytes.fromhex("01 00 00 00 2a 00 03")
+assert len(wire) == 7 and decode(wire) == packet
+try:
+    decode(wire + b"\x00")
+except ValueError:
+    pass
+else:
+    raise AssertionError("trailing bytes must be refused")
+assert 0.0 == -0.0
+assert struct.pack("!d", 0.0) != struct.pack("!d", -0.0)
+print(wire.hex(" "))
 ```
 
-### JVM может переупорядочивать поля
+The final two assertions distinguish numerical equality from byte identity. They do not mean that the record protocol contains floating-point fields. The example keeps that counterexample separate from the integer record's schema.
 
-```kotlin
-class Example {
-    val a: Byte = 0
-    val b: Int = 0
-    val c: Byte = 0
-}
+## Marshalling also includes runtime and lifetime choices
 
-// В C порядок сохранился бы: a, padding, b, c, padding = 12 bytes
+To marshal an object, access its values through supported language and runtime APIs. “Remove the object header” is not a general conversion algorithm: the object may contain references, compressed pointers, padding, out-of-line storage or runtime-specific field ordering. A Kotlin data class, Swift struct and C struct with similar source properties are not automatically interchangeable in memory.
 
-// JVM может переупорядочить: b, a, c, padding = меньше padding
-```
+JVM object headers are also implementation details rather than a fixed language-wide 12- or 16-byte tax. Runtime version, architecture and configuration matter. [JEP 519](https://openjdk.org/jeps/519) made compact object headers a product feature in JDK 25 and explicitly did not make that layout the default as part of that change. Measure the selected runtime rather than applying an old diagram to every JVM. This chapter executes no JVM object-size estimator and makes no universal header-size claim.
 
-### Value Classes (Kotlin) и Project Valhalla
+Rust's `repr(C)` requests a C-compatible layout for the relevant kind of type under its documented rules; it does not transform every contained Rust value into a valid foreign type. A Rust `String` remains a Rust-owned abstraction, and an arbitrary byte pattern is not a valid instance of every Rust type. The [Rust type-layout reference](https://doc.rust-lang.org/reference/type-layout.html) separates representation, alignment and validity obligations. Equivalent ownership questions arise when Swift or Kotlin/Native exposes a value through a C-shaped wrapper.
 
-```kotlin
-// Обычный класс — объект на heap с header
-class Point(val x: Int, val y: Int)  // ~24 bytes
+Microsoft uses **blittable** for types whose relevant managed/unmanaged representations do not require conversion under its interop rules. It does not mean “identical layout on every platform” or guarantee that every call performs zero copying. Arrays of suitable primitives and arrays of object references have different treatment; a managed array header is not what the native function receives as an element buffer. Boolean and character marshalling need particular care. The [blittable-types guide](https://learn.microsoft.com/en-us/dotnet/framework/interop/blittable-and-non-blittable-types) is scoped to its .NET interop model; it is not a cross-language classification table.
 
-// Value class — инлайнится, без header
-@JvmInline
-value class UserId(val id: Long)  // 8 bytes, без overhead
-```
+Zero-copy designs still need agreement about layout, lifetime, mutation and synchronization. A pinning interval must cover native access; a scoped native allocation must remain alive until the last user finishes; a view must not outlive the storage it describes. Copying can deliberately establish independent ownership or an immutable snapshot, although concurrent source mutation still needs coordination. [[ffi-foreign-function-interface]] provides the runnable ownership examples behind these choices.
 
-**Project Valhalla (будущее Java):**
-- Primitive classes без object header
-- Flat arrays: `Array<Point>` хранит данные inline, не ссылки
+Strings add unit conversions as well as allocation. A count of UTF-16 code units, Unicode scalar values and UTF-8 bytes can differ. Byte length controls buffer capacity, while the application may separately limit characters or normalized text. An embedded zero can be valid data in a length-delimited field and a terminator in a C string. Specify encoding, units, allowed values and ownership together; an address alone provides none of them.
 
----
+## Reproduce the measurements and test the assumptions
 
-## Marshalling: ПОЧЕМУ конвертация данных необходима
+Run `python3 check_layout_contracts.py` from this chapter's `examples` directory. The runner requires macOS ARM64, Xcode tools and Python. It executes the protocol's 22 named standard-library tests, the C layout/codec fixture under UndefinedBehaviorSanitizer, a Swift layout observation, and C/Python protocol interoperability in an owned child process. It checks source hashes before and after compilation and removes temporary executables and libraries after their users exit.
 
-### Проблема: один и тот же "смысл", разное представление
+The C checks include field offsets, array stride, a three-byte alignment counterexample, field reordering, packed access through a copy, semantic versus byte equality, golden encoding and unchanged output on rejection. Cross-language packets cover both semantic boundaries and the golden example. The tests validate this teaching contract; they do not certify every compiler, architecture, wire format or language runtime. The [evidence record](../../../900-system/_audits/layout-marshalling-checks-2026-10-30.json) records the actual counts, toolchains, source revisions and visual inspection.
 
-Marshalling — одна из тех концепций, которые кажутся тривиальными ("просто конвертируй данные"), но на практике скрывают множество подводных камней.
-
-Представь, что ты отправляешь рецепт торта другу в другую страну. В твоём рецепте: "200 граммов муки, 3 яйца, духовку на 180°C". Друг использует имперскую систему: ему нужны cups, ounces и Fahrenheit. Сам рецепт — тот же, но **представление** данных отличается. Без конвертации (marshalling) друг положит 200 ounces муки вместо 200 граммов — катастрофа.
-
-В программировании то же самое. Строка "Hello" в Kotlin (JVM) — это объект на heap с заголовком, массивом UTF-16 символов, длиной, хэш-кодом. Строка "Hello" в C — это 6 байт подряд в памяти: `H e l l o \0`. Оба представляют одно и то же значение, но их бинарное представление совершенно разное. Marshalling — процесс преобразования одного представления в другое.
-
-Почему нельзя просто передать указатель? Потому что:
-1. **Разная кодировка** — UTF-16 vs UTF-8 vs ASCII. Символ "A" в UTF-16 занимает 2 байта (`0x0041`), в UTF-8 — 1 байт (`0x41`). Без конвертации C-функция прочитает каждый второй байт как нуль-терминатор и увидит строку длиной 1 символ.
-2. **Разная структура** — Kotlin String содержит metadata (длина, хэш). C ожидает "голые" байты с `\0` в конце. Передача Kotlin-объекта в C-функцию — гарантированный crash.
-3. **Разные heap** — JVM heap и native heap — разные области памяти, управляемые разными аллокаторами.
-
-> **Ключевая идея:** Marshalling — это цена, которую мы платим за удобство абстракций каждого языка. Каждый язык представляет данные так, как удобно ему. Marshalling — конвертация между этими представлениями.
-
-### Что такое marshalling
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    MARSHALLING                              │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│   KOTLIN                                  C                 │
-│   ──────                                  ─                 │
-│   val name = "Alice"                      char* name        │
-│                                                             │
-│   Kotlin String:                          C char*:          │
-│   ┌───────────────────┐                  ┌───────────────┐  │
-│   │ Object Header     │                  │ 'A' │         │  │
-│   │ char[] value      │    MARSHAL       │ 'l' │         │  │
-│   │ offset            │ ───────────────▶ │ 'i' │         │  │
-│   │ count             │                  │ 'c' │         │  │
-│   │ UTF-16 encoded    │                  │ 'e' │         │  │
-│   └───────────────────┘                  │ '\0'│ NULL    │  │
-│                                          └───────────────┘  │
-│                                          UTF-8, null-term   │
-│                                                             │
-│   Marshalling включает:                                     │
-│   1. Конвертация кодировки (UTF-16 → UTF-8)                │
-│   2. Добавление null terminator                            │
-│   3. Копирование в native память                           │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Blittable vs Non-blittable типы
-
-**Blittable** — типы с одинаковым layout в managed и native памяти:
-
-| Тип | Blittable? | Почему |
-|-----|------------|--------|
-| `Int`, `Long`, `Float`, `Double` | Да | Одинаковое представление |
-| `Boolean` | Зависит | C: может быть 1/4 bytes |
-| `String` | Нет | Разное представление |
-| `Array<Int>` | Нет | Header различается |
-| Struct из blittable | Да | Если layout совпадает |
-
-### Marshalling в разных FFI
-
-**JNI:**
-```c
-// Получить C строку из Java String
-const char* cstr = (*env)->GetStringUTFChars(env, jstr, NULL);
-// Использовать...
-(*env)->ReleaseStringUTFChars(env, jstr, cstr);
-```
-
-**Kotlin/Native cinterop:**
-```kotlin
-// Kotlin String → C string
-val kotlinString = "Hello"
-memScoped {
-    val cString: CPointer<ByteVar> = kotlinString.cstr.ptr
-    nativeFunction(cString)
-}
-
-// C string → Kotlin String
-val cPointer: CPointer<ByteVar> = getNativeString()
-val kotlinString = cPointer.toKString()
-```
-
-**P/Invoke (.NET):**
-```csharp
-// Автоматический marshalling
-[DllImport("mylib")]
-static extern void ProcessString(string s);
-
-// Явный control
-[DllImport("mylib")]
-static extern void ProcessBytes(
-    [MarshalAs(UnmanagedType.LPArray)] byte[] data,
-    int length
-);
-```
-
----
-
-## Практика: debugging memory layout
-
-### Проверка размера и alignment в C
-
-```c
-#include <stdio.h>
-#include <stddef.h>
-
-struct Example {
-    char a;
-    int b;
-    char c;
-};
-
-int main() {
-    printf("Size: %zu\n", sizeof(struct Example));  // 12
-    printf("Align: %zu\n", _Alignof(struct Example));  // 4
-
-    printf("Offset a: %zu\n", offsetof(struct Example, a));  // 0
-    printf("Offset b: %zu\n", offsetof(struct Example, b));  // 4
-    printf("Offset c: %zu\n", offsetof(struct Example, c));  // 8
-}
-```
-
-### JVM: JOL (Java Object Layout)
-
-```kotlin
-// Gradle: implementation("org.openjdk.jol:jol-core:0.17")
-
-import org.openjdk.jol.info.ClassLayout
-
-data class Point(val x: Int, val y: Int)
-
-fun main() {
-    println(ClassLayout.parseClass(Point::class.java).toPrintable())
-}
-
-// Output показывает точный layout объекта
-```
-
----
-
-## Подводные камни
-
-### Распространённые ошибки
-
-| Ошибка | Последствие | Решение |
-|--------|-------------|---------|
-| Игнорирование padding | sizeof() != sum(fields) | Использовать sizeof() |
-| Packed struct по сети | Unaligned access на receiver | Использовать packed везде |
-| Endianness в binary files | Мусорные данные на другой архитектуре | Явная конвертация |
-| Marshalling без освобождения | Memory leak | Парные операции |
-
-### Мифы и заблуждения
-
-**Миф:** "Размер struct = сумма размеров полей"
-**Реальность:** Padding может значительно увеличить размер. `sizeof(struct)` единственный способ узнать реальный размер.
-
-**Миф:** "Endianness важен только для сетевого программирования"
-**Реальность:** Важен для любых бинарных файлов, memory-mapped данных и кросс-платформенного кода.
-
-**Миф:** "JVM объекты занимают столько же места, сколько данные"
-**Реальность:** Object header добавляет 12-16 байт к каждому объекту плюс alignment до 8 байт.
-
----
-
-## Распространённые заблуждения
-
-**Заблуждение:** "Размер struct = сумма размеров полей"
-**Реальность:** Padding может значительно увеличить размер. `sizeof(struct)` — единственный способ узнать реальный размер. Struct `{char a; int b; char c;}` занимает 12 байт, а не 6. Более того, порядок полей влияет на размер: `{int b; char a; char c;}` — всего 8 байт. Это одна из немногих оптимизаций, которую C-компилятор **не делает автоматически**, потому что стандарт C гарантирует сохранение порядка полей в struct.
-
-**Заблуждение:** "Endianness важен только для сетевого программирования"
-**Реальность:** Endianness важен для любых бинарных файлов, memory-mapped данных и кросс-платформенного кода. Если ты записал бинарный файл на x86 (little-endian) и пытаешься прочитать его на big-endian машине без конвертации — все числа будут искажены. Форматы файлов (PNG, WAV, ELF) явно специфицируют endianness, чтобы избежать этой проблемы.
-
-**Заблуждение:** "JVM объекты занимают столько же памяти, сколько данные"
-**Реальность:** Object header добавляет 12-16 байт к каждому объекту, плюс alignment до кратности 8 байт. `data class Point(val x: Int, val y: Int)` — 8 байт данных, но 24 байта реально. На миллионе объектов это 24 MB вместо 8 MB. Value classes и Project Valhalla адресуют эту проблему, но до их повсеместного внедрения overhead остаётся реальностью.
-
-**Заблуждение:** "Marshalling — это просто копирование байтов"
-**Реальность:** Для blittable типов (int, float, double) — да, это простое копирование. Но для строк — это конвертация кодировки (UTF-16 → UTF-8), добавление нуль-терминатора, аллокация native памяти. Для структур — это учёт padding, alignment, endianness. Marshalling сложной структуры с вложенными строками и массивами может занимать больше времени, чем сама операция, ради которой он делается.
-
----
-
-## Связь с другими темами
-
-**[[memory-model-fundamentals]]** — memory layout — это конкретизация модели памяти. Модель памяти объясняет, ЧТО такое stack и heap. Memory layout объясняет, КАК именно данные раскладываются внутри этих областей. Рекомендуется прочитать memory model сначала.
-
-**[[abi-calling-conventions]]** — ABI определяет alignment и layout на уровне платформы. Знание ABI объясняет, ПОЧЕМУ alignment на x86 один (4 байта для int), а на ARM другой. ABI также определяет, как структуры передаются через регистры и стек.
-
-**[[ffi-foreign-function-interface]]** — marshalling — центральная проблема FFI. Эта статья объясняет КАК данные раскладываются в памяти и ПОЧЕМУ marshalling необходим. FFI объясняет, В КАКОМ контексте marshalling происходит.
-
-**[[cpu-architecture-basics]]** — alignment существует из-за того, как CPU обращается к памяти (word-aligned чтения, cache lines). Понимание CPU объясняет, ЗАЧЕМ padding нужен на hardware уровне.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- Cohen, D. (1981). "On Holy Wars and a Plea for Peace" (IEN 137) — историческая статья, давшая название "endianness"
-- Patterson, D. & Hennessy, J. (2017). *Computer Organization and Design* — alignment и hardware
-
-### Практические руководства
-- Bryant, R. & O'Hallaron, D. (2015). *CSAPP* — гл.3: alignment, endianness; гл.12: network byte order
-- [Eric S. Raymond: The Lost Art of Structure Packing](http://www.catb.org/esr/structure-packing/) — layout C-структур
-- [Aleksey Shipilev: JVM Anatomy Quarks #24](https://shipilev.net/jvm/anatomy-quarks/24-object-alignment/) — layout JVM-объектов
-
----
-
-## Проверь себя
-
-> [!question]- Структура C с полями char (1 байт) и int (4 байта) занимает 8 байт вместо 5. Почему и как это влияет на interop?
-> Из-за alignment padding: процессор требует, чтобы int был выровнен на 4-байтовую границу. После char (offset 0, 1 байт) компилятор вставляет 3 байта padding, чтобы int начинался с offset 4. Итого: 1 (char) + 3 (padding) + 4 (int) = 8 байт. При interop Kotlin/Native должен знать точный layout: если маршаллинг не учитывает padding, данные будут прочитаны со сдвигом — corrupted values.
-
-> [!question]- Почему передача данных между Kotlin/JVM и C через JNI требует маршаллинга, а между Kotlin/Native и C — не всегда?
-> JVM хранит данные в managed heap с объектными заголовками (mark word, klass pointer), GC может перемещать объекты. C ожидает простые struct'ы в contiguous memory без заголовков. Маршаллинг: копирование данных из JVM-формата в C-формат и обратно. Kotlin/Native компилирует в native binary — данные уже в native-памяти, layout может совпадать с C struct layout (зависит от типа). Примитивы и структуры передаются без копирования через указатели.
-
-> [!question]- Что такое endianness и когда оно создаёт проблемы при передаче данных между платформами?
-> Endianness — порядок байтов в многобайтовом значении. Little-endian (x86, ARM): младший байт первым (0x12345678 хранится как 78 56 34 12). Big-endian (network byte order, SPARC): старший байт первым (12 34 56 78). Проблема при: сетевых протоколах (network = big-endian, host может быть little-endian), чтении бинарных файлов с другой платформы, serialization для кросс-платформенного обмена. Решение: явное преобразование через htonl/ntohl.
-
----
-
-## Ключевые карточки
-
-Что такое alignment и зачем он нужен?
-?
-Alignment — требование, чтобы адрес данных в памяти был кратен определённому числу (обычно размеру типа). Int (4 байта) выравнивается на 4, long (8 байт) на 8. Причина: hardware — шина памяти читает выровненные блоки за один цикл. Unaligned access: на x86 — медленнее (2 чтения вместо 1), на ARM — может вызвать hardware exception.
-
----
-
-Что такое padding в структурах и как его минимизировать?
-?
-Padding — неиспользуемые байты, вставляемые компилятором для alignment. struct {char a; int b;} = 8 байт (3 байта padding). Минимизация: упорядочить поля по убыванию размера: struct {int b; char a;} = 5 байт + 3 tail padding = 8 байт (или 5 с __attribute__((packed))). Packed structures убирают padding, но теряют performance из-за unaligned access.
-
----
-
-Что такое маршаллинг (marshalling)?
-?
-Маршаллинг — преобразование данных из формата одного языка/runtime в формат другого. JVM объект -> C struct: удалить object header, сконвертировать String (UTF-16 -> UTF-8), разложить поля по C layout. Обратно: создать JVM-объект, заполнить поля. Маршаллинг имеет стоимость (копирование, конвертация) и является bottleneck FFI-вызовов.
-
----
-
-Чем отличается layout JVM-объекта от C-структуры?
-?
-JVM-объект: object header (mark word 8 байт + klass pointer 4/8 байт) + поля (с JVM-специфичным padding). C-структура: только поля (с platform-специфичным padding), без заголовков. JVM может переупорядочивать поля для минимизации padding. Размер JVM-объекта обычно больше аналогичного C struct из-за object header (12-16 байт overhead).
-
----
-
-Что такое serialization и чем она отличается от маршаллинга?
-?
-Маршаллинг — конвертация между in-memory представлениями (JVM -> native). Serialization — конвертация из in-memory в byte stream (для файлов, сети). Serialization = маршаллинг + encoding в формат (JSON, Protobuf, CBOR). Маршаллинг обычно между языками в одном процессе, serialization — между процессами/машинами.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[bridges-bindings-overview]] | Как автоматическая генерация bindings абстрагирует маршаллинг |
-| Углубиться | [[abi-calling-conventions]] | Как ABI определяет layout и передачу данных |
-| Смежная тема | [[memory-model-fundamentals]] | Вернуться к основам организации памяти |
-| Обзор | [[cs-foundations-overview]] | Вернуться к навигации по разделу |
-
----
-
-*Проверено: 2026-02-13*
+Before using raw bytes at an interface, predict what changes if a field moves, the host's byte order differs, or an invalid flag is set. A native layout query can answer the first question for a selected target. The protocol definition answers the second, and the validator answers the third. Keep those responsibilities separate as you continue into [[bridges-bindings-overview]] and generated interfaces.

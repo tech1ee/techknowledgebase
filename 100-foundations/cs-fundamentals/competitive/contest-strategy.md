@@ -1,7 +1,7 @@
 ---
-title: "Стратегия проведения контеста"
+title: Contest Strategy
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-11-01
 type: guide
 status: published
 tags:
@@ -15,1057 +15,223 @@ related:
 prerequisites:
   - "[[problem-solving-framework]]"
   - "[[big-o-complexity]]"
-reading_time: 36
-difficulty: 4
+reading_time: 16
+difficulty: 3
 ---
 
 # Contest Strategy
 
-## TL;DR
+## What this chapter is for
 
-Стратегия контеста — 20% успеха. Ключи: **pre-contest routine** (сон, разогрев), **time allocation** (не застревай на одной задаче), **pivot strategy** (если WA > 3 мин — переключайся). Психология важнее знаний в критический момент.
+Contest strategy is the practice of using limited time and attention deliberately. It cannot make an unknown algorithm familiar, turn an incorrect proof into a correct one, or guarantee a rating change. It can help you notice what the event rewards, keep several plausible tasks in view, test assumptions before a late submission, and learn from the result afterward.
 
----
+The advice here is a framework to adapt. A two-hour individual round and a team event with a shared workstation have different demands. Open-ended challenges and educational contests differ again. Read the current event instructions first. Organizers define timing, scoring and submission rules. Also check the allowed tools and collaboration limits; advice for another format may fail here.
 
-## Теоретические основы
+After working through the chapter, you should be able to:
 
-> **Стратегия контеста** — системный подход к распределению времени, выбору задач и управлению состоянием во время соревнования. Основана на принципах теории принятия решений, тайм-менеджмента и спортивной психологии.
+- turn the event rules and task statements into a working plan;
+- choose a next task using evidence and opportunity cost rather than a universal timer;
+- diagnose a wrong answer without replacing code at random;
+- coordinate task ownership and handoffs in a team;
+- record enough of the round to decide what to practice next.
 
-### Тайм-менеджмент: формальная модель
+## The contest is a sequence of decisions
 
-Контест длится T минут, содержит N задач возрастающей сложности. Оптимальная стратегия максимизирует `score(solved, penalty)`:
+A useful model is not “solve A, then B, then C.” Labels and difficulty order are hints at most. Instead, think of each task as moving from `unread` to `understood`, then through an idea and a proof toward implementation. Its next state is a tested submission, acceptance or abandonment. A task may need another pass when a proof fails or a submission exposes a missed case.
 
-| Фаза | Время | Действия |
-|------|-------|----------|
-| Разведка | 0-5 мин | Прочитать все задачи, определить тип каждой |
-| Лёгкие задачи (A-B) | 5-25 мин | Решить гарантированные задачи, минимизировать penalty |
-| Средние задачи (C-D) | 25-90 мин | Выбрать наиболее знакомую, решать с pivot-стратегией |
-| Сложные/дебаг | 90-120 мин | Дорешивание, отладка, hacking |
+At any moment, your estimates are uncertain and your objective is the one the contest actually scores; if tasks are all-or-nothing, accepted-solution count and penalties may matter, whereas partial scores make expected credit relevant. Team events add coordination and workstation constraints, so recalculate priorities from those rules instead of applying a universal points-per-minute formula.
 
-### Стратегия выбора задач
-
-> **Pivot-стратегия:** если задача не поддаётся > 15 минут или получено > 3 WA — переключиться на другую задачу. Стоимость переключения (context switch) ниже стоимости застревания.
-
-### Методология stress testing
-
-Stress testing — автоматический поиск контрпримера:
-
-1. Написать brute force решение (гарантированно корректное, но медленное)
-2. Написать генератор случайных тестов (с малыми constraints)
-3. Цикл: генерировать тест -> запустить оба решения -> сравнить output
-4. При расхождении — найден контрпример для отладки
-
-### Психологические факторы
-
-| Фактор | Влияние | Контрмера |
-|--------|---------|-----------|
-| Tilt (фрустрация после WA) | Снижение точности на 20-30% | Pause, дыхательная техника, переключение задачи |
-| Anchoring (привязка к первому подходу) | Невидение альтернативных решений | Сознательный reframe: "а если это не DP?" |
-| Sunk cost fallacy | Продолжение работы над безнадёжной задачей | Жёсткий таймер: 15 мин pivot rule |
-| Overconfidence | Не тестирование "очевидного" решения | Чеклист edge cases перед submit |
-
-**Связанные темы:** [[competitive-programming-overview]] (обзор CP), [[implementation-tips]] (реализация), [[problem-classification]] (распознавание типа задачи), [[mock-interview-guide]] (аналогичные навыки для интервью)
-
----
-
-## Интуиция
-
-### Аналогия 1: Контест как марафон, не спринт
-
-```
-МАРАФОНЕЦ vs СПРИНТЕР:
-
-Спринтер: выкладывается на 100% сразу
-• Первые задачи — быстро
-• К концу — выгорание, ошибки
-
-Марафонец: распределяет силы
-• Стабильный темп
-• Резерв на финиш
-
-Контест 2 часа = марафон.
-Сохраняй ясность мышления до конца!
+```mermaid
+flowchart LR
+    R[Read event rules] --> S[Scan tasks]
+    S --> L[Update task ledger]
+    L --> C{Useful next step?}
+    C -->|Yes| W[Work: idea, proof, code]
+    W --> T[Test against contract]
+    T --> J[Submit and inspect verdict]
+    J --> L
+    C -->|No| P[Pivot or take a brief reset]
+    P --> L
+    L --> E[Time is low: choose a deliberate finish]
 ```
 
-### Аналогия 2: WA как feedback, не провал
+A task ledger can be a few notes, not a second project. For each problem, record what it asks, the important constraints, your current idea, the first missing proof or implementation step, an estimate with uncertainty, and what would make you change course. This turns “I have been stuck forever” into a diagnosable statement such as “the greedy choice still has no exchange argument” or “the data structure cannot meet the update bound.”
 
-```
-УЧЁНЫЙ В ЛАБОРАТОРИИ:
+## Before the clock starts
 
-Неудачный эксперимент ≠ провал
-Неудачный эксперимент = новая информация
+First verify the format. Find the event-specific rules and make sure you know when the clock starts and ends, how scores and penalties work, whether submissions can be revised, what collaboration is allowed, which language versions and libraries are available, and whether the event is interactive or otherwise constrained. Official organizers and platform pages are useful starting points: the [ICPC regional rules portal](https://icpc.global/regionals/rules), the [Codeforces contest list](https://codeforces.com/contests), and [AtCoder contests](https://atcoder.jp/contests/). Open the rules for the event you will actually enter; a platform home page is not a substitute for that event's instructions.
 
-WA говорит:
-• "Твой алгоритм неверен" → пересмотри подход
-• "Edge case пропущен" → добавь проверку
-• "Переполнение" → смени тип
+Then remove avoidable setup risk. Verify account access and the available toolchain. Inspect your editor and templates, then compile a small program and test the planned input/output path. A template is useful only if you understand and have recently compiled it. Review [[implementation-tips]] for input and arithmetic contracts, then practice its repeatable debugging process.
 
-WA — это данные, не приговор.
-```
+Preparation should fit the contest and your circumstances. Some people benefit from a short warm-up problem or a quiet review of the language reference; others do better by keeping the day free of extra work. Treat sleep and workspace as personal planning choices, not as competitive guarantees. Adjust meals and breaks to the schedule that works for you. The practical question is whether your routine leaves you able to read carefully and make decisions when the clock is running.
 
----
+For practice, set a specific objective that you can observe. “Improve at contests” is too broad; “write down a proof obligation before opening the editor on every greedy task this week” gives you something to inspect. A practice round can be useful even when it is not rated, provided you reproduce the actual time limit and avoid checking editorials before the round ends.
 
-## Частые ошибки
+## Scan and classify without committing too early
 
-### Ошибка 1: Застревание на одной задаче
+At the start, read the instructions and inspect enough of the task set to understand the available options. In an individual round, that usually means reading statements yourself. In a team event, divide reading only if the rules and team setup allow it, and immediately share the relevant constraints and proposed ownership. If the contest forbids a tool or collaboration mode, do not use it.
 
-**СИМПТОМ:** 40+ минут на задаче без прогресса, пропущены лёгкие задачи
+For each task, identify the contract and objective before naming an algorithm. Then check numeric constraints and legal boundary cases. Constraints narrow the possible methods, but familiar words are not proofs. Use [[problem-classification]] to test a candidate technique against the actual bounds. A graph keyword does not establish that Dijkstra applies if negative weights are permitted; “subarray” does not establish that a sliding window works when values may be negative. Keep competing interpretations visible until the statement settles them.
 
-```
-ПРАВИЛО 15 МИНУТ:
-Нет идеи за 15 мин → переключись
-Нет AC за 3 WA → переключись
+A compact first scan might look like this:
 
-После переключения:
-• Мозг продолжает думать фоном
-• Часто решение приходит само
-• Вернёшься "свежим"
-```
+| Task | What is known | Current confidence | Next useful action |
+|---|---|---|---|
+| A | Short statement, direct simulation seems possible | Medium | Check the largest bound and sample manually |
+| B | Dynamic updates and range queries | Low | Derive the required operation and identity |
+| C | Small number of items, exponential search may fit | Medium | Compute the state count and memory |
 
-**РЕШЕНИЕ:** Таймер на 15 минут для каждой задачи.
+These labels describe one hypothetical scan; they are not a difficulty ranking or a recommendation to solve A first. If task points, penalties, partial credit, or implementation risk differ, include those facts in the decision. Keep the ledger small enough that it helps rather than consumes the round.
 
-### Ошибка 2: Паника после первого WA
+## Choose work by the next piece of evidence
 
-**СИМПТОМ:** Хаотичные правки, больше багов, потеря времени
+A reasonable next task is one where a short action can reduce important uncertainty: derive a missing lemma, calculate the real complexity, test a counterexample, or complete a proof. An implementation that is nearly correct may be worth finishing; a task with a promising label but no valid approach may not. The choice changes as you learn, so revisit it after a meaningful event rather than following a schedule written for someone else's contest.
 
-```
-ПАНИКА:                      СПОКОЙСТВИЕ:
-WA → Быстро меняю код       WA → Читаю условие ещё раз
-WA → Меняю ещё              WA → Проверяю примеры руками
-WA → Ещё больше багов       WA → Нахожу баг системно
-```
+Consider a three-task round with equal all-or-nothing scores. Your scan suggests that task A has a simple simulation, task B needs a range-query structure whose operation you can state but not yet prove, and task C may have a small-state dynamic program but you have not counted its states. Starting A may be sensible because the next steps are concrete and its implementation can be tested quickly. That is a local judgment, not a theorem about easy tasks. If checking A's bound reveals an unhandled large value, or the simulation requires quadratic work on a large input, update the ledger and reconsider. For B, derive the algebraic operation and query bounds before copying a segment-tree template. For C, estimate both time and memory before committing.
 
-**РЕШЕНИЕ:** При WA — СТОП. Глубокий вдох. Перечитай условие.
+This reasoning also explains why a fixed pivot rule is unreliable. “Switch after fifteen minutes” ignores whether you have made progress, what a wrong answer means, how much the task is worth, and how long remains. A time box can still be useful as a personal alarm: at a chosen checkpoint, state the current obstacle and the next falsifiable step. Continue if there is a concrete path; pivot if every attempted route depends on an unresolved assumption. Record the obstacle so you can return later without repeating the entire scan.
 
-### Ошибка 3: Недооценка простых задач
+A pivot is a change in attention, not a declaration that the task is impossible. Before switching, leave a short note for your future self. Record what you observed and the failed approach; write the exact open question and one test that would distinguish the remaining hypotheses. On returning, reread that note and the relevant statement details rather than immediately restoring the old code state.
 
-**СИМПТОМ:** WA на A/B из-за спешки, потеря лёгких очков
+## Implement and debug under a deadline
 
-```
-РАСПРОСТРАНЁННЫЕ БАГИ НА ЛЁГКИХ:
-• Off-by-one в циклах
-• Integer overflow (даже при малых N!)
-• Забыл обработать edge case
-• Опечатки в переменных
+A submission is a claim that the code matches the statement for every permitted input, not just the examples. Before coding, say what the state represents, why each transition is valid, and how the total cost fits the constraints. For a known pattern, the proof and data-structure contract still matter. Prefer a familiar, tested implementation to a clever rewrite when both satisfy the task.
 
-A/B задачи — фундамент рейтинга!
-```
+Before submitting, choose tests from the contract: smallest legal input, repeated values, equal boundaries, extreme numeric values, disconnected or empty structures where allowed, and a case that stresses the complexity. Not every problem permits every case in that list; use only legal cases. A manually worked test checks your interpretation. A small brute-force comparison can catch a mismatch offline when the constraints allow it, but generating many random cases is not a substitute for a proof and may be too costly during the round.
 
-**РЕШЕНИЕ:** Даже простые задачи — тест перед submit.
+When a verdict is wrong, preserve the current version and diagnose the class of failure. Re-read the statement and constraints; then trace one minimal case by hand. Check parsing, indices and numeric intermediates. Then verify state reset and the operation contract of the data structure. For a time-limit result, calculate the true number of operations before micro-optimizing. For a runtime error, inspect bounds and recursion depth within the platform's limits. Change one cause, rerun the smallest failing case, and only then submit again. Repeatedly editing unrelated lines after each verdict makes it harder to learn which change mattered.
 
----
+Avoid debug output in the submitted stream. If the language and platform permit a local-only diagnostic path, keep diagnostics on standard error and verify that they are disabled in the final build. A debug switch that remains enabled can still waste time, memory, or output budget. The platform's output contract takes precedence over a local habit.
 
-## Ментальные модели
+| Signal | First investigation | What the signal does not prove |
+|---|---|---|
+| Wrong answer | Statement interpretation, legal boundary cases, overflow, state | That the whole algorithm must be discarded |
+| Time limit | Complexity, operation count, input volume, implementation costs | That a specific fast-I/O ratio applies |
+| Runtime error | Indexes, recursion, invalid arithmetic, memory use | Which line is responsible without reproducing it |
+| Compile error | Toolchain version, syntax, template and language mode | That the algorithmic idea is wrong |
 
-### Модель 1: "Greedy на контесте"
+Official verdict names and availability vary by platform. Use the event's own submission interface and documentation rather than assuming every judge reports the same categories.
 
-```
-ЖАДНЫЙ ВЫБОР ЗАДАЧ:
+## Coordinate a team deliberately
 
-В каждый момент выбирай задачу с лучшим ROI:
-ROI = очки / ожидаемое_время
+Team strategy is different from individual strategy. Follow the event's current team and workstation rules before deciding whether tasks can be read or coded in parallel. If one shared machine is part of the format, a verbal handoff needs enough detail for the current coder to implement without reconstructing the whole conversation.
 
-Пример:
-• Задача C: 750 очков, ~25 мин → ROI = 30
-• Задача D: 1000 очков, ~50 мин → ROI = 20
+A useful handoff names the task owner and input contract, followed by the proposed algorithm. State its invariant and complexity; flag the proof gap or the first edge case to test. Keep a shared status list with one person responsible for each active implementation and a time to review it. When someone hands off code, describe what is tested and what remains unchecked. If two people independently develop solutions, compare the assumptions before merging ideas; parallel work is wasteful when each person believes the other has tested a different condition.
 
-Выбирай C! Потом D если останется время.
-```
+Roles can rotate. One person may code while another reads a proof or creates tests, but a rigid “coder/algorithmist/debugger” assignment can leave the team waiting on the wrong person. Decide from the current bottleneck and the event rules. The team also needs a clear submission owner and an explicit agreement before replacing or editing someone else's active solution.
 
-### Модель 2: "Состояние потока"
+Communication should be brief but precise. “I think this is DP” is less useful than “the state is the first i items with total weight w; transitions add one item; we still need to prove whether weights may be negative.” Ask for a repeat-back on a complex handoff. Maintain a known-good version before a risky edit if the environment supports it.
 
-```
-FLOW STATE В CP:
+## Keep attention useful
 
-Признаки:                    Как достичь:
-• Время летит незаметно     • Разогрев перед контестом
-• Код пишется легко         • Убрать отвлечения
-• Решения приходят быстро   • Не проверять standings
+A difficult verdict can trigger hurried changes; fatigue can make a familiar task feel harder. This chapter does not assume that one breathing routine, timer, or “flow state” works for everyone. Use a small reset only if it helps you recover a concrete next step: pause the keyboard, reread the current task state, write the unresolved question, and choose whether to continue or switch. A brief reset is a process tool, not a promise of better performance.
 
-Цель: войти в flow за первые 15 минут.
-Как: решить A/B быстро → momentum → flow.
+Notice when rating, standings, or another contestant's visible progress is pulling attention away from the actual work. If the event exposes a live scoreboard, check it only when the information can change a decision under the scoring rules. A hidden scoreboard, a delayed update, or another team's progress may be incomplete or irrelevant to your next step. There is no need to infer your long-term skill from one round's rank.
+
+## Finish the round intentionally
+
+Near the end, compare the clock with the next required work: finishing a proof or testing a submission. Account for any required interaction or final flush. Do not begin a large rewrite just because the timer is low. A smaller verified improvement may be more valuable than an untested change, but the correct choice depends on the event's scoring and submission cutoff. Check whether a submitted solution can be replaced, whether a final verdict has time to arrive, and whether the contest has a penalty for an incorrect attempt.
+
+Reserve time for the actual protocol, not an imagined one. For interactive problems, output may need to be flushed at particular exchanges; for batch problems, repeated flushing can be unnecessary. Some events lock the environment at the deadline, while others accept a submission up to a specified timestamp. Read the current rules instead of relying on memory from another round.
+
+## Review the contest afterward
+
+A post-contest review is more useful when it records decisions, not just solved counts. For each problem, note when you first read it, when an idea appeared, when implementation began, what blocked progress, and the verdict history. The included [[../examples/contest_retrospective.py]] program summarizes that timeline; it checks timestamp order within each task and reports elapsed minutes. It does not decide whether a choice was good, predict rating, or compare you to other contestants. Its CSV header is `problem,minute,event`, with event names such as `read`, `idea`, `code`, `failed_submission`, `accepted`, `pivot`, and `revisit`. A minimal sample is:
+
+
+```csv
+problem,minute,event
+A,0,read
+A,4,idea
+A,7,code
+A,12,failed_submission
+A,19,accepted
+B,1,read
+B,5,pivot
 ```
 
----
+The sample fixture produces these fields for task A:
 
-## 1. Обзор и Мотивация
-
-### Почему стратегия важна
-
-Competitive programming — это не только алгоритмы. **Психология, тайм-менеджмент и стратегия** часто определяют разницу между средним и выдающимся результатом.
-
-```
-Два программиста с одинаковыми знаниями:
-- Первый: паникует после WA, тратит 40 минут на баг
-- Второй: спокойно переключается на другую задачу, возвращается свежим
-
-Результат: второй решает на 1-2 задачи больше
-```
-
-### Компоненты успеха
-
-| Компонент | Вес | Описание |
-|-----------|-----|----------|
-| Алгоритмические знания | 40% | Что вы знаете |
-| Скорость реализации | 25% | Как быстро кодите |
-| Стратегия контеста | 20% | Как распределяете время |
-| Психологическая устойчивость | 15% | Как справляетесь с давлением |
-
----
-
-## 2. Pre-Contest Подготовка
-
-### Физическая подготовка
-
-```
-За 1-2 дня до важного контеста:
-□ Нормальный сон (7-8 часов)
-□ Избегать алкоголя и тяжелой пищи
-□ Легкая физическая активность
-
-В день контеста:
-□ Проснуться за 2+ часа до старта
-□ Легкий завтрак (не переедать)
-□ Подготовить рабочее место: вода, перекус
-□ Проверить интернет, IDE, template
-```
-
-### Ментальная подготовка
-
-**Визуализация успеха:**
-```
-Представьте:
-- Вы спокойно читаете условия
-- Находите простое решение для первых задач
-- Уверенно печатаете код
-- Получаете AC с первой попытки
-- При WA — спокойно анализируете и исправляете
-```
-
-**Pre-contest routine (пример yutaka1999 — легендарный IGM):**
-- 10 минут медитации/дыхательных упражнений
-- Решить 2-3 простые задачи для "разогрева"
-- Просмотреть template и частые конструкции
-
-### Техническая подготовка
-
-```kotlin
-// Проверить за 30 минут до контеста:
-
-// 1. Template компилируется
-fun main() {
-    val n = readln().toInt()
-    println(n)
-}
-
-// 2. Быстрый ввод работает
-val br = System.`in`.bufferedReader()
-fun readLine() = br.readLine()
-fun readInt() = readLine().toInt()
-fun readLongs() = readLine().split(" ").map { it.toLong() }
-
-// 3. Знакомые алгоритмы под рукой:
-// - DSU, Segment Tree, BIT
-// - DFS/BFS templates
-// - Geometry primitives
-```
-
----
-
-## 3. Стратегия во время контеста
-
-### Первые 5-10 минут (критически важны)
-
-```
-ICPC/Team contests:
-- Один человек пишет template
-- Двое читают задачи с разных концов (A→ и ←последняя)
-- Первая найденная простая задача → сразу кодить
-
-Индивидуальные контесты (Codeforces):
-- Прочитать A, B быстро (обычно простые)
-- Просканировать C, D, E на предмет знакомых паттернов
-- Решить A, B за 15-20 минут максимум
-```
-
-### Выбор задач
-
-**Правило 15-30 минут:**
-```
-Если через 15 минут нет идеи → прочитай другие задачи
-Если через 30 минут не продвинулся → переключись
-
-НЕ надо:
-× Упорно биться об одну задачу час
-× Игнорировать более поздние задачи (они могут быть проще!)
-× Паниковать если застрял
-```
-
-**Анализ сложности по времени:**
-```
-Codeforces Div.2:
-A: 5-10 минут (must solve)
-B: 10-15 минут (must solve)
-C: 15-25 минут (target for Specialist+)
-D: 25-40 минут (target for Expert+)
-E: 40-60 минут (Candidate Master+)
-F: Редко решается во время контеста
-
-Если A занимает >15 минут — что-то не так, перечитай условие!
-```
-
-### Time Management Framework
-
-```
-2-часовой контест (типичный Codeforces):
-
-00:00-00:20  Решить A + B, прочитать все задачи
-00:20-00:45  Работать над C
-00:45-01:00  Если C не идет → переключиться на D
-01:00-01:30  Основная работа над D или вернуться к C
-01:30-02:00  Debugging, upsolving текущих, попытки E
-
-Последние 10 минут:
-- НЕ начинать новую задачу
-- Перепроверить submissions
-- Убедиться что нет глупых ошибок
-```
-
-### Когда переключаться
-
-| Ситуация | Действие |
-|----------|----------|
-| Нет идеи 15 мин | Прочитать другие задачи |
-| WA 3+ раз подряд | Отложить, вернуться позже |
-| TLE на "правильном" решении | Проверить complexity, оптимизировать |
-| Чувствуешь panic | Глубокий вдох, встать на 1 мин |
-| Застрял, время уходит | Перейти к более легкой задаче |
-
----
-
-## 4. Debugging под давлением
-
-### Структурированный подход
-
-```kotlin
-// При получении WA:
-
-// 1. Перечитать условие (!) — 90% ошибок здесь
-//    - Правильно понял ввод/вывод?
-//    - Правильные ограничения?
-//    - Edge cases упомянуты?
-
-// 2. Проверить базовые вещи:
-//    - Int overflow → Long?
-//    - Array bounds?
-//    - Off-by-one?
-//    - Деление на 0?
-
-// 3. Тестировать на edge cases:
-val edgeCases = listOf(
-    "n = 0",
-    "n = 1",
-    "n = max (10^5, 10^6)",
-    "Все элементы одинаковые",
-    "Отсортированный массив",
-    "Обратно отсортированный",
-    "Отрицательные числа",
-    "Граф без рёбер",
-    "Граф = одна вершина"
-)
-
-// 4. Stress testing (если есть время):
-fun stressTest() {
-    repeat(1000) {
-        val input = generateRandomInput()
-        val bruteForce = slowButCorrectSolution(input)
-        val optimized = fastSolution(input)
-        if (bruteForce != optimized) {
-            println("FAILED: $input")
-            println("Expected: $bruteForce, Got: $optimized")
-            return
-        }
-    }
-    println("All tests passed!")
+```json
+{
+  "problem": "A",
+  "read_to_first_idea": 4,
+  "read_to_first_code": 7,
+  "read_to_acceptance": 19,
+  "failed_submissions": 1
 }
 ```
 
-### Частые ошибки и их симптомы
+For example, a log might show that task A took four minutes from first read to first idea, seven to begin coding, and nineteen to acceptance, including one failed submission. Task B was read early but yielded no recorded idea before a pivot. Those observations do not mean every A-like task deserves nineteen minutes or that B was a bad choice. Ask what happened: was the proof already known, did the wrong submission expose a missed boundary, or did the pivot free time for a better opportunity?
 
-| Симптом | Вероятная причина |
-|---------|------------------|
-| WA на тесте 1-3 | Не понял условие |
-| WA на тесте 10+ | Edge case или overflow |
-| TLE | Неправильная complexity или infinite loop |
-| RE (SIGSEGV) | Array out of bounds |
-| RE (SIGFPE) | Division by zero |
-| WA после "всё работает" | Неправильный вывод формат |
+When the contest permits public editorial solutions, first attempt an independent post-contest solution or finish the proof before reading one. Then compare the key observation and proof. Inspect the implementation risk and complexity separately. Upsolving is not “the contest again with no timer”: use it to identify the missing concept and practice that concept on a new problem. If a solution looked obvious afterward, write down which clue was present in the statement and what would help you recognize it next time.
 
-### Debug Print Strategy
+Review repeated patterns across several rounds before changing a routine. One contest is a noisy sample. A useful experiment is narrow—such as writing the proof obligation before coding or checking the full task set once at the start—and you should decide in advance what observation would count as improvement. Rating changes are an outcome of a particular system and field; they are not a direct diagnosis of why a round went well or poorly.
 
-```kotlin
-// Включаем debug только локально
-const val DEBUG = false // Изменить на false перед submit!
-
-fun debug(vararg args: Any?) {
-    if (DEBUG) {
-        System.err.println(args.joinToString(" "))
-    }
-}
-
-// Использование:
-fun solve(arr: IntArray): Int {
-    debug("Input:", arr.toList())
-
-    for (i in arr.indices) {
-        debug("Step $i:", someValue)
-        // ... логика
-    }
-
-    debug("Result:", result)
-    return result
-}
+```mermaid
+flowchart LR
+    A[Save the timeline and verdicts] --> B[Separate reading, proof, code and testing]
+    B --> C[Find one avoidable delay or missed case]
+    C --> D[Choose one practice task]
+    D --> E[Write the next-round experiment]
+    E --> F[Compare across several rounds]
+    F --> B
 ```
+
+## Worked review: distinguish the symptom from the cause
+
+Suppose a hypothetical round ends with two accepted tasks and one wrong answer on a third. The ledger says the third task's complexity estimate was quadratic, but the largest input would make that too slow. The initial implementation also used 32-bit arithmetic for a product whose maximum bound exceeded that type. “I need to code faster” is not a useful conclusion from this record. Two separate checks were missed: the complexity calculation and the intermediate numeric bound. Next practice can target one of them—derive a constraint table before coding, or calculate the largest intermediate expression and select the type from that bound.
+
+Now consider a counterexample to the blanket rule “always read and solve the easiest-looking task first.” A contest with unequal scores or a penalty for failed submissions may make another task's expected contribution different. A statement that looks short may contain a difficult proof, while a later statement may match a known method. The rules and your evidence matter more than the label or page order. This does not imply the harder-looking task should be attempted first; it shows why a fixed rule cannot settle every round.
+
+## Common failure modes
+
+| Habit | Why it can fail | A better question |
+|---|---|---|
+| Treat A/B/C labels as a guarantee of difficulty | Ordering conventions vary and tasks can be uneven | What do the constraints and required proof actually say? |
+| Pivot after a fixed number of minutes | A useful proof may be nearly complete; a short task may be a trap | What concrete progress or blocker has changed? |
+| Submit every plausible patch | Each submission can cost time or penalty and obscure the cause | Can I reproduce the failure and test this one change locally? |
+| Spend the whole round on the hardest task | Other attainable score or learning opportunities may be ignored | What is the event objective and what other tasks remain? |
+| Copy a familiar template without its contract | Indexing, operation and numeric assumptions may differ | Which invariant and precondition does this implementation require? |
+| Treat rating as a verdict on ability | A single result mixes task set, field, format and execution | What controllable decision should I practice next? |
+| Count random stress tests as a proof | They cover only generated cases and may share the same bug | What invariant proves correctness for every allowed input? |
+
+## Questions for practice
+
+1. What event-specific information must you verify before relying on a schedule or score-based task choice?
+2. For a task you recently postponed, identify the first unresolved proof or complexity question. At what point did the evidence change?
+3. Give a legal input that would distinguish your proposed algorithm from a tempting but incorrect one. Why does it expose the assumption?
+4. How do the scoring and penalty rules change the tradeoff between starting a new task and improving an existing solution?
+5. In a team handoff, what invariant should the next coder preserve, and which cases remain untested?
+6. Why is one contest too small a sample for a strong claim about which routine improves your performance?
+7. What does the retrospective script compute, and which causes does it not infer from timestamps alone?
+
+## Connections and further reading
+
+| Goal | Resource | Connection |
+|---|---|---|
+| Understand the competition formats and practice environment | [[competitive-programming-overview]] | Orientation before choosing a contest |
+| Select an algorithm from constraints | [[problem-classification]] | Replace keyword guesses with a complexity and proof check |
+| Reduce implementation mistakes | [[implementation-tips]] | Input grammar, types, templates and tests |
+| Learn a problem-solving loop | [[problem-solving-framework]] | Model, test, prove and revise |
+| Analyze the resource bound | [[big-o-complexity]] | Verify whether an approach fits the input size |
+| Practice explaining under interview conditions | [[interview-prep/mock-interview-guide]] | A related skill with different goals and rules |
+| Study contest problem-solving techniques | [Competitive Programming 4](https://cpbook.net/) | Reference text by Steven Halim, Felix Halim, and Suhendry Effendy; choose chapters that match your current gap |
+
+Competitive programming rewards problem solving under a particular event's rules. Production engineering and interviews share some of those skills but require other evidence and practices. Academic study has its own goals. Keep their goals distinct when you interpret a contest result.
+
+## Next steps
+
+Pick one past round and build a short timeline from memory or saved submissions. Identify the first decision that became expensive, then write one small practice experiment. Keep the rule local to that experiment; change it if later evidence disagrees.
+
+Run the retrospective example with the documented CSV format:
+
+```sh
+python3 100-foundations/cs-fundamentals/examples/contest_retrospective.py --duration-minutes 120 < contest-log.csv
+```
+
+The duration here is only an example command-line value. Supply the duration of the event in your own log. The output describes recorded events; interpret it alongside the task statements and rules rather than as an automatic coaching score. Run `--self-test` to exercise the input contract before using your own file.
 
 ---
 
-## 5. ICPC Team Strategy
-
-### Распределение ролей
-
-**Классическая модель (Skiena & Revilla):**
-```
-1. Coder (типист):
-   - Быстро печатает
-   - Хорошо знает язык
-   - Первым садится за компьютер
-
-2. Algorist (алгоритмист):
-   - Решает сложные задачи
-   - Доказывает корректность
-   - Объясняет идеи команде
-
-3. Debugger:
-   - Проверяет код на бумаге
-   - Генерирует тесты
-   - Находит edge cases
-```
-
-**Современная модель (гибкая):**
-```
-- Нет жёстких ролей
-- Набор правил с приоритетами
-- Динамическое переключение
-
-Примеры правил:
-1. После submit → распечатать код
-2. При WA → другой человек читает код
-3. К концу первого часа → все задачи прочитаны
-4. При застревании 30+ мин → ротация
-```
-
-### Эффективное использование одного компьютера
-
-```
-Принцип: компьютерное время — дорого!
-
-DO:
-✓ Продумать решение ДО того как сел за комп
-✓ Писать псевдокод на бумаге
-✓ Дебажить на бумаге с распечаткой кода
-✓ Пока один кодит — другие решают
-
-DON'T:
-✗ Сидеть за компом и "думать"
-✗ Трейсить код в IDE (долго!)
-✗ Monopolize клавиатуру
-```
-
-### Communication Protocol
-
-```kotlin
-// Примерный протокол общения:
-
-// При нахождении решения:
-"У меня есть идея для C, могу объяснить за 2 минуты"
-
-// При необходимости компьютера:
-"Мне нужен комп на 10 минут для E, у тебя срочно?"
-
-// При получении WA:
-"WA на D, нужен второй взгляд на код, распечатай"
-
-// При застревании:
-"Застрял на B уже 30 минут, кто-то возьмёт?"
-
-// Статус-апдейты каждые 30 мин:
-"У нас 3 solved, я близок к D, что с F?"
-```
-
----
-
-## 6. Психологическая устойчивость
-
-### Управление тревогой
-
-**Симптомы contest anxiety:**
-```
-- Учащённое сердцебиение
-- Потные ладони
-- "Заморозка" мозга
-- Паника при виде standings
-- Неспособность читать задачи
-```
-
-**Техники управления:**
-
-```
-1. Box Breathing (4-4-4-4):
-   Вдох: 4 сек
-   Задержка: 4 сек
-   Выдох: 4 сек
-   Задержка: 4 сек
-   Повторить 3-4 раза
-
-2. 5-4-3-2-1 Grounding:
-   5 вещей которые видишь
-   4 вещи которые слышишь
-   3 вещи которые чувствуешь
-   2 вещи которые пахнут
-   1 вещь на вкус
-
-3. Physical reset:
-   Встать, потянуться
-   Сходить в туалет
-   Умыть лицо холодной водой
-```
-
-### Mindset Framework
-
-**Growth vs Fixed Mindset:**
-```
-Fixed (плохо):
-"Я провалил этот контест, я неудачник"
-"Другие умнее меня"
-"Рейтинг упал — я деградирую"
-
-Growth (хорошо):
-"Я узнал новую технику"
-"Каждый контест — возможность учиться"
-"Рейтинг упал — значит есть над чем работать"
-```
-
-**Работа с неудачей:**
-```kotlin
-// После плохого контеста:
-
-// 1. Эмоциональный debriefing (5-10 мин)
-// Признать: "Да, было плохо. Это нормально чувствовать разочарование"
-
-// 2. Аналитический debriefing
-data class ContestAnalysis(
-    val whatWentWell: List<String>,      // Что получилось
-    val whatWentWrong: List<String>,     // Что не получилось
-    val rootCauses: List<String>,         // Почему
-    val actionItems: List<String>         // Что сделать иначе
-)
-
-// 3. Upsolving (обязательно!)
-// Решить те задачи, которые не решил во время контеста
-
-// 4. Взять паузу если нужно
-// Burnout реален — иногда нужно пропустить 1-2 контеста
-```
-
-### Борьба с rating anxiety
-
-```
-Факт: рейтинг — это просто число.
-
-Реальность:
-- Рейтинг колеблется (это нормально)
-- -100 после контеста ≠ потеря знаний
-- Долгосрочный тренд важнее одного контеста
-
-Практический совет:
-1. Не смотреть standings во время контеста
-2. Не проверять рейтинг сразу после
-3. Фокус на обучении, не на числах
-4. Участвовать регулярно (1-2 раза в неделю)
-```
-
----
-
-## 7. Типичные ошибки
-
-### Ошибки новичков
-
-| Ошибка | Последствие | Решение |
-|--------|-------------|---------|
-| Не читать условие внимательно | WA на простых задачах | Подчёркивать ключевые слова |
-| Начинать кодить без плана | Запутанный код, баги | 2 мин planning перед coding |
-| Не проверять edge cases | WA на тесте 5+ | Чеклист edge cases |
-| Игнорировать overflow | WA на больших тестах | Привычка: `Long` для сумм |
-| Копировать код без понимания | Не можешь дебажить | Понимай каждую строку |
-| Не upsolving | Не растёшь | Разбор после каждого контеста |
-
-### Ошибки среднего уровня
-
-```
-1. "Я знаю эту задачу" → не читаю внимательно
-   Проблема: задача похожа, но НЕ та же самая
-   Решение: всегда читать полностью
-
-2. Overkill solution
-   Проблема: пишешь сложное решение для простой задачи
-   Решение: начинать с простейшего подхода
-
-3. Premature optimization
-   Проблема: оптимизируешь то, что и так работает
-   Решение: сначала AC, потом оптимизация
-
-4. Не читать все задачи
-   Проблема: последняя задача может быть проще средних
-   Решение: просканировать все задачи в первые 10 мин
-```
-
-### C++/Kotlin специфичные ошибки
-
-```kotlin
-// Kotlin pitfalls:
-
-// 1. readLine() может вернуть null
-// !! — это оператор "not-null assertion" в Kotlin
-// Он говорит: "я гарантирую, что здесь не будет null"
-// Если всё-таки null — выбросит NullPointerException
-// В контесте ввод всегда есть, поэтому !! безопасен
-val n = readLine()!!.toInt()
-
-// 2. Slow I/O
-// BAD:
-repeat(n) { println(arr[it]) }
-// GOOD:
-println(arr.joinToString("\n"))
-
-// 3. Integer overflow
-// BAD:
-val sum = arr.sum()  // возвращает Int!
-// GOOD:
-val sum = arr.sumOf { it.toLong() }
-
-// 4. Mutable default arguments
-// CAREFUL с Array/List в параметрах
-
-// 5. String concatenation в цикле
-// BAD:
-var s = ""
-repeat(n) { s += "x" }
-// GOOD:
-val sb = StringBuilder()
-repeat(n) { sb.append("x") }
-```
-
----
-
-## 8. Rating Improvement Path
-
-### От Newbie (0-1199) до Specialist (1400-1599)
-
-```
-Фокус: базовые алгоритмы и структуры данных
-
-Необходимые навыки:
-□ Sorting, Binary Search
-□ Two Pointers, Sliding Window
-□ Basic DP (1D, 2D)
-□ DFS/BFS
-□ Greedy basics
-□ Prefix sums
-□ STL/Collections (map, set, priority_queue)
-
-Практика:
-- Решать задачи рейтинга 800-1200
-- Цель: 30-40% success rate при первой попытке
-- Участвовать в каждом Div.2/Div.3 контесте
-
-Время на A+B: < 20 минут
-```
-
-### От Specialist до Expert (1600-1899)
-
-```
-Фокус: продвинутые техники
-
-Дополнительно изучить:
-□ Segment Tree, BIT
-□ DSU
-□ Advanced DP (bitmask, digit DP)
-□ Graph algorithms (Dijkstra, DSU, topsort)
-□ Number Theory basics
-□ Combinatorics (nCr mod p)
-
-Практика:
-- Решать задачи рейтинга 1300-1600
-- Upsolve все C и D которые не решил
-- Виртуальные контесты на старых раундах
-
-Время на A+B+C: < 45 минут
-```
-
-### От Expert до Candidate Master (1900-2099)
-
-```
-Фокус: глубина и скорость
-
-Дополнительно:
-□ Segment Tree с lazy propagation
-□ Centroid decomposition
-□ Heavy-Light Decomposition
-□ FFT/NTT basics
-□ Flows (базовые)
-□ Geometry basics
-□ String algorithms (Z, KMP, Hashing)
-
-Практика:
-- Решать 1600-1900 задачи
-- Читать editorials даже для решённых задач
-- Анализировать решения top-coders
-
-Время на A+B+C+D: < 90 минут
-```
-
-### Принципы роста
-
-```kotlin
-// Формула успеха:
-
-val growth = consistentPractice *
-             qualityOfPractice *
-             reflection *
-             restAndRecovery
-
-// Конкретные действия:
-val weeklyRoutine = listOf(
-    "2 rated контеста",
-    "Upsolving после каждого контеста",
-    "5-10 задач из архива",
-    "1 новая тема/неделю",
-    "Обсуждение с code-mates"
-)
-
-// Признаки прогресса:
-// - Задачи, казавшиеся сложными, становятся рутиной
-// - Быстрее распознаёшь паттерны
-// - Меньше глупых ошибок
-// - Чувствуешь себя увереннее
-```
-
----
-
-## 9. Mental Models для решения задач
-
-### The Gap Model
-
-```
-Каждая задача = преодоление "gap" (пропасти)
-
-Типы gaps:
-1. Observation gap — нужно заметить свойство
-2. Algorithm gap — нужно знать алгоритм
-3. Implementation gap — сложно закодить
-4. Combination gap — комбинация нескольких идей
-
-Стратегия:
-- Определить тип gap
-- Атаковать соответствующим способом
-```
-
-### Question Framework
-
-```kotlin
-// Вопросы которые ведут к решению:
-
-val universalQuestions = listOf(
-    // Упрощение
-    "Что если n = 1? n = 2?",
-    "Что если все элементы одинаковые?",
-    "Какой самый простой случай?",
-
-    // Структура
-    "Есть ли здесь подзадачи?",
-    "Могу ли я решить для части, потом объединить?",
-    "Есть ли оптимальная подструктура?",
-
-    // Преобразование
-    "На что это похоже?",
-    "Могу ли я переформулировать?",
-    "Какую структуру данных это напоминает?",
-
-    // Границы
-    "Какие ограничения? Что они говорят о сложности?",
-    "N ≤ 10^5 → O(n log n) или лучше",
-    "N ≤ 20 → можно bitmask DP",
-
-    // Инварианты
-    "Что остаётся неизменным?",
-    "Какие свойства сохраняются?"
-)
-```
-
-### Pattern Recognition vs Deep Thinking
-
-```
-Уровень 1: Pattern matching
-"Это похоже на задачу X → применю решение X"
-Риск: не работает для оригинальных задач
-
-Уровень 2: Technique selection
-"Ограничения намекают на O(n log n), какие техники дают это?"
-Лучше, но всё ещё поверхностно
-
-Уровень 3: First principles
-"Что я знаю наверняка? Что могу вывести?"
-Наиболее надёжно, но требует практики
-
-Рекомендация:
-- Начинать с Level 3 (first principles)
-- Использовать Level 1-2 если Level 3 не работает
-- После решения — понять WHY, не только HOW
-```
-
----
-
-## 10. Post-Contest Routine
-
-### Сразу после контеста
-
-```
-1. Эмоциональная пауза (5-10 мин)
-   - Не смотреть standings сразу
-   - Отдохнуть, попить воды
-
-2. Прочитать editorial
-   - Даже для решённых задач
-   - Есть ли более элегантное решение?
-
-3. Upsolving (обязательно!)
-   - Решить задачи которые не успел
-   - Понять где застрял и почему
-```
-
-### Upsolving Protocol
-
-```kotlin
-// Структурированный upsolving:
-
-data class UpsolvingSession(
-    val problem: String,
-    val myApproach: String?,
-    val whereStuck: String,
-    val editorialApproach: String,
-    val whatLearned: String,
-    val similarProblems: List<String>
-)
-
-// Пример:
-val session = UpsolvingSession(
-    problem = "CF 1800D",
-    myApproach = "Пытался greedy, не работало",
-    whereStuck = "Не увидел что нужно DP на отрезках",
-    editorialApproach = "DP + segment tree для оптимизации",
-    whatLearned = "Когда greedy не работает — думать о DP",
-    similarProblems = listOf("CF 1500C", "CF 1600E")
-)
-```
-
-### Weekly Review
-
-```
-Каждую неделю (воскресенье):
-
-1. Статистика
-   - Сколько контестов
-   - Сколько задач решил/upsolve
-   - Изменение рейтинга
-
-2. Паттерны ошибок
-   - Какие ошибки повторяются?
-   - Какие темы проваливаю?
-
-3. План на следующую неделю
-   - Какую тему изучить?
-   - Какие задачи порешать?
-   - Сколько контестов участвовать?
-```
-
----
-
-## 11. Ресурсы и инструменты
-
-### Платформы для практики
-
-| Платформа | Сила | Использование |
-|-----------|------|---------------|
-| Codeforces | Регулярные контесты, сильное community | Основная площадка |
-| AtCoder | Качественные задачи, чистые условия | Дополнительно |
-| LeetCode | Interview-style, хорош для работы | Если ищешь работу |
-| CSES | Отличный problem set по темам | Изучение тем |
-| USACO Guide | Структурированный курс | Систематическое обучение |
-
-### Полезные инструменты
-
-```
-1. Competitive Companion (browser extension)
-   - Автопарсинг тестов в IDE
-
-2. CP Editor / Competitive Programming Helper
-   - IDE с тестированием
-
-3. Codeforces Visualizer
-   - Статистика по решённым задачам
-
-4. Virtual contests
-   - Тренировка в реальных условиях
-
-5. StopStalk
-   - Отслеживание прогресса
-```
-
-### Community
-
-```
-- Codeforces blogs — editorials, tutorials, обсуждения
-- r/competitiveprogramming — Reddit community
-- Discord servers — CP communities
-- Telegram groups — локальные сообщества
-- Code-mates — найди партнёров для обсуждений
-```
-
----
-
-## 12. Чеклист перед контестом
-
-### За день до контеста
-
-```
-□ Проверить время начала контеста
-□ Нормально выспаться
-□ Не изучать новые темы (закреплять известное)
-```
-
-### За час до контеста
-
-```
-□ Рабочее место готово
-□ Вода и перекус рядом
-□ Template проверен и работает
-□ Быстрый ввод настроен
-□ Знакомые алгоритмы открыты
-□ Туалет посещён
-□ Телефон на беззвучном
-```
-
-### Первые минуты контеста
-
-```
-□ Открыть все задачи
-□ Прочитать A (обычно простая)
-□ Просканировать заголовки остальных
-□ Оценить сложность по ограничениям
-□ Начать с A (или с самой простой)
-```
-
-### Во время контеста
-
-```
-□ Не смотреть standings (отвлекает)
-□ При WA — сначала перечитать условие
-□ При застревании 15+ мин — переключиться
-□ Debug prints выключить перед submit
-□ Проверить overflow для сумм
-□ Проверить edge cases
-```
-
-### После контеста
-
-```
-□ НЕ расстраиваться при плохом результате
-□ Прочитать editorial
-□ Upsolve нерешённые задачи
-□ Записать что узнал нового
-□ Отметить паттерны ошибок
-□ Отдохнуть перед следующим
-```
-
----
-
-## Связь с другими темами
-
-**[[competitive-programming-overview]]** — Стратегия контеста является одной из ключевых подтем обзора соревновательного программирования. Если обзор даёт общее понимание экосистемы CP (платформы, форматы, рейтинги), то стратегия контеста углубляется в тактику поведения во время конкретного раунда. Без понимания общей картины из overview сложно понять, зачем вообще нужны описанные здесь приёмы тайм-менеджмента и психологической устойчивости. Overview задаёт контекст, стратегия — конкретные действия.
-
-**[[implementation-tips]]** — Стратегия и реализация — две стороны одной медали. Стратегия отвечает на вопрос «какую задачу решать и когда переключаться», а implementation tips — на вопрос «как решать быстро и без багов». Быстрый I/O, готовые шаблоны и навыки debugging из implementation-tips напрямую влияют на скорость реализации, которую стратегия учитывает при распределении времени. Невозможно следовать правилу «A+B за 15 минут», если нет отлаженного template.
-
-**[[problem-classification]]** — Классификация задач по ограничениям — это фундамент для стратегического выбора задачи на контесте. Когда стратегия говорит «просканируй все задачи в первые 10 минут», именно навык из problem-classification позволяет быстро определить тип задачи по N и ключевым словам. Без умения мгновенно классифицировать задачи стратегия greedy-выбора (ROI = очки / время) не работает — невозможно оценить ожидаемое время решения.
-
----
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-- **Kahneman, D. (2011). "Thinking, Fast and Slow."** — Когнитивные искажения (anchoring, sunk cost), напрямую влияющие на принятие решений на контесте: выбор задачи, момент переключения, интерпретация WA.
-- **Ericsson, K.A. et al. (1993). "The Role of Deliberate Practice in the Acquisition of Expert Performance."** Psychological Review. — Теоретическая основа upsolving и структурированной практики: рост происходит на границе текущих способностей.
-
-### Практические руководства
-- **Halim, Halim (2013). "Competitive Programming 3."** — Наиболее практичное руководство по CP. Содержит не только алгоритмы, но и отдельные главы по стратегии контеста, тайм-менеджменту и психологии соревнований.
-- **Skiena (2008). "The Algorithm Design Manual."** — «War Stories» — реальные истории решения задач, развивающие стратегическое мышление в условиях неопределённости.
-- **Laaksonen (2017). "Guide to Competitive Programming."** — Современное руководство на основе CSES problem set с прогрессией от базовых тем к продвинутым.
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему стратегия 'решить A-B быстро, потом думать над C' обычно лучше, чем 'начать с C'?
-> A-B дают гарантированные баллы с минимальным временем. Penalty time растёт за каждую минуту. Быстрые A-B = низкий penalty + время на C-D. Начать с C: риск потратить 30+ мин и не решить, упустив A-B. Исключение: если ты уверен в C и видишь подход сразу — можно начать с неё.
-
-> [!question]- Как определить момент, когда нужно переключиться с задачи на другую (pivot)?
-> Правило 3 WA или 15 мин без прогресса: если не видишь подход 15 мин — переключайся. Если 3 Wrong Answer подряд — переключайся (вероятно фундаментальная ошибка в подходе). Возвращайся позже свежим взглядом. Лучше решить 3 задачи из 6, чем застрять на одной.
-
-> [!question]- Почему pre-contest routine влияет на результат и что она включает?
-> Физиология: сон >= 7 часов, еда за 1-2 часа, вода. Разогрев: решить 1-2 лёгкие задачи за 15 мин до contest. Подготовка: template открыт, IDE настроена, вкладки с reference. Психология: 'contest — это практика, не экзамен'. Stressed mind делает на 20-30% больше ошибок.
-
-## Ключевые карточки
-
-Какая оптимальная стратегия для Div.2 contest?
-?
-1) Прочитать A, решить (5-10 мин). 2) Прочитать B, решить (10-15 мин). 3) Прочитать C-D-E, выбрать наиболее знакомую. 4) Решать C (15-25 мин). 5) Если stuck — перейти к D. 6) Последние 15 мин — debug/hack. Цель: стабильно A+B+C.
-
-Что такое penalty time и как его минимизировать?
-?
-Penalty = суммарное время до каждого accepted submission. Каждый WA = +10 мин penalty. Минимизация: 1) Решай быстрые задачи первыми. 2) Тестируй перед submit (edge cases). 3) Не submit наугад. Penalty различает участников с одинаковым числом решённых.
-
-Как эффективно дебажить на контесте?
-?
-1) Print debugging (cerr <<). 2) Маленькие тесты вручную. 3) Stress testing: brute force + random tests. 4) Binary search по коду: комментируй половину. 5) Не менять подход после 1 WA — часто ошибка в реализации, не в идее.
-
-Что делать после contest?
-?
-1) Upsolving: решить нерешённые задачи. 2) Прочитать editorial для всех задач. 3) Изучить решения топ-10 участников. 4) Записать новые паттерны/трюки. 5) Если была ошибка — понять причину (bugs vs wrong approach). Пост-анализ = 50% обучения.
-
-Как справиться со стрессом на контесте?
-?
-1) Дыхание 4-7-8 (вдох 4с, задержка 7с, выдох 8с). 2) Reframe: 'это тренировка, не экзамен'. 3) Физическая пауза: встать, потянуться. 4) Прочитать другую задачу (переключение контекста). 5) Помнить: один contest не определяет уровень.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[competitive/implementation-tips]] | Советы по реализации |
-| Углубиться | [[competitive/problem-classification]] | Классификация задач по constraints |
-| Смежная тема | [[interview-prep/mock-interview-guide]] | Mock интервью — схожие навыки |
-| Обзор | [[competitive/competitive-programming-overview]] | Вернуться к обзору CP |
-
-
----
-
-*Последнее обновление: 2026-01-09 — Добавлены педагогические секции (интуиция, частые ошибки, ментальные модели)*
+*English translation and substantive technical review completed 2026-11-01. A time budget or pivot rule is an experiment for one event, not a universal performance guarantee.*

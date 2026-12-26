@@ -19,8 +19,8 @@ related:
   - "[[ios-graphics-fundamentals]]"
   - "[[android-graphics-apis]]"
   - "[[ios-view-rendering]]"
+modified: 2026-12-26
 ---
-
 # Cross-Platform: Graphics — Core Animation vs RenderThread
 
 ## TL;DR

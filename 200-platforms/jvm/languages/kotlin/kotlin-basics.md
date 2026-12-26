@@ -18,8 +18,8 @@ related:
   - "[[kotlin-oop]]"
   - "[[kotlin-functional]]"
   - "[[kmp-getting-started]]"
+type: concept
 ---
-
 # Kotlin: Основы языка
 
 > **TL;DR:** Kotlin — современный JVM-язык от JetBrains, официальный язык Android с 2019. Null-safety на уровне типов: `String` ≠ `String?`, NullPointerException ловится при компиляции. Data class заменяет 50 строк Java boilerplate. `when` exhaustive для sealed classes. 70% топ-1000 Android-приложений на Kotlin, Google Docs iOS переписан на Kotlin Multiplatform.

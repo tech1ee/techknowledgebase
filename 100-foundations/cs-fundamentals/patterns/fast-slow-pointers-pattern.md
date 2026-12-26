@@ -1,7 +1,7 @@
 ---
-title: "Паттерн быстрого и медленного указателей (Floyd)"
+title: "Fast and Slow Pointers: Cycles, Positions and State"
 created: 2026-02-08
-modified: 2026-02-13
+modified: 2026-11-01
 type: deep-dive
 status: published
 difficulty: intermediate
@@ -10,7 +10,7 @@ cs-foundations:
   - cycle-detection
   - linked-list-traversal
   - number-theory-cycles
-  - pointer-arithmetic
+  - state-identity
   - mathematical-proof
   - space-optimization
 prerequisites:
@@ -28,1331 +28,332 @@ related:
   - "[[linked-lists]]"
   - "[[hash-tables]]"
 reading_time: 58
-difficulty: 4
 ---
 
 # Fast & Slow Pointers Pattern
 
-## Теоретические основы
+Two references moving through the same successor relation can reveal structure without retaining every visited state. The speed ratio alone is insufficient because the proof also depends on the starting positions, comparison meaning and stopping rule. Cycle detection, middle selection and a fixed gap from the end share two cursors, while their invariants answer different questions.
 
-> **Алгоритм Флойда обнаружения цикла (1967)** — метод с двумя указателями («черепаха и заяц»), доказывающий наличие цикла в последовательности итерируемых значений за `O(n)` времени и `O(1)` памяти.
+Begin with [[linked-lists]], [[big-o-complexity]] and [[two-pointers-pattern]]. This chapter develops cycle detection and entry recovery, both even-length middle conventions, restoring palindrome checks, Happy Number and the duplicate-array reduction. Brent’s method then connects the same finite-state model to successor-evaluation cost.
 
-### Формальное доказательство (sketch)
+## A successor relation must describe the whole state
 
-Пусть последовательность содержит цикл длины `C` с расстоянием `μ` от начала до входа в цикл. Slow проходит `μ + k` шагов, Fast — `2(μ + k)` шагов. В момент встречи оба внутри цикла: `2(μ + k) - (μ + k) = μ + k ≡ 0 (mod C)`. Следовательно, встреча гарантирована не позднее чем через `μ + C` шагов.
+Let `x[t+1] = f(x[t])`, where a stable deterministic function supplies exactly one next state. If the reachable state set is finite and the sequence never terminates, some state repeats; determinism then makes the following states repeat too. The trajectory consists of a tail of length $\mu$ followed by a cycle of least positive length $\lambda$. These lengths count successor edges and distinct cycle states, respectively.
 
-### Нахождение начала цикла
+A linked list also permits a terminating `null` successor, so an acyclic traversal can finish instead of repeating. An infinite sequence such as `0,1,2,…` has neither outcome because its state space is unbounded. A changing successor function or an equality check that ignores relevant state also breaks the finite-orbit proof. For example, repeated output bits do not establish that a generator’s complete internal state has repeated.
 
-После встречи: сбросить один указатель на начало, оба двигать по одному шагу. Встретятся ровно на входе в цикл (позиция `μ`), т.к. расстояние от точки встречи до входа = расстоянию от начала до входа (mod C).
+For nodes, repetition means the same object, even when many objects carry the same value. Python’s [`is`](https://docs.python.org/3/reference/expressions.html#is-not) tests identity, while `==` can invoke user-defined equality. Kotlin’s [`===`](https://kotlinlang.org/docs/equality.html) states identity explicitly, whereas `==` can use an overridden `equals`. Default object equality may happen to agree with identity; the algorithm should still declare the intended relation. Python also uses `is not None` rather than a node’s truth value, because a valid node may define itself as falsey.
 
-### Применения паттерна
+The [authored cycle-finding exposition](https://cp-algorithms.com/others/tortoise_and_hare.html) develops the one-successor setting. A branching wait-for, object-reference or dependency graph requires a graph algorithm that examines its relevant edges; following one selected path can miss another branch’s cycle. See [[graphs]] for that distinction. [[shortest-paths]] covers Floyd–Warshall, whose intermediate-vertex dynamic programming is a separate algorithm.
 
-| Задача | Суть | Сложность |
-|--------|------|-----------|
-| Обнаружение цикла | Fast и Slow встретятся ↔ цикл существует | `O(n)` / `O(1)` |
-| Середина списка | Когда Fast дойдёт до конца, Slow — на середине | `O(n)` / `O(1)` |
-| Happy Number | Последовательность сумм квадратов цифр — цикл или 1 | `O(log n)` / `O(1)` |
-| Palindrome Linked List | Найти середину → развернуть вторую половину → сравнить | `O(n)` / `O(1)` |
-
-Паттерн является специализацией [[two-pointers-pattern]] (Same Direction, разная скорость) — см. также [[linked-lists]].
-
----
-
-## TL;DR
-
-Fast & Slow Pointers (алгоритм Флойда, "Черепаха и Заяц") — паттерн с двумя указателями, движущимися с **разной скоростью**. Slow движется на 1 шаг, Fast на 2 шага. **Ключевое свойство:** если есть цикл — они обязательно встретятся; если нет — Fast достигнет конца. Используется для: обнаружения циклов, поиска середины списка, определения начала цикла, Happy Number. **Сложность: O(n) время, O(1) память** — эффективнее HashSet.
-
----
-
-## Часть 1: Интуиция без кода
-
-> **Цель:** понять ИДЕЮ Fast & Slow Pointers до любого кода. Если понимаешь эти аналогии — паттерн уже понятен.
-
-### Ты уже знаешь этот паттерн
-
-Этот паттерн встречается в повседневной жизни:
-
-| Ситуация | Как это работает | Паттерн |
-|----------|------------------|---------|
-| **Два бегуна на круговом стадионе** | Быстрый обгонит медленного и догонит его сзади | Cycle Detection |
-| **Часовая и минутная стрелки** | Минутная стрелка "догоняет" часовую каждый час | Cycle Detection |
-| **Поиск середины верёвки** | Складываешь пополам, держа оба конца | Find Middle |
-| **Гонки кроликов** | Два кролика: один прыгает на 1 метр, другой на 2 | Floyd's Algorithm |
-
-### Аналогия 1: Беговая дорожка
-
-Представь круговую беговую дорожку длиной 400 метров:
-
-```
-        ┌──────────────────────────┐
-       /                            \
-      │    🐢 Черепаха               │
-      │    (1 м/сек)                 │
-      │                              │
-      │              🐇 Заяц         │
-       \           (2 м/сек)        /
-        └──────────────────────────┘
-                  СТАРТ
-
-Оба стартуют с одной точки.
-- Черепаха: 1 метр в секунду
-- Заяц: 2 метра в секунду
-
-Через 400 секунд:
-- Черепаха пробежала 400 м (1 круг)
-- Заяц пробежал 800 м (2 круга)
-
-Заяц ДОГНАЛ черепаху на круге! Они встретились.
+```mermaid
+flowchart LR
+ A["x0: value 1"] --> B["x1: value 2"] --> C["x2: value 3; entry"]
+ C --> D["x3: value 4"] --> E["x4: value 5"] --> C
+ F["Tail: mu = 2 edges"] -.-> C
+ G["Cycle: lambda = 3 states"] -.-> D
 ```
 
-**А что если дорожка прямая (без цикла)?**
+## Detection compares after movement; recovery compares before movement
 
-```
-СТАРТ ──────────────────────────────────────> ФИНИШ
+Start both cursors at `head`, then repeatedly move slow once and fast twice. Compare their identities after those moves because initial equality at the head says nothing about a cycle. Before a two-step move, ensure that both fast and its first successor exist. Kotlin’s [null-safety rules](https://kotlinlang.org/docs/null-safety.html) describe the access operators, while the algorithm’s stable-list premise ensures that the links do not change between reads.
 
-🐢 → → → → → →
-🐇 → → → → → → → → → → → → (дошёл до финиша первым)
+Writing `a ≡ b (mod lambda)` means that `a-b` is a multiple of `lambda`: whole turns do not change a cycle position.
 
-Заяц дойдёт до конца. Встречи НЕ БУДЕТ.
-```
+After $t$ iterations, slow has advanced $t$ edges and fast $2t$ edges. Once both are in the cycle, equality means $t\equiv0\pmod\lambda$. The first positive multiple of $\lambda$ at least $\mu$ therefore supplies a meeting, so $t\leq\mu+\lambda$. For a pure cycle, $\mu=0$ and the first positive meeting takes $\lambda$ iterations; the shared starting position is deliberately excluded.
 
-**Вывод:** Если встретились — был цикл. Если заяц достиг конца — цикла нет.
+If the meeting lies $b$ edges after the cycle entry, then $b\equiv t-\mu\pmod\lambda$, and hence $\mu+b\equiv0\pmod\lambda$. This is a modular relation, not a claim that the shortest return distance equals the entire tail length. A tail can be longer than the cycle, so recovery may make several turns.
 
-### Аналогия 2: Часовые стрелки
+Reset one cursor to the original head and leave the other at the meeting. Move both one step at a time until their identities agree. After exactly $\mu$ moves, the head cursor reaches the entry and the meeting cursor has cycle offset $b+\mu\equiv0$. Before then, one cursor lies in the noncyclic tail while the other stays in the cycle, so they cannot agree earlier. If $\mu=0$, the reset cursors already agree and recovery must return before making another move.
 
-```
-    12
-   /  \
-  9    3   ← Минутная стрелка (fast)
-   \  /    ← Часовая стрелка (slow)
-    6
+| Iteration | Slow value | Fast value |
+|---|---:|---:|
+| Initial, without detection | 1 | 1 |
+| 1 | 2 | 3 |
+| 2 | 3 | 5 |
+| 3 | 4 | 4 |
 
-Минутная: 360° за 60 минут = 6° в минуту
-Часовая:  360° за 12 часов = 0.5° в минуту
+In this original five-node example, the entry has value 3 and the meeting value is 4. Reset pairs are `(1,4)`, `(2,5)` and `(3,3)`, which require two recovery moves. Walking once around the cycle measures its period independently of the meeting iteration.
 
-Разница скоростей: 6 - 0.5 = 5.5° в минуту
-
-Минутная догоняет часовую каждые 360/5.5 ≈ 65 минут.
-Это и есть "встреча" в цикле!
+```mermaid
+flowchart LR
+ A["Canonical meeting: t=3; mu=2; lambda=3; b=1"] --> B["mu+b=3 is divisible by lambda"]
+ B --> C["Reset: values 1 and 4"] --> D["One move: 2 and 5"] --> E["Two moves: both entry 3"]
 ```
 
-### Аналогия 3: Поиск середины
-
-Нужно найти середину верёвки без измерения:
-
-```
-Способ 1 (два прохода):
-  1. Пройди всю верёвку, посчитай длину
-  2. Вернись на половину
-  → 2 прохода, O(2n)
-
-Способ 2 (Fast/Slow):
-  1. Два пальца на начале
-  2. Один палец двигается в 2 раза быстрее
-  3. Когда быстрый дойдёт до конца — медленный в середине!
-  → 1 проход, O(n)
-
-Верёвка: ════════════════════════════════
-         ↑                    ↑
-        slow                fast (2x скорость)
-
-         ════════════════════════════════
-                    ↑                    ↑
-                   slow                fast → достиг конца!
-                    ↑
-                СЕРЕДИНА!
+```python
+from fast_slow_models import floyd, brent
+successors = [1, 2, 3, 4, 2]
+a, b = floyd(successors), brent(successors)
+assert (a.entry, a.tail, a.period) == (2, 2, 3)
+assert (b.entry, b.tail, b.period) == (2, 2, 3)
+assert a.meeting == 3  # State index 3 carries value 4 in the linked example.
 ```
 
-### Главный инсайт: Почему они ОБЯЗАТЕЛЬНО встретятся?
+## Different speeds and offsets need their own proof
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    МАТЕМАТИЧЕСКОЕ ОБОСНОВАНИЕ                   │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Пусть оба в цикле длиной C.                                   │
-│  Позиция slow = S, позиция fast = F                            │
-│                                                                 │
-│  После одного шага:                                            │
-│    slow' = S + 1                                                │
-│    fast' = F + 2                                                │
-│                                                                 │
-│  Разница: (F + 2) - (S + 1) = F - S + 1                        │
-│                                                                 │
-│  То есть разница УВЕЛИЧИВАЕТСЯ на 1 каждый шаг!               │
-│  Эквивалентно: fast ПРИБЛИЖАЕТСЯ к slow на 1 шаг за итерацию.  │
-│                                                                 │
-│  Почему? Представь: slow стоит, fast идёт навстречу            │
-│  со скоростью 1 (относительная скорость = 2 - 1 = 1).          │
-│                                                                 │
-│  Максимальное расстояние в цикле = C - 1                       │
-│  Значит, максимум через C - 1 шагов они встретятся.            │
-│                                                                 │
-│  Общая сложность: O(n), где n = длина "хвоста" + длина цикла   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+For speeds one and $r$, the same-origin distance difference is $(r-1)t$. A meeting therefore gives $(r-1)t\equiv0\pmod\lambda$, which need not imply $t\equiv0$. On a two-state cycle, speeds one and three meet at the second state after one iteration, but resetting a cursor to the first state leaves two unit-speed cursors permanently opposite. Detection succeeds while the usual recovery recipe fails.
+
+Starting fast one step ahead can also detect a cycle, so unequal initialization is not inherently invalid. Its meeting equation contains that initial offset, however, and resetting as though both began together is unjustified. Keep initialization, movement and recovery as one proven construction. Alternatively, measure the period first, place two cursors at the same origin, advance one by that period and move both together; their first agreement is the entry regardless of the earlier meeting’s offset.
+
+```mermaid
+flowchart LR
+ A["Two-state cycle: 0 -> 1 -> 0"] --> B["Speed 1 versus 3: after one iteration both are at 1"]
+ B --> C["Reset only one to 0"] --> D["Unit-speed pairs alternate: (0,1), (1,0)"]
+ D --> E["They never agree; detection alone did not prove phase alignment"]
 ```
 
----
+A visited-state table is another valid design: retain the first visit position and stop when a state repeats. The table directly exposes the trace, tail and period, while using storage proportional to visited states. Hashing and equality need their own cost assumptions. Choosing that design is a memory and observability tradeoff, rather than a measure of programmer expertise; fixed byte estimates depend on the actual representation and runtime.
 
-## Часть 2: Почему Fast & Slow бывает сложен?
+## Middle selection is an index contract
 
-> **Цель:** понять типичные трудности и как их избежать.
+For a finite acyclic list of length `n`, initialize both cursors at the head and continue while fast and fast.next exist. Slow finishes at index `n//2`, which is the second middle when `n` is even. Stopping before a move whose second successor is absent instead gives index `(n-1)//2`, the first middle. Both conventions return the unique middle on odd lengths, while an empty list returns no node.
 
-### Отличие от Two Pointers
+On five nodes, slow moves twice from the first node to the third; fast also makes two iterations and advances four edges to the fifth node. Counting visited nodes as moves would overstate those distances. For a two-node list, the first middle is the head and the second is the tail, so the choice becomes observable immediately.
 
-**Главная путаница:** Fast & Slow — это ПОДВИД Two Pointers, но с ДРУГОЙ логикой:
+```mermaid
+flowchart LR
+ A["index 0: value 1"] --> B["index 1: value 2; first middle"] --> C["index 2: value 3; second middle"] --> D["index 3: value 4"] --> E["null"]
+ F["First middle: floor((n-1)/2)"] -.-> B
+ G["Second middle: floor(n/2)"] -.-> C
+```
 
-| Критерий | Two Pointers (Opposite) | Fast & Slow |
-|----------|------------------------|-------------|
-| **Движение** | Навстречу друг другу | В одном направлении |
-| **Скорость** | Одинаковая | Разная (1 vs 2) |
-| **Данные** | Отсортированные массивы | Связные списки, циклы |
-| **Цель** | Поиск пары, сужение диапазона | Обнаружение цикла, середина |
-| **Инвариант** | left < right | fast != null |
+The cut convention matters for linked merge sort: splitting *after* the first middle gives two smaller nonempty pieces whenever `n>=2`. Splitting after the second middle on two nodes leaves the original two-node left piece intact, so naïve recursion fails to shrink. A fixed-gap traversal for the `k`th node from the end has another invariant: once the gap is established, both cursors move at the same speed. It does not use the cycle-meeting congruence.
 
-### Типичные трудности
+The executable middle APIs reject a cycle before entering an otherwise nonterminating middle scan. That preflight is an additional linear traversal, so the public function should not be described as literally one pass. Its total time remains linear and its auxiliary state remains constant in machine words.
 
-#### 1. Почему проверять fast.next?
+## Palindrome comparison must restore borrowed topology
+
+Find the first middle, reverse the suffix after it and compare paired values. On odd lengths, the unpaired centre stays in the first portion while the shorter reversed suffix determines how many comparisons are needed. Reversal changes actual links, so aliases require exclusive access throughout the operation even if the final topology will be restored.
+
+Save the reversed suffix head and use a `finally` clause to restore it and reconnect the split node after success, mismatch or a value-comparison exception. Python’s [finally semantics](https://docs.python.org/3/reference/compound_stmts.html#finally) make that control flow explicit. Restoring only on the successful path would leave a failed query capable of changing its caller’s list. The Python helper implements that policy, and the complete Kotlin program below supplies the native implementation.
+
+```mermaid
+flowchart LR
+ subgraph original["Original nodes: identity and value"]
+  direction TB
+  A["a:1"] --> B["b:2"] --> C["c:2"] --> D["d:1"]
+ end
+ subgraph temporary["Temporary reverse and reattach"]
+  direction TB
+  E["a:1"] --> F["b:2"] --> G["d:1"] --> H["c:2"]
+ end
+ subgraph restored["Finally restores every next reference"]
+  direction TB
+  I["a:1"] --> J["b:2"] --> K["c:2"] --> L["d:1"]
+ end
+ original --> temporary --> restored
+```
+
+```python
+from fast_slow_models import Node, middle, palindrome_list
+nodes = [Node(value) for value in [1, 2, 3, 2, 1]]
+for a, b in zip(nodes, nodes[1:]):
+    a.next = b
+saved = [node.next for node in nodes]
+assert middle(nodes[0]) is nodes[2]
+assert palindrome_list(nodes[0])
+assert all(node.next is before for node, before in zip(nodes, saved))
+assert middle(nodes[0], 'first') is nodes[2]
+```
+
+## Happy Number supplies an implicit finite orbit
+
+For a positive decimal integer, repeatedly replace the number with the sum of its squared digits. The example `19 -> 82 -> 68 -> 100 -> 1` reaches the fixed point 1, whereas `2 -> 4 -> 16 -> 37 -> 58 -> 89 -> 145 -> 42 -> 20 -> 4` enters a different cycle. Comparing integer values is correct here because the entire state is that integer, unlike a node whose value is merely a payload.
+
+A `d`-digit value maps to at most `81*d`. For `d>=4`, that bound is below the smallest `d`-digit value, so sufficiently large states decrease. Once a state has at most three digits, the next value lies in `1..243`, and this finite set is closed under the transition. Thus every positive orbit eventually repeats. After a positive-step meeting, it is happy exactly when the meeting state is 1, since 1 maps to itself.
+
+```python
+from fast_slow_models import digit_squares, is_happy
+assert digit_squares(82) == 68
+assert is_happy(19) and is_happy(1)
+assert not is_happy(2)
+assert digit_squares(10**1000 + 1) == 2
+```
+
+The API rejects zero, negatives, booleans and nonintegers before traversal. For native positive `Int` inputs, at most ten digits contribute at most 810 in the first sum, so that sum cannot overflow `Int`. With arbitrary Python integers, the input and intermediate integers occupy space proportional to their bit lengths. A digit-count description of the algorithm also needs to account for the cost of repeated integer division; constant reference count does not establish constant bytes or constant-cost arithmetic.
+
+## A bounded array can encode successors without being sorted
+
+For `n+1` positions containing only values in `1..n`, define the successor of index `i` as `values[i]`. Index 0 has no incoming edge because zero never appears as a target. Its path must enter a cycle after a nonempty tail. The entry therefore has distinct incoming predecessors from the tail and the cycle, so its index appears at least twice as an array value.
+
+```mermaid
+flowchart LR
+ A["index 0: value 1"] --> B["index 1: value 3"] --> C["index 3: value 2"] --> D["index 2: value 4; entry index 2"]
+ D --> E["index 4: value 2"] --> D
+ F["Positions 3 and 4 both contain value 2"] -.-> D
+```
+
+Here the entry is index 2, which stores value 4; the duplicate is 2 because positions 3 and 4 both point to that index.
+
+The implementation starts both cursors at index 0 and resets recovery to index 0. Starting both at `values[0]` and resetting to `values[0]` is another consistent convention; mixing the two is the error. No sorting or input mutation is needed, and random access makes each table transition cheap under the usual word model.
+
+```python
+from fast_slow_models import find_duplicate
+values = [1, 3, 4, 2, 2]
+saved = values[:]
+assert find_duplicate(values) == 2
+assert values == saved
+assert find_duplicate([2, 2, 2, 2, 2]) == 2
+assert find_duplicate([3, 1, 3, 4, 2]) == 3
+```
+
+If exactly one value is repeated, this entry is that value even when it occurs more than twice. The supplied function also accepts several repeated values and returns one reachable duplicate, rather than claiming to enumerate all duplicates. It validates the range and length contract in linear time without constructing a set. A promise that exactly one *distinct* value repeats is stronger than those range checks, so it must not be advertised as a fully validated extra guarantee. [[cyclic-sort-pattern]] develops a different placement-based approach with its own mutation contract.
+
+For circular-array-loop practice, wrapping indices creates a finite successor graph but does not settle the problem’s additional rules. The two-state path from jumps `[1,-1]` changes direction, while a single position with jump `[2]` is a self-loop. Such examples must be rejected when a task requires one direction and a cycle longer than one; an unqualified finite-orbit detector would accept both.
+
+## Brent changes the evaluation schedule
+
+Brent’s method holds an anchor while one cursor advances. When a block ends, the cursor’s current state becomes the next anchor and the comparison capacity doubles. Once an anchor lies in the cycle and the block is long enough, the cursor’s first return to that anchor measures exactly $\lambda$. Geometrically increasing block sizes keep the total number of advances linear in $\mu+\lambda$. After finding the period, the period-gap construction recovers the entry and tail.
+
+```mermaid
+flowchart LR
+ A["Pure cycle: 0 -> 1 -> 2 -> 0"] --> B["Anchor x0=0; compare x1=1"]
+ B --> C["Anchor x1=1; compare x2=2, x3=0"]
+ C --> D["Anchor x3=0; compare x4=1, x5=2, x6=0"]
+ D --> E["Return after 3: period=3; capacity was 4"]
+```
+
+Richard Brent’s [publication page](https://maths-people.anu.edu.au/~brent/pub/pub051.html) leads to the [original paper](https://maths-people.anu.edu.au/~brent/pd/rpb051i.pdf), whose first sections state the finite-state model, Floyd attribution and cycle-finding cost assumptions. For the pure three-state cycle, the supplied complete profiles count 12 successor evaluations for Floyd and 9 for Brent, including their period and entry phases. These are declared operation counts, while actual runtime also includes comparisons, validation, counters and representation costs.
+
+The table APIs validate all `N` supplied successors before the `O(mu + lambda)` core, so their complete public cost is `O(N)` under the word model even when the chosen orbit visits only a small component. Their core scans keep a constant number of state references and counters without copying the table. Counts labelled `successor_calls` exclude validation reads, and this word-model accounting does not turn large Python counters into fixed-size byte objects.
+
+Brent’s paper also connects cycle finding to Pollard’s rho factorization. That application examines divisibility of differences, so a useful collision modulo an unknown factor can precede equality modulo the entire composite number. It needs its own arithmetic and factor-recovery argument; the present examples execute cycle finding. [[number-theory]] supplies the related divisibility concepts.
+
+## Complete native program and learning routes
+
+Save the following as `FastSlow.kt`, compile with `kotlinc FastSlow.kt -include-runtime -d fastslow.jar`, then run `java -jar fastslow.jar`. The program includes cycle detection, entry recovery, both middles, Happy Number and a restoring palindrome check.
 
 ```kotlin
-// ОШИБКА — NullPointerException:
-while (fast != null) {
-    fast = fast.next.next  // Если fast.next == null, CRASH!
-}
+package fastslow
 
-// ПРАВИЛЬНО:
-while (fast != null && fast.next != null) {
-    fast = fast.next.next  // Безопасно
-}
+class ListNode(val value: Int, var next: ListNode? = null)
 
-ПОЧЕМУ? Заяц делает ДВА прыжка:
-  fast → fast.next → fast.next.next
-         ↑
-         Этот может быть null!
-
-Если fast.next == null, то fast.next.next вызовет NPE.
-```
-
-#### 2. Когда использовать fast != null vs fast.next != null?
-
-```
-Для ЧЁТНОГО количества узлов (2, 4, 6...):
-  1 → 2 → 3 → 4 → null
-          ↑
-         slow (после while fast != null && fast.next != null)
-
-Для НЕЧЁТНОГО количества узлов (1, 3, 5...):
-  1 → 2 → 3 → null
-      ↑
-     slow
-
-ПРАВИЛО: fast != null && fast.next != null
-  → slow будет на ПЕРВОЙ середине (для чётного списка)
-  → slow будет точно посередине (для нечётного)
-```
-
-#### 3. Как найти НАЧАЛО цикла?
-
-```
-После обнаружения цикла (slow == fast):
-
-АЛГОРИТМ:
-1. Сбрось slow на head
-2. Оставь fast на точке встречи
-3. Оба двигаются по 1 шагу
-4. Где встретятся — там начало цикла!
-
-ПОЧЕМУ ЭТО РАБОТАЕТ?
-
-Пусть:
-- L = расстояние от head до начала цикла
-- C = длина цикла
-- K = расстояние от начала цикла до точки встречи
-
-Когда они встретились:
-- slow прошёл: L + K
-- fast прошёл: L + K + nC (n полных кругов)
-
-Так как fast = 2 × slow:
-  L + K + nC = 2(L + K)
-  nC = L + K
-  L = nC - K
-
-Это значит: расстояние от head до начала цикла (L)
-равно расстоянию от точки встречи до начала цикла (nC - K).
-
-Поэтому если один идёт от head, другой от точки встречи —
-они встретятся на начале цикла!
-```
-
-#### 4. Happy Number — где тут цикл?
-
-```
-Happy Number: повторяй сумму квадратов цифр, пока не 1.
-
-19 → 1² + 9² = 82
-82 → 8² + 2² = 68
-68 → 6² + 8² = 100
-100 → 1² + 0² + 0² = 1 ✓ HAPPY!
-
-2 → 4 → 16 → 37 → 58 → 89 → 145 → 42 → 20 → 4 (ЦИКЛ!)
-
-ГДЕ ЦИКЛ? Последовательность чисел!
-Если не приходит к 1 — попадает в бесконечный цикл.
-
-Применяем Fast/Slow к ЧИСЛАМ:
-- slow = getNext(slow)
-- fast = getNext(getNext(fast))
-
-Если встретились и значение != 1 → не happy
-Если slow == 1 → happy!
-```
-
-### Что отличает новичка от эксперта
-
-| Новичок | Эксперт |
-|---------|---------|
-| Забывает проверить `fast.next` | Всегда пишет `fast != null && fast.next != null` |
-| Не понимает математику за "найти начало цикла" | Знает доказательство L = nC - K |
-| Использует HashSet для cycle detection | Знает, что Fast/Slow экономит O(n) памяти |
-| Путает с Sliding Window | Понимает: разная скорость vs разный размер окна |
-
----
-
-## Часть 3: Ментальные модели для Fast & Slow
-
-> **Цель:** дать 3 разных способа ДУМАТЬ о паттерне. Выбери тот, который ближе.
-
-### Модель 1: "Догонялки на круге"
-
-**Идея:** Два объекта на замкнутой траектории. Быстрый обязательно догонит медленного.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        ДОГОНЯЛКИ НА КРУГЕ                       │
-│                                                                 │
-│         ┌───────────────────┐                                  │
-│        /                     \                                 │
-│       │    🐢                 │                                │
-│       │    slow               │  Цикл длиной C                 │
-│       │                       │                                │
-│       │          🐇           │                                │
-│        \        fast         /                                 │
-│         └───────────────────┘                                  │
-│                                                                 │
-│   Каждую итерацию:                                             │
-│   - slow делает 1 шаг                                          │
-│   - fast делает 2 шага                                         │
-│   - расстояние между ними сокращается на 1                     │
-│                                                                 │
-│   Максимум через C шагов — встреча!                            │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Cycle Detection в списках, Happy Number.
-
-### Модель 2: "Двойная скорость для середины"
-
-**Идея:** Если один пройдёт весь путь, другой — половину.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     ДВОЙНАЯ СКОРОСТЬ                            │
-│                                                                 │
-│   Путь:  ═══════════════════════════════════════                │
-│          ↑                    ↑                 ↑               │
-│         START               slow              fast              │
-│                          (n/2 шагов)       (n шагов)            │
-│                                                                 │
-│   Когда fast дошёл до конца:                                   │
-│   - fast прошёл n шагов                                         │
-│   - slow прошёл n/2 шагов = СЕРЕДИНА!                          │
-│                                                                 │
-│   Почему? slow = fast / 2                                       │
-│           Если fast = n, то slow = n/2                          │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Find Middle of Linked List, Palindrome Linked List.
-
-### Модель 3: "Относительное движение"
-
-**Идея:** С точки зрения slow, fast приближается со скоростью 1.
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    ОТНОСИТЕЛЬНОЕ ДВИЖЕНИЕ                       │
-│                                                                 │
-│   Реальная картина:                                            │
-│     slow:  ● → ● → ● → ● → ...                                 │
-│     fast:  ● → → ● → → ● → → ● → ...                           │
-│                                                                 │
-│   С точки зрения slow (она "стоит"):                           │
-│     slow:  ●     ●     ●     ●                                 │
-│     fast:  ● → ● → ● → ● (приближается на 1 за шаг)            │
-│                                                                 │
-│   Относительная скорость = 2 - 1 = 1                           │
-│   Fast приближается к slow на 1 позицию за итерацию.           │
-│                                                                 │
-│   В цикле длиной C:                                            │
-│   Максимальное расстояние = C - 1                               │
-│   Время до встречи = C - 1 шагов                                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**Когда использовать:** Понимание математики, доказательства корректности.
-
-### Как выбрать подход?
-
-```
-                    Какая задача?
-                         │
-         ┌───────────────┼───────────────┐
-         │               │               │
-    Есть цикл?       Найти           Определить
-    (список, числа)  середину?       начало цикла?
-         │               │               │
-         ↓               ↓               ↓
-    Модель 1:       Модель 2:       Модель 1 +
-    "Догонялки"     "2x скорость"   Математика L=nC-K
-```
-
----
-
-## Зачем это нужно?
-
-**Реальная проблема:**
-
-В связном списке из миллиона узлов нужно определить, есть ли цикл.
-
-- **HashSet подход:** O(n) памяти = миллион записей в памяти
-- **Fast/Slow подход:** O(1) памяти = всего 2 указателя!
-
-**Где используется:**
-
-| Область | Применение | Пример |
-|---------|------------|--------|
-| **Операционные системы** | Deadlock detection | Циклы в графе ожидания ресурсов |
-| **Сборка мусора** | Cycle detection в объектах | Circular references в Java/Python |
-| **Сетевые протоколы** | Loop detection | Routing loops в сетях |
-| **Криптография** | Rho-алгоритм Полларда | Факторизация чисел |
-| **Базы данных** | Foreign key cycles | Циклические зависимости |
-| **Компиляторы** | Infinite loop detection | Статический анализ кода |
-
-**Статистика:**
-- Входит в "Grokking the Coding Interview" как Pattern #3
-- LeetCode: 50+ задач с этим паттерном
-- Появляется в 10-15% алгоритмических интервью
-
----
-
-## Prerequisites (Что нужно знать)
-
-| Тема | Зачем нужно | Где изучить |
-|------|-------------|-------------|
-| **Связные списки** | Основная структура для этого паттерна | [[linked-lists]] |
-| **Big O нотация** | Понимание O(1) space advantage | [[big-o-complexity]] |
-| **Two Pointers** | Базовый паттерн, Fast/Slow — вариация | [[two-pointers-pattern]] |
-| **Модульная арифметика** | Для понимания циклов | Базовая математика |
-
----
-
-## Что это такое?
-
-### Объяснение для 5-летнего
-
-Представь длинную цепочку вагонов поезда. Тебе нужно узнать, замкнута ли она в круг (последний вагон соединён с первым).
-
-У тебя два робота: Черепашка и Зайчик.
-- Черепашка прыгает на 1 вагон за шаг
-- Зайчик прыгает на 2 вагона за шаг
-
-Если поезд — **прямая линия**: Зайчик дойдёт до конца первым. Конец!
-
-Если поезд — **круг**: Зайчик будет бегать по кругу и рано или поздно догонит Черепашку!
-
-```
-Прямой поезд:
-  🐢 → → → → 🏁
-  🐇 → → → → → → → → 🏁 (пришёл первым)
-
-Круговой поезд:
-    ┌──→──┐
-    │ 🐇  │
-    ↑     ↓
-    │ 🐢  │
-    └──←──┘
-  Зайчик догнал Черепашку!
-```
-
-### Формальное определение
-
-**Fast & Slow Pointers (алгоритм Флойда)** — алгоритмический паттерн, использующий два указателя с разными скоростями перемещения по структуре данных для обнаружения циклов или нахождения определённых позиций.
-
-**Ключевые свойства:**
-- **Два указателя:** slow (скорость 1), fast (скорость 2)
-- **Одно направление:** оба движутся "вперёд"
-- **Инвариант:** если есть цикл — встретятся; если нет — fast достигнет null
-- **Константная память:** O(1) дополнительной памяти
-
-**Основные применения:**
-
-```
-1. Cycle Detection (обнаружение цикла)
-   Вход: связный список
-   Выход: true/false — есть ли цикл
-
-2. Find Cycle Start (начало цикла)
-   Вход: связный список с циклом
-   Выход: узел, с которого начинается цикл
-
-3. Find Middle (середина списка)
-   Вход: связный список
-   Выход: средний узел
-
-4. Happy Number (счастливое число)
-   Вход: число
-   Выход: приводит ли к 1 или зацикливается
-```
-
----
-
-## Терминология
-
-| Термин | Определение | Пример |
-|--------|-------------|--------|
-| **Slow Pointer** | Указатель со скоростью 1 шаг | `slow = slow.next` |
-| **Fast Pointer** | Указатель со скоростью 2 шага | `fast = fast.next.next` |
-| **Cycle** | Замкнутая последовательность узлов | Последний узел указывает на предыдущий |
-| **Cycle Length** | Количество узлов в цикле | Если цикл 3→4→5→3, длина = 3 |
-| **Tail** | Часть списка до входа в цикл | Узлы перед началом цикла |
-| **Meeting Point** | Точка встречи slow и fast | Узел, где slow == fast |
-| **Cycle Start** | Узел, с которого начинается цикл | Первый узел цикла |
-| **Floyd's Algorithm** | Алгоритм черепахи и зайца | Другое название Fast/Slow |
-
----
-
-## Как это работает?
-
-### Задача 1: Cycle Detection (Обнаружение цикла)
-
-```
-Linked List Cycle — есть ли цикл в списке?
-
-Список БЕЗ цикла:
-    1 → 2 → 3 → 4 → null
-
-Список С циклом:
-    1 → 2 → 3 → 4
-            ↑   ↓
-            6 ← 5
-
-Алгоритм:
-    slow = head, fast = head
-
-    while (fast != null && fast.next != null):
-        slow = slow.next          // +1
-        fast = fast.next.next     // +2
-
-        if slow == fast:
-            return true  // Цикл найден!
-
-    return false  // fast достиг null — цикла нет
-```
-
-**Пошаговая симуляция (с циклом):**
-
-```
-Список: 1 → 2 → 3 → 4 → 5 → 3 (5 указывает обратно на 3)
-
-Шаг 0: slow = 1, fast = 1
-Шаг 1: slow = 2, fast = 3
-Шаг 2: slow = 3, fast = 5
-Шаг 3: slow = 4, fast = 4  ← ВСТРЕТИЛИСЬ! Цикл обнаружен.
-
-Визуализация:
-    Step 0:  [S,F] → 2 → 3 → 4 → 5 ─┐
-                         ↑──────────┘
-
-    Step 1:  1 → [S] → [F] → 4 → 5 ─┐
-                         ↑──────────┘
-
-    Step 2:  1 → 2 → [S] → 4 → [F] ─┐
-                         ↑──────────┘
-
-    Step 3:  1 → 2 → 3 → [S,F] → 5 ─┐  ← Встреча!
-                         ↑──────────┘
-```
-
-### Задача 2: Find Cycle Start (Найти начало цикла)
-
-```
-Дано: список с циклом
-Найти: узел, с которого начинается цикл
-
-    1 → 2 → 3 → 4 → 5
-            ↑       ↓
-            └───────┘
-
-    Ответ: узел 3 (начало цикла)
-
-Алгоритм:
-    1. Найди точку встречи slow и fast (cycle detection)
-    2. Сбрось slow на head
-    3. Двигай оба по 1 шагу
-    4. Где встретятся — там начало цикла
-
-Почему это работает?
-
-    Пусть:
-    - L = расстояние от head до начала цикла
-    - C = длина цикла
-    - K = расстояние от начала цикла до точки встречи
-
-    При первой встрече:
-    - slow прошёл: L + K
-    - fast прошёл: L + K + nC (n полных кругов)
-
-    Так как fast = 2 × slow:
-        L + K + nC = 2(L + K)
-        nC = L + K
-        L = nC - K
-
-    Это означает:
-    L = расстояние от head до начала цикла
-    nC - K = расстояние от точки встречи до начала цикла (через n-1 круг)
-
-    Они РАВНЫ! Поэтому один с head, другой с meeting point —
-    встретятся ровно на начале цикла.
-```
-
-**Пошаговая симуляция:**
-
-```
-Список: 1 → 2 → 3 → 4 → 5 → 3 (L=2, C=3, K=1)
-
-Фаза 1: Cycle Detection
-    slow: 1 → 2 → 3 → 4
-    fast: 1 → 3 → 5 → 4
-    Встреча: узел 4
-
-Фаза 2: Find Start
-    Сбросить slow на head (узел 1)
-    fast остаётся на узле 4
-
-    Шаг 1: slow = 2, fast = 5
-    Шаг 2: slow = 3, fast = 3  ← ВСТРЕЧА! Узел 3 — начало цикла.
-```
-
-### Задача 3: Find Middle (Середина списка)
-
-```
-Дано: связный список
-Найти: средний узел
-
-Нечётное количество:  1 → 2 → 3 → 4 → 5
-                              ↑
-                           середина (3)
-
-Чётное количество:    1 → 2 → 3 → 4
-                          ↑
-                       первая середина (2)
-                       или вторая (3) — зависит от условия
-
-Алгоритм:
-    slow = head, fast = head
-
-    while (fast != null && fast.next != null):
-        slow = slow.next
-        fast = fast.next.next
-
-    return slow  // slow на середине!
-```
-
-**Пошаговая симуляция:**
-
-```
-Список: 1 → 2 → 3 → 4 → 5 (нечётный)
-
-Шаг 0: slow = 1, fast = 1
-Шаг 1: slow = 2, fast = 3
-Шаг 2: slow = 3, fast = 5
-       fast.next == null → СТОП!
-
-Ответ: slow = 3 (середина)
-
-Визуализация:
-    1 → 2 → 3 → 4 → 5
-    S   S   S          (slow: 3 шага)
-    F       F       F  (fast: 4 шага, упёрся в null)
-            ↑
-         СЕРЕДИНА
-```
-
-### Задача 4: Happy Number
-
-```
-Определение: Число "счастливое", если сумма квадратов его цифр
-             приводит к 1. Иначе зацикливается.
-
-Пример 1: 19 (happy)
-    19 → 1² + 9² = 82
-    82 → 64 + 4 = 68
-    68 → 36 + 64 = 100
-    100 → 1 + 0 + 0 = 1 ✓
-
-Пример 2: 2 (not happy)
-    2 → 4 → 16 → 37 → 58 → 89 → 145 → 42 → 20 → 4 → ... (цикл!)
-
-Алгоритм:
-    Применяем Fast/Slow к последовательности чисел!
-
-    slow = n
-    fast = n
-
-    do:
-        slow = sumOfSquares(slow)
-        fast = sumOfSquares(sumOfSquares(fast))
-    while (slow != fast)
-
-    return slow == 1
-
-Интуиция:
-    - Если число happy → slow дойдёт до 1, fast тоже
-    - Если not happy → образуется цикл, slow и fast встретятся НЕ на 1
-```
-
----
-
-## Сложность операций
-
-| Задача | Время | Память | Примечание |
-|--------|-------|--------|------------|
-| Cycle Detection | O(n) | O(1) | n = длина списка |
-| Find Cycle Start | O(n) | O(1) | Две фазы, обе O(n) |
-| Find Middle | O(n) | O(1) | Один проход |
-| Happy Number | O(log n) | O(1) | Количество цифр уменьшается |
-
-**Сравнение с HashSet:**
-
-| Подход | Время | Память | Преимущество |
-|--------|-------|--------|--------------|
-| HashSet | O(n) | O(n) | Проще понять |
-| Fast/Slow | O(n) | O(1) | Экономия памяти! |
-
----
-
-## Реализация
-
-### Kotlin
-
-```kotlin
-// ═══════════════════════════════════════════════════════════════════════════
-// CYCLE DETECTION — Обнаружение цикла
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Проверяет, есть ли цикл в связном списке.
- *
- * ИДЕЯ: slow +1, fast +2. Если есть цикл — встретятся.
- *
- * ПРИМЕР: 1 → 2 → 3 → 4 → 2 (4 указывает на 2)
- *         slow: 1→2→3→4
- *         fast: 1→3→2→4
- *         Встреча на 4!
- */
-fun hasCycle(head: ListNode?): Boolean {
+fun meetingNode(head: ListNode?): ListNode? {
     var slow = head
     var fast = head
-
-    // fast.next проверяем, чтобы fast.next.next не вызвал NPE
     while (fast != null && fast.next != null) {
-        slow = slow?.next           // +1 шаг
-        fast = fast.next?.next      // +2 шага
-
-        if (slow == fast) {
-            return true  // Цикл найден!
-        }
+        slow = slow?.next
+        fast = fast.next?.next
+        if (slow === fast) return slow
     }
-
-    return false  // fast достиг null — цикла нет
+    return null
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// FIND CYCLE START — Найти начало цикла
-// ═══════════════════════════════════════════════════════════════════════════
+fun hasCycle(head: ListNode?): Boolean = meetingNode(head) != null
 
-/**
- * Находит узел, с которого начинается цикл.
- *
- * ИДЕЯ: После встречи сбрось slow на head, двигай оба по 1.
- *       Встретятся на начале цикла (математика: L = nC - K).
- *
- * ПРИМЕР: 1 → 2 → 3 → 4 → 5 → 3
- *         Встреча slow и fast на узле 4
- *         slow=1, fast=4
- *         slow: 1→2→3
- *         fast: 4→5→3
- *         Встреча на 3 — начало цикла!
- */
 fun detectCycle(head: ListNode?): ListNode? {
-    var slow = head
-    var fast = head
-
-    // Фаза 1: Найти точку встречи
-    while (fast != null && fast.next != null) {
-        slow = slow?.next
-        fast = fast.next?.next
-
-        if (slow == fast) {
-            // Фаза 2: Найти начало цикла
-            slow = head
-            while (slow != fast) {
-                slow = slow?.next
-                fast = fast?.next  // Теперь оба по 1 шагу!
-            }
-            return slow  // Начало цикла
-        }
+    var meeting = meetingNode(head) ?: return null
+    var cursor = head
+    while (cursor !== meeting) {
+        cursor = cursor?.next
+        meeting = meeting.next!!
     }
-
-    return null  // Цикла нет
+    return cursor
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// FIND MIDDLE — Найти середину списка
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Находит средний узел связного списка.
- *
- * ИДЕЯ: fast проходит весь путь, slow — половину.
- *       Когда fast достиг конца, slow на середине.
- *
- * ПРИМЕР: 1 → 2 → 3 → 4 → 5
- *         slow: 1→2→3 (3 шага до середины)
- *         fast: 1→3→5 (достиг конца)
- *         Ответ: 3
- */
-fun middleNode(head: ListNode?): ListNode? {
+// Empty -> null; an even list returns its second middle by default.
+fun middleNode(head: ListNode?, first: Boolean = false): ListNode? {
+    require(!hasCycle(head)) { "finite acyclic list required" }
     var slow = head
     var fast = head
-
     while (fast != null && fast.next != null) {
+        if (first && fast.next?.next == null) break
         slow = slow?.next
         fast = fast.next?.next
     }
-
-    return slow  // slow на середине
+    return slow
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// HAPPY NUMBER — Счастливое число
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Проверяет, является ли число "счастливым".
- *
- * ИДЕЯ: Последовательность сумм квадратов цифр — либо 1, либо цикл.
- *       Применяем Fast/Slow к числам.
- *
- * ПРИМЕР: 19 → 82 → 68 → 100 → 1 ✓ (happy)
- *         2 → 4 → 16 → ... → 4 (цикл, not happy)
- */
-fun isHappy(n: Int): Boolean {
-    var slow = n
-    var fast = n
-
-    do {
-        slow = sumOfSquares(slow)
-        fast = sumOfSquares(sumOfSquares(fast))
-    } while (slow != fast)
-
-    return slow == 1
-}
-
-private fun sumOfSquares(n: Int): Int {
-    var num = n
+private fun digitSquares(n: Int): Int {
+    var number = n
     var sum = 0
-    while (num > 0) {
-        val digit = num % 10
+    while (number > 0) {
+        val digit = number % 10
         sum += digit * digit
-        num /= 10
+        number /= 10
     }
     return sum
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// PALINDROME LINKED LIST — Палиндром в списке
-// ═══════════════════════════════════════════════════════════════════════════
-
-/**
- * Проверяет, является ли связный список палиндромом.
- *
- * ИДЕЯ: 1) Найти середину (Fast/Slow)
- *       2) Развернуть вторую половину
- *       3) Сравнить первую и вторую половины
- *
- * ПРИМЕР: 1 → 2 → 2 → 1
- *         Середина: 2 (первая)
- *         Вторая половина: 2 → 1
- *         Развернуть: 1 → 2
- *         Сравнить: 1→2 vs 1→2 ✓
- */
-fun isPalindrome(head: ListNode?): Boolean {
-    if (head?.next == null) return true
-
-    // 1. Найти середину
-    var slow = head
-    var fast = head
-    while (fast?.next != null && fast.next?.next != null) {
-        slow = slow?.next
-        fast = fast.next?.next
-    }
-
-    // 2. Развернуть вторую половину
-    var secondHalf = reverseList(slow?.next)
-
-    // 3. Сравнить
-    var firstHalf = head
-    while (secondHalf != null) {
-        if (firstHalf?.`val` != secondHalf.`val`) {
-            return false
-        }
-        firstHalf = firstHalf.next
-        secondHalf = secondHalf.next
-    }
-
-    return true
-}
-
-private fun reverseList(head: ListNode?): ListNode? {
-    var prev: ListNode? = null
-    var curr = head
-    while (curr != null) {
-        val next = curr.next
-        curr.next = prev
-        prev = curr
-        curr = next
-    }
-    return prev
-}
-```
-
-### Python
-
-```python
-# ═══════════════════════════════════════════════════════════════════════════
-# CYCLE DETECTION — Обнаружение цикла
-# ═══════════════════════════════════════════════════════════════════════════
-
-def hasCycle(head: ListNode) -> bool:
-    """
-    Проверяет, есть ли цикл в связном списке.
-
-    Время: O(n), Память: O(1)
-    """
-    slow = fast = head
-
-    while fast and fast.next:
-        slow = slow.next
-        fast = fast.next.next
-
-        if slow == fast:
-            return True
-
-    return False
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FIND CYCLE START — Найти начало цикла
-# ═══════════════════════════════════════════════════════════════════════════
-
-def detectCycle(head: ListNode) -> ListNode:
-    """
-    Находит узел, с которого начинается цикл.
-
-    Время: O(n), Память: O(1)
-    """
-    slow = fast = head
-
-    # Фаза 1: Найти точку встречи
-    while fast and fast.next:
-        slow = slow.next
-        fast = fast.next.next
-
-        if slow == fast:
-            # Фаза 2: Найти начало цикла
-            slow = head
-            while slow != fast:
-                slow = slow.next
-                fast = fast.next
-            return slow
-
-    return None
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FIND MIDDLE — Найти середину
-# ═══════════════════════════════════════════════════════════════════════════
-
-def middleNode(head: ListNode) -> ListNode:
-    """
-    Возвращает средний узел списка.
-    Для чётного количества — второй средний.
-
-    Время: O(n), Память: O(1)
-    """
-    slow = fast = head
-
-    while fast and fast.next:
-        slow = slow.next
-        fast = fast.next.next
-
-    return slow
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# HAPPY NUMBER — Счастливое число
-# ═══════════════════════════════════════════════════════════════════════════
-
-def isHappy(n: int) -> bool:
-    """
-    Проверяет, является ли число счастливым.
-
-    Счастливое число: сумма квадратов цифр приводит к 1.
-    """
-    def sum_of_squares(num: int) -> int:
-        total = 0
-        while num > 0:
-            digit = num % 10
-            total += digit * digit
-            num //= 10
-        return total
-
-    slow = fast = n
-
-    while True:
-        slow = sum_of_squares(slow)
-        fast = sum_of_squares(sum_of_squares(fast))
-
-        if slow == fast:
-            break
-
+fun isHappy(n: Int): Boolean {
+    require(n > 0) { "positive decimal integer required" }
+    var slow = n
+    var fast = n
+    do {
+        slow = digitSquares(slow)
+        fast = digitSquares(digitSquares(fast))
+    } while (slow != fast)
     return slow == 1
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# FIND DUPLICATE — Найти дубликат (задача без модификации массива)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def findDuplicate(nums: list[int]) -> int:
-    """
-    Находит дубликат в массиве [1, n] с n+1 элементами.
-
-    ИДЕЯ: Массив как связный список!
-          nums[i] = следующий индекс
-          Дубликат = начало цикла
-
-    Пример: [1, 3, 4, 2, 2]
-            0 → 1 → 3 → 2 → 4 → 2 (цикл на 2!)
-
-    Время: O(n), Память: O(1)
-    """
-    # Фаза 1: Найти точку встречи
-    slow = fast = nums[0]
-
-    while True:
-        slow = nums[slow]
-        fast = nums[nums[fast]]
-        if slow == fast:
-            break
-
-    # Фаза 2: Найти начало цикла
-    slow = nums[0]
-    while slow != fast:
-        slow = nums[slow]
-        fast = nums[fast]
-
-    return slow
-```
-
----
-
-## Когда применять Fast & Slow?
-
-### Сигналы для распознавания
-
-```
-Используй Fast & Slow, если:
-
-✅ "Есть ли цикл?" (linked list, последовательность чисел)
-✅ "Найти середину" (без подсчёта длины)
-✅ "Найти n-й элемент с конца" (вариация: gap pointers)
-✅ "Happy Number / последовательность зацикливается?"
-✅ "Найти дубликат в массиве [1..n] за O(1) памяти"
-✅ "Палиндром в связном списке"
-
-НЕ используй Fast & Slow, если:
-
-❌ Нужен random access (массивы — используй Two Pointers)
-❌ Отсортированные данные (используй Binary Search или Two Pointers)
-❌ Sliding Window задачи (другой паттерн)
-```
-
-### Шаблон решения
-
-```
-1. ОПРЕДЕЛИ, где цикл:
-   - Связный список? → указатели .next
-   - Последовательность чисел? → f(n) как "next"
-   - Массив как "linked list"? → nums[i] как "next"
-
-2. ИНИЦИАЛИЗИРУЙ:
-   slow = start
-   fast = start
-
-3. ДВИГАЙ:
-   while (условие выхода):
-       slow = next(slow)
-       fast = next(next(fast))
-
-4. ОБРАБОТАЙ результат:
-   - Если встретились → есть цикл
-   - Если fast == null → нет цикла
-   - Нужно начало цикла? → Фаза 2 (reset slow to head)
-```
-
----
-
-## Частые ошибки и как их избежать
-
-### Ошибка 1: Забыть проверку fast.next
-
-```kotlin
-// НЕПРАВИЛЬНО:
-while (fast != null) {
-    fast = fast.next.next  // NPE если fast.next == null!
 }
 
-// ПРАВИЛЬНО:
-while (fast != null && fast.next != null) {
-    fast = fast.next.next
+private fun reverse(head: ListNode?): ListNode? {
+    var previous: ListNode? = null
+    var current = head
+    while (current != null) {
+        val following = current.next
+        current.next = previous
+        previous = current
+        current = following
+    }
+    return previous
+}
+
+// Temporary mutation requires exclusive access, including through aliases.
+fun isPalindrome(head: ListNode?): Boolean {
+    val split = middleNode(head, first = true) ?: return true
+    val second = reverse(split.next)
+    split.next = second
+    try {
+        var left = head
+        var right = second
+        while (right != null) {
+            if (left?.value != right.value) return false
+            left = left.next
+            right = right.next
+        }
+        return true
+    } finally {
+        split.next = reverse(second)
+    }
+}
+
+fun main() {
+    val nodes = (1..5).map { ListNode(it) }
+    for (i in 0 until nodes.lastIndex) nodes[i].next = nodes[i + 1]
+    check(!hasCycle(nodes[0]))
+    check(middleNode(nodes[0]) === nodes[2])
+    nodes.last().next = nodes[2]
+    check(hasCycle(nodes[0]))
+    check(detectCycle(nodes[0]) === nodes[2])
+    check(isHappy(19) && !isHappy(2))
+    check(middleNode(ListNode(1, ListNode(2)))?.value == 2)
+    val a = ListNode(1, ListNode(2, ListNode(2, ListNode(1))))
+    val oldSecond = a.next
+    check(isPalindrome(a))
+    check(a.next === oldSecond && a.next?.next?.next?.value == 1)
+    println("8 Kotlin fast-slow main assertions passed")
 }
 ```
 
-### Ошибка 2: Неправильная инициализация для Find Cycle Start
+Use Donald Knuth’s [current volume and errata routes](https://www-cs-faculty.stanford.edu/~knuth/taocp.html) for *The Art of Computer Programming*, including *Seminumerical Algorithms*. Thomas Cormen’s [book route](https://www.cs.dartmouth.edu/~thc/) and Sedgewick–Wayne’s [linked-structure material](https://algs4.cs.princeton.edu/13stacks/) connect the examples to data structures and analysis.
 
-```kotlin
-// НЕПРАВИЛЬНО:
-fun findCycleStart(head: ListNode?): ListNode? {
-    var slow = head
-    var fast = head?.next  // ОШИБКА! Они должны стартовать с одного места
-    ...
-}
+Practise these problems by their actual contracts; the links provide navigation while the table names each learning objective:
 
-// ПРАВИЛЬНО:
-fun findCycleStart(head: ListNode?): ListNode? {
-    var slow = head
-    var fast = head  // Оба с head
-    ...
-}
-```
+| Problem | Contract to explain |
+|---|---|
+| [141: Linked List Cycle](https://leetcode.com/problems/linked-list-cycle/) | Compare node identities after positive movement. |
+| [142: Linked List Cycle II](https://leetcode.com/problems/linked-list-cycle-ii/) | Recover the first reachable cycle node. |
+| [876: Middle of the Linked List](https://leetcode.com/problems/middle-of-the-linked-list/) | Choose the second even-length middle. |
+| [202: Happy Number](https://leetcode.com/problems/happy-number/) | Declare a positive decimal state transition. |
+| [287: Find the Duplicate Number](https://leetcode.com/problems/find-the-duplicate-number/) | Preserve the bounded-index input and its values. |
+| [234: Palindrome Linked List](https://leetcode.com/problems/palindrome-linked-list/) | Explain value comparison and topology restoration. |
+| [143: Reorder List](https://leetcode.com/problems/reorder-list/) | Split, reverse and merge with an explicit mutation contract. |
+| [148: Sort List](https://leetcode.com/problems/sort-list/) | Ensure recursive pieces strictly shrink. |
+| [457: Circular Array Loop](https://leetcode.com/problems/circular-array-loop/) | Enforce direction and exclude one-position loops. |
+| [708: Insert into a Sorted Circular Linked List](https://leetcode.com/problems/insert-into-a-sorted-circular-linked-list/) | Handle cyclic ordering and the wraparound edge. |
 
-### Ошибка 3: Перепутать do-while и while для Happy Number
+> [!question]- Why can detection succeed while entry recovery fails?
+> A meeting proves a congruence determined by both speeds and the initial offset, so a reset recipe needs the corresponding phase alignment. On a two-state cycle, speeds one and three already supply a counterexample to blindly reusing the one-and-two recovery rule.
 
-```kotlin
-// НЕПРАВИЛЬНО:
-while (slow != fast) {  // Сразу true, цикл не выполнится!
-    slow = sumOfSquares(slow)
-    fast = sumOfSquares(sumOfSquares(fast))
-}
-
-// ПРАВИЛЬНО:
-do {
-    slow = sumOfSquares(slow)
-    fast = sumOfSquares(sumOfSquares(fast))
-} while (slow != fast)
-```
-
----
-
-## Связанные паттерны
-
-| Паттерн | Связь | Когда использовать вместо Fast/Slow |
-|---------|-------|-------------------------------------|
-| [[two-pointers-pattern]] | Fast/Slow — подвид | Sorted arrays, пары с условием |
-| [[sliding-window-pattern]] | Оба используют два указателя | Подмассивы/подстроки с условием |
-| [[hash-tables]] | Альтернатива для cycle detection | Когда O(n) память допустима |
-| [[linked-lists]] | Основная структура данных | Базовые операции со списками |
-
----
-
-## Практические задачи
-
-### Уровень: Лёгкий
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 141 | [Linked List Cycle](https://leetcode.com/problems/linked-list-cycle/) | Базовый cycle detection |
-| 202 | [Happy Number](https://leetcode.com/problems/happy-number/) | Цикл в последовательности чисел |
-| 876 | [Middle of the Linked List](https://leetcode.com/problems/middle-of-the-linked-list/) | Fast проходит 2x |
-
-### Уровень: Средний
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 142 | [Linked List Cycle II](https://leetcode.com/problems/linked-list-cycle-ii/) | Найти начало цикла (L = nC - K) |
-| 287 | [Find the Duplicate Number](https://leetcode.com/problems/find-the-duplicate-number/) | Массив как linked list |
-| 234 | [Palindrome Linked List](https://leetcode.com/problems/palindrome-linked-list/) | Middle + Reverse + Compare |
-| 143 | [Reorder List](https://leetcode.com/problems/reorder-list/) | Middle + Reverse + Merge |
-| 148 | [Sort List](https://leetcode.com/problems/sort-list/) | Middle для Merge Sort |
-
-### Уровень: Сложный
-
-| # | Задача | Ключевая идея |
-|---|--------|---------------|
-| 457 | [Circular Array Loop](https://leetcode.com/problems/circular-array-loop/) | Цикл с условиями |
-| 708 | [Insert into a Sorted Circular Linked List](https://leetcode.com/problems/insert-into-a-sorted-circular-linked-list/) | Circular list edge cases |
-
----
-
-## Мифы и реальность
-
-### Миф 1: "Fast/Slow работает только для linked lists"
-
-**Реальность:** Паттерн работает для любой последовательности, где есть понятие "следующего элемента":
-- Связные списки (node.next)
-- Числовые последовательности (f(n))
-- Массивы как implicit linked lists (nums[i])
-
-### Миф 2: "HashSet проще и так же эффективен"
-
-**Реальность:**
-- HashSet: O(n) время, O(n) память
-- Fast/Slow: O(n) время, O(1) память
-
-Для списка из 10 миллионов узлов HashSet требует ~400MB памяти, Fast/Slow — 16 байт.
-
-### Миф 3: "Математика за Find Cycle Start слишком сложная"
-
-**Реальность:** Запомни одну формулу: **L = nC - K**
-
-Где L = расстояние до цикла, C = длина цикла, K = расстояние от начала цикла до точки встречи.
-
-Это означает: от head и от meeting point до начала цикла — одинаковое количество шагов.
-
-### Миф 4: "Slow и Fast должны стартовать с разных позиций"
-
-**Реальность:** Оба ОБЯЗАТЕЛЬНО стартуют с одной позиции (head).
-Иначе математика "найти начало цикла" не сработает.
-
----
-
-## Ключевые выводы
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    FAST & SLOW POINTERS                         │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  КОГДА:                                                         │
-│  • Обнаружение циклов (списки, числа)                          │
-│  • Поиск середины без подсчёта длины                           │
-│  • Проверка на "зацикленность" последовательности              │
-│                                                                 │
-│  КАК:                                                           │
-│  • slow = slow.next (1 шаг)                                     │
-│  • fast = fast.next.next (2 шага)                               │
-│  • Проверка: fast != null && fast.next != null                  │
-│                                                                 │
-│  ПОЧЕМУ O(1) память:                                            │
-│  • Только 2 указателя вместо HashSet размера n                  │
-│                                                                 │
-│  КЛЮЧЕВАЯ МАТЕМАТИКА:                                           │
-│  • Если есть цикл — slow и fast ОБЯЗАТЕЛЬНО встретятся          │
-│  • Для начала цикла: L = nC - K                                 │
-│                                                                 │
-│  ПРОВЕРКА ПОНИМАНИЯ:                                            │
-│  • Почему нужна проверка fast.next != null?                     │
-│  • Почему оба стартуют с head?                                  │
-│  • Как Fast/Slow применить к числам (Happy Number)?             │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Связь с другими темами
-
-### [[two-pointers-pattern]]
-Fast & Slow Pointers — это специализация общего паттерна Two Pointers, где указатели движутся с разной скоростью вместо навстречу друг другу или в одном направлении с одинаковой скоростью. Two Pointers формирует базовую интуицию работы с двумя переменными-указателями, и Fast/Slow расширяет эту идею для задач обнаружения циклов. Понимание Two Pointers (сходящиеся, расходящиеся, sliding window) помогает увидеть Fast/Slow как частный случай общего принципа. Рекомендуется освоить Two Pointers до изучения Fast/Slow.
-
-### [[linked-lists]]
-Связные списки — основная структура данных для применения Fast & Slow Pointers. Обнаружение циклов, поиск середины списка, определение начала цикла — все классические задачи паттерна работают именно с linked lists. Понимание устройства узлов (node.val, node.next), операций traversal и особенностей указателей в связных списках критически важно для корректной реализации. Без знания linked lists невозможно понять, почему `fast = fast.next.next` может вызвать NullPointerException и зачем нужна проверка `fast.next != null`.
-
-### [[hash-tables]]
-Hash-таблицы решают те же задачи, что и Fast/Slow Pointers (обнаружение циклов, поиск дубликатов), но за счёт O(n) дополнительной памяти. HashSet хранит все посещённые элементы и проверяет наличие за O(1), тогда как Fast/Slow достигает того же за O(1) памяти. Сравнение подходов учит выбирать между простотой реализации (HashSet) и оптимальностью по памяти (Floyd's algorithm). На интервью полезно предложить оба решения и объяснить tradeoff.
-
----
-
-
----
-
-## Проверь себя
-
-> [!question]- Почему быстрый указатель обязательно догонит медленного в цикле, и за сколько шагов?
-> На каждом шаге разница расстояний между fast и slow уменьшается на 1 (fast +2, slow +1). Если длина цикла C, то встреча произойдёт максимум за C шагов после входа slow в цикл. Доказательство: расстояние d уменьшается d, d-1, d-2, ..., 0. Работает для любой длины цикла.
-
-> [!question]- Как найти начало цикла в linked list (фаза 2 алгоритма Флойда)?
-> После встречи fast и slow: ставим один указатель на head, другой оставляем в точке встречи. Оба двигаются по 1 шагу. Точка следующей встречи = начало цикла. Доказательство: если расстояние от head до начала цикла = a, от начала цикла до точки встречи = b, длина цикла = C, то a = C - b.
-
-> [!question]- Задача Happy Number: почему можно использовать Fast/Slow вместо HashSet?
-> Последовательность sum-of-squares-of-digits либо достигает 1 (happy), либо зацикливается. Это эквивалентно cycle detection в implicit linked list. Fast/Slow: O(1) память вместо O(n) для HashSet. Slow вычисляет один шаг, fast два. Если встретились и значение не 1 — not happy.
-
-## Ключевые карточки
-
-Что такое алгоритм Флойда (Tortoise and Hare)?
-?
-Два указателя: slow (шаг 1) и fast (шаг 2). Если цикл есть — встретятся. Если нет — fast достигнет null. Фаза 1: детекция цикла. Фаза 2: нахождение начала цикла (reset один к head, оба по 1). O(n) время, O(1) память.
-
-Как найти середину linked list?
-?
-Slow шагает на 1, fast на 2. Когда fast.next == null или fast.next.next == null, slow на середине. Для чётной длины: slow на первом из двух средних (или втором, в зависимости от условия остановки). Используется в Merge Sort списков.
-
-Какие задачи решает Fast/Slow кроме cycle detection?
-?
-1) Find Middle of Linked List. 2) Palindrome Linked List (middle + reverse + compare). 3) Reorder List (middle + reverse + merge). 4) Happy Number. 5) Circular Array Loop. 6) Find Duplicate Number (linked list reduction).
-
-Чем Fast/Slow отличается от обычных Two Pointers?
-?
-Two Pointers: разные позиции, одинаковая скорость (или opposite direction). Fast/Slow: одинаковая начальная позиция, разная скорость (1 vs 2). Ключевое свойство: разная скорость создаёт 'относительное движение' для детекции циклов.
-
-Как решить Find the Duplicate Number без модификации массива?
-?
-Массив [1,n] с одним дубликатом — implicit linked list: index -> value = next pointer. Дубликат = начало цикла. Floyd's: slow = nums[slow], fast = nums[nums[fast]]. Фаза 2 для начала цикла. O(n) время, O(1) память.
-
-## Куда дальше
-
-| Тип | Ссылка | Зачем |
-|-----|--------|-------|
-| Следующий шаг | [[patterns/cyclic-sort-pattern]] | Cyclic Sort — ещё один паттерн для массивов [1,n] |
-| Углубиться | [[data-structures/linked-lists]] | Linked lists — основа паттерна |
-| Смежная тема | [[patterns/two-pointers-pattern]] | Two Pointers — родственный паттерн |
-| Обзор | [[patterns/patterns-overview]] | Вернуться к карте паттернов |
-
-
-## Источники и дальнейшее чтение
-
-### Теоретические основы
-
-- Floyd (1967). *Non-deterministic algorithms* — оригинальная публикация алгоритма обнаружения цикла; формальное доказательство корректности
-- Knuth (1997). *The Art of Computer Programming, Vol. 2: Seminumerical Algorithms.* — раздел о cycle detection с формальным доказательством алгоритма Флойда; математический анализ длины цикла и расстояния до входа в цикл
-
-### Практические руководства
-
-- Cormen, Leiserson, Rivest & Stein (2009). *Introduction to Algorithms (CLRS).* — глава 10 (Elementary Data Structures): linked lists и операции с указателями; глава 31: теория чисел, связанная с циклическими структурами
-- Sedgewick & Wayne (2011). *Algorithms.* — реализация linked list operations на Java с визуализациями; разбор паттернов работы с указателями, включая fast/slow traversal
+The [[../examples/fast_slow_models.py|complete Python models]] include Floyd, Brent, node profiles, both middles, Happy Number and duplicate reduction; the restoring palindrome helper is implemented in [[../examples/two_pointer_models.py|the two-pointer module]]. Run `python3 check_fast_slow.py` from the examples directory for the chapter fragments, model suite and standalone Kotlin execution. Then continue to [[cyclic-sort-pattern]] and return to [[patterns-overview|the pattern map]] when comparing their input and mutation assumptions.

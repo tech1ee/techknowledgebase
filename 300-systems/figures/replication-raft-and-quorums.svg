@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="690" viewBox="0 0 1280 690">
+  <defs>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6D28D9"/>
+    </marker>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="690" fill="#FAF9F6"/>
+  <text x="36" y="42" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="23" font-weight="700" fill="#0F172A">Distributed Consensus (Raft) vs Leaderless Quorums (W + R &gt; N)</text>
+  <text x="36" y="66" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" fill="#475569">Two foundational replication models: strongly consistent leader logs (etcd, Spanner) vs tunable availability quorums (Cassandra, Dynamo).</text>
+  <rect x="36" y="88" width="592" height="492" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="58" y="118" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1E3A8A">A. Raft Consensus (Single Leader per Term)</text>
+  <rect x="58" y="140" width="198" height="76" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+  <text x="72" y="164" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">Client Write</text>
+  <text x="72" y="184" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">SET x = 42</text>
+  <text x="72" y="201" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Sent to Leader only</text>
+  <rect x="296" y="140" width="308" height="76" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+  <text x="310" y="164" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1E3A8A">Node 1: Leader (Term 7 · N = 3)</text>
+  <text x="310" y="184" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Appends entry #105 to local WAL (1/3)</text>
+  <text x="310" y="201" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Sends AppendEntries to followers</text>
+  <line x1="256.0" y1="178.0" x2="294.0" y2="178.0" stroke="#1D4ED8" stroke-width="2" marker-end="url(#arr-blue)"/>
+  <rect x="58" y="266" width="256" height="96" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+  <text x="72" y="290" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#064E3B">Node 2: Follower (Healthy)</text>
+  <text x="72" y="310" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Term 7 · Persists Log #105</text>
+  <text x="72" y="327" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">fsync ACK -&gt; Leader (2/3 Quorum!)</text>
+  <text x="72" y="344" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Entry #105 commits cleanly</text>
+  <rect x="348" y="266" width="256" height="96" rx="10" fill="#FEF2F2" stroke="#B91C1C" stroke-width="1.8"/>
+  <text x="362" y="290" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#7F1D1D">Node 3: Follower (Partitioned)</text>
+  <text x="362" y="310" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Unreachable / crashed</text>
+  <text x="362" y="327" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Cannot win election alone (1/3)</text>
+  <text x="362" y="344" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Catches up once partition heals</text>
+  <line x1="395.0" y1="216.0" x2="220.0" y2="264.0" stroke="#047857" stroke-width="2" marker-end="url(#arr-green)"/>
+  <line x1="490.0" y1="216.0" x2="476.0" y2="264.0" stroke="#B91C1C" stroke-width="2" stroke-dasharray="6,4" marker-end="url(#arr-red)"/>
+  <rect x="58" y="392" width="546" height="166" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+  <text x="72" y="416" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">Why Raft Prevents Split-Brain &amp; Stale Leaders</text>
+  <text x="72" y="436" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">1. Majority Quorum (&gt; N/2): at most one leader can be elected in any Term.</text>
+  <text x="72" y="453" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">2. Commit Rule: entry #105 commits ONLY after &gt;= 2 of 3 nodes durably persist it.</text>
+  <text x="72" y="470" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">3. Fencing Token: storage layer compares Term 7 vs Term 6 and rejects zombie leaders.</text>
+  <text x="72" y="487" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">4. Trade-off: requires 1 RTT to majority before ACK; minority partition rejects writes (CP).</text>
+  <rect x="652" y="88" width="592" height="492" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+  <text x="674" y="118" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#4C1D95">B. Leaderless Quorum Overlap (N = 3, W = 2, R = 2)</text>
+  <rect x="674" y="140" width="240" height="74" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+  <text x="688" y="164" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#78350F">Write Request (W = 2)</text>
+  <text x="688" y="184" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Key k = v2 (ts=10:01)</text>
+  <text x="688" y="201" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">ACK once 2/3 persist</text>
+  <rect x="980" y="140" width="242" height="74" rx="10" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.8"/>
+  <text x="994" y="164" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#4C1D95">Read Request (R = 2)</text>
+  <text x="994" y="184" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Reads 2/3 in parallel</text>
+  <text x="994" y="201" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Picks highest version v2</text>
+  <rect x="674" y="266" width="170" height="96" rx="10" fill="#ECFDF5" stroke="#047857" stroke-width="1.8"/>
+  <text x="688" y="290" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#064E3B">Replica 1</text>
+  <text x="688" y="310" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Has v2 (fresh)</text>
+  <text x="688" y="327" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">In Write Set (W)</text>
+  <text x="688" y="344" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569"></text>
+  <rect x="864" y="266" width="170" height="96" rx="10" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.8"/>
+  <text x="878" y="290" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1E3A8A">Replica 2 (OVERLAP)</text>
+  <text x="878" y="310" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Has v2 (fresh)</text>
+  <text x="878" y="327" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">In BOTH W &amp; R!</text>
+  <text x="878" y="344" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Guarantees visibility</text>
+  <rect x="1054" y="266" width="168" height="96" rx="10" fill="#FFFBEB" stroke="#B45309" stroke-width="1.8"/>
+  <text x="1068" y="290" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#78350F">Replica 3 (Stale)</text>
+  <text x="1068" y="310" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Still has v1 (missed)</text>
+  <text x="1068" y="327" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Repaired via Read</text>
+  <text x="1068" y="344" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">Repair / Anti-Entropy</text>
+  <line x1="752.0" y1="214.0" x2="752.0" y2="264.0" stroke="#B45309" stroke-width="2" marker-end="url(#arr-amber)"/>
+  <line x1="832.0" y1="214.0" x2="927.0" y2="264.0" stroke="#B45309" stroke-width="2" marker-end="url(#arr-amber)"/>
+  <line x1="1062.0" y1="214.0" x2="972.0" y2="264.0" stroke="#6D28D9" stroke-width="2" marker-end="url(#arr-purple)"/>
+  <line x1="1137.0" y1="214.0" x2="1137.0" y2="264.0" stroke="#6D28D9" stroke-width="2" marker-end="url(#arr-purple)"/>
+  <rect x="674" y="392" width="548" height="166" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.8"/>
+  <text x="688" y="416" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">Subtle Caveats Even When W + R &gt; N</text>
+  <text x="688" y="436" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">1. Not automatically linearizable: concurrent or partial writes can race.</text>
+  <text x="688" y="453" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">2. Sloppy quorums (hinted handoff) trade overlap for high write availability.</text>
+  <text x="688" y="470" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">3. Last-Write-Wins (LWW) drops concurrent edits under clock skew;</text>
+  <text x="688" y="487" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">   use Version Vectors or CRDTs when conflicts must be preserved.</text>
+  <text x="688" y="504" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#475569">4. Read Repair &amp; Merkle-tree Anti-Entropy heal Replica 3 asynchronously.</text>
+  <rect x="36" y="598" width="1208" height="76" rx="10" fill="#F8FAFC" stroke="#334155" stroke-width="1.4"/>
+  <text x="52" y="622" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0F172A">How to Read This Diagram</text>
+  <text x="52" y="643" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• Use consensus (Raft / Paxos — etcd, Spanner, PostgreSQL + Patroni/etcd) for money, metadata, leases, and unique constraints.</text>
+  <text x="52" y="662" font-family="Inter, -apple-system, Helvetica, Arial, sans-serif" font-size="12.5" fill="#475569">• Use leaderless quorums when multi-region write availability matters more than strict global linearizability.</text>
+</svg>

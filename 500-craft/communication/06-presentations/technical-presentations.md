@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-01-18
 type: deep-dive
 status: published
-difficulty: intermediate
 teaches:
   - Minto Pyramid
   - Tech talk structure
@@ -24,7 +23,6 @@ prerequisites:
 reading_time: 15
 difficulty: 5
 ---
-
 # Technical Presentations для IT-специалистов
 
 > **TL;DR:** Главное первым (Minto Pyramid), три supporting points, demo > slides. Tech talks — career multiplier: visibility, влияние, networking. Структура: Hook → Problem → Solution → Demo → Call to Action.

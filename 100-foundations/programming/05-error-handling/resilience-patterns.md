@@ -1,9 +1,10 @@
 ---
-title: "Resilience patterns на Kotlin: корутины, Ktor, Resilience4j"
+title: "Resilience in Kotlin: Cancellation, Retry, Ktor, and Resilience4j"
 created: 2026-02-19
-modified: 2026-07-25
+modified: 2026-10-28
 type: guide
 status: published
+lang: en
 difficulty: 6
 tags:
   - topic/programming
@@ -15,980 +16,295 @@ related:
   - "[[kotlin-coroutines]]"
   - "[[android-networking]]"
   - "[[android-repository-pattern]]"
+  - "[[architecture-rate-limiting]]"
 prerequisites:
   - "[[architecture-resilience-patterns]]"
   - "[[kotlin-coroutines]]"
 ---
 
-# Resilience patterns на Kotlin: корутины, Ktor, Resilience4j
+# Resilience in Kotlin: Cancellation, Retry, Ktor, and Resilience4j
 
-Сеть ненадёжна. Сервисы падают. Базы данных тормозят под нагрузкой. В распределённых системах вопрос не «упадёт ли что-нибудь?», а «что делать, когда упадёт?».
+A coroutine that loses its caller should normally stop. A retry loop that catches its cancellation and starts another HTTP request violates that lifecycle, even if the code eventually returns a cached value. Kotlin resilience code must preserve structured concurrency while managing deadlines, permits, and dependency failures.
 
-Эта заметка — **реализация** шести паттернов устойчивости средствами Kotlin: корутины, `Semaphore`, `withTimeout`, Flow, Ktor, OkHttp, Resilience4j, Room. Теория — почему паттерны устроены именно так, как выбирать пороги, чем Bulkhead отличается от rate limiting, decision tree и chaos engineering — разобрана один раз в [[architecture-resilience-patterns]] и здесь не повторяется.
+This guide implements the reasoning in [[architecture-resilience-patterns]]. Read that chapter for retry safety, circuit-breaker policies, layered amplification, and resource boundaries. Here the central question is what the Kotlin code actually owns: the timeout it created, the permit it acquired, the attempt it sent, and the data state it can truthfully publish.
 
-> **См. также**: [[error-handling]] — обработка ошибок в Kotlin, [[architecture-rate-limiting]] — защита от перегрузки на уровне системы, [[event-driven-architecture]] — асинхронная коммуникация как resilience
+The [complete runnable exercise](examples/kotlin-resilience-lab/src/main/kotlin/ResilienceLab.kt) uses Kotlin **2.4.21**, kotlinx.coroutines **1.11.0**, Resilience4j **2.4.0**, and Ktor **3.6.0**, compiled for JDK **17** with Gradle **9.0.0**. These are the tested versions on October 28, 2026. Maven metadata also advertises prerelease Kotlin versions; the exercise pins a stable release rather than treating the metadata's `latest` field as an upgrade instruction. Its [build file](examples/kotlin-resilience-lab/build.gradle.kts) and dependency lock make the chosen graph inspectable.
 
----
+## Cancellation belongs to the caller
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    RESILIENCE PATTERNS                               │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                     │
-│  ЗАЩИТА ОТ КАСКАДНЫХ СБОЕВ                                         │
-│  ├── Circuit Breaker  — размыкает цепь при серии отказов            │
-│  ├── Bulkhead         — изолирует ресурсы друг от друга             │
-│  └── Rate Limiter     — ограничивает поток запросов                 │
-│                                                                     │
-│  ВОССТАНОВЛЕНИЕ ПОСЛЕ СБОЯ                                         │
-│  ├── Retry            — повторяет при transient-ошибках             │
-│  ├── Timeout          — не ждёт вечно                               │
-│  └── Fallback         — альтернативный ответ при сбое              │
-│                                                                     │
-│  КОМБИНИРОВАНИЕ                                                     │
-│  └── Retry → Circuit Breaker → Timeout → Fallback                  │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Circuit Breaker
-
-Конечный автомат Closed → Open → Half-Open (разбор состояний, порогов и аналогия с автоматом в щитке — в [[architecture-resilience-patterns]]). Ниже — как он выглядит на корутинах.
-
-### Реализация на Kotlin с корутинами
+`CancellationException` signals a coroutine lifecycle decision. It can arise from the parent being cancelled, a timeout scope, or explicit cancellation. A broad `catch (Exception)` or `runCatching` can capture it. If the code consumes that result and continues with fallback or retry, the caller's cancellation may be delayed or obscured. Catch cancellation first and rethrow it when handling ordinary dependency errors.
 
 ```kotlin
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 
-class CircuitBreaker(
-    private val failureThreshold: Int = 5,
-    private val recoveryTimeout: Duration = 30.seconds,
-    private val name: String = "default"
-) {
-    sealed interface State {
-        data object Closed : State
-        data class Open(val since: TimeSource.Monotonic.ValueTimeMark) : State
-        data object HalfOpen : State
-    }
-
-    private var state: State = State.Closed
-    private var failureCount = 0
-    private val mutex = Mutex()
-    private val timeSource = TimeSource.Monotonic
-
-    suspend fun <T> execute(block: suspend () -> T): T {
-        // Проверяем состояние
-        val currentState = mutex.withLock { checkState() }
-
-        when (currentState) {
-            is State.Open -> throw CircuitBreakerOpenException(name)
-            else -> { /* proceed */ }
-        }
-
-        return try {
-            val result = block()
-            onSuccess()
-            result
-        } catch (e: Exception) {
-            onFailure()
-            throw e
-        }
-    }
-
-    suspend fun <T> executeOrNull(block: suspend () -> T): T? =
-        try { execute(block) }
-        catch (e: CircuitBreakerOpenException) { null }
-
-    private fun checkState(): State {
-        val current = state
-        if (current is State.Open) {
-            val elapsed = current.since.elapsedNow()
-            if (elapsed >= recoveryTimeout) {
-                state = State.HalfOpen
-                return State.HalfOpen
-            }
-        }
-        return current
-    }
-
-    private suspend fun onSuccess() = mutex.withLock {
-        failureCount = 0
-        state = State.Closed
-    }
-
-    private suspend fun onFailure() = mutex.withLock {
-        failureCount++
-        if (failureCount >= failureThreshold) {
-            state = State.Open(since = timeSource.markNow())
-        }
-    }
-}
-
-class CircuitBreakerOpenException(name: String) :
-    RuntimeException("Circuit breaker '$name' is OPEN")
-```
-
-> [!info] Kotlin-нюанс
-> В реальных проектах используйте библиотеки: **Resilience4j** с Kotlin-расширениями (`circuitBreaker.executeSuspendFunction { }`) или **Arrow** (`CircuitBreaker`). Самописная реализация — для понимания принципа.
-
----
-
-## Retry с Exponential Backoff
-
-Retry — повторная попытка при transient-ошибках. Без backoff — это DDoS самого себя; формула `delay = base × factor^attempt` и виды jitter разобраны в [[architecture-resilience-patterns]].
-
-### Простой retry
-
-```kotlin
-suspend fun <T> retry(
-    maxAttempts: Int = 3,
-    block: suspend (attempt: Int) -> T
-): T {
-    var lastException: Exception? = null
-    repeat(maxAttempts) { attempt ->
-        try {
-            return block(attempt)
-        } catch (e: Exception) {
-            lastException = e
-        }
-    }
-    throw lastException!!
-}
-
-// Использование
-val user = retry(maxAttempts = 3) { attempt ->
-    println("Попытка ${attempt + 1}...")
-    api.fetchUser(userId)
+suspend fun <T> withCachedRead(
+    fetch: suspend () -> T,
+    cached: suspend () -> T,
+): T = try {
+    fetch()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: IOException) {
+    cached()
 }
 ```
 
-### Exponential Backoff с Jitter
+This helper permits a cache fallback for an I/O failure; it does not declare every exception recoverable. The cache still needs an authority and freshness policy, and the operation needs an outer time budget. A malformed response, permission rejection, or programmer error may require a different outcome. In the exercise, cancellation checks demonstrate that no second attempt starts after a suspended read is cancelled.
+
+Cancellation is cooperative. Suspending cancellable calls normally check it, but a tight CPU loop must periodically call `ensureActive()` or `yield()`, and an arbitrary blocking library may ignore it. `Dispatchers.IO` moves blocking work away from a CPU dispatcher; it does not make the underlying call interruptible or retract a remote write. Use client-native cancellation, appropriate blocking-call adapters, and tests of the actual client. The current [official cancellation guide](https://kotlinlang.org/docs/coroutines-cancellation.html) explains these lifecycle rules.
+
+Cleanup must release owned resources. Prefer `use`, `try/finally`, and `withPermit` so acquisition and release remain connected. If cleanup itself suspends after cancellation, a small explicitly bounded `NonCancellable` section can be appropriate for required cleanup, but wrapping the whole failed operation in it defeats cancellation. Even successful cleanup cannot undo a charge that the remote system already committed.
+
+## Separate an attempt timeout from an outer deadline
+
+Use an outer timeout for the entire useful operation, including admission and backoff. A smaller timeout can limit each attempt. The attempt wrapper should translate only its own expiration into a retryable read failure. Translating every `TimeoutCancellationException` can accidentally turn the caller's expired deadline into another attempt.
+
+The lab uses `withTimeoutOrNull` to handle its own timeout while allowing an outer cancellation to propagate. A wrapper object distinguishes “the block completed with a null value” from “this timeout expired.” Without that wrapper, a generic function returning `T?` can mistake a legitimate null for a timeout.
 
 ```kotlin
-import kotlinx.coroutines.delay
-import kotlin.math.min
-import kotlin.math.pow
-import kotlin.random.Random
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
-
-suspend fun <T> retryWithBackoff(
-    maxAttempts: Int = 3,
-    baseDelay: Duration = 1.seconds,
-    maxDelay: Duration = 60.seconds,
-    factor: Double = 2.0,
-    jitter: Boolean = true,
-    retryOn: (Exception) -> Boolean = { true },
-    block: suspend (attempt: Int) -> T
-): T {
-    var lastException: Exception? = null
-
-    repeat(maxAttempts) { attempt ->
-        try {
-            return block(attempt)
-        } catch (e: Exception) {
-            lastException = e
-
-            // Последняя попытка — не ждём
-            if (attempt == maxAttempts - 1) throw e
-
-            // Не retry для non-retryable ошибок
-            if (!retryOn(e)) throw e
-
-            // Вычисляем задержку
-            val exponentialDelay = baseDelay * factor.pow(attempt.toDouble())
-            val cappedDelay = minOf(exponentialDelay, maxDelay)
-
-            // Jitter предотвращает thundering herd
-            val actualDelay = if (jitter) {
-                cappedDelay * (0.5 + Random.nextDouble() * 0.5)
-            } else {
-                cappedDelay
-            }
-
-            println("Попытка ${attempt + 1} не удалась: ${e.message}. " +
-                    "Повтор через ${actualDelay.inWholeMilliseconds}ms...")
-            delay(actualDelay)
-        }
-    }
-
-    throw lastException!!
-}
-```
-
-### Использование с фильтрацией ошибок
-
-```kotlin
-val response = retryWithBackoff(
-    maxAttempts = 4,
-    baseDelay = 500.milliseconds,
-    maxDelay = 10.seconds,
-    retryOn = { error ->
-        when (error) {
-            // Retry transient errors
-            is java.io.IOException -> true
-            is HttpException -> error.code in listOf(408, 429, 500, 502, 503, 504)
-            // НЕ retry client errors — это наша вина
-            else -> false
-        }
-    }
-) { attempt ->
-    logger.info { "Запрос к API (попытка ${attempt + 1})" }
-    apiClient.fetchData(endpoint)
-}
-```
-
-> [!warning] Когда НЕ retry
-> - **4xx ошибки** (кроме 408, 429) — это ошибки клиента, повтор не поможет
-> - **Неидемпотентные операции** без idempotency key — рискуем создать дубликаты
-> - **Бизнес-ошибки** (insufficient funds) — повтор не исправит баланс
-
----
-
-## Timeout
-
-Не ждать ответа вечно. В Kotlin корутинах — встроенная поддержка таймаутов.
-
-### withTimeout и withTimeoutOrNull
-
-```kotlin
-import kotlinx.coroutines.withTimeout
+import java.io.IOException
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.time.Duration.Companion.seconds
 
-// withTimeout — бросает TimeoutCancellationException
-suspend fun fetchUserStrict(userId: String): User =
-    withTimeout(5.seconds) {
-        api.fetchUser(userId) // отменится если > 5 секунд
-    }
+class ReadAttemptTimeout : IOException("read attempt timed out")
+private data class Completed<T>(val value: T)
 
-// withTimeoutOrNull — возвращает null при таймауте
-suspend fun fetchUserSafe(userId: String): User? =
-    withTimeoutOrNull(5.seconds) {
-        api.fetchUser(userId)
-    }
-
-// Использование: timeout + fallback
-suspend fun getUserProfile(userId: String): UserProfile {
-    val user = withTimeoutOrNull(3.seconds) {
-        api.fetchUser(userId)
-    } ?: cache.getUser(userId) // fallback на кеш
-       ?: throw UserNotFoundException(userId)
-
-    val avatar = withTimeoutOrNull(2.seconds) {
-        imageService.downloadAvatar(user.avatarUrl)
-    } // null если таймаут — покажем placeholder
-
-    return UserProfile(user, avatar)
+suspend fun <T> readAttempt(
+    timeoutMillis: Long,
+    block: suspend () -> T,
+): T {
+    require(timeoutMillis > 0)
+    val result = withTimeoutOrNull(timeoutMillis) { Completed(block()) }
+    if (result == null) throw ReadAttemptTimeout()
+    return result.value
 }
 ```
 
-### Композиция таймаутов
+This is a policy for a repeatable read. It must not be used to imply that a timed-out payment failed to charge. The test appends an effect before suspending, then expires the local timeout; the effect is still present. Use the stable operation identity and reconciliation described in [[distributed-transactions-2pc-saga]] when the outcome of a write is unknown.
+
+A timeout can race with a block's return. Acquire resources inside a scope that also releases them, rather than returning a resource from a timed block and assuming the caller will always receive it. The [coroutine timeout APIs](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/with-timeout-or-null.html) should be read with their resource-ownership behavior in mind.
+
+## A bounded retry loop that preserves cancellation
+
+The following function repeats only `IOException`, which is the fixture's explicit transient-read classification. A real adapter should map the HTTP client's actual failures and status policy into a domain-specific type; `IOException` is too broad to establish that every real network failure is transient. `maxAttempts` includes the initial call. Invalid counts are rejected before invoking the operation.
 
 ```kotlin
-// Общий таймаут на всю операцию + отдельные на каждый шаг
-suspend fun placeOrder(request: OrderRequest): Order =
-    withTimeout(10.seconds) { // общий лимит
-        val inventory = withTimeout(3.seconds) {
-            inventoryService.check(request.items)
-        }
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlin.random.Random
 
-        val payment = withTimeout(5.seconds) {
-            paymentService.charge(request.userId, request.total)
-        }
-
-        withTimeout(2.seconds) {
-            orderService.create(request, inventory, payment)
-        }
-    }
-```
-
-### Ktor client: настройка таймаутов
-
-```kotlin
-import io.ktor.client.*
-import io.ktor.client.plugins.*
-
-val client = HttpClient {
-    install(HttpTimeout) {
-        // Таймаут на установление соединения
-        connectTimeoutMillis = 5_000
-
-        // Таймаут на получение ответа
-        requestTimeoutMillis = 15_000
-
-        // Таймаут между пакетами (socket timeout)
-        socketTimeoutMillis = 10_000
-    }
-}
-
-// Переопределение для конкретного запроса
-val response = client.get("https://api.example.com/slow-endpoint") {
-    timeout {
-        requestTimeoutMillis = 60_000 // этот запрос может быть долгим
-    }
-}
-```
-
-> [!info] Kotlin-нюанс
-> `withTimeout` бросает `TimeoutCancellationException` — подтип `CancellationException`. Это значит, что `runCatching` **перехватит** его и нарушит отмену корутины. Используйте `withTimeoutOrNull` или `try/catch` с явным типом.
-
----
-
-## Fallback
-
-Альтернативный ответ, когда основной источник недоступен. Цепочка стратегий: от лучшего к приемлемому.
-
-```kotlin
-// Цепочка fallback-стратегий
-suspend fun getUserData(userId: String): UserData {
-    // Стратегия 1: Real-time API
-    val fromApi = runCatching { api.getUser(userId) }
-    if (fromApi.isSuccess) return fromApi.getOrThrow()
-
-    // Стратегия 2: Кеш
-    val fromCache = cache.get("user:$userId")
-    if (fromCache != null) {
-        logger.warn { "API недоступен, используем кеш для $userId" }
-        return fromCache
-    }
-
-    // Стратегия 3: Локальная БД
-    val fromDb = database.findUser(userId)
-    if (fromDb != null) {
-        logger.warn { "API и кеш недоступны, используем БД для $userId" }
-        return fromDb.toUserData()
-    }
-
-    // Стратегия 4: Default
-    logger.error { "Все источники недоступны для $userId" }
-    return UserData(id = userId, name = "Unknown", isFallback = true)
-}
-```
-
-### Обобщённый Fallback
-
-```kotlin
-class FallbackChain<T>(
-    private val strategies: List<suspend () -> T>
-) {
-    suspend fun execute(): T {
-        val errors = mutableListOf<Throwable>()
-
-        strategies.forEachIndexed { index, strategy ->
-            try {
-                val result = strategy()
-                if (index > 0) {
-                    logger.info { "Fallback стратегия #$index сработала" }
-                }
-                return result
-            } catch (e: Exception) {
-                errors.add(e)
-                logger.warn { "Стратегия #$index не удалась: ${e.message}" }
+suspend fun <T> retryRead(
+    maxAttempts: Int,
+    baseDelayMillis: Long = 20,
+    maxDelayMillis: Long = 1000,
+    sample: (Long) -> Long = { bound ->
+        (Random.nextDouble() * bound).toLong()
+    },
+    block: suspend (Int) -> T,
+): T {
+    require(maxAttempts > 0 && baseDelayMillis > 0 && maxDelayMillis > 0)
+    var bound = minOf(baseDelayMillis, maxDelayMillis)
+    for (attempt in 1..maxAttempts) {
+        currentCoroutineContext().ensureActive()
+        try {
+            return block(attempt)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            if (attempt == maxAttempts) throw e
+            val wait = sample(bound)
+            require(wait in 0..bound)
+            delay(wait)
+            bound = if (bound >= maxDelayMillis - bound) {
+                maxDelayMillis
+            } else {
+                bound * 2
             }
         }
-
-        throw FallbackExhaustedException(
-            "Все ${strategies.size} стратегий исчерпаны",
-            errors
-        )
     }
-}
-
-class FallbackExhaustedException(
-    message: String,
-    val causes: List<Throwable>
-) : RuntimeException(message)
-
-// Использование
-suspend fun getProductPrice(productId: String): Price =
-    FallbackChain(listOf(
-        { priceApi.getPrice(productId) },           // real-time
-        { priceCache.get(productId)!! },              // кеш
-        { catalogDb.getLastKnownPrice(productId)!! }, // БД
-        { Price.DEFAULT }                              // дефолт
-    )).execute()
-```
-
-### Cache-then-network
-
-Популярный паттерн в мобильных приложениях — показать данные из кеша мгновенно, обновить из сети в фоне:
-
-```kotlin
-fun getArticles(): Flow<Result<List<Article>>> = flow {
-    // Шаг 1: мгновенно из кеша
-    val cached = articleDao.getAll()
-    if (cached.isNotEmpty()) {
-        emit(Result.Success(cached))
-    } else {
-        emit(Result.Loading)
-    }
-
-    // Шаг 2: обновить из сети
-    try {
-        val fresh = api.fetchArticles()
-        articleDao.replaceAll(fresh)
-        emit(Result.Success(fresh))
-    } catch (e: IOException) {
-        if (cached.isEmpty()) {
-            emit(Result.Error(AppError.NetworkError(0, "/articles", e)))
-        }
-        // Если кеш есть — молча используем его, только логируем
-        logger.warn(e) { "Не удалось обновить статьи из сети" }
-    }
+    error("unreachable")
 }
 ```
 
----
+The bound doubles with saturation, avoiding `Long` multiplication overflow. Sampling between zero and the bound implements a millisecond full-jitter policy; the injected sampler makes tests deterministic. A zero sampled delay is possible, so the finite attempt count still matters. The function does not sleep after the last failure. It deliberately leaves shared retry budgets, HTTP-date parsing, and durable scheduling to a larger boundary.
 
-## Bulkhead
+Wrap the complete sequence in `withTimeout`, then apply `readAttempt` within each attempt. The outer deadline includes the waits between failures. The lab's virtual-time test gives a sequence fifteen milliseconds overall with ten-millisecond waits; it starts two attempts and then cancels during the next wait. Resetting a fifteen-millisecond budget for each attempt would have a different result.
 
-Переборка в корпусе корабля: если один отсек затоплен, остальные остаются сухими. В коде: **изоляция ресурсов** — один упавший компонент не забирает все потоки/память.
+When a provider supplies `Retry-After`, an adapter must respect that guidance and compare it with the remaining deadline. A date header requires a wall-clock interpretation, while local elapsed time uses a monotonic clock. If the requested delay exceeds the useful budget, return an honest outcome or schedule a separate durable job. Do not silently replace the server's delay with a shorter jitter value.
 
-### Semaphore — ограничение concurrency
+## Limit suspended work with a semaphore
+
+A semaphore permit can remain held while the coroutine is suspended in an HTTP call. That makes it suitable for bounding in-flight operations. `withPermit` releases the permit on normal completion, failure, and cancellation. The official [Semaphore API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-semaphore/) documents permit acquisition and cancellation behavior.
 
 ```kotlin
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-class ApiClient(
-    // Не больше 10 одновременных запросов к API
-    private val semaphore: Semaphore = Semaphore(10)
-) {
-    suspend fun fetch(url: String): Response =
-        semaphore.withPermit {
-            // Максимум 10 корутин здесь одновременно
-            httpClient.get(url)
-        }
-}
-
-// Использование: 100 запросов, но максимум 10 одновременно
-val results = urls.map { url ->
-    async { apiClient.fetch(url) }
-}.awaitAll()
-```
-
-### limitedParallelism — ограничение потоков
-
-```kotlin
-import kotlinx.coroutines.Dispatchers
-
-// Выделяем ограниченный пул для тяжёлых операций
-val heavyComputationDispatcher = Dispatchers.Default.limitedParallelism(2)
-val databaseDispatcher = Dispatchers.IO.limitedParallelism(4)
-val apiDispatcher = Dispatchers.IO.limitedParallelism(8)
-
-// Каждый ресурс изолирован — проблемы с API не убьют БД
-suspend fun complexOperation() = coroutineScope {
-    val computed = async(heavyComputationDispatcher) {
-        heavyComputation() // максимум 2 потока
-    }
-
-    val dbResult = async(databaseDispatcher) {
-        database.query(sql) // максимум 4 потока
-    }
-
-    val apiResult = async(apiDispatcher) {
-        api.fetch(url) // максимум 8 потоков
-    }
-
-    merge(computed.await(), dbResult.await(), apiResult.await())
+class ReadBoundary(private val permits: Semaphore = Semaphore(8)) {
+    suspend fun <T> execute(block: suspend () -> T): T =
+        permits.withPermit { block() }
 }
 ```
 
-> [!info] Kotlin-нюанс
-> `Semaphore` ограничивает **количество корутин**, а `limitedParallelism` — **количество потоков**. Для I/O-bound задач (API, DB) обычно хватает `Semaphore`. Для CPU-bound (парсинг, шифрование) — `limitedParallelism`.
+This example bounds permit holders. It does not bound the number of suspended waiters or their memory. Use an outer deadline for waiting and execution, plus a bounded upstream queue or an immediate-admission policy when waiting work must be capped. A queue timeout protects elapsed time; a queue-capacity limit protects retained work. Both can be necessary.
 
----
+Holding the permit around an entire retry loop bounds logical operations and their state, including sleeping operations. Holding it around each attempt allows others to use capacity during backoff, but the number of logical operations and timers then needs another bound. Choose the unit deliberately. Separate permits for catalog and reporting traffic can prevent reporting from occupying every catalog slot, but they still share CPU, memory, and the underlying HTTP engine unless those are separately isolated.
 
-## Rate Limiter
+### `limitedParallelism` is an execution view
 
-Ограничение количества запросов за единицу времени. Алгоритмы (token bucket, leaky bucket, sliding window) и их сравнение — в [[architecture-rate-limiting]]; здесь token bucket на корутинах.
+`Dispatchers.Default.limitedParallelism(1)` allows one execution segment at a time through that dispatcher view. When a coroutine suspends, another can enter. Three requests can therefore all be in flight while the dispatcher executes only one segment at once. The [official documentation](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-coroutine-dispatcher/limited-parallelism.html) explicitly warns that this mechanism is not a mutex.
 
-### Реализация на Kotlin
-
-```kotlin
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
-
-class RateLimiter(
-    private val capacity: Int,
-    private val refillRate: Duration // время между рефилами одного токена
-) {
-    private var tokens: Int = capacity
-    private var lastRefillTime = TimeSource.Monotonic.markNow()
-    private val mutex = Mutex()
-
-    suspend fun acquire() {
-        mutex.withLock {
-            refill()
-            if (tokens > 0) {
-                tokens--
-                return
-            }
-        }
-        // Нет токенов — ждём
-        delay(refillRate)
-        acquire() // рекурсивно пробуем снова
-    }
-
-    suspend fun <T> execute(block: suspend () -> T): T {
-        acquire()
-        return block()
-    }
-
-    private fun refill() {
-        val elapsed = lastRefillTime.elapsedNow()
-        val newTokens = (elapsed / refillRate).toInt()
-        if (newTokens > 0) {
-            tokens = minOf(capacity, tokens + newTokens)
-            lastRefillTime = TimeSource.Monotonic.markNow()
-        }
-    }
-}
-
-// Использование: максимум 10 запросов в секунду
-val rateLimiter = RateLimiter(
-    capacity = 10,
-    refillRate = 100.milliseconds // 1 токен каждые 100ms = 10/сек
-)
-
-suspend fun callApi(endpoint: String): Response =
-    rateLimiter.execute {
-        httpClient.get(endpoint)
-    }
+```mermaid
+sequenceDiagram
+    participant L as One dispatcher execution lane
+    participant A as Coroutine A
+    participant B as Coroutine B
+    L->>A: Execute until suspension
+    A-->>L: Suspend waiting for response
+    L->>B: Execute until suspension
+    B-->>L: Suspend waiting for response
+    Note over A,B: Both operations remain in flight
 ```
 
----
+The exercise starts three coroutines on a one-lane dispatcher view and holds each at a suspension point. All three enter before any is released. That is a deterministic counterexample to using this dispatcher setting as an HTTP concurrency limit. Use `Semaphore` for a whole suspended critical section and `Mutex` for mutual exclusion of the appropriate shared-state operation.
 
-## Комбинирование паттернов
+A limited dispatcher view reuses underlying threads; it does not allocate a private fixed thread pool or guarantee a particular thread identity. `Dispatchers.IO` also has documented elasticity for its limited-parallelism views. Use these controls to manage execution scheduling and blocking-work parallelism, then inspect any additional resource limits you need. They are not process or memory isolation.
 
-Порядок слоёв — `Rate Limiter → Retry → Circuit Breaker → Timeout → Service`, fallback снаружи; почему retry обязан быть **внутри** circuit breaker, разобрано в [[architecture-resilience-patterns]]. Kotlin-сборка этого пайплайна:
+## Use a tested breaker implementation
 
-### Обобщённая resilient-функция
+A breaker needs atomic admission, bounded half-open permits, outcome classification, and a policy for calls that finish after state changes. The original hand-written Kotlin example changed to half-open without reserving a probe, allowing every concurrent caller through; any later success could also reset a newer open state. A production library avoids making this chapter's reader implement those races before learning the policy.
 
-```kotlin
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
+The lab uses Resilience4j's circuit breaker with explicit `minimumNumberOfCalls`, a two-call sliding window, and one permitted half-open call. These small values make behavior observable; they are not recommended production defaults. The failure classifier records `IOException`. The [breaker documentation](https://resilience4j.readme.io/docs/circuitbreaker) explains windows, minimum sample counts, slow calls, and permissions.
 
-suspend fun <T> resilient(
-    circuitBreaker: CircuitBreaker,
-    maxRetries: Int = 3,
-    timeout: Duration = 5.seconds,
-    fallback: (suspend () -> T)? = null,
-    retryOn: (Exception) -> Boolean = { it is java.io.IOException },
-    block: suspend () -> T
-): T {
-    return try {
-        circuitBreaker.execute {
-            retryWithBackoff(
-                maxAttempts = maxRetries,
-                retryOn = retryOn
-            ) {
-                withTimeout(timeout) {
-                    block()
-                }
-            }
-        }
-    } catch (e: CircuitBreakerOpenException) {
-        // Circuit open — сразу fallback, без retry
-        fallback?.invoke()
-            ?: throw e
-    } catch (e: Exception) {
-        // Все retry исчерпаны
-        fallback?.invoke()
-            ?: throw e
-    }
-}
-
-// Использование
-val paymentCircuit = CircuitBreaker(
-    failureThreshold = 5,
-    recoveryTimeout = 30.seconds,
-    name = "payment"
-)
-
-suspend fun processPayment(amount: BigDecimal): PaymentResult =
-    resilient(
-        circuitBreaker = paymentCircuit,
-        maxRetries = 3,
-        timeout = 10.seconds,
-        fallback = { queueForLaterProcessing(amount) },
-        retryOn = { it is IOException || (it is HttpException && it.code >= 500) }
-    ) {
-        paymentGateway.charge(amount)
-    }
-```
-
----
-
-## Resilience4j: промышленная библиотека
-
-Resilience4j — библиотека для JVM с поддержкой Kotlin корутин.
-
-### Подключение
-
-```kotlin
-// build.gradle.kts
-dependencies {
-    implementation("io.github.resilience4j:resilience4j-circuitbreaker:2.2.0")
-    implementation("io.github.resilience4j:resilience4j-retry:2.2.0")
-    implementation("io.github.resilience4j:resilience4j-kotlin:2.2.0")
-    implementation("io.github.resilience4j:resilience4j-timelimiter:2.2.0")
-}
-```
-
-### Использование с корутинами
+The relevant configuration in the runnable source is:
 
 ```kotlin
 import io.github.resilience4j.circuitbreaker.CircuitBreaker
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig
-import io.github.resilience4j.kotlin.circuitbreaker.executeSuspendFunction
-import io.github.resilience4j.kotlin.retry.executeSuspendFunction
-import io.github.resilience4j.retry.Retry
-import io.github.resilience4j.retry.RetryConfig
+import java.io.IOException
 import java.time.Duration
 
-// Конфигурация Circuit Breaker
-val circuitBreakerConfig = CircuitBreakerConfig.custom()
-    .failureRateThreshold(50f)         // 50% ошибок → OPEN
-    .waitDurationInOpenState(Duration.ofSeconds(30))
-    .slidingWindowSize(10)              // считаем по последним 10 вызовам
-    .permittedNumberOfCallsInHalfOpenState(3)
-    .build()
-
-val circuitBreaker = CircuitBreaker.of("paymentService", circuitBreakerConfig)
-
-// Конфигурация Retry
-val retryConfig = RetryConfig.custom<Any>()
-    .maxAttempts(3)
-    .waitDuration(Duration.ofMillis(500))
-    .retryExceptions(IOException::class.java)
-    .ignoreExceptions(ValidationException::class.java)
-    .build()
-
-val retry = Retry.of("paymentRetry", retryConfig)
-
-// Kotlin-идиоматичное использование с suspend-функциями
-suspend fun chargePayment(amount: BigDecimal): PaymentResult {
-    return circuitBreaker.executeSuspendFunction {
-        retry.executeSuspendFunction {
-            paymentGateway.charge(amount) // suspend-функция
-        }
-    }
-}
+fun newReadBreaker(name: String): CircuitBreaker = CircuitBreaker.of(
+    name,
+    CircuitBreakerConfig.custom()
+        .slidingWindowSize(2)
+        .minimumNumberOfCalls(2)
+        .failureRateThreshold(50f)
+        .permittedNumberOfCallsInHalfOpenState(1)
+        .waitDurationInOpenState(Duration.ofSeconds(30))
+        .recordExceptions(IOException::class.java)
+        .build(),
+)
 ```
 
----
+The Kotlin `executeSuspendFunction` extension in the tested **2.4.0** source treats coroutine cancellation specially: it releases the permission without recording the cancellation as a failure when its cancellation predicate applies. The [tagged implementation](https://github.com/resilience4j/resilience4j/blob/v2.4.0/resilience4j-kotlin/src/main/kotlin/io/github/resilience4j/kotlin/circuitbreaker/CircuitBreaker.kt) is more precise evidence for this behavior than a generic breaker diagram. The lab cancels a half-open probe and proves another call can use the released permission and close the breaker.
 
-## Ktor client: встроенная resilience
+A locally owned timeout can be translated to `ReadAttemptTimeout` inside breaker observation when it should count as a dependency read failure. Parent cancellation should retain its lifecycle meaning. Do not select the extension that records all cancellation as errors merely to inflate failure statistics; first decide which event the metric and admission policy are intended to represent.
 
-Ktor HTTP-клиент имеет встроенные плагины для retry и timeout.
+### Nesting determines the observation unit
 
-### Retry Plugin
+With retry outside the breaker, each admitted attempt is observed separately. In the exercise, two failures open the breaker; the third retry-controller iteration is rejected by `CallNotPermittedException` without another dependency invocation. The retry policy handles only `IOException`, so it does not retry that local rejection.
+
+With the breaker outside retry, all three attempts run before one exhausted logical operation is reported as a breaker failure. With a minimum of two observations, the breaker remains closed after that one operation. The two nestings implement different policies, and both can be useful. The claim that retry “must be inside” while also claiming that every attempt then counts separately reverses the call graph.
+
+Resilience4j's [Kotlin integration guide](https://resilience4j.readme.io/docs/getting-started-4) documents suspend-function extensions for the supported modules. Some examples on that documentation page still use old repository or dependency syntax, so the lab's pinned build and compiled source establish the working setup. `mavenCentral()` supplies this exercise; copying a historical `jCenter()` example is unnecessary.
+
+## Configure Ktor at the HTTP boundary
+
+Ktor's [retry plugin](https://ktor.io/docs/client-request-retry.html) distinguishes retries from attempts: `maxRetries = 2` allows up to three sends. The default client does not automatically retry requests for this plugin's policy. Configure the response and exception predicates explicitly, then inspect other layers such as the engine, proxy, or server that may have their own repetition behavior.
+
+The fixture deliberately retries only GET responses with status 503. It installs `HttpRequestRetry` before `HttpTimeout`, following the documented order for timeout-aware retry configuration. Its zero delay is for a deterministic MockEngine exercise; a live client needs a bounded randomized delay and server guidance.
 
 ```kotlin
-import io.ktor.client.*
-import io.ktor.client.plugins.*
-import io.ktor.client.request.*
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.plugins.HttpRequestRetry
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
 
-val client = HttpClient {
+fun fixtureClient(engine: MockEngine): HttpClient = HttpClient(engine) {
     install(HttpRequestRetry) {
-        // Retry на серверные ошибки (5xx)
-        retryOnServerErrors(maxRetries = 3)
-
-        // Retry при таймауте
-        retryOnException(maxRetries = 2, retryOnTimeout = true)
-
-        // Exponential backoff
-        exponentialDelay()
-
-        // Кастомная логика
-        modifyRequest { request ->
-            request.headers.append("X-Retry-Count", retryCount.toString())
+        maxRetries = 2
+        retryIf { request, response ->
+            request.method == HttpMethod.Get &&
+                response.status == HttpStatusCode.ServiceUnavailable
         }
+        retryOnExceptionIf { _, _ -> false }
+        delayMillis { 0 }
     }
-
-    install(HttpTimeout) {
-        connectTimeoutMillis = 5_000
-        requestTimeoutMillis = 15_000
-        socketTimeoutMillis = 10_000
-    }
+    install(HttpTimeout) { requestTimeoutMillis = 500 }
 }
 ```
 
-### OkHttp Interceptor для retry
+The lab receives two 503 responses and then success, asserting three sends. It then sends a POST under the same policy and asserts that one 503 produces one send. MockEngine verifies plugin control flow without using the network; it does not establish connection reuse, DNS, TLS, or cancellation at a real server. Add an owned server exercise before making those adapter-specific claims.
 
-```kotlin
-import okhttp3.Interceptor
-import okhttp3.Response
+Ktor's [timeout documentation](https://ktor.io/docs/client-timeout.html) distinguishes request duration, connection establishment, and the interval between socket data packets. Supported timeout types vary by engine and platform. An outer coroutine deadline should cover the complete logical operation; a socket timeout alone does not bound a response that keeps delivering occasional data. A retry loop also needs to account for request-body replay and response cleanup.
 
-class RetryInterceptor(
-    private val maxRetries: Int = 3
-) : Interceptor {
+### OkHttp requires response and request ownership
 
-    override fun intercept(chain: Interceptor.Chain): Response {
-        var lastException: Exception? = null
-        val request = chain.request()
+An application interceptor that calls `chain.proceed` more than once must close each discarded response body before the next call. It must also understand whether the request body can be sent again. The [official interceptor guide](https://github.com/square/okhttp/blob/master/docs/features/interceptors.md) describes application versus network interceptors and repeated `proceed` calls. Those contracts matter more than wrapping every 5xx response in `Thread.sleep`.
 
-        repeat(maxRetries) { attempt ->
-            try {
-                val response = chain.proceed(request)
-                if (response.isSuccessful || response.code < 500) {
-                    return response
-                }
-                // 5xx — retry
-                response.close()
-            } catch (e: java.io.IOException) {
-                lastException = e
-                if (attempt < maxRetries - 1) {
-                    Thread.sleep(1000L * (attempt + 1)) // linear backoff
-                }
-            }
-        }
+The original interceptor closed its last 5xx response and could then throw a generic exception because no I/O exception had been recorded. That discards useful final HTTP evidence. It also treated arbitrary writes as retryable and occupied the executing thread while waiting. Prefer a scoped policy at the repository/client boundary; if an interceptor is necessary, define final-response ownership, cancellation checks, replayable bodies, delay limits, and interaction with OkHttp's own connection recovery. This guide does not introduce an untested replacement interceptor.
 
-        throw lastException ?: IOException("Retry exhausted")
-    }
-}
+## A token bucket controls starts over time
 
-// Подключение
-val client = OkHttpClient.Builder()
-    .addInterceptor(RetryInterceptor(maxRetries = 3))
-    .connectTimeout(5, TimeUnit.SECONDS)
-    .readTimeout(15, TimeUnit.SECONDS)
-    .build()
+A token bucket permits a burst up to its capacity and refills at a rate. A bucket with capacity ten and refill rate ten tokens per second can admit ten starts immediately, then more as time passes. It does not mean “at most ten starts in every possible one-second interval.” Nor does it limit the number of slow calls that remain active.
+
+The runnable source includes a JVM-local `TokenBucket` with a synchronized, immediate `tryAcquire(nowSeconds)` operation. It preserves fractional refill progress, caps tokens at capacity, and rejects a backwards clock. Pass elapsed seconds from a monotonic origin consistently; do not mix epoch milliseconds and elapsed seconds. The tests show that a rejected acquisition halfway to the next token does not discard that fractional progress.
+
+The original recursive waiter reset its refill origin and could lose remainder time; unbounded waiting also retained callers. An immediate admission decision keeps waiting and deadline policy outside the bucket. For a queued limiter, use an iterative cancellable wait and bounded queue, account for fairness, and test contention. A per-process bucket resets on restart and multiplies its allowance across replicas; it is not a distributed quota authority. [[architecture-rate-limiting]] develops those algorithms and placement choices.
+
+## Offline-first reads need data and freshness state
+
+A local database can be the observable source of truth for a mobile screen while network refresh updates it. That does not mean the local snapshot is globally current. Keep the snapshot's refresh time and refresh outcome visible so cached data, fresh empty data, and unavailable data remain distinguishable. Google's [offline-first data-layer guide](https://developer.android.com/topic/architecture/data-layer/offline-first) explains local/network sources and queued synchronization in that architecture.
+
+```mermaid
+flowchart LR
+    U[UI observes stored snapshot and refresh status] --> L[Local store stream]
+    R[Refresh owner] --> N[Fetch network snapshot]
+    N -->|Success| T[Replace in one store transaction]
+    T --> L
+    N -->|I/O failure| S[Report unavailable and retain snapshot]
+    N -->|Cancellation| C[Propagate and release refresh ownership]
 ```
 
----
+The exercise's `ArticleRepository` exposes a `StateFlow<Snapshot?>` and a separate refresh status. An I/O failure preserves the previous snapshot and reports unavailability. A successful empty list replaces old content and receives a new refresh time; an empty result is a valid state, not automatically a cache miss. Cancellation preserves the snapshot and propagates rather than becoming a silent offline success.
 
-## Offline-first: Room + Flow
+Its `ArticleStore.replace` interface requires atomic replacement. The fake store used in the exercise proves repository behavior, not Room transaction semantics. A Room adapter should implement deletion/replacement and metadata changes in one transaction, with a schema and migration policy appropriate to the data. `dao.replaceAll` is not a built-in guarantee just because a method has that name. The repository assumes one refresh owner; production callers must coalesce or serialize refreshes so an older response cannot overwrite a newer one.
 
-В мобильных приложениях «падение сети» — не edge case, а норма. Room + Flow реализуют паттерн offline-first:
+For offline writes, persist the user's intent, a stable operation ID, retry state, and reconciliation information. A process-local coroutine cannot promise eventual delivery after process death. Decide how concurrent edits conflict, whether a server rejection removes or marks the local mutation, and how the UI represents pending or failed synchronization. See [[android-repository-pattern]] and [[event-driven-architecture]] for the broader state lifecycle.
 
-```kotlin
-class ArticleRepository(
-    private val api: ArticleApi,
-    private val dao: ArticleDao
-) {
-    // Single source of truth — база данных
-    fun observeArticles(): Flow<List<Article>> = dao.observeAll()
+## Run and inspect the evidence
 
-    // Обновление из сети — side effect
-    suspend fun refresh(): Result<Unit> = runCatching {
-        val articles = api.fetchAll()
-        dao.replaceAll(articles)
-    }
+The source contains its executable checks so readers can modify one policy and see the behavioral consequence. Copy the exercise directory to a disposable build location if you want generated Gradle files outside the vault, then run:
 
-    // Комбинация: наблюдаем БД + периодически обновляем из сети
-    fun articlesWithRefresh(): Flow<UiState<List<Article>>> = flow {
-        emit(UiState.Loading)
-
-        // Мгновенно показываем из кеша
-        val cached = dao.getAll()
-        if (cached.isNotEmpty()) {
-            emit(UiState.Success(cached))
-        }
-
-        // Обновляем из сети
-        refresh().fold(
-            onSuccess = {
-                // dao.observeAll() автоматически пришлёт обновление
-            },
-            onFailure = { error ->
-                if (cached.isEmpty()) {
-                    emit(UiState.Error(error.message ?: "Network error"))
-                }
-                // Если кеш есть — молча используем его
-            }
-        )
-
-        // Подписка на обновления из БД
-        emitAll(dao.observeAll().map { UiState.Success(it) })
-    }
-}
-
-sealed interface UiState<out T> {
-    data object Loading : UiState<Nothing>
-    data class Success<T>(val data: T) : UiState<T>
-    data class Error(val message: String) : UiState<Nothing>
-}
+```bash
+gradle -p 100-foundations/programming/05-error-handling/examples/kotlin-resilience-lab --no-daemon run
 ```
 
----
+The checked version passes **23 named checks**. They cover capped delay and attempt count, invalid configuration, nonretryable defects, parent cancellation, timeout effects and nullable results, an outer deadline, backoff within the total budget, semaphore holder/waiter cancellation, the dispatcher counterexample, token-bucket burst/fraction/clock behavior, both breaker orderings, half-open contention and cancellation, offline refresh outcomes, and Ktor GET/POST policy.
 
-## Мониторинг resilience
+Coroutine-time tests use `kotlinx-coroutines-test` to control delay deterministically. The dispatcher counterexample uses an actual limited dispatcher and synchronization gates. Resilience4j's breaker is the real library; its test explicitly transitions to half-open to exercise permissions without waiting thirty real seconds. Ktor uses MockEngine. No real payment, production HTTP server, Room database, Android device, or fleet quota was exercised.
 
-Паттерны бесполезны, если не отслеживать их поведение:
+The dependency lock pins resolved versions, while the tested runtime remains part of the evidence. Updating a version means rerunning the relevant contracts, especially cancellation and plugin behavior; compilation alone does not prove the policies still mean the same thing. Keep telemetry for operation outcomes, attempts, rejections, fallback age, and refresh state rather than reporting every cached display as a fresh network success.
 
-```kotlin
-class InstrumentedCircuitBreaker(
-    private val delegate: CircuitBreaker,
-    private val metrics: MetricsCollector,
-    private val name: String
-) {
-    suspend fun <T> execute(block: suspend () -> T): T {
-        val startTime = System.nanoTime()
-        return try {
-            val result = delegate.execute(block)
-            metrics.recordSuccess(name, System.nanoTime() - startTime)
-            result
-        } catch (e: CircuitBreakerOpenException) {
-            metrics.recordCircuitOpen(name)
-            throw e
-        } catch (e: Exception) {
-            metrics.recordFailure(name, e::class.simpleName ?: "Unknown")
-            throw e
-        }
-    }
-}
+## Exercises and next connections
 
-// Что мониторить:
-// ├── circuit_breaker_state{name="payment"} — текущее состояние (0/1/2)
-// ├── circuit_breaker_failures_total{name="payment"} — счётчик ошибок
-// ├── retry_attempts_total{name="payment"} — сколько retry было
-// ├── request_duration_seconds{name="payment"} — латенция
-// └── fallback_invocations_total{name="payment"} — как часто fallback
-```
+1. Change the retry classifier to catch all exceptions. Cancel a suspended operation and explain which test detects the lifecycle violation. Restore the narrow policy.
+2. Remove the `Completed` wrapper and return nullable data. Construct a successful null result and show why timeout and success become ambiguous.
+3. Put the semaphore around each attempt, then around the whole retry sequence. Describe which state is bounded in each case and what additional queue limit is needed.
+4. Change breaker nesting and predict the number of actual dependency invocations before running the test. Distinguish an attempted admission from a sent request.
+5. Extend the store fixture with two refreshes that finish out of order. Add a serialized refresh owner or generation rule and verify that the newer snapshot remains authoritative.
+6. Add a real owned HTTP server for your selected Ktor engine. Observe server-side work after caller cancellation, release response resources, and document what the test actually establishes.
 
----
+> [!question]- Why can three suspended calls exist on `limitedParallelism(1)`?
+> The limit controls simultaneous execution through that dispatcher view. Suspension releases the execution lane while the operation remains in flight. A semaphore is the appropriate mechanism when the whole suspended section must count against a capacity limit.
 
-## Проверь себя
+> [!question]- Is a coroutine timeout a safe reason to retry a charge?
+> It establishes local expiration. The remote charge may already exist. Repeat only under the provider's operation-identity contract or reconcile the existing operation.
 
-<details>
-<summary>1. Чем отличается Circuit Breaker от Retry?</summary>
-
-**Ответ:**
-
-**Retry** — повторяет единичный запрос при transient-ошибке (с exponential backoff). Работает на уровне одного запроса.
-
-**Circuit Breaker** — отслеживает общее число ошибок за период. При достижении порога «размыкает цепь» — возвращает fallback **сразу**, без попыток обращения к сервису. Защищает downstream-сервис, давая ему время восстановиться.
-
-Часто используются вместе: retry внутри circuit breaker.
-
-</details>
-
-<details>
-<summary>2. Зачем нужен Jitter в exponential backoff?</summary>
-
-**Ответ:**
-
-Без jitter все клиенты, которые получили ошибку одновременно, будут retry ровно через 1с, 2с, 4с — **одновременно**. Это thundering herd — волна запросов, которая снова перегружает сервис.
-
-Jitter добавляет случайность к задержке: один клиент подождёт 0.8с, другой 1.3с, третий 0.5с — нагрузка распределяется равномерно.
-
-</details>
-
-<details>
-<summary>3. В чём разница между `withTimeout` и `withTimeoutOrNull`?</summary>
-
-**Ответ:**
-
-- `withTimeout(duration)` — бросает `TimeoutCancellationException` при истечении таймаута. Подходит когда таймаут — ошибка.
-- `withTimeoutOrNull(duration)` — возвращает `null` при таймауте. Подходит для мягких сценариев с fallback.
-
-Важно: `TimeoutCancellationException` — подтип `CancellationException`, поэтому `runCatching` его **перехватит** и нарушит structured concurrency.
-
-</details>
-
-<details>
-<summary>4. Когда использовать `Semaphore`, а когда `limitedParallelism`?</summary>
-
-**Ответ:**
-
-- **`Semaphore`** — ограничивает количество **корутин**, одновременно выполняющих блок кода. Подходит для I/O-bound задач: API-вызовы, БД, файловые операции.
-- **`limitedParallelism(n)`** — ограничивает количество **потоков** в диспетчере. Подходит для CPU-bound задач: парсинг, шифрование, обработка изображений.
-
-</details>
-
-<details>
-<summary>5. Почему retry должен быть ВНУТРИ circuit breaker, а не снаружи?</summary>
-
-**Ответ:**
-
-Если retry внутри CB: 3 неудачных retry = 3 ошибки для circuit breaker. Когда CB открывается — retry прекращаются, сервис получает время на восстановление.
-
-Если retry снаружи CB: когда CB открыт, retry получает `CircuitBreakerOpenException` и пытается снова — бессмысленно стучит в закрытую дверь. Тратит время и не даёт сервису восстановиться.
-
-</details>
-
----
-
-## Ключевые карточки
-
-Какие три состояния у Circuit Breaker?
-?
-**Closed** (норма) → все запросы проходят, ошибки считаются. **Open** (отказ) → запросы сразу возвращают fallback. **Half-Open** (пробный) → пропускает один запрос: успех → Closed, ошибка → обратно Open.
-
-Что такое exponential backoff и зачем jitter?
-?
-Задержка между retry растёт экспоненциально: 1с → 2с → 4с → 8с. Без jitter все клиенты retry одновременно (thundering herd). Jitter добавляет случайность: `delay * (0.5 + random * 0.5)` — распределяет нагрузку.
-
-В чём разница Semaphore и limitedParallelism?
-?
-**Semaphore** — ограничивает количество **корутин** в блоке кода (`withPermit { }`). Для I/O-bound. **limitedParallelism(n)** — ограничивает количество **потоков** диспетчера. Для CPU-bound задач.
-
-Как работает Token Bucket rate limiter?
-?
-Ведро на N токенов. Каждые T мс добавляется токен (до capacity). Запрос забирает 1 токен. Если токенов нет — запрос ждёт или отклоняется. Пример: capacity=10, refill=100ms → максимум 10 запросов/сек с возможностью burst.
-
-Какой порядок комбинирования resilience-паттернов?
-?
-`Rate Limiter → Retry → Circuit Breaker → Timeout → Service → Fallback`. Retry **внутри** CB: неудачные retry считаются ошибками для CB. Когда CB открыт — retry не происходят, сразу fallback.
-
-Что такое Bulkhead и зачем изолировать ресурсы?
-?
-Переборка корабля: затопление одного отсека не топит весь корабль. В коде: отдельный `Semaphore` / `limitedParallelism` для API, БД и вычислений. Если API тормозит — он забирает свои 8 потоков, а не все 64 из IO-пула.
-
-Как Ktor client обеспечивает retry и timeout?
-?
-`HttpRequestRetry` плагин: `retryOnServerErrors(maxRetries)`, `exponentialDelay()`, `retryOnException(retryOnTimeout = true)`. `HttpTimeout` плагин: `connectTimeoutMillis`, `requestTimeoutMillis`, `socketTimeoutMillis`. Настройки можно переопределить для конкретного запроса.
-
-Что такое offline-first и как его реализовать?
-?
-Single source of truth — локальная БД (Room). UI подписан на `Flow` из БД. Сеть обновляет БД в фоне. Если сеть недоступна — показываем кеш. Паттерн: `dao.observeAll()` + `api.fetch() → dao.replaceAll()`.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Теория паттернов | [[architecture-resilience-patterns]] | Зачем каждый паттерн, как выбирать пороги, decision tree, chaos engineering |
-| Основа | [[error-handling]] | Обработка ошибок: exceptions, Result, sealed errors |
-| Углубиться | [[kotlin-coroutines]] | Structured concurrency, SupervisorJob, Flow |
-| Практика | [[android-networking]] | Retrofit, Ktor client, OkHttp в реальных проектах |
-| Архитектура | [[android-repository-pattern]] | Repository + offline-first на практике |
-| Обзор | [[programming-overview]] | Вернуться к карте раздела Programming |
-
----
-
-## Источники
-
-Первоисточники паттернов (Nygard, Hanmer, Deutsch) перечислены в [[architecture-resilience-patterns]] — здесь только Kotlin-инструментарий.
-
-- [Resilience4j Documentation: Kotlin](https://resilience4j.readme.io/docs/getting-started-4) — Kotlin-расширения для CircuitBreaker, Retry, TimeLimiter
-- [Arrow: Circuit Breaker](https://arrow-kt.io/learn/resilience/circuitbreaker/) — функциональная реализация CB в Arrow
-- [Ktor: Retrying Failed Requests](https://ktor.io/docs/client-request-retry.html) — HttpRequestRetry plugin
-- [Ktor: Timeout](https://ktor.io/docs/client-timeout.html) — HttpTimeout plugin с per-request override
-- [kmp-resilient](https://github.com/santimattius/kmp-resilient) — KMP-библиотека resilience patterns для suspend-функций
-- [kotlin-retry](https://github.com/michaelbull/kotlin-retry) — мультиплатформенная retry-библиотека
-- [Kotlin Coroutines: Semaphore](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.sync/-semaphore/) — официальная документация
-- [limitedParallelism](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-coroutine-dispatcher/limited-parallelism.html) — ограничение потоков диспетчера
-- [Microsoft: Transient Fault Handling](https://docs.microsoft.com/en-us/azure/architecture/best-practices/transient-faults) — best practices по обработке transient-ошибок в облаке
-- [Codecentric: Resilience Design Patterns](https://www.codecentric.de/en/knowledge-hub/blog/resilience-design-patterns-retry-fallback-timeout-circuit-breaker) — обзор паттернов с диаграммами
-
----
-
-*Проверено: 2026-02-19*
+Continue with [[kotlin-coroutines]] for structured concurrency and dispatcher behavior, [[android-networking]] for client engines and adapters, [[android-repository-pattern]] for persistent data ownership, and [[architecture-rate-limiting]] for budgets across processes. [Arrow's retry schedules](https://arrow-kt.io/learn/resilience/retry-and-repeat/) provide another useful policy model; evaluate their cancellation and timing behavior against the same contracts instead of assuming library choice resolves business semantics.

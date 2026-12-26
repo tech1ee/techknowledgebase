@@ -1,11 +1,11 @@
 ---
-title: "CI/CD: автоматизация, которая меняет всё"
+title: "CI/CD Pipelines: Trusted Builds, Artifacts, and Delivery"
 created: 2025-11-24
-modified: 2026-02-13
+modified: 2026-10-29
+technical_review: 2026-10-29
+lang: en
 type: concept
 status: published
-confidence: high
-sources_verified: true
 tags:
   - topic/devops
   - devops/ci-cd
@@ -14,724 +14,164 @@ tags:
   - type/concept
   - level/intermediate
 related:
-  - "[[docker-for-developers]]"
-  - "[[technical-debt]]"
-  - "[[git-workflows]]"
+  - "docker-for-developers.md"
+  - "../architecture/technical-debt.md"
+  - "git-workflows.md"
 prerequisites:
-  - "[[git-workflows]]"
-  - "[[docker-for-developers]]"
-reading_time: 13
-difficulty: 5
+  - "git-workflows.md"
 ---
 
-# CI/CD: автоматизация, которая меняет всё
+# CI/CD Pipelines: Trusted Builds, Artifacts, and Delivery
 
-> **Аналогия для понимания:** CI/CD — это как **автоматическая линия на заводе Toyota**. Раньше рабочие вручную проверяли каждую деталь, собирали машину, тестировали — и всё это занимало недели. Toyota создала конвейер: деталь движется автоматически, на каждом этапе проверка, брак сразу отбраковывается. Результат: машина сходит с конвейера каждые 60 секунд вместо недель. CI/CD — это тот же конвейер, но для кода: push → автоматическая сборка → автотесты → деплой. Amazon довёл это до совершенства: деплой каждые 11.6 секунд.
+A developer merges a change after tests pass, then the release job rebuilds it with a newly resolved dependency. Production receives different bytes from those tested earlier. Both jobs can be green while the claim “we deployed what we tested” is false. A useful pipeline connects a selected source revision, controlled build inputs, an identifiable artifact, trustworthy check results and a defined delivery decision.
 
-Elite команды деплоят в 973× чаще и решают инциденты в 6570× быстрее (State of DevOps 2024). CI/CD — автоматический конвейер: push → build → test → deploy за минуты вместо часов.
+Automation makes that connection repeatable and inspectable. It does not automatically make every operation safe, idempotent or reversible. Publishing a package, applying a schema change and sending an external notification have different retry and recovery rules. This chapter develops those boundaries before presenting a small GitHub Actions check workflow and local artifact-promotion experiments.
 
----
+Start with [Git Workflows](git-workflows.md) and basic shell commands. Containers can help package a build environment, but are not a prerequisite for CI. [Docker For Developers](docker-for-developers.md) adds that mechanism later; [Auth Api Service Patterns](../security/auth-api-service-patterns.md) explains service credentials, and [Microservices Vs Monolith](../architecture/microservices-vs-monolith.md) develops deployment compatibility.
 
-## Теоретические основы
+## Integration, delivery, and deployment describe different practices
 
-> **CI (Continuous Integration)** — практика частого (несколько раз в день) слияния кода в общую ветку с автоматической сборкой и тестированием. Формализована **Martin Fowler (2006)**. **CD (Continuous Delivery/Deployment)** — автоматическая доставка кода в production (Humble & Farley, 2010).
+[Continuous integration](https://martinfowler.com/articles/continuousIntegration.html) combines frequent integration into a shared main line with fast feedback from automated build and verification. Running tests on isolated feature branches is valuable but does not establish that independently passing changes work together. The Git chapter's conflict-free broken merge demonstrates why the selected integrated revision matters.
 
-### CI vs CD vs CD
+[Continuous delivery](https://continuousdelivery.com/) is the capability to release changes safely and sustainably on demand. It does not mean merely deploying to staging, and it does not require a production release after every commit. A manual business decision can precede a repeatable deployment. Continuous deployment automates release of changes that satisfy the defined policy; documentation edits, failed candidates or changes outside the product's release scope need not all become production deployments.
 
-| Термин | Определение | Автоматизация |
-|--------|------------|---------------|
-| **Continuous Integration** | Merge → Build → Test автоматически | Сборка + тесты |
-| **Continuous Delivery** | + артефакт готов к деплою в любой момент | + staging deploy |
-| **Continuous Deployment** | + каждый commit автоматически в production | + production deploy |
+A **workflow** responds to events and coordinates jobs. A **job** runs steps in a runner environment. Dependencies between jobs form an execution graph. Jobs may run concurrently when their inputs permit it. An **artifact** is an output intended to be retained or delivered: a package, binary, container image, site bundle or report. A **cache** reuses inputs or intermediate work for speed. A **gate** decides whether evidence meets a policy for a particular candidate.
 
-### Pipeline как DAG
+A pipeline graph does not make every step idempotent. Re-running a pure calculation may reproduce a result; re-running an unguarded publication or migration may create another effect. Assign stable operation identities where appropriate, define what a retry means, and retain receipts or reconciliation paths for uncertain outcomes. See [Distributed Transactions 2Pc Saga](../architecture/distributed-transactions-2pc-saga.md) before treating a failed job as proof that no external change occurred.
 
-```
-push → [lint] → [build] → [unit tests] ──┐
-                                          ├── [integration tests] → [deploy staging] → [e2e] → [deploy prod]
-                         [security scan] ─┘
-```
+## Bind evidence to the candidate you intend to release
 
-Каждый stage — **идемпотентная** операция: повторный запуск даёт тот же результат.
+Record the selected source revision and repository, relevant build definition, toolchain/dependency inputs, artifact digest, producing run and intended checks. A mutable branch or tag name alone is insufficient to identify bytes. A commit identifies source history, but a build can also depend on environment, resolved packages, generated files and configuration. “Same source” therefore does not guarantee “same artifact.”
 
-### Ключевые принципы
+Prefer building a candidate once and promoting those exact bytes through relevant environments. Environment-specific configuration should have an explicit interface and its own identity. If a stage transforms the artifact, it produces a new subject whose verification needs to be tracked. Rebuilding for production and assuming equivalence requires stronger reproducibility evidence than matching a branch name.
 
-- **Fail fast**: самые быстрые проверки первыми (lint → unit → integration → e2e)
-- **Build once, deploy many**: один артефакт для всех окружений
-- **Trunk-based development**: короткоживущие ветки → меньше merge conflicts
-- **Pipeline as Code**: CI/CD описан в YAML/Groovy в репозитории, версионируется вместе с кодом
-
-> **См. также**: [[git-workflows]] — стратегии ветвления, [[docker-for-developers]] — контейнеризация для CI
-
----
-
-## Prerequisites (Что нужно знать заранее)
-
-| Тема | Зачем нужна | Где изучить |
-|------|-------------|-------------|
-| **Git basics** | CI/CD реагирует на git push/merge — без Git не понять триггеры | [[git-workflows]] или любой Git-курс |
-| **Командная строка** | Pipeline выполняет bash-команды (npm test, docker build) | Базовый курс Linux/Terminal |
-| **Что такое тесты** | CI запускает тесты автоматически — нужно понимать зачем | Unit testing basics |
-| **Docker (опционально)** | Многие pipeline используют контейнеры | [[docker-for-developers]] |
-| **YAML синтаксис** | Pipeline описывается в YAML-файлах | 15-минутный туториал по YAML |
-
----
-
-## TL;DR (если совсем нет времени)
-
-- **CI (Continuous Integration)** = автоматический build + тесты при каждом push
-- **CD (Continuous Delivery)** = автодеплой на staging + ручной approve для production
-- **CD (Continuous Deployment)** = полностью автоматический деплой до production
-- **Amazon** деплоит каждые **11.6 секунд**, Netflix — тысячи раз в день
-- **DORA метрики**: Deployment Frequency, Lead Time, Change Failure Rate, MTTR
-- **Elite команды** vs Low: в 973× чаще деплоят, в 6570× быстрее восстанавливаются
-- **Главные анти-паттерны**: монолитные pipelines, sequential тесты, хардкод конфигов
-- **Начни с малого**: один YAML файл с `npm ci && npm test` — уже CI
-
----
-
-## Кто использует CI/CD в production
-
-| Компания | Масштаб | Технологии | Результат |
-|----------|---------|------------|-----------|
-| **Amazon** | Деплой каждые 11.6 сек | Apollo, Pipelines | 90% сокращение времени от commit до production |
-| **Netflix** | Тысячи деплоев/день | Spinnaker, Jenkins | 50M деплоев/год, multi-cloud CD |
-| **Google** | Тысячи деплоев/день | Bazel, hermetic builds | 99.99% uptime, monorepo на 2+ млрд строк |
-| **Etsy** | 50+ деплоев/день | Custom CD | От 2 деплоев/неделю до 50+/день |
-| **Facebook** | Тысячи инженеров | Sandcastle | Trunk-based development, быстрый feedback |
-
-> **Источник**: [All Things Distributed — Apollo](https://www.allthingsdistributed.com/2014/11/apollo-amazon-deployment-engine.html), [CD Foundation — Spinnaker Case Study](https://cd.foundation/case-studies/spinnaker-case-studies/spinnaker-case-study-netflix/)
-
----
-
-## Терминология для новичков
-
-| Термин | Что это | Аналогия из жизни |
-|--------|---------|-------------------|
-| **CI (Continuous Integration)** | Автоматический build + тесты при каждом push | **Проверка домашки учителем**: сдал работу → автоматически проверяется → сразу видишь ошибки |
-| **CD (Continuous Delivery)** | Автодеплой на staging, ручной approve для prod | **Посылка на почте**: доставлена, но ты должен прийти и забрать (нажать кнопку) |
-| **CD (Continuous Deployment)** | Полностью автоматический деплой до production | **Курьерская доставка до двери**: посылка сама приходит к тебе без твоего участия |
-| **Pipeline (Пайплайн)** | Последовательность этапов: build → test → deploy | **Конвейер на заводе**: деталь проходит станции одну за другой |
-| **Artifact** | Результат сборки (JAR, Docker image, бинарник) | **Готовый продукт**: из сырья (код) получили товар (артефакт) |
-| **Stage** | Этап пайплайна (build, test, deploy) | **Станция на конвейере**: сварка, покраска, сборка — разные станции |
-| **Job** | Конкретная задача внутри этапа | **Операция на станции**: на станции "покраска" — нанести грунт, нанести краску, высушить |
-| **Runner** | Сервер/агент, выполняющий пайплайн | **Рабочий на конвейере**: физически выполняет операции |
-| **Trigger** | Событие, запускающее pipeline | **Кнопка "старт" на конвейере**: push в git = нажал кнопку |
-| **Cache** | Сохранённые зависимости между запусками | **Инструменты на станции**: не несёшь из кладовки каждый раз, лежат рядом |
-| **Matrix build** | Тестирование на разных версиях/ОС параллельно | **Краш-тест на разных моделях**: один тест, много машин одновременно |
-| **Flaky test** | Тест, который то падает, то проходит | **Ненадёжный датчик**: иногда пищит без причины |
-| **Quality gate** | Порог качества для прохождения дальше | **ОТК на заводе**: брак не пропускают на следующий этап |
-
----
-
-## Проблема, которую решает CI/CD
-
-Типичный день без CI/CD:
-
-```
-09:00  Разработчик закончил фичу
-09:30  "Сейчас затестирую локально..."
-11:00  "Работает! Мержу в main"
-11:05  Build сломался (забыл зависимость)
-11:30  Починил, снова мержу
-11:35  Тесты падают на CI (работало локально!)
-12:00  Обед, разберусь потом
-14:00  Наконец замержено
-14:15  QA: "На стейджинге не работает"
-15:00  Оказалось, конфиг отличается
-16:00  Деплой в прод
-16:05  Алерты! Откатываем...
-       ─────────────────────────
-       Итого: 7 часов на одну фичу
+```mermaid
+flowchart LR
+    S[Selected source and build definition] --> B[Controlled build]
+    B --> A[Artifact identified by digest]
+    A --> T[Checks bound to exact artifact]
+    T --> P[Policy and environment decision]
+    P --> D[Promote same bytes]
+    D --> O[Observe health and retain receipt]
 ```
 
-С CI/CD:
+A digest detects a mismatch against an expected digest; it does not identify who supplied that expectation. If an attacker replaces both artifact and metadata, a perfectly computed checksum can agree with the malicious content. [SLSA build provenance](https://slsa.dev/spec/v1.2/build-provenance) describes build information and artifact subjects; [GitHub artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations) provide signed claims. Verification still needs an intended producer identity, source/build constraints and a trust policy. A valid signature from the wrong workflow is not an approval to deploy.
 
-```
-09:00  Разработчик закончил фичу
-09:01  Push → Pipeline запустился автоматически
-09:05  ✓ Lint, ✓ Tests, ✓ Build, ✓ Security scan
-09:10  Auto-deploy на staging
-09:15  ✓ E2E тесты прошли
-09:20  Approve → Auto-deploy в production
-09:25  ✓ Мониторинг: всё зелёное
-       ─────────────────────────
-       Итого: 25 минут
-```
+The [local artifact model](examples/pipeline_artifact_lab.py) makes that distinction explicit. Its caller supplies already trusted evidence with source, builder, run, digest and successful-check names. The gate refuses mismatched identities, altered bytes and missing required checks. It does not authenticate that evidence or prove that a declared check ran. One test deliberately substitutes a payload and its matching forged record; the gate accepts it, demonstrating why external evidence authentication is necessary.
 
----
-
-## CI vs CD: в чём разница
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    CONTINUOUS INTEGRATION (CI)               │
-│                                                              │
-│   Push → Build → Test → Merge                                │
-│     │      │       │       │                                 │
-│     ▼      ▼       ▼       ▼                                 │
-│   Код   Компиля-  Unit   Интегра-                           │
-│   в     ция +    тесты   ция в                              │
-│   репо  линтинг          main                               │
-└─────────────────────────────────────────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────────────┐
-│                  CONTINUOUS DELIVERY (CD)                    │
-│                                                              │
-│   Merge → Stage → Review → Deploy (manual)                   │
-│     │       │        │         │                             │
-│     ▼       ▼        ▼         ▼                             │
-│   Main   Staging   Approve   Production                      │
-│   branch  env      button    (по кнопке)                     │
-└─────────────────────────────────────────────────────────────┘
-                           │
-                           ▼
-┌─────────────────────────────────────────────────────────────┐
-│                 CONTINUOUS DEPLOYMENT                        │
-│                                                              │
-│   Merge → Stage → Deploy (auto)                              │
-│     │       │         │                                      │
-│     ▼       ▼         ▼                                      │
-│   Main   Staging   Production                                │
-│   branch  env      (автоматически)                           │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    A[Artifact bytes] --> D[Check subject digest]
+    E[Evidence record] --> D
+    E --> V[Authenticate intended producer]
+    T[Trusted identity and verification policy] --> V
+    D --> G[Release gate]
+    V --> G
+    P[Expected source run and successful checks] --> G
+    G --> R[Accept or refuse candidate]
 ```
 
-**Ключевое различие:**
-- **Continuous Delivery** — деплой готов, но требует ручного approve
-- **Continuous Deployment** — деплой автоматический после всех проверок
+The local model checks byte and field binding after its caller establishes trust. It does not implement the producer-authentication step in this diagram. Keeping that step visible prevents a matching checksum from being mistaken for a complete provenance policy.
 
----
+## Start with a small check workflow
 
-## GitHub Actions: практический старт
-
-### Базовая структура workflow
+The following workflow checks this chapter's standard-library exercise. Save it under `.github/workflows/ci.yml` in a repository containing the linked example files. It has no deployment or upload step. The checkout action is pinned to the commit returned for its v6 tag by the [upstream repository reference](https://api.github.com/repos/actions/checkout/git/ref/tags/v6) on October 29, 2026; review and update pins deliberately rather than copying a mutable tag indefinitely.
 
 ```yaml
-# .github/workflows/ci.yml
-name: CI Pipeline
-
-# Когда запускать
+name: Artifact contract checks
 on:
   push:
-    branches: [main, develop]
-  pull_request:
     branches: [main]
-
-# Переменные окружения (глобальные)
-env:
-  NODE_VERSION: '20'
-
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+concurrency:
+  group: artifact-checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  # Job 1: Проверка кода
-  lint:
-    runs-on: ubuntu-latest
+  contract-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'  # ← Кэширование зависимостей
-
-      - run: npm ci
-      - run: npm run lint
-
-  # Job 2: Тесты (параллельно с lint)
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-
-      - run: npm ci
-      - run: npm test -- --coverage
-
-      # Загрузка coverage отчёта
-      - uses: codecov/codecov-action@v3
-        with:
-          files: ./coverage/lcov.info
-
-  # Job 3: Сборка (после успешных lint и test)
-  build:
-    needs: [lint, test]  # ← Зависимость
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-
-      - run: npm ci
-      - run: npm run build
-
-      # Сохранение артефакта
-      - uses: actions/upload-artifact@v4
-        with:
-          name: build
-          path: dist/
+          persist-credentials: false
+      - name: Check artifact policy model
+        run: python3 -m unittest discover -s 300-systems/devops/examples -p 'test_pipeline_artifact_lab.py' -v
+      - name: Exercise exact-byte promotion
+        run: python3 300-systems/devops/examples/pipeline_promotion_contract.py
 ```
 
-### Matrix builds: тестирование на разных версиях
+[Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) defines triggers, permissions, timeouts and concurrency. This check-only example cancels superseded checks to reduce stale work. Applying the same cancellation policy to a production migration could interrupt an operation whose external effects persist. Keep deployment concurrency and interruption rules explicit instead of copying the policy across every job.
 
-```yaml
-test:
-  runs-on: ubuntu-latest
-  strategy:
-    matrix:
-      node-version: [18, 20, 22]
-      os: [ubuntu-latest, macos-latest]
-    fail-fast: false  # Не останавливать при первой ошибке
+The [event documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows) distinguishes PR merge references, PR head revisions and other trigger contexts. Know which revision a job checked out, and bind its evidence to that revision. A merge queue needs appropriate `merge_group` checks as explained in [Git Workflows](git-workflows.md). A required check also needs a deliberate policy for filtered paths, skipped jobs, cancellation and failures; a missing result is not automatically success.
 
-  steps:
-    - uses: actions/checkout@v4
-    - name: Use Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@v4
-      with:
-        node-version: ${{ matrix.node-version }}
-    - run: npm ci
-    - run: npm test
+The pinned [checkout documentation](https://raw.githubusercontent.com/actions/checkout/d23441a48e516b6c34aea4fa41551a30e30af803/README.md) defines credential persistence behavior. Full action pins improve dependency control but do not freeze the hosted runner image, Python patch version, external services or transitive tool downloads. This is a minimal check workflow, not a complete hermetic-build specification. Its YAML was locally checked with actionlint; its two commands were executed locally. No GitHub-hosted run is inferred from those checks.
+
+## Jobs, matrices, and reusable workflows need explicit contracts
+
+Parallelize independent checks when the runner and downstream resources can support them. A matrix can test declared operating systems, language versions or dependency configurations. The selected runner must actually use the matrix OS value, and the tool setup must use the selected version. Listing six combinations while running all jobs on one platform gives misleading coverage. Choose combinations from product support obligations rather than an obsolete runtime-version list.
+
+Fail-fast behavior is a choice about feedback and resource use. Stopping sibling checks can save minutes, but can also hide independent failures useful for diagnosis. A final gate should distinguish succeeded, failed, skipped and cancelled required work. Do not convert a failed check into success with a broad exception handler or `continue-on-error` unless the policy explicitly treats that check as advisory.
+
+Reusable workflows can centralize repeated behavior and controls. Their inputs, permissions, secrets and outputs are interfaces that need versioning and review. A parameter naming an environment should not let untrusted input select arbitrary privileged deployment targets. Prefer narrow inputs and explicit policy mapping. Keep evidence of which reusable definition ran when interpreting a release record.
+
+Run cheap, relevant checks early, while retaining integration tests for behaviors a unit test cannot establish. Sharding can reduce elapsed time when work is balanced and independent, but introduces setup duplication and result aggregation. Measure queue time, setup, execution, upload and critical-path waits separately before concluding that more jobs will help. [Performance Optimization](../architecture/performance-optimization.md) supplies the measurement discipline.
+
+## Caches accelerate work; artifacts carry release identity
+
+[Dependency caching](https://docs.github.com/en/actions/using-workflows/caching-dependencies-to-speed-up-workflows) can reuse downloaded packages or build intermediates. Keys should reflect relevant platform, toolchain and dependency inputs. Restore prefixes are broader matches, so a hit is not proof that the inputs are correct or trusted. A lockfile constrains dependency selection; the package manager must still verify integrity and execute under the intended policy.
+
+Cache misses should affect speed rather than correctness. Do not store credentials in caches, and inspect who can populate or read a cache in the relevant PR/fork context. GitHub's documentation explicitly warns about sensitive cache contents. Self-hosted runner caches and workspace leftovers can create additional cross-job trust paths. “It is cached” does not mean it was produced by the intended source or build.
+
+[Workflow artifacts](https://docs.github.com/en/actions/using-workflows/storing-workflow-data-as-artifacts) have different retention and transfer purposes. A report, source bundle and release package are not interchangeable just because each was uploaded. Preserve subject identity and permissions, and verify the bytes actually consumed by the next stage. Current GitHub documentation says an upload/download digest mismatch produces a warning; do not assume that a warning is your fail-closed deployment gate. If refusal is required, implement and verify that policy explicitly.
+
+The local promotion runner builds one deterministic fixture zipapp, copies its exact bytes into private staging and production directories, and executes each copy in a fresh Python process. It then modifies the production copy and verifies refusal against the original record. This proves the fixture's byte binding and execution behavior. It does not prove real-world reproducible builds, environment equivalence, atomic installation or a healthy service deployment.
+
+## The runner executes code with a security boundary
+
+A change can modify build scripts, dependencies, tests and workflow-controlled behavior. Treat execution of untrusted change code accordingly. [GitHub's security-hardening guidance](https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions) covers action pinning, permissions and runner concerns. Restrict the job's token and credential scope, and separate verification from privileged release operations where their trust differs.
+
+A private repository does not automatically make every contributor, dependency or compromised account safe. A self-hosted runner can retain state or reach internal services beyond the job's intended boundary. Hosted runners also require correct workflow permissions and input handling. Choose isolation, ephemeral execution where appropriate, network access and cleanup according to the code that can run and the resources it could reach. Public versus private visibility alone is not a complete runner-security policy.
+
+Avoid interpolating untrusted PR text, branch names or similar fields directly into executable shell source. Passing a value through an environment variable can separate data from shell syntax when the command also quotes and handles that value correctly. Merely moving a secret into an environment variable does not protect it from the code being executed. Do not run untrusted PR code in a privileged trigger context simply because the desired report needs write access.
+
+Stored secrets, short-lived tokens and workload identity solve different parts of authentication. [OIDC federation](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect) can avoid duplicating long-lived cloud keys, but the cloud trust policy must restrict issuer, audience and relevant repository/workflow/environment claims. Permission to request an identity token is not permission to deploy to any resource. [Auth Oauth2 Oidc](../security/auth-oauth2-oidc.md) and [Auth Api Service Patterns](../security/auth-api-service-patterns.md) develop those distinctions.
+
+## Release gates connect checks to environment conditions
+
+An environment name alone does not require human approval. [Deployment environments and protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) have to be configured, and capability availability depends on the account/repository context. Verify the intended rules, reviewers, bypass permissions and credential scope. A workflow that says `environment: production` is not evidence that those controls exist.
+
+Define a candidate identity and required evidence, then evaluate compatibility and operational conditions. Database expansion may need to precede a new reader; contraction may need to wait until old readers retire. An application rollback can fail against data already written in a new format. A canary or staged rollout needs observable success criteria, a decision owner and a response when evidence is inconclusive. A manual approval cannot substitute for those missing facts.
+
+Keep deployment receipts and outcomes separate from command exit status where necessary. A timed-out client may leave the service updated. A retry may duplicate a publication or interrupt another deployment unless there is a stable release identity and appropriate serialization or reconciliation. Cancellation stops a workflow's local progress; it does not establish that the cloud or database undid completed work.
+
+[Distributed Transactions 2Pc Saga](../architecture/distributed-transactions-2pc-saga.md), [Cloud Databases Complete](../databases/cloud-databases-complete.md) and [Databases Backup Recovery](../databases/databases-backup-recovery.md) explain ambiguity, cutover and recovery in more depth. The exercise here is deliberately a local artifact contract, not a production release manager or rollback protocol.
+
+## Quality gates need meaningful evidence and failure handling
+
+Linting, static typing, unit tests, adapter contracts, security analysis, dependency review and secret detection answer different questions. A secret scanner can identify exposed material, but deletion of the text alone does not revoke a live credential. Static-analysis coverage depends on configured languages, extraction/build setup and rules. An action called “analyze” is not proof that a complete scan ran with the intended inputs.
+
+Coverage is execution evidence, not a direct measure of assertion quality. Choose thresholds and exceptions according to critical behaviors, and retain examples that fail for the relevant reason. Treat flaky tests as defects in the product, fixture or execution environment to investigate. Re-running until green or deleting the failing test can erase useful evidence. Quarantine needs an owner, visible risk and a repair path.
+
+Bundle-size or latency budgets need explicit units and populations. A cross-platform Python file-size check differs from a macOS-specific shell `stat` option on a Linux runner. Fix the actual check environment rather than assuming the YAML makes commands portable. A byte budget can guard artifact growth but cannot establish good responsiveness or correct behavior by itself.
+
+## Measure the delivery system and choose tools by constraints
+
+Track feedback delay, queue/setup time, reliable-check duration, reruns, deployment outcomes, repair work and infrastructure usage. [DORA's current guide](https://dora.dev/guides/dora-metrics/) uses five delivery metrics; it does not prescribe an eternal elite/low table for every service or establish universal multipliers from installing CI. Compare the actual service and process over time while preserving workload and outcome context.
+
+Small projects can benefit from a modest automated check; a complex production release pipeline may not be justified for a disposable prototype. Begin with a repeatable build or test command and add controls that address actual delivery obligations. Team size alone does not decide whether automation is useful. Avoid optimizing pipeline minutes by removing the checks that establish the behavior you need.
+
+[GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax), [GitLab CI/CD](https://docs.gitlab.com/ci/) and [Jenkins Pipeline](https://www.jenkins.io/doc/book/pipeline/) provide different integration and operation contexts. Evaluate repository fit, event and identity semantics, runner isolation, artifact/evidence retention, review controls, extensibility and the team's operating capacity. Pricing, entitlements and integration behavior need direct current verification for the intended installation. An arbitrary star rating or a generic “enterprise only” label does not select a trustworthy delivery design.
+
+## Run and extend the local artifact exercise
+
+```bash
+python3 -m unittest discover -s 300-systems/devops/examples -p 'test_pipeline_artifact_lab.py' -v
+python3 300-systems/devops/examples/pipeline_promotion_contract.py
 ```
 
-### Секреты и безопасность
+The fourteen model tests cover deterministic fixture inputs, distinct artifacts from changed inputs, exact evidence binding, altered bytes, source/builder/run mismatch, missing or skipped required checks, empty policies, extra checks and forged evidence. The six separate runtime checks cover acceptance of the explicit fixture declaration, exact-byte copies and actual zipapp execution in both directories, and refusal after alteration. All data is temporary; there is no account or cloud access.
 
-```yaml
-deploy:
-  runs-on: ubuntu-latest
-  environment: production  # ← Требует approve
-  steps:
-    - name: Deploy to AWS
-      env:
-        AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-        AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      run: |
-        aws s3 sync ./dist s3://my-bucket
-```
-
-**Критично:** Никогда не хардкодить секреты в workflow файлах!
-
-```yaml
-# ❌ НИКОГДА так не делать
-env:
-  API_KEY: "sk-1234567890abcdef"
-
-# ✅ Только через secrets
-env:
-  API_KEY: ${{ secrets.API_KEY }}
-```
-
----
-
-## Продвинутые паттерны
-
-### Кэширование зависимостей
-
-```yaml
-- name: Cache node modules
-  uses: actions/cache@v4
-  with:
-    path: ~/.npm
-    key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
-    restore-keys: |
-      ${{ runner.os }}-node-
-
-# Эффект: npm ci за 5 сек вместо 45 сек
-```
-
-### Conditional jobs
-
-```yaml
-deploy:
-  if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-  needs: [build, test]
-  # ...
-
-# Деплой только при push в main, не при PR
-```
-
-### Reusable workflows
-
-```yaml
-# .github/workflows/reusable-deploy.yml
-name: Reusable Deploy
-
-on:
-  workflow_call:
-    inputs:
-      environment:
-        required: true
-        type: string
-    secrets:
-      deploy_key:
-        required: true
-
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
-    steps:
-      - run: echo "Deploying to ${{ inputs.environment }}"
-```
-
-```yaml
-# .github/workflows/main.yml
-jobs:
-  deploy-staging:
-    uses: ./.github/workflows/reusable-deploy.yml
-    with:
-      environment: staging
-    secrets:
-      deploy_key: ${{ secrets.STAGING_KEY }}
-```
-
----
-
-## Security: DevSecOps в pipeline
-
-### Сканирование секретов
-
-```yaml
-security-scan:
-  runs-on: ubuntu-latest
-  steps:
-    - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0  # Полная история для сканирования
-
-    # Gitleaks — поиск секретов в коде
-    - name: Gitleaks
-      uses: gitleaks/gitleaks-action@v2
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-```
-
-**Факт:** В 2024 году более 10 миллионов секретов было обнаружено в публичных репозиториях (GitGuardian Report).
-
-### SAST (Static Application Security Testing)
-
-```yaml
-- name: CodeQL Analysis
-  uses: github/codeql-action/analyze@v3
-  with:
-    languages: javascript, typescript
-```
-
-### Dependency scanning
-
-```yaml
-- name: Dependency Review
-  uses: actions/dependency-review-action@v4
-  with:
-    fail-on-severity: high
-```
-
----
-
-## Quality Gates: не пропускать плохой код
-
-```yaml
-quality-gate:
-  runs-on: ubuntu-latest
-  steps:
-    - uses: actions/checkout@v4
-
-    # Проверка покрытия тестами
-    - name: Check coverage threshold
-      run: |
-        COVERAGE=$(cat coverage/coverage-summary.json | jq '.total.lines.pct')
-        if (( $(echo "$COVERAGE < 80" | bc -l) )); then
-          echo "Coverage $COVERAGE% is below 80% threshold"
-          exit 1
-        fi
-
-    # Проверка размера бандла
-    - name: Check bundle size
-      run: |
-        SIZE=$(stat -f%z dist/main.js)
-        MAX_SIZE=500000  # 500KB
-        if [ $SIZE -gt $MAX_SIZE ]; then
-          echo "Bundle size $SIZE exceeds $MAX_SIZE"
-          exit 1
-        fi
-```
-
----
-
-## Подводные камни и честная правда
-
-### Проблема 1: Pipeline — это код, который нужно поддерживать
-
-```
-Реальность CI/CD:
-
-Написать pipeline:     2 часа
-Отладить pipeline:     8 часов
-Поддерживать pipeline: бесконечно
-
-Типичные проблемы:
-• Flaky tests (то падают, то нет)
-• Зависимости между jobs
-• Дебаг в CI сложнее, чем локально
-• "Works on my machine" никуда не делся
-```
-
-### Проблема 2: Ложное чувство безопасности
-
-```
-"У нас 100% покрытие и все тесты зелёные"
-                    ↓
-Но тесты проверяют не то, что важно
-                    ↓
-Production всё равно падает
-
-Тесты ≠ Качество
-Зелёный pipeline ≠ Рабочий продукт
-```
-
-### Проблема 3: Self-hosted runners и безопасность
-
-```
-Public repo + Self-hosted runner = Риск
-
-Злоумышленник может:
-• Создать PR с вредоносным кодом
-• Код выполнится на вашем runner'е
-• Доступ к вашей инфраструктуре
-
-Решение:
-• Public repos → только GitHub-hosted runners
-• Self-hosted → только для private repos
-• Изолированная среда для runners
-```
-
-### Проблема 4: Время выполнения pipeline
-
-```
-Типичная эволюция:
-
-Месяц 1:   Pipeline 3 минуты   ✓ Отлично
-Месяц 6:   Pipeline 15 минут   → Терпимо
-Месяц 12:  Pipeline 45 минут   → Разработчики не ждут
-Месяц 18:  Pipeline 90 минут   → Мержат без CI
-
-Решения:
-• Параллельные jobs
-• Кэширование
-• Incremental builds
-• Test sharding
-```
-
----
-
-## Метрики успеха
-
-DORA Metrics (DevOps Research and Assessment):
-
-| Метрика | Elite | High | Medium | Low |
-|---------|-------|------|--------|-----|
-| **Deployment Frequency** | Multiple/day | Weekly | Monthly | <6 months |
-| **Lead Time for Changes** | <1 hour | 1 day-1 week | 1-6 months | >6 months |
-| **Change Failure Rate** | 0-15% | 16-30% | 31-45% | 46-60% |
-| **Time to Restore** | <1 hour | <1 day | 1 day-1 week | >6 months |
-
-**Факт:** Elite команды деплоят в 973 раза чаще и восстанавливаются в 6570 раз быстрее (State of DevOps 2024).
-
----
-
-## Когда CI/CD НЕ нужен
-
-```
-Не инвестируй в CI/CD если:
-
-• Solo-проект на выходных
-• Прототип на 2 недели
-• Команда 1-2 человека без планов роста
-• Нет автотестов (сначала тесты, потом CI)
-
-В этих случаях:
-• Ручной деплой быстрее
-• Overhead на настройку не окупится
-• Лучше потратить время на продукт
-```
-
----
-
-## Actionable: с чего начать
-
-**День 1: Минимальный CI**
-```yaml
-name: CI
-on: [push, pull_request]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: npm ci
-      - run: npm test
-```
-
-**Неделя 1: Добавить lint + build**
-- ESLint/Prettier
-- TypeScript проверки
-- Сборка артефактов
-
-**Месяц 1: Security + CD**
-- Сканирование зависимостей
-- Автодеплой на staging
-- Quality gates
-
-**Постоянно:**
-- Мониторить время pipeline
-- Удалять flaky tests
-- Документировать workflow
-
----
-
-## Связи
-
-- Контейнеризация для CI/CD: [[docker-for-developers]]
-- Pipeline как часть системы: [[technical-debt]]
-- Стратегии ветвления: [[git-workflows]]
-- Архитектура для быстрых деплоев: [[microservices-vs-monolith]]
-
----
-
-## Сравнение инструментов (2024-2025)
-
-| Критерий | GitHub Actions | GitLab CI | Jenkins |
-|----------|----------------|-----------|---------|
-| **Простота старта** | ⭐⭐⭐⭐⭐ Очень легко | ⭐⭐⭐⭐ Легко | ⭐⭐ Сложно |
-| **Гибкость** | ⭐⭐⭐ Средняя | ⭐⭐⭐⭐ Высокая | ⭐⭐⭐⭐⭐ Максимальная |
-| **Безопасность** | ⭐⭐⭐ Базовая | ⭐⭐⭐⭐⭐ Встроенный SAST/DAST | ⭐⭐⭐ Через плагины |
-| **Стоимость** | Бесплатно до лимитов | Бесплатно + платные фичи | Бесплатно, но нужен сервер |
-| **Экосистема** | 15000+ Actions | Встроено в GitLab | 1800+ плагинов |
-| **Лучше для** | GitHub-проекты, стартапы | All-in-one DevOps | Enterprise, on-premise |
-
-> **Совет 2025**: Если код на GitHub — начни с GitHub Actions. Если нужен all-in-one DevSecOps — GitLab CI. Jenkins — только для enterprise с выделенной DevOps-командой.
->
-> **Источник**: [Northflank — GitHub Actions vs Jenkins](https://northflank.com/blog/github-actions-vs-jenkins), [Dev.to — CI/CD Tools Comparison](https://dev.to/574n13y/jenkins-vs-github-actions-vs-gitlab-ci-2k35)
-
----
-
-## Анти-паттерны CI/CD (чего избегать)
-
-| Анти-паттерн | Проблема | Решение |
-|--------------|----------|---------|
-| **Монолитный pipeline** | 45+ минут на каждый commit, один flaky test блокирует всё | Разбить на параллельные jobs, fail-fast |
-| **Sequential тесты** | Тесты идут друг за другом, медленный feedback | Параллельные тесты, test sharding |
-| **Хардкод конфигов** | `API_KEY: "sk-123..."` в YAML | Secrets management, environment variables |
-| **Игнорирование безопасности** | Уязвимости попадают в production | SAST/DAST, dependency scanning, Gitleaks |
-| **Self-hosted runner на public repo** | Злоумышленник запускает код на вашем сервере | Только GitHub-hosted для public repos |
-| **Pipeline без мониторинга** | Не знаешь, что pipeline занимает 90 минут | Метрики времени, алерты на degradation |
-
-> **Статистика**: 70% организаций заявляют о наличии CI/CD, но только 24% могут деплоить по требованию (GitLab DevSecOps Report 2024)
->
-> **Источник**: [EM360Tech — CI/CD Anti-Patterns](https://em360tech.com/tech-articles/cicd-anti-patterns-whats-slowing-down-your-pipeline)
-
----
-
-## Источники
-
-### Теоретические основы
-- Humble J., Farley D. (2010). *Continuous Delivery: Reliable Software Releases through Build, Test, and Deployment Automation*. — Фундаментальная работа по CD
-- Fowler M. (2006). *Continuous Integration*. — Формализация CI-практик
-
-### Официальная документация
-- [GitHub Actions Documentation](https://docs.github.com/en/actions) — проверено 2025-01-03
-- [GitLab CI/CD Documentation](https://docs.gitlab.com/ee/ci/) — проверено 2025-01-03
-- [Spinnaker Official](https://spinnaker.io/) — проверено 2025-01-03
-
-### Кейсы компаний
-- [All Things Distributed — Apollo: Amazon's Deployment Engine](https://www.allthingsdistributed.com/2014/11/apollo-amazon-deployment-engine.html) — 50M деплоев/год
-- [CD Foundation — Spinnaker Case Study: Netflix](https://cd.foundation/case-studies/spinnaker-case-studies/spinnaker-case-study-netflix/) — проверено 2025-01-03
-- [AWS Builders Library — Going Faster with Continuous Delivery](https://aws.amazon.com/builders-library/going-faster-with-continuous-delivery/) — проверено 2025-01-03
-
-### Исследования и отчёты
-- [State of DevOps Report 2024](https://puppet.com/resources/state-of-devops-report) — DORA metrics
-- [GitLab DevSecOps Report 2024](https://about.gitlab.com/developer-survey/) — проверено 2025-01-03
-- [GitGuardian State of Secrets Sprawl 2024](https://www.gitguardian.com/state-of-secrets-sprawl-report-2024) — 10M+ утекших секретов
-
-### Сравнения и best practices
-- [Northflank — GitHub Actions vs Jenkins](https://northflank.com/blog/github-actions-vs-jenkins) — проверено 2025-01-03
-- [Dev.to — Jenkins vs GitHub Actions vs GitLab CI](https://dev.to/574n13y/jenkins-vs-github-actions-vs-gitlab-ci-2k35) — проверено 2025-01-03
-- [EM360Tech — CI/CD Anti-Patterns](https://em360tech.com/tech-articles/cicd-anti-patterns-whats-slowing-down-your-pipeline) — проверено 2025-01-03
-- [DZone — Continuous Delivery Patterns](https://dzone.com/refcardz/continuous-delivery-patterns) — проверено 2025-01-03
-
----
-
-**Последняя верификация**: 2025-01-03
-**Уровень достоверности**: high
-
----
-
----
-
-## Проверь себя
-
-> [!question]- В чём разница между Continuous Delivery и Continuous Deployment, и почему это важно для выбора стратегии?
-> Continuous Delivery доводит код до staging автоматически, но деплой в production требует ручного approve (кнопка). Continuous Deployment полностью автоматизирует цепочку до production. Выбор зависит от зрелости команды: без хороших автотестов, мониторинга и быстрого rollback Continuous Deployment опасен. Большинство команд начинают с Delivery и переходят к Deployment по мере роста уверенности в pipeline.
-
-> [!question]- Почему кэширование зависимостей в CI так критично, и что произойдёт если его не настроить?
-> Без кэша каждый запуск pipeline скачивает все зависимости заново (npm install, pip install) -- это может занимать 30-60 секунд вместо 5. При 50+ push'ах в день это часы потерянного времени. Со временем pipeline разрастается: 3 минуты превращаются в 45, разработчики перестают ждать результатов и мержат без CI. Кэширование по hashFiles('package-lock.json') гарантирует пересборку только при изменении зависимостей.
-
-> [!question]- Компания имеет public GitHub-репозиторий. Безопасно ли использовать self-hosted runners? Почему?
-> Нет, это серьёзный риск безопасности. Злоумышленник может создать Pull Request с вредоносным кодом, который выполнится на вашем self-hosted runner. Это даёт доступ к вашей инфраструктуре, секретам и сети. Для public repos нужно использовать только GitHub-hosted runners. Self-hosted runners безопасны только для private repos с контролируемым доступом.
-
-> [!question]- Почему "100% тестовое покрытие и зелёный pipeline" не гарантируют качество продукта?
-> Покрытие измеряет какой код выполняется тестами, а не что именно проверяется. Тесты могут проверять тривиальные случаи, игнорируя edge cases и интеграционные сценарии. Зелёный pipeline означает лишь что текущие тесты проходят -- если они не покрывают реальные пользовательские сценарии, production всё равно упадёт. Важно качество тестов, а не их количество.
-
----
-
-## Ключевые карточки
-
-Что такое CI (Continuous Integration)?
-?
-Автоматический build и запуск тестов при каждом push в репозиторий. Цель -- быстро обнаруживать ошибки интеграции и поддерживать код в рабочем состоянии.
-
-Что такое DORA метрики?
-?
-Четыре метрики эффективности DevOps: Deployment Frequency (как часто деплоим), Lead Time (время от коммита до production), Change Failure Rate (% деплоев с ошибкой), MTTR (время восстановления). Elite команды деплоят в 973x чаще.
-
-Что такое Quality Gate?
-?
-Порог качества, который код должен пройти для продолжения pipeline. Примеры: тестовое покрытие > 80%, размер бандла < 500KB, отсутствие high-severity уязвимостей. Брак не пропускается на следующий этап.
-
-Что такое Matrix Build?
-?
-Параллельный запуск тестов на нескольких комбинациях версий и ОС. Например, тестирование на Node 18, 20, 22 одновременно на Ubuntu и macOS. fail-fast: false позволяет увидеть все проблемы сразу.
-
-Чем отличается Reusable Workflow от обычного?
-?
-Reusable workflow определяется через `workflow_call` и может быть вызван из других workflow с параметрами (inputs, secrets). Это DRY-принцип для CI/CD: один deploy-workflow, переиспользуемый для staging и production.
-
-Что такое flaky test и почему это проблема для CI?
-?
-Тест, который то проходит, то падает без изменений в коде. Подрывает доверие к pipeline -- разработчики начинают игнорировать красные сборки. Решение: изолировать и починить или удалить flaky-тесты.
-
-Какие security-проверки должны быть в pipeline?
-?
-SAST (статический анализ кода, например CodeQL), dependency scanning (проверка уязвимостей в зависимостях), сканирование секретов (Gitleaks). В 2024 году более 10 миллионов секретов найдено в публичных репозиториях.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Следующий шаг | [[docker-for-developers]] | Контейнеры -- основа современных pipeline: build, test и deploy в Docker |
-| Углубиться | [[gitops-argocd-flux]] | GitOps -- эволюция CD: Git как единый source of truth для деплоя |
-| Смежная тема | [[observability]] | Мониторинг pipeline и production -- без него CI/CD слепой |
-| Обзор | [[devops-overview]] | Вернуться к карте раздела DevOps |
-
-*Проверено: 2026-01-09*
+For practice, identify the source revision, artifact subject and trusted producer of one real release. Explain what authenticates the record and what the gate refuses. Then trace a cache hit, a skipped required check, a rebuild between environments and a deployment timeout. For each case, state what evidence is missing and how the system should respond. Continue through [Docker For Developers](docker-for-developers.md), [Infrastructure As Code](infrastructure-as-code.md), [Gitops Argocd Flux](gitops-argocd-flux.md) and [Devops Incident Management](devops-incident-management.md) to connect this foundation to packaging, desired-state control and operations.

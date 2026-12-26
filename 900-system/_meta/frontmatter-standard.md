@@ -1,7 +1,7 @@
 ---
 title: "Стандарт Frontmatter"
 created: 2026-02-09
-modified: 2026-02-13
+modified: 2026-10-27
 type: reference
 status: published
 confidence: high
@@ -26,7 +26,8 @@ related:
 
 ```yaml
 ---
-title: "Читаемое название на русском"
+title: "Readable English title"
+lang: en
 created: YYYY-MM-DD
 modified: YYYY-MM-DD
 type: <тип контента>
@@ -41,7 +42,8 @@ tags:
 
 | Поле | Тип | Обязательное | Описание |
 |------|-----|:---:|----------|
-| `title` | string | да | Человекочитаемое название. Русский язык. |
+| `title` | string | да | Human-readable title in English for new and translated material. See [[english-language-standard]]. |
+| `lang` | string | нет | Content language: `en` after an English editorial pass; not a factual-review marker. |
 | `created` | date | да | Дата создания (YYYY-MM-DD) |
 | `modified` | date | да | Дата последнего изменения |
 | `type` | enum | да | Тип контента (см. таблицу ниже) |
@@ -164,9 +166,11 @@ next_review: 2026-02-20    # через неделю
 | `complete` | `published` |
 | `active` | `published` |
 | `evergreen` | `published` |
-| `draft \| review \| complete` | `published` |
+| `draft \| review \| complete` | `draft` |
 
 ---
+
+A literal list of status alternatives is an unselected template value. Keep it as `draft` until the material has actually been reviewed. Status compatibility alone does not establish English, factual, or executable verification.
 
 ## Допустимые значения `confidence`
 
@@ -436,3 +440,9 @@ Frontmatter корректен, если:
 ---
 
 *Создано: 2026-02-09 | Обновлено: 2026-02-13 (добавлены поля Learning System)*
+
+## Разделение дат и глубины проверки
+
+`sources_checked: YYYY-MM-DD` фиксирует дату, когда редактор прочитал перечисленные первичные источники. `modified` фиксирует изменение текста, а `review_date` назначает следующую проверку. Эти даты не взаимозаменяемы. Поле `sources_verified: true` без перечня утверждений и источников не доказывает точность всей статьи.
+
+Уровень сложности не выводится из числа слов или типа статьи. Диапазоны объёма и соответствия Bloom в старых таблицах выше являются ориентиром, не критерием публикации. Приоритет имеют [[content-levels]] и [[depth-standard]]: явные предпосылки, объяснение механизма, проверяемое упражнение и границы применимости.

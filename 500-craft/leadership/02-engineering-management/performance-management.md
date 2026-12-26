@@ -4,7 +4,6 @@ created: 2026-01-18
 modified: 2026-02-13
 type: deep-dive
 reading_time: 29
-difficulty: 6
 status: published
 difficulty: intermediate
 target-role: [em, director, hr]
@@ -25,7 +24,6 @@ prerequisites:
   - "[[em-fundamentals]]"
   - "[[one-on-one-meetings]]"
 ---
-
 # Performance Management: Оценка и развитие
 
 > **TL;DR:** Performance management — это не годовой review, а continuous process. Цель — не оценить, а развить. Feedback должен быть frequent (еженедельно), specific (поведение + impact), и timely (в течение 48 часов). Если review — сюрприз для сотрудника, ты провалил как менеджер.

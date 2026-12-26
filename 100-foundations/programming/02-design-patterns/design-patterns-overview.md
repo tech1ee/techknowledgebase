@@ -1,7 +1,9 @@
 ---
-title: "Design Patterns: классификация и выбор паттернов"
+title: "Design Patterns: Choose by Intent, Then Check the Contract"
+aliases:
+  - "Design Patterns: классификация и выбор паттернов"
 created: 2026-02-19
-modified: 2026-02-19
+modified: 2026-11-06
 type: concept
 tags:
   - topic/programming
@@ -20,435 +22,185 @@ related:
   - "[[oop-fundamentals]]"
 ---
 
-# Design Patterns: классификация и выбор паттернов
+# Design Patterns: Choose by Intent, Then Check the Contract
 
-В 1977 году архитектор Кристофер Александр написал книгу "A Pattern Language" --- каталог повторяющихся решений для проектирования зданий и городов. Семнадцать лет спустя четыре программиста (Gamma, Helm, Johnson, Vlissides --- "Банда четырёх") перенесли эту идею в разработку ПО и выпустили "Design Patterns: Elements of Reusable Object-Oriented Software" (1994). Книга описала 23 паттерна, но главная мысль была проще: **не изобретай решения заново --- документируй то, что уже работает**. Сегодня половина этих паттернов встроена в языки вроде Kotlin, а вторая половина по-прежнему спасает от спагетти-кода. Разберёмся, какие стоит знать, а какие давно заменены фичами языка.
+A design pattern is a named way to reason about a recurring design problem. The name helps a team discuss **why** objects are arranged a certain way; it does not certify that the arrangement is correct, efficient, or needed. A pattern description is most useful when it connects a context, a pressure that changes the design, a possible structure, and the consequences of choosing it.
 
----
+The classic GoF catalog groups 23 object-oriented patterns into creational, structural, and behavioral families. Treat that catalog as a vocabulary and a set of design examples, not a checklist for every application. Modern languages and libraries offer other ways to express some of the same intents. Sometimes those tools remove boilerplate; sometimes they also change the lifecycle, state, dispatch, or error semantics. Compare the contracts before calling two implementations equivalent.
 
-## Теоретические основы
+## A practical way to reason about a pattern
 
-### Что такое паттерн формально
+Start from a concrete change or constraint, not from a pattern name. Ask which decision varies, which object owns the relevant state, what callers rely on, and what the simplest existing language or library feature can express. Only add a pattern-shaped boundary when it makes that contract easier to see, test, replace, or compose.
 
-> **Design Pattern** — повторяемое решение часто возникающей проблемы в определённом контексте проектирования. Формально: тройка **(Context, Problem, Solution)** с описанием последствий (forces и trade-offs).
-
-Кристофер Александр (архитектор, 1977) дал первое определение:
-
-> *"Each pattern describes a problem which occurs over and over again in our environment, and then describes the core of the solution to that problem, in such a way that you can use this solution a million times over, without ever doing it the same way twice."* — Alexander, 1977
-
-### Историческая атрибуция
-
-| Событие | Год | Автор(ы) | Значение |
-|---------|-----|----------|----------|
-| **A Pattern Language** | 1977 | Christopher Alexander | Идея паттернов в архитектуре зданий (253 паттерна) |
-| **OOPSLA '87** | 1987 | Beck & Cunningham | Первое применение паттернов к ПО (5 паттернов для Smalltalk UI) |
-| **GoF Book** | 1994 | Gamma, Helm, Johnson, Vlissides | 23 паттерна ООП — каноническая книга |
-| **POSA** | 1996 | Buschmann et al. | Pattern-Oriented Software Architecture — архитектурные паттерны |
-| **Refactoring** | 1999 | Fowler | Связь между паттернами и рефакторингом |
-| **Dynamic Languages** | 1996 | Norvig | 16 из 23 GoF паттернов упрощаются/исчезают с first-class функциями |
-| **Effective Java** | 2001 | Bloch | Паттерны как идиомы Java (Static Factory, Builder) |
-
-### Формальная структура паттерна (GoF format)
-
-GoF описывают каждый паттерн по 13 пунктам, но ядро — 4 элемента:
-
-1. **Name** — словарь для коммуникации ("используй Strategy здесь")
-2. **Problem** — когда применять (context + forces)
-3. **Solution** — структура классов и объектов (UML)
-4. **Consequences** — trade-offs, что получаем и чем платим
-
-### Паттерны и принципы: формальная связь
-
-Каждый GoF-паттерн реализует один или несколько **SOLID**-принципов и принципов ООП:
-
-| Принцип | Какие паттерны реализуют |
-|---------|------------------------|
-| **Open/Closed (OCP)** | Strategy, Decorator, Observer — расширение без модификации |
-| **Dependency Inversion (DIP)** | Factory, Abstract Factory, Strategy — зависимость от абстракций |
-| **Single Responsibility (SRP)** | Facade, Mediator — разделение ответственности |
-| **Liskov Substitution (LSP)** | Template Method, Strategy — подтипы заменяемы |
-| **Program to interface** | Почти все GoF-паттерны |
-| **Favor composition** | Decorator, Strategy, Composite — вместо наследования |
-
-### Антипаттерны и критика (2000-е — н.в.)
-
-> **Критика Norvig (1996):** "Design patterns are bug reports against your programming language." — 16 из 23 GoF-паттернов тривиализируются в языках с first-class функциями, closures и метапрограммированием.
-
-| GoF-паттерн | В Kotlin/современных языках |
-|-------------|----------------------------|
-| **Strategy** | `(T) -> R` (функция как параметр) |
-| **Observer** | `Flow`, `LiveData`, reactive streams |
-| **Singleton** | `object` keyword |
-| **Iterator** | `Iterable`/`Sequence` (встроено в язык) |
-| **Builder** | Named arguments + default values |
-| **Command** | Lambda / function reference |
-| **Template Method** | Higher-order function |
-
-**Вывод:** паттерны не устарели — они **мигрировали** из явного кода в языковые конструкции. Понимание паттернов важно для архитектурных решений; знание языковых идиом — для реализации.
-
----
-
-## Три категории GoF
-
-Все 23 паттерна GoF делятся на три группы по типу задачи, которую они решают:
-
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│                         DESIGN PATTERNS (GoF)                        │
-├──────────────────────┬──────────────────────┬────────────────────────┤
-│     CREATIONAL       │     STRUCTURAL       │      BEHAVIORAL        │
-│  (Создание объектов) │ (Структура/Композиц.)│  (Взаимодействие)      │
-├──────────────────────┼──────────────────────┼────────────────────────┤
-│ Singleton            │ Adapter              │ Strategy               │
-│ Factory Method       │ Decorator            │ Observer               │
-│ Abstract Factory     │ Facade               │ State                  │
-│ Builder              │ Composite            │ Command                │
-│ Prototype            │ Proxy                │ Iterator               │
-│                      │ Bridge               │ Template Method        │
-│                      │ Flyweight            │ Mediator               │
-│                      │                      │ Memento                │
-│                      │                      │ Visitor                │
-│                      │                      │ Chain of Responsibility│
-│                      │                      │ Interpreter            │
-├──────────────────────┼──────────────────────┼────────────────────────┤
-│ КАК создавать        │ КАК собирать         │ КАК объекты            │
-│ объекты?             │ объекты вместе?      │ общаются?              │
-└──────────────────────┴──────────────────────┴────────────────────────┘
+```mermaid
+flowchart LR
+    Problem[Observed change or constraint] --> Contract[Define caller-visible contract]
+    Contract --> Variation[Identify what varies and who owns it]
+    Variation --> DirectChoice{Can a direct API express it clearly?}
+    DirectChoice -->|yes| Direct[Use the direct form]
+    DirectChoice -->|no| Intent[Choose a pattern by intent]
+    Direct --> Evidence[Test behavior and compare complexity]
+    Intent --> Evidence
+    Evidence --> Keep[Keep only if the boundary helps]
 ```
 
-| Категория | Фокус | Ключевой принцип |
-|-----------|-------|------------------|
-| **Creational** | Механизмы создания объектов | Отделить создание от использования |
-| **Structural** | Сборка объектов в более крупные структуры | Композиция вместо наследования |
-| **Behavioral** | Алгоритмы и распределение ответственности | Слабая связанность (loose coupling) |
-
----
-
-## Структура описания паттерна
-
-GoF ввели формальный шаблон описания --- это не просто "рецепт", а инженерная спецификация:
-
-| Секция | Что описывает | Зачем читать |
-|--------|---------------|--------------|
-| **Intent** | Зачем паттерн существует | Понять, решает ли он вашу проблему |
-| **Motivation** | Конкретный сценарий | Увидеть паттерн в контексте |
-| **Applicability** | Когда применять | Избежать cargo cult |
-| **Participants** | Роли компонентов | Не пропустить ключевую часть |
-| **Consequences** | Trade-offs | Осознанный выбор |
-
-> "Design patterns should not be applied indiscriminately. Often they achieve flexibility and variability by introducing additional levels of indirection, and that can complicate a design and/or cost you some performance." --- GoF Book
-
----
-
-## Kotlin делает паттерны ненужными
-
-Многие GoF-паттерны были решением ограничений C++ и Java. Kotlin (как и другие современные языки) встраивает эти решения прямо в синтаксис:
-
-| GoF-паттерн | Kotlin-замена | Почему паттерн не нужен |
-|-------------|---------------|------------------------|
-| **Singleton** | `object` | Потокобезопасный singleton в одну строку |
-| **Builder** | Named/default parameters | `User(name = "Alice", age = 30)` --- нет нужды в fluent builder |
-| **Strategy** | Higher-order functions | `fun sort(comparator: (Int, Int) -> Int)` --- лямбда вместо класса |
-| **Iterator** | `Sequence`, extension functions | `list.filter { }.map { }` --- итерирование встроено |
-| **Decorator** | Extension functions, delegation `by` | `fun String.encrypt()` добавляет поведение без обёрток |
-| **Prototype** | `data class` + `copy()` | `user.copy(name = "Bob")` --- клонирование из коробки |
-| **Observer** | `Flow`, `StateFlow`, `LiveData` | Реактивные потоки заменяют ручное управление подписками |
-| **Template Method** | Higher-order functions | Передать лямбду вместо наследования и override |
-| **Command** | Лямбда / `fun interface` | `val command: () -> Unit = { save() }` |
-| **Factory Method** | `companion object` | `User.fromEmail("a@b.com")` --- без отдельного класса |
-
-> [!info] Kotlin-нюанс
-> Питер Норвиг ещё в 1996 году показал, что 16 из 23 GoF-паттернов становятся тривиальными или ненужными в языках с first-class функциями. Kotlin --- именно такой язык: лямбды, extension functions и delegation `by` убирают большинство boilerplate-кода.
-
-### Пример: Strategy --- класс vs лямбда
-
-```kotlin
-// Java-стиль: Strategy через интерфейс и классы
-interface DiscountStrategy {
-    fun apply(price: Double): Double
-}
-
-class PremiumDiscount : DiscountStrategy {
-    override fun apply(price: Double) = price * 0.9
-}
-
-class RegularDiscount : DiscountStrategy {
-    override fun apply(price: Double) = price * 0.95
-}
-
-fun calculate(price: Double, strategy: DiscountStrategy) =
-    strategy.apply(price)
-
-val result = calculate(100.0, PremiumDiscount()) // 3 класса, 15 строк
-
-// ─── Kotlin-идиоматичный стиль ─────────────────────────────
-// Strategy = просто лямбда. Никаких классов.
-fun calculate(price: Double, discount: (Double) -> Double) =
-    discount(price)
-
-val result = calculate(100.0) { it * 0.9 } // 2 строки, тот же результат
-```
-
-### Пример: Builder --- класс vs named parameters
-
-```kotlin
-// Java-стиль Builder
-class HttpRequest private constructor(
-    val url: String,
-    val method: String,
-    val headers: Map<String, String>,
-    val timeout: Int
-) {
-    class Builder {
-        private var url: String = ""
-        private var method: String = "GET"
-        private var headers: MutableMap<String, String> = mutableMapOf()
-        private var timeout: Int = 30_000
-
-        fun url(url: String) = apply { this.url = url }
-        fun method(method: String) = apply { this.method = method }
-        fun header(key: String, value: String) = apply { headers[key] = value }
-        fun timeout(timeout: Int) = apply { this.timeout = timeout }
-        fun build() = HttpRequest(url, method, headers, timeout)
-    }
-}
-
-val request = HttpRequest.Builder()
-    .url("https://api.example.com")
-    .method("POST")
-    .header("Authorization", "Bearer token")
-    .timeout(5_000)
-    .build()
+A useful review question is: **What becomes easier to change or understand, and what new work does the abstraction create?** For example, a Strategy can isolate a genuinely varying policy. It can also turn a one-line condition into an unnecessary file hierarchy. A Decorator can add an independently selectable behavior around a stable interface. It can also create a stack whose ordering and cache semantics are difficult to discover. See [[solid-principles]], [[composition-vs-inheritance]], and [[dry-kiss-yagni]] for related contract and maintenance questions.
 
-// ─── Kotlin-идиоматичный стиль ─────────────────────────────
-// Named + default parameters. Builder не нужен.
-data class HttpRequest(
-    val url: String,
-    val method: String = "GET",
-    val headers: Map<String, String> = emptyMap(),
-    val timeout: Int = 30_000
-)
+## The three GoF families
 
-val request = HttpRequest(
-    url = "https://api.example.com",
-    method = "POST",
-    headers = mapOf("Authorization" to "Bearer token"),
-    timeout = 5_000
-)
-```
+The family names group the main design question. They do not prescribe implementation language or make the patterns within a family interchangeable.
 
----
+| Family | Main question | Typical design pressure |
+|---|---|---|
+| **Creational** | How should a product or related products be selected and constructed? | Callers should not own every construction detail; related variants must stay consistent; or choices accumulate before a value is valid. |
+| **Structural** | How should objects or types be connected while controlling the boundary? | Interfaces differ, behavior must be wrapped, or parts and groups need a shared view. |
+| **Behavioral** | How should responsibilities, algorithms, or event flow be assigned? | A policy varies, state changes over time, or multiple participants need a defined communication path. |
 
-## Какие паттерны по-прежнему актуальны
+The pattern is identified by its intent and contract, not merely by the class diagram. A lambda can implement a strategy-like choice without introducing a named Strategy class. An HTTP interceptor can resemble an ordered wrapper while also behaving like middleware. A `Proxy` may add access control, but the GoF Proxy intent differs from adding independent behavior with Decorator. Explain what the concrete code does before assigning a label.
 
-Не все паттерны стали ненужными. Часть из них решает архитектурные задачи, которые не зависят от языка:
+## Catalog: 23 classic patterns and the problem each names
 
-| Паттерн | Почему актуален | Kotlin-особенность |
-|---------|-----------------|-------------------|
-| **Factory** | Создание объектов с логикой выбора типа | `sealed class` + `companion object` |
-| **Adapter** | Интеграция несовместимых API | Extension functions |
-| **Decorator** | Цепочка обработки (middleware) | Delegation `by` |
-| **Observer** | Event-driven архитектура | `Flow`, `Channel` |
-| **State** | Конечные автоматы | `sealed class` + `when` |
-| **Facade** | Упрощение сложного API | Top-level functions, DSL |
-| **Proxy** | Кэширование, логирование, доступ | Delegated properties |
-
----
-
-## Когда паттерны помогают, а когда вредят
+This table is an index, not 23 complete tutorials. The eight detailed notes present in this package link from the name. The remaining entries are concise catalog definitions; no dedicated chapter is implied by an unlinked name.
 
-### Паттерн помогает, если:
+### Creational: construction and selection
 
-1. **Есть реальная проблема** --- код дублируется, связанность растёт, изменения каскадом ломают систему
-2. **Паттерн решает именно эту проблему** --- не "похожую", а конкретно эту
-3. **Код с паттерном проще**, чем без него (не всегда!)
-4. **Команда понимает паттерн** --- иначе код станет загадкой
+| Pattern | Design question | In this vault |
+|---|---|---|
+| **Abstract Factory** | How can a client create a compatible family of products without naming their concrete classes? | Covered with Factory Method in [[factory-pattern]]. |
+| **Builder** | How can a value be assembled through choices or steps before it is validated or returned? | [[builder-pattern]] |
+| **Factory Method** | How can a creator defer which concrete product is returned to a specialized implementation? | Covered with Abstract Factory in [[factory-pattern]]. |
+| **Prototype** | When is creating a new object by copying a configured exemplar useful, and what does the copy actually share? | Catalog entry; distinguish shallow `copy()` from a defined deep-copy or ownership contract. |
+| **Singleton** | How should one shared instance be represented when its scope and lifecycle are truly global to a defined boundary? | [[singleton-pattern]] |
 
-### Паттерн вредит, если:
+A factory function is not automatically the GoF Factory Method pattern. A simple named constructor can improve discoverability without requiring a pattern hierarchy. Similarly, an `object` declaration creates a Kotlin singleton object, but it does not decide whether global lifetime is appropriate for a service or application. Compare the intended scope with a dependency-injection scope, a process lifetime, and a test boundary before choosing.
 
-1. **Применяется "на всякий случай"** --- YAGNI (You Ain't Gonna Need It)
-2. **Решает несуществующую проблему** --- Factory для единственного типа
-3. **Усложняет простой код** --- 5 классов вместо одной функции
-4. **Используется ради собеседования** --- "покажу что знаю паттерны"
-
-```
-Правило трёх:
-Если проблема встретилась 1 раз → решай напрямую
-Если 2 раза → задумайся
-Если 3 раза → вероятно, нужен паттерн
+### Structural: interfaces, wrappers, and composition
 
-Преждевременная абстракция хуже дублирования.
-```
+| Pattern | Design question | In this vault |
+|---|---|---|
+| **Adapter** | How can a client use a provider whose interface does not match the target contract? | [[adapter-pattern]] |
+| **Bridge** | How can an abstraction and its implementation vary independently instead of forming a subclass matrix? | Catalog entry. |
+| **Composite** | How can a client treat an individual part and a group through one part-whole contract? | Catalog entry. |
+| **Decorator** | How can behavior be added around an object while retaining the component interface? | [[decorator-pattern]] |
+| **Facade** | How can a focused entry point hide a subsystem's coordination details without taking over every subsystem responsibility? | Catalog entry. |
+| **Flyweight** | How can repeated shared intrinsic state reduce storage while per-use state stays external? | Catalog entry; sharing and mutability must be explicit. |
+| **Proxy** | How can access, identity, creation, or invocation be controlled through a stand-in? | Catalog entry; compare with platform proxies and the separate Proxy intent. |
 
----
+Adapter and Decorator are easy to confuse because both can wrap another object. The distinction is the contract: an Adapter presents a target interface that the provider did not already have; a classic Decorator keeps the component interface and adds behavior around calls. A proxy may share either shape, but access mediation or stand-in identity is its central intent. See [[adapter-pattern]] and [[decorator-pattern]] for tested Kotlin boundaries.
 
-## Антипаттерны использования паттернов
+### Behavioral: policies, state, and communication
 
-### 1. Cargo Cult Programming
+| Pattern | Design question | In this vault |
+|---|---|---|
+| **Chain of Responsibility** | Which handler should receive a request, and should processing continue, stop, or pass onward? | Catalog entry; distinguish ordered middleware from simple sequential function calls. |
+| **Command** | How can a request be represented as a value that can be queued, logged, delayed, retried, or undone? | Catalog entry; a lambda suffices only when those extra semantics are unnecessary. |
+| **Interpreter** | How can a small language or expression grammar be represented and evaluated? | Catalog entry. |
+| **Iterator** | How can a client traverse a collection without depending on its internal representation? | Catalog entry; Kotlin `Iterator`/`Sequence` are language and library protocols, not proof that traversal ceased to be a design concern. |
+| **Mediator** | How can coordination among participants be centralized behind an explicit collaboration boundary? | Catalog entry; centralization can itself become a god object. |
+| **Memento** | How can selected state be captured and later restored without exposing all internal representation? | Catalog entry; define snapshot consistency, ownership, and versioning. |
+| **Observer** | How can interested consumers be notified about changes or events? | [[observer-pattern]]; event streams have lifecycle and delivery policies beyond the pattern label. |
+| **State** | How can behavior vary with an object's current state while transitions remain explicit? | [[state-pattern]] |
+| **Strategy** | How can one of several interchangeable policies be selected behind a stable operation? | [[strategy-pattern]]; a function value may be enough for a small stateless policy. |
+| **Template Method** | How can a fixed algorithm skeleton call selected overridable steps? | Catalog entry; compare inheritance with composition and higher-order functions. |
+| **Visitor** | How can an operation be added across a stable family of element types without placing every operation on every element? | Catalog entry; new element types and exhaustiveness affect the trade-off. |
 
-Применение паттерна "потому что так правильно", без понимания зачем:
+An event stream is not automatically an Observer implementation with identical guarantees. Kotlin `Flow` and `StateFlow`, for example, have concrete collection, cancellation, and state semantics. A function value is not automatically equivalent to a Command when the request also needs identity, persistence, undo, or audit history. The label should make the behavior easier to communicate, not conceal a missing contract.
 
-```kotlin
-// Cargo Cult: Factory для одного типа
-class UserFactory {
-    fun create(name: String) = User(name) // Зачем?
-}
+## Language and library features: alternatives, not automatic replacements
 
-// Достаточно:
-val user = User(name)
-```
+A language feature can reduce code for one implementation of an intent. It does not prove the design problem has disappeared. Use these comparisons as prompts to inspect requirements, not as a conversion table.
 
-### 2. Golden Hammer
+| Pattern intent | A Kotlin or library feature that may fit | What still needs a decision |
+|---|---|---|
+| Singleton | `object`, an application container, or a DI-managed scope | Which boundary owns it, and how will tests or multiple configurations isolate it? |
+| Factory Method or Abstract Factory | Constructor, companion function, DI provider, or module | Is there meaningful product selection or a family invariant, or just a renamed constructor? |
+| Builder | Named/default constructor arguments, `buildList`, or a type-safe DSL | Must choices accumulate, follow stages, or validate together? Does the result own a snapshot? |
+| Strategy | Function value, `fun interface`, or named class | Does the policy have state, identity, configuration, multiple operations, or an independent lifecycle? |
+| Iterator | Kotlin iteration protocol, collection operators, or `Sequence` | Is traversal eager or lazy, repeatable, resource-backed, or stateful? |
+| Decorator | Explicit wrapper or `by` interface delegation | Must an override participate in the delegate's internal calls? What do ordering and errors mean? |
+| Adapter | Extension helper, mapper, or explicit wrapper | Does the API merely gain a convenience method, or must an object satisfy a different target interface? |
+| Prototype | `data class.copy()` or an explicit copy function | Is a shallow copy sufficient? Who owns nested mutable objects? |
+| Observer | Callback, event bus, `Flow`, or `StateFlow` | Is the stream hot/cold, buffered, replayed, cancellable, or allowed to drop events? |
+| Template Method | Higher-order function, composition, or subclass hook | Which algorithm steps are invariant, and which extension points must be protected? |
+| Command | Lambda or a command object | Are queueing, retry, persistence, undo, identity, or audit history required? |
 
-Один любимый паттерн для всех задач:
+For example, Kotlin's generated `copy()` for a data class is shallow; the type system does not deep-freeze nested values. `by` generates interface forwarding, but calls made internally by the delegated object do not re-enter overrides on the wrapper. A `Flow` contract is not interchangeable with a synchronous callback just because both can notify consumers. These are reasons to inspect lifecycle and ownership, not to avoid modern features.
 
-```kotlin
-// "Всё решаю через Observer!"
-// Результат: 47 подписок, никто не знает
-// откуда прилетает событие, отладка невозможна
-```
+The Kotlin and Java references linked below support the specific language/API behavior. They do not establish that one implementation is universally simpler, faster, or safer. If choosing a construction pattern, start with [[builder-pattern]]; if reasoning about wrapping or interface translation, continue with [[decorator-pattern]] and [[adapter-pattern]].
 
-### 3. Pattern-itis (Паттерн-мания)
+## Patterns and principles
 
-```
-God Object Singleton          → Singleton на 2000 строк
-Factory Factory Factory       → Фабрика создаёт фабрику, создающую фабрику
-AbstractSingletonProxyFactoryBean → Реальный класс в Spring
-```
+Patterns can help express design principles, but there is no one-to-one mapping in which every use of a pattern automatically satisfies SOLID. A Strategy may make policy substitution possible, yet two strategies can still violate their shared contract. A Decorator may add a change seam, yet leak mutable state or alter error behavior. Evaluate the actual dependency and behavior.
 
-### 4. Premature Abstraction
+- **Single Responsibility:** ask which distinct policy or reason to change belongs at this boundary. Do not split a cohesive invariant into classes solely to name responsibilities.
+- **Open/Closed:** extension without modification is useful only when the extension point is real and clients retain a stable contract. A plugin mechanism is not free of coordination or compatibility work.
+- **Liskov Substitution:** any implementation accepted through an interface must preserve the behavioral promises made by that interface. See [[solid-principles]] and [[oop-fundamentals]].
+- **Interface Segregation:** keep contracts shaped around client needs; a pattern does not make an oversized interface safe.
+- **Dependency Inversion:** keep high-level policy independent of volatile concrete details. Dependency injection is a mechanism, not the whole principle.
 
-```kotlin
-// Проект на 3 месяца, 1 разработчик:
-// "Давай сразу заложим Factory + Strategy + Observer + DI!"
-// Через месяц: 40 файлов, 200 строк бизнес-логики
+## When to add a pattern-shaped boundary
 
-// Лучше: напиши просто, отрефактори когда понадобится
-```
+A pattern may help when a concrete change already exists or is a well-supported requirement; the named intent fits; the boundary is visible to callers; and the design makes state, order, ownership, and failures testable. Document the benefit in terms of a change or contract, not with a claim that the code is “more object-oriented.”
 
----
+Prefer the simpler direct form when it already communicates the behavior and no meaningful extension point exists. A repeated line is not automatically a design smell; duplicated policy that changes inconsistently is a stronger signal. There is no universal “rule of three” or fixed abstraction threshold. Consider the cost of indirection, documentation, test setup, and future callers against the actual risk the abstraction reduces.
 
-## Гайд по выбору паттерна
+Common warning signs include:
 
-```
-ПРОБЛЕМА                               ПАТТЕРН
-───────────────────────────────────────────────────────────────
-Тип объекта определяется в runtime   → Factory Method
-Семейство связанных объектов         → Abstract Factory
-Много параметров при создании        → Builder (или named params)
-Один экземпляр на приложение         → Singleton (object / DI scope)
-Клонирование объекта                 → Prototype (copy())
+- a Factory that only renames one obvious constructor and adds no validation, selection, or lifetime policy;
+- a new Strategy hierarchy for a condition that is local, stable, and easier to read inline;
+- a chain of wrappers whose order is implicit or whose exceptions and resource lifetimes are unclear;
+- a Singleton used to avoid passing dependencies, making tests and multiple configurations harder;
+- an Observer/event graph with no answer for subscriber lifecycle, buffering, ordering, or failure;
+- pattern names used in APIs that hide rather than reveal the domain operation.
 
-Несовместимый API                    → Adapter
-Добавить поведение динамически       → Decorator
-Упростить сложный интерфейс          → Facade
-Одинаковая работа с частью и целым   → Composite
-Контроль доступа к объекту           → Proxy
+The reverse can also happen: a small-looking direct implementation may duplicate authorization, retry, or validation behavior across several call sites. The goal is not to minimize class count; it is to make important behavior and future change explicit at an appropriate boundary.
 
-Выбор алгоритма в runtime            → Strategy (или лямбда)
-Реакция на событие                   → Observer (или Flow)
-Объект с состояниями и переходами    → State (sealed class)
-Отмена операций                      → Command + Memento
-Обход коллекции                      → Iterator (Sequence)
-───────────────────────────────────────────────────────────────
-```
+## A problem-led route through the notes in this package
 
-> [!info] Kotlin-нюанс
-> Перед тем как реализовывать GoF-паттерн, проверьте: нет ли в Kotlin встроенной фичи, которая решает задачу? `object`, `sealed class`, `by`, extension functions, higher-order functions, `lazy {}` и корутины покрывают большинство сценариев без дополнительных абстракций.
+| If the problem is… | Start with… | Then ask… |
+|---|---|---|
+| One object owns global/shared state | [[singleton-pattern]] | Is the scope truly one per process, or should a container own the lifecycle? |
+| Product construction depends on a real selection rule | [[factory-pattern]] | Is this simple construction, a factory function, or a family invariant? |
+| Several choices accumulate before the product is valid | [[builder-pattern]] | Can named arguments express the invariant, or are stages/validation meaningful? |
+| Several policies should be interchangeable | [[strategy-pattern]] | Is a function value sufficient, or does the policy need state or identity? |
+| Consumers need change notifications | [[observer-pattern]] | What are the stream, cancellation, and delivery guarantees? |
+| Behavior should surround a stable object contract | [[decorator-pattern]] | What do order, cache, errors, and delegate self-calls mean? |
+| A provider exposes the wrong interface | [[adapter-pattern]] | Which target promises must be translated or preserved? |
+| An object has explicit state-dependent transitions | [[state-pattern]] | Which transitions are valid, and how are invalid states represented? |
 
----
+This package currently has detailed notes for these eight entries. The remaining GoF entries are cataloged above but do not yet have dedicated chapters in this directory; do not infer that an unlinked row is a completed deep dive. Continue from the concept that matches your actual change, and follow its prerequisites and examples rather than reading the table as a mandatory sequence.
 
-## Паттерны в пакете
+## Questions for review
 
-Этот пакет содержит детальные разборы ключевых паттернов с Kotlin-примерами:
+1. What observed change or requirement justifies this abstraction? Which part would remain the same if the implementation changed?
+2. What does the caller's contract promise about results, exceptions, cancellation, ordering, ownership, and lifecycle?
+3. Is the design a GoF pattern, a language feature, a framework API, or simply a wrapper? What is its intent?
+4. Which behaviors vary? Does a function value express them without losing needed state, naming, or lifecycle?
+5. If wrappers are composed, where do metrics count, which layer owns resource closure, and how do failures move back outward?
+6. Does a proposed copy share mutable children? Does a proposed singleton scope match the real application and test boundaries?
+7. What counterexample would show that this pattern is the wrong choice?
 
-| Файл | Паттерн | Категория |
-|------|---------|-----------|
-| [[singleton-pattern]] | Singleton | Creational |
-| [[factory-pattern]] | Factory Method + Abstract Factory | Creational |
-| [[builder-pattern]] | Builder | Creational |
-| [[strategy-pattern]] | Strategy | Behavioral |
-| [[observer-pattern]] | Observer | Behavioral |
-| [[decorator-pattern]] | Decorator | Structural |
-| [[adapter-pattern]] | Adapter | Structural |
-| [[state-pattern]] | State | Behavioral |
+## Key ideas
 
----
+- A pattern names a context-dependent design intent; it is not a command to build a fixed class diagram.
+- The GoF catalog has three families and 23 entries. Family membership groups a design question; it is not a quality ranking.
+- Kotlin and libraries can express some implementations with fewer types. Verify that lifecycle, ownership, dispatch, and error behavior still match the intended contract.
+- A label such as “Factory,” “Observer,” or “Decorator” cannot substitute for explaining what callers observe.
+- There is no supported universal class-count rule, rule of three, performance claim, or automatic SOLID guarantee.
+- Use the detailed notes as problem-led routes. The list above marks which entries currently have dedicated chapters in this package.
 
-## Проверь себя
+## References and further reading
 
-> [!question]- Какие три категории GoF-паттернов существуют и за что отвечает каждая?
-> **Creational** (порождающие) --- механизмы создания объектов: Factory, Builder, Singleton, Prototype. **Structural** (структурные) --- сборка объектов в крупные структуры: Adapter, Decorator, Facade, Composite, Proxy. **Behavioral** (поведенческие) --- алгоритмы и коммуникация объектов: Strategy, Observer, State, Command, Iterator.
+### Primary language and platform references
 
-> [!question]- Почему Kotlin делает многие GoF-паттерны ненужными? Приведите 3 примера.
-> Kotlin встраивает решения в синтаксис: (1) **Singleton** заменяется `object` --- потокобезопасный singleton в одну строку. (2) **Builder** заменяется named/default parameters --- `User(name = "Alice", age = 30)`. (3) **Strategy** заменяется higher-order functions --- `fun sort(comparator: (Int, Int) -> Int)`, лямбда вместо класса. Также: Iterator -> Sequence, Prototype -> `data class.copy()`, Decorator -> delegation `by`.
+- Kotlin documentation: [object declarations and expressions](https://kotlinlang.org/docs/object-declarations.html), [functions and default arguments](https://kotlinlang.org/docs/functions.html), [higher-order functions](https://kotlinlang.org/docs/lambdas.html#higher-order-functions), [class delegation](https://kotlinlang.org/docs/delegation.html), [extensions](https://kotlinlang.org/docs/extensions.html), [data classes](https://kotlinlang.org/docs/data-classes.html), and [sealed classes](https://kotlinlang.org/docs/sealed-classes.html).
+- `kotlinx.coroutines`: [`Flow` API](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines.flow/-flow/). The short `kotlinlang.org/docs/flow.html` route redirected during this review; the API reference is the cited source.
+- Java SE 26: [`Iterator`](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/util/Iterator.html) and [`Proxy`](https://docs.oracle.com/en/java/javase/26/docs/api/java.base/java/lang/reflect/Proxy.html).
 
-> [!question]- Что такое "правило трёх" при выборе паттерна?
-> Если проблема встретилась 1 раз --- решай напрямую. 2 раза --- задумайся. 3 раза --- вероятно, нужен паттерн. Преждевременная абстракция хуже дублирования. Паттерн оправдан когда решает **реальную** повторяющуюся проблему, а не гипотетическую.
+### Books and historical arguments
 
-> [!question]- Назовите три антипаттерна использования паттернов.
-> (1) **Cargo Cult** --- применение без понимания зачем (Factory для `new User(name)`). (2) **Golden Hammer** --- один паттерн для всех задач ("всё решаю через Observer"). (3) **Pattern-itis** --- чрезмерное наслаивание абстракций (Factory Factory Factory, AbstractSingletonProxyFactoryBean).
+- Gamma, Helm, Johnson, and Vlissides, *Design Patterns: Elements of Reusable Object-Oriented Software* (1994). Primary reading for the classic catalog; the book text was not retrieved for this review.
+- Alexander, *A Pattern Language: Towns, Buildings, Construction* (1977). Historical further reading; the book text was not retrieved for this review.
+- Peter Norvig's author page lists a 1996 presentation, but the linked paper download timed out during this review. No Norvig quotation or numeric claim about the fraction of patterns replaced by dynamic-language features is used here.
 
----
-
-## Ключевые карточки
-
-Какие три категории GoF-паттернов и сколько паттернов в каждой?
-?
-Creational (5): Singleton, Factory Method, Abstract Factory, Builder, Prototype. Structural (7): Adapter, Bridge, Composite, Decorator, Facade, Flyweight, Proxy. Behavioral (11): Strategy, Observer, Command, State, Iterator, Template Method, Mediator, Memento, Visitor, Chain of Responsibility, Interpreter. Итого 23 паттерна.
-
-Откуда появились GoF-паттерны?
-?
-Вдохновлены книгой архитектора Кристофера Александра "A Pattern Language" (1977) о повторяющихся решениях в строительстве. В 1994 году Gamma, Helm, Johnson, Vlissides ("Банда четырёх") перенесли идею в программирование, выпустив "Design Patterns". Они не изобретали паттерны --- а каталогизировали решения, которые уже работали в индустрии.
-
-Какие GoF-паттерны Kotlin заменяет фичами языка?
-?
-Singleton -> `object`, Builder -> named/default params, Strategy -> лямбды и HOF, Iterator -> `Sequence` + extensions, Decorator -> delegation `by` + extensions, Prototype -> `data class.copy()`, Observer -> `Flow`/`StateFlow`, Template Method -> HOF, Command -> лямбды / `fun interface`, Factory Method -> `companion object`.
-
-Что такое Cargo Cult Programming в контексте паттернов?
-?
-Применение паттерна "потому что так правильно" без понимания проблемы, которую он решает. Пример: создание `UserFactory` с единственным методом `create(name) = User(name)`, который просто оборачивает конструктор. Признак: если код проще без паттерна --- паттерн не нужен.
-
-Когда паттерн оправдан, а когда нет?
-?
-Оправдан: есть реальная повторяющаяся проблема, паттерн решает именно её, код с паттерном проще. Не оправдан: проблема гипотетическая (YAGNI), паттерн усложняет простой код, используется ради демонстрации знаний. Правило трёх: 1 раз --- напрямую, 2 раза --- задумайся, 3 раза --- вероятно нужен паттерн.
-
----
-
-## Куда дальше
-
-| Направление | Куда | Зачем |
-|-------------|------|-------|
-| Creational | [[singleton-pattern]] | `object`, когда singleton оправдан, а когда --- антипаттерн |
-| Creational | [[factory-pattern]] | `companion object`, `sealed class`, `operator fun invoke()` |
-| Creational | [[builder-pattern]] | DSL-builders, когда named params недостаточно |
-| Behavioral | [[strategy-pattern]] | Лямбды vs классы, HOF в Kotlin |
-| Behavioral | [[observer-pattern]] | `Flow`, `StateFlow`, реактивные паттерны |
-| Structural | [[decorator-pattern]] | Delegation `by`, extension functions |
-| Structural | [[adapter-pattern]] | Extension functions как адаптеры |
-| Behavioral | [[state-pattern]] | `sealed class` + `when` для конечных автоматов |
-| Фундамент | [[solid-principles]] | SOLID --- теоретическая база, на которой стоят все паттерны |
-| Kotlin | [[kotlin-oop]] | Как ООП-фичи Kotlin связаны с паттернами |
-| Android | [[android-architecture-patterns]] | Применение паттернов в Android-архитектуре |
-
----
-
-## Источники
-
-### Теоретические основы
-- Alexander, C. (1977). *A Pattern Language: Towns, Buildings, Construction* — архитектурная книга, вдохновившая GoF (253 паттерна)
-- Gamma, E., Helm, R., Johnson, R., Vlissides, J. (1994). *Design Patterns: Elements of Reusable Object-Oriented Software* — GoF, 23 паттерна
-- Beck, K. & Cunningham, W. (1987). "Using Pattern Languages for Object-Oriented Programs" — OOPSLA; первое применение к ПО
-- Norvig, P. (1996). "Design Patterns in Dynamic Languages" — 16 из 23 упрощаются с first-class функциями
-- Buschmann, F. et al. (1996). *Pattern-Oriented Software Architecture (POSA)* — архитектурные паттерны
-
-### Практические руководства
-- Moskala, M. (2021). *Effective Kotlin* — Item 30-32: factory functions и когда паттерны не нужны
-- Bloch, J. (2018). *Effective Java*, 3rd ed. — Item 1: Static factory methods; Item 2: Builder
-- Nystrom, R. (2014). *Game Programming Patterns* — прагматичный подход без dogma
-- [Refactoring Guru: Design Patterns](https://refactoring.guru/design-patterns) — лучший визуальный справочник
-- [Kotlin Design Patterns](https://reflectoring.io/kotlin-design-patterns/) — паттерны в идиоматичном Kotlin
-
----
-
-*Проверено: 2026-02-19*
+*Editorial and technical review: 2026-11-06.*
